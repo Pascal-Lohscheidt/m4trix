@@ -17,6 +17,10 @@ export class TraceToolError extends Error {
   }
 }
 
+function isUnsupportedSchemaVersionError(error: unknown): error is Error {
+  return error instanceof Error && error.name === 'UnsupportedSchemaVersionError';
+}
+
 export type RunTreeNode = TraceRun & { depth: number; children: RunTreeNode[] };
 
 export type RunForest = {
@@ -41,23 +45,27 @@ export async function scanTraces(
   query: Omit<ListTracesQuery, 'limit' | 'cursor'>,
   visit: (trace: Trace) => boolean,
   maxScan = MAX_TRACE_SCAN,
-): Promise<{ scanned: number; exhausted: boolean }> {
+): Promise<{ scanned: number; exhausted: boolean; skippedIncompatibleCount: number }> {
   let cursor: string | undefined;
   let scanned = 0;
+  let skippedIncompatibleCount = 0;
   while (scanned < maxScan) {
     const page = await api.listTraces({
       ...query,
       limit: Math.min(SCAN_PAGE_SIZE, maxScan - scanned),
       ...(cursor ? { cursor } : {}),
     });
+    skippedIncompatibleCount += page.skippedIncompatibleCount ?? 0;
     for (const trace of page.traces) {
       scanned += 1;
-      if (!visit(trace)) return { scanned, exhausted: false };
+      if (!visit(trace)) return { scanned, exhausted: false, skippedIncompatibleCount };
     }
-    if (!page.nextCursor || page.traces.length === 0) return { scanned, exhausted: true };
+    if (!page.nextCursor || page.traces.length === 0) {
+      return { scanned, exhausted: true, skippedIncompatibleCount };
+    }
     cursor = page.nextCursor;
   }
-  return { scanned, exhausted: false };
+  return { scanned, exhausted: false, skippedIncompatibleCount };
 }
 
 /**
@@ -74,7 +82,10 @@ export async function resolveTrace(api: TraceViewerApi, traceRef: string): Promi
     return requireRecord(api, latest.traceId);
   }
 
-  const exact = await api.getTrace(ref).catch(() => null);
+  const exact = await api.getTrace(ref).catch((error) => {
+    if (isUnsupportedSchemaVersionError(error)) throw new TraceToolError(error.message);
+    return null;
+  });
   if (exact) return exact;
 
   const candidates: string[] = [];

@@ -2,8 +2,8 @@ import { TreeStructureIcon } from '@phosphor-icons/react';
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { MapperDialog } from './components/mapper/MapperDialog';
 import { SettingsModal } from './components/SettingsModal';
-import { TraceMainPanel } from './components/TraceMainPanel';
 import { type LayoutFocus, Toolbar } from './components/Toolbar';
+import { TraceMainPanel } from './components/TraceMainPanel';
 import { TraceSidebar } from './components/TraceSidebar';
 import { usePayloadCache } from './hooks/usePayloadCache';
 import { useSelectedTraceTree } from './hooks/useSelectedTraceTree';
@@ -20,6 +20,7 @@ export function TraceViewerPage(): ReactNode {
   const { settings } = useViewerSettings();
   const {
     traces,
+    skippedIncompatibleCount,
     listErr,
     filters,
     setFilters,
@@ -65,6 +66,7 @@ export function TraceViewerPage(): ReactNode {
         <TraceSidebar
           traces={filteredTraces}
           allTraceCount={traces.length}
+          skippedIncompatibleCount={skippedIncompatibleCount}
           selectedTraceId={traceId}
           filters={filters}
           envOptions={envOptions}

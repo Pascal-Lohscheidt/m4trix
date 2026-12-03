@@ -151,7 +151,7 @@ export class TraceTools {
     const offset = input.offset ?? 0;
     const namePattern = input.name ? compileUserRegex(input.name, 'name') : null;
     const matches: Trace[] = [];
-    const { scanned, exhausted } = await scanTraces(
+    const { scanned, exhausted, skippedIncompatibleCount } = await scanTraces(
       this.api,
       {
         ...(input.status ? { status: input.status } : {}),
@@ -167,9 +167,15 @@ export class TraceTools {
       },
     );
 
+    const incompatibleNote =
+      skippedIncompatibleCount > 0
+        ? `Note: skipped ${plural(skippedIncompatibleCount, 'trace')} written with a newer schemaVersion; upgrade @m4trix/tracing / @m4trix/trace-viewer to view them.`
+        : '';
+
     const page = matches.slice(offset, offset + limit);
     if (page.length === 0) {
-      return offset > 0 ? `No traces at offset ${offset}.` : 'No traces match.';
+      const empty = offset > 0 ? `No traces at offset ${offset}.` : 'No traces match.';
+      return incompatibleNote ? `${empty}\n${incompatibleNote}` : empty;
     }
     const hasMore = matches.length > offset + limit;
     const lines = page.map((trace) => {
@@ -181,7 +187,12 @@ export class TraceTools {
       : !exhausted && scanned >= MAX_TRACE_SCAN
         ? `Scan stopped after ${MAX_TRACE_SCAN} traces; narrow with since/until/status.`
         : '';
-    return [`${plural(page.length, 'trace')} (newest first, offset ${offset}):`, ...lines, footer]
+    return [
+      `${plural(page.length, 'trace')} (newest first, offset ${offset}):`,
+      ...lines,
+      footer,
+      incompatibleNote,
+    ]
       .filter(Boolean)
       .join('\n');
   }

@@ -14,6 +14,7 @@ const defaultFilters: TraceFilters = {
 
 export function useTraceList(autoUpdatePreset: AutoUpdatePreset) {
   const [traces, setTraces] = useState<TraceRow[]>([]);
+  const [skippedIncompatibleCount, setSkippedIncompatibleCount] = useState(0);
   const [listErr, setListErr] = useState<string | null>(null);
   const [filters, setFilters] = useState<TraceFilters>(defaultFilters);
 
@@ -21,6 +22,7 @@ export function useTraceList(autoUpdatePreset: AutoUpdatePreset) {
     try {
       const r = await client.traces.list.query({});
       setTraces(r.traces as TraceRow[]);
+      setSkippedIncompatibleCount(r.skippedIncompatibleCount ?? 0);
       setListErr(null);
     } catch (e) {
       setListErr(e instanceof Error ? e.message : String(e));
@@ -53,6 +55,7 @@ export function useTraceList(autoUpdatePreset: AutoUpdatePreset) {
 
   return {
     traces,
+    skippedIncompatibleCount,
     listErr,
     filters,
     setFilters,

@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { TraceViewerApi } from '@m4trix/tracing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -324,5 +324,31 @@ describe('statusIcon', () => {
       '⊘',
       '…',
     ]);
+  });
+});
+
+describe('schema version compatibility', () => {
+  it('notes skipped newer traces in listTraces and reports an error on getTrace', async () => {
+    const futureDir = join(dir, 'traces', 'future-v2');
+    await mkdir(futureDir, { recursive: true });
+    await writeFile(
+      join(futureDir, 'trace.json'),
+      JSON.stringify({
+        schemaVersion: 2,
+        traceId: 'future-v2',
+        rootRunId: 'future-root',
+        name: 'FutureTrace',
+        status: 'success',
+        startTime: '2026-09-01T00:00:00.000Z',
+        runCount: 1,
+      }),
+    );
+
+    const listed = await tools.listTraces({});
+    expect(listed).toContain('Note: skipped 1 trace written with a newer schemaVersion');
+
+    await expect(tools.getTrace({ traceId: 'future-v2' })).rejects.toThrow(
+      /schemaVersion 2.*max supported: 1/,
+    );
   });
 });

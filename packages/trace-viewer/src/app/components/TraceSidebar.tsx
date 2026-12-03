@@ -9,6 +9,7 @@ import type { TraceFilters, TraceRow } from '../types';
 type TraceSidebarProps = {
   traces: TraceRow[];
   allTraceCount: number;
+  skippedIncompatibleCount: number;
   selectedTraceId: string | null;
   filters: TraceFilters;
   envOptions: string[];
@@ -33,6 +34,7 @@ export function TraceSidebar(props: TraceSidebarProps): React.ReactNode {
   const {
     traces,
     allTraceCount,
+    skippedIncompatibleCount,
     selectedTraceId,
     filters,
     envOptions,
@@ -114,6 +116,12 @@ export function TraceSidebar(props: TraceSidebarProps): React.ReactNode {
         {listErr && (
           <div className="mx-2 rounded-2xl bg-rose-500/10 p-3 text-[13px] text-rose-300">
             {listErr}
+          </div>
+        )}
+        {!listErr && skippedIncompatibleCount > 0 && (
+          <div className="mx-2 mb-2 rounded-2xl bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200/90">
+            {skippedIncompatibleCount} newer {skippedIncompatibleCount === 1 ? 'trace' : 'traces'}{' '}
+            hidden — upgrade trace-viewer to view them.
           </div>
         )}
         {!listErr && traces.length === 0 && (
