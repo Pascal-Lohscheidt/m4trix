@@ -138,6 +138,7 @@ export class Tracer {
     metadata?: Record<string, unknown>,
     name?: string,
   ): Promise<void> {
+    const sanitizedExtraParams = sanitizeExtraParams(extraParams);
     return this.start({
       runId,
       parentRunId,
@@ -146,8 +147,8 @@ export class Tracer {
       input: prompts,
       tags,
       metadata,
-      ...readLangChainModelParams(extraParams, metadata),
-      extra: compactRecord({ extraParams, serialized }),
+      ...readLangChainModelParams(sanitizedExtraParams, metadata),
+      extra: compactRecord({ extraParams: sanitizedExtraParams, serialized }),
     });
   }
 
@@ -161,6 +162,7 @@ export class Tracer {
     metadata?: Record<string, unknown>,
     name?: string,
   ): Promise<void> {
+    const sanitizedExtraParams = sanitizeExtraParams(extraParams);
     return this.start({
       runId,
       parentRunId,
@@ -169,8 +171,8 @@ export class Tracer {
       input: messages,
       tags,
       metadata,
-      ...readLangChainModelParams(extraParams, metadata),
-      extra: compactRecord({ extraParams, serialized }),
+      ...readLangChainModelParams(sanitizedExtraParams, metadata),
+      extra: compactRecord({ extraParams: sanitizedExtraParams, serialized }),
     });
   }
 
@@ -283,6 +285,52 @@ function inferName(serialized: unknown): string | undefined {
 
 function compactRecord(record: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined));
+}
+
+function sanitizeExtraParams(
+  extraParams: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!extraParams) return undefined;
+
+  const hasTopLevelSignal = 'signal' in extraParams;
+  const invocationParams = isRecord(extraParams.invocation_params)
+    ? extraParams.invocation_params
+    : undefined;
+  const hasInvocationTools =
+    invocationParams !== undefined &&
+    (invocationParams.toolConfig != null || invocationParams.tools != null);
+
+  const options = isRecord(extraParams.options) ? extraParams.options : undefined;
+  const dropOptionsSignal = options !== undefined && 'signal' in options;
+  const dropOptionsTools = options !== undefined && hasInvocationTools && 'tools' in options;
+
+  if (!hasTopLevelSignal && !dropOptionsSignal && !dropOptionsTools) {
+    return extraParams;
+  }
+
+  const next: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(extraParams)) {
+    if (key === 'signal') continue;
+    if (key === 'options' && options && (dropOptionsSignal || dropOptionsTools)) {
+      const nextOptions: Record<string, unknown> = {};
+      for (const [optKey, optValue] of Object.entries(options)) {
+        if (optKey === 'signal') continue;
+        if (dropOptionsTools && optKey === 'tools') continue;
+        nextOptions[optKey] = optValue;
+      }
+      if (Object.keys(nextOptions).length > 0) {
+        next.options = nextOptions;
+      }
+      continue;
+    }
+    next[key] = value;
+  }
+
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isTraceRunType(value: string | undefined): value is TraceRunType {

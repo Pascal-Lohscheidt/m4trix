@@ -4,7 +4,12 @@ import { join } from 'node:path';
 import { upcastTrace } from '../schema.js';
 import type { PayloadStoreAdapter, Trace, TraceRun } from '../types.js';
 import { removeShippedTraces } from './cleanup.js';
-import { collectPayloadRefs, payloadRefsReplicated, readRunsFile } from './collect-refs.js';
+import {
+  blobsDirReplicated,
+  collectPayloadRefs,
+  payloadRefsReplicated,
+  readRunsFile,
+} from './collect-refs.js';
 import { listPending } from './list-pending.js';
 import { toRef } from './paths.js';
 import { loadShipperState, saveShipperState } from './shipper-state.js';
@@ -116,6 +121,7 @@ async function shipRuns(deps: TraceShipperDeps, item: StructureRunsShipWorkItem)
   // Read once so the refs checked are the refs shipped, even if the file is replaced meanwhile.
   const runs = await readRunsFile(item.localPath);
   if (!(await payloadRefsReplicated(deps.root, collectPayloadRefs(runs)))) return false;
+  if (!(await blobsDirReplicated(deps.root, item.traceId))) return false;
 
   if (runs.length > 0) {
     const records = runs.map(withoutAnnotation);

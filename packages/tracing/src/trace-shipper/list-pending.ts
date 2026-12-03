@@ -1,5 +1,5 @@
-import { readdir, stat } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isShipperPath, isTmpFile, toRef } from './paths.js';
 import type { ShipperState, ShipWorkItem } from './types.js';

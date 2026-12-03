@@ -8,6 +8,12 @@ import {
   type TracerFailure,
   type TracerOptions,
 } from './index.js';
+import {
+  isPayloadBlobRef,
+  isStoredMediaBlob,
+  type PayloadBlobRef,
+  resolvePayloadBlobs,
+} from './payload-blobs.js';
 import { recordingTraceStore } from './testing/recording-stores.js';
 
 function setup(options: TracerOptions = {}) {
@@ -264,12 +270,49 @@ describe('Tracer payload policy', () => {
     expect(payloads.payloads.get('traces/root/payloads/root/input.json')).toEqual({
       email: '[email]',
     });
-    expect(contexts.map((context) => context.kind).sort()).toEqual(['events', 'input', 'output']);
+    expect(contexts.map((context) => context.kind).sort()).toEqual([
+      'events',
+      'extra',
+      'input',
+      'output',
+    ]);
     expect(contexts[0]).toMatchObject({
       traceId: 'root',
       runId: 'root',
       runType: 'chain',
       runName: 'Root',
+    });
+  });
+
+  it('redacts run.extra (including invocation_params.system / extraParams) before persisting to the structure store', async () => {
+    const { tracer, structure } = setup({
+      redact: (payload) =>
+        JSON.parse(JSON.stringify(payload).replace(/secret-customer@example\.com/g, '[REDACTED]')),
+    });
+
+    await tracer.handleChatModelStart(
+      { id: ['langchain', 'ChatBedrockConverse'] },
+      [[{ role: 'user', content: 'Hello' }]],
+      'llm-extra',
+      undefined,
+      {
+        invocation_params: {
+          system: [{ text: 'Customer email is secret-customer@example.com' }],
+          modelId: 'claude-sonnet-4-5',
+        },
+      },
+    );
+    await tracer.handleLLMEnd({ text: 'ok' }, 'llm-extra');
+    await tracer.flush();
+
+    const storedRun = structure.run('llm-extra');
+    expect(JSON.stringify(storedRun?.extra)).not.toContain('secret-customer@example.com');
+    expect(storedRun?.extra).toMatchObject({
+      extraParams: {
+        invocation_params: {
+          system: [{ text: 'Customer email is [REDACTED]' }],
+        },
+      },
     });
   });
 
@@ -286,13 +329,15 @@ describe('Tracer payload policy', () => {
 
     expect(payloads.payloads.size).toBe(0);
     expect(structure.run('root')).toMatchObject({ status: 'success' });
-    expect(failures.map((failure) => failure.kind)).toEqual(['redact', 'redact']);
+    expect(structure.run('root')).not.toHaveProperty('extra');
+    expect(failures.map((failure) => failure.kind)).toEqual(['redact', 'redact', 'redact']);
   });
 
-  it('stores a truncated preview of payloads over the size limit', async () => {
-    const { tracer, payloads } = setup({ maxPayloadBytes: 100 });
+  it('stores a truncated preview of payloads over the size limit and flags run and trace', async () => {
+    const { tracer, structure, payloads } = setup({ maxPayloadBytes: 100 });
 
     await tracer.handleChainStart({}, { text: 'x'.repeat(500) }, 'root');
+    tracer.addEvent('root', 'big-event', { detail: 'e'.repeat(200) });
     await tracer.handleChainEnd({ ok: true }, 'root');
     await tracer.flush();
 
@@ -301,6 +346,152 @@ describe('Tracer payload policy', () => {
     expect(input).toMatchObject({ truncated: true, originalBytes: 511 });
     expect((input as { preview: string }).preview.startsWith('{"text":"xxx')).toBe(true);
     expect(payloads.payloads.get('traces/root/payloads/root/output.json')).toEqual({ ok: true });
+    expect(structure.run('root')?.truncated).toEqual({ input: true, events: true });
+    expect(structure.trace('root')?.hasTruncatedPayloads).toBe(true);
+  });
+
+  it('sets hasTruncatedPayloads on the trace when a child run output is truncated, and omits it otherwise', async () => {
+    const { tracer, structure } = setup({ maxPayloadBytes: 100 });
+
+    await tracer.handleChainStart({}, { ok: 1 }, 'root-trunc');
+    await tracer.handleToolStart({}, 'small', 'child-trunc', 'root-trunc');
+    await tracer.handleToolEnd({ body: 'y'.repeat(300) }, 'child-trunc');
+    await tracer.handleChainEnd({ ok: 1 }, 'root-trunc');
+
+    await tracer.handleChainStart({}, { ok: 1 }, 'root-clean');
+    await tracer.handleChainEnd({ ok: 1 }, 'root-clean');
+    await tracer.flush();
+
+    expect(structure.run('root-trunc')?.truncated).toBeUndefined();
+    expect(structure.run('child-trunc')?.truncated).toEqual({ output: true });
+    expect(structure.trace('root-trunc')?.hasTruncatedPayloads).toBe(true);
+
+    expect(structure.run('root-clean')?.truncated).toBeUndefined();
+    expect(structure.trace('root-clean')).not.toHaveProperty('hasTruncatedPayloads');
+  });
+
+  it('extracts media blobs before checking maxPayloadBytes so large images are not truncated', async () => {
+    const { tracer, structure, payloads } = setup({ maxPayloadBytes: 600 });
+    const imageBase64 = Buffer.from('img-bytes-'.repeat(200)).toString('base64');
+
+    await tracer.handleChatModelStart(
+      {},
+      [
+        [
+          {
+            role: 'user',
+            content: [
+              { type: 'image_url', image_url: { url: `data:image/png;base64,${imageBase64}` } },
+            ],
+          },
+        ],
+      ],
+      'llm-img',
+    );
+    await tracer.handleLLMEnd({ text: 'nice photo' }, 'llm-img');
+    await tracer.flush();
+
+    expect(structure.run('llm-img')?.truncated).toBeUndefined();
+    expect(structure.trace('llm-img')).not.toHaveProperty('hasTruncatedPayloads');
+
+    const storedInput = payloads.payloads.get('traces/llm-img/payloads/llm-img/input.json') as [
+      [{ content: [{ image_url: { url: unknown } }] }],
+    ];
+    const ref = storedInput[0][0].content[0].image_url.url;
+    expect(isPayloadBlobRef(ref)).toBe(true);
+    const blobRef = ref as PayloadBlobRef;
+    expect(blobRef.$m4trixBlob).toMatch(/^traces\/llm-img\/payloads\/_blobs\/[0-9a-f]{64}\.json$/);
+    const blob = payloads.payloads.get(blobRef.$m4trixBlob);
+    expect(isStoredMediaBlob(blob)).toBe(true);
+  });
+
+  it('runs redaction before blob extraction so blobs never store unredacted data', async () => {
+    const { tracer, payloads, failures } = setup({
+      minPartBytes: 64,
+      redact: (payload) => {
+        const text = JSON.stringify(payload);
+        if (text.includes('FORBIDDEN')) throw new Error('must drop');
+        return JSON.parse(text.replace(/secret-token/g, '[REDACTED]'));
+      },
+    });
+
+    const largeMessage = {
+      role: 'user',
+      content: `Contains secret-token ${'padding '.repeat(30)}`,
+    };
+    await tracer.handleChainStart({}, { messages: [largeMessage] }, 'root-redacted');
+    await tracer.handleChainEnd({}, 'root-redacted');
+
+    const forbiddenMessage = {
+      role: 'user',
+      content: `Contains FORBIDDEN ${'padding '.repeat(30)}`,
+    };
+    await tracer.handleChainStart({}, { messages: [forbiddenMessage] }, 'root-dropped');
+    await tracer.handleChainEnd({}, 'root-dropped');
+    await tracer.flush();
+
+    const allStored = JSON.stringify([...payloads.payloads.values()]);
+    expect(allStored).not.toContain('secret-token');
+    expect(allStored).not.toContain('FORBIDDEN');
+    expect(allStored).toContain('[REDACTED]');
+    // No blobs were written for the trace whose redactor threw.
+    expect(
+      [...payloads.payloads.keys()].filter((k) =>
+        k.startsWith('traces/root-dropped/payloads/_blobs/'),
+      ),
+    ).toEqual([]);
+    expect(failures).toEqual([
+      expect.objectContaining({ kind: 'redact', traceId: 'root-dropped' }),
+    ]);
+  });
+
+  it('deduplicates repeated large payload parts per trace and allows disabling blob extraction', async () => {
+    const { tracer, payloads } = setup();
+    const putJsonSpy = vi.spyOn(payloads, 'putJson');
+    const largeMessage = { role: 'system', content: 'System instruction block. '.repeat(60) };
+
+    await tracer.handleChainStart({}, { messages: [largeMessage] }, 'trace-1');
+    await tracer.handleChatModelStart(
+      {},
+      [[largeMessage, { role: 'user', content: 'hi' }]],
+      'llm-1',
+      'trace-1',
+    );
+    await tracer.handleLLMEnd({ text: 'ok' }, 'llm-1');
+    await tracer.handleChainEnd({}, 'trace-1');
+    await tracer.flush();
+
+    const blobWrites = putJsonSpy.mock.calls.filter(([path]) =>
+      path.startsWith('traces/trace-1/payloads/_blobs/'),
+    );
+    expect(blobWrites).toHaveLength(1);
+
+    const storedRoot = payloads.payloads.get('traces/trace-1/payloads/trace-1/input.json') as {
+      messages: unknown[];
+    };
+    const storedLlm = payloads.payloads.get('traces/trace-1/payloads/llm-1/input.json') as [
+      unknown[],
+    ];
+    expect(isPayloadBlobRef(storedRoot.messages[0])).toBe(true);
+    expect(storedLlm[0][0]).toEqual(storedRoot.messages[0]);
+
+    const resolved = await resolvePayloadBlobs(storedLlm, (ref) => payloads.getJson(ref));
+    expect(resolved[0][0]).toEqual(largeMessage);
+
+    // When disabled, neither media nor parts are extracted.
+    const disabled = setup({ extractMediaBlobs: false, dedupePayloadParts: false });
+    const dataUrl = `data:image/png;base64,${Buffer.from('raw').toString('base64')}`;
+    await disabled.tracer.handleChainStart(
+      {},
+      { messages: [largeMessage], img: dataUrl },
+      'trace-off',
+    );
+    await disabled.tracer.handleChainEnd({}, 'trace-off');
+    await disabled.tracer.flush();
+
+    expect(
+      disabled.payloads.payloads.get('traces/trace-off/payloads/trace-off/input.json'),
+    ).toEqual({ messages: [largeMessage], img: dataUrl });
   });
 });
 

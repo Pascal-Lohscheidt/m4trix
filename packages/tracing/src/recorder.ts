@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { addTokens, type CostCalculator } from './cost.js';
 import { toTraceError } from './error-info.js';
+import { DEFAULT_MIN_PART_BYTES, extractPayloadBlobs } from './payload-blobs.js';
 import {
   DEFAULT_MAX_PAYLOAD_BYTES,
+  isTruncatedPayload,
   type PayloadKind,
   type PayloadPolicy,
-  PayloadRedactionError,
   type PayloadRedactor,
   preparePayload,
 } from './payload-policy.js';
@@ -21,6 +22,7 @@ import type {
   TraceRun,
   TraceRunType,
   TraceTokens,
+  TruncatedPayloadFlags,
 } from './types.js';
 
 export type RunNameContext = {
@@ -48,6 +50,18 @@ export type TracerOptions = {
   redact?: PayloadRedactor;
   /** Payloads larger than this (as JSON) are stored as a truncated preview. Defaults to 4 MiB. */
   maxPayloadBytes?: number;
+  /**
+   * Extract base64 images (`image/*`) and PDFs (`application/pdf`) into content-addressed blobs
+   * under `traces/<traceId>/payloads/_blobs/` before size-checking payloads. Defaults to `true`.
+   */
+  extractMediaBlobs?: boolean;
+  /**
+   * Deduplicate repeated large payload parts (tool definitions, system prompts, individual
+   * message objects) into content-addressed blobs per trace. Defaults to `true`.
+   */
+  dedupePayloadParts?: boolean;
+  /** Minimum canonical JSON byte size for a payload part to be deduplicated. Defaults to 1024. */
+  minPartBytes?: number;
   /**
    * Upper bound on runs held in memory. When the store cannot keep up, the oldest traces are
    * dropped (and reported) instead of growing without limit: finished traces waiting to be written
@@ -170,6 +184,7 @@ type TraceState = {
   running: number;
   rootRunId?: string;
   root?: RootAttributes;
+  writtenBlobHashes: Set<string>;
 };
 
 const DEFAULT_MAX_BUFFERED_RUNS = 10_000;
@@ -206,6 +221,9 @@ export class TraceRecorder {
   private readonly onError: (failure: TracerFailure) => void;
   private readonly sampler: Sampler;
   private readonly payloadPolicy: PayloadPolicy;
+  private readonly extractMediaBlobs: boolean;
+  private readonly dedupePayloadParts: boolean;
+  private readonly minPartBytes: number;
   private readonly maxBufferedRuns: number;
   private readonly maxEventsPerRun: number;
   private readonly cost: CostCalculator | undefined;
@@ -230,6 +248,9 @@ export class TraceRecorder {
       redact: options.redact,
       maxPayloadBytes: options.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES,
     };
+    this.extractMediaBlobs = options.extractMediaBlobs ?? true;
+    this.dedupePayloadParts = options.dedupePayloadParts ?? true;
+    this.minPartBytes = Math.max(0, options.minPartBytes ?? DEFAULT_MIN_PART_BYTES);
     this.maxBufferedRuns = Math.max(1, options.maxBufferedRuns ?? DEFAULT_MAX_BUFFERED_RUNS);
     this.maxEventsPerRun = Math.max(0, options.maxEventsPerRun ?? DEFAULT_MAX_EVENTS_PER_RUN);
     this.cost = options.cost;
@@ -418,7 +439,7 @@ export class TraceRecorder {
 
     let state = this.traces.get(traceId);
     if (!state) {
-      state = { runs: new Map(), running: 0 };
+      state = { runs: new Map(), running: 0, writtenBlobHashes: new Set() };
       this.traces.set(traceId, state);
     }
     if (root) {
@@ -437,6 +458,8 @@ export class TraceRecorder {
       ...(input.provider ? { provider: input.provider } : {}),
     });
 
+    const extra = this.redactExtra(traceId, runId, input.type, name, input.extra);
+
     const run: TraceRun = {
       schemaVersion: CURRENT_SCHEMA_VERSION,
       writer: TRACING_WRITER,
@@ -451,7 +474,7 @@ export class TraceRecorder {
       ...(input.provider ? { provider: input.provider } : {}),
       ...(tags ? { tags } : {}),
       ...(metadata ? { metadata } : {}),
-      ...(input.extra && Object.keys(input.extra).length > 0 ? { extra: input.extra } : {}),
+      ...(extra ? { extra } : {}),
     };
     const runState: RunState = {
       run,
@@ -468,8 +491,16 @@ export class TraceRecorder {
 
     if (input.input !== undefined) {
       runState.started = this.track(
-        this.storePayload(run, 'input', input.input).then((inputRef) => {
-          if (inputRef) this.update(traceId, runState, { ...runState.run, inputRef });
+        this.storePayload(run, 'input', input.input).then(({ ref, truncated }) => {
+          if (!ref) return;
+          const nextTruncated = truncated
+            ? { ...runState.run.truncated, input: true }
+            : runState.run.truncated;
+          this.update(traceId, runState, {
+            ...runState.run,
+            inputRef: ref,
+            ...(nextTruncated ? { truncated: nextTruncated } : {}),
+          });
         }),
       );
     }
@@ -489,7 +520,7 @@ export class TraceRecorder {
 
     await runState.started;
     const failed = result.error !== undefined;
-    const [outputRef, eventsRef] = await Promise.all([
+    const [outputResult, eventsResult] = await Promise.all([
       result.output === undefined
         ? undefined
         : this.storePayload(runState.run, 'output', result.output),
@@ -502,6 +533,14 @@ export class TraceRecorder {
     const model = result.model ?? current.model;
     const costUsd = result.costUsd ?? this.price(current, model, result.tokens);
     const extra = closeReason ? { ...current.extra, closeReason } : current.extra;
+    const truncated: TruncatedPayloadFlags | undefined =
+      current.truncated || outputResult?.truncated || eventsResult?.truncated
+        ? {
+            ...current.truncated,
+            ...(outputResult?.truncated ? { output: true } : {}),
+            ...(eventsResult?.truncated ? { events: true } : {}),
+          }
+        : undefined;
     this.update(traceId, runState, {
       ...current,
       status: failed ? 'error' : result.cancelled ? 'cancelled' : 'success',
@@ -513,8 +552,9 @@ export class TraceRecorder {
       ...(model ? { model } : {}),
       ...(result.tokens ? { tokens: result.tokens } : {}),
       ...(costUsd !== undefined ? { costUsd } : {}),
-      ...(outputRef ? { outputRef } : {}),
-      ...(eventsRef ? { eventsRef } : {}),
+      ...(outputResult?.ref ? { outputRef: outputResult.ref } : {}),
+      ...(eventsResult?.ref ? { eventsRef: eventsResult.ref } : {}),
+      ...(truncated ? { truncated } : {}),
       ...(failed ? { error: toTraceError(result.error) } : {}),
       ...(extra ? { extra } : {}),
     });
@@ -653,10 +693,14 @@ export class TraceRecorder {
     let tokens: TraceTokens | undefined;
     let costUsd: number | undefined;
     let failed = false;
+    let hasTruncatedPayloads = false;
     for (const { run } of state.runs.values()) {
       if (run.tokens) tokens = addTokens(tokens, run.tokens);
       if (run.costUsd !== undefined) costUsd = (costUsd ?? 0) + run.costUsd;
       if (run.status === 'error') failed = true;
+      if (run.truncated && (run.truncated.input || run.truncated.output || run.truncated.events)) {
+        hasTruncatedPayloads = true;
+      }
     }
     const attributes = state.root ?? {};
 
@@ -677,46 +721,120 @@ export class TraceRecorder {
       ...(costUsd !== undefined ? { costUsd } : {}),
       runCount: state.runs.size,
       ...(root.tags ? { tags: root.tags } : {}),
+      ...(hasTruncatedPayloads ? { hasTruncatedPayloads: true } : {}),
       ...(attributes.remoteParent ? { remoteParent: attributes.remoteParent } : {}),
       ...(root.metadata ? { metadata: root.metadata } : {}),
     };
   }
 
-  /** Stores a payload under the policy; returns its ref, or `undefined` if it was not stored. */
-  private async storePayload(
-    run: TraceRun,
-    kind: PayloadKind,
-    payload: unknown,
-  ): Promise<string | undefined> {
-    const ids = { traceId: run.traceId, runId: run.runId };
-    let value: unknown;
+  /** Redacts `run.extra` before persisting to the structure store; drops it on error. */
+  private redactExtra(
+    traceId: string,
+    runId: string,
+    runType: TraceRunType,
+    runName: string,
+    extra: Record<string, unknown> | undefined,
+  ): Record<string, unknown> | undefined {
+    if (!extra || Object.keys(extra).length === 0) return undefined;
+    if (!this.payloadPolicy.redact) return extra;
     try {
-      value = preparePayload(
-        payload,
-        { kind, ...ids, runType: run.type, runName: run.name },
-        this.payloadPolicy,
-      );
+      const redacted = this.payloadPolicy.redact(extra, {
+        kind: 'extra',
+        traceId,
+        runId,
+        runType,
+        runName,
+      });
+      if (typeof redacted === 'object' && redacted !== null && !Array.isArray(redacted)) {
+        const record = redacted as Record<string, unknown>;
+        return Object.keys(record).length > 0 ? record : undefined;
+      }
+      return undefined;
     } catch (error) {
       this.counters.failedPayloads += 1;
-      this.report(
-        error instanceof PayloadRedactionError
-          ? {
-              kind: 'redact',
-              message: `Dropped ${kind} payload: redaction failed`,
-              error: error.cause,
-              ...ids,
-            }
-          : { kind: 'payload', message: `Could not serialize ${kind} payload`, error, ...ids },
-      );
+      this.report({
+        kind: 'redact',
+        message: 'Dropped extra payload: redaction failed',
+        error,
+        traceId,
+        runId,
+      });
       return undefined;
     }
+  }
 
+  /** Stores a payload under the policy; returns its ref and whether it was truncated. */
+  private async storePayload(
+    run: TraceRun,
+    kind: Exclude<PayloadKind, 'extra'>,
+    payload: unknown,
+  ): Promise<{ ref?: string; truncated: boolean }> {
+    const ids = { traceId: run.traceId, runId: run.runId };
+    const context = { kind, ...ids, runType: run.type, runName: run.name };
+
+    // Redact before blob extraction so content-addressed blobs are never stored unredacted.
+    let redacted = payload;
+    if (this.payloadPolicy.redact) {
+      try {
+        redacted = this.payloadPolicy.redact(payload, context);
+      } catch (error) {
+        this.counters.failedPayloads += 1;
+        this.report({
+          kind: 'redact',
+          message: `Dropped ${kind} payload: redaction failed`,
+          error,
+          ...ids,
+        });
+        return { truncated: false };
+      }
+    }
+
+    let extracted = redacted;
+    const writtenHashes = this.traces.get(run.traceId)?.writtenBlobHashes;
     try {
-      return await this.traceStore.putJsonPayload(payloadPath(run, kind), value);
+      extracted = await extractPayloadBlobs(redacted, {
+        traceId: run.traceId,
+        extractMedia: this.extractMediaBlobs,
+        dedupeParts: this.dedupePayloadParts,
+        minPartBytes: this.minPartBytes,
+        putBlob: (path, blob) => this.traceStore.putJsonPayload(path, blob),
+        writtenHashes,
+      });
+    } catch (error) {
+      this.counters.failedPayloads += 1;
+      this.report({
+        kind: 'payload',
+        message: `Failed to store ${kind} payload blobs`,
+        error,
+        ...ids,
+      });
+      return { truncated: false };
+    }
+
+    let value: unknown;
+    try {
+      value = preparePayload(extracted, context, {
+        maxPayloadBytes: this.payloadPolicy.maxPayloadBytes,
+      });
+    } catch (error) {
+      this.counters.failedPayloads += 1;
+      this.report({
+        kind: 'payload',
+        message: `Could not serialize ${kind} payload`,
+        error,
+        ...ids,
+      });
+      return { truncated: false };
+    }
+
+    const truncated = isTruncatedPayload(value);
+    try {
+      const ref = await this.traceStore.putJsonPayload(payloadPath(run, kind), value);
+      return { ref, truncated };
     } catch (error) {
       this.counters.failedPayloads += 1;
       this.report({ kind: 'payload', message: `Failed to store ${kind} payload`, error, ...ids });
-      return undefined;
+      return { truncated: false };
     }
   }
 

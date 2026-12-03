@@ -1,6 +1,6 @@
 import type { TraceRunType } from './types.js';
 
-export type PayloadKind = 'input' | 'output' | 'events';
+export type PayloadKind = 'input' | 'output' | 'events' | 'extra';
 
 /** What a payload belongs to, handed to {@link PayloadRedactor}s. */
 export type PayloadContext = {

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UnsupportedSchemaVersionError } from '../schema.js';
 import type { PayloadStoreAdapter, StructureStoreAdapter, Trace, TraceRun } from '../types.js';
+import { blobsDirReplicated } from './collect-refs.js';
 import { listPending } from './list-pending.js';
 import { replicateOnce } from './replicate-once.js';
 import { emptyShipperState, shipperStatePath } from './shipper-state.js';
@@ -94,6 +95,48 @@ describe('trace-shipper', () => {
     expect(result).toMatchObject({ uploadedPayloads: 0, uploadedStructure: 0 });
     expect(destinations.traces.size).toBe(0);
     expect(destinations.runs.size).toBe(0);
+  });
+
+  it('defers runs.ndjson and trace.json until _blobs files finish uploading', async () => {
+    const inputRef = 'traces/trace-1/payloads/run-1/input.json';
+    const blobRef = 'traces/trace-1/payloads/_blobs/deadbeef.json';
+    await writePayload(
+      root,
+      'trace-1',
+      'run-1',
+      'input.json',
+      '{"blob":{"$m4trixBlob":"deadbeef"}}',
+    );
+    await writePayload(root, 'trace-1', '_blobs', 'deadbeef.json', '{"$m4trixBlobData":true}');
+    await writeStructure(root, 'trace-1', makeTrace(), [makeRun({ inputRef })]);
+
+    expect(await blobsDirReplicated(root, 'trace-1')).toBe(false);
+    expect(await blobsDirReplicated(root, 'missing-trace')).toBe(true);
+
+    const destinations = createDestinations({ failPayloadsOnce: [blobRef] });
+
+    // First tick: input.json uploads, _blobs/deadbeef.json fails -> structure must stay deferred.
+    const first = await replicateOnce({ root, ...destinations });
+    expect(first).toMatchObject({
+      uploadedPayloads: 1,
+      uploadedStructure: 0,
+      failures: [{ ref: blobRef, message: 'S3 503' }],
+    });
+    expect(destinations.runs.size).toBe(0);
+    expect(destinations.traces.size).toBe(0);
+    expect(await blobsDirReplicated(root, 'trace-1')).toBe(false);
+
+    // Second tick: _blobs/deadbeef.json uploads and is unlinked -> structure ships.
+    const second = await replicateOnce({ root, ...destinations });
+    expect(second).toMatchObject({
+      uploadedPayloads: 1,
+      uploadedStructure: 2,
+      failures: [],
+    });
+    expect(await blobsDirReplicated(root, 'trace-1')).toBe(true);
+    expect(destinations.payloadRefs.sort()).toEqual([blobRef, inputRef]);
+    expect(destinations.runs.has('run-1')).toBe(true);
+    expect(destinations.traces.has('trace-1')).toBe(true);
   });
 
   it('persists structure progress under .shipper/state.json', async () => {

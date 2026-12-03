@@ -58,6 +58,53 @@ export type RemoteParent = {
   sampled: boolean;
 };
 
+/** Marks which payloads on a run exceeded `maxPayloadBytes` and were stored as truncated previews. */
+export type TruncatedPayloadFlags = {
+  input?: boolean;
+  output?: boolean;
+  events?: boolean;
+};
+
+/** Value assigned to a single-value or multi-value tag group on a trace or run. */
+export type LabelValue = string | string[];
+
+/** Editable curation labels stored on a trace or run, keyed by tag group name. */
+export type TraceLabels = Record<string, LabelValue>;
+
+/**
+ * Filter on a tag group: a string matches that value, an array matches every listed value, and
+ * `null` matches traces/runs that have no explicit label in that group.
+ */
+export type LabelFilterValue = string | string[] | null;
+
+/** Label filter map keyed by tag group name; entries combine with AND. */
+export type LabelFilter = Record<string, LabelFilterValue>;
+
+/** Per-project definition of a structured tag group (e.g. `pii`, `quality`, `split`, `issue`). */
+export type TagGroupDefinition = {
+  name: string;
+  /** Allowed values; an empty array allows any non-empty string value. */
+  values: string[];
+  /** Whether a trace/run may carry several values from this group at once. */
+  multiple?: boolean;
+  /** Implicit value when no explicit label has been set (e.g. `'unreviewed'` for `pii`). */
+  defaultValue?: string;
+  description?: string;
+  /** True for system-managed groups such as `pii` that cannot be removed. */
+  builtIn?: boolean;
+};
+
+/** Versioned tag group configuration stored per project. */
+export type ProjectTagGroupsConfig = {
+  schemaVersion: 1;
+  projectId: string;
+  /** Monotonic revision counter bumped on each update. */
+  version: number;
+  updatedAt: string;
+  updatedBy?: string;
+  groups: TagGroupDefinition[];
+};
+
 export type TraceRun = {
   schemaVersion: 1;
   /** Package and version that wrote this run (e.g. `@m4trix/tracing@0.12.2`); for debugging only. */
@@ -84,6 +131,8 @@ export type TraceRun = {
   outputRef?: string;
   /** JSON array of {@link TraceEvent}s recorded on the run. */
   eventsRef?: string;
+  /** Present when any payload on this run was truncated above `maxPayloadBytes`. */
+  truncated?: TruncatedPayloadFlags;
   metadata?: TraceMetadata;
   annotation?: TraceAnnotation;
   extra?: Record<string, unknown>;
@@ -109,6 +158,10 @@ export type Trace = {
   runCount: number;
   /** Tags of the root run. */
   tags?: string[];
+  /** True when any run in this trace had an input, output, or events payload truncated. */
+  hasTruncatedPayloads?: boolean;
+  /** True when pinned to outlive retention / DynamoDB TTL / S3 lifecycle rules. */
+  keep?: boolean;
   remoteParent?: RemoteParent;
   metadata?: TraceMetadata;
   annotation?: TraceAnnotation;
@@ -134,6 +187,12 @@ export type ListTracesQuery = {
   status?: Trace['status'];
   /** Only traces carrying every one of these tags. */
   tags?: string[];
+  /** Filter by curation labels in `annotation.labels` (use `null` for "no label in group"). */
+  labels?: LabelFilter;
+  /** When set, filters to traces with or without truncated payloads. */
+  hasTruncatedPayloads?: boolean;
+  /** When set, filters to traces pinned/unpinned via the `keep` flag. */
+  keep?: boolean;
   /** Only traces at least this slow. */
   minLatencyMs?: number;
   /** Only traces costing at least this much. */
@@ -152,6 +211,9 @@ export type StructureStoreAdapter = {
   listTraces(query?: ListTracesQuery): Promise<ListTracesResult>;
   patchTraceAnnotation(input: PatchTraceAnnotationInput): Promise<Trace | null>;
   patchRunAnnotation(input: PatchRunAnnotationInput): Promise<TraceRun | null>;
+  getProjectTagGroups?(projectId: string): Promise<ProjectTagGroupsConfig | null>;
+  putProjectTagGroups?(config: ProjectTagGroupsConfig): Promise<ProjectTagGroupsConfig>;
+  setTraceKeep?(input: { traceId: string; keep: boolean }): Promise<Trace | null>;
 };
 
 export type PayloadStoreAdapter = {
@@ -159,6 +221,8 @@ export type PayloadStoreAdapter = {
   getJson<T = unknown>(ref: string): Promise<T>;
   putStream?(path: string, body: AsyncIterable<Uint8Array> | Iterable<Uint8Array>): Promise<string>;
   getStream?(ref: string): Promise<ReadableStream<Uint8Array>>;
+  /** Marks or clears a lifecycle-exemption keep tag on a stored payload (e.g. S3 object tag). */
+  setKeepTag?(ref: string, keep: boolean): Promise<void>;
 };
 
 export type TraceRunNode = TraceRun & {

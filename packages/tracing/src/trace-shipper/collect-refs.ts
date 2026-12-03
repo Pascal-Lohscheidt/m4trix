@@ -1,4 +1,5 @@
-import { access, readFile } from 'node:fs/promises';
+import type { Dirent } from 'node:fs';
+import { access, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { upcastRun } from '../schema.js';
 import type { TraceRun } from '../types.js';
@@ -38,4 +39,30 @@ export async function payloadRefsReplicated(root: string, refs: string[]): Promi
     }
   }
   return true;
+}
+
+/**
+ * Content-addressed blobs referenced inside payloads live under `traces/<traceId>/payloads/_blobs`.
+ * They are replicated once no local files remain in that directory.
+ */
+export async function blobsDirReplicated(root: string, traceId: string): Promise<boolean> {
+  const blobsDir = join(root, 'traces', traceId, 'payloads', '_blobs');
+  toRef(root, blobsDir); // throws if traceId escapes the root
+  return !(await containsLocalFiles(blobsDir));
+}
+
+async function containsLocalFiles(dir: string): Promise<boolean> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false;
+    throw error;
+  }
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) return true;
+    if (await containsLocalFiles(join(dir, entry.name))) return true;
+  }
+  return false;
 }

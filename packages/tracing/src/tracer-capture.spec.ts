@@ -117,6 +117,69 @@ describe('Tracer model calls', () => {
 
     expect(structure.run('llm')).toMatchObject({ timeToFirstTokenMs: 250, latencyMs: 750 });
   });
+
+  it('strips AbortSignal and duplicate options.tools from extraParams without mutating caller input', async () => {
+    const { tracer, structure } = setup();
+    const controller = new AbortController();
+    const tools = [{ name: 'search', description: 'search docs' }];
+
+    const chatExtraParams = {
+      signal: controller.signal,
+      invocation_params: {
+        model: 'claude-sonnet-4-5',
+        toolConfig: { tools: [{ toolSpec: tools[0] }] },
+      },
+      options: {
+        signal: controller.signal,
+        tools,
+        timeout: 5_000,
+      },
+    };
+    const llmExtraParams = {
+      signal: controller.signal,
+      invocation_params: { model: 'gpt-4o', tools },
+      options: { signal: controller.signal, tools },
+    };
+    const keepToolsExtraParams = {
+      invocation_params: { model: 'gpt-4o' },
+      options: { tools },
+    };
+    const signalOnlyExtraParams = {
+      signal: controller.signal,
+    };
+
+    await tracer.handleChatModelStart({}, [[]], 'chat-1', undefined, chatExtraParams);
+    await tracer.handleLLMEnd(chatResult(1, 1), 'chat-1');
+    await tracer.handleLLMStart({}, ['hi'], 'llm-1', undefined, llmExtraParams);
+    await tracer.handleLLMEnd(chatResult(1, 1), 'llm-1');
+    await tracer.handleChatModelStart({}, [[]], 'chat-2', undefined, keepToolsExtraParams);
+    await tracer.handleLLMEnd(chatResult(1, 1), 'chat-2');
+    await tracer.handleLLMStart({}, ['hi'], 'llm-2', undefined, signalOnlyExtraParams);
+    await tracer.handleLLMEnd(chatResult(1, 1), 'llm-2');
+    await tracer.flush();
+
+    expect(structure.run('chat-1')?.extra?.extraParams).toEqual({
+      invocation_params: {
+        model: 'claude-sonnet-4-5',
+        toolConfig: { tools: [{ toolSpec: tools[0] }] },
+      },
+      options: { timeout: 5_000 },
+    });
+    expect(structure.run('llm-1')?.extra?.extraParams).toEqual({
+      invocation_params: { model: 'gpt-4o', tools },
+    });
+    expect(structure.run('chat-2')?.extra?.extraParams).toEqual({
+      invocation_params: { model: 'gpt-4o' },
+      options: { tools },
+    });
+    expect(structure.run('llm-2')?.extra?.extraParams).toBeUndefined();
+
+    // Caller inputs were never mutated.
+    expect(chatExtraParams.signal).toBe(controller.signal);
+    expect(chatExtraParams.options.signal).toBe(controller.signal);
+    expect(chatExtraParams.options.tools).toBe(tools);
+    expect(llmExtraParams.options.tools).toBe(tools);
+  });
 });
 
 describe('Tracer events', () => {
