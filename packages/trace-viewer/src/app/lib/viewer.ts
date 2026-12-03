@@ -1,4 +1,11 @@
-import type { RunNode, TraceFilters, TraceRow } from '../types';
+import {
+  type RunNode,
+  type TagGroupDefinition,
+  type TraceFilters,
+  type TraceRow,
+  UNLABELED_FILTER_VALUE,
+} from '../types';
+import { effectiveAnnotationLabel, labelValueToArray, readAnnotationLabels } from './curation';
 
 export function cx(...classes: Array<string | false | null | undefined>): string {
   return classes.filter(Boolean).join(' ');
@@ -61,11 +68,30 @@ export function uniqueSorted(values: string[]): string[] {
   return [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b));
 }
 
-export function matchesTraceFilters(trace: TraceRow, filters: TraceFilters): boolean {
+export function matchesTraceFilters(
+  trace: TraceRow,
+  filters: TraceFilters,
+  tagGroups?: readonly TagGroupDefinition[],
+): boolean {
   const query = filters.query.trim().toLowerCase();
   if (filters.env && getTraceEnv(trace) !== filters.env) return false;
   if (filters.status && trace.status !== filters.status) return false;
   if (filters.projectId && trace.projectId !== filters.projectId) return false;
+  if (filters.onlyTruncated && !trace.hasTruncatedPayloads) return false;
+  if (filters.onlyKept && !trace.keep) return false;
+
+  if (filters.labelGroup && filters.labelValue) {
+    const group = filters.labelGroup.trim();
+    if (filters.labelValue === UNLABELED_FILTER_VALUE) {
+      const explicitLabels = readAnnotationLabels(trace.annotation);
+      if (explicitLabels[group] !== undefined) return false;
+    } else {
+      const effective = effectiveAnnotationLabel(trace.annotation, group, tagGroups);
+      const values = labelValueToArray(effective);
+      if (!values.includes(filters.labelValue)) return false;
+    }
+  }
+
   if (!query) return true;
 
   return [trace.name, trace.traceId, trace.projectId, getTraceEnv(trace)]

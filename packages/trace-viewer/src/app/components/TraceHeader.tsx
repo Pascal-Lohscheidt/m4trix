@@ -1,13 +1,17 @@
+import { PushPinIcon, WarningIcon } from '@phosphor-icons/react';
+import { type ReactNode, useCallback, useRef, useState } from 'react';
+import { client } from '../api/client';
+import { loadSavedAuthor } from '../lib/curation';
+import { useReveal } from '../lib/motion';
 import { type CoverageReport, formatCoveragePercent } from '../lib/payload-mapper/coverage';
 import type { ProfileAggregates } from '../lib/trace-profiles/types';
-import { useRef } from 'react';
-import { useReveal } from '../lib/motion';
 import { cx, formatTimestamp, getTraceEnv, statusDotClass, statusTextClass } from '../lib/viewer';
 import { useMapperDialog } from '../state/mapper-dialog-context';
 import { useViewerSettings } from '../state/viewer-settings-context';
+import type { TagGroupDefinition, TraceRow } from '../types';
+import { LabelBar } from './LabelBar';
 import { CoverageBar, coverageCounts, coverageTone } from './mapper/CoverageSummary';
 import { Segmented } from './ui/Segmented';
-import type { TraceRow } from '../types';
 
 type TraceHeaderProps = {
   trace: TraceRow;
@@ -19,6 +23,8 @@ type TraceHeaderProps = {
   showTracePayloadControls: boolean;
   /** Custom profile coverage over this trace's loaded payloads. */
   customCoverage?: { profileId: string; report: CoverageReport } | null;
+  tagGroups: readonly TagGroupDefinition[];
+  onTraceUpdated: () => void | Promise<void>;
 };
 
 export function TraceHeader({
@@ -29,13 +35,37 @@ export function TraceHeader({
   onLoadTracePayloads,
   showTracePayloadControls,
   customCoverage,
-}: TraceHeaderProps): React.ReactNode {
+  tagGroups,
+  onTraceUpdated,
+}: TraceHeaderProps): ReactNode {
   const { profileTabs, settings, setActiveProfileId, autoLoad } = useViewerSettings();
   const mapper = useMapperDialog();
   const activeProfileId = settings.activeTraceProfileId;
   const env = getTraceEnv(trace);
   const headerRef = useRef<HTMLElement>(null);
   useReveal(headerRef, trace.traceId, { distance: 12, staggerMs: 60 });
+
+  const [keepBusy, setKeepBusy] = useState(false);
+  const [keepErr, setKeepErr] = useState<string | null>(null);
+
+  const handleToggleKeep = useCallback(async () => {
+    setKeepBusy(true);
+    setKeepErr(null);
+    try {
+      const author = loadSavedAuthor().trim() || undefined;
+      await client.traces.setKeep.mutate({
+        traceId: trace.traceId,
+        keep: !trace.keep,
+        ...(author ? { author } : {}),
+      });
+      await onTraceUpdated();
+    } catch (e) {
+      setKeepErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setKeepBusy(false);
+    }
+  }, [onTraceUpdated, trace.keep, trace.traceId]);
+
   const showAggregateRow =
     showTracePayloadControls &&
     (aggregates.pendingReason != null ||
@@ -80,13 +110,46 @@ export function TraceHeader({
                 {env}
               </span>
             )}
+            {trace.hasTruncatedPayloads && (
+              <span
+                title="One or more payloads in this trace were truncated above maxPayloadBytes and cannot be exported."
+                className="inline-flex items-center gap-1 rounded-full bg-amber-400/15 px-2.5 py-0.5 text-xs font-medium text-amber-200 ring-1 ring-amber-300/30 ring-inset"
+              >
+                <WarningIcon aria-hidden="true" weight="fill" className="h-3 w-3 text-amber-300" />
+                Truncated
+              </span>
+            )}
           </div>
-          <h1
-            data-reveal
-            className="mt-1.5 truncate text-[clamp(1.6rem,2.6vw,2.4rem)] leading-tight font-semibold tracking-[-0.025em] text-zinc-50"
-          >
-            {trace.name || trace.traceId}
-          </h1>
+          <div data-reveal className="mt-1.5 flex items-center gap-3">
+            <h1 className="min-w-0 truncate text-[clamp(1.5rem,2.4vw,2.2rem)] leading-tight font-semibold tracking-[-0.025em] text-zinc-50">
+              {trace.name || trace.traceId}
+            </h1>
+            <button
+              type="button"
+              disabled={keepBusy}
+              aria-pressed={Boolean(trace.keep)}
+              onClick={() => void handleToggleKeep()}
+              title={
+                trace.keep
+                  ? 'Pinned — protected from retention cleanup. Click to unpin.'
+                  : 'Pin this trace to outlive retention / lifecycle rules.'
+              }
+              className={cx(
+                'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium whitespace-nowrap transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] disabled:cursor-wait disabled:opacity-60',
+                trace.keep
+                  ? 'border-amber-300/45 bg-amber-400/18 text-amber-100 shadow-[inset_0_1px_0_rgb(255_255_255_/_0.18),0_4px_14px_-4px_rgb(251_191_36_/_0.35)] hover:bg-amber-400/24'
+                  : 'glass-chip border-white/10 text-zinc-300 hover:border-white/20 hover:text-zinc-50',
+              )}
+            >
+              <PushPinIcon
+                aria-hidden="true"
+                weight={trace.keep ? 'fill' : 'bold'}
+                className={cx('h-3.5 w-3.5', trace.keep ? 'text-amber-300' : 'text-zinc-400')}
+              />
+              <span>{trace.keep ? 'Kept' : 'Keep'}</span>
+            </button>
+          </div>
+          {keepErr && <div className="mt-1 text-xs text-rose-300">{keepErr}</div>}
         </div>
         <div className="flex shrink-0 flex-col items-end gap-2">
           <Segmented
@@ -150,8 +213,18 @@ export function TraceHeader({
         </div>
       </div>
 
+      <div className="mt-3">
+        <LabelBar
+          traceId={trace.traceId}
+          annotation={trace.annotation}
+          tagGroups={tagGroups}
+          onUpdated={onTraceUpdated}
+          compact
+        />
+      </div>
+
       {showAggregateRow && (
-        <div className="mt-4 flex flex-wrap items-stretch gap-2">
+        <div className="mt-3 flex flex-wrap items-stretch gap-2">
           {aggregates.pendingReason === 'missing_trace_payloads' &&
             missingTracePayloadCount > 0 && (
               <div className="glass flex items-center gap-3 rounded-2xl px-4 py-2.5">

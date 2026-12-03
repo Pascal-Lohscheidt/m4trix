@@ -4,18 +4,20 @@ import {
   CoinsIcon,
   CurrencyCircleDollarIcon,
   LinkSimpleIcon,
+  WarningIcon,
   WrenchIcon,
 } from '@phosphor-icons/react';
 import { type ReactNode, useRef, useState } from 'react';
+import { formatTruncatedParts, isTruncatedRun } from '../lib/curation';
 import { buildMatchContext, nodeDisplayEffect } from '../lib/filter-groups';
+import { useReveal } from '../lib/motion';
 import {
   formatSubtreeCostSuffix,
   formatSubtreeRollupTitle,
   formatSubtreeTokenCount,
-  subtreeRollupTotalTokens,
   type RunSubtreeRollup,
+  subtreeRollupTotalTokens,
 } from '../lib/trace-profiles/langgraph/aggregates';
-import { useReveal } from '../lib/motion';
 import { cx, formatLatency, statusDotClass, statusTextClass } from '../lib/viewer';
 import { type RunKind, runBar, runKind, type TraceTimeline } from '../lib/waterfall';
 import { useFilterGroups } from '../state/filter-groups-context';
@@ -282,6 +284,19 @@ export function RunTree(props: RunTreeProps): ReactNode {
             {node.status !== 'success' && (
               <span className={cx('ml-1.5 shrink-0 text-xs', statusTextClass(node.status))}>
                 {node.status}
+              </span>
+            )}
+            {isTruncatedRun(node) && (
+              <span
+                title={`Truncated payload: ${formatTruncatedParts(node.truncated)}`}
+                className="ml-2 inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-400/15 px-2 py-0.5 text-[10px] font-medium text-amber-200 ring-1 ring-amber-300/30 ring-inset"
+              >
+                <WarningIcon
+                  aria-hidden="true"
+                  weight="fill"
+                  className="h-2.5 w-2.5 text-amber-300"
+                />
+                Truncated
               </span>
             )}
             {subtreeRollup?.hasUsage ? (

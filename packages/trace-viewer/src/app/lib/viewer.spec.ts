@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { formatLatency, formatTimestamp, statusDotClass, statusTextClass } from './viewer';
+import { DEFAULT_TRACE_FILTERS, type TraceRow, UNLABELED_FILTER_VALUE } from '../types';
+import {
+  formatLatency,
+  formatTimestamp,
+  matchesTraceFilters,
+  statusDotClass,
+  statusTextClass,
+} from './viewer';
 
 describe('formatTimestamp', () => {
   it('formats parseable ISO timestamps', () => {
@@ -48,5 +55,67 @@ describe('status classes', () => {
     expect(statusTextClass('cancelled')).toContain('zinc');
     expect(statusDotClass('cancelled')).toContain('bg-zinc-');
     expect(statusDotClass('cancelled')).not.toContain('shadow');
+  });
+});
+
+describe('matchesTraceFilters', () => {
+  const baseTrace: TraceRow = {
+    traceId: 'trace-1',
+    name: 'chat-agent',
+    status: 'success',
+    startTime: '2026-06-17T09:30:05.000Z',
+    runCount: 3,
+    projectId: 'proj-a',
+  };
+
+  it('filters by effective pii: unreviewed when no explicit label is set', () => {
+    const unreviewed = { ...baseTrace };
+    const approved: TraceRow = {
+      ...baseTrace,
+      annotation: { labels: { pii: 'freeOfPII' } },
+    };
+
+    const filter = { ...DEFAULT_TRACE_FILTERS, labelGroup: 'pii', labelValue: 'unreviewed' };
+    expect(matchesTraceFilters(unreviewed, filter)).toBe(true);
+    expect(matchesTraceFilters(approved, filter)).toBe(false);
+  });
+
+  it('filters by Unlabeled in a custom group and by multi-value labels', () => {
+    const unlabeled = { ...baseTrace };
+    const labeled: TraceRow = {
+      ...baseTrace,
+      annotation: { labels: { quality: 'good', issue: ['hallucination', 'wrong_tool'] } },
+    };
+
+    const unlabeledFilter = {
+      ...DEFAULT_TRACE_FILTERS,
+      labelGroup: 'quality',
+      labelValue: UNLABELED_FILTER_VALUE,
+    };
+    expect(matchesTraceFilters(unlabeled, unlabeledFilter)).toBe(true);
+    expect(matchesTraceFilters(labeled, unlabeledFilter)).toBe(false);
+
+    const multiFilter = {
+      ...DEFAULT_TRACE_FILTERS,
+      labelGroup: 'issue',
+      labelValue: 'wrong_tool',
+    };
+    expect(matchesTraceFilters(labeled, multiFilter)).toBe(true);
+    expect(matchesTraceFilters(unlabeled, multiFilter)).toBe(false);
+  });
+
+  it('filters by onlyTruncated and onlyKept flags', () => {
+    const plain = { ...baseTrace };
+    const truncated = { ...baseTrace, hasTruncatedPayloads: true };
+    const kept = { ...baseTrace, keep: true };
+
+    expect(matchesTraceFilters(plain, { ...DEFAULT_TRACE_FILTERS, onlyTruncated: true })).toBe(
+      false,
+    );
+    expect(matchesTraceFilters(truncated, { ...DEFAULT_TRACE_FILTERS, onlyTruncated: true })).toBe(
+      true,
+    );
+    expect(matchesTraceFilters(plain, { ...DEFAULT_TRACE_FILTERS, onlyKept: true })).toBe(false);
+    expect(matchesTraceFilters(kept, { ...DEFAULT_TRACE_FILTERS, onlyKept: true })).toBe(true);
   });
 });

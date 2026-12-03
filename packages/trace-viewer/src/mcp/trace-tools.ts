@@ -1,4 +1,26 @@
-import type { Trace, TraceRecord, TraceRun, TraceViewerApi } from '@m4trix/tracing';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import {
+  type CorrectedToolCall,
+  type DatasetExportFormat,
+  DatasetExportGuardError,
+  effectiveRunLabels,
+  exportDataset,
+  type LabelFilter,
+  type LabelValue,
+  type ModelCall,
+  matchesLabelFilter,
+  type ProjectTagGroupsConfig,
+  readAnnotationHistory,
+  readCorrection,
+  readLabels,
+  type TagGroupDefinition,
+  type Trace,
+  type TraceLabels,
+  type TraceRecord,
+  type TraceRun,
+  type TraceViewerApi,
+} from '@m4trix/tracing';
 import { analyzeTrace } from './analyze';
 import { extractMessageSequences, formatMessages } from './conversation';
 import { diffJson, formatJsonChanges } from './diff';
@@ -43,6 +65,12 @@ import {
 import { DEFAULT_HIDE_PATTERN, renderTreeOutline } from './tree-outline';
 
 const MAX_AUTO_LOAD_TRACES = 20;
+/**
+ * Character budget for inline `export_dataset` responses, kept below the MCP server's
+ * 60k response cap so JSONL is never silently truncated mid-line.
+ */
+const MAX_INLINE_EXPORT_CHARS = 50_000;
+const PII_APPROVAL_VALUES = new Set(['freeOfPII', 'redacted']);
 
 function compileUserRegex(pattern: string, label: string, flags = 'i'): RegExp {
   try {
@@ -132,18 +160,83 @@ export type AnnotateInput = {
   merge?: boolean;
 };
 
+export type LabelRecordInput = {
+  traceId: string;
+  runId?: string;
+  group: string;
+  value: LabelValue | null;
+  author?: string;
+  note?: string;
+};
+
+export type AddCorrectionToolInput = {
+  traceId: string;
+  runId: string;
+  text?: string;
+  toolCalls?: CorrectedToolCall[];
+  stopReason?: string;
+  author: string;
+  note?: string;
+};
+
+export type GetModelCallInput = {
+  traceId: string;
+  runId: string;
+  includeToolOutputs?: boolean;
+};
+
+export type ExportDatasetToolInput = {
+  traceIds?: string[];
+  projectId?: string;
+  labels?: LabelFilter;
+  limit?: number;
+  format: DatasetExportFormat;
+  useCorrection?: boolean;
+  skipIneligible?: boolean;
+  /** Write JSONL to this path and manifest to `<outputPath>.manifest.json` instead of returning inline. */
+  outputPath?: string;
+};
+
+export type TraceToolsOptions = {
+  index?: PayloadIndexOptions;
+  /**
+   * Allow MCP `label_record` to set `pii` to export-approved values (`freeOfPII` / `redacted`).
+   * Defaults to `false` to prevent automated self-approval of PII without human review.
+   */
+  allowPiiApproval?: boolean;
+};
+
+export type GetTagGroupsInput = {
+  projectId?: string;
+};
+
+export type PutTagGroupsInput = {
+  projectId?: string;
+  groups: TagGroupDefinition[];
+  updatedBy?: string;
+};
+
+export type SetTraceKeepToolInput = {
+  traceId: string;
+  keep: boolean;
+  author?: string;
+  note?: string;
+};
+
 /**
  * Implementation behind the MCP tools. Every method returns plain text sized for an agent's
  * context window and throws `TraceToolError` for user-correctable problems.
  */
 export class TraceTools {
   readonly index: PayloadIndex;
+  private readonly allowPiiApproval: boolean;
 
   constructor(
     private readonly api: TraceViewerApi,
-    options: { index?: PayloadIndexOptions } = {},
+    options: TraceToolsOptions = {},
   ) {
     this.index = new PayloadIndex(api, options.index);
+    this.allowPiiApproval = options.allowPiiApproval ?? false;
   }
 
   async listTraces(input: ListTracesInput): Promise<string> {
@@ -159,6 +252,8 @@ export class TraceTools {
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
         ...(input.userId ? { userId: input.userId } : {}),
         ...(input.tags?.length ? { tags: input.tags } : {}),
+        ...(input.labels ? { labels: input.labels } : {}),
+        ...(input.truncated !== undefined ? { hasTruncatedPayloads: input.truncated } : {}),
         ...(input.since ? { startAfter: input.since } : {}),
         ...(input.until ? { startBefore: input.until } : {}),
       },
@@ -253,7 +348,7 @@ export class TraceTools {
       const forest = buildRunForest(record);
       const lines: string[] = [];
       walkForest(forest, (node) => {
-        if (!runMatchesFilter(node, input, namePattern)) return;
+        if (!runMatchesFilter(node, input, namePattern, record.trace.annotation)) return;
         total += 1;
         if (shown >= limit) return;
         shown += 1;
@@ -282,6 +377,15 @@ export class TraceTools {
     const forest = buildRunForest(record);
     const node = forest.byId.get(run.runId) as RunTreeNode;
 
+    const labels = effectiveRunLabels(record.trace.annotation, run.annotation);
+    const correction = readCorrection(run.annotation);
+    const history = readAnnotationHistory(run.annotation);
+    const truncatedParts = [
+      run.truncated?.input ? 'input' : '',
+      run.truncated?.output ? 'output' : '',
+      run.truncated?.events ? 'events' : '',
+    ].filter(Boolean);
+
     const lines = [
       formatRunLabel(run, { errorChars: 0 }),
       `runId: ${run.runId}`,
@@ -293,7 +397,15 @@ export class TraceTools {
       run.tokens ? `tokens: ${formatTokens(run.tokens)}` : '',
       run.costUsd !== undefined ? `cost: $${run.costUsd}` : '',
       run.error ? `error: ${run.error.type ? `${run.error.type}: ` : ''}${run.error.message}` : '',
+      truncatedParts.length > 0 ? `truncated: ${truncatedParts.join(', ')}` : '',
       run.tags?.length ? `tags: ${run.tags.join(', ')}` : '',
+      Object.keys(labels).length > 0 ? `labels: ${formatLabels(labels)}` : '',
+      correction
+        ? `correction: by ${correction.author} at ${correction.createdAt} (${correction.outputRef})${correction.note ? ` — ${correction.note}` : ''}`
+        : '',
+      history.length > 0
+        ? `history: ${history.length} ${history.length === 1 ? 'entry' : 'entries'}`
+        : '',
       run.metadata ? `metadata: ${formatMetadata(run.metadata, 50)}` : '',
       run.annotation ? `annotation: ${truncate(safeStringify(run.annotation), 1000)}` : '',
       run.extra ? `extra: ${truncate(safeStringify(run.extra), 600)}` : '',
@@ -550,6 +662,258 @@ export class TraceTools {
     return `Annotated trace ${updated.traceId} (${updated.name}): ${safeStringify(updated.annotation ?? {})}`;
   }
 
+  async labelRecord(input: LabelRecordInput): Promise<string> {
+    if (input.group.trim() === 'pii' && !this.allowPiiApproval && input.value !== null) {
+      const candidates = Array.isArray(input.value) ? input.value : [input.value];
+      const disallowed = candidates
+        .map((val) => val.trim())
+        .filter((val) => PII_APPROVAL_VALUES.has(val));
+      if (disallowed.length > 0) {
+        throw new TraceToolError(
+          `Approving pii (${disallowed.join(', ')}) via MCP is disabled by default and requires human review (or starting the MCP server with allowPiiApproval: true). You can still mark records as "containsPII" or "unreviewed".`,
+        );
+      }
+    }
+    const record = await resolveTrace(this.api, input.traceId);
+    const run = input.runId ? resolveRun(record, input.runId) : undefined;
+    let updated: TraceLabels | null;
+    try {
+      updated = await this.api.label({
+        traceId: record.trace.traceId,
+        ...(run ? { runId: run.runId } : {}),
+        group: input.group,
+        value: input.value,
+        ...(input.author !== undefined ? { author: input.author } : {}),
+        ...(input.note !== undefined ? { note: input.note } : {}),
+      });
+    } catch (error) {
+      throw new TraceToolError(error instanceof Error ? error.message : String(error));
+    }
+    if (!updated) {
+      throw new TraceToolError(
+        run
+          ? `Run ${run.runId} could not be labeled.`
+          : `Trace ${record.trace.traceId} could not be labeled.`,
+      );
+    }
+    const target = run
+      ? `run ${run.runId} (${run.name})`
+      : `trace ${record.trace.traceId} (${record.trace.name})`;
+    return `Labeled ${target}: ${formatLabels(updated) || '(no labels)'}`;
+  }
+
+  async addCorrection(input: AddCorrectionToolInput): Promise<string> {
+    if (
+      input.text === undefined &&
+      input.toolCalls === undefined &&
+      input.stopReason === undefined
+    ) {
+      throw new TraceToolError('Provide at least one of text, toolCalls, or stopReason.');
+    }
+    const record = await resolveTrace(this.api, input.traceId);
+    const run = resolveRun(record, input.runId);
+    let correction: Awaited<ReturnType<TraceViewerApi['addCorrection']>>;
+    try {
+      correction = await this.api.addCorrection({
+        traceId: record.trace.traceId,
+        runId: run.runId,
+        output: {
+          ...(input.text !== undefined ? { text: input.text } : {}),
+          ...(input.toolCalls !== undefined ? { toolCalls: input.toolCalls } : {}),
+          ...(input.stopReason !== undefined ? { stopReason: input.stopReason } : {}),
+        },
+        author: input.author,
+        ...(input.note !== undefined ? { note: input.note } : {}),
+      });
+    } catch (error) {
+      throw new TraceToolError(error instanceof Error ? error.message : String(error));
+    }
+    if (!correction) {
+      throw new TraceToolError(`Correction could not be saved on run ${run.runId}.`);
+    }
+    const noteText = correction.note ? ` — ${correction.note}` : '';
+    return `Saved correction on run ${run.runId} (${run.name}) in trace ${record.trace.traceId} by ${correction.author} (${correction.outputRef})${noteText}. pii label reset to unreviewed.`;
+  }
+
+  async getModelCall(input: GetModelCallInput): Promise<string> {
+    const record = await resolveTrace(this.api, input.traceId);
+    const run = resolveRun(record, input.runId);
+    const call = await this.api.getModelCall(record.trace.traceId, run.runId, {
+      ...(input.includeToolOutputs !== undefined
+        ? { includeToolOutputs: input.includeToolOutputs }
+        : {}),
+    });
+    if (!call) {
+      throw new TraceToolError(
+        `Run ${run.runId} (${run.name}, type=${run.type}) is not a model call run (expected llm or chat_model).`,
+      );
+    }
+    const labelsText = formatLabels(call.labels);
+    const summary = [
+      `model_call ${call.provider ? `${call.provider}/` : ''}${call.model || '(unknown model)'} [${shortId(call.sourceRunId)}]${call.truncated ? '  [truncated]' : ''}`,
+      `traceId: ${call.sourceTraceId}  runId: ${call.sourceRunId}`,
+      `systemPromptHash: ${call.systemPromptHash}  inputHash: ${call.inputHash}`,
+      `messages: ${call.messages.length}  tools: ${call.tools.length}  toolResults: ${call.toolResults.length}  usage: ${call.usage.input}/${call.usage.output}`,
+      labelsText ? `labels: ${labelsText}` : '',
+      call.correction
+        ? `correction: by ${call.correction.author} at ${call.correction.createdAt} (${call.correction.outputRef})`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    return `${summary}\n\n${safeStringify(call, 2)}`;
+  }
+
+  async exportDataset(input: ExportDatasetToolInput): Promise<string> {
+    const limit = input.limit ?? 200;
+    let traceIds: string[];
+    if (input.traceIds && input.traceIds.length > 0) {
+      const seen = new Set<string>();
+      traceIds = [];
+      for (const ref of input.traceIds) {
+        const record = await resolveTrace(this.api, ref);
+        if (seen.has(record.trace.traceId)) continue;
+        seen.add(record.trace.traceId);
+        traceIds.push(record.trace.traceId);
+      }
+    } else {
+      traceIds = [];
+      await scanTraces(
+        this.api,
+        {
+          ...(input.projectId ? { projectId: input.projectId } : {}),
+          ...(input.labels ? { labels: input.labels } : {}),
+        },
+        (trace) => {
+          if (input.labels && !matchesLabelFilter(readLabels(trace.annotation), input.labels)) {
+            return true;
+          }
+          traceIds.push(trace.traceId);
+          return traceIds.length < limit;
+        },
+      );
+    }
+
+    const calls: ModelCall[] = [];
+    for (const traceId of traceIds) {
+      const traceCalls = await this.api.getModelCallsForTrace(traceId, {
+        includeToolOutputs: true,
+      });
+      calls.push(...traceCalls);
+    }
+
+    const filter = input.traceIds?.length
+      ? { traceIds }
+      : {
+          ...(input.projectId ? { projectId: input.projectId } : {}),
+          ...(input.labels ? { labels: input.labels } : {}),
+        };
+
+    let result: ReturnType<typeof exportDataset>;
+    try {
+      result = exportDataset(calls, {
+        format: input.format,
+        ...(Object.keys(filter).length > 0 ? { filter } : {}),
+        useCorrection: input.useCorrection,
+        skipIneligible: input.skipIneligible,
+      });
+    } catch (error) {
+      if (error instanceof DatasetExportGuardError) {
+        const details = error.rejections
+          .slice(0, 10)
+          .map(
+            (item) =>
+              `- trace ${shortId(item.sourceTraceId)} run ${item.sourceRunId}: ${item.reasons.join(', ')}`,
+          );
+        const more = error.rejections.length > 10 ? `\n… ${error.rejections.length - 10} more` : '';
+        throw new TraceToolError(
+          `${error.message}\n${details.join('\n')}${more}\nPass skipIneligible: true to omit ineligible calls, or fix their pii/correction status first.`,
+        );
+      }
+      throw error;
+    }
+
+    const { manifest } = result;
+    const header = [
+      `Exported ${plural(manifest.recordCount, 'record')} (${manifest.format}) from ${plural(manifest.traceIds.length, 'trace')}${manifest.skippedCount > 0 ? `, skipped ${manifest.skippedCount}` : ''}`,
+      `exportedAt: ${manifest.exportedAt}  sha256: ${manifest.sha256}`,
+    ];
+    if (manifest.skipped.length > 0) {
+      header.push(
+        'skipped:',
+        ...manifest.skipped
+          .slice(0, 10)
+          .map(
+            (item) =>
+              `- trace ${shortId(item.sourceTraceId)} run ${item.sourceRunId}: ${item.reasons.join(', ')}`,
+          ),
+      );
+      if (manifest.skipped.length > 10) header.push(`… ${manifest.skipped.length - 10} more`);
+    }
+
+    if (input.outputPath !== undefined) {
+      const trimmedPath = input.outputPath.trim();
+      if (!trimmedPath) {
+        throw new TraceToolError('outputPath must not be empty.');
+      }
+      const resolvedOutputPath = resolve(trimmedPath);
+      const manifestPath = `${resolvedOutputPath}.manifest.json`;
+      try {
+        await mkdir(dirname(resolvedOutputPath), { recursive: true });
+        await writeFile(resolvedOutputPath, result.jsonl, 'utf-8');
+        await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf-8');
+      } catch (error) {
+        throw new TraceToolError(
+          `Failed to write dataset to "${resolvedOutputPath}": ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      return [
+        ...header,
+        `outputPath: ${resolvedOutputPath}`,
+        `manifestPath: ${manifestPath}`,
+        ...(manifest.filter ? [`filter: ${safeStringify(manifest.filter)}`] : []),
+      ].join('\n');
+    }
+
+    const response = result.jsonl ? `${header.join('\n')}\n\n${result.jsonl}` : header.join('\n');
+    if (response.length > MAX_INLINE_EXPORT_CHARS) {
+      throw new TraceToolError(
+        `Inline export is too large (${response.length} chars, max ${MAX_INLINE_EXPORT_CHARS}) and would be truncated. Pass outputPath to write the JSONL and manifest to disk, or narrow the query with traceIds, labels, or limit.`,
+      );
+    }
+    return response;
+  }
+
+  async getTagGroups(input: GetTagGroupsInput = {}): Promise<string> {
+    const config = await this.api.getProjectTagGroups(input.projectId);
+    return formatTagGroupsConfig(config);
+  }
+
+  async putTagGroups(input: PutTagGroupsInput): Promise<string> {
+    try {
+      const config = await this.api.putProjectTagGroups(input);
+      return `Updated tag groups:\n${formatTagGroupsConfig(config)}`;
+    } catch (error) {
+      throw new TraceToolError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async setTraceKeep(input: SetTraceKeepToolInput): Promise<string> {
+    const record = await resolveTrace(this.api, input.traceId);
+    const updated = await this.api.setTraceKeep({
+      traceId: record.trace.traceId,
+      keep: input.keep,
+      ...(input.author !== undefined ? { author: input.author } : {}),
+      ...(input.note !== undefined ? { note: input.note } : {}),
+    });
+    if (!updated) {
+      throw new TraceToolError(`Trace ${record.trace.traceId} could not be updated.`);
+    }
+    return input.keep
+      ? `Pinned trace ${updated.traceId} (${updated.name}) with keep=true.`
+      : `Unpinned trace ${updated.traceId} (${updated.name}) with keep=false.`;
+  }
+
   private async compareRuns(
     recordA: TraceRecord,
     runA: TraceRun,
@@ -675,6 +1039,32 @@ export class TraceTools {
       );
     }
   }
+}
+
+function formatLabels(labels: TraceLabels): string {
+  return Object.entries(labels)
+    .map(([group, value]) =>
+      Array.isArray(value) ? `${group}=[${value.join(', ')}]` : `${group}=${value}`,
+    )
+    .join('  ');
+}
+
+function formatTagGroupsConfig(config: ProjectTagGroupsConfig): string {
+  const header = [
+    `projectId: ${config.projectId}  version: ${config.version}`,
+    `updatedAt: ${config.updatedAt}${config.updatedBy ? `  updatedBy: ${config.updatedBy}` : ''}`,
+  ];
+  const groups = config.groups.map((group) => {
+    const flags = [
+      group.builtIn ? 'builtIn' : '',
+      group.multiple ? 'multiple' : '',
+      group.defaultValue ? `default=${group.defaultValue}` : '',
+    ].filter(Boolean);
+    const values = group.values.length > 0 ? group.values.join(', ') : '(any string)';
+    const desc = group.description ? ` — ${group.description}` : '';
+    return `- ${group.name}: [${values}]${flags.length > 0 ? ` (${flags.join(', ')})` : ''}${desc}`;
+  });
+  return [...header, ...groups].join('\n');
 }
 
 /** Up to three ancestor names, so plumbing runs (e.g. ChannelWrite) show the node that owns them. */

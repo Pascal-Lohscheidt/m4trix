@@ -1,14 +1,19 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { TraceViewerApi } from '@m4trix/tracing';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createTraceMcpServer } from './server';
-import { createFixtureTraceApi, FAILING_TRACE_ID } from './test-fixtures';
+import { createFixtureTraceApi, FAILING_TRACE_ID, PASSING_TRACE_ID } from './test-fixtures';
 
+let api: TraceViewerApi;
+let dir: string;
 let client: Client;
 
 beforeEach(async () => {
-  const { api } = await createFixtureTraceApi();
+  ({ api, dir } = await createFixtureTraceApi());
   const server = createTraceMcpServer({ traceViewerApi: api, version: '1.2.3' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   client = new Client({ name: 'test-client', version: '0.0.0' });
@@ -30,23 +35,51 @@ describe('createTraceMcpServer', () => {
 
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name).sort()).toEqual([
+      'add_correction',
       'analyze_trace',
       'annotate',
       'compare',
+      'export_dataset',
       'find_runs',
       'get_conversation',
+      'get_model_call',
       'get_payload',
       'get_run',
+      'get_tag_groups',
       'get_trace',
+      'label_record',
       'list_traces',
       'load_trace_payloads',
+      'put_tag_groups',
       'search_payloads',
+      'set_trace_keep',
     ]);
 
     const annotate = tools.find((tool) => tool.name === 'annotate');
     expect(annotate?.description).toContain('ask the user for permission');
     expect(annotate?.annotations?.readOnlyHint).toBe(false);
     expect(tools.find((tool) => tool.name === 'get_trace')?.annotations?.readOnlyHint).toBe(true);
+    expect(tools.find((tool) => tool.name === 'get_model_call')?.annotations?.readOnlyHint).toBe(
+      true,
+    );
+    expect(tools.find((tool) => tool.name === 'export_dataset')?.annotations?.readOnlyHint).toBe(
+      true,
+    );
+    expect(tools.find((tool) => tool.name === 'get_tag_groups')?.annotations?.readOnlyHint).toBe(
+      true,
+    );
+    expect(tools.find((tool) => tool.name === 'label_record')?.annotations?.readOnlyHint).toBe(
+      false,
+    );
+    expect(tools.find((tool) => tool.name === 'add_correction')?.annotations?.readOnlyHint).toBe(
+      false,
+    );
+    expect(tools.find((tool) => tool.name === 'put_tag_groups')?.annotations?.readOnlyHint).toBe(
+      false,
+    );
+    expect(tools.find((tool) => tool.name === 'set_trace_keep')?.annotations?.readOnlyHint).toBe(
+      false,
+    );
   });
 
   it('accepts cancelled as a status filter', async () => {
@@ -103,11 +136,171 @@ describe('createTraceMcpServer', () => {
     expect(maxItems('load_trace_payloads', 'traceIds')).toBe(100);
     expect(maxItems('search_payloads', 'traceIds')).toBe(20);
     expect(maxItems('search_payloads', 'runType')).toBe(50);
+    expect(maxItems('export_dataset', 'traceIds')).toBe(500);
+    expect(maxItems('put_tag_groups', 'groups')).toBe(100);
 
     // Each element would fail `min(1)`; an unbounded array would report 10k issues.
     const result = await call('find_runs', { traceIds: Array(10_000).fill('') });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain('traceIds');
     expect(textOf(result).length).toBeLessThan(1_000);
+  });
+
+  it('blocks PII self-approval via label_record by default while allowing containsPII and unreviewed', async () => {
+    const blockedFree = await call('label_record', {
+      traceId: PASSING_TRACE_ID,
+      runId: 'b-llm',
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'agent',
+    });
+    expect(blockedFree.isError).toBe(true);
+    expect(textOf(blockedFree)).toContain('allowPiiApproval');
+
+    const blockedRedacted = await call('label_record', {
+      traceId: PASSING_TRACE_ID,
+      group: 'pii',
+      value: 'redacted',
+      author: 'agent',
+    });
+    expect(blockedRedacted.isError).toBe(true);
+
+    const allowedContains = await call('label_record', {
+      traceId: PASSING_TRACE_ID,
+      group: 'pii',
+      value: 'containsPII',
+      author: 'agent',
+    });
+    expect(allowedContains.isError).toBeFalsy();
+    expect(textOf(allowedContains)).toContain('pii=containsPII');
+
+    const allowedUnreviewed = await call('label_record', {
+      traceId: PASSING_TRACE_ID,
+      group: 'pii',
+      value: 'unreviewed',
+      author: 'agent',
+    });
+    expect(allowedUnreviewed.isError).toBeFalsy();
+    expect(textOf(allowedUnreviewed)).toContain('pii=unreviewed');
+  });
+
+  it('runs a full curation flow (tag groups, labels, keep, correction, model call, export)', async () => {
+    // Opt-in server with allowPiiApproval: true for end-to-end curation flow
+    const adminServer = createTraceMcpServer({
+      traceViewerApi: api,
+      version: '1.2.3',
+      allowPiiApproval: true,
+    });
+    const [adminClientTransport, adminServerTransport] = InMemoryTransport.createLinkedPair();
+    const adminClient = new Client({ name: 'admin-client', version: '0.0.0' });
+    await Promise.all([
+      adminServer.connect(adminServerTransport),
+      adminClient.connect(adminClientTransport),
+    ]);
+    const callAdmin = async (
+      name: string,
+      args: Record<string, unknown>,
+    ): Promise<CallToolResult> =>
+      (await adminClient.callTool({ name, arguments: args })) as CallToolResult;
+
+    const initialGroups = await callAdmin('get_tag_groups', {});
+    expect(initialGroups.isError).toBeFalsy();
+    expect(textOf(initialGroups)).toContain('- pii:');
+
+    const updatedGroups = await callAdmin('put_tag_groups', {
+      groups: [{ name: 'quality', values: ['good', 'bad'] }],
+      updatedBy: 'alice',
+    });
+    expect(updatedGroups.isError).toBeFalsy();
+    expect(textOf(updatedGroups)).toContain('- quality: [good, bad]');
+
+    // Export before PII approval is refused with isError: true
+    const refused = await callAdmin('export_dataset', {
+      traceIds: [PASSING_TRACE_ID],
+      format: 'openai-sft-jsonl',
+    });
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toContain('pii_not_approved');
+
+    // Add correction (resets pii to unreviewed), then label pii=freeOfPII & quality=good
+    const corrected = await callAdmin('add_correction', {
+      traceId: PASSING_TRACE_ID,
+      runId: 'b-llm',
+      text: 'Order 42 has shipped.',
+      author: 'alice',
+      note: 'concise reply',
+    });
+    expect(corrected.isError).toBeFalsy();
+    expect(textOf(corrected)).toContain('pii label reset to unreviewed');
+
+    const labeledRun = await callAdmin('label_record', {
+      traceId: PASSING_TRACE_ID,
+      runId: 'b-llm',
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'alice',
+    });
+    expect(labeledRun.isError).toBeFalsy();
+    expect(textOf(labeledRun)).toContain('pii=freeOfPII');
+
+    const labeledTrace = await callAdmin('label_record', {
+      traceId: PASSING_TRACE_ID,
+      group: 'quality',
+      value: 'good',
+      author: 'alice',
+    });
+    expect(labeledTrace.isError).toBeFalsy();
+
+    const filteredTraces = await callAdmin('list_traces', {
+      labels: { quality: 'good' },
+      truncated: false,
+    });
+    expect(filteredTraces.isError).toBeFalsy();
+    expect(textOf(filteredTraces)).toContain(PASSING_TRACE_ID);
+    expect(textOf(filteredTraces)).not.toContain(FAILING_TRACE_ID);
+
+    const filteredRuns = await callAdmin('find_runs', {
+      traceIds: [PASSING_TRACE_ID],
+      labels: { pii: 'freeOfPII' },
+      truncated: false,
+    });
+    expect(filteredRuns.isError).toBeFalsy();
+    expect(textOf(filteredRuns)).toContain('[b-llm]');
+
+    const pinned = await callAdmin('set_trace_keep', {
+      traceId: PASSING_TRACE_ID,
+      keep: true,
+      author: 'alice',
+    });
+    expect(pinned.isError).toBeFalsy();
+    expect(textOf(pinned)).toContain('keep=true');
+
+    const modelCall = await callAdmin('get_model_call', {
+      traceId: PASSING_TRACE_ID,
+      runId: 'b-llm',
+    });
+    expect(modelCall.isError).toBeFalsy();
+    expect(textOf(modelCall)).toContain('systemPromptHash:');
+    expect(textOf(modelCall)).toContain('Order 42 has shipped.');
+    expect(textOf(modelCall)).toContain('"toolResults"');
+
+    const exported = await callAdmin('export_dataset', {
+      traceIds: [PASSING_TRACE_ID],
+      format: 'openai-sft-jsonl',
+    });
+    expect(exported.isError).toBeFalsy();
+    expect(textOf(exported)).toContain('Exported 1 record (openai-sft-jsonl)');
+    expect(textOf(exported)).toContain('Order 42 has shipped.');
+
+    const outputPath = join(dir, 'mcp-export', 'train.jsonl');
+    const exportedToFile = await callAdmin('export_dataset', {
+      traceIds: [PASSING_TRACE_ID],
+      format: 'openai-sft-jsonl',
+      outputPath,
+    });
+    expect(exportedToFile.isError).toBeFalsy();
+    expect(textOf(exportedToFile)).toContain(`outputPath: ${outputPath}`);
+    expect(textOf(exportedToFile)).toContain(`manifestPath: ${outputPath}.manifest.json`);
+    expect(await readFile(outputPath, 'utf-8')).toContain('Order 42 has shipped.');
   });
 });

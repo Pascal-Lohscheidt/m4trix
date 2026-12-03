@@ -1,14 +1,14 @@
 import { ChartBarHorizontalIcon, TreeViewIcon } from '@phosphor-icons/react';
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo } from 'react';
-import { collectPayloadRefsFromTree, isFullTracePayloadsLoaded } from '../lib/trace-profiles';
 import { coverageForTree } from '../lib/payload-mapper/coverage';
 import { applyRunTreeDisplayFilter } from '../lib/run-tree-display-filter';
+import { collectPayloadRefsFromTree, isFullTracePayloadsLoaded } from '../lib/trace-profiles';
 import type { RunTreeView } from '../lib/url-state';
 import { findRun } from '../lib/viewer';
 import { computeTraceTimeline, timelineTicks } from '../lib/waterfall';
 import { useFilterGroups } from '../state/filter-groups-context';
 import { useViewerSettings } from '../state/viewer-settings-context';
-import type { TraceTree } from '../types';
+import type { TagGroupDefinition, TraceTree } from '../types';
 import { FilterGroupBar } from './FilterGroupBar';
 import { RunDetail } from './RunDetail';
 import { RunTree } from './RunTree';
@@ -31,6 +31,8 @@ export type TraceMainPanelProps = {
   tracePayloadBatchLoading: boolean;
   loadPayload: (ref: string) => void | Promise<void>;
   loadManyPayloads: (refs: string[]) => void | Promise<void>;
+  tagGroups: readonly TagGroupDefinition[];
+  onTraceUpdated: () => void | Promise<void>;
 };
 
 export function TraceMainPanel({
@@ -46,6 +48,8 @@ export function TraceMainPanel({
   tracePayloadBatchLoading,
   loadPayload,
   loadManyPayloads,
+  tagGroups,
+  onTraceUpdated,
 }: TraceMainPanelProps): ReactNode {
   const { filterGroups } = useFilterGroups();
   const { activeProfile: selectedProfile, autoLoad } = useViewerSettings();
@@ -204,10 +208,14 @@ export function TraceMainPanel({
   const runDetailCard = (
     <RunDetail
       key="detail"
+      traceId={tree.trace.traceId}
+      traceAnnotation={tree.trace.annotation}
       run={selectedRun}
       payloadCache={payloadCache}
       payloadLoading={payloadLoading}
       onLoadPayload={loadPayload}
+      tagGroups={tagGroups}
+      onRunUpdated={onTraceUpdated}
     />
   );
 
@@ -221,6 +229,8 @@ export function TraceMainPanel({
         onLoadTracePayloads={handleLoadTracePayloads}
         showTracePayloadControls={selectedProfile.requiresFullPayloads}
         customCoverage={customCoverage}
+        tagGroups={tagGroups}
+        onTraceUpdated={onTraceUpdated}
       />
       <div
         className="grid min-h-0 flex-1 gap-3 transition-[grid-template-columns] duration-500 ease-[var(--ease-glass)] motion-reduce:transition-none"

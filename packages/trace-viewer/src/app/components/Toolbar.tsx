@@ -1,4 +1,11 @@
-import { MagnifyingGlassIcon, SidebarSimpleIcon, XIcon } from '@phosphor-icons/react';
+import {
+  DatabaseIcon,
+  ListChecksIcon,
+  MagnifyingGlassIcon,
+  SidebarSimpleIcon,
+  XIcon,
+} from '@phosphor-icons/react';
+import type { ReactNode } from 'react';
 import { SettingsModalTrigger } from './SettingsModal';
 import { Segmented } from './ui/Segmented';
 
@@ -9,6 +16,8 @@ type ToolbarProps = {
   onQueryChange: (query: string) => void;
   layoutFocus: LayoutFocus;
   onLayoutFocusChange: (focus: LayoutFocus) => void;
+  onOpenReview: () => void;
+  onOpenDataset: () => void;
   onOpenSettings: () => void;
 };
 
@@ -17,11 +26,30 @@ export function Toolbar({
   onQueryChange,
   layoutFocus,
   onLayoutFocusChange,
+  onOpenReview,
+  onOpenDataset,
   onOpenSettings,
-}: ToolbarProps): React.ReactNode {
+}: ToolbarProps): ReactNode {
   return (
     <div className="grid h-14 shrink-0 grid-cols-[1fr_minmax(0,36rem)_1fr] items-center gap-3">
-      <div />
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onOpenReview}
+          className="glass inline-flex h-11 shrink-0 items-center gap-2 rounded-full px-4 text-xs font-medium whitespace-nowrap text-zinc-200 transition-[color,transform] duration-200 hover:text-violet-100 active:scale-[0.98]"
+        >
+          <ListChecksIcon aria-hidden="true" weight="bold" className="h-4 w-4 text-violet-300" />
+          <span>Review</span>
+        </button>
+        <button
+          type="button"
+          onClick={onOpenDataset}
+          className="glass inline-flex h-11 shrink-0 items-center gap-2 rounded-full px-4 text-xs font-medium whitespace-nowrap text-zinc-200 transition-[color,transform] duration-200 hover:text-violet-100 active:scale-[0.98]"
+        >
+          <DatabaseIcon aria-hidden="true" weight="bold" className="h-4 w-4 text-violet-300" />
+          <span>Dataset</span>
+        </button>
+      </div>
       <label className="glass group flex h-11 items-center gap-2.5 rounded-full px-4 transition-shadow focus-within:shadow-[0_0_0_3px_rgb(167_139_250_/_0.25)]">
         <MagnifyingGlassIcon
           aria-hidden="true"

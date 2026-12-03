@@ -13,15 +13,16 @@ import { DEFAULT_HIDE_PATTERN } from './tree-outline';
 const MAX_RESPONSE_CHARS = 60_000;
 
 const SERVER_INSTRUCTIONS = `
-Debug LLM / LangGraph traces recorded by @m4trix/tracing.
+Debug and curate LLM / LangGraph traces recorded by @m4trix/tracing.
 
 Workflow:
 1. list_traces (or pass traceId "latest" anywhere) to pick a trace.
 2. get_trace for the run tree, analyze_trace for errors, slow spans, token hotspots, loops and swallowed errors.
-3. get_run / get_conversation / get_payload to drill into one run. Use get_payload mode "outline" first for big payloads, then fetch a precise JSONPath.
+3. get_run / get_conversation / get_model_call / get_payload to drill into one run. Use get_payload mode "outline" first for big payloads, then fetch a precise JSONPath.
 4. To search payload contents, call load_trace_payloads (or pass traceIds to search_payloads), then search_payloads.
    Identical values are grouped and attributed to the run where they first appeared — use this to find where a bad value originated.
 5. compare two runs (payload diff) or two traces (structure diff) to find regressions.
+6. Curate for fine-tuning / evals with label_record, add_correction, set_trace_keep, get_tag_groups / put_tag_groups, and export_dataset.
 
 Trace and run ids may be given as unique prefixes (the 8-char ids shown in outputs work).
 Payload strings that contain JSON are decoded, so JSONPaths can reach into them.
@@ -37,6 +38,28 @@ const statusField = z.enum(['running', 'success', 'error', 'cancelled']);
  * validating its elements, instead of collecting one issue per element (GHSA-mrhx-c7xc-m3w5).
  */
 const runTypesField = z.array(z.string()).max(50);
+const labelValueField = z.union([z.string(), z.array(z.string()).max(100)]);
+const labelFilterField = z.record(z.string(), z.union([labelValueField, z.null()]));
+const exportFormatField = z.enum([
+  'neutral-jsonl',
+  'openai-sft-jsonl',
+  'anthropic-sft-jsonl',
+  'bedrock-sft-jsonl',
+  'preference-jsonl',
+]);
+const tagGroupDefinitionField = z.object({
+  name: z.string().min(1),
+  values: z.array(z.string()).max(200),
+  multiple: z.boolean().optional(),
+  defaultValue: z.string().optional(),
+  description: z.string().optional(),
+  builtIn: z.boolean().optional(),
+});
+const correctedToolCallField = z.object({
+  id: z.string().optional(),
+  name: z.string().min(1),
+  args: z.unknown(),
+});
 
 const readOnly = { readOnlyHint: true, openWorldHint: false } as const;
 
@@ -59,10 +82,20 @@ export type TraceMcpServerOptions = {
   version?: string;
   /** Shared tool state (payload index). Pass one instance to keep loaded payloads across servers. */
   tools?: TraceTools;
+  /**
+   * Allow MCP `label_record` calls to set `pii` to export-approved values (`freeOfPII` / `redacted`).
+   * Defaults to `false` so agents cannot self-approve PII without human review.
+   */
+  allowPiiApproval?: boolean;
 };
 
 export function createTraceMcpServer(options: TraceMcpServerOptions): McpServer {
-  const tools = options.tools ?? new TraceTools(options.traceViewerApi, { index: options.index });
+  const tools =
+    options.tools ??
+    new TraceTools(options.traceViewerApi, {
+      index: options.index,
+      allowPiiApproval: options.allowPiiApproval,
+    });
   const server = new McpServer(
     { name: 'm4trix-traces', version: options.version ?? '0.0.0' },
     { instructions: SERVER_INSTRUCTIONS },
@@ -96,6 +129,15 @@ export function createTraceMcpServer(options: TraceMcpServerOptions): McpServer 
         until: z.string().optional().describe('ISO timestamp; only traces started before it.'),
         minLatencyMs: z.number().nonnegative().optional(),
         annotated: z.boolean().optional(),
+        labels: labelFilterField
+          .optional()
+          .describe(
+            'Filter by curation labels (AND across groups), e.g. { "pii": "freeOfPII", "quality": "good" }. Use null to match traces with no explicit label in a group.',
+          ),
+        truncated: z
+          .boolean()
+          .optional()
+          .describe('Filter to traces with (true) or without (false) truncated payloads.'),
         limit: z.number().int().positive().max(200).optional().describe('Default 20.'),
         offset: z.number().int().nonnegative().optional(),
       },
@@ -157,6 +199,15 @@ export function createTraceMcpServer(options: TraceMcpServerOptions): McpServer 
           .optional()
           .describe('Exclude runs carrying any of these tags, e.g. ["langsmith:hidden"].'),
         metadata: z.record(z.string(), scalar).optional(),
+        labels: labelFilterField
+          .optional()
+          .describe(
+            'Filter by run curation labels (AND across groups). Use null to match runs with no explicit label in a group.',
+          ),
+        truncated: z
+          .boolean()
+          .optional()
+          .describe('Filter to runs with (true) or without (false) truncated payloads.'),
         maxDepth: z.number().int().nonnegative().optional(),
         limit: z.number().int().positive().max(500).optional().describe('Default 50.'),
       },
@@ -363,6 +414,170 @@ export function createTraceMcpServer(options: TraceMcpServerOptions): McpServer 
       },
     },
     (input) => respond(() => tools.annotate(input)),
+  );
+
+  server.registerTool(
+    'label_record',
+    {
+      title: 'Label trace or run',
+      description:
+        'Set or clear a structured curation label on a trace (or one run with runId), validated against the project tag groups (built-in pii is always enforced) and recorded in audit history. Approving pii ("freeOfPII" / "redacted") is disabled by default via MCP unless allowPiiApproval is enabled.',
+      inputSchema: {
+        traceId: traceIdField,
+        runId: runIdField.optional(),
+        group: z.string().min(1).describe('Tag group name, e.g. "pii", "quality", "split".'),
+        value: z
+          .union([labelValueField, z.null()])
+          .describe('Label value (string, string[] for multi-value groups, or null to clear).'),
+        author: z.string().optional(),
+        note: z.string().optional(),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    (input) => respond(() => tools.labelRecord(input)),
+  );
+
+  server.registerTool(
+    'add_correction',
+    {
+      title: 'Add corrected output to a run',
+      description:
+        'Store a human-corrected output payload for a run (used for SFT target replacement and preference-pair exports). Automatically resets the run pii label to "unreviewed".',
+      inputSchema: {
+        traceId: traceIdField,
+        runId: runIdField,
+        text: z.string().optional().describe('Corrected assistant text response.'),
+        toolCalls: z
+          .array(correctedToolCallField)
+          .max(100)
+          .optional()
+          .describe('Corrected assistant tool calls.'),
+        stopReason: z.string().optional(),
+        author: z.string().min(1).describe('Author recording the correction.'),
+        note: z.string().optional(),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    (input) => respond(() => tools.addCorrection(input)),
+  );
+
+  server.registerTool(
+    'get_model_call',
+    {
+      title: 'Get normalized model call',
+      description:
+        'Extract a provider-neutral ModelCall (system blocks, messages, tools, output, usage, systemPromptHash, labels, correction, and joined toolResults) for an llm or chat_model run.',
+      inputSchema: {
+        traceId: traceIdField,
+        runId: runIdField,
+        includeToolOutputs: z
+          .boolean()
+          .optional()
+          .describe('Include child tool run outputs in joined toolResults. Default true.'),
+      },
+      annotations: readOnly,
+    },
+    (input) => respond(() => tools.getModelCall(input)),
+  );
+
+  server.registerTool(
+    'export_dataset',
+    {
+      title: 'Export curated dataset as JSONL',
+      description:
+        'Collect model calls from the specified traces (or traces matching projectId/labels) and export JSONL + provenance manifest. Enforces PII approval, truncation, and correction guards unless skipIneligible is true. Pass outputPath to write large exports to disk without hitting response size limits.',
+      inputSchema: {
+        traceIds: z.array(z.string().min(1)).max(500).optional(),
+        projectId: z.string().optional(),
+        labels: labelFilterField.optional(),
+        limit: z.number().int().positive().max(500).optional().describe('Default 200.'),
+        format: exportFormatField,
+        useCorrection: z
+          .boolean()
+          .optional()
+          .describe('Use corrected outputs for SFT formats when present. Default true.'),
+        skipIneligible: z
+          .boolean()
+          .optional()
+          .describe('Omit ineligible model calls instead of refusing the export. Default false.'),
+        outputPath: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            'Write JSONL to this path and the manifest to <outputPath>.manifest.json instead of returning JSONL inline.',
+          ),
+      },
+      annotations: readOnly,
+    },
+    (input) => respond(() => tools.exportDataset(input)),
+  );
+
+  server.registerTool(
+    'get_tag_groups',
+    {
+      title: 'Get project tag groups',
+      description:
+        'Read per-project structured tag group definitions (always includes the built-in pii group).',
+      inputSchema: {
+        projectId: z.string().optional(),
+      },
+      annotations: readOnly,
+    },
+    (input) => respond(() => tools.getTagGroups(input)),
+  );
+
+  server.registerTool(
+    'put_tag_groups',
+    {
+      title: 'Update project tag groups',
+      description:
+        'Validate and save per-project structured tag group definitions, bumping the config version. Built-in pii cannot be removed or altered.',
+      inputSchema: {
+        projectId: z.string().optional(),
+        groups: z.array(tagGroupDefinitionField).max(100),
+        updatedBy: z.string().optional(),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    (input) => respond(() => tools.putTagGroups(input)),
+  );
+
+  server.registerTool(
+    'set_trace_keep',
+    {
+      title: 'Pin or unpin trace',
+      description:
+        'Set or clear the keep flag on a trace so it outlives retention / TTL / lifecycle rules, recording the change in audit history.',
+      inputSchema: {
+        traceId: traceIdField,
+        keep: z.boolean(),
+        author: z.string().optional(),
+        note: z.string().optional(),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    (input) => respond(() => tools.setTraceKeep(input)),
   );
 
   return server;

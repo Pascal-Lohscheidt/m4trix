@@ -219,6 +219,10 @@ export function formatMetadata(
   return shown.join(' ');
 }
 
+export function isRunTruncated(run: TraceRun): boolean {
+  return Boolean(run.truncated?.input || run.truncated?.output || run.truncated?.events);
+}
+
 export function formatTraceRow(trace: Trace): string {
   return [
     trace.traceId,
@@ -233,6 +237,8 @@ export function formatTraceRow(trace: Trace): string {
     trace.sessionId ? `session=${trace.sessionId}` : '',
     trace.userId ? `user=${trace.userId}` : '',
     formatMetadata(trace.metadata),
+    trace.keep ? '[keep]' : '',
+    trace.hasTruncatedPayloads ? '[truncated]' : '',
     trace.annotation ? '[annotated]' : '',
   ]
     .filter(Boolean)
@@ -249,6 +255,7 @@ export function formatRunLabel(run: TraceRun, options: { errorChars?: number } =
     run.model ? `model=${run.model}` : '',
     formatMs(run.latencyMs),
     formatTokens(run.tokens),
+    isRunTruncated(run) ? '[truncated]' : '',
     `[${shortId(run.runId)}]`,
   ]
     .filter(Boolean)

@@ -1,5 +1,12 @@
-import type { Trace } from '@m4trix/tracing';
-import type { RunTreeNode } from './trace-access';
+import {
+  effectiveRunLabels,
+  type LabelFilter,
+  matchesLabelFilter,
+  readLabels,
+  type Trace,
+  type TraceAnnotation,
+} from '@m4trix/tracing';
+import { isRunTruncated, type RunTreeNode } from './trace-access';
 
 export type RunFilter = {
   type?: string[];
@@ -17,6 +24,10 @@ export type RunFilter = {
   tags?: string[];
   /** Exclude runs carrying any of these tags. */
   excludeTags?: string[];
+  /** Filter by curation labels in `annotation.labels` (AND across groups; `null` matches missing explicit label). */
+  labels?: LabelFilter;
+  /** Filter to runs with (true) or without (false) truncated payloads. */
+  truncated?: boolean;
   maxDepth?: number;
 };
 
@@ -24,6 +35,7 @@ export function runMatchesFilter(
   run: RunTreeNode,
   filter: RunFilter,
   namePattern: RegExp | null,
+  traceAnnotation?: TraceAnnotation,
 ): boolean {
   if (filter.type?.length && !filter.type.includes(run.type)) return false;
   if (namePattern && !namePattern.test(run.name)) return false;
@@ -43,6 +55,13 @@ export function runMatchesFilter(
   if (filter.excludeTags?.length && filter.excludeTags.some((tag) => run.tags?.includes(tag))) {
     return false;
   }
+  if (
+    filter.labels &&
+    !matchesLabelFilter(effectiveRunLabels(traceAnnotation, run.annotation), filter.labels)
+  ) {
+    return false;
+  }
+  if (filter.truncated !== undefined && isRunTruncated(run) !== filter.truncated) return false;
   return metadataMatches(run.metadata, filter.metadata);
 }
 
@@ -69,6 +88,10 @@ export type TraceFilter = {
   metadata?: Record<string, string | number | boolean>;
   minLatencyMs?: number;
   annotated?: boolean;
+  /** Filter by curation labels in `annotation.labels` (AND across groups; `null` matches missing explicit label). */
+  labels?: LabelFilter;
+  /** Filter to traces with (true) or without (false) truncated payloads. */
+  truncated?: boolean;
 };
 
 export function traceMatchesFilter(
@@ -86,5 +109,11 @@ export function traceMatchesFilter(
     return false;
   if (filter.annotated !== undefined && (trace.annotation !== undefined) !== filter.annotated)
     return false;
+  if (filter.labels && !matchesLabelFilter(readLabels(trace.annotation), filter.labels)) {
+    return false;
+  }
+  if (filter.truncated !== undefined && Boolean(trace.hasTruncatedPayloads) !== filter.truncated) {
+    return false;
+  }
   return metadataMatches(trace.metadata, filter.metadata);
 }

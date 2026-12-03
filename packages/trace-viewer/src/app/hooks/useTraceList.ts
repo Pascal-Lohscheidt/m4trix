@@ -3,20 +3,21 @@ import { client } from '../api/client';
 import { getTraceEnv, matchesTraceFilters, uniqueSorted } from '../lib/viewer';
 import type { AutoUpdatePreset } from '../lib/viewer-settings';
 import { presetToIntervalMs } from '../lib/viewer-settings';
-import type { TraceFilters, TraceRow } from '../types';
+import {
+  DEFAULT_TRACE_FILTERS,
+  type TagGroupDefinition,
+  type TraceFilters,
+  type TraceRow,
+} from '../types';
 
-const defaultFilters: TraceFilters = {
-  env: '',
-  status: '',
-  projectId: '',
-  query: '',
-};
-
-export function useTraceList(autoUpdatePreset: AutoUpdatePreset) {
+export function useTraceList(
+  autoUpdatePreset: AutoUpdatePreset,
+  tagGroups?: readonly TagGroupDefinition[],
+) {
   const [traces, setTraces] = useState<TraceRow[]>([]);
   const [skippedIncompatibleCount, setSkippedIncompatibleCount] = useState(0);
   const [listErr, setListErr] = useState<string | null>(null);
-  const [filters, setFilters] = useState<TraceFilters>(defaultFilters);
+  const [filters, setFilters] = useState<TraceFilters>(DEFAULT_TRACE_FILTERS);
 
   const fetchTraces = useCallback(async () => {
     try {
@@ -43,8 +44,8 @@ export function useTraceList(autoUpdatePreset: AutoUpdatePreset) {
   }, [autoUpdatePreset, fetchTraces]);
 
   const filteredTraces = useMemo(
-    () => traces.filter((trace) => matchesTraceFilters(trace, filters)),
-    [filters, traces],
+    () => traces.filter((trace) => matchesTraceFilters(trace, filters, tagGroups)),
+    [filters, tagGroups, traces],
   );
   const envOptions = useMemo(() => uniqueSorted(traces.map(getTraceEnv)), [traces]);
   const statusOptions = useMemo(() => uniqueSorted(traces.map((trace) => trace.status)), [traces]);

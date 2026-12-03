@@ -1,23 +1,48 @@
-import { WarningCircleIcon } from '@phosphor-icons/react';
+import { WarningCircleIcon, WarningIcon } from '@phosphor-icons/react';
 import { type ReactNode, useRef } from 'react';
+import {
+  formatTruncatedParts,
+  isModelCallRun,
+  isTruncatedRun,
+  readAnnotationCorrection,
+} from '../lib/curation';
 import { useReveal } from '../lib/motion';
 import { cx, formatLatency, formatTimestamp, statusDotClass, statusTextClass } from '../lib/viewer';
 import { useViewerSettings } from '../state/viewer-settings-context';
-import type { RunNode } from '../types';
+import type { RunNode, TagGroupDefinition, TraceAnnotation } from '../types';
+import { CorrectionEditor } from './CorrectionEditor';
+import { LabelBar } from './LabelBar';
 import { GlassCard } from './ui/GlassCard';
 
 type RunDetailProps = {
+  traceId: string;
+  traceAnnotation?: TraceAnnotation;
   run: RunNode | null;
   payloadCache: Record<string, unknown>;
   payloadLoading: string | null;
   onLoadPayload: (ref: string) => void;
+  tagGroups: readonly TagGroupDefinition[];
+  onRunUpdated: () => void | Promise<void>;
 };
 
 export function RunDetail(props: RunDetailProps): ReactNode {
-  const { run, payloadCache, payloadLoading, onLoadPayload } = props;
+  const {
+    traceId,
+    traceAnnotation,
+    run,
+    payloadCache,
+    payloadLoading,
+    onLoadPayload,
+    tagGroups,
+    onRunUpdated,
+  } = props;
   const { activeProfile: profile } = useViewerSettings();
   const bodyRef = useRef<HTMLDivElement>(null);
   useReveal(bodyRef, run?.runId, { distance: 8, staggerMs: 45 });
+
+  const truncated = isTruncatedRun(run);
+  const truncatedParts = formatTruncatedParts(run?.truncated);
+  const showCorrection = isModelCallRun(run);
 
   return (
     <GlassCard title="Run detail" bodyRef={bodyRef} className="min-w-[300px]">
@@ -25,8 +50,23 @@ export function RunDetail(props: RunDetailProps): ReactNode {
       {run && (
         <div className="px-2 text-[13px] text-zinc-300">
           <div data-reveal>
-            <div className="text-xl leading-snug font-semibold tracking-tight break-words text-zinc-50">
-              {run.name}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="text-xl leading-snug font-semibold tracking-tight break-words text-zinc-50">
+                {run.name}
+              </div>
+              {truncated && (
+                <span
+                  title={`Truncated payload: ${truncatedParts}`}
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-400/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-200 ring-1 ring-amber-300/30 ring-inset"
+                >
+                  <WarningIcon
+                    aria-hidden="true"
+                    weight="fill"
+                    className="h-3 w-3 text-amber-300"
+                  />
+                  Truncated{truncatedParts ? ` (${truncatedParts})` : ''}
+                </span>
+              )}
             </div>
             <div className="mt-0.5 text-xs text-zinc-500">{run.type}</div>
           </div>
@@ -51,6 +91,30 @@ export function RunDetail(props: RunDetailProps): ReactNode {
               {run.endTime ? formatTimestamp(run.endTime) : '—'}
             </Stat>
           </dl>
+
+          <div data-reveal className="mt-3">
+            <LabelBar
+              traceId={traceId}
+              runId={run.runId}
+              annotation={run.annotation}
+              inheritedAnnotation={traceAnnotation}
+              tagGroups={tagGroups}
+              onUpdated={onRunUpdated}
+              compact
+            />
+          </div>
+
+          {showCorrection && (
+            <div data-reveal className="mt-3">
+              <CorrectionEditor
+                key={run.runId}
+                traceId={traceId}
+                runId={run.runId}
+                existingCorrection={readAnnotationCorrection(run.annotation)}
+                onSaved={onRunUpdated}
+              />
+            </div>
+          )}
 
           {run.error && (
             <div

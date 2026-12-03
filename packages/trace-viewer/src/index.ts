@@ -21,7 +21,7 @@ export {
   startTraceMcpStdioServer,
   type TraceMcpServerOptions,
 } from './mcp/server';
-export { TraceTools } from './mcp/trace-tools';
+export { TraceTools, type TraceToolsOptions } from './mcp/trace-tools';
 export type { AppRouter, TraceViewerContext } from './server/router';
 export { appRouter } from './server/router';
-export { startTraceViewerServer } from './server/start-server';
+export { type StartServerOptions, startTraceViewerServer } from './server/start-server';

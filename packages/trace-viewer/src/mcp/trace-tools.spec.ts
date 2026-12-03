@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { TraceViewerApi } from '@m4trix/tracing';
@@ -529,5 +530,618 @@ describe('tag filtering', () => {
 
     const runDetails = await tools.getRun({ traceId, runId: 'hidden-llm' });
     expect(runDetails).toContain('tags: langsmith:hidden, nostream, model:fast');
+  });
+});
+
+describe('curation labels, truncated flags, and keep indicators', () => {
+  it('filters traces and runs by labels and truncated flags, and renders [truncated] / [keep]', async () => {
+    const truncatedTraceId = 'trunc-trace-1';
+    const traceDir = join(dir, 'traces', truncatedTraceId);
+    await mkdir(traceDir, { recursive: true });
+    await writeFile(
+      join(traceDir, 'trace.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        traceId: truncatedTraceId,
+        rootRunId: 't-root',
+        name: 'TruncatedAgent',
+        status: 'success',
+        startTime: '2026-08-03T00:00:00.000Z',
+        endTime: '2026-08-03T00:00:01.000Z',
+        latencyMs: 1000,
+        runCount: 2,
+        hasTruncatedPayloads: true,
+        keep: true,
+      }),
+    );
+    await writeFile(
+      join(traceDir, 'runs.ndjson'),
+      `${[
+        {
+          schemaVersion: 1,
+          traceId: truncatedTraceId,
+          runId: 't-root',
+          type: 'agent',
+          name: 'TruncatedAgent',
+          status: 'success',
+          startTime: '2026-08-03T00:00:00.000Z',
+        },
+        {
+          schemaVersion: 1,
+          traceId: truncatedTraceId,
+          runId: 't-llm',
+          parentRunId: 't-root',
+          type: 'chat_model',
+          name: 'BigModel',
+          status: 'success',
+          startTime: '2026-08-03T00:00:00.100Z',
+          truncated: { input: true },
+        },
+      ]
+        .map((run) => JSON.stringify(run))
+        .join('\n')}\n`,
+    );
+
+    const truncatedOnly = await tools.listTraces({ truncated: true });
+    expect(truncatedOnly).toContain(truncatedTraceId);
+    expect(truncatedOnly).toContain('[truncated]');
+    expect(truncatedOnly).toContain('[keep]');
+    expect(truncatedOnly).not.toContain(PASSING_TRACE_ID);
+
+    const nonTruncated = await tools.listTraces({ truncated: false });
+    expect(nonTruncated).toContain(PASSING_TRACE_ID);
+    expect(nonTruncated).not.toContain(truncatedTraceId);
+
+    const truncatedRuns = await tools.findRuns({
+      traceIds: [truncatedTraceId],
+      truncated: true,
+    });
+    expect(truncatedRuns).toContain('BigModel');
+    expect(truncatedRuns).toContain('[truncated]');
+    expect(truncatedRuns).not.toContain('TruncatedAgent  ');
+
+    const nonTruncatedRuns = await tools.findRuns({
+      traceIds: [truncatedTraceId],
+      truncated: false,
+    });
+    expect(nonTruncatedRuns).toContain('TruncatedAgent');
+    expect(nonTruncatedRuns).not.toContain('BigModel');
+
+    const runDetails = await tools.getRun({ traceId: truncatedTraceId, runId: 't-llm' });
+    expect(runDetails).toContain('truncated: input');
+  });
+
+  it('blocks PII self-approval by default while allowing containsPII, unreviewed, and custom tags', async () => {
+    await expect(
+      tools.labelRecord({
+        traceId: PASSING_TRACE_ID,
+        group: 'pii',
+        value: 'freeOfPII',
+        author: 'agent',
+      }),
+    ).rejects.toThrow(/allowPiiApproval/);
+
+    await expect(
+      tools.labelRecord({
+        traceId: PASSING_TRACE_ID,
+        runId: 'b-llm',
+        group: 'pii',
+        value: 'redacted',
+        author: 'agent',
+      }),
+    ).rejects.toThrow(TraceToolError);
+
+    await expect(
+      tools.labelRecord({
+        traceId: PASSING_TRACE_ID,
+        group: 'pii',
+        value: ['freeOfPII'],
+        author: 'agent',
+      }),
+    ).rejects.toThrow(TraceToolError);
+
+    // Non-approval PII labels and custom tag groups remain allowed by default
+    const flagged = await tools.labelRecord({
+      traceId: PASSING_TRACE_ID,
+      group: 'pii',
+      value: 'containsPII',
+      author: 'agent',
+    });
+    expect(flagged).toContain('pii=containsPII');
+
+    const reset = await tools.labelRecord({
+      traceId: PASSING_TRACE_ID,
+      group: 'pii',
+      value: 'unreviewed',
+      author: 'agent',
+    });
+    expect(reset).toContain('pii=unreviewed');
+
+    const custom = await tools.labelRecord({
+      traceId: PASSING_TRACE_ID,
+      group: 'quality',
+      value: 'good',
+      author: 'agent',
+    });
+    expect(custom).toContain('quality=good');
+  });
+
+  it('supports labelRecord, effective run label inheritance, and getRun curation details', async () => {
+    const adminTools = new TraceTools(api, { allowPiiApproval: true });
+
+    const traceRes = await adminTools.labelRecord({
+      traceId: PASSING_TRACE_ID,
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'alice',
+    });
+    expect(traceRes).toContain('pii=freeOfPII');
+
+    await adminTools.labelRecord({
+      traceId: PASSING_TRACE_ID,
+      group: 'quality',
+      value: 'good',
+      author: 'alice',
+    });
+
+    const approved = await adminTools.listTraces({ labels: { pii: 'freeOfPII', quality: 'good' } });
+    expect(approved).toContain(PASSING_TRACE_ID);
+    expect(approved).not.toContain(FAILING_TRACE_ID);
+
+    // Default effective pii is 'unreviewed'; null matches missing explicit label.
+    const unreviewed = await adminTools.listTraces({ labels: { pii: 'unreviewed' } });
+    expect(unreviewed).toContain(FAILING_TRACE_ID);
+    expect(unreviewed).not.toContain(PASSING_TRACE_ID);
+
+    const missingExplicitQuality = await adminTools.listTraces({ labels: { quality: null } });
+    expect(missingExplicitQuality).toContain(FAILING_TRACE_ID);
+    expect(missingExplicitQuality).not.toContain(PASSING_TRACE_ID);
+
+    // Runs inherit trace labels (so b-tool inherits pii=freeOfPII and quality=good from PASSING_TRACE_ID)
+    const inheritedRuns = await adminTools.findRuns({
+      traceIds: [PASSING_TRACE_ID],
+      labels: { pii: 'freeOfPII', quality: 'good' },
+    });
+    expect(inheritedRuns).toContain('[b-llm]');
+    expect(inheritedRuns).toContain('[b-tool]');
+
+    // Strictest PII wins: trace containsPII overrides run freeOfPII
+    await adminTools.labelRecord({
+      traceId: FAILING_TRACE_ID,
+      group: 'pii',
+      value: 'containsPII',
+      author: 'alice',
+    });
+    await adminTools.labelRecord({
+      traceId: FAILING_TRACE_ID,
+      runId: 'a-llm',
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'alice',
+    });
+    await adminTools.labelRecord({
+      traceId: FAILING_TRACE_ID,
+      runId: 'a-llm',
+      group: 'quality',
+      value: 'good',
+      author: 'alice',
+    });
+
+    expect(
+      await adminTools.findRuns({
+        traceIds: [FAILING_TRACE_ID],
+        labels: { pii: 'freeOfPII' },
+      }),
+    ).toBe('No runs match in 1 trace.');
+
+    const strictestRuns = await adminTools.findRuns({
+      traceIds: [FAILING_TRACE_ID],
+      labels: { pii: 'containsPII', quality: 'good' },
+    });
+    expect(strictestRuns).toContain('[a-llm]');
+    expect(strictestRuns).not.toContain('[a-tool]');
+
+    const unlabeledQualityRuns = await adminTools.findRuns({
+      traceIds: [FAILING_TRACE_ID],
+      labels: { quality: null },
+    });
+    expect(unlabeledQualityRuns).toContain('[a-tool]');
+    expect(unlabeledQualityRuns).not.toContain('[a-llm]');
+
+    const failingRunDetails = await adminTools.getRun({
+      traceId: FAILING_TRACE_ID,
+      runId: 'a-llm',
+    });
+    expect(failingRunDetails).toContain('labels: pii=containsPII');
+    expect(failingRunDetails).toContain('quality=good');
+
+    // Validation error wrapped as TraceToolError
+    await expect(
+      adminTools.labelRecord({
+        traceId: PASSING_TRACE_ID,
+        group: 'pii',
+        value: 'invalid_value',
+      }),
+    ).rejects.toThrow(TraceToolError);
+
+    // Clearing a run label with null
+    await adminTools.labelRecord({
+      traceId: PASSING_TRACE_ID,
+      runId: 'b-llm',
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'alice',
+    });
+    await adminTools.labelRecord({
+      traceId: PASSING_TRACE_ID,
+      runId: 'b-llm',
+      group: 'quality',
+      value: 'bad',
+      author: 'alice',
+    });
+    const cleared = await adminTools.labelRecord({
+      traceId: PASSING_TRACE_ID,
+      runId: 'b-llm',
+      group: 'quality',
+      value: null,
+      author: 'alice',
+    });
+    expect(cleared).toContain('pii=freeOfPII');
+    expect(cleared).not.toContain('quality=');
+
+    const details = await adminTools.getRun({ traceId: PASSING_TRACE_ID, runId: 'b-llm' });
+    expect(details).toContain('labels: pii=freeOfPII');
+    expect(details).toContain('history: 3 entries');
+  });
+
+  it('saves corrections via addCorrection, resets pii to unreviewed, and surfaces them in getRun', async () => {
+    const adminTools = new TraceTools(api, { allowPiiApproval: true });
+    await adminTools.labelRecord({
+      traceId: PASSING_TRACE_ID,
+      runId: 'b-llm',
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'alice',
+    });
+
+    const saved = await adminTools.addCorrection({
+      traceId: PASSING_TRACE_ID,
+      runId: 'b-llm',
+      text: 'Your order 42 has shipped and arrives tomorrow.',
+      stopReason: 'end_turn',
+      author: 'bob',
+      note: 'clearer phrasing',
+    });
+    expect(saved).toContain('Saved correction on run b-llm');
+    expect(saved).toContain('pii label reset to unreviewed');
+
+    const details = await adminTools.getRun({ traceId: PASSING_TRACE_ID, runId: 'b-llm' });
+    expect(details).toContain('labels: pii=unreviewed');
+    expect(details).toContain('correction: by bob');
+    expect(details).toContain('clearer phrasing');
+    expect(details).toContain('history: 3 entries');
+
+    await expect(
+      adminTools.addCorrection({
+        traceId: PASSING_TRACE_ID,
+        runId: 'b-llm',
+        author: 'bob',
+      }),
+    ).rejects.toThrow(TraceToolError);
+  });
+
+  it('extracts neutral model calls with getModelCall including joined toolResults', async () => {
+    const joinedTraceId = 'joined-tool-trace';
+    const traceDir = join(dir, 'traces', joinedTraceId);
+    const payloadDir = join(traceDir, 'payloads');
+    await mkdir(join(payloadDir, 'm-llm'), { recursive: true });
+    await mkdir(join(payloadDir, 'm-tool'), { recursive: true });
+    await writeFile(
+      join(payloadDir, 'm-llm', 'input.json'),
+      JSON.stringify({
+        messages: [
+          { role: 'system', content: 'You are a helpful agent.' },
+          { role: 'user', content: 'Check order 99' },
+        ],
+      }),
+    );
+    await writeFile(
+      join(payloadDir, 'm-llm', 'output.json'),
+      JSON.stringify({
+        generations: [
+          [
+            {
+              text: '',
+              message: {
+                lc: 1,
+                type: 'constructor',
+                id: ['langchain_core', 'messages', 'AIMessage'],
+                kwargs: {
+                  content: '',
+                  tool_calls: [{ name: 'lookup_order', args: { orderId: 99 }, id: 'call_99' }],
+                },
+              },
+            },
+          ],
+        ],
+      }),
+    );
+    await writeFile(
+      join(payloadDir, 'm-tool', 'output.json'),
+      JSON.stringify({ orderId: 99, status: 'delivered' }),
+    );
+    await writeFile(
+      join(traceDir, 'trace.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        traceId: joinedTraceId,
+        rootRunId: 'm-root',
+        name: 'OrderAgent',
+        status: 'success',
+        startTime: '2026-08-04T00:00:00.000Z',
+        endTime: '2026-08-04T00:00:01.000Z',
+        latencyMs: 1000,
+        runCount: 3,
+      }),
+    );
+    await writeFile(
+      join(traceDir, 'runs.ndjson'),
+      `${[
+        {
+          schemaVersion: 1,
+          traceId: joinedTraceId,
+          runId: 'm-root',
+          type: 'agent',
+          name: 'OrderAgent',
+          status: 'success',
+          startTime: '2026-08-04T00:00:00.000Z',
+        },
+        {
+          schemaVersion: 1,
+          traceId: joinedTraceId,
+          runId: 'm-llm',
+          parentRunId: 'm-root',
+          type: 'chat_model',
+          name: 'ChatOpenAI',
+          model: 'gpt-4o-mini',
+          provider: 'openai',
+          status: 'success',
+          startTime: '2026-08-04T00:00:00.100Z',
+          tokens: { input: 100, output: 20 },
+          inputRef: `traces/${joinedTraceId}/payloads/m-llm/input.json`,
+          outputRef: `traces/${joinedTraceId}/payloads/m-llm/output.json`,
+        },
+        {
+          schemaVersion: 1,
+          traceId: joinedTraceId,
+          runId: 'm-tool',
+          parentRunId: 'm-root',
+          type: 'tool',
+          name: 'lookup_order',
+          status: 'success',
+          startTime: '2026-08-04T00:00:00.300Z',
+          latencyMs: 150,
+          outputRef: `traces/${joinedTraceId}/payloads/m-tool/output.json`,
+          extra: { toolCallId: 'call_99' },
+        },
+      ]
+        .map((run) => JSON.stringify(run))
+        .join('\n')}\n`,
+    );
+
+    const full = await tools.getModelCall({
+      traceId: joinedTraceId,
+      runId: 'm-llm',
+      includeToolOutputs: true,
+    });
+    expect(full).toContain('model_call openai/gpt-4o-mini [m-llm]');
+    expect(full).toContain('systemPromptHash:');
+    expect(full).toContain('toolResults: 1');
+    const jsonPart = full.slice(full.indexOf('\n\n') + 2);
+    const parsed = JSON.parse(jsonPart);
+    expect(parsed.sourceTraceId).toBe(joinedTraceId);
+    expect(parsed.sourceRunId).toBe('m-llm');
+    expect(parsed.systemPromptHash).toBeTruthy();
+    expect(parsed.toolResults).toHaveLength(1);
+    expect(parsed.toolResults[0].toolCallId).toBe('call_99');
+    expect(parsed.toolResults[0].output).toEqual({ orderId: 99, status: 'delivered' });
+
+    const withoutOutputs = await tools.getModelCall({
+      traceId: joinedTraceId,
+      runId: 'm-llm',
+      includeToolOutputs: false,
+    });
+    const parsedNoOutputs = JSON.parse(withoutOutputs.slice(withoutOutputs.indexOf('\n\n') + 2));
+    expect(parsedNoOutputs.toolResults).toHaveLength(1);
+    expect(parsedNoOutputs.toolResults[0].output).toBeUndefined();
+
+    await expect(tools.getModelCall({ traceId: joinedTraceId, runId: 'm-tool' })).rejects.toThrow(
+      'not a model call run',
+    );
+  });
+
+  it('enforces export guards and exports JSONL via exportDataset', async () => {
+    const adminTools = new TraceTools(api, { allowPiiApproval: true });
+
+    // Unreviewed pii is refused by default with a clear TraceToolError
+    await expect(
+      adminTools.exportDataset({
+        traceIds: [PASSING_TRACE_ID],
+        format: 'openai-sft-jsonl',
+      }),
+    ).rejects.toThrow(/pii_not_approved/);
+
+    // Approve PII on passing trace's model call
+    await adminTools.labelRecord({
+      traceId: PASSING_TRACE_ID,
+      runId: 'b-llm',
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'alice',
+    });
+
+    const exported = await adminTools.exportDataset({
+      traceIds: [PASSING_TRACE_ID],
+      format: 'openai-sft-jsonl',
+    });
+    expect(exported).toContain('Exported 1 record (openai-sft-jsonl) from 1 trace');
+    expect(exported).toContain('sha256:');
+    const jsonlLine = exported.split('\n\n')[1];
+    expect(JSON.parse(jsonlLine).messages.length).toBeGreaterThanOrEqual(2);
+
+    // Skip ineligible across both traces (failing trace has unreviewed pii)
+    const skipped = await adminTools.exportDataset({
+      traceIds: [PASSING_TRACE_ID, FAILING_TRACE_ID],
+      format: 'neutral-jsonl',
+      skipIneligible: true,
+    });
+    expect(skipped).toContain('Exported 1 record (neutral-jsonl) from 1 trace, skipped 1');
+    expect(skipped).toContain('run a-llm: pii_not_approved');
+
+    // Add correction, re-approve PII, and export preference-jsonl
+    await adminTools.addCorrection({
+      traceId: PASSING_TRACE_ID,
+      runId: 'b-llm',
+      text: 'Checked order 42: it shipped.',
+      author: 'alice',
+    });
+    await adminTools.labelRecord({
+      traceId: PASSING_TRACE_ID,
+      runId: 'b-llm',
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'alice',
+    });
+    const pref = await adminTools.exportDataset({
+      traceIds: [PASSING_TRACE_ID],
+      format: 'preference-jsonl',
+    });
+    expect(pref).toContain('Exported 1 record (preference-jsonl)');
+    const prefRecord = JSON.parse(pref.split('\n\n')[1]);
+    expect(prefRecord.chosen).toBeDefined();
+    expect(prefRecord.rejected).toBeDefined();
+  });
+
+  it('writes exportDataset to outputPath + manifest and rejects oversized inline exports', async () => {
+    await api.label({
+      traceId: PASSING_TRACE_ID,
+      runId: 'b-llm',
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'alice',
+    });
+
+    const outFile = join(dir, 'exports', 'nested', 'dataset.jsonl');
+    const summary = await tools.exportDataset({
+      traceIds: [PASSING_TRACE_ID],
+      format: 'openai-sft-jsonl',
+      outputPath: outFile,
+    });
+    expect(summary).toContain('Exported 1 record (openai-sft-jsonl)');
+    expect(summary).toContain(`outputPath: ${outFile}`);
+    expect(summary).toContain(`manifestPath: ${outFile}.manifest.json`);
+    expect(summary).not.toContain('"messages"');
+
+    const writtenJsonl = await readFile(outFile, 'utf-8');
+    const writtenManifest = JSON.parse(await readFile(`${outFile}.manifest.json`, 'utf-8')) as {
+      format: string;
+      recordCount: number;
+      sha256: string;
+    };
+    expect(writtenManifest.format).toBe('openai-sft-jsonl');
+    expect(writtenManifest.recordCount).toBe(1);
+    expect(createHash('sha256').update(writtenJsonl, 'utf8').digest('hex')).toBe(
+      writtenManifest.sha256,
+    );
+    expect(JSON.parse(writtenJsonl).messages.length).toBeGreaterThanOrEqual(2);
+
+    // Oversized inline export (without outputPath) throws TraceToolError instead of silent truncation
+    await api.addCorrection({
+      traceId: PASSING_TRACE_ID,
+      runId: 'b-llm',
+      output: { text: 'x'.repeat(55_000) },
+      author: 'alice',
+    });
+    await api.label({
+      traceId: PASSING_TRACE_ID,
+      runId: 'b-llm',
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'alice',
+    });
+
+    await expect(
+      tools.exportDataset({
+        traceIds: [PASSING_TRACE_ID],
+        format: 'openai-sft-jsonl',
+      }),
+    ).rejects.toThrow(/outputPath/);
+
+    // Same oversized export succeeds when outputPath is provided
+    const bigOutFile = join(dir, 'exports', 'big.jsonl');
+    const bigSummary = await tools.exportDataset({
+      traceIds: [PASSING_TRACE_ID],
+      format: 'openai-sft-jsonl',
+      outputPath: bigOutFile,
+    });
+    expect(bigSummary).toContain(`outputPath: ${bigOutFile}`);
+    const bigJsonl = await readFile(bigOutFile, 'utf-8');
+    expect(bigJsonl.length).toBeGreaterThan(55_000);
+  });
+
+  it('reads and updates project tag groups via getTagGroups and putTagGroups', async () => {
+    const initial = await tools.getTagGroups({ projectId: 'proj-a' });
+    expect(initial).toContain('projectId: proj-a  version: 0');
+    expect(initial).toContain('- pii: [unreviewed, freeOfPII, containsPII, redacted]');
+
+    const updated = await tools.putTagGroups({
+      projectId: 'proj-a',
+      groups: [
+        { name: 'quality', values: ['good', 'bad'], description: 'Review verdict' },
+        { name: 'issue', values: ['hallucination', 'tone'], multiple: true },
+      ],
+      updatedBy: 'alice',
+    });
+    expect(updated).toContain('version: 1');
+    expect(updated).toContain('updatedBy: alice');
+    expect(updated).toContain('- quality: [good, bad] — Review verdict');
+    expect(updated).toContain('- issue: [hallucination, tone] (multiple)');
+
+    const reloaded = await tools.getTagGroups({ projectId: 'proj-a' });
+    expect(reloaded).toContain('version: 1');
+    expect(reloaded).toContain('- quality: [good, bad]');
+
+    // Attempting to alter built-in pii fails as TraceToolError
+    await expect(
+      tools.putTagGroups({
+        projectId: 'proj-a',
+        groups: [{ name: 'pii', values: ['only_one'] }],
+      }),
+    ).rejects.toThrow(TraceToolError);
+  });
+
+  it('pins and unpins traces via setTraceKeep', async () => {
+    const pinned = await tools.setTraceKeep({
+      traceId: PASSING_TRACE_ID,
+      keep: true,
+      author: 'alice',
+      note: 'golden eval',
+    });
+    expect(pinned).toContain('Pinned trace');
+    expect(pinned).toContain('keep=true');
+
+    const listedPinned = await tools.listTraces({ limit: 5 });
+    expect(listedPinned).toContain('[keep]');
+
+    const unpinned = await tools.setTraceKeep({
+      traceId: PASSING_TRACE_ID,
+      keep: false,
+      author: 'alice',
+    });
+    expect(unpinned).toContain('Unpinned trace');
+    expect(unpinned).toContain('keep=false');
+
+    const listedUnpinned = await tools.listTraces({ limit: 5 });
+    expect(listedUnpinned).not.toContain('[keep]');
   });
 });

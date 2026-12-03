@@ -15,6 +15,8 @@ export type TraceMcpHttpHandlerOptions = {
   version?: string;
   /** Extra hostnames accepted in the Host header, e.g. when bound to a non-loopback interface. */
   allowedHostnames?: string[];
+  /** Allow MCP `label_record` calls to set `pii` to `freeOfPII` / `redacted`. Default false. */
+  allowPiiApproval?: boolean;
 };
 
 export type TraceMcpHttpHandler = (req: IncomingMessage, res: ServerResponse) => Promise<void>;
@@ -56,7 +58,10 @@ function sendJsonRpcError(res: ServerResponse, status: number, message: string):
 export function createTraceMcpHttpHandler(
   options: TraceMcpHttpHandlerOptions,
 ): TraceMcpHttpHandler {
-  const tools = new TraceTools(options.traceViewerApi, { index: options.index });
+  const tools = new TraceTools(options.traceViewerApi, {
+    index: options.index,
+    allowPiiApproval: options.allowPiiApproval,
+  });
 
   return async (req, res) => {
     if (!isAllowedMcpRequest(req, options.allowedHostnames)) {

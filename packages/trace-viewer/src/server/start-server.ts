@@ -91,6 +91,8 @@ export type StartServerOptions = {
   mcp?: boolean;
   /** Version reported by the MCP server. */
   version?: string;
+  /** Allow MCP `label_record` calls to set `pii` to `freeOfPII` / `redacted`. Default false. */
+  allowPiiApproval?: boolean;
 };
 
 function isMcpPath(url: string): boolean {
@@ -114,6 +116,7 @@ export function startTraceViewerServer(options: StartServerOptions): http.Server
         traceViewerApi,
         version: options.version,
         allowedHostnames: [host],
+        allowPiiApproval: options.allowPiiApproval,
       })
     : null;
 
