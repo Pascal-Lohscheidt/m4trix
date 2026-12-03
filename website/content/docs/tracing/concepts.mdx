@@ -2,22 +2,25 @@
 title: "Concepts"
 ---
 
-Tracing stores a tree of callback runs. A top-level run becomes a trace, and child callbacks become nested runs under the same `traceId`.
+Tracing stores a tree of callback runs (or manually started spans). A top-level run becomes a trace, and child callbacks become nested runs under the same `traceId`.
 
 ## Traces and Runs
 
 A `Trace` is the summary record shown in trace lists:
 
-- `traceId` and `rootRunId`
+- `schemaVersion`, optional `writer`, `traceId`, and `rootRunId`
 - `name`, `status`, `startTime`, optional `endTime`, and `latencyMs`
-- optional `projectId`, `metadata`, token totals, and cost
+- optional `projectId`, `sessionId`, `userId`, `tags`, `metadata`, `remoteParent`, token totals, and `costUsd`
 - `runCount`
+- optional `hasTruncatedPayloads`, `keep`, and post-hoc `annotation`
 
 A `TraceRun` is one node in the trace tree:
 
-- `runId`, `traceId`, and optional `parentRunId`
-- `type`, `name`, `status`, and timing fields
-- optional `inputRef`, `outputRef`, `eventsRef`, `tokens`, `error`, `metadata`, and `extra`
+- `schemaVersion`, optional `writer`, `runId`, `traceId`, and optional `parentRunId`
+- `type`, `name`, `status`, and timing fields (`startTime`, `endTime`, `latencyMs`, `timeToFirstTokenMs`)
+- optional `model`, `provider`, `tokens`, `costUsd`, `error`, `tags`
+- optional `inputRef`, `outputRef`, `eventsRef`, `truncated`
+- optional `metadata`, `annotation`, and `extra`
 
 The tracer derives the `traceId` from the root run. Child runs keep their own `runId` and point back to their parent with `parentRunId`.
 
@@ -35,25 +38,36 @@ Built-in run types include:
 - `prompt`
 - `parser`
 
-The type is inferred from callback handlers where possible. Chain callbacks can also pass a supported run type as the callback `runTypeOrName`; otherwise they are stored as `chain` runs.
+The type is inferred from callback handlers where possible. Chain callbacks can also pass a supported run type as the callback `runTypeOrName`; otherwise they are stored as `chain` runs. Custom string run types are also accepted.
 
 ## Payload References
 
-Trace structure stays small. Inputs and outputs are written through the payload adapter, and runs store references to those payloads:
+Trace structure stays small. Inputs, outputs, and run events are written through the payload adapter, and runs store references to those payloads:
 
 ```ts
 {
   runId: 'tool-run-1',
   inputRef: 'traces/trace-1/payloads/tool-run-1/input.json',
   outputRef: 'traces/trace-1/payloads/tool-run-1/output.json',
+  eventsRef: 'traces/trace-1/payloads/tool-run-1/events.json',
 }
 ```
 
 The viewer uses those references to lazy-load payloads only when a run is selected.
 
-## Metadata and Project IDs
+## Capture Hygiene
 
-Callback metadata is copied onto trace records when values are strings, numbers, or booleans. `projectId` is treated specially: it becomes the trace-level `projectId` and is excluded from the generic metadata object.
+Several capture safeguards keep stored traces compact, clean, and reliable for downstream fine-tuning:
+
+- **Truncation markers (`truncated` and `hasTruncatedPayloads`)**: Payloads larger than `maxPayloadBytes` (default 4 MiB) are stored as truncated previews. Affected runs set `truncated` (`{ input?: boolean, output?: boolean, events?: boolean }`) and the parent trace sets `hasTruncatedPayloads: true`. Guarded dataset exports refuse truncated runs so incomplete prompts or completions never enter training data.
+- **Automatic media blob extraction (`extractMediaBlobs`, default `true`)**: Before size-checking payloads, base64 images (`image/*`) and PDFs (`application/pdf`) — from `data:` URLs, Anthropic base64 blocks, and Bedrock `bytes` blocks — are extracted into content-addressed blobs under `traces/<traceId>/payloads/_blobs/<sha256>.json` (`StoredMediaBlob`) and replaced with compact `PayloadBlobRef` objects (`kind: 'media'`). Redaction runs before blob extraction so unredacted data is never written to blobs.
+- **Per-trace part deduplication (`dedupePayloadParts`, default `true`)**: Repeated large structures (`tools`, `toolConfig`, `system`, and individual message objects at least `minPartBytes` bytes, default `1024`) are written once per trace under `_blobs/<sha256>.json` (`kind: 'part'`). `getPayload(ref)` transparently resolves `kind: 'part'` blobs by default (`resolveBlobs: true`) and leaves `kind: 'media'` refs intact unless `inlineMedia: true` is passed.
+- **LangChain `extraParams` sanitization**: Non-serializable `AbortSignal` fields (`signal`, `options.signal`) are stripped from LLM/chat-model starts, and duplicate `options.tools` entries are removed when `invocation_params.tools` or `invocation_params.toolConfig` is already recorded.
+- **Retention pinning (`setTraceKeep`)**: Pin curated traces with `setTraceKeep({ traceId, keep: true })` so they outlive retention policies. On DynamoDB, pinning removes the TTL attribute (`expiresAt` by default) from the trace and all of its runs (restoring it on unpin). On S3, new payload and blob objects are written with the default tag `m4trix-keep=false`; pinning updates `m4trix-keep=true` across every run payload, correction payload, and referenced `_blobs/` object while preserving existing user tags (unpinning restores `m4trix-keep=false`). Configure your S3 lifecycle rule to expire objects matching your trace prefix **and** tag `m4trix-keep=false` so pinned traces are exempt.
+
+## Metadata, Sessions, and Run Naming
+
+Callback metadata is copied onto trace records when values are strings, numbers, or booleans. Four root metadata keys are lifted out onto the trace summary: `projectId`, `sessionId` (also populated from LangGraph `configurable.thread_id`), `userId`, and `traceparent` (parsed into `Trace.remoteParent`).
 
 ```ts
 import { toLangGraph } from '@m4trix/tracing';
@@ -70,11 +84,11 @@ await graph.invoke(input, {
 });
 ```
 
-Use `projectId` when you want viewer or API queries to filter traces by application, workflow, tenant, or experiment family.
+Use `projectId` to scope viewer queries, DynamoDB project indexes, and per-project curation tag groups. You can also pass `nameRun` to `Tracer.from(traceStore, { nameRun })` to derive custom run names from `type`, `name`, `metadata`, `tags`, `model`, or `provider`.
 
 ## Status and Errors
 
-Runs start as `running` and finish as `success` or `error`. Error runs store the error message and error type:
+Runs start as `running` and finish as `success`, `error`, or `cancelled` (aborted before finishing, such as a client disconnect or a run left open when `tracer.close()` runs). Error runs capture structured details:
 
 ```ts
 {
@@ -82,23 +96,74 @@ Runs start as `running` and finish as `success` or `error`. Error runs store the
   error: {
     message: 'Model request failed',
     type: 'TimeoutError',
+    status: 504,
+    code: 'ETIMEDOUT',
   },
 }
 ```
 
 A trace is marked `error` when any run in its tree has errored.
 
-## Flushing
+## Fine-Tuning Curation
 
-Callback handlers write asynchronously. `Tracer.flush()` waits for pending callback work, batches pending run updates, and upserts pending trace summaries.
+Traces and runs carry a first-class post-hoc `annotation` object (preserved across tracer flushes and sidecar re-ships) that powers structured curation:
 
-Call `flush()` when:
+### Tag Groups and Built-in `pii`
+
+Each project stores a versioned `ProjectTagGroupsConfig` via `getProjectTagGroups` and `putProjectTagGroups` (defaulting to project `_default`). Every project always includes the immutable built-in `pii` group:
+
+- Allowed values: `unreviewed` (default when unset), `freeOfPII`, `containsPII`, `redacted`
+- Single-valued (`multiple: false`, `builtIn: true`)
+- Export guards accept only `freeOfPII` or `redacted`
+
+Custom groups can define a fixed list of allowed `values` (single or `multiple: true`), an optional `defaultValue`, or an empty `values: []` array for free-text values.
+
+### Atomic Labels and Audit History
+
+`label` and `bulkLabel` write validated label values under `annotation.labels.<group>` (passing `null` clears a label). `listTraces({ labels })` filters by label group using AND semantics, and accepts `null` to match traces with no explicit label in a group.
+
+Every `label`, `bulkLabel`, `score`, `addCorrection`, and `setTraceKeep` call appends an `AnnotationHistoryEntry` (`kind`: `'label' | 'score' | 'correction' | 'keep'`) under `annotation.history`. History is stored as a plain object map keyed by unique entry `id`, so concurrent deep-merge edits from multiple reviewers never overwrite each other. Use `readAnnotationHistory(annotation)` to read entries in chronological order.
+
+Raw `patchTraceAnnotation` and `patchRunAnnotation` reject the reserved curation keys (`labels`, `history`, `correction`, `keep` — `RESERVED_CURATION_ANNOTATION_KEYS`) so audit history and PII validation cannot be bypassed. Always mutate those fields through `label`, `bulkLabel`, `addCorrection`, and `setTraceKeep`.
+
+### Run-Level Corrections
+
+`addCorrection({ traceId, runId, output, author, note? })` stores a human-edited assistant output (`CorrectedOutput`: `text`, `content`, `toolCalls`, `stopReason`) in the payload store at `traces/<traceId>/payloads/<runId>/correction-<id>.json` and attaches a `TraceCorrection` record under `annotation.correction`.
+
+Writing a correction automatically resets the run's `annotation.labels.pii` to `unreviewed` and logs both the correction and the PII reset in `annotation.history`. The run must be re-reviewed for PII before it can be exported.
+
+### Neutral `ModelCall` Extraction and Guarded Export
+
+`getModelCall`, `getModelCallsForTrace`, and `extractModelCall` normalize `llm` and `chat_model` runs from OpenAI, Anthropic, Bedrock Converse, and LangChain into a provider-neutral `ModelCall`:
+
+- Merges consecutive streaming `*MessageChunk`s and fragmented `tool_call_chunks`
+- Strips provider cache-point markers (such as Bedrock `cachePoint`)
+- Resolves `kind: 'part'` blobs automatically (and optionally inlines `kind: 'media'` blobs with `inlineMedia: true`)
+- Computes canonical SHA-256 `systemPromptHash` and `inputHash`
+- Resolves trace + run labels with `effectiveRunLabels` (non-`pii` run labels override trace labels while unset/`null` inherits from the trace; for `pii`, the stricter value between trace and run always wins: `containsPII` > `unreviewed` > `redacted` > `freeOfPII`) and loads `correction.output` if present
+- Joins emitted tool calls to downstream `tool` runs by `toolCallId` under `toolResults`
+
+Use `computeDatasetOverview(calls)` to inspect export eligibility, truncation/correction counts, duplicate input groups, token sums, and label distributions. Then call `exportDataset(calls, { format })` to generate JSONL in `neutral-jsonl`, `openai-sft-jsonl`, `anthropic-sft-jsonl`, `bedrock-sft-jsonl`, or `preference-jsonl` along with a SHA-256 `ExportManifest`.
+
+By default (`skipIneligible: false`), `exportDataset` throws `DatasetExportGuardError` if any call has an unapproved `pii` label (`pii_not_approved`), is `truncated` (`truncated`), or lacks `correction.output` for `preference-jsonl` (`missing_correction`).
+
+## Schema Versioning and Read-Time Upcasting
+
+Every `Trace` and `TraceRun` carries `schemaVersion` (currently `1`, `CURRENT_SCHEMA_VERSION`). Stored records remain immutable in the version they were written in; readers project older versions forward in memory via pure step-by-step upcasters (`upcastTrace`, `upcastRun`, `tryUpcastTrace`, `tryUpcastRun`).
+
+When encountering a record written with a newer `schemaVersion` than the reader supports, direct reads and DynamoDB write guards throw `UnsupportedSchemaVersionError`, while `listTraces` skips incompatible traces and reports `skippedIncompatibleCount`.
+
+## Flushing and Graceful Shutdown
+
+Callback handlers write asynchronously and auto-flush finished traces by default (`autoFlush: true`), retrying transient store outages with exponential backoff.
+
+Call `await tracer.flush()` when:
 
 - a script is about to exit
 - a test expects traces to be available immediately
 - you are about to open the trace viewer after a short local run
 
-Long-running servers can flush at request boundaries, job boundaries, or shutdown hooks.
+For long-running servers, call `await tracer.close({ graceMs: 5_000 })` on shutdown. `close` waits up to `graceMs` (default `0`) for open runs to finish, marks remaining open runs as `cancelled` (with `extra.closeReason = 'open_at_close'`), clears retry timers, and performs a final flush.
 
 ## Storage Adapters
 
@@ -111,7 +176,7 @@ TraceStore.of({
 });
 ```
 
-The structure adapter stores `Trace` and `TraceRun` records and handles list/query operations. The payload adapter stores JSON payloads and optional streams.
+The structure adapter stores `Trace`, `TraceRun`, and optional per-project tag group records and handles list/query, annotation patch, and `keep` operations. The payload adapter stores JSON payloads, content-addressed blobs, optional streams, and optional lifecycle keep tags.
 
-The package includes filesystem adapters for local development. Implement `StructureStoreAdapter` and `PayloadStoreAdapter` when you want to store traces in a database, object store, or hosted observability backend.
+The package includes filesystem adapters for local development and DynamoDB + S3 adapters in `@m4trix/tracing/aws`. Implement `StructureStoreAdapter` and `PayloadStoreAdapter` to target another database or object store.
 

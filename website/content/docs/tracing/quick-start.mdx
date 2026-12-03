@@ -55,7 +55,7 @@ await graph.invoke(
 await lgTracer.flush();
 ```
 
-`flush()` waits for in-flight callback writes, batches pending runs, and writes the final trace snapshots. Call it before your script exits or before you expect the trace viewer to show the latest run.
+`flush()` waits for in-flight callback writes, batches pending runs, and writes the final trace snapshots. Call it before your script exits or before you expect the trace viewer to show the latest run. In long-running services, call `await tracer.close({ graceMs: 5_000 })` on shutdown to wait for open runs, mark leftovers `cancelled`, and perform a final flush.
 
 ## Run the Viewer
 
@@ -67,7 +67,102 @@ pnpm exec m4trix-trace-viewer --adapter fs --path ./tmp/traces --port 4319
 
 Open `http://127.0.0.1:4319`.
 
-The viewer lists traces, shows the run tree, and lazy-loads input/output payloads when you select a run.
+The viewer lists traces, shows the run tree, lazy-loads input/output payloads (rendering extracted image/PDF blobs inline), and provides a curation bar for labeling, review mode, output corrections, retention pinning, dataset overview, and guarded JSONL export.
+
+## Connect a Coding Agent via MCP
+
+While the viewer is running, it also serves a loopback-only MCP endpoint at `http://127.0.0.1:4319/mcp`:
+
+```bash
+claude mcp add --transport http m4trix-traces http://127.0.0.1:4319/mcp
+```
+
+Agents can inspect run trees, search payloads, label traces, add corrections, extract neutral `ModelCall`s, and run guarded dataset exports without direct filesystem or AWS credentials.
+
+## Curate and Export a Dataset
+
+You can also run the full fine-tuning curation loop programmatically via `TraceViewerApi`:
+
+```ts
+import {
+  FsPayloadStoreAdapter,
+  FsStructureStoreAdapter,
+  TraceStore,
+  TraceViewerApi,
+  computeDatasetOverview,
+  exportDataset,
+} from '@m4trix/tracing';
+
+const traceStore = TraceStore.of({
+  structureStoreAdapter: new FsStructureStoreAdapter({ path: './tmp/traces' }),
+  payloadStoreAdapter: new FsPayloadStoreAdapter({ path: './tmp/traces' }),
+});
+const api = TraceViewerApi.from(traceStore);
+
+// 1. Configure project tag groups (built-in `pii` is always included automatically)
+await api.putProjectTagGroups({
+  projectId: 'support-agent',
+  updatedBy: 'pascal',
+  groups: [
+    { name: 'quality', values: ['good', 'needs_fix', 'bad'] },
+    { name: 'split', values: ['train', 'val', 'test'] },
+  ],
+});
+
+// 2. Find traces that have not yet been reviewed for PII and are not truncated
+const { traces } = await api.listTraces({
+  projectId: 'support-agent',
+  labels: { pii: 'unreviewed' },
+  hasTruncatedPayloads: false,
+});
+
+// 3. Inspect a single candidate trace with a human reviewer before approving PII
+const candidate = traces[0];
+if (candidate) {
+  const candidateCalls = await api.getModelCallsForTrace(candidate.traceId);
+  // Review candidateCalls (prompts, outputs, tool results, and any media attachments)
+  // in the browser UI or a human review tool before approving `pii`.
+  console.log('Inspecting calls for trace:', candidate.traceId, candidateCalls.length);
+
+  // After explicit human verification that no personal data is present:
+  await api.label({
+    traceId: candidate.traceId,
+    group: 'quality',
+    value: 'good',
+    author: 'pascal',
+  });
+  await api.label({
+    traceId: candidate.traceId,
+    group: 'pii',
+    value: 'freeOfPII',
+    author: 'pascal',
+  });
+  // Optional: pin curated traces so retention / TTL rules do not expire them
+  await api.setTraceKeep({ traceId: candidate.traceId, keep: true, author: 'pascal' });
+}
+
+// 4. Extract neutral ModelCalls and export guarded SFT JSONL
+const approved = await api.listTraces({
+  projectId: 'support-agent',
+  labels: { pii: 'freeOfPII', quality: 'good' },
+});
+const calls = (
+  await Promise.all(approved.traces.map((t) => api.getModelCallsForTrace(t.traceId)))
+).flat();
+
+const overview = computeDatasetOverview(calls);
+console.log('Export-eligible calls:', overview.exportEligibleCalls);
+
+const { jsonl, manifest } = exportDataset(calls, {
+  format: 'openai-sft-jsonl',
+  useCorrection: true,
+});
+console.log(`Exported ${manifest.recordCount} records (sha256: ${manifest.sha256})`);
+```
+
+**Warning:** Never auto-approve `pii` (`freeOfPII` or `redacted`) in batch scripts or coding-agent loops. Every trace or run marked export-safe should go through explicit human review (or a dedicated, audited PII-redaction pipeline). By default, the MCP server blocks agents from setting `pii` to `freeOfPII` or `redacted` via `label_record`.
+
+If you attach a human correction to a run with `api.addCorrection(...)`, that run's `pii` label automatically resets to `unreviewed` so you must re-verify it before exporting.
 
 ## Try the Repository Example
 

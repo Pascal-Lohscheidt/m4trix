@@ -102,6 +102,7 @@ writes to or reads from a shared trace table.
 ```ts
 export type TraceRun = {
   schemaVersion: 1;
+  writer?: string; // e.g. "@m4trix/tracing@0.13.0" (debugging only)
   traceId: string;
   runId: string;
   parentRunId?: string;
@@ -125,6 +126,7 @@ export type TraceRun = {
   inputRef?: string;
   outputRef?: string;
   eventsRef?: string; // JSON array of { name, time, data } events
+  truncated?: { input?: boolean; output?: boolean; events?: boolean };
   metadata?: Record<string, string | number | boolean>;
   annotation?: Record<string, unknown>;
   extra?: Record<string, unknown>;
@@ -142,6 +144,7 @@ export type TraceTokens = {
 
 export type Trace = {
   schemaVersion: 1;
+  writer?: string;
   traceId: string;
   rootRunId: string;
   projectId?: string;
@@ -156,6 +159,8 @@ export type Trace = {
   costUsd?: number; // summed over all runs
   runCount: number;
   tags?: string[];
+  hasTruncatedPayloads?: boolean; // true when any run payload exceeded maxPayloadBytes
+  keep?: boolean; // true when pinned to outlive retention / TTL / lifecycle rules
   remoteParent?: { traceId: string; spanId: string; sampled: boolean }; // from traceparent
   metadata?: Record<string, string | number | boolean>;
   annotation?: Record<string, unknown>;
@@ -246,28 +251,33 @@ const tracer = Tracer.from(traceStore, {
   sampler: ratioSampler(0.1), // keep 10% of traces
   redact: (payload, { kind, runType }) => scrubEmails(payload),
   maxPayloadBytes: 1024 * 1024, // default 4 MiB
+  extractMediaBlobs: true, // default: extract base64 images/PDFs under _blobs/
+  dedupePayloadParts: true, // default: deduplicate large repeated parts per trace
+  minPartBytes: 1024, // default: minimum JSON bytes for part deduplication
   maxBufferedRuns: 10_000, // default
   maxEventsPerRun: 1_000, // default
   cost: priceTable({
     "gpt-4o": { input: 2.5, output: 10, cacheRead: 1.25 }, // USD per 1M tokens
     "claude-sonnet-4-5": { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
   }),
+  nameRun: (run) =>
+    typeof run.metadata?.modelRole === "string" ? `${run.name} (${run.metadata.modelRole})` : undefined,
   autoFlush: true, // default
 });
 ```
 
 - **Never throws.** Callbacks and `flush()` always resolve. Storage, redaction, sampler, and cost
-  failures go to `onError` with a `kind` (`payload`, `redact`, `flush`, `dropped`, `hook`) and are
-  counted in `tracer.stats()`. The default handler warns at most once a minute per kind.
+  failures go to `onError` with a `kind` (`payload`, `redact`, `flush`, `dropped`, `hook`, `internal`)
+  and are counted in `tracer.stats()`. The default handler warns at most once a minute per kind.
 - **Outages.** A failed flush keeps its records and is retried after 1 s, doubling up to 30 s;
   traces finishing meanwhile join that retry instead of each hitting the store.
 - **Bounded memory.** Runs are buffered until written. If more than `maxBufferedRuns` are buffered
   (the store is down or too slow), traces are dropped and reported as `dropped`: the oldest
   finished ones waiting to be written first, running ones only when that is not enough. Size the
   limit above your peak of concurrently running runs.
-- **Redaction** runs on every input, output, and event payload before it is stored. If the
-  redactor throws, the payload is dropped, never stored unredacted. Metadata is not redacted: keep
-  it free of sensitive values.
+- **Redaction** runs on every input, output, event, and run `extra` payload before blob extraction
+  and storage. If the redactor throws, the payload is dropped, never stored unredacted. Metadata is
+  not redacted: keep it free of sensitive values.
 - **Sampling** is decided once per trace, at its root run; a sampled-out trace costs no writes.
   `ratioSampler` hashes the OpenTelemetry trace id, so services sharing a trace through
   `traceparent` agree. `parentBasedSampler(root)` follows an upstream caller's decision, and
@@ -275,9 +285,74 @@ const tracer = Tracer.from(traceStore, {
 - **Cost** is computed per run from the served model and tokens, and summed per trace. The library
   ships no prices; `priceTable` matches a model by exact id or the longest prefix
   (`gpt-4o` covers `gpt-4o-2024-08-06`).
+- **Custom run names (`nameRun`).** Pass a `RunNamer` callback `(run: RunNameContext) => string | undefined`
+  to derive cleaner display names from `type`, `name`, `metadata`, `tags`, `model`, or `provider`.
+  Returning `undefined` or an empty string keeps the default name.
+- **Graceful shutdown (`tracer.close({ graceMs })`).** Call `await tracer.close({ graceMs: 5_000 })`
+  on process shutdown to wait up to `graceMs` (default `0`) for in-flight runs to finish, end any
+  remaining open runs as `cancelled` (with `extra.closeReason = "open_at_close"`), clear retry
+  timers, and perform a final flush. Safe to call multiple times; runs started after closing are
+  ignored.
 
 `tracer.stats()` returns `{ activeTraces, bufferedRuns, pendingRuns, droppedTraces, droppedRuns,
 droppedEvents, sampledOutTraces, failedFlushes, failedPayloads }`, which is useful as metrics.
+
+### Capture Hygiene
+
+Several safeguards run automatically during capture so traces stay compact, readable, and safe for
+downstream fine-tuning:
+
+- **Truncation markers (`truncated` / `hasTruncatedPayloads`).** When a serialized payload exceeds
+  `maxPayloadBytes` (default 4 MiB) and is stored as a truncated preview, the tracer marks
+  `run.truncated` (`{ input?: boolean, output?: boolean, events?: boolean }`) and sets
+  `trace.hasTruncatedPayloads = true`. Filter via `listTraces({ hasTruncatedPayloads: false })` or
+  inspect payloads with `isTruncatedPayload(value)`. Guarded dataset exports refuse truncated runs.
+- **Automatic media blob extraction (`extractMediaBlobs`, default `true`).** Before size-checking
+  payloads, base64 images (`image/*`) and PDFs (`application/pdf`) — from `data:` URLs, Anthropic
+  base64 blocks, or Bedrock `bytes` blocks — are extracted into content-addressed blobs under
+  `traces/<traceId>/payloads/_blobs/<sha256>.json` (`StoredMediaBlob`) and replaced with a compact
+  `PayloadBlobRef` (`kind: "media"`). Redaction runs beforehand so blobs are never stored
+  unredacted.
+- **Per-trace content-addressed part deduplication (`dedupePayloadParts`, default `true`).** Large
+  repeated structures (`tools`, `toolConfig`, `system`, and individual message objects at least
+  `minPartBytes` bytes, default `1024`) are stored once per trace under `_blobs/<sha256>.json`
+  (`kind: "part"`). `traceStore.getPayload(ref, { resolveBlobs?, inlineMedia? })` transparently
+  resolves `kind: "part"` refs by default (`resolveBlobs: true`) and leaves `kind: "media"` refs as
+  lightweight descriptors unless `inlineMedia: true` is passed.
+- **LangChain `extraParams` sanitization.** Non-serializable `AbortSignal` fields (`signal` and
+  `options.signal`) are stripped from `handleLLMStart` / `handleChatModelStart`, and duplicate
+  `options.tools` entries are removed when `invocation_params.tools` or
+  `invocation_params.toolConfig` is already present.
+- **Retention pinning (`setTraceKeep`).** Pin curated traces so they outlive retention policies:
+  ```ts
+  await traceViewerApi.setTraceKeep({
+    traceId,
+    keep: true,
+    author: "pascal",
+    note: "Golden example for SFT",
+  });
+  ```
+  `setTraceKeep` sets `trace.keep = true`, logs an audit history entry (`kind: "keep"`), removes the
+  DynamoDB TTL attribute (`expiresAt` by default) from the trace and all its run items (restoring it
+  when unpinned), and updates the `m4trix-keep` S3 object tag from its write-time default
+  `m4trix-keep=false` to `m4trix-keep=true` (preserving any other user tags) across all run
+  payloads, corrections, and referenced `_blobs/` objects. Configure an S3 lifecycle expiration rule
+  matching the payload prefix and tag `m4trix-keep=false` so pinned traces are automatically spared.
+  Filter pinned traces with `listTraces({ keep: true })`.
+
+### Schema Versioning & Read-Time Upcasting
+
+Every `Trace` and `TraceRun` carries `schemaVersion` (currently `CURRENT_SCHEMA_VERSION = 1`) and a
+diagnostic `writer` string (`TRACING_WRITER`). Stored records remain immutable facts in the version
+they were written in; readers project older versions forward in memory via pure step-by-step
+upcasters (`upcastTrace`, `tryUpcastTrace`, `upcastRun`, `tryUpcastRun`, `runUpcastChain`).
+
+If a reader or writer encounters a record written with a newer `schemaVersion` than it supports:
+
+- Direct reads (`getTrace`) and write guards (refusing to overwrite a newer-schema item in DynamoDB)
+  throw `UnsupportedSchemaVersionError` (checkable with `isUnsupportedSchemaVersionError`).
+- `listTraces` skips incompatible traces, invokes the adapter's optional `onIncompatibleItem`
+  callback, and reports `skippedIncompatibleCount` on the returned `ListTracesResult`.
 
 ### Tracing your own code
 
@@ -346,9 +421,11 @@ client (and the agent invocations it aborted) ends with status `cancelled`, not 
 await traceViewerApi.listTraces({ projectId: "my-app", limit: 25 });
 await traceViewerApi.getTrace(traceId);      // { trace, runs } | null
 await traceViewerApi.getTraceTree(traceId);  // { trace, root: TraceRunNode } | null
-await traceViewerApi.getPayload(ref);        // resolves any JSON payload ref
+await traceViewerApi.getPayload(ref);        // resolves JSON payload refs (and part blobs)
+await traceViewerApi.getPayload(ref, { inlineMedia: true }); // also inline media blobs
 await traceViewerApi.listTraces({
-  sessionId: "thread-1", // also: userId, tags (all must match), minLatencyMs, minCostUsd
+  sessionId: "thread-1", // also: userId, tags, labels, hasTruncatedPayloads, keep, minLatencyMs, minCostUsd
+  labels: { pii: "freeOfPII", quality: null }, // null matches traces with no explicit label in that group
 });
 await traceViewerApi.getTraceExample(traceId); // root input/output, tags, metadata, scores
 
@@ -407,21 +484,221 @@ Together with `getTraceExample`, this closes the loop with evaluations: turn pro
 into test cases (e.g. with `@m4trix/evals`' `TestCase.describe({ input: example.input, ... })`)
 and write eval results back to the traces they came from.
 
+## Fine-Tuning Curation
+
+`@m4trix/tracing` includes an end-to-end curation layer built on top of `TraceStore` and
+`TraceViewerApi`: structured per-project tag groups with a mandatory `pii` gate, atomic trace/run
+labeling with concurrent-safe audit history, human output corrections, provider-neutral `ModelCall`
+extraction, and guarded JSONL dataset export.
+
+### Structured Tag Groups & Built-in `pii`
+
+Each project maintains a versioned list of tag group definitions (`ProjectTagGroupsConfig`, stored
+per `projectId`, defaulting to `DEFAULT_PROJECT_ID = "_default"`). Every project always has the
+built-in, immutable `pii` group (`BUILTIN_PII_TAG_GROUP`):
+
+- **`pii` values:** `"unreviewed"` (default when unset), `"freeOfPII"`, `"containsPII"`,
+  `"redacted"` (`multiple: false`, `builtIn: true`).
+- Export guards only allow `"freeOfPII"` or `"redacted"` (`EXPORT_ALLOWED_PII_LABELS`,
+  `isExportSafePii`).
+
+```ts
+// Read current config (returns a v0 default containing built-in `pii` if none saved yet)
+const current = await traceViewerApi.getProjectTagGroups("support-agent");
+
+// Save custom tag groups (bumps monotonic `version`; built-in `pii` is always kept first)
+const updated = await traceViewerApi.putProjectTagGroups({
+  projectId: "support-agent",
+  updatedBy: "pascal",
+  groups: [
+    { name: "quality", values: ["good", "needs_fix", "bad"], description: "Response quality" },
+    { name: "split", values: ["train", "val", "test"] },
+    { name: "issue", values: ["hallucination", "wrong_tool", "tone"], multiple: true },
+  ],
+});
+```
+
+An empty `values: []` array defines a free-text group that accepts any non-empty string. Helper
+functions `ensureBuiltInTagGroups`, `validateTagGroupsConfig`, `effectiveLabel`, and
+`isExportSafePii` are exported for custom tooling.
+
+### Labeling, Filtering & Audit History
+
+Labels live under `annotation.labels.<group>` and are written atomically via `label` and
+`bulkLabel`, validated against the project's configured tag groups (always enforcing built-in
+`pii`):
+
+```ts
+import { readAnnotationHistory, readLabels } from "@m4trix/tracing";
+
+// Label a trace (pass `runId` to label a specific run instead)
+await traceViewerApi.label({
+  traceId,
+  group: "pii",
+  value: "freeOfPII",
+  author: "pascal",
+  note: "Verified no customer emails or phone numbers",
+});
+
+// Clear a label with `null`
+await traceViewerApi.label({ traceId, runId, group: "issue", value: null, author: "pascal" });
+
+// Apply one label across multiple traces (preserves input order)
+await traceViewerApi.bulkLabel({
+  traceIds: [traceA, traceB],
+  group: "split",
+  value: "train",
+  author: "pascal",
+});
+
+// Filter traces by labels (entries combine with AND; `null` matches unlabeled in that group)
+const unreviewed = await traceViewerApi.listTraces({
+  projectId: "support-agent",
+  labels: { pii: "unreviewed", quality: null },
+  hasTruncatedPayloads: false,
+});
+
+// Inspect labels and concurrent-safe audit history
+const record = await traceViewerApi.getTrace(traceId);
+const labels = readLabels(record?.trace.annotation);
+const history = readAnnotationHistory(record?.trace.annotation);
+// Each AnnotationHistoryEntry: { id, kind: "label" | "score" | "correction" | "keep",
+//   target, oldValue, newValue, author?, note?, timestamp }
+```
+
+Audit history is stored under `annotation.history` as a plain object map keyed by unique entry `id`,
+so deep-merge patches from concurrent reviewers never drop entries. `label`, `bulkLabel`, `score`,
+`addCorrection`, and `setTraceKeep` all append history entries automatically; `readAnnotationHistory`
+returns them sorted ascending by `timestamp` then `id`.
+
+### Run-Level Corrections
+
+Attach a human-corrected output to any model run with `addCorrection`:
+
+```ts
+import { readCorrection } from "@m4trix/tracing";
+
+const correction = await traceViewerApi.addCorrection({
+  traceId,
+  runId,
+  output: {
+    text: "Your refund has been initiated and will appear within 3–5 business days.",
+    toolCalls: [{ id: "call_1", name: "issue_refund", args: { orderId: "ord_123" } }],
+  },
+  author: "pascal",
+  note: "Fixed tool arguments and shortened response",
+});
+
+// Correction payload is stored at `traces/<traceId>/payloads/<runId>/correction-<id>.json`
+// and referenced by `readCorrection(run.annotation)`.
+```
+
+Writing a correction automatically resets the run's `annotation.labels.pii` to `"unreviewed"` (and
+logs both a `"correction"` entry and, when the prior effective `pii` was not `"unreviewed"`, a
+`"label"` PII-reset entry in `annotation.history`). Because human edits could introduce new PII,
+the run must be explicitly re-reviewed before it becomes eligible for dataset export.
+
+### Neutral `ModelCall` Extraction
+
+`getModelCall`, `getModelCallsForTrace`, and the standalone `extractModelCall` normalize `llm` and
+`chat_model` runs from OpenAI, Anthropic, Amazon Bedrock Converse, and LangChain shapes into a
+single provider-neutral `ModelCall` record:
+
+```ts
+import { extractModelCall } from "@m4trix/tracing";
+
+// Via TraceViewerApi
+const call = await traceViewerApi.getModelCall(traceId, runId, {
+  includeToolOutputs: true, // default: true — join downstream tool runs by toolCallId
+  inlineMedia: false,       // default: false — keep media as blobRef unless inlined
+});
+const allCalls = await traceViewerApi.getModelCallsForTrace(traceId);
+
+// Or directly from a TraceRecord + PayloadStoreAdapter
+const standalone = await extractModelCall(record, runId, payloadStore);
+```
+
+What extraction handles automatically:
+
+- **Streaming chunk merging:** merges consecutive LangChain `*MessageChunk` entries and assembles
+  fragmented `tool_call_chunks`.
+- **Cache-point stripping:** drops provider cache control markers such as Bedrock `cachePoint`
+  entries in `toolConfig.tools` and content blocks.
+- **Canonical hashing:** computes SHA-256 `systemPromptHash` (for grouping by prompt version) and
+  `inputHash` (over `{ system, messages, tools }` for duplicate detection).
+- **Blob resolution:** resolves `kind: "part"` blobs transparently; keeps `kind: "media"` blobs as
+  `blobRef` unless `inlineMedia: true`.
+- **Tool-call-to-result joins:** matches each emitted tool call against downstream `tool` runs in
+  the trace by `toolCallId` and attaches status, latency, output, and error under `call.toolResults`.
+- **Merged labels & corrections:** merges trace + run labels (run overrides trace, defaulting `pii`
+  to `"unreviewed"`) and loads `call.correction.output` when present.
+
+### Guarded JSONL Dataset Export & Overview
+
+Use `computeDatasetOverview` to audit dataset readiness before exporting, and `exportDataset` to
+produce training JSONL with a verifiable SHA-256 provenance manifest:
+
+```ts
+import {
+  computeDatasetOverview,
+  DatasetExportGuardError,
+  exportDataset,
+} from "@m4trix/tracing";
+
+const overview = computeDatasetOverview(calls);
+// { totalCalls, exportEligibleCalls, truncatedCalls, correctedCalls,
+//   duplicateInputCount, duplicateInputGroups, tokens, byLabel }
+
+try {
+  const { jsonl, lines, manifest } = exportDataset(calls, {
+    format: "openai-sft-jsonl", // "neutral-jsonl" | "openai-sft-jsonl" | "anthropic-sft-jsonl"
+                                // | "bedrock-sft-jsonl" | "preference-jsonl"
+    useCorrection: true,        // default: true — use correction.output as target in SFT formats
+    skipIneligible: false,      // default: false — throw DatasetExportGuardError on violations
+    filter: { projectId: "support-agent", labels: { pii: "freeOfPII", quality: "good" } },
+  });
+  // manifest: { exportedAt, format, filter?, recordCount, skippedCount, skipped,
+  //   traceIds, runIds, labelSnapshot, sha256 }
+} catch (error) {
+  if (error instanceof DatasetExportGuardError) {
+    console.error(error.reasons, error.rejections);
+  }
+}
+```
+
+Hard export guards:
+
+- **PII guard (`pii_not_approved`):** refuses any call whose effective `pii` label is not
+  `"freeOfPII"` or `"redacted"`.
+- **Truncation guard (`truncated`):** refuses any call with `truncated: true`.
+- **Preference guard (`missing_correction`):** for `"preference-jsonl"`, requires
+  `call.correction?.output` so each line carries a `{ chosen, rejected }` pair (corrected vs.
+  original output).
+
+Set `skipIneligible: true` to omit violating calls and record them in `manifest.skipped` instead of
+throwing `DatasetExportGuardError`.
+
 ## Filesystem Adapters
 
 The bundled filesystem adapters write under one configurable directory:
 
 ```txt
 .traces/
+  projects/
+    {projectId}/
+      tag-groups.json
   traces/
     {traceId}/
       trace.json
       runs.ndjson
       payloads/
+        _blobs/
+          {sha256}.json
         {runId}/
           input.json
           output.json
           events.json
+          correction-{id}.json
 ```
 
 `FsStructureStoreAdapter.listTraces` scans `traces/*/trace.json`, applies simple filters, and
@@ -474,14 +751,16 @@ DynamoDB table schema (single-table):
 
 | Attribute | Key | Notes |
 |-----------|-----|-------|
-| `pk` | partition | `traceId` |
-| `sk` | sort | `TRACE` or `RUN#<runId>` |
+| `pk` | partition | `traceId` (or `PROJECT#<projectId>` for project config items) |
+| `sk` | sort | `TRACE`, `RUN#<runId>`, or `CONFIG#TAG_GROUPS` |
 | `listPk` | GSI `byStartTime` PK | `PROJECT#_all`, or `PROJECT#_all#<n>` with list shards |
 | `listSk` | GSI `byStartTime` SK (and optional project GSI SK) | trace `startTime` (ISO) |
 | `projectPk` | optional project GSI PK | `PROJECT#<projectId>` on trace items with a project |
 | `trace` / `run` | — | trace / run documents, without `annotation` |
 | `annotation` | — | review annotation, written only by the patch APIs |
 | `annotationVersion` | — | optimistic-concurrency counter for annotation patches |
+| `keep` | — | `true` when pinned via `setTraceKeep` (removes TTL attribute) |
+| `tagGroups` | — | `ProjectTagGroupsConfig` stored on `CONFIG#TAG_GROUPS` items |
 
 Listing reads the `byStartTime` index newest first and narrows `startAfter` / `startBefore` with a
 key condition on `listSk`. Two opt-in settings help at higher volume:
@@ -496,15 +775,25 @@ key condition on `listSk`. Two opt-in settings help at higher volume:
   and set its name to query one project directly. `projectPk` is written on every trace upsert, so
   traces written before upgrading only appear in it once they are written again.
 
-**Retention:** with `ttlSeconds` / `TRACE_DYNAMO_TTL_SECONDS`, every item gets an epoch-seconds
-`expiresAt` attribute counted from its start time (re-shipping never extends it). Enable DynamoDB
-TTL on that attribute, and add a matching S3 lifecycle rule for the payload prefix.
+**Retention & `keep`:** with `ttlSeconds` / `TRACE_DYNAMO_TTL_SECONDS`, every item gets an
+epoch-seconds `expiresAt` attribute counted from its start time (re-shipping never extends it, and
+never re-adds `expiresAt` to pinned items). Enable DynamoDB TTL on that attribute. In S3, every new
+object is written with tag `m4trix-keep=false`. Because S3 lifecycle rules can only **include**
+objects matching a tag filter (never exclude by tag), configure your S3 lifecycle expiration rule to
+match your payload prefix **and** tag `m4trix-keep=false`. Pinning a trace with
+`setTraceKeep({ traceId, keep: true })` removes the TTL attribute from the trace and all of its runs
+in DynamoDB, and updates `m4trix-keep` to `true` (preserving any other existing object tags) on
+every payload, correction, and referenced `_blobs/` object so the lifecycle rule no longer matches
+them; unpinning sets `m4trix-keep=false` again.
 
-`sessionId`, `userId`, `tags`, `minLatencyMs`, and `minCostUsd` list queries are filters on the
-start-time index, so they read through the time range: narrow with `startAfter` / `startBefore`.
+`sessionId`, `userId`, `tags`, `labels`, `hasTruncatedPayloads`, `keep`, `minLatencyMs`, and
+`minCostUsd` list queries are filters on the start-time index, so they read through the time range:
+narrow with `startAfter` / `startBefore`.
 
-Required IAM actions on the table and its indexes: `dynamodb:UpdateItem` (all writes, including
-ingest), `dynamodb:GetItem` and `dynamodb:Query` (reads and annotation patches).
+Required IAM actions on the table and its indexes: `dynamodb:UpdateItem` (trace/run upserts,
+annotation patches, keep toggles), `dynamodb:PutItem` (project tag groups), `dynamodb:GetItem`, and
+`dynamodb:Query` (reads). On S3: `s3:PutObject`, `s3:GetObject`, `s3:GetObjectTagging`, and
+`s3:PutObjectTagging` (required for the write-time `m4trix-keep=false` tag and `setTraceKeep`).
 
 `getTrace` follows query pagination, so traces larger than one 1 MB query page come back complete.
 Items written by 0.8.0 kept `annotation` inside `trace` / `run`; they are still read, and the next
@@ -560,11 +849,12 @@ App (FsStructure + FsPayload)  →  shared volume (/traces)
 Sidecar (m4trix-tracing-sidecar)  →  S3 + DynamoDB
 ```
 
-Replication order: **payloads first**, then **structure** (`trace.json`, `runs.ndjson`) once none
-of the referenced payloads is still waiting on local disk. Local payload files are deleted after a
-successful S3 put, so a payload is pending exactly while its file exists. Structure progress (last
-shipped mtime per file) is tracked in `{root}/.shipper/state.json` (sidecar-owned, written
-atomically); an unreadable state file just causes a safe re-ship.
+Replication order: **payloads and `_blobs/` first**, then **structure** (`trace.json`,
+`runs.ndjson`) once none of the referenced payloads or content-addressed blobs is still waiting on
+local disk. Local payload and blob files are deleted after a successful S3 put, so a payload is
+pending exactly while its file exists. Structure progress (last shipped mtime per file) is tracked
+in `{root}/.shipper/state.json` (sidecar-owned, written atomically); an unreadable state file just
+causes a safe re-ship.
 
 Failure handling:
 
@@ -654,13 +944,16 @@ export type StructureStoreAdapter = {
     userId?: string;
     status?: Trace["status"];
     tags?: string[];
+    labels?: Record<string, string | string[] | null>;
+    hasTruncatedPayloads?: boolean;
+    keep?: boolean;
     minLatencyMs?: number;
     minCostUsd?: number;
     startAfter?: string;
     startBefore?: string;
     limit?: number;
     cursor?: string;
-  }): Promise<{ traces: Trace[]; nextCursor?: string }>;
+  }): Promise<{ traces: Trace[]; nextCursor?: string; skippedIncompatibleCount?: number }>;
   patchTraceAnnotation(input: {
     traceId: string;
     annotation: Record<string, unknown>;
@@ -672,6 +965,9 @@ export type StructureStoreAdapter = {
     annotation: Record<string, unknown>;
     merge?: boolean;
   }): Promise<TraceRun | null>;
+  getProjectTagGroups?(projectId: string): Promise<ProjectTagGroupsConfig | null>;
+  putProjectTagGroups?(config: ProjectTagGroupsConfig): Promise<ProjectTagGroupsConfig>;
+  setTraceKeep?(input: { traceId: string; keep: boolean }): Promise<Trace | null>;
 };
 
 export type PayloadStoreAdapter = {
@@ -679,6 +975,7 @@ export type PayloadStoreAdapter = {
   getJson<T = unknown>(ref: string): Promise<T>;
   putStream?(path: string, body: AsyncIterable<Uint8Array> | Iterable<Uint8Array>): Promise<string>;
   getStream?(ref: string): Promise<ReadableStream<Uint8Array>>;
+  setKeepTag?(ref: string, keep: boolean): Promise<void>;
 };
 ```
 

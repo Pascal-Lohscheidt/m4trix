@@ -6,29 +6,62 @@ This page summarizes the main public APIs exported from `@m4trix/tracing` and `@
 
 ## Tracer
 
-Use `Tracer.from(...)` to create a callback handler backed by a `TraceStore`.
+Use `Tracer.from(traceStore, options?)` to create a callback handler and manual span tracer backed by a `TraceStore`.
 
 ```ts
 import { Tracer, toLangGraph } from '@m4trix/tracing';
 
-const tracer = Tracer.from(traceStore);
+const tracer = Tracer.from(traceStore, {
+  maxPayloadBytes: 4 * 1024 * 1024, // default 4 MiB
+  extractMediaBlobs: true,          // default: extract base64 images/PDFs under _blobs/
+  dedupePayloadParts: true,         // default: deduplicate large repeated parts per trace
+  minPartBytes: 1024,               // default: minimum canonical JSON bytes to deduplicate
+  nameRun: (run) =>
+    typeof run.metadata?.modelRole === 'string' ? `${run.name} (${run.metadata.modelRole})` : undefined,
+});
 const lgTracer = tracer.adapt(toLangGraph);
 
 await graph.invoke(input, { callbacks: [lgTracer] });
 await lgTracer.flush();
 ```
 
+`TracerOptions`:
+
+- `onError?: (failure: TracerFailure) => void` — default: throttled `console.warn`
+- `sampler?: Sampler` — default: `alwaysSample` (helpers: `ratioSampler`, `parentBasedSampler`)
+- `redact?: PayloadRedactor` — runs before blob extraction and storage; errors drop the payload
+- `maxPayloadBytes?: number` — default `4 * 1024 * 1024` (`DEFAULT_MAX_PAYLOAD_BYTES`)
+- `extractMediaBlobs?: boolean` — default `true`
+- `dedupePayloadParts?: boolean` — default `true`
+- `minPartBytes?: number` — default `1024` (`DEFAULT_MIN_PART_BYTES`)
+- `maxBufferedRuns?: number` — default `10_000`
+- `maxEventsPerRun?: number` — default `1_000`
+- `cost?: CostCalculator` — helper: `priceTable(...)`
+- `nameRun?: RunNamer` — `(run: RunNameContext) => string | undefined`
+- `autoFlush?: boolean` — default `true`
+
 Use `tracer.adapt(toLangGraph)` when you want an explicit LangGraph-oriented callback type (`LangGraphTracer`). You can also import `toLangGraph` from `@m4trix/tracing/adapters/langgraph`.
 
-Callback handlers on the adapted tracer:
+Core methods on `Tracer`:
+
+- `startRun(input: StartRunInput): RunHandle` — start any custom span; returns `{ runId, recorded, end, addEvent, traceparent }`
+- `endRun(runId, result?: EndRunInput)`
+- `addEvent(runId, name, data?)`
+- `childOf(parentRunId)` — returns a `Tracer` whose top-level runs nest under `parentRunId`
+- `traceparent(runId)` / `traceparentFromConfig(config)` — W3C `traceparent` propagation
+- `stats(): TracerStats`
+- `flush()` — waits for in-flight callback writes, batches pending runs, and upserts trace summaries
+- `close(options?: CloseTracerOptions)` — waits up to `graceMs` (default `0`) for open runs to finish, marks remaining open runs `cancelled` (`extra.closeReason = 'open_at_close'`), clears retry timers, and flushes
+
+LangChain / LangGraph callback handlers:
 
 - `handleChainStart`, `handleChainEnd`, `handleChainError`
-- `handleLLMStart`, `handleLLMEnd`, `handleLLMError`
-- `handleChatModelStart`
+- `handleLLMStart`, `handleChatModelStart`, `handleLLMNewToken`, `handleLLMEnd`, `handleLLMError`
 - `handleToolStart`, `handleToolEnd`, `handleToolError`
 - `handleRetrieverStart`, `handleRetrieverEnd`, `handleRetrieverError`
+- `handleText`, `handleAgentAction`, `handleAgentEnd`, `handleCustomEvent`
 
-`flush()` waits for in-flight callback writes, writes pending runs in a batch, and upserts pending trace summaries.
+`handleLLMStart` and `handleChatModelStart` automatically strip non-serializable `AbortSignal` (`signal`, `options.signal`) and duplicate `options.tools` when `invocation_params.tools` or `invocation_params.toolConfig` is present.
 
 ## TraceStore
 
@@ -47,13 +80,19 @@ Methods:
 - `upsertRun(run)`
 - `upsertRunBatch(runs)`
 - `getTrace(traceId)`
-- `listTraces(query?)`
+- `listTraces(query?: ListTracesQuery)`
+- `patchTraceAnnotation(input: PatchTraceAnnotationInput)`
+- `patchRunAnnotation(input: PatchRunAnnotationInput)`
+- `score(input: ScoreInput): Promise<TraceScore | null>`
+- `label(input: LabelInput): Promise<TraceLabels | null>`
+- `bulkLabel(input: BulkLabelInput): Promise<Array<{ traceId: string; labels: TraceLabels | null }>>`
+- `addCorrection(input: AddCorrectionInput): Promise<TraceCorrection | null>`
+- `getProjectTagGroups(projectId?: string): Promise<ProjectTagGroupsConfig>`
+- `putProjectTagGroups(input: PutProjectTagGroupsInput): Promise<ProjectTagGroupsConfig>`
+- `setTraceKeep(input: SetTraceKeepInput): Promise<Trace | null>`
 - `putJsonPayload(path, value)`
-- `getPayload(ref)`
-- `putPayloadStream(path, body)`
-- `getPayloadStream(ref)`
-
-Stream methods require a payload adapter that implements `putStream` and `getStream`.
+- `getPayload<T>(ref, options?: GetPayloadOptions)` — resolves `kind: 'part'` blobs by default (`resolveBlobs: true`); pass `{ inlineMedia: true }` to inline `kind: 'media'` blobs
+- `putPayloadStream(path, body)` / `getPayloadStream(ref)` — requires a payload adapter implementing `putStream` and `getStream`
 
 ## Filesystem Adapters
 
@@ -70,33 +109,127 @@ const traceStore = TraceStore.of({
 
 - `traces/<traceId>/trace.json`
 - `traces/<traceId>/runs.ndjson`
+- `projects/<projectId>/tag-groups.json`
 
-`FsPayloadStoreAdapter` writes JSON and stream payloads inside the configured root and rejects absolute paths or parent-directory refs.
+`FsPayloadStoreAdapter` writes JSON payloads (including `traces/<traceId>/payloads/_blobs/<sha256>.json` and `correction-<id>.json`) and stream payloads inside the configured root and rejects absolute paths or parent-directory refs.
 
 ## TraceViewerApi
 
-Use `TraceViewerApi.from(...)` to read traces for a UI or API layer.
+Use `TraceViewerApi.from(...)` to read traces, extract `ModelCall`s, and run curation writes for a UI, CLI, or MCP server.
 
 ```ts
 const traceViewerApi = TraceViewerApi.from(traceStore);
 
-const { traces, nextCursor } = await traceViewerApi.listTraces({ limit: 25 });
+const { traces, nextCursor } = await traceViewerApi.listTraces({
+  projectId: 'support-agent',
+  labels: { pii: 'unreviewed', quality: null },
+  hasTruncatedPayloads: false,
+  limit: 25,
+});
 const tree = await traceViewerApi.getTraceTree(traces[0].traceId);
+const calls = await traceViewerApi.getModelCallsForTrace(traces[0].traceId);
 ```
 
 Methods:
 
-- `listTraces(query?)`
+- `listTraces(query?: ListTracesQuery)`
 - `getTrace(traceId)`
-- `getTraceTree(traceId)`
-- `getPayload(ref)`
+- `getTraceTree(traceId)` — returns `{ trace, root }`, where `root` is a `TraceRunNode` with recursive `children`
+- `getPayload<T>(ref, options?: GetPayloadOptions)`
+- `getTraceExample(traceId)` — returns `{ traceId, name, input, output?, status, tags?, metadata?, scores }`
+- `score(input: ScoreInput)`
+- `label(input: LabelInput)`
+- `bulkLabel(input: BulkLabelInput)`
+- `addCorrection(input: AddCorrectionInput)`
+- `getProjectTagGroups(projectId?: string)`
+- `putProjectTagGroups(input: PutProjectTagGroupsInput)`
+- `setTraceKeep(input: SetTraceKeepInput)`
+- `getModelCall(traceId, runId, options?: ExtractModelCallOptions): Promise<ModelCall | null>`
+- `getModelCallsForTrace(traceId, options?: ExtractModelCallOptions): Promise<ModelCall[]>`
+- `patchTraceAnnotation(input)` / `patchRunAnnotation(input)`
 
-`getTraceTree(...)` returns `{ trace, root }`, where `root` is a `TraceRunNode` with recursive `children`.
+## Curation, Labels, Corrections & Audit History
+
+### Tag Groups & Labels
+
+- `BUILTIN_PII_GROUP_NAME` (`'pii'`) and `BUILTIN_PII_TAG_GROUP` (`values: ['unreviewed', 'freeOfPII', 'containsPII', 'redacted']`, `multiple: false`, `defaultValue: 'unreviewed'`, `builtIn: true`)
+- `EXPORT_ALLOWED_PII_LABELS` (`Set(['freeOfPII', 'redacted'])`), `DEFAULT_PROJECT_ID` (`'_default'`), and `RESERVED_CURATION_ANNOTATION_KEYS` (`['labels', 'history', 'correction', 'keep']`, rejected by raw `patchTraceAnnotation` / `patchRunAnnotation`)
+- `ensureBuiltInTagGroups(groups?)` — validates custom groups and guarantees built-in `pii` is first
+- `validateTagGroupsConfig(input, now?)` — produces a versioned `ProjectTagGroupsConfig`
+- `readLabels(annotation?)` — reads explicit labels from `annotation.labels`
+- `effectiveLabel(labels, group, tagGroups?)` — resolves explicit label or configured `defaultValue` (`'unreviewed'` for `'pii'`)
+- `effectiveRunLabels(traceAnnotation?, runAnnotation?)` — resolves effective run labels across trace and run annotations: non-`pii` run labels override trace labels (`null`/unset inherits trace), while for `pii` the stricter value wins (`containsPII` > `unreviewed` > `redacted` > `freeOfPII`; defaults to `'unreviewed'`)
+- `isExportSafePii(labelsOrAnnotation)` — `true` only for `'freeOfPII'` or `'redacted'`
+- `matchesLabelFilter(labels, filter, tagGroups?)` — evaluates `LabelFilter` (`string | string[] | null`, combined with AND)
+- `normalizeLabelValue(group, value, tagGroups?)` and `labelAnnotationPatch(input, existingAnnotation?, now?)`
+
+### Audit History
+
+- `readAnnotationHistory(annotation?)` — returns `AnnotationHistoryEntry[]` sorted ascending by `timestamp` then `id`
+- `AnnotationHistoryEntry`: `{ id, kind: 'label' | 'score' | 'correction' | 'keep', target, oldValue, newValue, author?, note?, timestamp }`
+- `createHistoryEntry(input, now?)` and `historyAnnotationPatch(entries)` — stores entries under `annotation.history[id]` so concurrent deep-merges never drop entries
+
+### Corrections
+
+- `AddCorrectionInput`: `{ traceId, runId, output: CorrectedOutput, author, note? }`
+- `CorrectedOutput`: `{ text?, content?, toolCalls?: CorrectedToolCall[], stopReason? }`
+- `TraceCorrection`: `{ outputRef, author, createdAt, note? }`
+- `readCorrection(annotation?)`, `correctionPayloadPath(traceId, runId, id)`, `correctionAnnotationPatch(input, existingAnnotation?, now?)` — automatically resets `annotation.labels.pii` to `'unreviewed'` and appends history entries
+
+## ModelCall Extraction & Guarded Dataset Export
+
+### `extractModelCall`
+
+```ts
+const call = await extractModelCall(record, runId, payloadStore, {
+  includeToolOutputs: true, // default: true
+  inlineMedia: false,       // default: false
+});
+```
+
+`ModelCall` fields:
+
+- `sourceTraceId`, `sourceRunId`, `model`, `provider`
+- `params: ModelCallParams` (`maxTokens`, `temperature`, `topP`, `topK`, `stopSequences`, `effort`, `thinking`, plus additional fields)
+- `system: ContentBlock[]`, `messages: NeutralMessage[]`, `tools: NeutralToolSpec[]`, `toolChoice?`
+- `output: ModelCallOutput` (`{ content, toolCalls, stopReason? }`)
+- `usage: ModelCallUsage` (`{ input, output, cached?, cacheWrite?, reasoning? }`)
+- `systemPromptHash`, `inputHash` (canonical SHA-256 hex digests)
+- `truncated: boolean`
+- `labels: TraceLabels` (resolved with `effectiveRunLabels`: non-`pii` run labels override trace, strictest `pii` wins)
+- `correction?: ModelCallCorrection` (includes loaded `output?: ModelCallCorrectionOutput`)
+- `toolResults: JoinedToolResult[]` (downstream `tool` runs matched by `toolCallId`)
+
+### `computeDatasetOverview` & `exportDataset`
+
+```ts
+const overview = computeDatasetOverview(calls);
+const { jsonl, lines, manifest } = exportDataset(calls, {
+  format: 'openai-sft-jsonl', // 'neutral-jsonl' | 'openai-sft-jsonl' | 'anthropic-sft-jsonl'
+                              // | 'bedrock-sft-jsonl' | 'preference-jsonl'
+  filter: { projectId: 'support-agent' },
+  skipIneligible: false,      // default: false — throw DatasetExportGuardError on violations
+  useCorrection: true,        // default: true — substitute correction.output in SFT formats
+  now: new Date(),
+});
+```
+
+- `DatasetOverview`: `{ totalCalls, exportEligibleCalls, truncatedCalls, correctedCalls, duplicateInputCount, duplicateInputGroups, tokens, byLabel }`
+- `DatasetExportGuardError`: thrown when `skipIneligible` is `false` and any call fails a guard; exposes `reasons: DatasetExportRejectionReason[]` (`'pii_not_approved' | 'truncated' | 'missing_correction'`) and `rejections: DatasetExportRejection[]`
+- `ExportManifest`: `{ exportedAt, format, filter?, recordCount, skippedCount, skipped, traceIds, runIds, labelSnapshot, sha256 }`
+
+## Payload Blobs & Schema Versioning
+
+- `extractPayloadBlobs(payload, options)` / `resolvePayloadBlobs(value, getJson, options?)`
+- `isPayloadBlobRef(value)` / `isStoredMediaBlob(value)` / `isTruncatedPayload(value)` / `isValidTraceBlobRef(ref, traceId)` — validates that a blob ref stays within `traces/<traceId>/payloads/_blobs/<sha256>.json`
+- `CURRENT_SCHEMA_VERSION` (`1`), `CURRENT_SHIPPER_STATE_VERSION` (`1`), `TRACING_WRITER`
+- `upcastTrace(raw, recordId?)`, `tryUpcastTrace(raw, recordId?)`, `upcastRun(raw, recordId?)`, `tryUpcastRun(raw, recordId?)`, `runUpcastChain(raw, options)`
+- `UnsupportedSchemaVersionError` and `isUnsupportedSchemaVersionError(error)`
 
 ## Data Types
 
 ```ts
-// `cancelled`: aborted before it finished (e.g. the client went away); neither success nor failure.
+// `cancelled`: aborted before it finished (e.g. client disconnect or open at tracer.close()).
 type TraceStatus = 'running' | 'success' | 'error' | 'cancelled';
 
 type TraceRunType =
@@ -110,50 +243,60 @@ type TraceRunType =
   | 'prompt'
   | 'parser'
   | (string & {});
+
+type TruncatedPayloadFlags = {
+  input?: boolean;
+  output?: boolean;
+  events?: boolean;
+};
+
+type LabelValue = string | string[];
+type TraceLabels = Record<string, LabelValue>;
+type LabelFilterValue = string | string[] | null;
+type LabelFilter = Record<string, LabelFilterValue>;
 ```
 
 `Trace` fields:
 
-- `schemaVersion`
-- `traceId`
-- `rootRunId`
-- `projectId`
-- `name`
-- `status`
+- `schemaVersion`, `writer`
+- `traceId`, `rootRunId`
+- `projectId`, `sessionId`, `userId`
+- `name`, `status`
 - `startTime`, `endTime`, `latencyMs`
-- `tokens`, `costUsd`
-- `runCount`
-- `metadata`
+- `tokens`, `costUsd`, `runCount`
+- `tags`, `hasTruncatedPayloads`, `keep`
+- `remoteParent`, `metadata`, `annotation`
 
 `TraceRun` fields:
 
-- `schemaVersion`
-- `traceId`
-- `runId`
-- `parentRunId`
-- `type`
-- `name`
-- `status`
-- `startTime`, `endTime`, `latencyMs`
-- `tokens`, `costUsd`, `error`
-- `inputRef`, `outputRef`, `eventsRef`
-- `metadata`, `extra`
+- `schemaVersion`, `writer`
+- `traceId`, `runId`, `parentRunId`
+- `type`, `name`, `status`
+- `startTime`, `endTime`, `latencyMs`, `timeToFirstTokenMs`
+- `model`, `provider`, `tokens`, `costUsd`, `error`, `tags`
+- `inputRef`, `outputRef`, `eventsRef`, `truncated`
+- `metadata`, `annotation`, `extra`
 
 ## Custom Adapters
 
-Implement `StructureStoreAdapter` for trace and run records:
+Implement `StructureStoreAdapter` for trace, run, and optional project tag group storage:
 
 ```ts
 type StructureStoreAdapter = {
   upsertTrace(trace: Trace): Promise<void>;
   upsertRun(run: TraceRun): Promise<void>;
   upsertRunBatch?(runs: TraceRun[]): Promise<void>;
-  getTrace(traceId: string): Promise<{ trace: Trace; runs: TraceRun[] } | null>;
-  listTraces(query?: ListTracesQuery): Promise<{ traces: Trace[]; nextCursor?: string }>;
+  getTrace(traceId: string): Promise<TraceRecord | null>;
+  listTraces(query?: ListTracesQuery): Promise<ListTracesResult>;
+  patchTraceAnnotation(input: PatchTraceAnnotationInput): Promise<Trace | null>;
+  patchRunAnnotation(input: PatchRunAnnotationInput): Promise<TraceRun | null>;
+  getProjectTagGroups?(projectId: string): Promise<ProjectTagGroupsConfig | null>;
+  putProjectTagGroups?(config: ProjectTagGroupsConfig): Promise<ProjectTagGroupsConfig>;
+  setTraceKeep?(input: { traceId: string; keep: boolean }): Promise<Trace | null>;
 };
 ```
 
-Implement `PayloadStoreAdapter` for JSON payloads and optional streams:
+Implement `PayloadStoreAdapter` for JSON payloads, optional streams, and optional lifecycle keep tags:
 
 ```ts
 type PayloadStoreAdapter = {
@@ -161,18 +304,21 @@ type PayloadStoreAdapter = {
   getJson<T = unknown>(ref: string): Promise<T>;
   putStream?(path: string, body: AsyncIterable<Uint8Array> | Iterable<Uint8Array>): Promise<string>;
   getStream?(ref: string): Promise<ReadableStream<Uint8Array>>;
+  setKeepTag?(ref: string, keep: boolean): Promise<void>;
 };
 ```
+
+When using `S3PayloadStoreAdapter` from `@m4trix/tracing/aws`, new objects written via `putJson` or `putStream` are automatically tagged with `m4trix-keep=false`. Calling `setKeepTag(ref, keep)` reads existing object tags (`s3:GetObjectTagging`) and writes back `m4trix-keep=true|false` (`s3:PutObjectTagging`) while preserving any user-defined tags. Configure S3 lifecycle expiration rules to match your trace prefix and tag `m4trix-keep=false`, and grant the IAM role `s3:GetObjectTagging` and `s3:PutObjectTagging` alongside `s3:PutObject` / `s3:GetObject`.
 
 ## Trace Viewer Package
 
 `@m4trix/trace-viewer` exports:
 
 - `createFsTraceViewerApi(traceRootPath)`
-- `startTraceViewerServer({ traceViewerApi, port, host? })`
-- `appRouter`
-- `parseCliArgs(argv)`
-- `cliHelpText(program)`
-- `DEFAULT_PORT`
-- `DEFAULT_FS_RELATIVE_PATH`
+- `createAwsStackTraceViewerApi(options?)`
+- `startTraceViewerServer({ traceViewerApi, port, host?, mcp?, allowPiiApproval? })`
+- `appRouter`, `AppRouter`, `TraceViewerContext`
+- `createTraceMcpServer`, `createTraceMcpHttpHandler`, `startTraceMcpStdioServer`, `isAllowedMcpRequest`, `MCP_HTTP_PATH`, `TraceTools`, `TraceToolsOptions`
+- `parseCliArgs(argv)`, `cliHelpText(program)`, `CliParseError`
+- `DEFAULT_PORT`, `DEFAULT_FS_RELATIVE_PATH`
 

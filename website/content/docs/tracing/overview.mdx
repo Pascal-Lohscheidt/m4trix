@@ -2,24 +2,25 @@
 title: "Overview"
 ---
 
-`@m4trix/tracing` records LangGraph and LangChain-style callback runs into a portable trace store. Pair it with `@m4trix/trace-viewer` to inspect traces locally in a browser.
+`@m4trix/tracing` records LangGraph, LangChain-style, and custom application runs into a portable trace store, with built-in capture hygiene and a fine-tuning curation pipeline. Pair it with `@m4trix/trace-viewer` to inspect traces in a browser, review and label examples, export guarded training datasets, or let coding agents query traces over MCP.
 
 Use it when you want to:
 
-- Debug nested agent, chain, model, tool, and retriever calls
-- Keep model inputs and outputs available after a run finishes
-- Attach run metadata such as project, environment, tenant, or experiment labels
-- Build a custom trace backend behind the same storage interfaces
-- View local filesystem traces without wiring up hosted observability first
+- Debug nested agent, chain, model, tool, and retriever calls locally or on AWS (DynamoDB + S3)
+- Keep payloads compact and clean with automatic media blob extraction, per-trace part deduplication, truncation markers, and retention pinning
+- Curate production traces into fine-tuning datasets using per-project tag groups, mandatory PII gating, audit history, and run-level output corrections
+- Extract provider-neutral `ModelCall` records and export guarded SFT or preference JSONL datasets with SHA-256 provenance manifests
+- Connect coding agents to live traces and curation workflows via the built-in MCP server
+- Build a custom trace backend behind portable `StructureStoreAdapter` and `PayloadStoreAdapter` interfaces
 
 ## Core Model
 
 Tracing is made of four pieces:
 
-1. **Tracer** implements callback handlers and turns start/end/error events into trace runs.
-2. **TraceStore** persists trace structure separately from larger JSON payloads.
-3. **Adapters** decide where trace metadata and payloads are stored.
-4. **TraceViewerApi** reads stored traces and returns list, tree, and payload data for a UI.
+1. **Tracer** implements callback handlers (plus `startRun` for custom spans), applies redaction, media blob extraction, and per-trace part deduplication, and turns start/end/error events into trace runs.
+2. **TraceStore** persists trace structure separately from larger JSON payloads and content-addressed blobs, and manages atomic annotations, scores, labels, corrections, tag groups, and retention pinning.
+3. **Adapters** decide where trace metadata and payloads are stored (local filesystem, DynamoDB + S3 via `@m4trix/tracing/aws`, or custom stores).
+4. **TraceViewerApi** reads stored traces, builds run trees, extracts provider-neutral `ModelCall`s, and exposes curation mutations for the browser UI and MCP server.
 
 ```ts
 import {
@@ -49,24 +50,33 @@ await graph.invoke(input, {
 await lgTracer.flush();
 ```
 
+## Fine-Tuning Curation Workflow
+
+1. **Capture cleanly** — payloads are redacted first, base64 images/PDFs and repeated large parts are deduplicated per trace under `_blobs/`, oversized payloads are marked `truncated`, and valuable traces can be pinned with `setTraceKeep`.
+2. **Organize & review** — define per-project tag groups (`putProjectTagGroups`) alongside the built-in `pii` group (`unreviewed`, `freeOfPII`, `containsPII`, `redacted`), and triage traces in the viewer's review mode or programmatically with `label` / `bulkLabel`.
+3. **Correct outputs** — attach human-edited outputs to model runs with `addCorrection`; `pii` automatically resets to `unreviewed` so edited text is re-verified before export.
+4. **Extract & export safely** — normalize model runs into provider-neutral `ModelCall` records (`getModelCall`, `getModelCallsForTrace`, `extractModelCall`), inspect readiness with `computeDatasetOverview`, and run `exportDataset` to emit SFT or preference JSONL with a SHA-256 manifest while refusing unapproved PII or truncated runs.
+
 ## Package Exports
 
-Import tracing primitives from `@m4trix/tracing`:
+Import tracing and curation primitives from `@m4trix/tracing`:
 
-- `Tracer`
-- `TracerAdapter`, `toLangGraph`, `LangGraphTracer` (LangGraph callback surface)
-- `TraceStore`
-- `TraceViewerApi`
-- `FsStructureStoreAdapter`, `FsPayloadStoreAdapter`
-- `Trace`, `TraceRun`, `TraceRunNode`
-- `TraceStatus`, `TraceRunType`, `TraceTokens`, `TraceMetadata`
-- `StructureStoreAdapter`, `PayloadStoreAdapter`, `ListTracesQuery`
+- `Tracer`, `TracerAdapter`, `toLangGraph`, `LangGraphTracer`, `toM4trixTracer`, `traceparentFromConfig`
+- `TraceStore`, `TraceViewerApi`, `FsStructureStoreAdapter`, `FsPayloadStoreAdapter`
+- `BUILTIN_PII_TAG_GROUP`, `ensureBuiltInTagGroups`, `validateTagGroupsConfig`, `readLabels`, `effectiveLabel`, `isExportSafePii`, `matchesLabelFilter`
+- `readScores`, `readCorrection`, `readAnnotationHistory`
+- `extractModelCall`, `computeDatasetOverview`, `exportDataset`, `DatasetExportGuardError`
+- `extractPayloadBlobs`, `resolvePayloadBlobs`, `isPayloadBlobRef`, `isStoredMediaBlob`, `isTruncatedPayload`
+- `CURRENT_SCHEMA_VERSION`, `upcastTrace`, `upcastRun`, `tryUpcastTrace`, `tryUpcastRun`, `UnsupportedSchemaVersionError`, `isUnsupportedSchemaVersionError`
+- Types: `Trace`, `TraceRun`, `TraceRunNode`, `TraceStatus`, `TraceRunType`, `TraceTokens`, `TraceMetadata`, `TraceLabels`, `TagGroupDefinition`, `ProjectTagGroupsConfig`, `LabelFilter`, `AnnotationHistoryEntry`, `TraceCorrection`, `CorrectedOutput`, `ModelCall`, `DatasetOverview`, `ExportDatasetOptions`, `ExportManifest`, `StructureStoreAdapter`, `PayloadStoreAdapter`, `ListTracesQuery`, `ListTracesResult`
 
-Import viewer helpers from `@m4trix/trace-viewer`:
+AWS storage adapters live in `@m4trix/tracing/aws` (`DynamoStructureStoreAdapter`, `S3PayloadStoreAdapter`), and OpenTelemetry OTLP export lives in `@m4trix/tracing/otel`.
 
-- `createFsTraceViewerApi`
-- `startTraceViewerServer`
-- `appRouter`, `AppRouter`, `TraceViewerContext`
+Import viewer and MCP helpers from `@m4trix/trace-viewer`:
+
+- `createFsTraceViewerApi`, `createAwsStackTraceViewerApi`
+- `startTraceViewerServer`, `appRouter`, `AppRouter`, `TraceViewerContext`
+- `createTraceMcpServer`, `createTraceMcpHttpHandler`, `startTraceMcpStdioServer`, `TraceTools`
 - `parseCliArgs`, `cliHelpText`
 
 ## Example Project

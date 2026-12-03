@@ -2,7 +2,7 @@
 title: "CLI and Viewer"
 ---
 
-`@m4trix/trace-viewer` ships a local browser UI for traces written by `@m4trix/tracing`.
+`@m4trix/trace-viewer` ships a local browser UI, a tRPC API, and a loopback MCP server for inspecting and curating traces written by `@m4trix/tracing`.
 
 ## Start the Viewer
 
@@ -27,7 +27,14 @@ Options:
 - `--adapter fs|aws-stack` selects the storage backend. `fs` is the default.
 - `--path <dir>` sets the filesystem trace root (required for `fs`). The default is `tmp/tracing-example`.
 - `--port <n>` sets the HTTP port. The default is `4319`.
+- `--no-mcp` disables the Streamable HTTP MCP endpoint at `/mcp`.
 - `-h, --help` prints the CLI help text.
+
+To run the MCP server over stdio without starting the browser UI:
+
+```bash
+m4trix-trace-viewer mcp --path ./tmp/traces
+```
 
 For `aws-stack`, configure storage via environment variables instead of `--path`:
 
@@ -38,6 +45,10 @@ For `aws-stack`, configure storage via environment variables instead of `--path`
 | `TRACE_S3_PREFIX` | Optional S3 key prefix |
 | `AWS_REGION` | AWS region |
 | `AWS_ENDPOINT_URL` | Optional (LocalStack) |
+| `TRACE_DYNAMO_LIST_SHARDS` | Optional; match the writer's shard count |
+| `TRACE_DYNAMO_PROJECT_INDEX` | Optional; per-project GSI name |
+| `TRACE_DYNAMO_TTL_SECONDS` | Optional; TTL duration used when unpinning `keep` traces |
+| `TRACE_DYNAMO_TTL_ATTRIBUTE` | Optional; TTL attribute name (default `expiresAt`) |
 
 If the binary is not on your shell path, run it through your package manager:
 
@@ -45,33 +56,99 @@ If the binary is not on your shell path, run it through your package manager:
 pnpm exec m4trix-trace-viewer --adapter fs --path ./tmp/traces --port 4319
 ```
 
+## Fine-Tuning Curation UI
+
+In addition to run-tree inspection, waterfall timing, and custom payload profiles, the browser UI provides a full curation workflow:
+
+- **Label bar, keyboard shortcuts, and audit history**: assign or clear structured labels per tag group on traces and runs, triage rapidly with keyboard shortcuts, and expand the audit history (`annotation.history`) to inspect every label, score, correction, and keep change.
+- **Bulk labelling**: multi-select traces in the sidebar to apply or clear a label across many traces in one mutation.
+- **Saved views**: save and switch between named filter presets (combining status, project, tags, label filters including `null` unlabeled checks, truncated state, and pinned `keep` state).
+- **Review mode ("next unreviewed")**: step sequentially through the current review queue (such as `pii=unreviewed`), labeling or correcting each trace and jumping directly to the next unreviewed item.
+- **Correction editor and diff**: edit any `llm` or `chat_model` run's assistant text or tool calls to record a human correction, inspect the diff against the original output, and re-verify `pii` (which automatically resets to `unreviewed` on every edit).
+- **Media blob rendering**: previews extracted `kind: 'media'` blobs (images and PDFs) inline inside run payloads.
+- **Truncated badges**: highlights traces with `hasTruncatedPayloads` and runs with `truncated` payloads so reviewers can spot incomplete captures that export guards refuse.
+- **Keep pin toggle**: pin or unpin a trace from the header to exempt it from DynamoDB TTL and flip its S3 lifecycle tag from the default `m4trix-keep=false` to `m4trix-keep=true` across its payloads and blobs (preserving existing user tags).
+- **Dataset overview, Tag Groups editor, and Guarded JSONL export**: inspect dataset readiness (`totalCalls`, `exportEligibleCalls`, `truncatedCalls`, `correctedCalls`, `duplicateInputGroups`, token totals, and `byLabel` breakdowns), edit per-project custom tag groups alongside the locked built-in `pii` group, and export guarded `neutral-jsonl`, `openai-sft-jsonl`, `anthropic-sft-jsonl`, `bedrock-sft-jsonl`, or `preference-jsonl` files with a SHA-256 provenance manifest.
+
+## MCP Server for Coding Agents
+
+When running, the viewer serves a loopback-only [MCP](https://modelcontextprotocol.io) endpoint at `http://127.0.0.1:4319/mcp` (Streamable HTTP). Coding agents connect over localhost without needing trace paths or AWS credentials:
+
+```bash
+claude mcp add --transport http m4trix-traces http://127.0.0.1:4319/mcp
+```
+
+Available MCP tools:
+
+| Tool | Purpose |
+|------|---------|
+| `list_traces` | Newest-first traces filtered by status, project, session, user, name, `tags`, `labels` (including `null` for unlabeled), `truncated`, `keep`, metadata, time range, latency |
+| `get_trace` | Run tree outline (LangGraph plumbing hidden by default; errors are never hidden) |
+| `find_runs` | Find runs by type, name, status, error text, latency, tokens, `tags`, `excludeTags`, `labels`, `truncated`, and metadata across traces |
+| `get_run` | Run details: ancestry, timing, full error, children, and payload previews |
+| `get_payload` | Read a payload as an outline or JSON, narrowed by JSONPath and paged with `offset` |
+| `load_trace_payloads` | Load trace payloads into the in-memory search index |
+| `search_payloads` | Text/regex search across loaded payloads, grouped by identical value |
+| `analyze_trace` | Debugging report: root-cause errors, unfinished/orphan runs, critical path, token hotspots, duplicate tool runs sharing `toolCallId`, repeated loops, and swallowed errors |
+| `get_conversation` | Readable chat transcript (OpenAI, Anthropic, LangChain shapes) for a run |
+| `compare` | Diff two runs' payloads path by path, or align two traces run by run |
+| `annotate` | Write an arbitrary trace or run annotation (asks user before writing) |
+| `label_record` | Set or clear a structured label on a trace or run (validated against project tag groups and built-in `pii`; appends audit history). Approving `pii` (`freeOfPII` / `redacted`) is blocked by default unless `allowPiiApproval: true` is set on the MCP server |
+| `add_correction` | Store a human-corrected assistant output on a model run (resets `pii` to `unreviewed` and logs audit history) |
+| `get_model_call` | Extract a provider-neutral `ModelCall` for an `llm` or `chat_model` run |
+| `export_dataset` | Run guarded JSONL dataset export (`neutral-jsonl`, `openai-sft-jsonl`, `anthropic-sft-jsonl`, `bedrock-sft-jsonl`, `preference-jsonl`) with SHA-256 manifest; refuses unapproved PII and truncated runs. Pass `outputPath` to write JSONL (`<outputPath>`) and manifest (`<outputPath>.manifest.json`) to disk instead of returning inline |
+| `get_tag_groups` | Read a project's structured tag group definitions (always includes built-in `pii`) |
+| `put_tag_groups` | Save custom tag group definitions for a project (keeps built-in `pii` intact) |
+| `set_trace_keep` | Pin or unpin a trace to exempt it from retention / DynamoDB TTL and S3 lifecycle rules |
+
+### MCP Safety Guardrails
+
+- **PII approval disabled by default (`allowPiiApproval: false`)**: `label_record` rejects setting `pii` to `freeOfPII` or `redacted` over MCP unless the server is explicitly started with `allowPiiApproval: true`. Agents can still flag records as `containsPII`, reset them to `unreviewed`, and apply custom tag groups.
+- **Large dataset exports via `outputPath`**: Inline `export_dataset` responses that exceed the safe inline budget (`50,000` characters) fail with an error instead of being silently truncated mid-line. Pass `outputPath` to write the full JSONL to disk alongside `<outputPath>.manifest.json` and return a compact summary.
+
 ## Filesystem Layout
 
-The filesystem adapters store traces under the configured root:
+The filesystem adapters store traces and project tag group configs under the configured root:
 
 ```txt
 tmp/traces/
+  projects/
+    <projectId>/
+      tag-groups.json
   traces/
     <traceId>/
       trace.json
       runs.ndjson
       payloads/
+        _blobs/
+          <sha256>.json
         <runId>/
           input.json
           output.json
+          events.json
+          correction-<id>.json
 ```
 
-`trace.json` contains the trace summary. `runs.ndjson` contains one JSON run per line. Payload files are referenced by `inputRef` and `outputRef`.
+`trace.json` contains the trace summary. `runs.ndjson` contains one JSON run per line. Payload files are referenced by `inputRef`, `outputRef`, and `eventsRef`, with content-addressed media and deduplicated parts under `_blobs/`.
 
 ## Viewer API
 
 The viewer serves a tRPC API under `/trpc`:
 
-- `traces.list` lists trace summaries with optional filters.
+- `projects.getTagGroups` reads a project's tag group configuration (always including built-in `pii`).
+- `projects.putTagGroups` validates and updates a project's custom tag groups.
+- `traces.list` lists trace summaries with optional filters (`status`, `projectId`, `labels`, `hasTruncatedPayloads`, `keep`, `limit`, `cursor`).
 - `traces.getTree` returns one trace with its nested run tree.
-- `traces.getPayload` reads a JSON payload by ref.
+- `traces.getPayload` reads a JSON payload by ref (with optional `inlineMedia`).
 - `traces.patchAnnotation` deep-merges a trace-level `annotation` object.
 - `traces.patchRunAnnotation` deep-merges a run-level `annotation` object.
+- `traces.label` sets or clears a validated label on a trace or run.
+- `traces.bulkLabel` applies a label change across up to 500 traces.
+- `traces.setKeep` pins or unpins a trace and propagates lifecycle keep tags.
+- `traces.addCorrection` stores a corrected output on a run and resets `pii` to `unreviewed`.
+- `traces.getModelCall` and `traces.getModelCallsForTrace` extract provider-neutral `ModelCall` records.
+- `traces.datasetOverview` computes `DatasetOverview` metrics across matching traces.
+- `traces.exportDataset` runs guarded JSONL export and returns `{ jsonl, lines, manifest }`.
 
 The browser app uses these procedures to keep the trace list fast and load large payloads only when needed.
 
@@ -103,7 +180,7 @@ const traceViewerApi = createAwsStackTraceViewerApi({
 startTraceViewerServer({ traceViewerApi, port: 4319 });
 ```
 
-`startTraceViewerServer` listens on `127.0.0.1` by default. Pass `host` when you need to bind another interface.
+`startTraceViewerServer` listens on `127.0.0.1` by default and mounts the MCP endpoint at `/mcp` unless `mcp: false` is passed. Pass `host` when you need to bind another interface.
 
 ## Querying Traces
 
@@ -112,7 +189,10 @@ The API accepts the same query shape as `TraceStore.listTraces(...)`:
 ```ts
 await traceViewerApi.listTraces({
   projectId: 'support-agent',
-  status: 'error',
+  status: 'success',
+  labels: { pii: 'freeOfPII', quality: null },
+  hasTruncatedPayloads: false,
+  keep: true,
   limit: 50,
 });
 ```
@@ -120,24 +200,38 @@ await traceViewerApi.listTraces({
 Supported filters:
 
 - `projectId`
+- `sessionId`
+- `userId`
 - `status`
+- `tags` (all listed tags must match)
+- `labels` (group-to-value map combined with AND; `null` matches traces with no explicit label in that group)
+- `hasTruncatedPayloads`
+- `keep`
+- `minLatencyMs`
+- `minCostUsd`
 - `startAfter`
 - `startBefore`
 - `limit`
 - `cursor`
 
-The filesystem adapter sorts traces newest first and returns `nextCursor` when more results are available.
+The filesystem adapter sorts traces newest first and returns `nextCursor` when more results are available (plus `skippedIncompatibleCount` if any traces were written with a newer `schemaVersion`).
 
-## Annotations
+## Annotations and Labels
 
-Traces and runs expose an optional `annotation` field (JSON object) for post-hoc review notes.
-Use the tRPC mutations or library API:
+Traces and runs expose an optional `annotation` field (JSON object) for post-hoc review notes, scores, labels, corrections, and audit history. Use the structured curation methods (`label`, `bulkLabel`, `addCorrection`, `setTraceKeep`) or patch arbitrary fields directly:
 
 ```ts
 await traceViewerApi.patchTraceAnnotation({
   traceId: 'trace-1',
   annotation: { review: { status: 'approved' } },
 });
+
+await traceViewerApi.label({
+  traceId: 'trace-1',
+  group: 'pii',
+  value: 'freeOfPII',
+  author: 'pascal',
+});
 ```
 
-Pass `merge: false` to replace the entire annotation. Pass `{}` with `merge: false` to clear it.
+Pass `merge: false` to `patchTraceAnnotation` / `patchRunAnnotation` to replace the entire annotation, or `{}` with `merge: false` to clear it.
