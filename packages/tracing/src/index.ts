@@ -20,6 +20,7 @@ export {
   type TruncatedPayload,
 } from './payload-policy.js';
 export type {
+  CloseTracerOptions,
   EndRunInput,
   RunHandle,
   RunNameContext,

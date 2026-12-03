@@ -116,6 +116,15 @@ export type StartRunInput = {
   traceparent?: string;
 };
 
+/** Options for {@link Tracer.close}. */
+export type CloseTracerOptions = {
+  /**
+   * Milliseconds to wait for currently open runs to finish before cancelling leftovers and
+   * flushing. Defaults to `0` (cancel leftovers immediately).
+   */
+  graceMs?: number;
+};
+
 export type EndRunInput = {
   output?: unknown;
   /** Ends the run as failed. */
@@ -190,6 +199,9 @@ export class TraceRecorder {
   private bufferedRuns = 0;
   private retryDelayMs = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private closed = false;
+  private closePromise: Promise<void> | undefined;
+  private readonly idleWaiters = new Set<() => void>();
 
   private readonly onError: (failure: TracerFailure) => void;
   private readonly sampler: Sampler;
@@ -306,7 +318,84 @@ export class TraceRecorder {
     return flushed;
   }
 
+  /**
+   * Waits up to `graceMs` for open runs to finish, ends any still-open runs as `cancelled`
+   * (with `extra.closeReason = 'open_at_close'`), clears retry timers, and performs a final flush.
+   * Safe to call multiple times; runs started after closing are ignored.
+   */
+  close(options: CloseTracerOptions = {}): Promise<void> {
+    if (!this.closePromise) {
+      this.closePromise = this.closeInternal(options);
+    }
+    return this.closePromise;
+  }
+
+  private async closeInternal(options: CloseTracerOptions): Promise<void> {
+    const graceMs = Math.max(0, options.graceMs ?? 0);
+    if (graceMs > 0 && this.hasOpenRuns()) {
+      await this.waitForOpenRuns(graceMs);
+    }
+
+    this.closed = true;
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+    }
+
+    const leftoverEnds: Promise<void>[] = [];
+    for (const state of this.traces.values()) {
+      for (const [runId, runState] of state.runs) {
+        if (!runState.ended) {
+          leftoverEnds.push(
+            this.track(
+              this.endRun(runId, { cancelled: true }, 'open_at_close').catch((error: unknown) => {
+                this.report({
+                  kind: 'internal',
+                  message: 'Failed to close open run',
+                  error,
+                  runId,
+                });
+              }),
+            ),
+          );
+        }
+      }
+    }
+    if (leftoverEnds.length > 0) {
+      await Promise.all(leftoverEnds);
+    }
+
+    await this.flush();
+  }
+
+  private hasOpenRuns(): boolean {
+    for (const state of this.traces.values()) {
+      if (state.running > 0) return true;
+    }
+    return false;
+  }
+
+  private waitForOpenRuns(graceMs: number): Promise<void> {
+    return new Promise((resolve) => {
+      const finish = (): void => {
+        clearTimeout(timer);
+        this.idleWaiters.delete(finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, graceMs);
+      timer.unref?.();
+      this.idleWaiters.add(finish);
+      if (!this.hasOpenRuns()) finish();
+    });
+  }
+
+  private notifyIfIdle(): void {
+    if (this.idleWaiters.size === 0 || this.hasOpenRuns()) return;
+    for (const waiter of [...this.idleWaiters]) waiter();
+  }
+
   private startRun(runId: string, input: StartRunInput): boolean {
+    if (this.closed) return false;
     if (this.runTraceIds.has(runId)) return true;
     const unsampledParent = input.parentRunId && this.unsampledRuns.get(input.parentRunId);
     if (unsampledParent) {
@@ -389,7 +478,7 @@ export class TraceRecorder {
     return true;
   }
 
-  private async endRun(runId: string, result: EndRunInput): Promise<void> {
+  private async endRun(runId: string, result: EndRunInput, closeReason?: string): Promise<void> {
     if (this.unsampledRuns.delete(runId)) return;
     const located = this.locate(runId);
     if (!located || located.runState.ended) return;
@@ -412,6 +501,7 @@ export class TraceRecorder {
     const current = runState.run;
     const model = result.model ?? current.model;
     const costUsd = result.costUsd ?? this.price(current, model, result.tokens);
+    const extra = closeReason ? { ...current.extra, closeReason } : current.extra;
     this.update(traceId, runState, {
       ...current,
       status: failed ? 'error' : result.cancelled ? 'cancelled' : 'success',
@@ -426,10 +516,13 @@ export class TraceRecorder {
       ...(outputRef ? { outputRef } : {}),
       ...(eventsRef ? { eventsRef } : {}),
       ...(failed ? { error: toTraceError(result.error) } : {}),
+      ...(extra ? { extra } : {}),
     });
+    this.notifyIfIdle();
 
     // While a failed flush waits for its retry, finished traces join that retry.
     if (
+      !this.closed &&
       this.autoFlush &&
       state.running === 0 &&
       state.rootRunId !== undefined &&
@@ -472,7 +565,7 @@ export class TraceRecorder {
 
   /** Retries a failed flush with exponential backoff, without keeping the process alive. */
   private scheduleRetry(): void {
-    if (!this.autoFlush || this.retryTimer) return;
+    if (this.closed || !this.autoFlush || this.retryTimer) return;
     this.retryDelayMs = Math.min(
       MAX_RETRY_DELAY_MS,
       Math.max(MIN_RETRY_DELAY_MS, this.retryDelayMs * 2),
@@ -521,6 +614,7 @@ export class TraceRecorder {
 
   private drop(traceId: string, state: TraceState): void {
     this.forget(traceId, state);
+    this.notifyIfIdle();
     for (const runId of state.runs.keys()) this.pendingRuns.delete(runId);
     this.dirtyTraceIds.delete(traceId);
     this.counters.droppedTraces += 1;

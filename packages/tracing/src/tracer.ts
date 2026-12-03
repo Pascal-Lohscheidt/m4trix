@@ -1,5 +1,6 @@
 import { readLangChainModelParams, readLlmOutput } from './llm-output.js';
 import {
+  type CloseTracerOptions,
   type EndRunInput,
   type RunHandle,
   type StartRunInput,
@@ -75,6 +76,14 @@ export class Tracer {
   /** Writes everything recorded so far. Never rejects; failures go to `onError`. */
   flush(): Promise<void> {
     return this.recorder.flush();
+  }
+
+  /**
+   * Waits up to `graceMs` for open runs to finish, marks remaining open runs `cancelled`
+   * (with `extra.closeReason = 'open_at_close'`), and flushes. Safe to call multiple times.
+   */
+  close(options?: CloseTracerOptions): Promise<void> {
+    return this.recorder.close(options);
   }
 
   async handleChainStart(

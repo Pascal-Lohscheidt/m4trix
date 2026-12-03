@@ -8,6 +8,7 @@ export type LangGraphTracer = Pick<
   | 'name'
   | 'awaitHandlers'
   | 'flush'
+  | 'close'
   | 'handleChainStart'
   | 'handleChainEnd'
   | 'handleChainError'

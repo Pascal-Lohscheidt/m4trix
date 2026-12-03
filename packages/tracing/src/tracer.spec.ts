@@ -514,6 +514,100 @@ describe('Tracer auto flush', () => {
   });
 });
 
+describe('Tracer.close', () => {
+  it('ends still-open runs as cancelled with a closeReason and flushes them', async () => {
+    const structureStoreAdapter = new RecordingStructureStoreAdapter();
+    const payloadStoreAdapter = new RecordingPayloadStoreAdapter();
+    const tracer = Tracer.from(TraceStore.of({ payloadStoreAdapter, structureStoreAdapter }), {
+      autoFlush: false,
+    });
+
+    await tracer.handleChainStart({}, {}, 'root-run');
+    await tracer.handleToolStart({}, 'query', 'dangling-tool', 'root-run');
+    await tracer.handleChainEnd({ ok: true }, 'root-run');
+
+    await tracer.close();
+
+    expect(structureStoreAdapter.run('root-run')).toMatchObject({ status: 'success' });
+    expect(structureStoreAdapter.run('dangling-tool')).toMatchObject({
+      status: 'cancelled',
+      endTime: expect.any(String),
+      latencyMs: expect.any(Number),
+      extra: expect.objectContaining({ closeReason: 'open_at_close' }),
+    });
+    expect(structureStoreAdapter.trace('root-run')).toMatchObject({
+      status: 'success',
+      runCount: 2,
+    });
+    expect(tracer.activeTraceCount).toBe(0);
+  });
+
+  it('marks an unclosed root run and its trace as cancelled on close', async () => {
+    const structureStoreAdapter = new RecordingStructureStoreAdapter();
+    const payloadStoreAdapter = new RecordingPayloadStoreAdapter();
+    const tracer = Tracer.from(TraceStore.of({ payloadStoreAdapter, structureStoreAdapter }), {
+      autoFlush: false,
+    });
+
+    await tracer.handleChainStart({}, {}, 'open-root');
+    await tracer.close();
+
+    expect(structureStoreAdapter.run('open-root')).toMatchObject({
+      status: 'cancelled',
+      extra: expect.objectContaining({ closeReason: 'open_at_close' }),
+    });
+    expect(structureStoreAdapter.trace('open-root')).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('waits up to graceMs for in-flight runs to finish before cancelling leftovers', async () => {
+    const structureStoreAdapter = new RecordingStructureStoreAdapter();
+    const payloadStoreAdapter = new RecordingPayloadStoreAdapter();
+    const tracer = Tracer.from(TraceStore.of({ payloadStoreAdapter, structureStoreAdapter }), {
+      autoFlush: false,
+    });
+
+    await tracer.handleChainStart({}, {}, 'root-run');
+    await tracer.handleToolStart({}, 'fast', 'fast-tool', 'root-run');
+    await tracer.handleToolStart({}, 'stuck', 'stuck-tool', 'root-run');
+    await tracer.handleChainEnd({}, 'root-run');
+
+    setTimeout(() => {
+      void tracer.handleToolEnd({ ok: true }, 'fast-tool');
+    }, 10);
+
+    await tracer.close({ graceMs: 40 });
+
+    expect(structureStoreAdapter.run('fast-tool')).toMatchObject({ status: 'success' });
+    expect(structureStoreAdapter.run('stuck-tool')).toMatchObject({
+      status: 'cancelled',
+      extra: expect.objectContaining({ closeReason: 'open_at_close' }),
+    });
+  });
+
+  it('returns early from graceMs as soon as all open runs end and ignores runs started after close', async () => {
+    const structureStoreAdapter = new RecordingStructureStoreAdapter();
+    const payloadStoreAdapter = new RecordingPayloadStoreAdapter();
+    const tracer = Tracer.from(TraceStore.of({ payloadStoreAdapter, structureStoreAdapter }), {
+      autoFlush: false,
+    });
+
+    await tracer.handleChainStart({}, {}, 'root-run');
+    const started = Date.now();
+    setTimeout(() => {
+      void tracer.handleChainEnd({}, 'root-run');
+    }, 10);
+
+    await tracer.close({ graceMs: 5_000 });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(structureStoreAdapter.trace('root-run')).toMatchObject({ status: 'success' });
+
+    const late = tracer.startRun({ type: 'chain', name: 'after-close' });
+    await late.end();
+    await tracer.flush();
+    expect(structureStoreAdapter.trace(late.runId)).toBeUndefined();
+  });
+});
+
 function fsTraceStore(root: string): TraceStore {
   return TraceStore.of({
     structureStoreAdapter: new FsStructureStoreAdapter({ path: root }),
