@@ -1,11 +1,17 @@
 import { isAbsolute, normalize, sep } from 'node:path';
 import {
   GetObjectCommand,
+  GetObjectTaggingCommand,
   PutObjectCommand,
+  PutObjectTaggingCommand,
   S3Client,
   type S3ClientConfig,
+  type Tag,
 } from '@aws-sdk/client-s3';
 import type { PayloadStoreAdapter } from '../types.js';
+
+export const S3_KEEP_TAG_KEY = 'm4trix-keep';
+const DEFAULT_KEEP_TAGGING = `${S3_KEEP_TAG_KEY}=false`;
 
 export type S3PayloadStoreAdapterOptions = {
   bucket: string;
@@ -50,6 +56,7 @@ export class S3PayloadStoreAdapter implements PayloadStoreAdapter {
         Key: key,
         Body: `${JSON.stringify(value, null, 2)}\n`,
         ContentType: 'application/json',
+        Tagging: DEFAULT_KEEP_TAGGING,
       }),
     );
     return ref;
@@ -84,6 +91,7 @@ export class S3PayloadStoreAdapter implements PayloadStoreAdapter {
         Key: key,
         Body: Buffer.concat(chunks),
         ContentType: 'application/octet-stream',
+        Tagging: DEFAULT_KEEP_TAGGING,
       }),
     );
     return ref;
@@ -108,6 +116,37 @@ export class S3PayloadStoreAdapter implements PayloadStoreAdapter {
     });
   }
 
+  async setKeepTag(ref: string, keep: boolean): Promise<void> {
+    const { key } = this.resolvePath(ref, 'relative ref');
+    let existingTags: Tag[] = [];
+    try {
+      const response = await this.client.send(
+        new GetObjectTaggingCommand({
+          Bucket: this.bucket,
+          Key: key,
+        }),
+      );
+      existingTags = response.TagSet ?? [];
+    } catch (error) {
+      if (!isNoSuchTagSetError(error)) throw error;
+    }
+
+    const preserved = existingTags.filter(
+      (tag): tag is { Key: string; Value: string } =>
+        typeof tag.Key === 'string' && typeof tag.Value === 'string' && tag.Key !== S3_KEEP_TAG_KEY,
+    );
+
+    await this.client.send(
+      new PutObjectTaggingCommand({
+        Bucket: this.bucket,
+        Key: key,
+        Tagging: {
+          TagSet: [...preserved, { Key: S3_KEEP_TAG_KEY, Value: keep ? 'true' : 'false' }],
+        },
+      }),
+    );
+  }
+
   private resolvePath(path: string, label: string): { ref: string; key: string } {
     if (!path || isAbsolute(path)) {
       throw new Error(`Expected ${label} inside the configured root.`);
@@ -122,6 +161,12 @@ export class S3PayloadStoreAdapter implements PayloadStoreAdapter {
     const key = this.prefix ? `${this.prefix}${ref}` : ref;
     return { ref, key };
   }
+}
+
+function isNoSuchTagSetError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === 'NoSuchTagSet') return true;
+  return (error as { Code?: unknown }).Code === 'NoSuchTagSet';
 }
 
 function normalizePrefix(prefix: string): string {

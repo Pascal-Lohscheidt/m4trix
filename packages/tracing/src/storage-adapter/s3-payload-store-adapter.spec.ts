@@ -106,25 +106,74 @@ describe('S3PayloadStoreAdapter', () => {
     await expect(adapter.putJson('../secret.json', {})).rejects.toThrow(/Expected relative path/);
   });
 
-  it('writes and reads stream payloads', async () => {
+  it('writes and reads stream payloads with default m4trix-keep=false tag', async () => {
     const objects = new Map<string, Uint8Array>();
+    const tags = new Map<string, Array<{ Key: string; Value: string }>>();
     const adapter = new S3PayloadStoreAdapter({
       bucket: 'trace-payloads',
-      client: createMockS3Client(objects),
+      client: createMockS3Client(objects, tags),
     });
 
     const ref = await adapter.putStream('traces/t1/payloads/r1/events.ndjson', [
       new TextEncoder().encode('line1\n'),
+    ]);
+    expect(tags.get('traces/t1/payloads/r1/events.ndjson')).toEqual([
+      { Key: 'm4trix-keep', Value: 'false' },
     ]);
     const stream = await adapter.getStream(ref);
     const reader = stream.getReader();
     const chunk = await reader.read();
     expect(new TextDecoder().decode(chunk.value)).toBe('line1\n');
   });
+
+  it('tags new objects with m4trix-keep=false and merges user tags in setKeepTag', async () => {
+    const objects = new Map<string, Uint8Array>();
+    const tags = new Map<string, Array<{ Key: string; Value: string }>>();
+    const adapter = new S3PayloadStoreAdapter({
+      bucket: 'trace-payloads',
+      prefix: 'prod/',
+      client: createMockS3Client(objects, tags),
+    });
+
+    const ref = await adapter.putJson('traces/t1/payloads/r1/input.json', { ok: true });
+    const fullKey = 'prod/traces/t1/payloads/r1/input.json';
+    expect(tags.get(fullKey)).toEqual([{ Key: 'm4trix-keep', Value: 'false' }]);
+
+    // Simulate pre-existing user tags on the object alongside m4trix-keep.
+    tags.set(fullKey, [
+      { Key: 'env', Value: 'prod' },
+      { Key: 'm4trix-keep', Value: 'false' },
+      { Key: 'owner', Value: 'ml-team' },
+    ]);
+
+    await adapter.setKeepTag(ref, true);
+    expect(tags.get(fullKey)).toEqual([
+      { Key: 'env', Value: 'prod' },
+      { Key: 'owner', Value: 'ml-team' },
+      { Key: 'm4trix-keep', Value: 'true' },
+    ]);
+
+    await adapter.setKeepTag(ref, false);
+    expect(tags.get(fullKey)).toEqual([
+      { Key: 'env', Value: 'prod' },
+      { Key: 'owner', Value: 'ml-team' },
+      { Key: 'm4trix-keep', Value: 'false' },
+    ]);
+
+    // Handles legacy objects that have no tag set (NoSuchTagSet).
+    tags.delete(fullKey);
+    await adapter.setKeepTag(ref, true);
+    expect(tags.get(fullKey)).toEqual([{ Key: 'm4trix-keep', Value: 'true' }]);
+
+    await expect(adapter.setKeepTag('../secret.json', true)).rejects.toThrow(
+      /Expected relative ref/,
+    );
+  });
 });
 
 function createMockS3Client(
   objects: Map<string, Uint8Array>,
+  tags = new Map<string, Array<{ Key: string; Value: string }>>(),
 ): import('@aws-sdk/client-s3').S3Client {
   return {
     send: vi.fn(
@@ -136,6 +185,12 @@ function createMockS3Client(
           const key = input.Key as string;
           const body = input.Body;
           objects.set(key, body instanceof Buffer ? body : new TextEncoder().encode(String(body)));
+          if (typeof input.Tagging === 'string' && input.Tagging.length > 0) {
+            const parsed = [...new URLSearchParams(input.Tagging).entries()].map(
+              ([Key, Value]) => ({ Key, Value }),
+            );
+            tags.set(key, parsed);
+          }
           return {};
         }
 
@@ -148,6 +203,24 @@ function createMockS3Client(
               transformToByteArray: async () => bytes ?? new Uint8Array(),
             },
           };
+        }
+
+        if (name === 'GetObjectTaggingCommand') {
+          const key = input.Key as string;
+          const existing = tags.get(key);
+          if (!existing) {
+            const err = new Error('The TagSet does not exist');
+            err.name = 'NoSuchTagSet';
+            throw err;
+          }
+          return { TagSet: existing.map((t) => ({ ...t })) };
+        }
+
+        if (name === 'PutObjectTaggingCommand') {
+          const key = input.Key as string;
+          const tagging = input.Tagging as { TagSet?: Array<{ Key: string; Value: string }> };
+          tags.set(key, tagging.TagSet ?? []);
+          return {};
         }
 
         throw new Error(`Unexpected command: ${name}`);

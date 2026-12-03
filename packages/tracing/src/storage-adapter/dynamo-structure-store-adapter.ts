@@ -27,11 +27,18 @@ import { DynamoDBClient, type DynamoDBClientConfig } from '@aws-sdk/client-dynam
 import {
   DynamoDBDocumentClient,
   GetCommand,
+  PutCommand,
   QueryCommand,
   type QueryCommandInput,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { mergeTraceAnnotation } from '../annotation-merge.js';
+import {
+  ensureBuiltInTagGroups,
+  matchesLabelFilter,
+  readLabels,
+  validateTagGroupsConfig,
+} from '../labels.js';
 import {
   CURRENT_SCHEMA_VERSION,
   type SchemaUpcastResult,
@@ -44,6 +51,7 @@ import type {
   ListTracesResult,
   PatchRunAnnotationInput,
   PatchTraceAnnotationInput,
+  ProjectTagGroupsConfig,
   StructureStoreAdapter,
   Trace,
   TraceAnnotation,
@@ -77,9 +85,12 @@ export type DynamoStructureStoreAdapterOptions = {
 };
 
 const TRACE_SK = 'TRACE';
+const TAG_GROUPS_SK = 'CONFIG#TAG_GROUPS';
+const DEFAULT_TTL_ATTRIBUTE = 'expiresAt';
 const LIST_PK_ALL = 'PROJECT#_all';
 const DEFAULT_MAX_CONCURRENT_WRITES = 16;
 const MAX_ANNOTATION_ATTEMPTS = 5;
+const MAX_POST_READ_FILTER_PAGES = 20;
 
 type Item = Record<string, unknown>;
 type RecordAttribute = 'trace' | 'run';
@@ -130,13 +141,34 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
   }
 
   async upsertTrace(trace: Trace): Promise<void> {
-    const { annotation, ...record } = trace;
-    await this.upsertRecord({ pk: trace.traceId, sk: TRACE_SK }, 'trace', record, annotation, {
+    const { annotation, keep, ...record } = trace;
+    const extra: Item = {
       listPk: this.listKeyFor(trace.traceId),
       listSk: trace.startTime,
       ...(trace.projectId ? { projectPk: projectKey(trace.projectId) } : {}),
-      ...this.expiry(trace.startTime),
-    });
+    };
+
+    if (keep === true) {
+      extra.keep = true;
+      await this.upsertRecord(
+        { pk: trace.traceId, sk: TRACE_SK },
+        'trace',
+        record,
+        annotation,
+        extra,
+        { removeAttributes: this.ttl ? [this.ttl.attribute] : undefined },
+      );
+      return;
+    }
+
+    await this.upsertRecord(
+      { pk: trace.traceId, sk: TRACE_SK },
+      'trace',
+      record,
+      annotation,
+      extra,
+      { ttl: this.ttlEntry(trace.startTime) },
+    );
   }
 
   async upsertRun(run: TraceRun): Promise<void> {
@@ -151,7 +183,8 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
         'run',
         record,
         annotation,
-        this.expiry(run.startTime),
+        {},
+        { ttl: this.ttlEntry(run.startTime) },
       );
     });
   }
@@ -191,6 +224,11 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
     const sources = this.listSources(query).filter(
       (source) => cursor[source.partitionKey] !== null,
     );
+    const hasPostReadFilters =
+      query.labels !== undefined ||
+      query.hasTruncatedPayloads !== undefined ||
+      query.keep !== undefined;
+    const pageBudget = hasPostReadFilters ? { remaining: MAX_POST_READ_FILTER_PAGES } : undefined;
     const streams = sources.map(
       (source) =>
         new ListStream(
@@ -198,6 +236,7 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
           this.listQuery(source, query),
           ['pk', 'sk', source.partitionAttribute, 'listSk'],
           cursor[source.partitionKey] ?? undefined,
+          pageBudget,
         ),
     );
 
@@ -207,6 +246,12 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
     while (limit === undefined || traces.length < limit) {
       const remaining = limit === undefined ? undefined : limit - traces.length;
       const heads = await Promise.all(streams.map((stream) => stream.peek(remaining)));
+      if (
+        pageBudget &&
+        streams.some((stream, index) => heads[index] === undefined && !stream.done)
+      ) {
+        break;
+      }
       let newest: number | undefined;
       heads.forEach((head, index) => {
         if (!head) return;
@@ -219,6 +264,9 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
       if (!result.ok) {
         skippedIncompatibleCount += 1;
         this.onIncompatibleItem?.(result.error);
+        continue;
+      }
+      if (!matchesPostReadQuery(result.value, query)) {
         continue;
       }
       traces.push(result.value);
@@ -250,11 +298,155 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
     );
   }
 
+  async getProjectTagGroups(projectId: string): Promise<ProjectTagGroupsConfig | null> {
+    const { Item: item } = await this.client.send(
+      new GetCommand({
+        TableName: this.tableName,
+        Key: { pk: projectKey(projectId), sk: TAG_GROUPS_SK },
+      }),
+    );
+    if (!item?.tagGroups || typeof item.tagGroups !== 'object') return null;
+    const stored = item.tagGroups as ProjectTagGroupsConfig;
+    return {
+      ...stored,
+      schemaVersion: 1,
+      projectId: stored.projectId || projectId,
+      groups: ensureBuiltInTagGroups(stored.groups),
+    };
+  }
+
+  async putProjectTagGroups(config: ProjectTagGroupsConfig): Promise<ProjectTagGroupsConfig> {
+    const validated = validateStoredTagGroupsConfig(config);
+    const expression = new ExpressionBuilder();
+    const condition =
+      validated.version <= 1
+        ? `attribute_not_exists(${expression.name('pk')})`
+        : `${expression.name('tagGroups')}.${expression.name('version')} = ${expression.value(validated.version - 1)}`;
+
+    try {
+      await this.client.send(
+        new PutCommand({
+          TableName: this.tableName,
+          Item: {
+            pk: projectKey(validated.projectId),
+            sk: TAG_GROUPS_SK,
+            schemaVersion: CURRENT_SCHEMA_VERSION,
+            tagGroups: validated,
+          },
+          ConditionExpression: condition,
+          ...expression.attributes(),
+        }),
+      );
+    } catch (error) {
+      if (isConditionalCheckFailed(error)) {
+        throw new Error(
+          `Project tag groups update conflict for "${validated.projectId}": expected version ${validated.version - 1} before writing version ${validated.version}`,
+        );
+      }
+      throw error;
+    }
+    return validated;
+  }
+
+  async setTraceKeep(input: { traceId: string; keep: boolean }): Promise<Trace | null> {
+    const items: Item[] = [];
+    let exclusiveStartKey: Item | undefined;
+    do {
+      const page = await this.client.send(
+        new QueryCommand({
+          TableName: this.tableName,
+          KeyConditionExpression: 'pk = :pk',
+          ExpressionAttributeValues: { ':pk': input.traceId },
+          ConsistentRead: true,
+          ExclusiveStartKey: exclusiveStartKey,
+        }),
+      );
+      items.push(...(page.Items ?? []));
+      exclusiveStartKey = page.LastEvaluatedKey;
+    } while (exclusiveStartKey);
+
+    let traceItem: Item | undefined;
+    const runItems: Item[] = [];
+    for (const item of items) {
+      if (item.sk === TRACE_SK && item.trace) {
+        traceItem = item;
+      } else if (typeof item.sk === 'string' && item.sk.startsWith('RUN#') && item.run) {
+        runItems.push(item);
+      }
+    }
+
+    if (!traceItem) return null;
+    // Fail early on incompatible schema versions before modifying any item.
+    readRecord<Trace>(traceItem, 'trace');
+
+    await forEachConcurrently(runItems, this.maxConcurrentWrites, async (runItem) => {
+      await this.updateItemKeep(runItem, 'run', input.keep);
+    });
+
+    const updatedTrace = await this.updateItemKeep(traceItem, 'trace', input.keep);
+    return updatedTrace ? readRecord<Trace>(updatedTrace, 'trace') : null;
+  }
+
+  private async updateItemKeep(
+    item: Item,
+    attribute: RecordAttribute,
+    keep: boolean,
+  ): Promise<Item | undefined> {
+    const expression = new ExpressionBuilder();
+    const ttlAttribute = this.ttl?.attribute ?? DEFAULT_TTL_ATTRIBUTE;
+    const keepName = expression.name('keep');
+    const setClauses: string[] = [];
+    const removeClauses: string[] = [];
+
+    if (keep) {
+      setClauses.push(`${keepName} = ${expression.value(true)}`);
+      removeClauses.push(expression.name(ttlAttribute));
+    } else {
+      removeClauses.push(keepName);
+      if (attribute === 'trace') {
+        removeClauses.push(`${expression.name('trace')}.${keepName}`);
+      }
+      const recordDoc = item[attribute] as Item | undefined;
+      const startTime = typeof recordDoc?.startTime === 'string' ? recordDoc.startTime : '';
+      const expiry = this.expiry(startTime);
+      if (ttlAttribute in expiry) {
+        setClauses.push(
+          `${expression.name(ttlAttribute)} = ${expression.value(expiry[ttlAttribute])}`,
+        );
+      }
+    }
+
+    const updateParts: string[] = [];
+    if (setClauses.length > 0) updateParts.push(`SET ${setClauses.join(', ')}`);
+    if (removeClauses.length > 0) updateParts.push(`REMOVE ${removeClauses.join(', ')}`);
+
+    const schemaCondition = writableSchemaCondition(expression, attribute);
+    const result = await this.client.send(
+      new UpdateCommand({
+        TableName: this.tableName,
+        Key: { pk: item.pk, sk: item.sk },
+        UpdateExpression: updateParts.join(' '),
+        ConditionExpression: `attribute_exists(${expression.name('pk')}) AND ${schemaCondition}`,
+        ...(attribute === 'trace' ? { ReturnValues: 'ALL_NEW' as const } : {}),
+        ...expression.attributes(),
+      }),
+    );
+    return result.Attributes;
+  }
+
   /** Expiry is counted from the start time, so re-shipping an item never extends its life. */
   private expiry(startTime: string): Item {
+    const entry = this.ttlEntry(startTime);
+    return entry ? { [entry.attribute]: entry.value } : {};
+  }
+
+  private ttlEntry(startTime: string): { attribute: string; value: number } | undefined {
     const startedAt = Date.parse(startTime);
-    if (!this.ttl || Number.isNaN(startedAt)) return {};
-    return { [this.ttl.attribute]: Math.floor(startedAt / 1000) + this.ttl.seconds };
+    if (!this.ttl || Number.isNaN(startedAt)) return undefined;
+    return {
+      attribute: this.ttl.attribute,
+      value: Math.floor(startedAt / 1000) + this.ttl.seconds,
+    };
   }
 
   private listKeyFor(traceId: string): string {
@@ -347,6 +539,82 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
     record: Item,
     annotation: TraceAnnotation | undefined,
     extra: Item = {},
+    options: {
+      removeAttributes?: string[];
+      ttl?: { attribute: string; value: number };
+    } = {},
+  ): Promise<void> {
+    const recordId = `${String(key.pk)}/${String(key.sk)}`;
+    const schemaError = (): UnsupportedSchemaVersionError =>
+      new UnsupportedSchemaVersionError({
+        kind: attribute,
+        foundVersion: undefined,
+        maxSupportedVersion: CURRENT_SCHEMA_VERSION,
+        recordId,
+        message: `Refusing to overwrite ${attribute} "${recordId}" stored with a schemaVersion newer than ${CURRENT_SCHEMA_VERSION}. Upgrade @m4trix/tracing to write it.`,
+      });
+
+    if (options.ttl) {
+      const { attribute: ttlAttr, value: ttlValue } = options.ttl;
+      try {
+        await this.sendUpsert(
+          key,
+          attribute,
+          record,
+          annotation,
+          { ...extra, [ttlAttr]: ttlValue },
+          options.removeAttributes ?? [],
+          'unpinned',
+        );
+        return;
+      } catch (error) {
+        if (!isConditionalCheckFailed(error)) throw error;
+      }
+
+      try {
+        await this.sendUpsert(
+          key,
+          attribute,
+          record,
+          annotation,
+          extra,
+          [...(options.removeAttributes ?? []), ttlAttr],
+          'pinned',
+        );
+        return;
+      } catch (error) {
+        if (isConditionalCheckFailed(error)) {
+          throw schemaError();
+        }
+        throw error;
+      }
+    }
+
+    try {
+      await this.sendUpsert(
+        key,
+        attribute,
+        record,
+        annotation,
+        extra,
+        options.removeAttributes ?? [],
+      );
+    } catch (error) {
+      if (isConditionalCheckFailed(error)) {
+        throw schemaError();
+      }
+      throw error;
+    }
+  }
+
+  private async sendUpsert(
+    key: Item,
+    attribute: RecordAttribute,
+    record: Item,
+    annotation: TraceAnnotation | undefined,
+    extra: Item,
+    removeAttributes: string[],
+    keepCondition?: 'unpinned' | 'pinned',
   ): Promise<void> {
     const expression = new ExpressionBuilder();
     const assignments = Object.entries({
@@ -355,31 +623,33 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
       ...extra,
       ...(annotation === undefined ? {} : { annotation }),
     }).map(([name, value]) => `${expression.name(name)} = ${expression.value(value)}`);
-    const schemaCondition = writableSchemaCondition(expression, attribute);
-
-    try {
-      await this.client.send(
-        new UpdateCommand({
-          TableName: this.tableName,
-          Key: key,
-          UpdateExpression: `SET ${assignments.join(', ')}`,
-          ConditionExpression: schemaCondition,
-          ...expression.attributes(),
-        }),
-      );
-    } catch (error) {
-      if (isConditionalCheckFailed(error)) {
-        const recordId = `${String(key.pk)}/${String(key.sk)}`;
-        throw new UnsupportedSchemaVersionError({
-          kind: attribute,
-          foundVersion: undefined,
-          maxSupportedVersion: CURRENT_SCHEMA_VERSION,
-          recordId,
-          message: `Refusing to overwrite ${attribute} "${recordId}" stored with a schemaVersion newer than ${CURRENT_SCHEMA_VERSION}. Upgrade @m4trix/tracing to write it.`,
-        });
-      }
-      throw error;
+    const removeClauses = removeAttributes.map((name) => expression.name(name));
+    const updateParts = [`SET ${assignments.join(', ')}`];
+    if (removeClauses.length > 0) {
+      updateParts.push(`REMOVE ${removeClauses.join(', ')}`);
     }
+
+    const schemaCondition = writableSchemaCondition(expression, attribute);
+    let condition = schemaCondition;
+    if (keepCondition === 'unpinned') {
+      const keepName = expression.name('keep');
+      const keepTrue = expression.value(true);
+      condition = `(${schemaCondition}) AND (attribute_not_exists(${keepName}) OR ${keepName} <> ${keepTrue})`;
+    } else if (keepCondition === 'pinned') {
+      const keepName = expression.name('keep');
+      const keepTrue = expression.value(true);
+      condition = `(${schemaCondition}) AND ${keepName} = ${keepTrue}`;
+    }
+
+    await this.client.send(
+      new UpdateCommand({
+        TableName: this.tableName,
+        Key: key,
+        UpdateExpression: updateParts.join(' '),
+        ConditionExpression: condition,
+        ...expression.attributes(),
+      }),
+    );
   }
 
   /** Read-merge-write guarded by `annotationVersion`; retries when another writer got there first. */
@@ -522,12 +792,52 @@ function tryReadRecord<T extends Trace | TraceRun>(
     };
   }
 
-  const { annotation: legacyAnnotation, ...record } = rawRecord as Item;
+  const { annotation: legacyAnnotation, keep: legacyKeep, ...record } = rawRecord as Item;
   const annotation = (item.annotation as TraceAnnotation | undefined) ?? legacyAnnotation;
-  const combined = annotation === undefined ? record : { ...record, annotation };
+  const keep = item.keep === true || (item.keep === undefined && legacyKeep === true);
+  const combined: Item = {
+    ...record,
+    ...(annotation !== undefined ? { annotation } : {}),
+    ...(attribute === 'trace' && keep ? { keep: true } : {}),
+  };
   return (
     attribute === 'trace' ? tryUpcastTrace(combined, recordId) : tryUpcastRun(combined, recordId)
   ) as SchemaUpcastResult<T>;
+}
+
+function matchesPostReadQuery(trace: Trace, query: ListTracesQuery): boolean {
+  if (query.labels && !matchesLabelFilter(readLabels(trace.annotation), query.labels)) {
+    return false;
+  }
+  if (
+    query.hasTruncatedPayloads !== undefined &&
+    Boolean(trace.hasTruncatedPayloads) !== query.hasTruncatedPayloads
+  ) {
+    return false;
+  }
+  if (
+    query.keep !== undefined &&
+    Boolean(trace.keep || trace.annotation?.keep === true) !== query.keep
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function validateStoredTagGroupsConfig(config: ProjectTagGroupsConfig): ProjectTagGroupsConfig {
+  const previousVersion =
+    Number.isInteger(config.version) && config.version >= 1 ? config.version - 1 : 0;
+  const parsedDate = config.updatedAt ? new Date(config.updatedAt) : new Date();
+  const now = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+  return validateTagGroupsConfig(
+    {
+      projectId: config.projectId,
+      groups: config.groups,
+      previousVersion,
+      updatedBy: config.updatedBy,
+    },
+    now,
+  );
 }
 
 function readRecord<T extends Trace | TraceRun>(item: Item, attribute: RecordAttribute): T {
@@ -572,6 +882,7 @@ class ListStream {
     private readonly input: QueryCommandInput,
     private readonly keyAttributes: string[],
     private readonly startKey: Item | undefined,
+    private readonly pageBudget?: { remaining: number },
   ) {
     this.nextStartKey = startKey;
   }
@@ -579,6 +890,12 @@ class ListStream {
   /** Next item without consuming it; fetches pages (of up to `limit` evaluated items) as needed. */
   async peek(limit?: number): Promise<Item | undefined> {
     while (this.buffer.length === 0 && !this.exhausted) {
+      if (this.pageBudget && this.pageBudget.remaining <= 0) {
+        return undefined;
+      }
+      if (this.pageBudget) {
+        this.pageBudget.remaining -= 1;
+      }
       const page = await this.client.send(
         new QueryCommand({
           ...this.input,
@@ -606,6 +923,7 @@ class ListStream {
 
   /** Where the next page resumes: right after the last item handed out. */
   get resumeKey(): Item | undefined {
+    if (this.buffer.length === 0) return this.nextStartKey;
     const item = this.lastTaken;
     if (!item) return this.startKey;
     return Object.fromEntries(this.keyAttributes.map((attribute) => [attribute, item[attribute]]));

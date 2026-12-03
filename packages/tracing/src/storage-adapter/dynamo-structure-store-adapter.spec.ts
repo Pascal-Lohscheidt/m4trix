@@ -1,11 +1,12 @@
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BUILTIN_PII_TAG_GROUP } from '../labels.js';
 import { UnsupportedSchemaVersionError } from '../schema.js';
 import { RecordingPayloadStoreAdapter } from '../testing/recording-stores.js';
 import { TraceStore } from '../trace-store.js';
 import { Tracer } from '../tracer.js';
-import type { ListTracesQuery, Trace, TraceRun } from '../types.js';
+import type { ListTracesQuery, ProjectTagGroupsConfig, Trace, TraceRun } from '../types.js';
 import {
   DynamoStructureStoreAdapter,
   resolveDynamoStructureStoreOptionsFromEnv,
@@ -516,6 +517,267 @@ describe('DynamoStructureStoreAdapter', () => {
     );
     expect(table.items()).toEqual([futureTraceItem, futureRunItem]);
   });
+
+  it('filters lists by labels (including pii default, null, and legacy annotations), hasTruncatedPayloads, and keep with pagination', async () => {
+    const table = createFakeTable();
+    const adapter = new DynamoStructureStoreAdapter({ tableName: 'traces', client: table.client });
+
+    await adapter.upsertTrace(makeTrace({ traceId: 't1', startTime: dayIso(1) }));
+    await adapter.upsertTrace(
+      makeTrace({
+        traceId: 't2',
+        startTime: dayIso(2),
+        hasTruncatedPayloads: true,
+        annotation: { labels: { pii: 'freeOfPII', quality: 'good', issues: ['a', 'b'] } },
+      }),
+    );
+    await adapter.setTraceKeep({ traceId: 't2', keep: true });
+
+    // Legacy item where annotation lives inside `trace.annotation`
+    table.put({
+      pk: 't3',
+      sk: 'TRACE',
+      listPk: 'PROJECT#_all',
+      listSk: dayIso(3),
+      trace: makeTrace({
+        traceId: 't3',
+        startTime: dayIso(3),
+        annotation: { labels: { pii: 'redacted', quality: 'good' } },
+      }),
+    });
+    await adapter.upsertTrace(
+      makeTrace({
+        traceId: 't4',
+        startTime: dayIso(4),
+        annotation: { labels: { pii: 'freeOfPII', quality: 'bad' } },
+      }),
+    );
+
+    const ids = async (query: ListTracesQuery) =>
+      (await adapter.listTraces(query)).traces.map((trace) => trace.traceId);
+
+    expect(await ids({ labels: { pii: 'unreviewed' } })).toEqual(['t1']);
+    expect(await ids({ labels: { pii: 'freeOfPII' } })).toEqual(['t4', 't2']);
+    expect(await ids({ labels: { pii: 'redacted' } })).toEqual(['t3']);
+    expect(await ids({ labels: { quality: null } })).toEqual(['t1']);
+    expect(await ids({ labels: { issues: ['a', 'b'] } })).toEqual(['t2']);
+    expect(await ids({ hasTruncatedPayloads: true })).toEqual(['t2']);
+    expect(await ids({ hasTruncatedPayloads: false })).toEqual(['t4', 't3', 't1']);
+    expect(await ids({ keep: true })).toEqual(['t2']);
+    expect(await ids({ keep: false })).toEqual(['t4', 't3', 't1']);
+
+    // Paginating when post-read filter skips items still fills each page accurately.
+    const page1 = await adapter.listTraces({ labels: { quality: 'good' }, limit: 1 });
+    expect(page1.traces.map((t) => t.traceId)).toEqual(['t3']);
+    expect(page1.nextCursor).toBeDefined();
+
+    const page2 = await adapter.listTraces({
+      labels: { quality: 'good' },
+      limit: 1,
+      cursor: page1.nextCursor,
+    });
+    expect(page2.traces.map((t) => t.traceId)).toEqual(['t2']);
+  });
+
+  it('sets and clears keep across trace and run items, removing and restoring TTL', async () => {
+    const table = createFakeTable();
+    const ttlSeconds = 3600;
+    const adapter = new DynamoStructureStoreAdapter({
+      tableName: 'traces',
+      client: table.client,
+      ttlSeconds,
+      ttlAttribute: 'ttl',
+    });
+
+    const traceStart = '2026-01-01T00:00:00.000Z';
+    const runStart = '2026-01-01T00:01:00.000Z';
+    await adapter.upsertTrace(makeTrace({ startTime: traceStart }));
+    await adapter.upsertRunBatch([
+      makeRun({ runId: 'run-1', startTime: traceStart }),
+      makeRun({ runId: 'run-2', parentRunId: 'run-1', startTime: runStart }),
+    ]);
+
+    await expect(adapter.setTraceKeep({ traceId: 'missing', keep: true })).resolves.toBeNull();
+
+    const kept = await adapter.setTraceKeep({ traceId: 'trace-1', keep: true });
+    expect(kept?.keep).toBe(true);
+
+    // Every item (TRACE and every RUN#) has keep=true and no TTL attribute.
+    for (const item of table.items()) {
+      expect(item.keep).toBe(true);
+      expect(item).not.toHaveProperty('ttl');
+    }
+
+    // Re-upserting trace and patching annotation preserve top-level keep.
+    await adapter.upsertTrace(makeTrace({ startTime: traceStart, status: 'success' }));
+    const patched = await adapter.patchTraceAnnotation({
+      traceId: 'trace-1',
+      annotation: { reviewer: 'alice' },
+    });
+    expect(patched?.keep).toBe(true);
+    expect((await adapter.getTrace('trace-1'))?.trace.keep).toBe(true);
+
+    // Unkeeping removes keep and restores TTL from each item's startTime.
+    const unkept = await adapter.setTraceKeep({ traceId: 'trace-1', keep: false });
+    expect(unkept?.keep).toBeUndefined();
+
+    const bySk = new Map(table.items().map((item) => [String(item.sk), item]));
+    expect(bySk.get('TRACE')?.keep).toBeUndefined();
+    expect(bySk.get('TRACE')?.ttl).toBe(Date.parse(traceStart) / 1000 + ttlSeconds);
+    expect(bySk.get('RUN#run-1')?.keep).toBeUndefined();
+    expect(bySk.get('RUN#run-1')?.ttl).toBe(Date.parse(traceStart) / 1000 + ttlSeconds);
+    expect(bySk.get('RUN#run-2')?.keep).toBeUndefined();
+    expect(bySk.get('RUN#run-2')?.ttl).toBe(Date.parse(runStart) / 1000 + ttlSeconds);
+  });
+
+  it('stores project tag groups without appearing in listTraces or getTrace', async () => {
+    const table = createFakeTable();
+    const adapter = new DynamoStructureStoreAdapter({
+      tableName: 'traces',
+      client: table.client,
+      projectIndexName: 'byProject',
+    });
+
+    await expect(adapter.getProjectTagGroups('demo')).resolves.toBeNull();
+
+    const config: ProjectTagGroupsConfig = {
+      schemaVersion: 1,
+      projectId: 'demo',
+      version: 1,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      updatedBy: 'bob',
+      groups: [{ name: 'split', values: ['train', 'eval'] }],
+    };
+
+    const saved = await adapter.putProjectTagGroups(config);
+    expect(saved.groups[0]).toEqual(BUILTIN_PII_TAG_GROUP);
+    expect(saved.groups[1]).toEqual({ name: 'split', values: ['train', 'eval'] });
+    await expect(adapter.getProjectTagGroups('demo')).resolves.toEqual(saved);
+
+    // Verify single-table key and complete invisibility to listTraces / getTrace.
+    const rawItem = table.items().find((item) => item.sk === 'CONFIG#TAG_GROUPS');
+    expect(rawItem).toMatchObject({ pk: 'PROJECT#demo', sk: 'CONFIG#TAG_GROUPS' });
+    expect(rawItem).not.toHaveProperty('listPk');
+    expect(rawItem).not.toHaveProperty('projectPk');
+
+    await adapter.upsertTrace(makeTrace({ traceId: 't1', projectId: 'demo' }));
+    await expect(adapter.listTraces()).resolves.toEqual({
+      traces: [expect.objectContaining({ traceId: 't1' })],
+    });
+    await expect(adapter.listTraces({ projectId: 'demo' })).resolves.toEqual({
+      traces: [expect.objectContaining({ traceId: 't1' })],
+    });
+    await expect(adapter.getTrace('PROJECT#demo')).resolves.toBeNull();
+
+    // Rejects optimistic-concurrency version conflicts.
+    await expect(adapter.putProjectTagGroups(config)).rejects.toThrow(/conflict/i);
+    await expect(adapter.putProjectTagGroups({ ...config, version: 3 })).rejects.toThrow(
+      /conflict/i,
+    );
+
+    // Succeeds when advancing from version 1 to version 2, then rejects re-writing version 2.
+    const v2 = await adapter.putProjectTagGroups({
+      ...config,
+      version: 2,
+      groups: [{ name: 'split', values: ['train', 'val', 'eval'] }],
+    });
+    expect(v2.version).toBe(2);
+    await expect(adapter.putProjectTagGroups({ ...config, version: 2 })).rejects.toThrow(
+      /conflict/i,
+    );
+  });
+
+  it('does not re-add TTL on pinned traces or runs and removes TTL when upsertTrace sets keep=true', async () => {
+    const table = createFakeTable();
+    const ttlSeconds = 3600;
+    const adapter = new DynamoStructureStoreAdapter({
+      tableName: 'traces',
+      client: table.client,
+      ttlSeconds,
+    });
+
+    const startTime = '2026-01-01T00:00:00.000Z';
+    const expectedExpiry = Date.parse(startTime) / 1000 + ttlSeconds;
+
+    // 1. Initial unpinned trace + run get expiresAt in 1 request each.
+    await adapter.upsertTrace(makeTrace({ traceId: 't-keep', startTime }));
+    await adapter.upsertRunBatch([
+      makeRun({ traceId: 't-keep', runId: 'run-1', startTime }),
+      makeRun({ traceId: 't-unpinned', runId: 'run-2', startTime }),
+    ]);
+
+    const itemByKey = (pk: string, sk: string) =>
+      table.items().find((item) => item.pk === pk && item.sk === sk);
+    expect(itemByKey('t-keep', 'TRACE')?.expiresAt).toBe(expectedExpiry);
+    expect(itemByKey('t-keep', 'RUN#run-1')?.expiresAt).toBe(expectedExpiry);
+    expect(itemByKey('t-unpinned', 'RUN#run-2')?.expiresAt).toBe(expectedExpiry);
+
+    // 2. upsertTrace with keep: true sets keep=true and removes existing expiresAt.
+    await adapter.upsertTrace(makeTrace({ traceId: 't-keep', startTime, keep: true }));
+    expect(itemByKey('t-keep', 'TRACE')?.keep).toBe(true);
+    expect(itemByKey('t-keep', 'TRACE')).not.toHaveProperty('expiresAt');
+
+    // Pin the run as well via setTraceKeep.
+    await adapter.setTraceKeep({ traceId: 't-keep', keep: true });
+    expect(itemByKey('t-keep', 'RUN#run-1')?.keep).toBe(true);
+    expect(itemByKey('t-keep', 'RUN#run-1')).not.toHaveProperty('expiresAt');
+
+    // 3. Re-upserting trace without keep must NOT re-add expiresAt and must preserve keep=true.
+    await adapter.upsertTrace(makeTrace({ traceId: 't-keep', startTime, status: 'success' }));
+    const traceAfter = itemByKey('t-keep', 'TRACE');
+    expect(traceAfter?.keep).toBe(true);
+    expect(traceAfter).not.toHaveProperty('expiresAt');
+    expect((traceAfter?.trace as Trace).status).toBe('success');
+
+    // 4. Re-upserting runs via upsertRunBatch must NOT re-add expiresAt on pinned run,
+    //    while still writing expiresAt on unpinned runs.
+    await adapter.upsertRunBatch([
+      makeRun({ traceId: 't-keep', runId: 'run-1', startTime, status: 'success' }),
+      makeRun({ traceId: 't-unpinned', runId: 'run-2', startTime, status: 'success' }),
+    ]);
+    const pinnedRunAfter = itemByKey('t-keep', 'RUN#run-1');
+    expect(pinnedRunAfter?.keep).toBe(true);
+    expect(pinnedRunAfter).not.toHaveProperty('expiresAt');
+    expect((pinnedRunAfter?.run as TraceRun).status).toBe('success');
+    expect(itemByKey('t-unpinned', 'RUN#run-2')?.expiresAt).toBe(expectedExpiry);
+
+    // 5. Higher schemaVersion items still fail both conditions and throw UnsupportedSchemaVersionError.
+    table.put({
+      pk: 't-future',
+      sk: 'TRACE',
+      listPk: 'PROJECT#_all',
+      listSk: startTime,
+      schemaVersion: 2,
+      keep: true,
+      trace: { ...makeTrace({ traceId: 't-future', startTime }), schemaVersion: 2 },
+    });
+    await expect(
+      adapter.upsertTrace(makeTrace({ traceId: 't-future', startTime, status: 'success' })),
+    ).rejects.toThrow(UnsupportedSchemaVersionError);
+  });
+
+  it('bounds DynamoDB query pages for post-read filters and returns nextCursor to resume', async () => {
+    const table = createFakeTable({ pageSize: 1 });
+    const adapter = new DynamoStructureStoreAdapter({ tableName: 'traces', client: table.client });
+
+    // Create 25 traces; only the oldest (t1) is pinned (keep=true).
+    for (let day = 1; day <= 25; day++) {
+      await adapter.upsertTrace(makeTrace({ traceId: `t${day}`, startTime: dayIso(day) }));
+    }
+    await adapter.setTraceKeep({ traceId: 't1', keep: true });
+
+    const beforeQueries = table.sent('QueryCommand').length;
+    const first = await adapter.listTraces({ keep: true, limit: 5 });
+    const firstQueries = table.sent('QueryCommand').length - beforeQueries;
+
+    expect(firstQueries).toBe(20);
+    expect(first.traces).toEqual([]);
+    expect(first.nextCursor).toBeDefined();
+
+    const second = await adapter.listTraces({ keep: true, limit: 5, cursor: first.nextCursor });
+    expect(second.traces.map((t) => t.traceId)).toEqual(['t1']);
+    expect(second.nextCursor).toBeUndefined();
+  });
 });
 
 type Item = Record<string, unknown>;
@@ -625,8 +887,7 @@ function createFakeTable(options: FakeTableOptions = {}) {
       case 'GetCommand':
         return { Item: clone(items.get(keyOf(input.Key as Item))) };
       case 'PutCommand':
-        items.set(keyOf(input.Item as Item), clone(input.Item as Item));
-        return {};
+        return putItem(input);
       case 'UpdateCommand':
         return update(input);
       case 'QueryCommand':
@@ -634,6 +895,29 @@ function createFakeTable(options: FakeTableOptions = {}) {
       default:
         throw new Error(`Unexpected command: ${command.constructor.name}`);
     }
+  }
+
+  function putItem(input: Item): Item {
+    const item = input.Item as Item;
+    const existing = items.get(keyOf(item));
+    const condition = input.ConditionExpression as string | undefined;
+    if (condition) {
+      const expressions = new Expressions(
+        input.ExpressionAttributeNames as Record<string, string> | undefined,
+        input.ExpressionAttributeValues as Item | undefined,
+      );
+      const passes = expressions.evaluate(condition, existing ?? {});
+      expressions.assertAllUsed();
+      if (!passes) {
+        state.conflicts += 1;
+        throw new ConditionalCheckFailedException({
+          message: 'The conditional request failed',
+          $metadata: {},
+        });
+      }
+    }
+    items.set(keyOf(item), clone(item));
+    return {};
   }
 
   function update(input: Item): Item {

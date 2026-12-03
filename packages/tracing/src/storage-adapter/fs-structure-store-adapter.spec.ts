@@ -3,8 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BUILTIN_PII_TAG_GROUP,
   FsStructureStoreAdapter,
   type ListTracesQuery,
+  type ProjectTagGroupsConfig,
   type Trace,
   type TraceRun,
   UnsupportedSchemaVersionError,
@@ -307,6 +309,126 @@ describe('FsStructureStoreAdapter', () => {
     });
     expect(onIncompatibleItem).toHaveBeenCalledTimes(1);
     expect(onIncompatibleItem.mock.calls[0]?.[0]).toBeInstanceOf(UnsupportedSchemaVersionError);
+  });
+
+  it('filters lists by labels, hasTruncatedPayloads, and keep', async () => {
+    const adapter = new FsStructureStoreAdapter({ path: root });
+
+    await adapter.upsertTrace(
+      makeTrace({
+        traceId: 'unlabeled',
+        startTime: '2026-01-01T00:00:00.000Z',
+      }),
+    );
+    await adapter.upsertTrace(
+      makeTrace({
+        traceId: 'curated',
+        startTime: '2026-01-02T00:00:00.000Z',
+        hasTruncatedPayloads: true,
+        annotation: {
+          labels: {
+            pii: 'freeOfPII',
+            quality: 'good',
+            issues: ['hallucination', 'tone'],
+          },
+        },
+      }),
+    );
+    await adapter.setTraceKeep({ traceId: 'curated', keep: true });
+
+    await adapter.upsertTrace(
+      makeTrace({
+        traceId: 'annotation-kept',
+        startTime: '2026-01-03T00:00:00.000Z',
+        annotation: {
+          keep: true,
+          labels: { pii: 'redacted', quality: 'bad' },
+        },
+      }),
+    );
+
+    const ids = async (query: ListTracesQuery) =>
+      (await adapter.listTraces(query)).traces.map((trace) => trace.traceId);
+
+    // Implicit default `pii: 'unreviewed'` matches traces without an explicit `pii` label.
+    expect(await ids({ labels: { pii: 'unreviewed' } })).toEqual(['unlabeled']);
+    expect(await ids({ labels: { pii: 'freeOfPII' } })).toEqual(['curated']);
+    expect(await ids({ labels: { quality: null } })).toEqual(['unlabeled']);
+    expect(await ids({ labels: { issues: ['hallucination', 'tone'] } })).toEqual(['curated']);
+    expect(await ids({ labels: { issues: ['hallucination', 'other'] } })).toEqual([]);
+    expect(await ids({ hasTruncatedPayloads: true })).toEqual(['curated']);
+    expect(await ids({ hasTruncatedPayloads: false })).toEqual(['annotation-kept', 'unlabeled']);
+    expect(await ids({ keep: true })).toEqual(['annotation-kept', 'curated']);
+    expect(await ids({ keep: false })).toEqual(['unlabeled']);
+  });
+
+  it('sets, clears, and preserves keep across ingest upserts', async () => {
+    const adapter = new FsStructureStoreAdapter({ path: root });
+    await adapter.upsertTrace(makeTrace());
+
+    await expect(adapter.setTraceKeep({ traceId: 'missing', keep: true })).resolves.toBeNull();
+
+    const kept = await adapter.setTraceKeep({ traceId: 'trace-1', keep: true });
+    expect(kept?.keep).toBe(true);
+
+    // Re-shipping without `keep` must preserve the stored `keep: true`.
+    await adapter.upsertTrace(makeTrace({ status: 'success' }));
+    const reloaded = await adapter.getTrace('trace-1');
+    expect(reloaded?.trace.keep).toBe(true);
+    expect(reloaded?.trace.status).toBe('success');
+
+    // Clearing keep removes the flag.
+    const unkept = await adapter.setTraceKeep({ traceId: 'trace-1', keep: false });
+    expect(unkept?.keep).toBeUndefined();
+    expect((await adapter.getTrace('trace-1'))?.trace.keep).toBeUndefined();
+  });
+
+  it('stores and reads per-project tag groups with built-in pii enforcement', async () => {
+    const adapter = new FsStructureStoreAdapter({ path: root });
+    await expect(adapter.getProjectTagGroups('demo')).resolves.toBeNull();
+
+    const config: ProjectTagGroupsConfig = {
+      schemaVersion: 1,
+      projectId: 'demo',
+      version: 1,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      updatedBy: 'alice',
+      groups: [{ name: 'quality', values: ['good', 'bad'] }],
+    };
+
+    const saved = await adapter.putProjectTagGroups(config);
+    expect(saved.version).toBe(1);
+    expect(saved.groups[0]).toEqual(BUILTIN_PII_TAG_GROUP);
+    expect(saved.groups[1]).toEqual({ name: 'quality', values: ['good', 'bad'] });
+
+    const loaded = await adapter.getProjectTagGroups('demo');
+    expect(loaded).toEqual(saved);
+
+    // Rejects altering built-in pii.
+    await expect(
+      adapter.putProjectTagGroups({
+        ...config,
+        groups: [{ name: 'pii', values: ['only-one'] }],
+      }),
+    ).rejects.toThrow(/pii/);
+
+    // Rejects unsafe projectId segments.
+    await expect(adapter.getProjectTagGroups('../escape')).rejects.toThrow(/Invalid projectId/);
+
+    // Rejects optimistic-concurrency version conflicts.
+    await expect(adapter.putProjectTagGroups(config)).rejects.toThrow(/conflict/i);
+    await expect(adapter.putProjectTagGroups({ ...config, version: 3 })).rejects.toThrow(
+      /conflict/i,
+    );
+
+    // Succeeds when advancing from version 1 to version 2.
+    const v2 = await adapter.putProjectTagGroups({
+      ...config,
+      version: 2,
+      groups: [{ name: 'quality', values: ['good', 'ok', 'bad'] }],
+    });
+    expect(v2.version).toBe(2);
+    expect((await adapter.getProjectTagGroups('demo'))?.version).toBe(2);
   });
 });
 

@@ -2,6 +2,12 @@ import { mkdir, readdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { mergeTraceAnnotation } from '../annotation-merge.js';
 import {
+  ensureBuiltInTagGroups,
+  matchesLabelFilter,
+  readLabels,
+  validateTagGroupsConfig,
+} from '../labels.js';
+import {
   tryUpcastTrace,
   type UnsupportedSchemaVersionError,
   upcastRun,
@@ -12,6 +18,7 @@ import type {
   ListTracesResult,
   PatchRunAnnotationInput,
   PatchTraceAnnotationInput,
+  ProjectTagGroupsConfig,
   StructureStoreAdapter,
   Trace,
   TraceRecord,
@@ -35,6 +42,7 @@ export class FsStructureStoreAdapter implements StructureStoreAdapter {
   private readonly rootPath: string;
   private readonly onIncompatibleItem: ((error: UnsupportedSchemaVersionError) => void) | undefined;
   private readonly traceLocks = new KeyedMutex();
+  private readonly projectLocks = new KeyedMutex();
 
   constructor(options: FsStructureStoreAdapterOptions) {
     this.rootPath = resolve(options.path);
@@ -44,7 +52,7 @@ export class FsStructureStoreAdapter implements StructureStoreAdapter {
   async upsertTrace(trace: Trace): Promise<void> {
     await this.traceLocks.run(trace.traceId, async () => {
       const existing = await this.readTrace(trace.traceId);
-      await this.writeTrace(keepStoredAnnotation(trace, existing));
+      await this.writeTrace(keepStoredTraceFields(trace, existing));
     });
   }
 
@@ -159,6 +167,59 @@ export class FsStructureStoreAdapter implements StructureStoreAdapter {
     });
   }
 
+  async getProjectTagGroups(projectId: string): Promise<ProjectTagGroupsConfig | null> {
+    const filePath = this.tagGroupsPath(projectId);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(await readFile(filePath, 'utf-8')) as unknown;
+    } catch (error) {
+      if (isNodeError(error) && error.code === 'ENOENT') return null;
+      throw error;
+    }
+    const parsed = raw as ProjectTagGroupsConfig;
+    return {
+      ...parsed,
+      schemaVersion: 1,
+      projectId: parsed.projectId || projectId,
+      groups: ensureBuiltInTagGroups(parsed.groups),
+    };
+  }
+
+  async putProjectTagGroups(config: ProjectTagGroupsConfig): Promise<ProjectTagGroupsConfig> {
+    const validated = validateStoredTagGroupsConfig(config);
+    const filePath = this.tagGroupsPath(validated.projectId);
+    return this.projectLocks.run(validated.projectId, async () => {
+      const existing = await this.getProjectTagGroups(validated.projectId);
+      const currentVersion = existing?.version ?? 0;
+      const expectedVersion = validated.version - 1;
+      if (currentVersion !== expectedVersion) {
+        throw new Error(
+          `Project tag groups update conflict for "${validated.projectId}": expected version ${expectedVersion} before writing version ${validated.version}, found version ${currentVersion}`,
+        );
+      }
+      await mkdir(dirname(filePath), { recursive: true });
+      await writeFileAtomic(filePath, `${JSON.stringify(validated, null, 2)}\n`);
+      return validated;
+    });
+  }
+
+  async setTraceKeep(input: { traceId: string; keep: boolean }): Promise<Trace | null> {
+    return this.traceLocks.run(input.traceId, async () => {
+      const existing = await this.readTrace(input.traceId);
+      if (!existing) return null;
+
+      const trace: Trace = { ...existing };
+      if (input.keep) {
+        trace.keep = true;
+      } else {
+        delete trace.keep;
+      }
+
+      await this.writeTrace(trace);
+      return trace;
+    });
+  }
+
   private async readTrace(traceId: string): Promise<Trace | null> {
     let raw: unknown;
     try {
@@ -212,6 +273,15 @@ export class FsStructureStoreAdapter implements StructureStoreAdapter {
   private runsPath(traceId: string): string {
     return join(this.rootPath, 'traces', assertSafeSegment(traceId, 'traceId'), 'runs.ndjson');
   }
+
+  private tagGroupsPath(projectId: string): string {
+    return join(
+      this.rootPath,
+      'projects',
+      assertSafeSegment(projectId, 'projectId'),
+      'tag-groups.json',
+    );
+  }
 }
 
 function keepStoredAnnotation<T extends Trace | TraceRun>(
@@ -222,12 +292,49 @@ function keepStoredAnnotation<T extends Trace | TraceRun>(
   return { ...incoming, annotation: stored.annotation };
 }
 
+function keepStoredTraceFields(incoming: Trace, stored: Trace | null | undefined): Trace {
+  const withAnnotation = keepStoredAnnotation(incoming, stored);
+  if (withAnnotation.keep !== undefined || stored?.keep !== true) return withAnnotation;
+  return { ...withAnnotation, keep: true };
+}
+
+function validateStoredTagGroupsConfig(config: ProjectTagGroupsConfig): ProjectTagGroupsConfig {
+  const previousVersion =
+    Number.isInteger(config.version) && config.version >= 1 ? config.version - 1 : 0;
+  const parsedDate = config.updatedAt ? new Date(config.updatedAt) : new Date();
+  const now = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+  return validateTagGroupsConfig(
+    {
+      projectId: config.projectId,
+      groups: config.groups,
+      previousVersion,
+      updatedBy: config.updatedBy,
+    },
+    now,
+  );
+}
+
 function matchesTraceQuery(trace: Trace, query: ListTracesQuery): boolean {
   if (query.projectId && trace.projectId !== query.projectId) return false;
   if (query.sessionId && trace.sessionId !== query.sessionId) return false;
   if (query.userId && trace.userId !== query.userId) return false;
   if (query.status && trace.status !== query.status) return false;
   if (query.tags?.some((tag) => !trace.tags?.includes(tag))) return false;
+  if (query.labels && !matchesLabelFilter(readLabels(trace.annotation), query.labels)) {
+    return false;
+  }
+  if (
+    query.hasTruncatedPayloads !== undefined &&
+    Boolean(trace.hasTruncatedPayloads) !== query.hasTruncatedPayloads
+  ) {
+    return false;
+  }
+  if (
+    query.keep !== undefined &&
+    Boolean(trace.keep || trace.annotation?.keep === true) !== query.keep
+  ) {
+    return false;
+  }
   if (query.minLatencyMs !== undefined && !((trace.latencyMs ?? -1) >= query.minLatencyMs)) {
     return false;
   }
