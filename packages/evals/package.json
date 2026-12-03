@@ -34,7 +34,7 @@
   },
   "dependencies": {
     "@pppp606/ink-chart": "0.2.4",
-    "effect": "^3.20.0",
+    "effect": "^3.22.1",
     "diff": "^8.0.0",
     "fast-json-stable-stringify": "^2.1.0",
     "fullscreen-ink": "^0.1.0",
