@@ -25,11 +25,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   FsPayloadStoreAdapter,
   FsStructureStoreAdapter,
+  otelSpanId,
+  otelTraceId,
   priceTable,
   type TraceRunNode,
   Tracer,
   TraceStore,
   TraceViewerApi,
+  traceparentFromConfig,
 } from './index.js';
 
 /** A chat model that streams a fixed reply and reports usage the way provider integrations do. */
@@ -281,6 +284,57 @@ describe('Tracer with LangChain and LangGraph', () => {
     await expect(chain.invoke(21, { callbacks: [tracer] })).resolves.toBe(42);
     await expect(tracer.flush()).resolves.toBeUndefined();
     expect(failures.length).toBeGreaterThan(0);
+  });
+
+  it('propagates traceparent across LangGraph services via traceparentFromConfig', async () => {
+    const callerTracer = Tracer.from(traceStore);
+    const calleeTracer = Tracer.from(traceStore);
+
+    const remoteGraph = new StateGraph(Annotation.Root({ answer: Annotation<string> }))
+      .addNode('handle', async (state) => ({ answer: `remote:${state.answer}` }))
+      .addEdge(START, 'handle')
+      .addEdge('handle', END)
+      .compile();
+
+    let propagatedHeader: string | undefined;
+    const callerGraph = new StateGraph(Annotation.Root({ answer: Annotation<string> }))
+      .addNode('call_remote', async (state, config) => {
+        const header = callerTracer.traceparentFromConfig(config);
+        expect(header).toBe(traceparentFromConfig(callerTracer, config));
+        propagatedHeader = header;
+        return remoteGraph.invoke(state, {
+          callbacks: [calleeTracer],
+          metadata: header ? { traceparent: header } : undefined,
+        });
+      })
+      .addEdge(START, 'call_remote')
+      .addEdge('call_remote', END)
+      .compile();
+
+    const result = await callerGraph.invoke({ answer: 'hi' }, { callbacks: [callerTracer] });
+    await callerTracer.flush();
+    await calleeTracer.flush();
+
+    expect(result).toEqual({ answer: 'remote:hi' });
+    expect(propagatedHeader).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+
+    const { traces } = await api.listTraces();
+    expect(traces).toHaveLength(2);
+    const callerTrace = traces.find((t) => !t.remoteParent);
+    const calleeTrace = traces.find((t) => t.remoteParent);
+    expect(callerTrace).toBeDefined();
+    expect(calleeTrace).toBeDefined();
+
+    const callerTree = callerTrace ? await api.getTraceTree(callerTrace.traceId) : null;
+    const callRemoteNode = flatten(callerTree?.root).find((run) => run.name === 'call_remote');
+    expect(callRemoteNode).toBeDefined();
+    if (callerTrace && callRemoteNode) {
+      expect(calleeTrace?.remoteParent).toEqual({
+        traceId: otelTraceId(callerTrace),
+        spanId: otelSpanId(callRemoteNode.runId),
+        sampled: true,
+      });
+    }
   });
 });
 

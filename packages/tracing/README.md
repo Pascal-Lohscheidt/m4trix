@@ -303,6 +303,25 @@ await graph.invoke(input, { callbacks: [tracer.childOf(request.runId)] });
 await request.end({ output: reply }); // or request.end({ error })
 ```
 
+### Cross-service LangGraph traces (`RemoteGraph`)
+
+Inside a LangGraph node, call `tracer.traceparentFromConfig(config)` (or the standalone
+`traceparentFromConfig(tracer, config)` helper) and pass it downstream via `metadata.traceparent`.
+The callee's root run automatically lifts `metadata.traceparent` into `Trace.remoteParent`:
+
+```ts
+const graph = new StateGraph(State)
+  .addNode("call_worker", async (state, config) => {
+    const traceparent = tracer.traceparentFromConfig(config);
+    return remoteGraph.invoke(state, {
+      metadata: traceparent ? { traceparent } : undefined,
+    });
+  })
+  .addEdge(START, "call_worker")
+  .addEdge("call_worker", END)
+  .compile();
+```
+
 ### m4trix agent networks
 
 ```ts

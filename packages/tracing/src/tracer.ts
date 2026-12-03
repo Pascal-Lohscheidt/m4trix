@@ -1,3 +1,4 @@
+import { extractLangGraphRunId } from './adapters/langgraph.js';
 import { readLangChainModelParams, readLlmOutput } from './llm-output.js';
 import {
   type CloseTracerOptions,
@@ -71,6 +72,15 @@ export class Tracer {
   /** `traceparent` header that continues this run's trace in another service. */
   traceparent(runId: string): string | undefined {
     return this.recorder.traceparent(runId);
+  }
+
+  /**
+   * `traceparent` header for the active LangChain / LangGraph run given a node's `RunnableConfig`.
+   * Pass it downstream via `config.metadata.traceparent` (e.g. `RemoteGraph`) or an HTTP header.
+   */
+  traceparentFromConfig(config: unknown): string | undefined {
+    const runId = extractLangGraphRunId(config);
+    return runId ? this.recorder.traceparent(runId) : undefined;
   }
 
   /** Writes everything recorded so far. Never rejects; failures go to `onError`. */

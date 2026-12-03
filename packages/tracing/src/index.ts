@@ -1,4 +1,9 @@
-export { type LangGraphTracer, toLangGraph } from './adapters/langgraph.js';
+export {
+  extractLangGraphRunId,
+  type LangGraphTracer,
+  toLangGraph,
+  traceparentFromConfig,
+} from './adapters/langgraph.js';
 export { type M4trixTracerOptions, toM4trixTracer } from './adapters/m4trix-tracer.js';
 export { isPlainObject, mergeTraceAnnotation } from './annotation-merge.js';
 export {
