@@ -1,11 +1,13 @@
 import { readScores, type ScoreInput, scoreAnnotationPatch, type TraceScore } from './scores.js';
 import type {
   ListTracesQuery,
+  ListTracesResult,
   PatchRunAnnotationInput,
   PatchTraceAnnotationInput,
   PayloadStoreAdapter,
   StructureStoreAdapter,
   Trace,
+  TraceRecord,
   TraceRun,
 } from './types.js';
 
@@ -48,11 +50,11 @@ export class TraceStore {
     }
   }
 
-  getTrace(traceId: string): Promise<{ trace: Trace; runs: TraceRun[] } | null> {
+  getTrace(traceId: string): Promise<TraceRecord | null> {
     return this.structureStoreAdapter.getTrace(traceId);
   }
 
-  listTraces(query?: ListTracesQuery): Promise<{ traces: Trace[]; nextCursor?: string }> {
+  listTraces(query?: ListTracesQuery): Promise<ListTracesResult> {
     return this.structureStoreAdapter.listTraces(query);
   }
 

@@ -1,12 +1,13 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FsStructureStoreAdapter,
   type ListTracesQuery,
   type Trace,
   type TraceRun,
+  UnsupportedSchemaVersionError,
 } from '../index.js';
 
 describe('FsStructureStoreAdapter', () => {
@@ -262,6 +263,50 @@ describe('FsStructureStoreAdapter', () => {
       trace: makeTrace({ annotation: { reviewer1: 'bad', reviewer2: 'ok' } }),
       runs: [makeRun({ status: 'success', annotation: { a: 1, b: 2 } })],
     });
+  });
+
+  it('refuses newer-version traces and runs on read and write, and skips them when listing', async () => {
+    const onIncompatibleItem = vi.fn();
+    const adapter = new FsStructureStoreAdapter({ path: root, onIncompatibleItem });
+    await adapter.upsertTrace(makeTrace({ traceId: 'compatible' }));
+    await adapter.upsertRun(makeRun({ traceId: 'compatible' }));
+
+    const futureDir = join(root, 'traces', 'future');
+    await mkdir(futureDir, { recursive: true });
+    const futureTraceRaw = JSON.stringify({
+      ...makeTrace({ traceId: 'future', startTime: '2026-01-02T00:00:00.000Z' }),
+      schemaVersion: 2,
+      futureField: 'keep-me',
+    });
+    const futureRunRaw = `${JSON.stringify({
+      ...makeRun({ traceId: 'future', runId: 'run-future' }),
+      schemaVersion: 2,
+    })}\n`;
+    await writeFile(join(futureDir, 'trace.json'), futureTraceRaw);
+    await writeFile(join(futureDir, 'runs.ndjson'), futureRunRaw);
+
+    await expect(adapter.getTrace('future')).rejects.toThrow(UnsupportedSchemaVersionError);
+    await expect(adapter.upsertTrace(makeTrace({ traceId: 'future' }))).rejects.toThrow(
+      UnsupportedSchemaVersionError,
+    );
+    await expect(
+      adapter.upsertRunBatch([makeRun({ traceId: 'future', runId: 'run-future' })]),
+    ).rejects.toThrow(UnsupportedSchemaVersionError);
+    await expect(
+      adapter.patchTraceAnnotation({ traceId: 'future', annotation: { ok: true } }),
+    ).rejects.toThrow(UnsupportedSchemaVersionError);
+
+    // Files written by the newer version remain untouched.
+    expect(await readFile(join(futureDir, 'trace.json'), 'utf-8')).toBe(futureTraceRaw);
+    expect(await readFile(join(futureDir, 'runs.ndjson'), 'utf-8')).toBe(futureRunRaw);
+
+    const listed = await adapter.listTraces();
+    expect(listed).toEqual({
+      traces: [makeTrace({ traceId: 'compatible' })],
+      skippedIncompatibleCount: 1,
+    });
+    expect(onIncompatibleItem).toHaveBeenCalledTimes(1);
+    expect(onIncompatibleItem.mock.calls[0]?.[0]).toBeInstanceOf(UnsupportedSchemaVersionError);
   });
 });
 

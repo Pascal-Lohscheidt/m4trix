@@ -10,6 +10,7 @@ import {
   preparePayload,
 } from './payload-policy.js';
 import { alwaysSample, type Sampler } from './sampling.js';
+import { CURRENT_SCHEMA_VERSION, TRACING_WRITER } from './schema.js';
 import { formatTraceparent, otelSpanId, otelTraceId, parseTraceparent } from './trace-context.js';
 import type { TraceStore } from './trace-store.js';
 import type {
@@ -318,7 +319,8 @@ export class TraceRecorder {
     }
 
     const run: TraceRun = {
-      schemaVersion: 1,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      writer: TRACING_WRITER,
       traceId,
       runId,
       ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),
@@ -535,7 +537,8 @@ export class TraceRecorder {
     const attributes = state.root ?? {};
 
     return {
-      schemaVersion: 1,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      writer: TRACING_WRITER,
       traceId,
       rootRunId: root.runId,
       ...(attributes.projectId ? { projectId: attributes.projectId } : {}),

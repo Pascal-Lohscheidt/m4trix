@@ -36,6 +36,26 @@ export {
   type SamplingContext,
 } from './sampling.js';
 export {
+  CURRENT_SCHEMA_VERSION,
+  CURRENT_SHIPPER_STATE_VERSION,
+  isUnsupportedSchemaVersionError,
+  RUN_UPCASTERS,
+  runUpcastChain,
+  type SchemaKind,
+  type SchemaUpcaster,
+  type SchemaUpcastResult,
+  type SchemaVersion,
+  TRACE_UPCASTERS,
+  TRACING_PACKAGE_VERSION,
+  TRACING_WRITER,
+  tryUpcastRun,
+  tryUpcastTrace,
+  UnsupportedSchemaVersionError,
+  type UpcastChainOptions,
+  upcastRun,
+  upcastTrace,
+} from './schema.js';
+export {
   readScores,
   SCORES_ANNOTATION_KEY,
   type ScoreInput,

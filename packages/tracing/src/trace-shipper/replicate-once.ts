@@ -1,6 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { upcastTrace } from '../schema.js';
 import type { PayloadStoreAdapter, Trace, TraceRun } from '../types.js';
 import { removeShippedTraces } from './cleanup.js';
 import { collectPayloadRefs, payloadRefsReplicated, readRunsFile } from './collect-refs.js';
@@ -136,7 +137,10 @@ async function shipTrace(
 ): Promise<boolean> {
   if (!(await canUploadTraceJson(deps.root, item.traceId, state))) return false;
 
-  const trace = JSON.parse(await readFile(item.localPath, 'utf-8')) as Trace;
+  const trace = upcastTrace(
+    JSON.parse(await readFile(item.localPath, 'utf-8')) as unknown,
+    item.traceId,
+  );
   await deps.structureDest.upsertTrace(withoutAnnotation(trace));
   return true;
 }

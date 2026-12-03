@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UnsupportedSchemaVersionError } from '../schema.js';
 import { parseTraceShipperCliArgs, TraceShipperCliParseError } from '../trace-shipper-args.js';
 import type { PayloadStoreAdapter, StructureStoreAdapter } from '../types.js';
 import { parseDurationMs, parseIntervalMs, runShipperLoop } from './run-loop.js';
@@ -72,6 +73,22 @@ describe('runShipperLoop', () => {
     await expect(runShipperLoop(deps, { intervalMs: 1, once: true })).rejects.toMatchObject({
       code: 'ENOTDIR',
     });
+  });
+
+  it('fails fast instead of looping when .shipper/state.json has a newer schemaVersion', async () => {
+    const stateDir = join(root, '.shipper');
+    await mkdir(stateDir, { recursive: true });
+    await writeFile(
+      join(stateDir, 'state.json'),
+      JSON.stringify({ schemaVersion: 2, structure: {} }),
+    );
+    const { deps } = createDeps(root);
+    const onError = vi.fn();
+
+    await expect(runShipperLoop(deps, { intervalMs: 1, onError })).rejects.toThrow(
+      UnsupportedSchemaVersionError,
+    );
+    expect(onError).not.toHaveBeenCalled();
   });
 });
 

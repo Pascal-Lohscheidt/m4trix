@@ -1,0 +1,44 @@
+{
+  "items": [
+    {
+      "pk": "fixture-v1-dynamo-011",
+      "sk": "TRACE",
+      "listPk": "PROJECT#_all",
+      "listSk": "2026-02-01T12:00:00.000Z",
+      "projectPk": "PROJECT#demo",
+      "annotation": { "verdict": "top-level" },
+      "annotationVersion": 2,
+      "trace": {
+        "schemaVersion": 1,
+        "traceId": "fixture-v1-dynamo-011",
+        "rootRunId": "run-root",
+        "projectId": "demo",
+        "sessionId": "session-1",
+        "userId": "user-1",
+        "name": "Dynamo011Trace",
+        "status": "cancelled",
+        "startTime": "2026-02-01T12:00:00.000Z",
+        "endTime": "2026-02-01T12:00:00.800Z",
+        "latencyMs": 800,
+        "runCount": 1
+      }
+    },
+    {
+      "pk": "fixture-v1-dynamo-011",
+      "sk": "RUN#run-root",
+      "annotation": { "note": "top-level-run" },
+      "annotationVersion": 1,
+      "run": {
+        "schemaVersion": 1,
+        "traceId": "fixture-v1-dynamo-011",
+        "runId": "run-root",
+        "type": "agent",
+        "name": "Dynamo011Trace",
+        "status": "cancelled",
+        "startTime": "2026-02-01T12:00:00.000Z",
+        "endTime": "2026-02-01T12:00:00.800Z",
+        "latencyMs": 800
+      }
+    }
+  ]
+}

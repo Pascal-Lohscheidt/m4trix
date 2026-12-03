@@ -32,6 +32,13 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { mergeTraceAnnotation } from '../annotation-merge.js';
+import {
+  CURRENT_SCHEMA_VERSION,
+  type SchemaUpcastResult,
+  tryUpcastRun,
+  tryUpcastTrace,
+  UnsupportedSchemaVersionError,
+} from '../schema.js';
 import type {
   ListTracesQuery,
   ListTracesResult,
@@ -65,6 +72,8 @@ export type DynamoStructureStoreAdapterOptions = {
    */
   ttlSeconds?: number;
   ttlAttribute?: string;
+  /** Called when `listTraces` skips a trace written with an unsupported schemaVersion. */
+  onIncompatibleItem?: (error: UnsupportedSchemaVersionError) => void;
 };
 
 const TRACE_SK = 'TRACE';
@@ -92,6 +101,7 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
   private readonly listShards: number;
   private readonly projectIndexName: string | undefined;
   private readonly ttl: { seconds: number; attribute: string } | undefined;
+  private readonly onIncompatibleItem: ((error: UnsupportedSchemaVersionError) => void) | undefined;
   private readonly client: DynamoDBDocumentClient;
 
   constructor(options: DynamoStructureStoreAdapterOptions) {
@@ -107,6 +117,7 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
       options.ttlSeconds !== undefined
         ? { seconds: options.ttlSeconds, attribute: options.ttlAttribute ?? 'expiresAt' }
         : undefined;
+    this.onIncompatibleItem = options.onIncompatibleItem;
     this.client =
       options.client ??
       DynamoDBDocumentClient.from(
@@ -192,6 +203,7 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
 
     const limit = query.limit && query.limit > 0 ? query.limit : undefined;
     const traces: Trace[] = [];
+    let skippedIncompatibleCount = 0;
     while (limit === undefined || traces.length < limit) {
       const remaining = limit === undefined ? undefined : limit - traces.length;
       const heads = await Promise.all(streams.map((stream) => stream.peek(remaining)));
@@ -203,10 +215,17 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
         }
       });
       if (newest === undefined) break;
-      traces.push(readRecord<Trace>(streams[newest].take(), 'trace'));
+      const result = tryReadRecord<Trace>(streams[newest].take(), 'trace');
+      if (!result.ok) {
+        skippedIncompatibleCount += 1;
+        this.onIncompatibleItem?.(result.error);
+        continue;
+      }
+      traces.push(result.value);
     }
 
-    if (streams.every((stream) => stream.done)) return { traces };
+    const skipped = skippedIncompatibleCount > 0 ? { skippedIncompatibleCount } : {};
+    if (streams.every((stream) => stream.done)) return { traces, ...skipped };
 
     // Partitions finished on an earlier page stay finished; others resume after what was returned.
     const next: ListCursor = { ...cursor };
@@ -216,7 +235,7 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
       if (stream.done) next[source.partitionKey] = null;
       else if (resumeKey) next[source.partitionKey] = resumeKey;
     });
-    return { traces, nextCursor: encodeCursor(next) };
+    return { traces, nextCursor: encodeCursor(next), ...skipped };
   }
 
   async patchTraceAnnotation(input: PatchTraceAnnotationInput): Promise<Trace | null> {
@@ -332,18 +351,35 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
     const expression = new ExpressionBuilder();
     const assignments = Object.entries({
       [attribute]: record,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
       ...extra,
       ...(annotation === undefined ? {} : { annotation }),
     }).map(([name, value]) => `${expression.name(name)} = ${expression.value(value)}`);
+    const schemaCondition = writableSchemaCondition(expression, attribute);
 
-    await this.client.send(
-      new UpdateCommand({
-        TableName: this.tableName,
-        Key: key,
-        UpdateExpression: `SET ${assignments.join(', ')}`,
-        ...expression.attributes(),
-      }),
-    );
+    try {
+      await this.client.send(
+        new UpdateCommand({
+          TableName: this.tableName,
+          Key: key,
+          UpdateExpression: `SET ${assignments.join(', ')}`,
+          ConditionExpression: schemaCondition,
+          ...expression.attributes(),
+        }),
+      );
+    } catch (error) {
+      if (isConditionalCheckFailed(error)) {
+        const recordId = `${String(key.pk)}/${String(key.sk)}`;
+        throw new UnsupportedSchemaVersionError({
+          kind: attribute,
+          foundVersion: undefined,
+          maxSupportedVersion: CURRENT_SCHEMA_VERSION,
+          recordId,
+          message: `Refusing to overwrite ${attribute} "${recordId}" stored with a schemaVersion newer than ${CURRENT_SCHEMA_VERSION}. Upgrade @m4trix/tracing to write it.`,
+        });
+      }
+      throw error;
+    }
   }
 
   /** Read-merge-write guarded by `annotationVersion`; retries when another writer got there first. */
@@ -377,6 +413,7 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
         version === 0
           ? `attribute_not_exists(${versionName})`
           : `${versionName} = ${expression.value(version)}`;
+      const schemaCondition = writableSchemaCondition(expression, attribute);
 
       try {
         const result = await this.client.send(
@@ -384,7 +421,7 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
             TableName: this.tableName,
             Key: key,
             UpdateExpression: `SET ${set.join(', ')} REMOVE ${remove.join(', ')}`,
-            ConditionExpression: `attribute_exists(${expression.name('pk')}) AND ${versionCondition}`,
+            ConditionExpression: `attribute_exists(${expression.name('pk')}) AND ${versionCondition} AND ${schemaCondition}`,
             ReturnValues: 'ALL_NEW',
             ...expression.attributes(),
           }),
@@ -429,11 +466,74 @@ class ExpressionBuilder {
   }
 }
 
-/** Rebuilds a record with its annotation from the top-level attribute (or the legacy location). */
-function readRecord<T extends Trace | TraceRun>(item: Item, attribute: RecordAttribute): T {
-  const { annotation: legacyAnnotation, ...record } = item[attribute] as T;
+/** Condition ensuring a writer never overwrites an item written by a newer schema version. */
+function writableSchemaCondition(
+  expression: ExpressionBuilder,
+  attribute: RecordAttribute,
+): string {
+  const schemaVersionName = expression.name('schemaVersion');
+  const recordName = expression.name(attribute);
+  const maxVersion = expression.value(CURRENT_SCHEMA_VERSION);
+  return `(attribute_not_exists(${schemaVersionName}) OR ${schemaVersionName} <= ${maxVersion}) AND (attribute_not_exists(${recordName}.${schemaVersionName}) OR ${recordName}.${schemaVersionName} <= ${maxVersion})`;
+}
+
+/** Rebuilds and upcasts a record with its annotation from the top-level attribute (or legacy location). */
+function tryReadRecord<T extends Trace | TraceRun>(
+  item: Item,
+  attribute: RecordAttribute,
+): SchemaUpcastResult<T> {
+  const recordId =
+    typeof item.pk === 'string' && typeof item.sk === 'string'
+      ? item.sk === TRACE_SK
+        ? item.pk
+        : `${item.pk}/${item.sk.slice('RUN#'.length)}`
+      : undefined;
+
+  if (item.schemaVersion !== undefined) {
+    const topVersion = item.schemaVersion;
+    if (
+      typeof topVersion !== 'number' ||
+      !Number.isInteger(topVersion) ||
+      topVersion < 1 ||
+      topVersion > CURRENT_SCHEMA_VERSION
+    ) {
+      return {
+        ok: false,
+        error: new UnsupportedSchemaVersionError({
+          kind: attribute,
+          foundVersion: typeof topVersion === 'number' ? topVersion : undefined,
+          maxSupportedVersion: CURRENT_SCHEMA_VERSION,
+          recordId,
+        }),
+      };
+    }
+  }
+
+  const rawRecord = item[attribute];
+  if (!rawRecord || typeof rawRecord !== 'object' || Array.isArray(rawRecord)) {
+    return {
+      ok: false,
+      error: new UnsupportedSchemaVersionError({
+        kind: attribute,
+        foundVersion: undefined,
+        maxSupportedVersion: CURRENT_SCHEMA_VERSION,
+        recordId,
+      }),
+    };
+  }
+
+  const { annotation: legacyAnnotation, ...record } = rawRecord as Item;
   const annotation = (item.annotation as TraceAnnotation | undefined) ?? legacyAnnotation;
-  return (annotation === undefined ? record : { ...record, annotation }) as T;
+  const combined = annotation === undefined ? record : { ...record, annotation };
+  return (
+    attribute === 'trace' ? tryUpcastTrace(combined, recordId) : tryUpcastRun(combined, recordId)
+  ) as SchemaUpcastResult<T>;
+}
+
+function readRecord<T extends Trace | TraceRun>(item: Item, attribute: RecordAttribute): T {
+  const result = tryReadRecord<T>(item, attribute);
+  if (!result.ok) throw result.error;
+  return result.value;
 }
 
 function runSk(runId: string): string {

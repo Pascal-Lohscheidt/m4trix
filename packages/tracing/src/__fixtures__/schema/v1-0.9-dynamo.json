@@ -1,0 +1,39 @@
+{
+  "items": [
+    {
+      "pk": "fixture-v1-dynamo-09",
+      "sk": "TRACE",
+      "listPk": "PROJECT#_all",
+      "listSk": "2026-01-10T12:00:00.000Z",
+      "trace": {
+        "schemaVersion": 1,
+        "traceId": "fixture-v1-dynamo-09",
+        "rootRunId": "run-root",
+        "projectId": "demo",
+        "name": "LegacyDynamoTrace",
+        "status": "success",
+        "startTime": "2026-01-10T12:00:00.000Z",
+        "endTime": "2026-01-10T12:00:00.500Z",
+        "latencyMs": 500,
+        "runCount": 1,
+        "annotation": { "verdict": "legacy-embedded" }
+      }
+    },
+    {
+      "pk": "fixture-v1-dynamo-09",
+      "sk": "RUN#run-root",
+      "run": {
+        "schemaVersion": 1,
+        "traceId": "fixture-v1-dynamo-09",
+        "runId": "run-root",
+        "type": "chain",
+        "name": "LegacyDynamoTrace",
+        "status": "success",
+        "startTime": "2026-01-10T12:00:00.000Z",
+        "endTime": "2026-01-10T12:00:00.500Z",
+        "latencyMs": 500,
+        "annotation": { "note": "legacy-run-annotation" }
+      }
+    }
+  ]
+}

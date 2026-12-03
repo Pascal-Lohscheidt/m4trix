@@ -1,7 +1,7 @@
 import type { Dirent, Stats } from 'node:fs';
 import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Trace } from '../types.js';
+import { upcastTrace } from '../schema.js';
 import { toRef } from './paths.js';
 import type { RetentionOptions, ShipFailure, ShipperState } from './types.js';
 
@@ -66,7 +66,7 @@ async function isRemovable(
     if (shippedMtime === undefined || shippedMtime < fileStat.mtimeMs) return false;
     lastChangeMs = Math.max(lastChangeMs ?? 0, fileStat.mtimeMs);
     if (name === 'trace.json') {
-      const trace = JSON.parse(await readFile(path, 'utf-8')) as Trace;
+      const trace = upcastTrace(JSON.parse(await readFile(path, 'utf-8')) as unknown);
       finished = trace.status !== 'running';
     }
   }

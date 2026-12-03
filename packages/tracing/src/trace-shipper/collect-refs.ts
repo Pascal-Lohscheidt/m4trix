@@ -1,5 +1,6 @@
 import { access, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { upcastRun } from '../schema.js';
 import type { TraceRun } from '../types.js';
 import { toRef } from './paths.js';
 
@@ -8,7 +9,7 @@ export async function readRunsFile(localPath: string): Promise<TraceRun[]> {
   return content
     .split('\n')
     .filter((line) => line.trim().length > 0)
-    .map((line) => JSON.parse(line) as TraceRun);
+    .map((line) => upcastRun(JSON.parse(line) as unknown));
 }
 
 export function collectPayloadRefs(runs: TraceRun[]): string[] {

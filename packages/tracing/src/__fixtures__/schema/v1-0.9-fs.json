@@ -1,0 +1,56 @@
+{
+  "trace": {
+    "schemaVersion": 1,
+    "traceId": "fixture-v1-fs",
+    "rootRunId": "run-root",
+    "projectId": "demo",
+    "name": "SupportAgent",
+    "status": "success",
+    "startTime": "2026-01-10T12:00:00.000Z",
+    "endTime": "2026-01-10T12:00:01.250Z",
+    "latencyMs": 1250,
+    "tokens": { "input": 120, "output": 45 },
+    "costUsd": 0.0012,
+    "runCount": 2,
+    "tags": ["prod"],
+    "metadata": { "env": "production" },
+    "annotation": { "review": { "verdict": "good" } }
+  },
+  "runs": [
+    {
+      "schemaVersion": 1,
+      "traceId": "fixture-v1-fs",
+      "runId": "run-root",
+      "type": "agent",
+      "name": "SupportAgent",
+      "status": "success",
+      "startTime": "2026-01-10T12:00:00.000Z",
+      "endTime": "2026-01-10T12:00:01.250Z",
+      "latencyMs": 1250,
+      "inputRef": "traces/fixture-v1-fs/payloads/run-root/input.json",
+      "outputRef": "traces/fixture-v1-fs/payloads/run-root/output.json",
+      "tags": ["prod"],
+      "metadata": { "env": "production" }
+    },
+    {
+      "schemaVersion": 1,
+      "traceId": "fixture-v1-fs",
+      "runId": "run-llm",
+      "parentRunId": "run-root",
+      "type": "llm",
+      "name": "chat",
+      "status": "success",
+      "startTime": "2026-01-10T12:00:00.100Z",
+      "endTime": "2026-01-10T12:00:01.100Z",
+      "latencyMs": 1000,
+      "model": "gpt-4o-mini",
+      "provider": "openai",
+      "tokens": { "input": 120, "output": 45 },
+      "costUsd": 0.0012
+    }
+  ],
+  "payloads": {
+    "traces/fixture-v1-fs/payloads/run-root/input.json": { "question": "Where is my order?" },
+    "traces/fixture-v1-fs/payloads/run-root/output.json": { "answer": "On the way." }
+  }
+}

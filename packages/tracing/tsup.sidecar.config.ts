@@ -1,6 +1,10 @@
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { defineConfig, type Options } from 'tsup';
 import { writeSidecarSbom } from './src/sidecar-sbom.js';
+
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf-8')) as {
+  version: string;
+};
 
 /**
  * The sidecar CLI as one self-contained file: the AWS SDK is bundled, so it runs without the
@@ -22,6 +26,9 @@ export const sidecarConfig: Options = {
   minify: false,
   target: 'node20',
   platform: 'node',
+  define: {
+    __M4TRIX_TRACING_VERSION__: JSON.stringify(pkg.version),
+  },
   noExternal: [/^@aws-sdk\//, /^@smithy\//, /^@aws-crypto\//, /^@aws\//],
   metafile: true,
   async onSuccess() {

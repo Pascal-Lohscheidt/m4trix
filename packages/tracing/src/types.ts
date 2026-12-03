@@ -60,6 +60,8 @@ export type RemoteParent = {
 
 export type TraceRun = {
   schemaVersion: 1;
+  /** Package and version that wrote this run (e.g. `@m4trix/tracing@0.12.2`); for debugging only. */
+  writer?: string;
   traceId: string;
   runId: string;
   parentRunId?: string;
@@ -89,6 +91,8 @@ export type TraceRun = {
 
 export type Trace = {
   schemaVersion: 1;
+  /** Package and version that wrote this trace (e.g. `@m4trix/tracing@0.12.2`); for debugging only. */
+  writer?: string;
   traceId: string;
   rootRunId: string;
   projectId?: string;
@@ -164,6 +168,8 @@ export type TraceRunNode = TraceRun & {
 export type ListTracesResult = {
   traces: Trace[];
   nextCursor?: string;
+  /** Traces skipped because they were written with a newer schemaVersion than this reader supports. */
+  skippedIncompatibleCount?: number;
 };
 
 export type TraceRecord = {

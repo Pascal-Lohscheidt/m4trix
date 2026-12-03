@@ -1,3 +1,4 @@
+import { isUnsupportedSchemaVersionError } from '../schema.js';
 import { replicateOnce } from './replicate-once.js';
 import type { ReplicateOnceResult, TraceShipperDeps } from './types.js';
 
@@ -56,6 +57,9 @@ export async function runShipperLoop(
     try {
       await tick();
     } catch (error) {
+      if (isUnsupportedSchemaVersionError(error) && error.kind === 'shipper-state') {
+        throw error;
+      }
       options.onError?.(error);
     }
   };

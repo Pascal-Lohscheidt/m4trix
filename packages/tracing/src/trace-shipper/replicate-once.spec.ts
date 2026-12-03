@@ -2,6 +2,7 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UnsupportedSchemaVersionError } from '../schema.js';
 import type { PayloadStoreAdapter, StructureStoreAdapter, Trace, TraceRun } from '../types.js';
 import { listPending } from './list-pending.js';
 import { replicateOnce } from './replicate-once.js';
@@ -103,6 +104,7 @@ describe('trace-shipper', () => {
 
     const raw = JSON.parse(await readFile(shipperStatePath(root), 'utf-8'));
     expect(raw).toEqual({
+      schemaVersion: 1,
       structure: {
         'traces/trace-1/runs.ndjson': expect.any(Number),
         'traces/trace-1/trace.json': expect.any(Number),
@@ -184,7 +186,10 @@ describe('trace-shipper', () => {
     await expect(access(join(root, 'traces', 'trace-1'))).rejects.toMatchObject({
       code: 'ENOENT',
     });
-    expect(JSON.parse(await readFile(shipperStatePath(root), 'utf-8'))).toEqual({ structure: {} });
+    expect(JSON.parse(await readFile(shipperStatePath(root), 'utf-8'))).toEqual({
+      schemaVersion: 1,
+      structure: {},
+    });
   });
 
   it('keeps shipped traces on local disk when no retention is configured', async () => {
@@ -207,6 +212,48 @@ describe('trace-shipper', () => {
 
     expect(destinations.traces.get('trace-1')).toEqual(makeTrace());
     expect(destinations.runs.get('run-1')).toEqual(makeRun());
+  });
+
+  it('refuses a newer shipper state file and leaves it untouched', async () => {
+    const newerState = `${JSON.stringify({ schemaVersion: 2, structure: { 'traces/t/trace.json': 1 } }, null, 2)}\n`;
+    await mkdir(join(root, '.shipper'), { recursive: true });
+    await writeFile(shipperStatePath(root), newerState);
+    const destinations = createDestinations();
+
+    await expect(replicateOnce({ root, ...destinations })).rejects.toThrow(
+      UnsupportedSchemaVersionError,
+    );
+    expect(await readFile(shipperStatePath(root), 'utf-8')).toBe(newerState);
+  });
+
+  it('records failures for newer-version local traces and runs without blocking compatible traces', async () => {
+    await writeStructure(root, 'compatible', makeTrace({ traceId: 'compatible' }), [
+      makeRun({ traceId: 'compatible', runId: 'run-ok' }),
+    ]);
+    const futureDir = join(root, 'traces', 'future');
+    await mkdir(futureDir, { recursive: true });
+    await writeFile(
+      join(futureDir, 'trace.json'),
+      JSON.stringify({ ...makeTrace({ traceId: 'future' }), schemaVersion: 2 }),
+    );
+    await writeFile(
+      join(futureDir, 'runs.ndjson'),
+      `${JSON.stringify({ ...makeRun({ traceId: 'future', runId: 'run-v2' }), schemaVersion: 2 })}\n`,
+    );
+    const destinations = createDestinations();
+
+    const result = await replicateOnce({ root, ...destinations });
+
+    expect(destinations.traces.has('compatible')).toBe(true);
+    expect(destinations.runs.has('run-ok')).toBe(true);
+    expect(destinations.traces.has('future')).toBe(false);
+    expect(destinations.runs.has('run-v2')).toBe(false);
+    expect(result.failures).toEqual([
+      expect.objectContaining({
+        ref: 'traces/future/runs.ndjson',
+        message: expect.stringContaining('schemaVersion 2'),
+      }),
+    ]);
   });
 });
 

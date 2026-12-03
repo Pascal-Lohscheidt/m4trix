@@ -1,6 +1,10 @@
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { UnsupportedSchemaVersionError } from '../schema.js';
+import { RecordingPayloadStoreAdapter } from '../testing/recording-stores.js';
+import { TraceStore } from '../trace-store.js';
+import { Tracer } from '../tracer.js';
 import type { ListTracesQuery, Trace, TraceRun } from '../types.js';
 import {
   DynamoStructureStoreAdapter,
@@ -419,6 +423,98 @@ describe('DynamoStructureStoreAdapter', () => {
 
     expect(table.maxInFlight).toBe(4);
     expect(table.size()).toBe(20);
+  });
+
+  it('refuses newer-version items on read, skips them in listTraces without stalling pages', async () => {
+    const table = createFakeTable();
+    const onIncompatibleItem = vi.fn();
+    const adapter = new DynamoStructureStoreAdapter({
+      tableName: 'traces',
+      client: table.client,
+      onIncompatibleItem,
+    });
+
+    await adapter.upsertTrace(makeTrace({ traceId: 't1', startTime: dayIso(1) }));
+    table.put({
+      pk: 't2-future',
+      sk: 'TRACE',
+      listPk: 'PROJECT#_all',
+      listSk: dayIso(2),
+      schemaVersion: 2,
+      trace: { ...makeTrace({ traceId: 't2-future', startTime: dayIso(2) }), schemaVersion: 2 },
+    });
+    await adapter.upsertTrace(makeTrace({ traceId: 't3', startTime: dayIso(3) }));
+
+    await expect(adapter.getTrace('t2-future')).rejects.toThrow(UnsupportedSchemaVersionError);
+
+    const firstPage = await adapter.listTraces({ limit: 2 });
+    expect(firstPage.traces.map((trace) => trace.traceId)).toEqual(['t3', 't1']);
+    expect(firstPage.skippedIncompatibleCount).toBe(1);
+    expect(firstPage.nextCursor).toBeUndefined();
+    expect(onIncompatibleItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to overwrite DynamoDB items stored at a newer schemaVersion and reports through Tracer onError', async () => {
+    const table = createFakeTable();
+    const adapter = new DynamoStructureStoreAdapter({ tableName: 'traces', client: table.client });
+    const futureTraceItem = {
+      pk: 'trace-future',
+      sk: 'TRACE',
+      listPk: 'PROJECT#_all',
+      listSk: dayIso(1),
+      schemaVersion: 2,
+      trace: {
+        ...makeTrace({ traceId: 'trace-future', startTime: dayIso(1) }),
+        schemaVersion: 2,
+        futureField: 'preserved',
+      },
+    };
+    const futureRunItem = {
+      pk: 'trace-future',
+      sk: 'RUN#run-future',
+      schemaVersion: 2,
+      run: {
+        ...makeRun({ traceId: 'trace-future', runId: 'run-future' }),
+        schemaVersion: 2,
+        futureField: 'preserved',
+      },
+    };
+    table.put(futureTraceItem);
+    table.put(futureRunItem);
+
+    await expect(
+      adapter.upsertTrace(makeTrace({ traceId: 'trace-future', status: 'success' })),
+    ).rejects.toThrow(UnsupportedSchemaVersionError);
+    await expect(
+      adapter.upsertRun(
+        makeRun({ traceId: 'trace-future', runId: 'run-future', status: 'success' }),
+      ),
+    ).rejects.toThrow(UnsupportedSchemaVersionError);
+    await expect(
+      adapter.patchTraceAnnotation({ traceId: 'trace-future', annotation: { ok: true } }),
+    ).rejects.toThrow(UnsupportedSchemaVersionError);
+
+    expect(table.items()).toEqual([futureTraceItem, futureRunItem]);
+
+    const onError = vi.fn();
+    const tracer = Tracer.from(
+      TraceStore.of({
+        structureStoreAdapter: adapter,
+        payloadStoreAdapter: new RecordingPayloadStoreAdapter(),
+      }),
+      { autoFlush: false, onError },
+    );
+    await tracer.handleChainStart({ name: 'StaleWriter' }, {}, 'run-future', 'trace-future');
+    await tracer.handleChainEnd({}, 'run-future');
+    await tracer.flush();
+
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'flush',
+        error: expect.any(UnsupportedSchemaVersionError),
+      }),
+    );
+    expect(table.items()).toEqual([futureTraceItem, futureRunItem]);
   });
 });
 

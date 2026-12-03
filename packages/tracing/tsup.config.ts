@@ -1,5 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'tsup';
 import { sidecarConfig } from './tsup.sidecar.config.js';
+
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf-8')) as {
+  version: string;
+};
 
 export default defineConfig([
   {
@@ -13,6 +18,9 @@ export default defineConfig([
     minify: false,
     target: ['node20', 'es2020'],
     platform: 'node',
+    define: {
+      __M4TRIX_TRACING_VERSION__: JSON.stringify(pkg.version),
+    },
     external: [
       '@aws-sdk/client-dynamodb',
       '@aws-sdk/client-s3',

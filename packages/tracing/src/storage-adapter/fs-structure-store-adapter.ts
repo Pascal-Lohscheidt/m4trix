@@ -1,6 +1,12 @@
 import { mkdir, readdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { mergeTraceAnnotation } from '../annotation-merge.js';
+import {
+  tryUpcastTrace,
+  type UnsupportedSchemaVersionError,
+  upcastRun,
+  upcastTrace,
+} from '../schema.js';
 import type {
   ListTracesQuery,
   ListTracesResult,
@@ -16,6 +22,8 @@ import { KeyedMutex } from './keyed-mutex.js';
 
 export type FsStructureStoreAdapterOptions = {
   path: string;
+  /** Called when `listTraces` skips a trace written with an unsupported schemaVersion. */
+  onIncompatibleItem?: (error: UnsupportedSchemaVersionError) => void;
 };
 
 /**
@@ -25,10 +33,12 @@ export type FsStructureStoreAdapterOptions = {
  */
 export class FsStructureStoreAdapter implements StructureStoreAdapter {
   private readonly rootPath: string;
+  private readonly onIncompatibleItem: ((error: UnsupportedSchemaVersionError) => void) | undefined;
   private readonly traceLocks = new KeyedMutex();
 
   constructor(options: FsStructureStoreAdapterOptions) {
     this.rootPath = resolve(options.path);
+    this.onIncompatibleItem = options.onIncompatibleItem;
   }
 
   async upsertTrace(trace: Trace): Promise<void> {
@@ -69,15 +79,24 @@ export class FsStructureStoreAdapter implements StructureStoreAdapter {
 
   async listTraces(query: ListTracesQuery = {}): Promise<ListTracesResult> {
     const traceDirs = await this.readTraceDirs();
+    let skippedIncompatibleCount = 0;
     const traces = (
       await Promise.all(
         traceDirs.map(async (traceId) => {
+          let raw: unknown;
           try {
-            return JSON.parse(await readFile(this.tracePath(traceId), 'utf-8')) as Trace;
+            raw = JSON.parse(await readFile(this.tracePath(traceId), 'utf-8')) as unknown;
           } catch (error) {
             if (isNodeError(error) && error.code === 'ENOENT') return null;
             throw error;
           }
+          const result = tryUpcastTrace(raw, traceId);
+          if (!result.ok) {
+            skippedIncompatibleCount += 1;
+            this.onIncompatibleItem?.(result.error);
+            return null;
+          }
+          return result.value;
         }),
       )
     )
@@ -94,6 +113,7 @@ export class FsStructureStoreAdapter implements StructureStoreAdapter {
     return {
       traces: pagedTraces,
       ...(nextIndex < traces.length ? { nextCursor: String(nextIndex) } : {}),
+      ...(safeStartIndex === 0 && skippedIncompatibleCount > 0 ? { skippedIncompatibleCount } : {}),
     };
   }
 
@@ -140,12 +160,14 @@ export class FsStructureStoreAdapter implements StructureStoreAdapter {
   }
 
   private async readTrace(traceId: string): Promise<Trace | null> {
+    let raw: unknown;
     try {
-      return JSON.parse(await readFile(this.tracePath(traceId), 'utf-8')) as Trace;
+      raw = JSON.parse(await readFile(this.tracePath(traceId), 'utf-8')) as unknown;
     } catch (error) {
       if (isNodeError(error) && error.code === 'ENOENT') return null;
       throw error;
     }
+    return upcastTrace(raw, traceId);
   }
 
   private async writeTrace(trace: Trace): Promise<void> {
@@ -176,7 +198,7 @@ export class FsStructureStoreAdapter implements StructureStoreAdapter {
       return content
         .split('\n')
         .filter((line) => line.trim().length > 0)
-        .map((line) => JSON.parse(line) as TraceRun);
+        .map((line) => upcastRun(JSON.parse(line) as unknown));
     } catch (error) {
       if (isNodeError(error) && error.code === 'ENOENT') return [];
       throw error;
