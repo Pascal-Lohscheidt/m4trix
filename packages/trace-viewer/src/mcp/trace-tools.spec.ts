@@ -352,3 +352,99 @@ describe('schema version compatibility', () => {
     );
   });
 });
+
+describe('analyzeTrace duplicate tool runs', () => {
+  it('flags overlapping/nested tool runs sharing toolCallId but ignores sequential retries', async () => {
+    const traceId = 'dup-tool-trace';
+    const traceDir = join(dir, 'traces', traceId);
+    await mkdir(traceDir, { recursive: true });
+    await writeFile(
+      join(traceDir, 'trace.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        traceId,
+        rootRunId: 'root',
+        name: 'WrapperAgent',
+        status: 'success',
+        startTime: '2026-08-01T00:00:00.000Z',
+        endTime: '2026-08-01T00:00:05.000Z',
+        latencyMs: 5000,
+        runCount: 5,
+      }),
+    );
+    const runs = [
+      {
+        schemaVersion: 1,
+        traceId,
+        runId: 'root',
+        type: 'agent',
+        name: 'WrapperAgent',
+        status: 'success',
+        startTime: '2026-08-01T00:00:00.000Z',
+        endTime: '2026-08-01T00:00:05.000Z',
+        latencyMs: 5000,
+      },
+      {
+        schemaVersion: 1,
+        traceId,
+        runId: 'wrap-outer',
+        parentRunId: 'root',
+        type: 'tool',
+        name: 'search_docs',
+        status: 'success',
+        startTime: '2026-08-01T00:00:00.100Z',
+        endTime: '2026-08-01T00:00:01.000Z',
+        latencyMs: 900,
+        extra: { toolCallId: 'call_dup' },
+      },
+      {
+        schemaVersion: 1,
+        traceId,
+        runId: 'wrap-inner',
+        parentRunId: 'root',
+        type: 'tool',
+        name: 'search_docs',
+        status: 'success',
+        startTime: '2026-08-01T00:00:00.120Z',
+        endTime: '2026-08-01T00:00:00.950Z',
+        latencyMs: 830,
+        extra: { toolCallId: 'call_dup' },
+      },
+      {
+        schemaVersion: 1,
+        traceId,
+        runId: 'retry-1',
+        parentRunId: 'root',
+        type: 'tool',
+        name: 'fetch_url',
+        status: 'error',
+        startTime: '2026-08-01T00:00:02.000Z',
+        endTime: '2026-08-01T00:00:02.500Z',
+        latencyMs: 500,
+        extra: { toolCallId: 'call_retry' },
+      },
+      {
+        schemaVersion: 1,
+        traceId,
+        runId: 'retry-2',
+        parentRunId: 'root',
+        type: 'tool',
+        name: 'fetch_url',
+        status: 'success',
+        startTime: '2026-08-01T00:00:03.000Z',
+        endTime: '2026-08-01T00:00:03.500Z',
+        latencyMs: 500,
+        extra: { toolCallId: 'call_retry' },
+      },
+    ];
+    await writeFile(
+      join(traceDir, 'runs.ndjson'),
+      `${runs.map((run) => JSON.stringify(run)).join('\n')}\n`,
+    );
+
+    const report = await tools.analyzeTrace({ traceId });
+    expect(report).toContain('## Duplicate tool runs (shared toolCallId; likely wrapper layers)');
+    expect(report).toContain('2× tool search_docs [toolCallId=call_dup] (siblings)');
+    expect(report).not.toContain('call_retry');
+  });
+});

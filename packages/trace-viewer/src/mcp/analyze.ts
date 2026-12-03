@@ -106,6 +106,9 @@ export function analyzeTrace(
   const tokenSection = tokenHotspots(runs, topN);
   if (tokenSection) sections.push(tokenSection);
 
+  const duplicates = duplicateToolRuns(forest, runs, topN);
+  if (duplicates) sections.push(duplicates);
+
   const repeats = repeatedCalls(runs, indexed, repeatThreshold, topN);
   if (repeats) sections.push(repeats);
 
@@ -172,6 +175,86 @@ function tokenHotspots(runs: RunTreeNode[], topN: number): string | null {
 
 function totalTokens(run: RunTreeNode): number {
   return (run.tokens?.input ?? 0) + (run.tokens?.output ?? 0);
+}
+
+/**
+ * Flags tool runs in one trace that share a `toolCallId` and overlap in time (or nest under one
+ * another), which typically means a wrapper tool forwarded the same callbacks to an inner tool.
+ * Non-overlapping sequential retries of the same `toolCallId` are not flagged.
+ */
+function duplicateToolRuns(forest: RunForest, runs: RunTreeNode[], topN: number): string | null {
+  const byCallId = new Map<string, RunTreeNode[]>();
+  for (const run of runs) {
+    if (run.type !== 'tool') continue;
+    const rawId = run.extra?.toolCallId;
+    const toolCallId = typeof rawId === 'string' ? rawId.trim() : '';
+    if (!toolCallId) continue;
+    const group = byCallId.get(toolCallId) ?? [];
+    group.push(run);
+    byCallId.set(toolCallId, group);
+  }
+
+  const flagged: Array<{ toolCallId: string; group: RunTreeNode[]; relation: string }> = [];
+  for (const [toolCallId, group] of byCallId) {
+    if (group.length < 2) continue;
+    const nested = hasNestedPair(forest, group);
+    if (!nested && !hasOverlappingPair(group)) continue;
+    const sameParent = group.every((run) => run.parentRunId === group[0].parentRunId);
+    const relation = nested ? 'nested' : sameParent ? 'siblings' : 'overlapping';
+    flagged.push({ toolCallId, group, relation });
+  }
+  if (flagged.length === 0) return null;
+
+  flagged.sort((left, right) => right.group.length - left.group.length);
+  const lines = flagged.slice(0, topN).map(({ toolCallId, group, relation }) => {
+    const names = [...new Set(group.map((run) => run.name))].join(' / ');
+    const ids = group
+      .slice(0, 6)
+      .map((run) => shortId(run.runId))
+      .join(', ');
+    return `- ${group.length}× tool ${names} [toolCallId=${toolCallId}] (${relation}) — ${ids}${group.length > 6 ? ', …' : ''}`;
+  });
+  return `## Duplicate tool runs (shared toolCallId; likely wrapper layers)\n${lines.join('\n')}`;
+}
+
+function hasNestedPair(forest: RunForest, group: RunTreeNode[]): boolean {
+  const ids = new Set(group.map((run) => run.runId));
+  for (const run of group) {
+    let parentId = run.parentRunId;
+    const seen = new Set<string>([run.runId]);
+    while (parentId && !seen.has(parentId)) {
+      if (ids.has(parentId)) return true;
+      seen.add(parentId);
+      parentId = forest.byId.get(parentId)?.parentRunId;
+    }
+  }
+  return false;
+}
+
+function hasOverlappingPair(group: RunTreeNode[]): boolean {
+  const intervals = group.map(runInterval);
+  for (let i = 0; i < intervals.length; i++) {
+    for (let j = i + 1; j < intervals.length; j++) {
+      const a = intervals[i];
+      const b = intervals[j];
+      if (!a || !b) return true;
+      if (Math.max(a.start, b.start) <= Math.min(a.end, b.end)) return true;
+    }
+  }
+  return false;
+}
+
+function runInterval(run: RunTreeNode): { start: number; end: number } | null {
+  const start = Date.parse(run.startTime);
+  if (Number.isNaN(start)) return null;
+  if (run.endTime) {
+    const end = Date.parse(run.endTime);
+    if (!Number.isNaN(end)) return { start, end: Math.max(start, end) };
+  }
+  if (run.latencyMs !== undefined && Number.isFinite(run.latencyMs)) {
+    return { start, end: start + Math.max(0, run.latencyMs) };
+  }
+  return { start, end: Number.POSITIVE_INFINITY };
 }
 
 function repeatedCalls(
