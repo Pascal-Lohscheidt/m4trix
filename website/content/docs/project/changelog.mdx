@@ -8,9 +8,61 @@ rss: true
 
 Product updates for **@m4trix/core**, generated from [conventional commits](https://www.conventionalcommits.org/) in the monorepo. Scopes in commit messages route entries to the Agents, Evals, or Tracing changelogs.
 
-_Last regenerated 2026-10-14 (UTC)._
+_Last regenerated 2026-12-03 (UTC)._
 
-<Update label="October 14, 2026" description="Unreleased · latest core v0.17.0" tags={["Features"]} rss={{ title: "October 14, 2026 — @m4trix/core updates", description: "production-ready runtime for agent networks, with context folds" }}>
+<Update label="December 3, 2026" description="Unreleased · latest react v0.8.4" tags={["Fixes"]} rss={{ title: "December 3, 2026 — @m4trix/core updates", description: "override vulnerable dependencies to clear audit findings" }}>
+
+### Bug fixes
+
+- override vulnerable dependencies to clear audit findings (`react`) ([cfb8dfa](https://github.com/Pascal-Lohscheidt/m4trix/commit/cfb8dfa8412d80051a0792b69ec92a7c84e3101e))
+
+  Pin patched versions via pnpm overrides within each dependency's current
+  major line so scripts/audit-deployed-packages.ts passes with zero high or
+  critical advisories:
+  
+  - effect@^3 >=3.22.1 (also bumped in packages/evals/package.json)
+  - cross-spawn@^7 >=7.1.0
+  - ws@^8 >=8.23.0
+  - source-map-js@^1 >=1.2.2
+  - vite@^6 >=6.4.4 (also bumped in packages/trace-viewer/package.json)
+
+</Update>
+
+<Update label="October 28, 2026" description="v0.18.0" tags={["Features"]} rss={{ title: "October 28, 2026 — @m4trix/core updates", description: "context folds v2, with core-owned compaction and encoded JSON history" }}>
+
+### Breaking changes
+
+- context folds v2, with core-owned compaction and encoded JSON history (`core`) **BREAKING** ([f77df25](https://github.com/Pascal-Lohscheidt/m4trix/commit/f77df2535f1f7d2077675b89abd4f739a4a74249))
+
+  Folds get compaction as a runtime feature, and everything the runtime stores or sends is the
+  schema-encoded JSON form of an event, so warm and cold reads, live and resumed streams see the
+  same data. Migration notes for every breaking change are in packages/core/CHANGELOG.md.
+  
+  - Segmented folds: `.open()` / `.attach()` segments, `onMissing: 'report' | 'ignore'` (default
+    'report'); views are `ContextView.of(fold, { strategies })` functions called with a budget,
+    with `fits` and `split({ keepTokens, keepFrom })`.
+  - Compaction: `folds.<name>.compact({ view, budget, keepTokens, keepFrom, summarize })` writes a
+    checkpoint event `m4trix:fold.checkpoint:<name>@<version>` with the cursor it was cut from;
+    reads start there, also after a restart, and fold everything published after it on top. A
+    checkpoint whose cursor the store no longer knows is ignored. No compactor agent or quiet
+    context is needed. Wiring codes `fold-checkpoint-shared` and `fold-name-shared`.
+  - Storage: every durable event is appended as a deep-frozen JSON copy with its payload encoded by
+    its schema; fold reads decode it, and events that no longer decode are skipped and reported
+    (`m4trix.fold.read.skipped`).
+  - Wire format: SSE streams, `ExposedStream`, proxies and history carry the encoded payload, what a
+    resumed stream replays; inbound proxy publishes and request bodies are decoded as wire data.
+  - `runStoreContract` checks forward reads, `head` cursors and `reset` pages.
+  
+  BREAKING CHANGE: `m4trix:` event names are refused from outside (`ReservedEventNameError`);
+  history and stores hold frozen, schema-encoded JSON (decode it with `Event.decode`); payloads must
+  be storable as JSON (`NonJsonPayloadError`, invalid emits fail the run); durable event schemas may
+  not contain `S.Redacted` (`durable-event-redacted`); streams send payloads encoded with their
+  schema (`S.NumberFromString` and `S.BigInt` arrive as strings); proxy publishes and request bodies
+  are decoded as wire data.
+
+</Update>
+
+<Update label="October 14, 2026" description="v0.18.0" tags={["Features"]} rss={{ title: "October 14, 2026 — @m4trix/core updates", description: "production-ready runtime for agent networks, with context folds" }}>
 
 ### Breaking changes
 
@@ -52,7 +104,7 @@ _Last regenerated 2026-10-14 (UTC)._
 
 </Update>
 
-<Update label="October 3, 2026" description="core v0.17.0 · ui v0.8.4 · unreleased (stream v0.8.3, react v0.8.3)" tags={["Fixes"]} rss={{ title: "October 3, 2026 — @m4trix/core updates", description: "override vulnerable transitive dependencies to clear high-severity audit findings" }}>
+<Update label="October 3, 2026" description="core v0.17.0 · stream v0.8.4 · react v0.8.4 · ui v0.8.4" tags={["Fixes"]} rss={{ title: "October 3, 2026 — @m4trix/core updates", description: "override vulnerable transitive dependencies to clear high-severity audit findings" }}>
 
 ### Bug fixes
 
@@ -76,7 +128,7 @@ _Last regenerated 2026-10-14 (UTC)._
 
 </Update>
 
-<Update label="June 5, 2026" description="core v0.17.0 · ui v0.8.4 · unreleased (stream v0.8.3, react v0.8.3)" tags={["Features"]} rss={{ title: "June 5, 2026 — @m4trix/core updates", description: "replace channel sinks with proxy consumers" }}>
+<Update label="June 5, 2026" description="core v0.17.0 · stream v0.8.4 · react v0.8.4 · ui v0.8.4" tags={["Features"]} rss={{ title: "June 5, 2026 — @m4trix/core updates", description: "replace channel sinks with proxy consumers" }}>
 
 ### Breaking changes
 
@@ -88,7 +140,7 @@ _Last regenerated 2026-10-14 (UTC)._
 
 </Update>
 
-<Update label="June 3, 2026" description="core v0.17.0 · ui v0.8.4 · unreleased (stream v0.8.3, react v0.8.3)" tags={["Features"]} rss={{ title: "June 3, 2026 — @m4trix/core updates", description: "add dependency layers, typed tools, and network tracing" }}>
+<Update label="June 3, 2026" description="core v0.17.0 · stream v0.8.4 · react v0.8.4 · ui v0.8.4" tags={["Features"]} rss={{ title: "June 3, 2026 — @m4trix/core updates", description: "add dependency layers, typed tools, and network tracing" }}>
 
 ### New features
 

@@ -8,9 +8,27 @@ rss: true
 
 Product updates for **@m4trix/evals**, generated from [conventional commits](https://www.conventionalcommits.org/) in the monorepo. Scopes in commit messages route entries to the Agents, Evals, or Tracing changelogs.
 
-_Last regenerated 2026-10-14 (UTC)._
+_Last regenerated 2026-12-03 (UTC)._
 
-<Update label="October 3, 2026" description="Unreleased · latest evals v0.34.3" tags={["Fixes"]} rss={{ title: "October 3, 2026 — @m4trix/evals updates", description: "override vulnerable transitive dependencies to clear high-severity audit findings" }}>
+<Update label="December 3, 2026" description="v0.34.5" tags={["Fixes"]} rss={{ title: "December 3, 2026 — @m4trix/evals updates", description: "override vulnerable dependencies to clear audit findings" }}>
+
+### Bug fixes
+
+- override vulnerable dependencies to clear audit findings (`evals`) ([cfb8dfa](https://github.com/Pascal-Lohscheidt/m4trix/commit/cfb8dfa8412d80051a0792b69ec92a7c84e3101e))
+
+  Pin patched versions via pnpm overrides within each dependency's current
+  major line so scripts/audit-deployed-packages.ts passes with zero high or
+  critical advisories:
+  
+  - effect@^3 >=3.22.1 (also bumped in packages/evals/package.json)
+  - cross-spawn@^7 >=7.1.0
+  - ws@^8 >=8.23.0
+  - source-map-js@^1 >=1.2.2
+  - vite@^6 >=6.4.4 (also bumped in packages/trace-viewer/package.json)
+
+</Update>
+
+<Update label="October 3, 2026" description="v0.34.4" tags={["Fixes"]} rss={{ title: "October 3, 2026 — @m4trix/evals updates", description: "override vulnerable transitive dependencies to clear high-severity audit findings" }}>
 
 ### Bug fixes
 

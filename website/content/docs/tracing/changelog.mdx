@@ -8,9 +8,161 @@ rss: true
 
 Product updates for **@m4trix/tracing**, generated from [conventional commits](https://www.conventionalcommits.org/) in the monorepo. Scopes in commit messages route entries to the Agents, Evals, or Tracing changelogs.
 
-_Last regenerated 2026-10-14 (UTC)._
+_Last regenerated 2026-12-03 (UTC)._
 
-<Update label="October 14, 2026" description="Unreleased · latest trace-viewer v0.19.0, tracing v0.11.1" tags={["Features"]} rss={{ title: "October 14, 2026 — @m4trix/tracing updates", description: "cancelled runs, session filters and recorded models; production-safe tracer that records cost, sessions and scores" }}>
+<Update label="December 3, 2026" description="trace-viewer v0.22.0 · tracing v0.14.0" tags={["Features","Fixes"]} rss={{ title: "December 3, 2026 — @m4trix/tracing updates", description: "add fine-tuning curation UI, tRPC procedures, and MCP tools; add neutral ModelCall extractor, guarded dataset exporter, and curation API; add tag groups, labels, corrections, audit history, and keep pinning" }}>
+
+### New features
+
+- add fine-tuning curation UI, tRPC procedures, and MCP tools (`trace-viewer`) ([9c4dc4c](https://github.com/Pascal-Lohscheidt/m4trix/commit/9c4dc4c034b25c1293fed93a2c887095d9f1ee61))
+
+  Closes #34
+- add neutral ModelCall extractor, guarded dataset exporter, and curation API (`tracing`) ([e7486b0](https://github.com/Pascal-Lohscheidt/m4trix/commit/e7486b00aebd217df7c57d91a2702c092584c344))
+- add tag groups, labels, corrections, audit history, and keep pinning (`tracing`) ([b689d51](https://github.com/Pascal-Lohscheidt/m4trix/commit/b689d51ac5579c8ac1da6e7ac8558b444fed0883))
+- add capture hygiene, truncated markers, media blobs, and per-trace dedup (`tracing`) ([1cd9aaf](https://github.com/Pascal-Lohscheidt/m4trix/commit/1cd9aafa7fade2882071d1968ac932059add0eb4))
+- add tag filtering to MCP and collapse langsmith:hidden runs by default (`trace-viewer`) ([a8d96dd](https://github.com/Pascal-Lohscheidt/m4trix/commit/a8d96dd8b0042994367503186bff5ef67cae746a))
+
+  - Add tags / excludeTags filters to find_runs, tags filter to
+    list_traces, and show run tags in get_run.
+  - Add a 'tag' condition kind to viewer filter groups and ship a built-in
+    'Hidden runs' group that collapses runs tagged langsmith:hidden by
+    default (with a toggle and restore pill).
+  - Update @m4trix/tracing peerDependency to ^0.13.0 to match the new
+    tracing features.
+  
+  Closes #33
+- flag duplicate tool runs sharing toolCallId in analyze_trace (`trace-viewer`) ([dc03932](https://github.com/Pascal-Lohscheidt/m4trix/commit/dc039325bb64f235dde2f6c9438fb2e9bd61a22b))
+
+  Reports overlapping or nested tool runs that share extra.toolCallId as
+  duplicate tool runs (likely wrapper layers) while ignoring sequential
+  non-overlapping retries.
+  
+  Refs #33
+- add traceparentFromConfig helper for cross-service LangGraph traces (`tracing`) ([c16de1c](https://github.com/Pascal-Lohscheidt/m4trix/commit/c16de1c1721a7efef9003b9aaf42d6f3a973d401))
+
+  Adds tracer.traceparentFromConfig(config) plus standalone
+  extractLangGraphRunId / traceparentFromConfig helpers so LangGraph nodes
+  can produce a W3C traceparent from their RunnableConfig without
+  importing LangChain packages, and documents RemoteGraph propagation.
+  
+  Refs #33
+- add tracer.close(\{ graceMs }) to finalize open runs on shutdown (`tracing`) ([07175e6](https://github.com/Pascal-Lohscheidt/m4trix/commit/07175e6881c96941df8d0a6a533be9c77fa80893))
+
+  Waits up to graceMs for in-flight runs to finish normally (resolving
+  early once idle), marks any remaining open runs as cancelled with
+  extra.closeReason = 'open_at_close', clears retry timers, ignores runs
+  started after closing, and performs a final flush.
+  
+  Refs #33
+- add nameRun option to customize recorded run names (`tracing`) ([de041ef](https://github.com/Pascal-Lohscheidt/m4trix/commit/de041efe073aff707acffc12e0ca2499ee8dbd67))
+
+  Allows callers to derive readable run names (for example naming
+  chat-model spans from metadata.modelRole or tags) without coupling
+  @m4trix/tracing to app-specific metadata keys. Errors thrown by nameRun
+  report via onError and fall back to the default name.
+  
+  Refs #33
+
+### Bug fixes
+
+- count Bedrock cached prompt tokens from response metadata (`tracing`) ([6107365](https://github.com/Pascal-Lohscheidt/m4trix/commit/6107365aa849be3eefcebbd2598623dbb25bbfb4))
+
+  @langchain/aws 1.3 builds usage_metadata from Bedrock's uncached
+  inputTokens only; cacheReadInputTokens and cacheWriteInputTokens appear
+  only under response_metadata.usage (invoke) or
+  response_metadata.metadata.usage (streaming). Merge them into the
+  recorded token totals without double-counting when usage_metadata
+  already includes cached tokens.
+  
+  Refs #33
+- override vulnerable dependencies to clear audit findings (`trace-viewer`) ([cfb8dfa](https://github.com/Pascal-Lohscheidt/m4trix/commit/cfb8dfa8412d80051a0792b69ec92a7c84e3101e))
+
+  Pin patched versions via pnpm overrides within each dependency's current
+  major line so scripts/audit-deployed-packages.ts passes with zero high or
+  critical advisories:
+  
+  - effect@^3 >=3.22.1 (also bumped in packages/evals/package.json)
+  - cross-spawn@^7 >=7.1.0
+  - ws@^8 >=8.23.0
+  - source-map-js@^1 >=1.2.2
+  - vite@^6 >=6.4.4 (also bumped in packages/trace-viewer/package.json)
+- surface skipped newer-schema traces in UI and MCP (`trace-viewer`) ([576dac9](https://github.com/Pascal-Lohscheidt/m4trix/commit/576dac9885c579d64ed305f546a374337e0a7f05))
+
+  Show a sidebar banner and MCP list note when traces written with a newer
+  schemaVersion are skipped, and surface UnsupportedSchemaVersionError on
+  direct getTrace calls instead of reporting not found.
+  
+  Closes #32
+- enforce versioned trace schema upcasting and write guards (`tracing`) ([00fd0b4](https://github.com/Pascal-Lohscheidt/m4trix/commit/00fd0b452bd1e24754e231cbbc025d122cb3fa4c))
+
+  Validate schemaVersion across filesystem, DynamoDB, and sidecar readers
+  with pure sequential upcasters, refuse unknown newer versions, guard
+  DynamoDB writes/patches with conditional expressions, version shipper
+  state, stamp writer metadata, and add v1 historical fixtures.
+  
+  Refs #32
+
+</Update>
+
+<Update label="October 28, 2026" description="tracing v0.12.1 · trace-viewer v0.20.0" tags={["Features","Fixes"]} rss={{ title: "October 28, 2026 — @m4trix/tracing updates", description: "remove npm, npx, corepack and yarn from the sidecar image; move to zod 4 and cap the MCP tools' list inputs; scan the sidecar image before it is pushed, and ship an SBOM of the bundled packages" }}>
+
+### Breaking changes
+
+- accept @m4trix/core 0.18, and require tracing 0.12 in trace-viewer (`tracing`) **BREAKING** ([704ab88](https://github.com/Pascal-Lohscheidt/m4trix/commit/704ab8894b178d1f3d7562e224df54de2c522e6b))
+
+  @m4trix/tracing declared the optional peer `@m4trix/core: ^0.7.0`. On 0.x a caret range covers a
+  single minor, so npm refuses to install @m4trix/tracing 0.11.1 next to @m4trix/core 0.17
+  (ERESOLVE). toM4trixTracer now uses the 0.18 tracer hooks (NetworkUsageEvent for reportUsage,
+  NetworkTraceEndOptions for cancelled runs), so the range is `^0.18.0`.
+  
+  @m4trix/trace-viewer shows cancelled runs, which @m4trix/tracing records from 0.12 on; its peer
+  range moves from `^0.11.0` to `^0.12.0`. Contract tests pin both ranges.
+  
+  BREAKING CHANGE: toM4trixTracer needs @m4trix/core 0.18, and @m4trix/trace-viewer needs
+  @m4trix/tracing 0.12.
+
+### New features
+
+- scan the sidecar image before it is pushed, and ship an SBOM of the bundled packages (`tracing`) ([39d01e1](https://github.com/Pascal-Lohscheidt/m4trix/commit/39d01e141fe7e7ad2636e5179f9e344a8b2ff483))
+
+  The sidecar CLI inlines the AWS SDK into one file, so no scanner could see those packages, and
+  CircleCI's `pnpm audit --prod` skips them too (they are devDependencies of @m4trix/tracing).
+  
+  - The sidecar build writes dist/trace-shipper-cli.cdx.json, a CycloneDX SBOM of every npm package
+    esbuild bundled (from its metafile; src/sidecar-sbom.ts). It ships in the npm package and next
+    to the CLI in the image, so any scanner sees them.
+  - The image workflow builds the amd64 image first and scans it with Trivy: the Debian packages,
+    Node's npm and the bundled packages. HIGH/CRITICAL findings with a fix fail the run before
+    anything is pushed, the same bar as the npm audit job.
+  - Every action in the workflow is pinned to a commit, since the job can push images.
+
+### Bug fixes
+
+- remove npm, npx, corepack and yarn from the sidecar image (`tracing`) ([34b29a9](https://github.com/Pascal-Lohscheidt/m4trix/commit/34b29a9d85ae236fe4048d0dfdac7d01040b5f11))
+
+  The 0.12.0 image failed its vulnerability scan on six HIGH findings, all in the npm CLI that
+  node:24-slim ships (brace-expansion 5.0.9: CVE-2026-102276, CVE-2026-102278; undici 6.28.0:
+  CVE-2026-109383, CVE-2026-109869, CVE-2026-19534, CVE-2026-87018). The sidecar only runs
+  `node`, so the package managers are removed from the runtime image.
+- move to zod 4 and cap the MCP tools' list inputs (`trace-viewer`) ([1115747](https://github.com/Pascal-Lohscheidt/m4trix/commit/1115747e311b8de2e66f49dc5bdaaab62cec2d3b))
+
+  GHSA-mrhx-c7xc-m3w5 (high, zod &lt; 4.6.6): validating an oversized array collects one issue per
+  element. On the trace MCP endpoint (`/mcp`) four list arguments had no limit, so one 4 MB request
+  took about 1 GB of memory; the endpoint binds to 127.0.0.1 by default, but other local programs
+  (or anyone, with `--host` on a network address) can send it.
+  
+  - zod `^4.6.7`. One-argument `z.record(v)` becomes `z.record(z.string(), v)`; the Anthropic,
+    Bedrock and MCP SDKs accept zod 4 as they are.
+  - `find_runs.traceIds` max 500 (as `traceLimit`), `load_trace_payloads.traceIds` max 100 (as
+    `limit`), `find_runs.type` and `search_payloads.runType` max 50. zod 4 rejects an oversized
+    array before validating its elements; a test fails if a limit is removed.
+  - body-parser `^2.4.0` through the root overrides (GHSA-27r3-jxmh-p828, within express's range).
+    Not reachable at runtime: trace-viewer never loads the MCP SDK's express modules, but the audit
+    flags it.
+
+</Update>
+
+<Update label="October 14, 2026" description="trace-viewer v0.20.0 · tracing v0.12.0" tags={["Features"]} rss={{ title: "October 14, 2026 — @m4trix/tracing updates", description: "cancelled runs, session filters and recorded models; production-safe tracer that records cost, sessions and scores" }}>
 
 ### Breaking changes
 
@@ -48,7 +200,7 @@ _Last regenerated 2026-10-14 (UTC)._
 
 </Update>
 
-<Update label="October 9, 2026" description="Unreleased · latest trace-viewer v0.19.0" tags={["Features"]} rss={{ title: "October 9, 2026 — @m4trix/tracing updates", description: "waterfall run view, plumbing hidden by default, URL state" }}>
+<Update label="October 9, 2026" description="v0.20.0" tags={["Features"]} rss={{ title: "October 9, 2026 — @m4trix/tracing updates", description: "waterfall run view, plumbing hidden by default, URL state" }}>
 
 ### New features
 
