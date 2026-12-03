@@ -19,13 +19,20 @@ RUN pnpm --filter @m4trix/tracing run build:sidecar
 # Its SBOM (trace-shipper-cli.cdx.json) lists the bundled npm packages for vulnerability scanners.
 FROM node:24-slim
 WORKDIR /app
-COPY --from=build /app/packages/tracing/dist/trace-shipper-cli.mjs /app/packages/tracing/dist/trace-shipper-cli.cdx.json ./
-# Only `node` runs here: npm, npx, corepack and yarn are removed, so their bundled dependencies
-# can neither be used nor fail the vulnerability scan.
-RUN rm -rf /usr/local/lib/node_modules /opt/yarn-v* \
+# Optional cache buster (passed by CI) so rebuilds always pull fresh Debian security updates.
+ARG APT_CACHE_BUST=""
+# Upgrade Debian packages so security fixes published after the node:24-slim base image build
+# are picked up. Only `node` runs here: npm, npx, corepack and yarn are removed, so their bundled
+# dependencies can neither be used nor fail the vulnerability scan.
+RUN : "${APT_CACHE_BUST}" \
+ && apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/* \
+      /usr/local/lib/node_modules /opt/yarn-v* \
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
       /usr/local/bin/yarn /usr/local/bin/yarnpkg \
  && mkdir /traces && chown node:node /traces
+COPY --from=build /app/packages/tracing/dist/trace-shipper-cli.mjs /app/packages/tracing/dist/trace-shipper-cli.cdx.json ./
 USER node
 ENV NODE_ENV=production \
     TRACE_ROOT=/traces

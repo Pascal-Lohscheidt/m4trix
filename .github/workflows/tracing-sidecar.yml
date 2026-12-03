@@ -89,6 +89,9 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: m4trix-tracing-sidecar:scan
+          # Bust only the runtime apt-get upgrade layer per run, while sharing it with the push step below.
+          build-args: |
+            APT_CACHE_BUST=${{ github.run_id }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -114,6 +117,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.release.outputs.tags }}
+          build-args: |
+            APT_CACHE_BUST=${{ github.run_id }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.release.outputs.version }}
