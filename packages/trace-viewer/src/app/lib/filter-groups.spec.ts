@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RunNode } from '../types';
 import {
+  buildMatchContext,
+  createHiddenRunsGroup,
   createLangGraphPlumbingGroup,
   FILTER_GROUPS_STORAGE_KEY,
   type FilterGroup,
   loadFilterGroups,
+  nodeDisplayEffect,
   nodeMatchesHide,
 } from './filter-groups';
 import { applyRunTreeDisplayFilter } from './run-tree-display-filter';
@@ -68,9 +71,24 @@ describe('loadFilterGroups', () => {
     });
   }
 
-  it('starts first-time users with plumbing hidden', () => {
+  it('starts first-time users with plumbing hidden and langsmith:hidden runs collapsed', () => {
     stubStorage(null);
-    expect(loadFilterGroups()).toEqual([createLangGraphPlumbingGroup()]);
+    expect(loadFilterGroups()).toEqual([createLangGraphPlumbingGroup(), createHiddenRunsGroup()]);
+  });
+
+  it('collapses runs tagged langsmith:hidden without hiding them', () => {
+    const groups = [createHiddenRunsGroup()];
+    const hiddenNode: RunNode = { ...node('sub_agent'), tags: ['langsmith:hidden', 'nostream'] };
+    const normalNode: RunNode = { ...node('main_agent'), tags: ['model:main'] };
+
+    expect(nodeDisplayEffect(groups, buildMatchContext(hiddenNode, 1))).toEqual({
+      hidden: false,
+      forceCollapse: true,
+    });
+    expect(nodeDisplayEffect(groups, buildMatchContext(normalNode, 1))).toEqual({
+      hidden: false,
+      forceCollapse: false,
+    });
   });
 
   it('respects saved groups, including an empty list', () => {

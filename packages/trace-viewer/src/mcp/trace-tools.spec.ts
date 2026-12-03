@@ -448,3 +448,86 @@ describe('analyzeTrace duplicate tool runs', () => {
     expect(report).not.toContain('call_retry');
   });
 });
+
+describe('tag filtering', () => {
+  it('filters runs by tags and excludeTags in findRuns and lists traces by tags', async () => {
+    const traceId = 'tagged-trace';
+    const traceDir = join(dir, 'traces', traceId);
+    await mkdir(traceDir, { recursive: true });
+    await writeFile(
+      join(traceDir, 'trace.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        traceId,
+        rootRunId: 'root',
+        name: 'TaggedAgent',
+        status: 'success',
+        startTime: '2026-08-02T00:00:00.000Z',
+        endTime: '2026-08-02T00:00:01.000Z',
+        latencyMs: 1000,
+        runCount: 3,
+        tags: ['prod', 'checkout'],
+      }),
+    );
+    const runs = [
+      {
+        schemaVersion: 1,
+        traceId,
+        runId: 'root',
+        type: 'agent',
+        name: 'TaggedAgent',
+        status: 'success',
+        startTime: '2026-08-02T00:00:00.000Z',
+        tags: ['prod', 'checkout'],
+      },
+      {
+        schemaVersion: 1,
+        traceId,
+        runId: 'main-llm',
+        parentRunId: 'root',
+        type: 'chat_model',
+        name: 'main',
+        status: 'success',
+        startTime: '2026-08-02T00:00:00.100Z',
+        tags: ['model:main'],
+      },
+      {
+        schemaVersion: 1,
+        traceId,
+        runId: 'hidden-llm',
+        parentRunId: 'root',
+        type: 'chat_model',
+        name: 'classifier',
+        status: 'success',
+        startTime: '2026-08-02T00:00:00.200Z',
+        tags: ['langsmith:hidden', 'nostream', 'model:fast'],
+      },
+    ];
+    await writeFile(
+      join(traceDir, 'runs.ndjson'),
+      `${runs.map((run) => JSON.stringify(run)).join('\n')}\n`,
+    );
+
+    const listed = await tools.listTraces({ tags: ['checkout'] });
+    expect(listed).toContain(traceId);
+    expect(listed).not.toContain(PASSING_TRACE_ID);
+
+    const hiddenOnly = await tools.findRuns({
+      traceIds: [traceId],
+      tags: ['langsmith:hidden', 'nostream'],
+    });
+    expect(hiddenOnly).toContain('classifier');
+    expect(hiddenOnly).not.toContain('main-llm');
+
+    const visibleModels = await tools.findRuns({
+      traceIds: [traceId],
+      type: ['chat_model'],
+      excludeTags: ['langsmith:hidden'],
+    });
+    expect(visibleModels).toContain('main');
+    expect(visibleModels).not.toContain('classifier');
+
+    const runDetails = await tools.getRun({ traceId, runId: 'hidden-llm' });
+    expect(runDetails).toContain('tags: langsmith:hidden, nostream, model:fast');
+  });
+});

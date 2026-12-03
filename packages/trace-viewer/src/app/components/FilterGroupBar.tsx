@@ -11,7 +11,9 @@ import { type ReactNode, useCallback, useId, useMemo, useState } from 'react';
 import type { DepthOperator, FilterCondition, FilterGroup } from '../lib/filter-groups';
 import {
   createFilterGroupId,
+  createHiddenRunsGroup,
   createLangGraphPlumbingGroup,
+  HIDDEN_RUNS_GROUP_ID,
   LANGGRAPH_PLUMBING_GROUP_ID,
   validateConditionsForSave,
 } from '../lib/filter-groups';
@@ -136,12 +138,14 @@ function FilterGroupForm({
                       updateRowCondition(row.id, { kind: 'regex', pattern: '' });
                     else if (kind === 'spanType')
                       updateRowCondition(row.id, { kind: 'spanType', value: '' });
+                    else if (kind === 'tag') updateRowCondition(row.id, { kind: 'tag', value: '' });
                     else updateRowCondition(row.id, { kind: 'depth', operator: 'eq', value: 0 });
                   }}
                   className="mb-2 w-full rounded-md border border-white/10 bg-black/25 px-2 py-1 text-zinc-200"
                 >
                   <option value="regex">Regex (name or run id)</option>
                   <option value="spanType">Span type contains</option>
+                  <option value="tag">Has tag</option>
                   <option value="depth">Depth</option>
                 </select>
                 {cond.kind === 'regex' && (
@@ -162,6 +166,16 @@ function FilterGroupForm({
                     }
                     placeholder="e.g. tool, chain"
                     className="w-full rounded-md border border-white/10 bg-black/25 px-2 py-1 text-zinc-100"
+                  />
+                )}
+                {cond.kind === 'tag' && (
+                  <input
+                    value={cond.value}
+                    onChange={(e) =>
+                      updateRowCondition(row.id, { kind: 'tag', value: e.target.value })
+                    }
+                    placeholder="e.g. langsmith:hidden, nostream"
+                    className="w-full rounded-md border border-white/10 bg-black/25 px-2 py-1 font-mono text-zinc-100"
                   />
                 )}
                 {cond.kind === 'depth' && (
@@ -324,6 +338,18 @@ export function FilterGroupBar(): ReactNode {
         >
           <EyeSlashIcon aria-hidden="true" className="h-3.5 w-3.5" weight="bold" />
           Hide LangGraph plumbing
+        </button>
+      )}
+
+      {!groups.some((group) => group.id === HIDDEN_RUNS_GROUP_ID) && (
+        <button
+          type="button"
+          onClick={() => persist([...groups, createHiddenRunsGroup()])}
+          title="Collapse runs tagged langsmith:hidden (toggle to expand)"
+          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-dashed border-white/15 px-3 text-xs text-zinc-400 transition-colors hover:border-violet-300/40 hover:text-violet-100"
+        >
+          <ArrowsInLineVerticalIcon aria-hidden="true" className="h-3.5 w-3.5" weight="bold" />
+          Collapse hidden runs
         </button>
       )}
 

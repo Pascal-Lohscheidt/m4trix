@@ -83,6 +83,11 @@ export function createTraceMcpServer(options: TraceMcpServerOptions): McpServer 
           .describe('Conversation / thread id; lists every turn of one conversation.'),
         userId: z.string().optional(),
         name: z.string().optional().describe('Case-insensitive regex against the trace name.'),
+        tags: z
+          .array(z.string().min(1))
+          .max(50)
+          .optional()
+          .describe('Only traces carrying every one of these tags.'),
         metadata: z
           .record(z.string(), scalar)
           .optional()
@@ -127,7 +132,7 @@ export function createTraceMcpServer(options: TraceMcpServerOptions): McpServer 
     {
       title: 'Find runs',
       description:
-        'Find runs by structural fields (type, name, status, error message, latency, tokens, metadata) across one or more traces. Does not read payloads.',
+        'Find runs by structural fields (type, name, status, error message, latency, tokens, tags, metadata) across one or more traces. Does not read payloads.',
       inputSchema: {
         traceIds: z
           .array(z.string().min(1))
@@ -141,6 +146,16 @@ export function createTraceMcpServer(options: TraceMcpServerOptions): McpServer 
         errorContains: z.string().optional(),
         minLatencyMs: z.number().nonnegative().optional(),
         minTokens: z.number().nonnegative().optional(),
+        tags: z
+          .array(z.string().min(1))
+          .max(50)
+          .optional()
+          .describe('Only runs carrying every one of these tags, e.g. ["model:main"].'),
+        excludeTags: z
+          .array(z.string().min(1))
+          .max(50)
+          .optional()
+          .describe('Exclude runs carrying any of these tags, e.g. ["langsmith:hidden"].'),
         metadata: z.record(z.string(), scalar).optional(),
         maxDepth: z.number().int().nonnegative().optional(),
         limit: z.number().int().positive().max(500).optional().describe('Default 50.'),

@@ -8,6 +8,7 @@ export type TraceRow = {
   startTime: string;
   runCount: number;
   projectId?: string;
+  tags?: string[];
   metadata?: TraceMetadata;
   annotation?: TraceAnnotation;
 };
@@ -25,6 +26,7 @@ export type RunNode = {
   tokens?: { input: number; output: number; cached?: number };
   costUsd?: number;
   error?: { message: string; type?: string };
+  tags?: string[];
   inputRef?: string;
   outputRef?: string;
   metadata?: TraceMetadata;

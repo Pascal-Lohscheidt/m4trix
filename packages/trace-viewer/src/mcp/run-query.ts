@@ -13,6 +13,10 @@ export type RunFilter = {
   minTokens?: number;
   /** Exact (stringified) equality against run metadata values. */
   metadata?: Record<string, string | number | boolean>;
+  /** Only runs carrying every one of these tags. */
+  tags?: string[];
+  /** Exclude runs carrying any of these tags. */
+  excludeTags?: string[];
   maxDepth?: number;
 };
 
@@ -35,6 +39,10 @@ export function runMatchesFilter(
     if (tokens < filter.minTokens) return false;
   }
   if (filter.maxDepth !== undefined && run.depth > filter.maxDepth) return false;
+  if (filter.tags?.length && !filter.tags.every((tag) => run.tags?.includes(tag))) return false;
+  if (filter.excludeTags?.length && filter.excludeTags.some((tag) => run.tags?.includes(tag))) {
+    return false;
+  }
   return metadataMatches(run.metadata, filter.metadata);
 }
 
@@ -56,6 +64,8 @@ export type TraceFilter = {
   userId?: string;
   /** Case-insensitive regex against trace names. */
   name?: string;
+  /** Only traces carrying every one of these tags. */
+  tags?: string[];
   metadata?: Record<string, string | number | boolean>;
   minLatencyMs?: number;
   annotated?: boolean;
@@ -71,6 +81,7 @@ export function traceMatchesFilter(
   if (filter.sessionId && trace.sessionId !== filter.sessionId) return false;
   if (filter.userId && trace.userId !== filter.userId) return false;
   if (namePattern && !namePattern.test(trace.name)) return false;
+  if (filter.tags?.length && !filter.tags.every((tag) => trace.tags?.includes(tag))) return false;
   if (filter.minLatencyMs !== undefined && (trace.latencyMs ?? -1) < filter.minLatencyMs)
     return false;
   if (filter.annotated !== undefined && (trace.annotation !== undefined) !== filter.annotated)

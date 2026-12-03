@@ -3,12 +3,15 @@ import type { RunNode } from '../types';
 
 export const FILTER_GROUPS_STORAGE_KEY = 'm4trix.traceViewer.filterGroups.v1';
 export const LANGGRAPH_PLUMBING_GROUP_ID = 'builtin:langgraph-plumbing';
+export const HIDDEN_RUNS_GROUP_ID = 'builtin:langsmith-hidden';
+export const LANGSMITH_HIDDEN_TAG = 'langsmith:hidden';
 
 export type DepthOperator = 'eq' | 'lt' | 'lte' | 'gt' | 'gte';
 
 export type FilterCondition =
   | { kind: 'regex'; pattern: string }
   | { kind: 'spanType'; value: string }
+  | { kind: 'tag'; value: string }
   | { kind: 'depth'; operator: DepthOperator; value: number };
 
 export type FilterGroup = {
@@ -25,6 +28,7 @@ export type RunMatchContext = {
   type: string;
   status: string;
   depth: number;
+  tags?: string[];
 };
 
 export function tryCompileRegex(pattern: string): RegExp | null {
@@ -47,6 +51,11 @@ export function conditionMatches(condition: FilterCondition, ctx: RunMatchContex
       const needle = condition.value.trim().toLowerCase();
       if (!needle) return false;
       return ctx.type.toLowerCase().includes(needle);
+    }
+    case 'tag': {
+      const needle = condition.value.trim().toLowerCase();
+      if (!needle || !ctx.tags?.length) return false;
+      return ctx.tags.some((tag) => tag.toLowerCase() === needle);
     }
     case 'depth': {
       const d = ctx.depth;
@@ -107,12 +116,23 @@ export function createLangGraphPlumbingGroup(): FilterGroup {
   };
 }
 
-/** First visit (nothing stored yet) starts with plumbing hidden; saved groups are kept as-is. */
+/** Collapses runs tagged `langsmith:hidden` (sub-agents, background helpers) by default. */
+export function createHiddenRunsGroup(): FilterGroup {
+  return {
+    id: HIDDEN_RUNS_GROUP_ID,
+    name: 'Hidden runs',
+    conditions: [{ kind: 'tag', value: LANGSMITH_HIDDEN_TAG }],
+    hideEnabled: false,
+    collapseEnabled: true,
+  };
+}
+
+/** First visit (nothing stored yet) starts with plumbing hidden and hidden-tagged runs collapsed. */
 export function loadFilterGroups(): FilterGroup[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(FILTER_GROUPS_STORAGE_KEY);
-    if (raw == null) return [createLangGraphPlumbingGroup()];
+    if (raw == null) return [createLangGraphPlumbingGroup(), createHiddenRunsGroup()];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(isValidFilterGroup);
@@ -144,6 +164,7 @@ function isValidCondition(value: unknown): value is FilterCondition {
   const c = value as Record<string, unknown>;
   if (c.kind === 'regex' && typeof c.pattern === 'string') return true;
   if (c.kind === 'spanType' && typeof c.value === 'string') return true;
+  if (c.kind === 'tag' && typeof c.value === 'string') return true;
   if (c.kind === 'depth' && typeof c.operator === 'string') {
     const v = c.value;
     const num = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
@@ -168,6 +189,7 @@ export function validateConditionsForSave(conditions: FilterCondition[]): string
       if (!tryCompileRegex(c.pattern)) return 'Invalid regex pattern.';
     }
     if (c.kind === 'spanType' && !c.value.trim()) return 'Span type cannot be empty.';
+    if (c.kind === 'tag' && !c.value.trim()) return 'Tag cannot be empty.';
     if (c.kind === 'depth' && !Number.isFinite(c.value)) return 'Depth must be a number.';
   }
   return null;
@@ -180,5 +202,6 @@ export function buildMatchContext(node: RunNode, depth: number): RunMatchContext
     type: node.type,
     status: node.status,
     depth,
+    ...(node.tags?.length ? { tags: node.tags } : {}),
   };
 }
