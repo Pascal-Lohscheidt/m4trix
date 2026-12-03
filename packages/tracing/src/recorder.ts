@@ -23,6 +23,18 @@ import type {
   TraceTokens,
 } from './types.js';
 
+export type RunNameContext = {
+  type: TraceRunType;
+  name: string;
+  metadata?: TraceMetadata;
+  tags?: string[];
+  model?: string;
+  provider?: string;
+};
+
+/** Returns a custom display name for a run, or `undefined` to keep the default name. */
+export type RunNamer = (run: RunNameContext) => string | undefined;
+
 export type TracerOptions = {
   /**
    * Called when tracing work fails or data is dropped. Tracing never throws into the traced
@@ -46,6 +58,11 @@ export type TracerOptions = {
   maxEventsPerRun?: number;
   /** Prices model calls that report tokens but no cost. */
   cost?: CostCalculator;
+  /**
+   * Customizes recorded run names (for example naming chat-model runs from `metadata.modelRole` or
+   * `tags`). Returning `undefined` or an empty string keeps the default name.
+   */
+  nameRun?: RunNamer;
   /**
    * Flush on its own once a trace has finished, and retry failed flushes with backoff (1 s up to
    * 30 s). Defaults to `true`.
@@ -180,6 +197,7 @@ export class TraceRecorder {
   private readonly maxBufferedRuns: number;
   private readonly maxEventsPerRun: number;
   private readonly cost: CostCalculator | undefined;
+  private readonly nameRun: RunNamer | undefined;
   private readonly autoFlush: boolean;
   private readonly counters = {
     droppedTraces: 0,
@@ -203,6 +221,7 @@ export class TraceRecorder {
     this.maxBufferedRuns = Math.max(1, options.maxBufferedRuns ?? DEFAULT_MAX_BUFFERED_RUNS);
     this.maxEventsPerRun = Math.max(0, options.maxEventsPerRun ?? DEFAULT_MAX_EVENTS_PER_RUN);
     this.cost = options.cost;
+    this.nameRun = options.nameRun;
     this.autoFlush = options.autoFlush ?? true;
   }
 
@@ -318,6 +337,17 @@ export class TraceRecorder {
       state.root = root;
     }
 
+    const tags = input.tags && input.tags.length > 0 ? [...input.tags] : undefined;
+    const defaultName = input.name || input.type;
+    const name = this.resolveRunName(traceId, runId, {
+      type: input.type,
+      name: defaultName,
+      ...(metadata ? { metadata } : {}),
+      ...(tags ? { tags: [...tags] } : {}),
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.provider ? { provider: input.provider } : {}),
+    });
+
     const run: TraceRun = {
       schemaVersion: CURRENT_SCHEMA_VERSION,
       writer: TRACING_WRITER,
@@ -325,12 +355,12 @@ export class TraceRecorder {
       runId,
       ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),
       type: input.type,
-      name: input.name || input.type,
+      name,
       status: 'running',
       startTime: new Date().toISOString(),
       ...(input.model ? { model: input.model } : {}),
       ...(input.provider ? { provider: input.provider } : {}),
-      ...(input.tags && input.tags.length > 0 ? { tags: [...input.tags] } : {}),
+      ...(tags ? { tags } : {}),
       ...(metadata ? { metadata } : {}),
       ...(input.extra && Object.keys(input.extra).length > 0 ? { extra: input.extra } : {}),
     };
@@ -613,6 +643,23 @@ export class TraceRecorder {
     } catch (error) {
       this.report({ kind: 'hook', message: 'Sampler threw; recording the trace', error });
       return true;
+    }
+  }
+
+  private resolveRunName(traceId: string, runId: string, context: RunNameContext): string {
+    if (!this.nameRun) return context.name;
+    try {
+      const custom = this.nameRun(context);
+      return typeof custom === 'string' && custom.trim().length > 0 ? custom.trim() : context.name;
+    } catch (error) {
+      this.report({
+        kind: 'hook',
+        message: 'Run namer threw; keeping default name',
+        error,
+        traceId,
+        runId,
+      });
+      return context.name;
     }
   }
 

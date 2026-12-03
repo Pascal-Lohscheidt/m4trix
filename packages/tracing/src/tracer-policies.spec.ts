@@ -353,6 +353,39 @@ describe('Tracer sampling', () => {
     expect(failures).toEqual([expect.objectContaining({ kind: 'hook' })]);
   });
 
+  it('names runs with nameRun and falls back cleanly on undefined or thrown errors', async () => {
+    const { tracer, structure, failures } = setup({
+      nameRun(run) {
+        if (run.type === 'chat_model' && typeof run.metadata?.modelRole === 'string') {
+          return `${run.metadata.modelRole} (${run.model ?? run.name})`;
+        }
+        if (run.type === 'tool') throw new Error('namer bug');
+        return undefined;
+      },
+    });
+
+    await tracer.handleChainStart({}, {}, 'root', undefined, [], undefined, 'chain', 'Agent');
+    await tracer.handleChatModelStart(
+      { id: ['langchain', 'ChatBedrockConverse'] },
+      [],
+      'llm-1',
+      'root',
+      { invocation_params: { model: 'claude-sonnet-4-5' } },
+      ['model:main'],
+      { modelRole: 'main', ls_provider: 'bedrock' },
+    );
+    await tracer.handleToolStart({ name: 'search' }, '{}', 'tool-1', 'root');
+    await tracer.handleToolEnd('ok', 'tool-1');
+    await tracer.handleLLMEnd({}, 'llm-1');
+    await tracer.handleChainEnd({}, 'root');
+    await tracer.flush();
+
+    expect(structure.run('llm-1')?.name).toBe('main (claude-sonnet-4-5)');
+    expect(structure.run('tool-1')?.name).toBe('search');
+    expect(structure.trace('root')?.name).toBe('Agent');
+    expect(failures).toEqual([expect.objectContaining({ kind: 'hook', runId: 'tool-1' })]);
+  });
+
   it('propagates a sampled-out decision downstream, so parent-based services follow it', async () => {
     const upstream = setup({ sampler: () => false });
     const downstream = setup({ sampler: parentBasedSampler() });

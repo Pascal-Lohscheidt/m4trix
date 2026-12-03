@@ -22,6 +22,8 @@ export {
 export type {
   EndRunInput,
   RunHandle,
+  RunNameContext,
+  RunNamer,
   StartRunInput,
   TracerFailure,
   TracerFailureKind,
