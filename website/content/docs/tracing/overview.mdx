@@ -79,6 +79,12 @@ Import viewer and MCP helpers from `@m4trix/trace-viewer`:
 - `createTraceMcpServer`, `createTraceMcpHttpHandler`, `startTraceMcpStdioServer`, `TraceTools`
 - `parseCliArgs`, `cliHelpText`
 
+## Deployment & Custom Storage Guides
+
+- [Deploy on AWS with SST](/docs/tracing/deploy-aws-sst) — provision DynamoDB, S3 with `m4trix-keep=false` lifecycle rules, and the ECS tracing sidecar with SST v3
+- [Deploy on AWS with Pulumi](/docs/tracing/deploy-aws-pulumi) — provision DynamoDB, S3, least-privilege IAM, and Fargate sidecar tasks with Pulumi TypeScript
+- [Custom Storage Adapters (Azure Example)](/docs/tracing/custom-stores) — implement `StructureStoreAdapter` and `PayloadStoreAdapter` for any cloud, walked through with Azure Cosmos DB and Azure Blob Storage
+
 ## Example Project
 
 The repository includes a LangGraph example at `examples/tracing-example`. It writes filesystem traces to `tmp/tracing-example` and can be inspected with the trace viewer:

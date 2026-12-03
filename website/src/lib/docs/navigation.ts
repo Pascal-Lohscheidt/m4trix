@@ -113,7 +113,16 @@ export const DOCS_TABS: DocsTab[] = [
     href: '/docs/tracing/overview',
     groups: [
       { group: 'Getting Started', pages: ['tracing/overview', 'tracing/quick-start'] },
-      { group: 'Guides', pages: ['tracing/concepts', 'tracing/cli-and-viewer'] },
+      {
+        group: 'Guides',
+        pages: [
+          'tracing/concepts',
+          'tracing/cli-and-viewer',
+          'tracing/deploy-aws-sst',
+          'tracing/deploy-aws-pulumi',
+          'tracing/custom-stores',
+        ],
+      },
       { group: 'API Reference', pages: ['tracing/api-reference'] },
       { group: 'Project', pages: ['tracing/changelog'] },
     ],

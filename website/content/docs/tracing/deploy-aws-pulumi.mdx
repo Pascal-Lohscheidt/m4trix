@@ -1,0 +1,530 @@
+---
+title: "Deploy on AWS with Pulumi"
+sidebarTitle: "AWS with Pulumi"
+description: "Provision DynamoDB, S3 with keep-tag lifecycle rules, IAM policies, and the ECS tracing sidecar on AWS using Pulumi."
+---
+
+Deploy `@m4trix/tracing` and `@m4trix/trace-viewer` on AWS using [Pulumi](https://www.pulumi.com/) (`@pulumi/pulumi` and `@pulumi/aws`). This guide provisions the DynamoDB structure table, an encrypted S3 payload bucket with keep-aware lifecycle expiration, least-privilege IAM permissions, and both direct-write and ECS Fargate sidecar application patterns.
+
+## Prerequisites
+
+Initialize a TypeScript Pulumi stack and install `@pulumi/aws`:
+
+```bash
+pnpm add @pulumi/pulumi @pulumi/aws
+```
+
+If your application writes to AWS directly (rather than through the tracing sidecar), install the AWS SDK peer dependencies alongside `@m4trix/tracing`:
+
+```bash
+pnpm add @m4trix/tracing @aws-sdk/client-dynamodb @aws-sdk/lib-dynamodb @aws-sdk/client-s3
+```
+
+## Architecture Overview
+
+`@m4trix/tracing/aws` splits trace storage across two AWS services so list queries stay fast while large prompts, completions, tool payloads, and extracted media blobs stay inexpensive:
+
+- **DynamoDB single-table structure store (`DynamoStructureStoreAdapter`)** — stores each trace (`pk = <traceId>`, `sk = TRACE`), its runs (`pk = <traceId>`, `sk = RUN#<runId>`), and per-project tag group configs (`pk = PROJECT#<projectId>`, `sk = CONFIG#TAG_GROUPS`). Trace and run documents live in `trace` and `run` attributes, while post-hoc curation `annotation`s live in a separate top-level attribute guarded by `annotationVersion` so re-shipping never overwrites review labels, scores, or corrections. Two GSIs power listing: `byStartTime` (`listPk` / `listSk`) for global newest-first pagination (optionally write-sharded via `listShards`) and `byProject` (`projectPk` / `listSk`) for per-project queries.
+- **S3 payload and blob store (`S3PayloadStoreAdapter`)** — stores run inputs, outputs, events, human corrections, and content-addressed `_blobs/<sha256>.json` media/part objects under an optional key prefix (for example `traces/`).
+- **Keep-aware retention (`expiresAt` + `m4trix-keep`)** — when `TRACE_DYNAMO_TTL_SECONDS` is set, DynamoDB items receive an epoch-seconds `expiresAt` attribute computed from `startTime` (so re-shipping never extends expiry), and every new S3 object is written with the tag `m4trix-keep=false`. Pinning a curated trace via `setTraceKeep({ traceId, keep: true })` removes `expiresAt` from the trace and all of its runs in DynamoDB and updates `m4trix-keep=true` across every payload, correction, and referenced `_blobs/` object in S3 while preserving any existing tags. Unpinning restores both.
+
+### Direct Write vs. Sidecar Shipping
+
+| Pattern | Best for | Trade-offs |
+|---------|----------|------------|
+| **Direct write** (`@m4trix/tracing/aws`) | AWS Lambda, short-lived jobs, or services already bundling `@aws-sdk/*` | Simplest deployment; app needs DynamoDB/S3 IAM permissions and must call `tracer.flush()` or `tracer.close({ graceMs })` before exit |
+| **ECS sidecar** (`m4trix-tracing-sidecar`) | Long-running ECS/EKS containers | Zero AWS SDK dependency in the app container; local disk buffering absorbs transient AWS errors; handles local retention cleanup and optional OTLP/HTTP export in the background |
+
+## 1. DynamoDB Table
+
+Create the single-table schema with on-demand billing, the `byStartTime` and `byProject` Global Secondary Indexes, TTL on `expiresAt`, and point-in-time recovery.
+
+```ts title="infra/tracing.ts"
+import * as aws from '@pulumi/aws';
+import * as pulumi from '@pulumi/pulumi';
+
+const config = new pulumi.Config();
+const environment = config.get('environment') ?? pulumi.getStack();
+const region = aws.config.region ?? 'us-east-1';
+
+export const tracePrefix = 'traces/';
+export const retentionDays = 30;
+export const ttlSeconds = retentionDays * 24 * 60 * 60;
+
+export const traceTable = new aws.dynamodb.Table('m4trix-traces', {
+  name: `m4trix-traces-${environment}`,
+  billingMode: 'PAY_PER_REQUEST',
+  hashKey: 'pk',
+  rangeKey: 'sk',
+  attributes: [
+    { name: 'pk', type: 'S' },
+    { name: 'sk', type: 'S' },
+    { name: 'listPk', type: 'S' },
+    { name: 'listSk', type: 'S' },
+    { name: 'projectPk', type: 'S' },
+  ],
+  globalSecondaryIndexes: [
+    {
+      name: 'byStartTime',
+      hashKey: 'listPk',
+      rangeKey: 'listSk',
+      projectionType: 'ALL',
+    },
+    {
+      name: 'byProject',
+      hashKey: 'projectPk',
+      rangeKey: 'listSk',
+      projectionType: 'ALL',
+    },
+  ],
+  ttl: {
+    enabled: true,
+    attributeName: 'expiresAt',
+  },
+  pointInTimeRecovery: {
+    enabled: true,
+  },
+});
+```
+
+<Tip title="Point-in-time recovery">
+  Keep `pointInTimeRecovery: { enabled: true }` in production. Once reviewers start adding PII labels, scores, and run corrections, DynamoDB holds human curation state alongside ingested trace structure.
+</Tip>
+
+<Note title="Scaling global listings with listShards">
+  By default, `byStartTime` writes every trace under `listPk = "PROJECT#_all"`. If your sustained ingest rate approaches a single DynamoDB partition limit (1,000 WCU/s), set `TRACE_DYNAMO_LIST_SHARDS` (for example `4` or `8`) on both writers and readers. `DynamoStructureStoreAdapter` hashes each `traceId` into `PROJECT#_all#<n>` and transparently queries all shards plus the unsharded key on reads so existing traces remain visible.
+</Note>
+
+## 2. S3 Payload Bucket and Keep-Aware Lifecycle Rules
+
+Provision a private, server-side encrypted S3 bucket and configure a lifecycle rule that expires routine traces (`m4trix-keep=false`) after your retention window while leaving pinned traces (`m4trix-keep=true`) untouched.
+
+```ts title="infra/tracing.ts"
+export const traceBucket = new aws.s3.BucketV2('m4trix-trace-payloads', {
+  bucketPrefix: `m4trix-traces-${environment}-`,
+});
+
+new aws.s3.BucketPublicAccessBlock('m4trix-trace-payloads-pab', {
+  bucket: traceBucket.id,
+  blockPublicAcls: true,
+  blockPublicPolicy: true,
+  ignorePublicAcls: true,
+  restrictPublicBuckets: true,
+});
+
+new aws.s3.BucketServerSideEncryptionConfigurationV2('m4trix-trace-payloads-sse', {
+  bucket: traceBucket.id,
+  rules: [
+    {
+      applyServerSideEncryptionByDefault: {
+        sseAlgorithm: 'AES256',
+      },
+      bucketKeyEnabled: true,
+    },
+  ],
+});
+
+new aws.s3.BucketLifecycleConfigurationV2('m4trix-trace-payloads-lifecycle', {
+  bucket: traceBucket.id,
+  rules: [
+    {
+      id: 'expire-unpinned-traces',
+      status: 'Enabled',
+      filter: {
+        and: {
+          prefix: tracePrefix,
+          tags: {
+            'm4trix-keep': 'false',
+          },
+        },
+      },
+      expiration: {
+        days: retentionDays,
+      },
+    },
+    {
+      id: 'abort-incomplete-multipart-uploads',
+      status: 'Enabled',
+      filter: {
+        prefix: tracePrefix,
+      },
+      abortIncompleteMultipartUpload: {
+        daysAfterInitiation: 7,
+      },
+    },
+  ],
+});
+```
+
+How `m4trix-keep` works end to end:
+
+1. Every object written by `S3PayloadStoreAdapter.putJson` or `S3PayloadStoreAdapter.putStream` includes `Tagging: "m4trix-keep=false"`, so it matches the `expire-unpinned-traces` lifecycle rule automatically.
+2. When you pin a trace with `setTraceKeep({ traceId, keep: true })` (from code, the viewer UI, or MCP), `TraceStore` flips `m4trix-keep` to `true` on every run payload, correction payload, and referenced `_blobs/` object first — preserving any other custom tags on those objects — and then removes `expiresAt` from DynamoDB.
+3. Any `addCorrection` written later to an already-pinned trace is automatically tagged `m4trix-keep=true`.
+4. Unpinning (`keep: false`) restores `expiresAt` in DynamoDB first and then resets `m4trix-keep=false` in S3 so both stores resume expiring on schedule.
+
+<Info title="Why abortIncompleteMultipartUpload is a separate rule">
+  AWS S3 rejects lifecycle rules that combine an object tag filter with `abortIncompleteMultipartUpload` in the same rule. Keeping `abort-incomplete-multipart-uploads` as a prefix-only rule avoids deployment errors while still cleaning up abandoned uploads.
+</Info>
+
+## 3. Least-Privilege IAM Policy
+
+Scope permissions strictly to the trace table (including its GSIs) and the configured S3 prefix. You can attach this managed policy to an ECS task role, a Lambda execution role, or a developer/viewer role.
+
+```ts title="infra/tracing.ts"
+const traceAccessDocument = aws.iam.getPolicyDocumentOutput({
+  statements: [
+    {
+      sid: 'TraceDynamoAccess',
+      effect: 'Allow',
+      actions: [
+        'dynamodb:GetItem',
+        'dynamodb:PutItem',
+        'dynamodb:UpdateItem',
+        'dynamodb:Query',
+        'dynamodb:BatchWriteItem',
+      ],
+      resources: [
+        traceTable.arn,
+        pulumi.interpolate`${traceTable.arn}/index/*`,
+      ],
+    },
+    {
+      sid: 'TraceS3ObjectAccess',
+      effect: 'Allow',
+      actions: [
+        's3:GetObject',
+        's3:PutObject',
+        's3:GetObjectTagging',
+        's3:PutObjectTagging',
+      ],
+      resources: [
+        pulumi.interpolate`${traceBucket.arn}/${tracePrefix}*`,
+      ],
+    },
+    {
+      sid: 'TraceS3BucketList',
+      effect: 'Allow',
+      actions: ['s3:ListBucket'],
+      resources: [traceBucket.arn],
+    },
+  ],
+});
+
+export const traceAccessPolicy = new aws.iam.Policy('m4trix-trace-access', {
+  name: `m4trix-trace-access-${environment}`,
+  description: 'Least-privilege DynamoDB and S3 access for @m4trix/tracing',
+  policy: traceAccessDocument.json,
+});
+```
+
+<Warning title="Do not omit s3:GetObjectTagging and s3:PutObjectTagging">
+  Both tagging actions are required even if you only ingest traces:
+  - `S3PayloadStoreAdapter` sends `Tagging: "m4trix-keep=false"` on every `PutObject` call, which AWS IAM evaluates against `s3:PutObjectTagging`.
+  - `setTraceKeep` calls `GetObjectTagging` before `PutObjectTagging` so it can update `m4trix-keep` while preserving any custom object tags already present.
+</Warning>
+
+To attach the policy to an existing or newly created IAM role:
+
+```ts title="infra/tracing.ts"
+export const appTaskRole = new aws.iam.Role('m4trix-app-task-role', {
+  assumeRolePolicy: aws.iam.assumeRolePolicyForPrincipal({
+    Service: 'ecs-tasks.amazonaws.com',
+  }),
+});
+
+new aws.iam.RolePolicyAttachment('m4trix-app-task-trace-access', {
+  role: appTaskRole.name,
+  policyArn: traceAccessPolicy.arn,
+});
+```
+
+If you prefer an inline policy directly on a single role instead of a reusable `aws.iam.Policy`, pass `traceAccessDocument.json` to `new aws.iam.RolePolicy(...)` with the same statements.
+
+## 4. Application and Sidecar Deployment Patterns
+
+### Option A: Direct Write (Node.js, Lambda, or Containers)
+
+Use `resolveDynamoStructureStoreOptionsFromEnv()` and `resolveS3PayloadStoreOptionsFromEnv()` from `@m4trix/tracing/aws` to configure the store purely from environment variables.
+
+```ts title="src/tracing.ts"
+import { TraceStore, Tracer } from '@m4trix/tracing';
+import {
+  DynamoStructureStoreAdapter,
+  S3PayloadStoreAdapter,
+  resolveDynamoStructureStoreOptionsFromEnv,
+  resolveS3PayloadStoreOptionsFromEnv,
+} from '@m4trix/tracing/aws';
+
+const traceStore = TraceStore.of({
+  structureStoreAdapter: new DynamoStructureStoreAdapter(
+    resolveDynamoStructureStoreOptionsFromEnv(),
+  ),
+  payloadStoreAdapter: new S3PayloadStoreAdapter(
+    resolveS3PayloadStoreOptionsFromEnv(),
+  ),
+});
+
+export const tracer = Tracer.from(traceStore);
+
+// Flush in-flight runs cleanly on process shutdown.
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => {
+    void tracer.close({ graceMs: 3_000 }).finally(() => process.exit(0));
+  });
+}
+```
+
+In AWS Lambda handlers, call `await tracer.flush()` before returning from the handler so buffered runs and final trace snapshots are persisted before the execution environment freezes.
+
+#### Environment Variables
+
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `TRACE_DYNAMO_TABLE` | Yes | DynamoDB table name (e.g. `m4trix-traces-prod`) |
+| `TRACE_S3_BUCKET` | Yes | S3 bucket name for trace payloads and blobs |
+| `TRACE_S3_PREFIX` | No | S3 key prefix (e.g. `traces/`; trailing slash is normalized automatically) |
+| `TRACE_DYNAMO_PROJECT_INDEX` | No | Per-project GSI name (`byProject`) so `projectId` queries use the index instead of a filter |
+| `TRACE_DYNAMO_TTL_SECONDS` | No | Positive integer seconds after `startTime` to expire items via DynamoDB TTL (e.g. `2592000` for 30 days) |
+| `TRACE_DYNAMO_TTL_ATTRIBUTE` | No | DynamoDB TTL attribute name (default `expiresAt`) |
+| `TRACE_DYNAMO_LIST_SHARDS` | No | Positive integer shard count for `byStartTime` (default `1`; must match across writers and viewers) |
+| `AWS_REGION` | Recommended | AWS region for DynamoDB and S3 clients (inherited automatically in Lambda/ECS) |
+| `AWS_ENDPOINT_URL` | No | Custom endpoint override (for LocalStack or S3-compatible testing) |
+
+### Option B: ECS Fargate Task with the Tracing Sidecar
+
+For long-running ECS services, keep the application container lightweight by writing traces to a shared ephemeral volume at `/traces` with the filesystem adapters, and run `ghcr.io/pascal-lohscheidt/m4trix-tracing-sidecar:0.14.0` alongside it to replicate traces to S3 and DynamoDB.
+
+#### 1. Configure the Application to Write Locally
+
+```ts title="src/tracing.ts"
+import {
+  FsPayloadStoreAdapter,
+  FsStructureStoreAdapter,
+  TraceStore,
+  Tracer,
+} from '@m4trix/tracing';
+
+const traceRoot = process.env.TRACE_ROOT ?? '/traces';
+
+const traceStore = TraceStore.of({
+  structureStoreAdapter: new FsStructureStoreAdapter({ path: traceRoot }),
+  payloadStoreAdapter: new FsPayloadStoreAdapter({ path: traceRoot }),
+});
+
+export const tracer = Tracer.from(traceStore);
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => {
+    void tracer.close({ graceMs: 3_000 }).finally(() => process.exit(0));
+  });
+}
+```
+
+#### 2. Define the ECS Fargate Task Definition in Pulumi
+
+Mount a shared ephemeral volume named `traces` at `/traces` in both containers. Give the sidecar `stopTimeout: 30` so when ECS sends `SIGTERM` during a rolling deploy or scale-in, the sidecar finishes one final replication pass (and drains any queued OTLP exports) before exiting.
+
+```ts title="infra/ecs-service.ts"
+import * as aws from '@pulumi/aws';
+import * as pulumi from '@pulumi/pulumi';
+import {
+  appTaskRole,
+  traceBucket,
+  tracePrefix,
+  traceTable,
+  ttlSeconds,
+} from './tracing';
+
+const config = new pulumi.Config();
+const environment = config.get('environment') ?? pulumi.getStack();
+const region = aws.config.region ?? 'us-east-1';
+const appImage = config.require('appImage');
+const otlpEndpoint = config.get('otlpEndpoint'); // Optional, e.g. https://otlp.example.com
+
+const logGroup = new aws.cloudwatch.LogGroup('m4trix-agent-logs', {
+  name: `/ecs/m4trix-agent-${environment}`,
+  retentionInDays: 14,
+});
+
+const executionRole = new aws.iam.Role('m4trix-ecs-execution-role', {
+  assumeRolePolicy: aws.iam.assumeRolePolicyForPrincipal({
+    Service: 'ecs-tasks.amazonaws.com',
+  }),
+});
+
+new aws.iam.RolePolicyAttachment('m4trix-ecs-execution-policy', {
+  role: executionRole.name,
+  policyArn:
+    'arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy',
+});
+
+export const agentTaskDefinition = new aws.ecs.TaskDefinition('m4trix-agent-task', {
+  family: `m4trix-agent-${environment}`,
+  requiresCompatibilities: ['FARGATE'],
+  networkMode: 'awsvpc',
+  cpu: '1024',
+  memory: '2048',
+  executionRoleArn: executionRole.arn,
+  taskRoleArn: appTaskRole.arn,
+  volumes: [
+    {
+      name: 'traces',
+    },
+  ],
+  containerDefinitions: pulumi
+    .all([traceTable.name, traceBucket.bucket, logGroup.name])
+    .apply(([tableName, bucketName, logGroupName]) =>
+      JSON.stringify([
+        {
+          name: 'app',
+          image: appImage,
+          essential: true,
+          stopTimeout: 15,
+          portMappings: [
+            { containerPort: 3000, protocol: 'tcp' },
+          ],
+          environment: [
+            { name: 'TRACE_ROOT', value: '/traces' },
+          ],
+          mountPoints: [
+            {
+              sourceVolume: 'traces',
+              containerPath: '/traces',
+              readOnly: false,
+            },
+          ],
+          logConfiguration: {
+            logDriver: 'awslogs',
+            options: {
+              'awslogs-group': logGroupName,
+              'awslogs-region': region,
+              'awslogs-stream-prefix': 'app',
+            },
+          },
+        },
+        {
+          name: 'tracing-sidecar',
+          image: 'ghcr.io/pascal-lohscheidt/m4trix-tracing-sidecar:0.14.0',
+          essential: false,
+          stopTimeout: 30,
+          command: ['--root', '/traces', '--interval', '2s', '--retain', '5m'],
+          environment: [
+            { name: 'AWS_REGION', value: region },
+            { name: 'TRACE_DYNAMO_TABLE', value: tableName },
+            { name: 'TRACE_S3_BUCKET', value: bucketName },
+            { name: 'TRACE_S3_PREFIX', value: tracePrefix },
+            { name: 'TRACE_DYNAMO_PROJECT_INDEX', value: 'byProject' },
+            { name: 'TRACE_DYNAMO_TTL_SECONDS', value: String(ttlSeconds) },
+            { name: 'TRACE_DYNAMO_LIST_SHARDS', value: '1' },
+            ...(otlpEndpoint
+              ? [
+                  { name: 'OTEL_EXPORTER_OTLP_ENDPOINT', value: otlpEndpoint },
+                  { name: 'OTEL_SERVICE_NAME', value: `m4trix-agent-${environment}` },
+                ]
+              : []),
+          ],
+          mountPoints: [
+            {
+              sourceVolume: 'traces',
+              containerPath: '/traces',
+              readOnly: false,
+            },
+          ],
+          logConfiguration: {
+            logDriver: 'awslogs',
+            options: {
+              'awslogs-group': logGroupName,
+              'awslogs-region': region,
+              'awslogs-stream-prefix': 'tracing-sidecar',
+            },
+          },
+        },
+      ]),
+    ),
+});
+```
+
+#### Sidecar Flags and Behavior
+
+- `--root /traces` — directory to watch (defaults to `TRACE_ROOT` or `/traces`).
+- `--interval 2s` — poll interval between replication passes (default `2s`).
+- `--retain 5m` — delete finished, fully shipped traces from local disk after they have been idle this long (`0` deletes immediately; default `5m`).
+- `--retain-running 24h` — cleanup window for traces never marked finished, such as after an app crash (default `24h`).
+- `--keep-shipped` — disable local cleanup and keep shipped traces on disk.
+- `--once` — run a single replication pass and exit (useful for one-shot ECS tasks or cron jobs).
+- **Graceful shutdown (`stopTimeout: 30`)** — the sidecar traps `SIGINT` and `SIGTERM`, stops polling, executes one final replication pass over `/traces`, awaits `drainExports()` for any in-flight OTLP requests, and exits. Setting the app container's `stopTimeout` lower than the sidecar's (for example `15` vs. `30`) gives the sidecar headroom to ship final traces flushed by the app during shutdown.
+- **Optional OTLP/HTTP export** — setting `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, plus optional `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SERVICE_NAME`) also exports finished trace spans over OTLP/HTTP using GenAI semantic conventions without sending prompt or output payloads.
+- **Mount permissions** — the sidecar image runs as non-root `USER node` (UID `1000`). Ensure your application container writes files under `/traces` that UID `1000` can read and remove (for example by running the app as UID `1000` or configuring group-writable permissions on the shared volume).
+
+## 5. Stack Outputs and Connecting Trace Viewer
+
+Export the provisioned resource names from your Pulumi entrypoint so operators and scripts can connect `@m4trix/trace-viewer` without hardcoding identifiers.
+
+```ts title="infra/index.ts"
+import * as aws from '@pulumi/aws';
+import { traceBucket, tracePrefix, traceTable } from './tracing';
+
+export const traceTableName = traceTable.name;
+export const traceBucketName = traceBucket.bucket;
+export const traceBucketPrefix = tracePrefix;
+export const awsRegion = aws.config.region ?? 'us-east-1';
+```
+
+### Connect via the CLI
+
+Read the outputs directly from your Pulumi stack and launch `m4trix-trace-viewer --adapter aws-stack` locally using your AWS profile or SSO credentials (with permissions matching `traceAccessPolicy`):
+
+```bash
+export TRACE_DYNAMO_TABLE=$(pulumi stack output traceTableName)
+export TRACE_S3_BUCKET=$(pulumi stack output traceBucketName)
+export TRACE_S3_PREFIX=$(pulumi stack output traceBucketPrefix)
+export AWS_REGION=$(pulumi stack output awsRegion)
+export TRACE_DYNAMO_PROJECT_INDEX=byProject
+export TRACE_DYNAMO_TTL_SECONDS=2592000
+
+pnpm exec m4trix-trace-viewer --adapter aws-stack --port 4319
+```
+
+Open `http://127.0.0.1:4319` to browse traces, inspect run trees and media blobs, assign PII/custom labels, pin curated traces (`setTraceKeep`), record output corrections, and export guarded fine-tuning JSONL datasets.
+
+<Tip title="Pass TTL and shard settings to the viewer">
+  Include `TRACE_DYNAMO_TTL_SECONDS` so unpinning a kept trace in the viewer restores its `expiresAt` attribute cleanly, and include `TRACE_DYNAMO_LIST_SHARDS` if you enabled write sharding so the viewer queries every `byStartTime` shard.
+</Tip>
+
+### Connect Programmatically
+
+You can also embed or launch the viewer API from Node.js with `createAwsStackTraceViewerApi` and `startTraceViewerServer`:
+
+```ts title="scripts/start-viewer.ts"
+import {
+  createAwsStackTraceViewerApi,
+  startTraceViewerServer,
+} from '@m4trix/trace-viewer';
+
+const traceViewerApi = createAwsStackTraceViewerApi({
+  dynamoTable: process.env.TRACE_DYNAMO_TABLE,
+  s3Bucket: process.env.TRACE_S3_BUCKET,
+  s3Prefix: process.env.TRACE_S3_PREFIX,
+  region: process.env.AWS_REGION,
+});
+
+const server = startTraceViewerServer({
+  traceViewerApi,
+  port: 4319,
+});
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => server.close());
+}
+```
+
+`createAwsStackTraceViewerApi` delegates to `resolveDynamoStructureStoreOptionsFromEnv` and `resolveS3PayloadStoreOptionsFromEnv`, so `TRACE_DYNAMO_PROJECT_INDEX`, `TRACE_DYNAMO_TTL_SECONDS`, and `TRACE_DYNAMO_LIST_SHARDS` are picked up automatically from the environment.
+
+## Related Documentation
+
+- [Deploy on AWS with SST](/docs/tracing/deploy-aws-sst) — provision the same DynamoDB + S3 stack and sidecar using SST v3
+- [Custom Storage Adapters](/docs/tracing/custom-stores) — implement `StructureStoreAdapter` and `PayloadStoreAdapter` for other backends
+- [Concepts](/docs/tracing/concepts) — trace/run schema, capture hygiene, retention pinning, and fine-tuning curation
+- [CLI and Viewer](/docs/tracing/cli-and-viewer) — browser UI, tRPC API, and coding-agent MCP server reference
+- [API Reference](/docs/tracing/api-reference) — full exports and option types for `@m4trix/tracing` and `@m4trix/trace-viewer`

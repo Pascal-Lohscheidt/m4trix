@@ -1,0 +1,1232 @@
+---
+title: "Custom Storage Adapters (Azure Example)"
+sidebarTitle: "Custom Stores (Azure)"
+description: "Implement StructureStoreAdapter and PayloadStoreAdapter for any cloud or database, demonstrated with Azure Cosmos DB and Azure Blob Storage."
+---
+
+`@m4trix/tracing` separates **trace structure** (trace summaries, runs, post-hoc annotations, and per-project tag groups) from **large payloads** (JSON inputs/outputs/events, content-addressed `_blobs/`, and run-level corrections). Everything above `TraceStore` — `Tracer`, `TraceViewerApi`, the browser Trace Viewer, guarded dataset export, and the MCP server — runs unchanged on any database and object store that implements `StructureStoreAdapter` and `PayloadStoreAdapter`.
+
+This guide documents the adapter contracts and the six invariants every custom store must uphold, then walks through a complete, production-ready **Azure** implementation backed by **Azure Cosmos DB (NoSQL API)** and **Azure Blob Storage**.
+
+## Adapter Contracts
+
+Compose any pair of adapters with `TraceStore.of(...)`:
+
+```ts
+import { TraceStore } from '@m4trix/tracing';
+
+const traceStore = TraceStore.of({
+  structureStoreAdapter,
+  payloadStoreAdapter,
+});
+```
+
+### `StructureStoreAdapter`
+
+Stores `Trace`, `TraceRun`, and optional `ProjectTagGroupsConfig` records, and serves queries, annotation patches, and retention pinning.
+
+| Method | Required | Purpose & fallback when omitted |
+| --- | --- | --- |
+| `upsertTrace(trace)` | Yes | Insert or update a `Trace` summary without clobbering `annotation` or `keep` |
+| `upsertRun(run)` | Yes | Insert or update a single `TraceRun` without clobbering `annotation` |
+| `getTrace(traceId)` | Yes | Return `{ trace, runs }` (upcast to `CURRENT_SCHEMA_VERSION`), or `null` |
+| `listTraces(query?)` | Yes | Return newest-first `ListTracesResult` (`traces`, `nextCursor?`, `skippedIncompatibleCount?`) |
+| `patchTraceAnnotation(input)` | Yes | Merge or replace `annotation` on a trace; return updated `Trace` or `null` |
+| `patchRunAnnotation(input)` | Yes | Merge or replace `annotation` on a run; return updated `TraceRun` or `null` |
+| `upsertRunBatch(runs)` | Optional | Batch write runs; `TraceStore` falls back to sequential `upsertRun` calls |
+| `getProjectTagGroups(projectId)` | Optional | Read per-project tag groups; `TraceStore` falls back to a v0 config containing built-in `pii` |
+| `putProjectTagGroups(config)` | Optional | Persist versioned tag groups with conflict checks; `TraceStore.putProjectTagGroups` throws if omitted |
+| `setTraceKeep({ traceId, keep })` | Optional | Pin/unpin a trace and exempt its records from DB TTL; `TraceStore` falls back to setting `annotation.keep` (without DB TTL exemption) |
+
+### `PayloadStoreAdapter`
+
+Stores JSON payloads, content-addressed media/part blobs, optional binary streams, and lifecycle keep tags.
+
+| Method | Required | Purpose & fallback when omitted |
+| --- | --- | --- |
+| `putJson(path, value)` | Yes | Serialize and store JSON at a confined relative path; return the normalized relative `ref` |
+| `getJson<T>(ref)` | Yes | Read and parse JSON for a stored `ref` |
+| `putStream(path, body)` | Optional | Store binary `AsyncIterable<Uint8Array> \| Iterable<Uint8Array>`; `TraceStore.putPayloadStream` throws if omitted |
+| `getStream(ref)` | Optional | Return `ReadableStream<Uint8Array>` for `ref`; `TraceStore.getPayloadStream` throws if omitted |
+| `setKeepTag(ref, keep)` | Optional | Mark or clear the object's lifecycle-exemption keep tag (`m4trix-keep`); skipped by `TraceStore.setTraceKeep` if omitted |
+
+## Six Invariants Every Custom Adapter Must Uphold
+
+Before writing storage code, review these six behavioral contracts. `@m4trix/tracing` exports the helper functions needed to satisfy them consistently across backends.
+
+### 1. Preserve annotations (and `keep`) across tracer upserts
+
+`Tracer` flushes and sidecars can re-upsert a trace or run after reviewers have already added scores, labels, corrections, or a `keep` pin.
+
+- **`upsertTrace`, `upsertRun`, and `upsertRunBatch` must never overwrite an existing `annotation`** when the incoming record omits `annotation`. Store `annotation` in a separate top-level field/column next to the trace/run document, or read-and-preserve it atomically during upsert.
+- Likewise, if a trace (or run) is already pinned with `keep: true`, a subsequent upsert that omits `keep` must preserve `keep: true` and keep its database TTL exempted.
+
+### 2. Deep-merge annotations safely with optimistic concurrency
+
+`TraceStore` uses `patchTraceAnnotation` and `patchRunAnnotation` for user annotations as well as curation writes (`score`, `label`, `bulkLabel`, `addCorrection`, and `setTraceKeep` history entries). Because `annotation.history` is stored as a map keyed by unique entry ID, concurrent reviewers editing different keys or appending history entries can merge cleanly if the adapter uses deep-merge plus concurrency control:
+
+- Call `mergeTraceAnnotation(existing.annotation, input.annotation, input.merge ?? true)` from `@m4trix/tracing`. When it returns `undefined`, remove the `annotation` field.
+- Guard the read-merge-write cycle with optimistic concurrency (such as a document `_etag` `IfMatch` condition, a row version counter, or a transaction) and retry on conflict so concurrent updates are never silently lost.
+- Note that `TraceStore` already guards `RESERVED_CURATION_ANNOTATION_KEYS` (`labels`, `history`, `correction`, `keep`) on public `patchTraceAnnotation` / `patchRunAnnotation` calls and preserves them when `merge: false` is passed, while routing curation methods through the adapter's patch methods internally.
+
+### 3. Schema version upcasting and forward safety
+
+Every `Trace` and `TraceRun` carries `schemaVersion` (currently `CURRENT_SCHEMA_VERSION = 1`). Stored records stay immutable in the version they were written in; readers project older records forward in memory:
+
+- On reads, pass stored records through `tryUpcastTrace` / `tryUpcastRun` (or `upcastTrace` / `upcastRun`) from `@m4trix/tracing`.
+- In `listTraces`, skip traces whose `schemaVersion` is newer than `CURRENT_SCHEMA_VERSION`, increment `skippedIncompatibleCount`, and optionally invoke an `onIncompatibleItem` callback.
+- In single-trace `getTrace` (and before mutating in `setTraceKeep`), throw `UnsupportedSchemaVersionError`.
+- On `upsertTrace`, `upsertRun`, and annotation patches, refuse to overwrite an existing record written with a newer `schemaVersion` — throw `UnsupportedSchemaVersionError` instead of downgrading it.
+
+### 4. Label, truncation, and keep filtering
+
+`listTraces(query)` must honor every filter in `ListTracesQuery` (`projectId`, `sessionId`, `userId`, `status`, `tags`, `labels`, `hasTruncatedPayloads`, `keep`, `minLatencyMs`, `minCostUsd`, `startAfter`, `startBefore`, `limit`, `cursor`):
+
+- Evaluate `query.labels` with `matchesLabelFilter(readLabels(trace.annotation), query.labels)` from `@m4trix/tracing`. This helper handles AND semantics across groups, single/multi-value inclusion, the implicit `pii: 'unreviewed'` default when no explicit `pii` label is stored, and `null` to match traces that have no explicit label in a group.
+- Evaluate `query.hasTruncatedPayloads` as `Boolean(trace.hasTruncatedPayloads) === query.hasTruncatedPayloads`.
+- Evaluate `query.keep` as `Boolean(trace.keep || trace.annotation?.keep === true) === query.keep` so adapters with or without native `setTraceKeep` behave identically.
+
+### 5. Tag groups validation and optimistic concurrency
+
+Per-project tag groups control allowed curation labels and enforce the immutable built-in `pii` group:
+
+- In `getProjectTagGroups(projectId)`, normalize the stored groups through `ensureBuiltInTagGroups(stored.groups)` so `pii` is always first.
+- In `putProjectTagGroups(config)`, validate the payload with `validateTagGroupsConfig` and verify that the stored version equals `config.version - 1` under an optimistic concurrency check (ETag or conditional put). Throw on version mismatch so concurrent editors cannot clobber each other.
+- If your database enables container- or table-wide TTL, explicitly exempt tag group config documents from TTL (for example, `ttl: -1` in Cosmos DB).
+
+### 6. Path confinement and keep-tag lifecycle
+
+Payload paths come from run IDs, trace IDs, and content-addressed blob refs (`traces/<traceId>/payloads/...`):
+
+- Reject empty paths, absolute paths, backslashes, and parent-directory traversal (`..`) in every `PayloadStoreAdapter` method. Return normalized forward-slash relative refs without any bucket/container prefix.
+- Tag newly written payload objects with `m4trix-keep=false` by default.
+- In `setKeepTag(ref, keep)`, read the object's existing tags first, merge `m4trix-keep` (`'true'` or `'false'`), and write the merged tag set back so user-defined tags are preserved.
+- `TraceStore.setTraceKeep` coordinates ordering automatically: when **pinning** (`keep: true`), it calls `setKeepTag(ref, true)` on every run payload, correction payload, and nested `_blobs/` object *before* marking the trace kept in the structure store; when **unpinning** (`keep: false`), it clears `keep` in the structure store *before* resetting payload tags to `m4trix-keep=false`.
+
+---
+
+## Azure Example Architecture
+
+The rest of this guide implements both adapters on Azure:
+
+- **`AzureBlobPayloadStoreAdapter`** (`@azure/storage-blob` + `@azure/identity`) — stores JSON payloads, `_blobs/`, corrections, and streams as block blobs with Blob Index Tags (`m4trix-keep`) paired with an Azure Blob Storage Lifecycle Management policy.
+- **`CosmosStructureStoreAdapter`** (`@azure/cosmos` + `@azure/identity`) — stores traces, runs, and per-project tag group configs in a single Cosmos DB NoSQL container partitioned by `/traceId`, using ETag (`IfMatch`) optimistic concurrency and per-item `ttl` (`-1` for pinned traces and config docs).
+
+Install the Azure SDK dependencies alongside `@m4trix/tracing` and `@m4trix/trace-viewer`:
+
+```bash
+pnpm add @m4trix/tracing @m4trix/trace-viewer @azure/cosmos @azure/storage-blob @azure/identity
+```
+
+---
+
+## Part 1: `AzureBlobPayloadStoreAdapter` (`@azure/storage-blob`)
+
+`AzureBlobPayloadStoreAdapter` implements `PayloadStoreAdapter` (`putJson`, `getJson`, `putStream`, `getStream`, and `setKeepTag`) using either `DefaultAzureCredential` (managed identity / Azure CLI / workload identity) or a connection string.
+
+```ts title="src/azure/blob-payload-store-adapter.ts"
+import { isAbsolute, posix } from 'node:path';
+import { DefaultAzureCredential } from '@azure/identity';
+import { BlobServiceClient, type ContainerClient } from '@azure/storage-blob';
+import type { PayloadStoreAdapter } from '@m4trix/tracing';
+
+export const AZURE_KEEP_TAG_KEY = 'm4trix-keep';
+
+export type AzureBlobPayloadStoreAdapterOptions = {
+  containerName: string;
+  /** Storage account URL, e.g. `https://<account>.blob.core.windows.net` (uses DefaultAzureCredential). */
+  accountUrl?: string;
+  /** Connection string alternative (useful for Azurite local emulator or SAS setups). */
+  connectionString?: string;
+  /** Optional virtual directory prefix inside the container (e.g. `prod`). */
+  prefix?: string;
+  /** Pre-configured ContainerClient (overrides `accountUrl` and `connectionString`). */
+  client?: ContainerClient;
+};
+
+export class AzureBlobPayloadStoreAdapter implements PayloadStoreAdapter {
+  private readonly container: ContainerClient;
+  private readonly prefix: string;
+
+  constructor(options: AzureBlobPayloadStoreAdapterOptions) {
+    this.prefix = normalizePrefix(options.prefix ?? process.env.TRACE_AZURE_BLOB_PREFIX ?? '');
+
+    if (options.client) {
+      this.container = options.client;
+      return;
+    }
+
+    const connectionString =
+      options.connectionString ?? process.env.AZURE_STORAGE_CONNECTION_STRING;
+    if (connectionString) {
+      this.container = BlobServiceClient.fromConnectionString(connectionString).getContainerClient(
+        options.containerName,
+      );
+      return;
+    }
+
+    const accountUrl = options.accountUrl ?? process.env.AZURE_STORAGE_ACCOUNT_URL;
+    if (!accountUrl) {
+      throw new Error(
+        'AzureBlobPayloadStoreAdapter requires `client`, `connectionString`, or `accountUrl`.',
+      );
+    }
+
+    const serviceClient = new BlobServiceClient(accountUrl, new DefaultAzureCredential());
+    this.container = serviceClient.getContainerClient(options.containerName);
+  }
+
+  async putJson(path: string, value: unknown): Promise<string> {
+    const { ref, blobName } = this.resolvePath(path, 'relative path');
+    const body = `${JSON.stringify(value, null, 2)}\n`;
+    const blockBlob = this.container.getBlockBlobClient(blobName);
+
+    await blockBlob.upload(body, Buffer.byteLength(body, 'utf-8'), {
+      blobHTTPHeaders: { blobContentType: 'application/json; charset=utf-8' },
+      tags: { [AZURE_KEEP_TAG_KEY]: 'false' },
+    });
+
+    return ref;
+  }
+
+  async getJson<T = unknown>(ref: string): Promise<T> {
+    const { blobName } = this.resolvePath(ref, 'relative ref');
+    const blockBlob = this.container.getBlockBlobClient(blobName);
+    const buffer = await blockBlob.downloadToBuffer();
+
+    if (buffer.length === 0) {
+      throw new Error(`Empty payload for ref "${ref}"`);
+    }
+
+    return JSON.parse(buffer.toString('utf-8')) as T;
+  }
+
+  async putStream(
+    path: string,
+    body: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
+  ): Promise<string> {
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of body) {
+      chunks.push(chunk);
+    }
+
+    const { ref, blobName } = this.resolvePath(path, 'relative path');
+    const blockBlob = this.container.getBlockBlobClient(blobName);
+
+    await blockBlob.uploadData(Buffer.concat(chunks), {
+      blobHTTPHeaders: { blobContentType: 'application/octet-stream' },
+      tags: { [AZURE_KEEP_TAG_KEY]: 'false' },
+    });
+
+    return ref;
+  }
+
+  async getStream(ref: string): Promise<ReadableStream<Uint8Array>> {
+    const { blobName } = this.resolvePath(ref, 'relative ref');
+    const blockBlob = this.container.getBlockBlobClient(blobName);
+    const response = await blockBlob.download(0);
+    const nodeStream = response.readableStreamBody;
+
+    if (!nodeStream) {
+      throw new Error(`Empty stream payload for ref "${ref}"`);
+    }
+
+    const iterator = nodeStream[Symbol.asyncIterator]();
+    return new ReadableStream<Uint8Array>({
+      async pull(controller): Promise<void> {
+        const { value, done } = await iterator.next();
+        if (done) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(value instanceof Uint8Array ? value : Buffer.from(value));
+      },
+      async cancel(): Promise<void> {
+        await iterator.return?.();
+      },
+    });
+  }
+
+  async setKeepTag(ref: string, keep: boolean): Promise<void> {
+    const { blobName } = this.resolvePath(ref, 'relative ref');
+    const blockBlob = this.container.getBlockBlobClient(blobName);
+
+    // Preserve any existing user-defined blob index tags while updating `m4trix-keep`.
+    const { tags: existingTags = {} } = await blockBlob.getTags();
+    await blockBlob.setTags({
+      ...existingTags,
+      [AZURE_KEEP_TAG_KEY]: keep ? 'true' : 'false',
+    });
+  }
+
+  private resolvePath(path: string, label: string): { ref: string; blobName: string } {
+    if (!path || path.includes('\\') || isAbsolute(path)) {
+      throw new Error(`Expected ${label} inside the configured root.`);
+    }
+
+    const normalized = posix.normalize(path);
+    if (
+      normalized === '.' ||
+      normalized === '..' ||
+      normalized.startsWith('../') ||
+      normalized.startsWith('/')
+    ) {
+      throw new Error(`Expected ${label} inside the configured root.`);
+    }
+
+    const ref = normalized.split(/\/+/).join('/');
+    const blobName = this.prefix ? `${this.prefix}${ref}` : ref;
+    return { ref, blobName };
+  }
+}
+
+function normalizePrefix(prefix: string): string {
+  const trimmed = prefix.replace(/^\/+|\/+$/g, '');
+  return trimmed ? `${trimmed}/` : '';
+}
+```
+
+<Note>
+**Azure RBAC & account requirements for Blob Index Tags:** Reading and writing tags (`getTags` / `setTags` and tagging on upload) requires the **Storage Blob Data Owner** role (or a SAS token with `t` tag permission) on a General-purpose v2 (GPv2) storage account with flat namespace (Blob Index Tags are not supported on hierarchical-namespace ADLS Gen2 accounts).
+</Note>
+
+### Azure Blob Storage Lifecycle Management Policy
+
+Configure an Azure Blob Storage Lifecycle Management policy so unpinned payloads (`m4trix-keep == "false"`) expire automatically after 30 days while pinned traces (`m4trix-keep == "true"`) are retained indefinitely.
+
+In Azure Lifecycle Management, `prefixMatch` always begins with the **container name** (for example, `m4trix-traces/traces/` if your container is `m4trix-traces` with no adapter prefix, or `m4trix-traces/prod/traces/` if `prefix: 'prod'`):
+
+```json title="infra/blob-lifecycle-policy.json"
+{
+  "rules": [
+    {
+      "enabled": true,
+      "name": "expire-unpinned-m4trix-traces",
+      "type": "Lifecycle",
+      "definition": {
+        "actions": {
+          "baseBlob": {
+            "delete": {
+              "daysAfterModificationGreaterThan": 30
+            }
+          }
+        },
+        "filters": {
+          "blobTypes": ["blockBlob"],
+          "prefixMatch": ["m4trix-traces/traces/"],
+          "blobIndexMatch": [
+            {
+              "name": "m4trix-keep",
+              "op": "==",
+              "value": "false"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+Apply the policy with the Azure CLI:
+
+```bash
+az storage account management-policy create \
+  --account-name <storage-account> \
+  --resource-group <resource-group> \
+  --policy @infra/blob-lifecycle-policy.json
+```
+
+<Tip>
+Updating Blob Index Tags via `setTags` does not modify a blob's `Last-Modified` timestamp in Azure Storage. If a trace is pinned for 45 days and later unpinned (`m4trix-keep` flipped back to `false`), its payloads become eligible for deletion on the next lifecycle sweep rather than waiting another 30 days.
+</Tip>
+
+---
+
+## Part 2: `CosmosStructureStoreAdapter` (`@azure/cosmos`)
+
+### Container Setup and Document Layout
+
+Create one Cosmos DB NoSQL container with:
+
+- **Partition key**: `/traceId` (keeps a trace and all of its runs co-located in one logical partition so `getTrace` and `setTraceKeep` are fast, single-partition reads)
+- **Container TTL**: enabled (`defaultTtl: 2592000` for a 30-day default, or `defaultTtl: -1` to enable per-item TTL without a default)
+- **Composite indexes**: add composite indexes on `(/docType ASC, /trace/startTime DESC)` and `(/docType ASC, /trace/projectId ASC, /trace/startTime DESC)` so newest-first `listTraces` queries execute efficiently without full scans.
+
+The adapter stores three document types in the same container:
+
+| Document | `id` | `traceId` (partition key) | `docType` | Top-level fields |
+| --- | --- | --- | --- | --- |
+| Trace | `TRACE` | `<traceId>` | `trace` | `schemaVersion`, `trace`, `annotation?`, `keep?`, `ttl?` |
+| Run | `RUN:<encodedRunId>` | `<traceId>` | `run` | `schemaVersion`, `run`, `annotation?`, `keep?`, `ttl?` |
+| Project Tag Groups | `CONFIG:TAG_GROUPS` | `PROJECT#<projectId>` | `tag_groups` | `schemaVersion`, `tagGroups`, `ttl: -1` |
+
+<Note>
+**Why `:` instead of `#` in `id`?** Unlike DynamoDB sort keys (`RUN#<runId>`, `CONFIG#TAG_GROUPS`), Azure Cosmos DB forbids `#`, `?`, `/`, and `\` inside document `id` values. Using `:` separators and `encodeURIComponent` for `runId` keeps every document ID valid while `PROJECT#<projectId>` remains completely valid inside the `/traceId` partition key.
+</Note>
+
+Example container indexing policy (Bicep / ARM / Azure CLI):
+
+```json title="infra/cosmos-indexing-policy.json"
+{
+  "indexingMode": "consistent",
+  "automatic": true,
+  "includedPaths": [{ "path": "/*" }],
+  "excludedPaths": [
+    { "path": "/\"_etag\"/?" },
+    { "path": "/annotation/history/*" },
+    { "path": "/run/extra/*" }
+  ],
+  "compositeIndexes": [
+    [
+      { "path": "/docType", "order": "ascending" },
+      { "path": "/trace/startTime", "order": "descending" }
+    ],
+    [
+      { "path": "/docType", "order": "ascending" },
+      { "path": "/trace/projectId", "order": "ascending" },
+      { "path": "/trace/startTime", "order": "descending" }
+    ]
+  ]
+}
+```
+
+### Adapter Implementation
+
+```ts title="src/azure/cosmos-structure-store-adapter.ts"
+import {
+  type Container,
+  CosmosClient,
+  type SqlParameter,
+  type SqlQuerySpec,
+} from '@azure/cosmos';
+import { DefaultAzureCredential } from '@azure/identity';
+import {
+  CURRENT_SCHEMA_VERSION,
+  ensureBuiltInTagGroups,
+  type ListTracesQuery,
+  type ListTracesResult,
+  matchesLabelFilter,
+  mergeTraceAnnotation,
+  type PatchRunAnnotationInput,
+  type PatchTraceAnnotationInput,
+  type ProjectTagGroupsConfig,
+  readLabels,
+  type SchemaUpcastResult,
+  type StructureStoreAdapter,
+  type Trace,
+  type TraceAnnotation,
+  type TraceRecord,
+  type TraceRun,
+  tryUpcastRun,
+  tryUpcastTrace,
+  UnsupportedSchemaVersionError,
+  validateTagGroupsConfig,
+} from '@m4trix/tracing';
+
+const TRACE_DOC_ID = 'TRACE';
+const TAG_GROUPS_DOC_ID = 'CONFIG:TAG_GROUPS';
+const DEFAULT_MAX_CONCURRENT_WRITES = 16;
+const MAX_CONFLICT_RETRIES = 5;
+const MAX_POST_READ_FILTER_PAGES = 20;
+
+type CosmosBaseDoc = {
+  id: string;
+  traceId: string;
+  schemaVersion: number;
+  ttl?: number;
+  _etag?: string;
+};
+
+type CosmosTraceDoc = CosmosBaseDoc & {
+  docType: 'trace';
+  trace: Omit<Trace, 'annotation' | 'keep'>;
+  annotation?: TraceAnnotation;
+  keep?: boolean;
+};
+
+type CosmosRunDoc = CosmosBaseDoc & {
+  docType: 'run';
+  run: Omit<TraceRun, 'annotation'>;
+  annotation?: TraceAnnotation;
+  keep?: boolean;
+};
+
+type CosmosTagGroupsDoc = CosmosBaseDoc & {
+  docType: 'tag_groups';
+  tagGroups: ProjectTagGroupsConfig;
+};
+
+export type CosmosStructureStoreAdapterOptions = {
+  databaseId: string;
+  containerId: string;
+  /** Cosmos DB account endpoint, e.g. `https://<account>.documents.azure.com:443/` (uses DefaultAzureCredential). */
+  endpoint?: string;
+  /** Connection string alternative (useful for the Cosmos DB Linux/Docker emulator). */
+  connectionString?: string;
+  /** Pre-configured Cosmos Container (overrides `endpoint` and `connectionString`). */
+  container?: Container;
+  /**
+   * Retention lifetime in seconds counted from `startTime`.
+   * Pinned traces (`keep: true`) always write `ttl: -1` to exempt themselves from container TTL;
+   * unpinning restores remaining TTL based on `startTime`.
+   */
+  ttlSeconds?: number;
+  /** Max concurrent run writes in `upsertRunBatch` and `setTraceKeep` (default 16). */
+  maxConcurrentWrites?: number;
+  /** Called when `listTraces` skips a trace written with a newer unsupported `schemaVersion`. */
+  onIncompatibleItem?: (error: UnsupportedSchemaVersionError) => void;
+};
+
+export class CosmosStructureStoreAdapter implements StructureStoreAdapter {
+  private readonly container: Container;
+  private readonly ttlSeconds: number | undefined;
+  private readonly maxConcurrentWrites: number;
+  private readonly onIncompatibleItem: ((error: UnsupportedSchemaVersionError) => void) | undefined;
+
+  constructor(options: CosmosStructureStoreAdapterOptions) {
+    this.ttlSeconds = options.ttlSeconds;
+    this.maxConcurrentWrites = Math.max(
+      1,
+      options.maxConcurrentWrites ?? DEFAULT_MAX_CONCURRENT_WRITES,
+    );
+    this.onIncompatibleItem = options.onIncompatibleItem;
+
+    if (options.container) {
+      this.container = options.container;
+      return;
+    }
+
+    const connectionString = options.connectionString ?? process.env.AZURE_COSMOS_CONNECTION_STRING;
+    if (connectionString) {
+      const client = new CosmosClient(connectionString);
+      this.container = client.database(options.databaseId).container(options.containerId);
+      return;
+    }
+
+    const endpoint = options.endpoint ?? process.env.AZURE_COSMOS_ENDPOINT;
+    if (!endpoint) {
+      throw new Error(
+        'CosmosStructureStoreAdapter requires `container`, `connectionString`, or `endpoint`.',
+      );
+    }
+
+    const client = new CosmosClient({
+      endpoint,
+      aadCredentials: new DefaultAzureCredential(),
+    });
+    this.container = client.database(options.databaseId).container(options.containerId);
+  }
+
+  async upsertTrace(trace: Trace): Promise<void> {
+    const { annotation, keep, ...record } = trace;
+
+    await this.upsertWithRetry<CosmosTraceDoc>(TRACE_DOC_ID, trace.traceId, (existing) => {
+      if (existing) {
+        assertWritableSchema(existing, 'trace', trace.traceId);
+      }
+
+      const effectiveAnnotation = annotation !== undefined ? annotation : existing?.annotation;
+      const effectiveKeep = keep === true || existing?.keep === true;
+      const ttl = effectiveKeep ? -1 : this.computeTtl(trace.startTime);
+
+      const next: CosmosTraceDoc = {
+        id: TRACE_DOC_ID,
+        traceId: trace.traceId,
+        docType: 'trace',
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        trace: record,
+      };
+      if (effectiveAnnotation !== undefined) next.annotation = effectiveAnnotation;
+      if (effectiveKeep) next.keep = true;
+      if (ttl !== undefined) next.ttl = ttl;
+      return next;
+    });
+  }
+
+  async upsertRun(run: TraceRun): Promise<void> {
+    const { annotation, ...record } = run;
+    const docId = runDocId(run.runId);
+    const recordId = `${run.traceId}/${run.runId}`;
+
+    await this.upsertWithRetry<CosmosRunDoc>(docId, run.traceId, (existing) => {
+      if (existing) {
+        assertWritableSchema(existing, 'run', recordId);
+      }
+
+      const effectiveAnnotation = annotation !== undefined ? annotation : existing?.annotation;
+      const effectiveKeep = existing?.keep === true;
+      const ttl = effectiveKeep ? -1 : this.computeTtl(run.startTime);
+
+      const next: CosmosRunDoc = {
+        id: docId,
+        traceId: run.traceId,
+        docType: 'run',
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        run: record,
+      };
+      if (effectiveAnnotation !== undefined) next.annotation = effectiveAnnotation;
+      if (effectiveKeep) next.keep = true;
+      if (ttl !== undefined) next.ttl = ttl;
+      return next;
+    });
+  }
+
+  async upsertRunBatch(runs: TraceRun[]): Promise<void> {
+    await forEachConcurrently(runs, this.maxConcurrentWrites, (run) => this.upsertRun(run));
+  }
+
+  async getTrace(traceId: string): Promise<TraceRecord | null> {
+    const { resources } = await this.container.items
+      .query<CosmosTraceDoc | CosmosRunDoc>(
+        {
+          query: 'SELECT * FROM c WHERE c.traceId = @traceId',
+          parameters: [{ name: '@traceId', value: traceId }],
+        },
+        { partitionKey: traceId },
+      )
+      .fetchAll();
+
+    let trace: Trace | undefined;
+    const runs: TraceRun[] = [];
+
+    for (const doc of resources) {
+      if (doc.docType === 'trace') {
+        trace = readCosmosRecord<Trace>(doc, 'trace');
+      } else if (doc.docType === 'run') {
+        runs.push(readCosmosRecord<TraceRun>(doc, 'run'));
+      }
+    }
+
+    if (!trace) return null;
+    return { trace, runs };
+  }
+
+  async listTraces(query: ListTracesQuery = {}): Promise<ListTracesResult> {
+    const querySpec = buildListTracesQuerySpec(query);
+    const limit = query.limit && query.limit > 0 ? query.limit : undefined;
+    const hasPostReadFilters =
+      query.labels !== undefined ||
+      query.hasTruncatedPayloads !== undefined ||
+      query.keep !== undefined;
+
+    const traces: Trace[] = [];
+    let skippedIncompatibleCount = 0;
+    let continuationToken: string | undefined = query.cursor;
+    let pagesRead = 0;
+
+    while (limit === undefined || traces.length < limit) {
+      if (hasPostReadFilters && pagesRead >= MAX_POST_READ_FILTER_PAGES) {
+        break;
+      }
+
+      // Request at most `remaining` items so every matching trace fits in the page and
+      // Cosmos DB's continuationToken aligns cleanly with the returned cursor boundary.
+      const maxItemCount = limit === undefined ? 100 : limit - traces.length;
+      const iterator = this.container.items.query<CosmosTraceDoc>(querySpec, {
+        maxItemCount,
+        continuationToken,
+      });
+
+      const page = await iterator.fetchNext();
+      pagesRead += 1;
+      continuationToken = page.continuationToken;
+
+      for (const doc of page.resources) {
+        const result = tryReadCosmosRecord<Trace>(doc, 'trace');
+        if (!result.ok) {
+          skippedIncompatibleCount += 1;
+          this.onIncompatibleItem?.(result.error);
+          continue;
+        }
+        if (!matchesPostReadQuery(result.value, query)) {
+          continue;
+        }
+        traces.push(result.value);
+      }
+
+      if (!continuationToken) {
+        break;
+      }
+    }
+
+    return {
+      traces,
+      ...(continuationToken ? { nextCursor: continuationToken } : {}),
+      ...(skippedIncompatibleCount > 0 ? { skippedIncompatibleCount } : {}),
+    };
+  }
+
+  async patchTraceAnnotation(input: PatchTraceAnnotationInput): Promise<Trace | null> {
+    return this.patchDocAnnotation<Trace, CosmosTraceDoc>(
+      TRACE_DOC_ID,
+      input.traceId,
+      'trace',
+      input,
+    );
+  }
+
+  async patchRunAnnotation(input: PatchRunAnnotationInput): Promise<TraceRun | null> {
+    return this.patchDocAnnotation<TraceRun, CosmosRunDoc>(
+      runDocId(input.runId),
+      input.traceId,
+      'run',
+      input,
+    );
+  }
+
+  async getProjectTagGroups(projectId: string): Promise<ProjectTagGroupsConfig | null> {
+    const doc = await this.readPoint<CosmosTagGroupsDoc>(
+      TAG_GROUPS_DOC_ID,
+      projectPartitionKey(projectId),
+    );
+    if (!doc?.tagGroups) return null;
+
+    return {
+      ...doc.tagGroups,
+      schemaVersion: 1,
+      projectId: doc.tagGroups.projectId || projectId,
+      groups: ensureBuiltInTagGroups(doc.tagGroups.groups),
+    };
+  }
+
+  async putProjectTagGroups(config: ProjectTagGroupsConfig): Promise<ProjectTagGroupsConfig> {
+    const validated = validateStoredTagGroupsConfig(config);
+    const partitionKey = projectPartitionKey(validated.projectId);
+    const existing = await this.readPoint<CosmosTagGroupsDoc>(TAG_GROUPS_DOC_ID, partitionKey);
+
+    const currentVersion = existing?.tagGroups.version ?? 0;
+    const expectedVersion = validated.version - 1;
+    if (currentVersion !== expectedVersion) {
+      throw new Error(
+        `Project tag groups update conflict for "${validated.projectId}": expected version ${expectedVersion} before writing version ${validated.version}, found version ${currentVersion}`,
+      );
+    }
+
+    const doc: CosmosTagGroupsDoc = {
+      id: TAG_GROUPS_DOC_ID,
+      traceId: partitionKey,
+      docType: 'tag_groups',
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      tagGroups: validated,
+      // Always exempt project configuration from container default TTL.
+      ttl: -1,
+    };
+
+    try {
+      if (!existing) {
+        await this.container.items.create(doc);
+      } else {
+        await this.container.item(TAG_GROUPS_DOC_ID, partitionKey).replace(doc, {
+          accessCondition: { type: 'IfMatch', condition: existing._etag ?? '' },
+        });
+      }
+    } catch (error) {
+      if (isCosmosStatus(error, 409) || isCosmosStatus(error, 412)) {
+        throw new Error(
+          `Project tag groups update conflict for "${validated.projectId}": concurrent write detected while saving version ${validated.version}`,
+        );
+      }
+      throw error;
+    }
+
+    return validated;
+  }
+
+  async setTraceKeep(input: { traceId: string; keep: boolean }): Promise<Trace | null> {
+    const { resources } = await this.container.items
+      .query<CosmosTraceDoc | CosmosRunDoc>(
+        {
+          query: 'SELECT * FROM c WHERE c.traceId = @traceId',
+          parameters: [{ name: '@traceId', value: input.traceId }],
+        },
+        { partitionKey: input.traceId },
+      )
+      .fetchAll();
+
+    const traceDoc = resources.find((doc): doc is CosmosTraceDoc => doc.docType === 'trace');
+    if (!traceDoc) return null;
+
+    // Fail fast if the trace or any run has an unsupported newer schemaVersion.
+    readCosmosRecord<Trace>(traceDoc, 'trace');
+    const runDocs = resources.filter((doc): doc is CosmosRunDoc => doc.docType === 'run');
+    for (const runDoc of runDocs) {
+      readCosmosRecord<TraceRun>(runDoc, 'run');
+    }
+
+    // Update all runs in the partition first, then the trace document.
+    await forEachConcurrently(runDocs, this.maxConcurrentWrites, async (runDoc) => {
+      await this.updateDocKeep<CosmosRunDoc>(runDoc.id, input.traceId, 'run', input.keep);
+    });
+
+    const updatedTraceDoc = await this.updateDocKeep<CosmosTraceDoc>(
+      TRACE_DOC_ID,
+      input.traceId,
+      'trace',
+      input.keep,
+    );
+    return updatedTraceDoc ? readCosmosRecord<Trace>(updatedTraceDoc, 'trace') : null;
+  }
+
+  private async updateDocKeep<TDoc extends CosmosTraceDoc | CosmosRunDoc>(
+    id: string,
+    traceId: string,
+    kind: 'trace' | 'run',
+    keep: boolean,
+  ): Promise<TDoc | null> {
+    for (let attempt = 0; attempt < MAX_CONFLICT_RETRIES; attempt++) {
+      const existing = await this.readPoint<TDoc>(id, traceId);
+      if (!existing) return null;
+
+      assertWritableSchema(existing, kind, kind === 'trace' ? traceId : `${traceId}/${id}`);
+
+      const startTime =
+        existing.docType === 'trace' ? existing.trace.startTime : existing.run.startTime;
+      const next: TDoc = { ...existing };
+      delete next._etag;
+
+      if (keep) {
+        next.keep = true;
+        next.ttl = -1;
+      } else {
+        delete next.keep;
+        const ttl = this.computeTtl(startTime);
+        if (ttl !== undefined) next.ttl = ttl;
+        else delete next.ttl;
+      }
+
+      try {
+        const { resource } = await this.container.item(id, traceId).replace(next, {
+          accessCondition: { type: 'IfMatch', condition: existing._etag ?? '' },
+        });
+        return (resource ?? next) as TDoc;
+      } catch (error) {
+        if (!isCosmosStatus(error, 412)) throw error;
+      }
+    }
+
+    throw new Error(
+      `setTraceKeep for ${traceId}/${id} conflicted after ${MAX_CONFLICT_RETRIES} attempts`,
+    );
+  }
+
+  private async patchDocAnnotation<
+    TRecord extends Trace | TraceRun,
+    TDoc extends CosmosTraceDoc | CosmosRunDoc,
+  >(
+    id: string,
+    traceId: string,
+    kind: 'trace' | 'run',
+    input: { annotation: TraceAnnotation; merge?: boolean },
+  ): Promise<TRecord | null> {
+    for (let attempt = 0; attempt < MAX_CONFLICT_RETRIES; attempt++) {
+      const existing = await this.readPoint<TDoc>(id, traceId);
+      if (!existing) return null;
+
+      const current = readCosmosRecord<TRecord>(existing, kind);
+      const merged = mergeTraceAnnotation(
+        current.annotation,
+        input.annotation,
+        input.merge ?? true,
+      );
+
+      const next: TDoc = { ...existing };
+      delete next._etag;
+      if (merged === undefined) {
+        delete next.annotation;
+      } else {
+        next.annotation = merged;
+      }
+
+      try {
+        const { resource } = await this.container.item(id, traceId).replace(next, {
+          accessCondition: { type: 'IfMatch', condition: existing._etag ?? '' },
+        });
+        return readCosmosRecord<TRecord>((resource ?? next) as TDoc, kind);
+      } catch (error) {
+        if (!isCosmosStatus(error, 412)) throw error;
+      }
+    }
+
+    throw new Error(
+      `Annotation update for ${traceId}/${id} conflicted after ${MAX_CONFLICT_RETRIES} attempts`,
+    );
+  }
+
+  private async upsertWithRetry<TDoc extends CosmosBaseDoc>(
+    id: string,
+    partitionKey: string,
+    buildDoc: (existing: TDoc | null) => TDoc,
+  ): Promise<void> {
+    for (let attempt = 0; attempt < MAX_CONFLICT_RETRIES; attempt++) {
+      const existing = await this.readPoint<TDoc>(id, partitionKey);
+      const next = buildDoc(existing);
+
+      try {
+        if (!existing) {
+          await this.container.items.create(next);
+        } else {
+          await this.container.item(id, partitionKey).replace(next, {
+            accessCondition: { type: 'IfMatch', condition: existing._etag ?? '' },
+          });
+        }
+        return;
+      } catch (error) {
+        if (isCosmosStatus(error, 409) || isCosmosStatus(error, 412)) {
+          continue;
+        }
+        throw error;
+      }
+    }
+
+    throw new Error(
+      `Upsert for ${partitionKey}/${id} conflicted after ${MAX_CONFLICT_RETRIES} attempts`,
+    );
+  }
+
+  private async readPoint<TDoc>(id: string, partitionKey: string): Promise<TDoc | null> {
+    try {
+      const { resource, statusCode } = await this.container.item(id, partitionKey).read<TDoc>();
+      if (statusCode === 404 || !resource) return null;
+      return resource;
+    } catch (error) {
+      if (isCosmosStatus(error, 404)) return null;
+      throw error;
+    }
+  }
+
+  /**
+   * Computes remaining TTL in seconds from `startTime` so re-shipping or unpinning an older trace
+   * never resets its expiration clock. Returns `undefined` when `ttlSeconds` is unset (inheriting
+   * the container's default TTL).
+   */
+  private computeTtl(startTime: string): number | undefined {
+    if (this.ttlSeconds === undefined) return undefined;
+    const startedAtMs = Date.parse(startTime);
+    if (Number.isNaN(startedAtMs)) return this.ttlSeconds;
+    const expiresAtSec = Math.floor(startedAtMs / 1000) + this.ttlSeconds;
+    const nowSec = Math.floor(Date.now() / 1000);
+    return Math.max(1, expiresAtSec - nowSec);
+  }
+}
+
+function runDocId(runId: string): string {
+  return `RUN:${encodeURIComponent(runId)}`;
+}
+
+function projectPartitionKey(projectId: string): string {
+  return `PROJECT#${projectId}`;
+}
+
+function assertWritableSchema(
+  doc: CosmosTraceDoc | CosmosRunDoc,
+  kind: 'trace' | 'run',
+  recordId: string,
+): void {
+  const embedded = (doc.docType === 'trace' ? doc.trace : doc.run) as Record<string, unknown>;
+  const versions = [doc.schemaVersion, embedded?.schemaVersion].filter(
+    (value): value is number => typeof value === 'number',
+  );
+  const newer = versions.find((version) => version > CURRENT_SCHEMA_VERSION);
+  if (newer !== undefined) {
+    throw new UnsupportedSchemaVersionError({
+      kind,
+      foundVersion: newer,
+      maxSupportedVersion: CURRENT_SCHEMA_VERSION,
+      recordId,
+      message: `Refusing to overwrite ${kind} "${recordId}" stored with schemaVersion ${newer} (max supported: ${CURRENT_SCHEMA_VERSION}).`,
+    });
+  }
+}
+
+function tryReadCosmosRecord<T extends Trace | TraceRun>(
+  doc: CosmosTraceDoc | CosmosRunDoc,
+  kind: 'trace' | 'run',
+): SchemaUpcastResult<T> {
+  const recordId =
+    doc.docType === 'trace' ? doc.traceId : `${doc.traceId}/${doc.run?.runId ?? doc.id}`;
+
+  if (
+    typeof doc.schemaVersion !== 'number' ||
+    !Number.isInteger(doc.schemaVersion) ||
+    doc.schemaVersion < 1 ||
+    doc.schemaVersion > CURRENT_SCHEMA_VERSION
+  ) {
+    return {
+      ok: false,
+      error: new UnsupportedSchemaVersionError({
+        kind,
+        foundVersion: typeof doc.schemaVersion === 'number' ? doc.schemaVersion : undefined,
+        maxSupportedVersion: CURRENT_SCHEMA_VERSION,
+        recordId,
+      }),
+    };
+  }
+
+  const raw = doc.docType === 'trace' ? doc.trace : doc.run;
+  const combined: Record<string, unknown> = {
+    ...raw,
+    ...(doc.annotation !== undefined ? { annotation: doc.annotation } : {}),
+    ...(kind === 'trace' && doc.keep === true ? { keep: true } : {}),
+  };
+
+  return (
+    kind === 'trace' ? tryUpcastTrace(combined, recordId) : tryUpcastRun(combined, recordId)
+  ) as SchemaUpcastResult<T>;
+}
+
+function readCosmosRecord<T extends Trace | TraceRun>(
+  doc: CosmosTraceDoc | CosmosRunDoc,
+  kind: 'trace' | 'run',
+): T {
+  const result = tryReadCosmosRecord<T>(doc, kind);
+  if (!result.ok) throw result.error;
+  return result.value;
+}
+
+function buildListTracesQuerySpec(query: ListTracesQuery): SqlQuerySpec {
+  const clauses = ["c.docType = 'trace'"];
+  const parameters: SqlParameter[] = [];
+
+  const pushParam = (name: string, value: SqlParameter['value']): string => {
+    parameters.push({ name, value });
+    return name;
+  };
+
+  if (query.projectId) {
+    clauses.push(`c.trace.projectId = ${pushParam('@projectId', query.projectId)}`);
+  }
+  if (query.sessionId) {
+    clauses.push(`c.trace.sessionId = ${pushParam('@sessionId', query.sessionId)}`);
+  }
+  if (query.userId) {
+    clauses.push(`c.trace.userId = ${pushParam('@userId', query.userId)}`);
+  }
+  if (query.status) {
+    clauses.push(`c.trace.status = ${pushParam('@status', query.status)}`);
+  }
+  if (query.minLatencyMs !== undefined) {
+    clauses.push(`c.trace.latencyMs >= ${pushParam('@minLatencyMs', query.minLatencyMs)}`);
+  }
+  if (query.minCostUsd !== undefined) {
+    clauses.push(`c.trace.costUsd >= ${pushParam('@minCostUsd', query.minCostUsd)}`);
+  }
+  if (query.startAfter) {
+    clauses.push(`c.trace.startTime > ${pushParam('@startAfter', query.startAfter)}`);
+  }
+  if (query.startBefore) {
+    clauses.push(`c.trace.startTime < ${pushParam('@startBefore', query.startBefore)}`);
+  }
+  for (const [index, tag] of (query.tags ?? []).entries()) {
+    clauses.push(`ARRAY_CONTAINS(c.trace.tags, ${pushParam(`@tag${index}`, tag)})`);
+  }
+
+  return {
+    query: `SELECT * FROM c WHERE ${clauses.join(' AND ')} ORDER BY c.trace.startTime DESC`,
+    parameters,
+  };
+}
+
+function matchesPostReadQuery(trace: Trace, query: ListTracesQuery): boolean {
+  if (query.labels && !matchesLabelFilter(readLabels(trace.annotation), query.labels)) {
+    return false;
+  }
+  if (
+    query.hasTruncatedPayloads !== undefined &&
+    Boolean(trace.hasTruncatedPayloads) !== query.hasTruncatedPayloads
+  ) {
+    return false;
+  }
+  if (
+    query.keep !== undefined &&
+    Boolean(trace.keep || trace.annotation?.keep === true) !== query.keep
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function validateStoredTagGroupsConfig(config: ProjectTagGroupsConfig): ProjectTagGroupsConfig {
+  const previousVersion =
+    Number.isInteger(config.version) && config.version >= 1 ? config.version - 1 : 0;
+  const parsedDate = config.updatedAt ? new Date(config.updatedAt) : new Date();
+  const now = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+  return validateTagGroupsConfig(
+    {
+      projectId: config.projectId,
+      groups: config.groups,
+      previousVersion,
+      updatedBy: config.updatedBy,
+    },
+    now,
+  );
+}
+
+function isCosmosStatus(error: unknown, code: number): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as { code?: unknown; statusCode?: unknown };
+  return candidate.code === code || candidate.statusCode === code;
+}
+
+async function forEachConcurrently<T>(
+  items: readonly T[],
+  limit: number,
+  task: (item: T) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const item = items[next];
+      next += 1;
+      await task(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+```
+
+---
+
+## Wiring Into `Tracer`, `TraceViewerApi`, Viewer UI & MCP Server
+
+Once both adapters are built, compose them into a single `TraceStore` factory and share it between your application tracer and a local viewer/MCP launcher script.
+
+```ts title="src/azure/trace-store.ts"
+import { TraceStore } from '@m4trix/tracing';
+import { AzureBlobPayloadStoreAdapter } from './blob-payload-store-adapter.js';
+import { CosmosStructureStoreAdapter } from './cosmos-structure-store-adapter.js';
+
+export function createAzureTraceStore(): TraceStore {
+  const structureStoreAdapter = new CosmosStructureStoreAdapter({
+    endpoint: process.env.AZURE_COSMOS_ENDPOINT,
+    databaseId: process.env.AZURE_COSMOS_DATABASE ?? 'm4trix',
+    containerId: process.env.AZURE_COSMOS_CONTAINER ?? 'traces',
+    ttlSeconds: 30 * 24 * 60 * 60, // 30 days for unpinned traces
+  });
+
+  const payloadStoreAdapter = new AzureBlobPayloadStoreAdapter({
+    accountUrl: process.env.AZURE_STORAGE_ACCOUNT_URL,
+    containerName: process.env.AZURE_STORAGE_CONTAINER ?? 'm4trix-traces',
+    prefix: process.env.TRACE_AZURE_BLOB_PREFIX,
+  });
+
+  return TraceStore.of({
+    structureStoreAdapter,
+    payloadStoreAdapter,
+  });
+}
+```
+
+### Instrument Your Application
+
+```ts title="src/app/tracing.ts"
+import { Tracer, toLangGraph } from '@m4trix/tracing';
+import { createAzureTraceStore } from '../azure/trace-store.js';
+
+const traceStore = createAzureTraceStore();
+export const tracer = Tracer.from(traceStore);
+export const lgTracer = tracer.adapt(toLangGraph);
+
+// Attach to LangGraph / LangChain or call tracer.startRun(...) directly:
+await graph.invoke(input, {
+  callbacks: [lgTracer],
+  metadata: {
+    projectId: 'support-agent',
+    env: 'production',
+  },
+});
+
+// On process shutdown:
+await tracer.close({ graceMs: 5_000 });
+```
+
+### Launch the Trace Viewer UI and MCP Server Against Azure
+
+`startTraceViewerServer` from `@m4trix/trace-viewer` accepts any `TraceViewerApi` instance, so the entire browser UI (run tree, waterfall, media blob preview, review mode, bulk labeling, correction editor, dataset overview, guarded JSONL export) and the Streamable HTTP MCP endpoint (`/mcp`) work identically on Azure:
+
+```ts title="scripts/azure-trace-viewer.ts"
+import { TraceViewerApi } from '@m4trix/tracing';
+import { startTraceViewerServer } from '@m4trix/trace-viewer';
+import { createAzureTraceStore } from '../src/azure/trace-store.js';
+
+const traceStore = createAzureTraceStore();
+const traceViewerApi = TraceViewerApi.from(traceStore);
+
+startTraceViewerServer({
+  traceViewerApi,
+  port: 4319,
+  host: '127.0.0.1',
+  mcp: true, // serves Streamable HTTP MCP at http://127.0.0.1:4319/mcp
+  allowPiiApproval: false, // keep MCP PII approval disabled by default
+});
+```
+
+Run it locally with Azure credentials (`az login` or environment variables):
+
+```bash
+pnpm tsx scripts/azure-trace-viewer.ts
+```
+
+Open `http://127.0.0.1:4319` in your browser, or connect a coding agent to the same Azure-backed store via MCP:
+
+```bash
+claude mcp add --transport http m4trix-traces http://127.0.0.1:4319/mcp
+```
+
+Every curation primitive works out of the box against Cosmos DB + Azure Blob Storage:
+
+```ts
+// Configure per-project tag groups (built-in `pii` is always enforced)
+await traceStore.putProjectTagGroups({
+  projectId: 'support-agent',
+  groups: [
+    { name: 'quality', values: ['good', 'needs-edit', 'reject'], multiple: false },
+    { name: 'issue', values: ['hallucination', 'tool-args', 'formatting'], multiple: true },
+  ],
+  updatedBy: 'alice@example.com',
+});
+
+// Label, correct, and pin a trace (exempts Cosmos DB TTL and sets Blob tag `m4trix-keep=true`)
+await traceStore.label({
+  traceId,
+  group: 'quality',
+  value: 'needs-edit',
+  author: 'alice@example.com',
+});
+await traceStore.addCorrection({
+  traceId,
+  runId,
+  output: { text: 'Corrected assistant response.' },
+  author: 'alice@example.com',
+});
+await traceStore.setTraceKeep({ traceId, keep: true, author: 'alice@example.com' });
+```
+
+---
+
+## Custom Adapter Verification Checklist
+
+Before shipping any custom `StructureStoreAdapter` or `PayloadStoreAdapter` (for Azure, PostgreSQL, GCP Firestore + GCS, or an internal store), cover these cases in your test suite:
+
+- **Annotation preservation on upsert**: Upsert a trace and run, patch annotations (and `label` / `score`), then call `upsertTrace`, `upsertRun`, and `upsertRunBatch` again without `annotation` — verify existing annotations remain intact.
+- **Keep & TTL preservation on late upsert**: Call `setTraceKeep({ traceId, keep: true })`, then re-upsert the trace without `keep` — verify `keep: true` and TTL exemption (`ttl: -1`) are preserved.
+- **Concurrent annotation merge**: Fire parallel `patchTraceAnnotation` / `patchRunAnnotation` calls touching different nested keys (and parallel `label` / `score` calls appending to `annotation.history`) — verify all keys and history entries survive with zero lost updates.
+- **Annotation replacement (`merge: false`)**: Verify `patchTraceAnnotation({ traceId, annotation: {}, merge: false })` clears non-reserved keys while `TraceStore` preserves `RESERVED_CURATION_ANNOTATION_KEYS` (`labels`, `history`, `correction`, `keep`).
+- **Schema version forward safety**: Write a raw record with `schemaVersion: CURRENT_SCHEMA_VERSION + 1` directly into the store — verify `getTrace` throws `UnsupportedSchemaVersionError`, `listTraces` skips it and reports `skippedIncompatibleCount: 1`, and `upsertTrace` / `upsertRun` refuse to overwrite it.
+- **Label, truncation, and keep filters**:
+  - `listTraces({ labels: { pii: 'unreviewed' } })` matches traces with **no** explicit `pii` label.
+  - `listTraces({ labels: { quality: null } })` matches only traces without an explicit `quality` label.
+  - Multi-value label filters match only traces containing every listed value.
+  - `listTraces({ hasTruncatedPayloads: true })` and `listTraces({ keep: true })` return exact matches across paginated cursors.
+- **Tag groups concurrency & `pii` immutability**: Verify `putProjectTagGroups` rejects stale versions on concurrent updates, always keeps built-in `pii` first, and never expires under database TTL.
+- **Payload path confinement & keep tags**:
+  - Verify `putJson`, `getJson`, `putStream`, `getStream`, and `setKeepTag` reject empty paths, `/absolute/paths`, `../traversal`, `traces/../../escape`, and backslashes.
+  - Verify new payloads receive `m4trix-keep=false`, and `setKeepTag(ref, true)` / `setKeepTag(ref, false)` updates `m4trix-keep` without wiping pre-existing user tags.
+
+## Related Pages
+
+- [Concepts](/docs/tracing/concepts) — traces, runs, capture hygiene, curation workflow, and schema upcasting
+- [API Reference](/docs/tracing/api-reference) — `Tracer`, `TraceStore`, `TraceViewerApi`, and adapter types
+- [Deploy on AWS with SST](/docs/tracing/deploy-aws-sst) — reference AWS deployment using DynamoDB + S3
+- [Deploy on AWS with Pulumi](/docs/tracing/deploy-aws-pulumi) — Pulumi infrastructure for DynamoDB + S3
+- [CLI and Viewer](/docs/tracing/cli-and-viewer) — browser UI curation features and MCP server tools
