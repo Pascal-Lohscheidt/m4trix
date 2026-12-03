@@ -1,11 +1,22 @@
+import type { AddCorrectionInput, TraceCorrection } from './corrections.js';
+import type { LabelInput } from './labels.js';
+import { type ExtractModelCallOptions, extractModelCall, type ModelCall } from './model-call.js';
 import { readScores, type ScoreInput, type TraceScore } from './scores.js';
-import type { TraceStore } from './trace-store.js';
+import type {
+  BulkLabelInput,
+  GetPayloadOptions,
+  PutProjectTagGroupsInput,
+  SetTraceKeepInput,
+  TraceStore,
+} from './trace-store.js';
 import type {
   ListTracesQuery,
   ListTracesResult,
   PatchRunAnnotationInput,
   PatchTraceAnnotationInput,
+  ProjectTagGroupsConfig,
   Trace,
+  TraceLabels,
   TraceMetadata,
   TraceRecord,
   TraceRun,
@@ -65,8 +76,8 @@ export class TraceViewerApi {
     return { trace: record.trace, root };
   }
 
-  getPayload<T = unknown>(ref: string): Promise<T> {
-    return this.traceStore.getPayload<T>(ref);
+  getPayload<T = unknown>(ref: string, options?: GetPayloadOptions): Promise<T> {
+    return this.traceStore.getPayload<T>(ref, options);
   }
 
   /** The root run's input and output, e.g. to turn a production trace into a test case. */
@@ -94,6 +105,72 @@ export class TraceViewerApi {
 
   score(input: ScoreInput): Promise<TraceScore | null> {
     return this.traceStore.score(input);
+  }
+
+  label(input: LabelInput): Promise<TraceLabels | null> {
+    return this.traceStore.label(input);
+  }
+
+  bulkLabel(
+    input: BulkLabelInput,
+  ): Promise<Array<{ traceId: string; labels: TraceLabels | null }>> {
+    return this.traceStore.bulkLabel(input);
+  }
+
+  addCorrection(input: AddCorrectionInput): Promise<TraceCorrection | null> {
+    return this.traceStore.addCorrection(input);
+  }
+
+  getProjectTagGroups(projectId?: string): Promise<ProjectTagGroupsConfig> {
+    return this.traceStore.getProjectTagGroups(projectId);
+  }
+
+  putProjectTagGroups(input: PutProjectTagGroupsInput): Promise<ProjectTagGroupsConfig> {
+    return this.traceStore.putProjectTagGroups(input);
+  }
+
+  setTraceKeep(input: SetTraceKeepInput): Promise<Trace | null> {
+    return this.traceStore.setTraceKeep(input);
+  }
+
+  /**
+   * Extracts a provider-neutral {@link ModelCall} for a single `llm` or `chat_model` run in a
+   * trace. Returns `null` if the trace/run does not exist or is not a model call run.
+   */
+  async getModelCall(
+    traceId: string,
+    runId: string,
+    options?: ExtractModelCallOptions,
+  ): Promise<ModelCall | null> {
+    const record = await this.traceStore.getTrace(traceId);
+    if (!record) return null;
+
+    const run = record.runs.find((candidate) => candidate.runId === runId);
+    if (!run || (run.type !== 'llm' && run.type !== 'chat_model')) return null;
+
+    return extractModelCall(record, runId, this.traceStore.payloadStoreAdapter, options);
+  }
+
+  /**
+   * Extracts provider-neutral {@link ModelCall} records for all `llm` / `chat_model` runs in a
+   * trace, ordered chronologically by `startTime`.
+   */
+  async getModelCallsForTrace(
+    traceId: string,
+    options?: ExtractModelCallOptions,
+  ): Promise<ModelCall[]> {
+    const record = await this.traceStore.getTrace(traceId);
+    if (!record) return [];
+
+    const modelRuns = record.runs
+      .filter((run) => run.type === 'llm' || run.type === 'chat_model')
+      .sort(compareRunsByStartTime);
+
+    return Promise.all(
+      modelRuns.map((run) =>
+        extractModelCall(record, run.runId, this.traceStore.payloadStoreAdapter, options),
+      ),
+    );
   }
 
   patchTraceAnnotation(input: PatchTraceAnnotationInput): Promise<Trace | null> {

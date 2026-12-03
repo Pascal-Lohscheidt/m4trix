@@ -7,6 +7,26 @@ export {
 export { type M4trixTracerOptions, toM4trixTracer } from './adapters/m4trix-tracer.js';
 export { isPlainObject, mergeTraceAnnotation } from './annotation-merge.js';
 export {
+  type AnnotationHistoryEntry,
+  type AnnotationHistoryKind,
+  type CreateHistoryEntryInput,
+  createHistoryEntry,
+  HISTORY_ANNOTATION_KEY,
+  historyAnnotationPatch,
+  readAnnotationHistory,
+} from './audit-history.js';
+export {
+  type AddCorrectionInput,
+  CORRECTION_ANNOTATION_KEY,
+  type CorrectedOutput,
+  type CorrectedToolCall,
+  type CorrectionPatchInput,
+  correctionAnnotationPatch,
+  correctionPayloadPath,
+  readCorrection,
+  type TraceCorrection,
+} from './corrections.js';
+export {
   addTokens,
   type CostCalculator,
   type CostInput,
@@ -14,8 +34,78 @@ export {
   type ModelPrice,
   priceTable,
 } from './cost.js';
+export {
+  computeDatasetOverview,
+  type DatasetExportFormat,
+  DatasetExportGuardError,
+  type DatasetExportRejection,
+  type DatasetExportRejectionReason,
+  type DatasetOverview,
+  type DatasetTokenTotals,
+  type DuplicateInputGroup,
+  type ExportDatasetOptions,
+  type ExportDatasetResult,
+  type ExportManifest,
+  exportDataset,
+} from './dataset-export.js';
 export { toTraceError } from './error-info.js';
+export {
+  BUILTIN_PII_GROUP_NAME,
+  BUILTIN_PII_TAG_GROUP,
+  DEFAULT_PROJECT_ID,
+  EXPORT_ALLOWED_PII_LABELS,
+  effectiveLabel,
+  effectiveRunLabels,
+  ensureBuiltInTagGroups,
+  isExportSafePii,
+  LABELS_ANNOTATION_KEY,
+  type LabelAnnotationPatchResult,
+  type LabelInput,
+  labelAnnotationPatch,
+  matchesLabelFilter,
+  normalizeLabelValue,
+  type PiiLabel,
+  readLabels,
+  type ValidateTagGroupsConfigInput,
+  validateTagGroupsConfig,
+} from './labels.js';
 export { type LlmCallDetails, readLangChainModelParams, readLlmOutput } from './llm-output.js';
+export {
+  type ContentBlock,
+  type DocumentContentBlock,
+  type ExtractModelCallOptions,
+  extractModelCall,
+  type ImageContentBlock,
+  type JoinedToolResult,
+  type ModelCall,
+  type ModelCallCorrection,
+  type ModelCallCorrectionOutput,
+  type ModelCallOutput,
+  type ModelCallParams,
+  type ModelCallUsage,
+  type NeutralMessage,
+  type NeutralMessageRole,
+  type NeutralToolCall,
+  type NeutralToolSpec,
+  type TextContentBlock,
+  type ThinkingContentBlock,
+  type ToolResultContentBlock,
+  type ToolUseContentBlock,
+} from './model-call.js';
+export {
+  DEFAULT_MIN_PART_BYTES,
+  type ExtractPayloadBlobsOptions,
+  extractPayloadBlobs,
+  extractTraceIdFromPayloadRef,
+  isPayloadBlobRef,
+  isStoredMediaBlob,
+  isValidTraceBlobRef,
+  type PayloadBlobKind,
+  type PayloadBlobRef,
+  type ResolvePayloadBlobsOptions,
+  resolvePayloadBlobs,
+  type StoredMediaBlob,
+} from './payload-blobs.js';
 export {
   DEFAULT_MAX_PAYLOAD_BYTES,
   isTruncatedPayload,
@@ -85,21 +175,35 @@ export {
   otelTraceId,
   parseTraceparent,
 } from './trace-context.js';
-export { TraceStore, type TraceStoreOptions } from './trace-store.js';
+export {
+  type BulkLabelInput,
+  type GetPayloadOptions,
+  type PutProjectTagGroupsInput,
+  RESERVED_CURATION_ANNOTATION_KEYS,
+  type SetTraceKeepInput,
+  TraceStore,
+  type TraceStoreOptions,
+} from './trace-store.js';
 export { type TraceExample, TraceViewerApi } from './trace-viewer-api.js';
 export { Tracer, type TracerAdapter } from './tracer.js';
 export type {
+  LabelFilter,
+  LabelFilterValue,
+  LabelValue,
   ListTracesQuery,
   ListTracesResult,
   PatchRunAnnotationInput,
   PatchTraceAnnotationInput,
   PayloadStoreAdapter,
+  ProjectTagGroupsConfig,
   RemoteParent,
   StructureStoreAdapter,
+  TagGroupDefinition,
   Trace,
   TraceAnnotation,
   TraceError,
   TraceEvent,
+  TraceLabels,
   TraceMetadata,
   TraceRecord,
   TraceRun,
@@ -107,4 +211,5 @@ export type {
   TraceRunType,
   TraceStatus,
   TraceTokens,
+  TruncatedPayloadFlags,
 } from './types.js';

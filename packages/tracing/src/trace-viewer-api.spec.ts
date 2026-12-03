@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  exportDataset,
+  FsPayloadStoreAdapter,
+  FsStructureStoreAdapter,
   type PayloadStoreAdapter,
   type StructureStoreAdapter,
   type Trace,
@@ -123,6 +129,170 @@ describe('TraceViewerApi', () => {
 
     await expect(api.getPayload(ref)).resolves.toEqual({ answer: 42 });
   });
+
+  describe('curation and model-call extraction APIs', () => {
+    let root: string;
+    let store: TraceStore;
+    let api: TraceViewerApi;
+
+    beforeEach(async () => {
+      root = await mkdtemp(join(tmpdir(), 'm4trix-viewer-api-'));
+      store = TraceStore.of({
+        structureStoreAdapter: new FsStructureStoreAdapter({ path: root }),
+        payloadStoreAdapter: new FsPayloadStoreAdapter({ path: root }),
+      });
+      api = TraceViewerApi.from(store);
+    });
+
+    afterEach(async () => {
+      await rm(root, { force: true, recursive: true });
+    });
+
+    it('exposes label, bulkLabel, project tag groups, corrections, keep, and model calls end-to-end', async () => {
+      const tagGroups = await api.putProjectTagGroups({
+        projectId: 'demo',
+        groups: [{ name: 'quality', values: ['good', 'bad'] }],
+        updatedBy: 'alice',
+      });
+      expect(tagGroups.version).toBe(1);
+      await expect(api.getProjectTagGroups('demo')).resolves.toEqual(tagGroups);
+
+      const llm1InputRef = await store.putJsonPayload('traces/trace-1/payloads/llm-1/input.json', {
+        messages: [
+          { role: 'system', content: 'Be helpful.' },
+          { role: 'user', content: 'What is 2+2?' },
+        ],
+      });
+      const llm1OutputRef = await store.putJsonPayload(
+        'traces/trace-1/payloads/llm-1/output.json',
+        {
+          generations: [[{ text: '5' }]],
+        },
+      );
+      const llm2InputRef = await store.putJsonPayload('traces/trace-1/payloads/llm-2/input.json', {
+        messages: [{ role: 'user', content: 'Say hi' }],
+      });
+      const llm2OutputRef = await store.putJsonPayload(
+        'traces/trace-1/payloads/llm-2/output.json',
+        {
+          generations: [[{ text: 'Hi!' }]],
+        },
+      );
+
+      await store.upsertTrace(makeTrace({ traceId: 'trace-1', projectId: 'demo', runCount: 4 }));
+      await store.upsertTrace(makeTrace({ traceId: 'trace-2', projectId: 'demo', runCount: 1 }));
+      await store.upsertRunBatch([
+        makeRun({
+          traceId: 'trace-1',
+          runId: 'root',
+          type: 'chain',
+          startTime: '2026-01-01T00:00:00.000Z',
+        }),
+        makeRun({
+          traceId: 'trace-1',
+          runId: 'llm-2',
+          parentRunId: 'root',
+          type: 'chat_model',
+          model: 'claude-sonnet-4-5',
+          provider: 'anthropic',
+          startTime: '2026-01-01T00:00:02.000Z',
+          inputRef: llm2InputRef,
+          outputRef: llm2OutputRef,
+          tokens: { input: 5, output: 2 },
+        }),
+        makeRun({
+          traceId: 'trace-1',
+          runId: 'llm-1',
+          parentRunId: 'root',
+          type: 'llm',
+          model: 'gpt-4o',
+          provider: 'openai',
+          startTime: '2026-01-01T00:00:01.000Z',
+          inputRef: llm1InputRef,
+          outputRef: llm1OutputRef,
+          tokens: { input: 10, output: 3 },
+        }),
+        makeRun({
+          traceId: 'trace-1',
+          runId: 'tool-1',
+          parentRunId: 'root',
+          type: 'tool',
+          startTime: '2026-01-01T00:00:01.500Z',
+        }),
+      ]);
+
+      await expect(
+        api.label({ traceId: 'trace-1', group: 'quality', value: 'good', author: 'alice' }),
+      ).resolves.toEqual({ quality: 'good' });
+
+      await expect(
+        api.bulkLabel({
+          traceIds: ['trace-1', 'trace-2'],
+          group: 'pii',
+          value: 'freeOfPII',
+          author: 'alice',
+        }),
+      ).resolves.toEqual([
+        { traceId: 'trace-1', labels: { quality: 'good', pii: 'freeOfPII' } },
+        { traceId: 'trace-2', labels: { pii: 'freeOfPII' } },
+      ]);
+
+      const correction = await api.addCorrection({
+        traceId: 'trace-1',
+        runId: 'llm-1',
+        output: { text: '4' },
+        author: 'bob',
+        note: 'math fix',
+      });
+      expect(correction?.author).toBe('bob');
+
+      // Re-approve PII on llm-1 after correction so export succeeds.
+      await api.label({
+        traceId: 'trace-1',
+        runId: 'llm-1',
+        group: 'pii',
+        value: 'freeOfPII',
+        author: 'bob',
+      });
+
+      const kept = await api.setTraceKeep({ traceId: 'trace-1', keep: true, author: 'bob' });
+      expect(kept?.keep).toBe(true);
+
+      // Non-LLM runs and missing traces/runs return null / [].
+      await expect(api.getModelCall('missing', 'llm-1')).resolves.toBeNull();
+      await expect(api.getModelCall('trace-1', 'tool-1')).resolves.toBeNull();
+      await expect(api.getModelCallsForTrace('missing')).resolves.toEqual([]);
+
+      const single = await api.getModelCall('trace-1', 'llm-1');
+      expect(single).toMatchObject({
+        sourceTraceId: 'trace-1',
+        sourceRunId: 'llm-1',
+        model: 'gpt-4o',
+        provider: 'openai',
+        labels: { quality: 'good', pii: 'freeOfPII' },
+        correction: {
+          author: 'bob',
+          note: 'math fix',
+          output: { text: '4' },
+        },
+      });
+
+      // getModelCallsForTrace returns all llm/chat_model runs ordered chronologically.
+      const calls = await api.getModelCallsForTrace('trace-1');
+      expect(calls.map((c) => c.sourceRunId)).toEqual(['llm-1', 'llm-2']);
+
+      // Extracted calls feed directly into exportDataset.
+      const exported = exportDataset(calls, { format: 'openai-sft-jsonl' });
+      expect(exported.manifest.recordCount).toBe(2);
+      expect(JSON.parse(exported.lines[0])).toMatchObject({
+        messages: [
+          { role: 'system', content: 'Be helpful.' },
+          { role: 'user', content: 'What is 2+2?' },
+          { role: 'assistant', content: '4' },
+        ],
+      });
+    });
+  });
 });
 
 class StaticStructureStoreAdapter implements StructureStoreAdapter {
@@ -186,7 +356,11 @@ class MemoryStructureStoreAdapter implements StructureStoreAdapter {
     const trace = this.traces.get(input.traceId);
     if (!trace) return null;
     const { mergeTraceAnnotation } = await import('./annotation-merge.js');
-    const annotation = mergeTraceAnnotation(trace.annotation, input.annotation, input.merge ?? true);
+    const annotation = mergeTraceAnnotation(
+      trace.annotation,
+      input.annotation,
+      input.merge ?? true,
+    );
     const updated = { ...trace, annotation };
     if (annotation === undefined) delete updated.annotation;
     this.traces.set(input.traceId, updated);
