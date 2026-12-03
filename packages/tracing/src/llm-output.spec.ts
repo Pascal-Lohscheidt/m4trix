@@ -1,5 +1,6 @@
 import { AIMessage } from '@langchain/core/messages';
 import { describe, expect, it } from 'vitest';
+import { costOf } from './cost.js';
 import { readLangChainModelParams, readLlmOutput } from './llm-output.js';
 
 function aiMessage(usage: {
@@ -147,6 +148,120 @@ describe('readLlmOutput', () => {
     expect(readLlmOutput(message)).toEqual({
       tokens: { input: 9, output: 1 },
       model: 'claude-3-5-haiku',
+    });
+  });
+
+  it('merges Bedrock invoke cached tokens from response_metadata.usage into usage_metadata', () => {
+    const message = new AIMessage({
+      content: 'hi',
+      usage_metadata: { input_tokens: 4, output_tokens: 120, total_tokens: 124 },
+      response_metadata: {
+        modelId: 'us.anthropic.claude-sonnet-4-5-v1:0',
+        usage: {
+          inputTokens: 4,
+          outputTokens: 120,
+          totalTokens: 124,
+          cacheReadInputTokens: 9000,
+          cacheWriteInputTokens: 500,
+        },
+      },
+    });
+
+    const details = readLlmOutput(message);
+    expect(details).toEqual({
+      tokens: { input: 9504, output: 120, cached: 9000, cacheCreation: 500 },
+      model: 'us.anthropic.claude-sonnet-4-5-v1:0',
+    });
+    expect(details.tokens).toBeDefined();
+    if (details.tokens) {
+      expect(
+        costOf(details.tokens, { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }),
+      ).toBeCloseTo((4 * 3 + 9000 * 0.3 + 500 * 3.75 + 120 * 15) / 1_000_000);
+    }
+  });
+
+  it('merges Bedrock streaming cached tokens from response_metadata.metadata.usage', () => {
+    const message = new AIMessage({
+      content: 'hi',
+      usage_metadata: { input_tokens: 4, output_tokens: 80, total_tokens: 84 },
+      response_metadata: {
+        metadata: {
+          usage: {
+            inputTokens: 4,
+            outputTokens: 80,
+            cacheReadInputTokens: 6000,
+          },
+        },
+      },
+    });
+
+    expect(readLlmOutput(message)).toEqual({
+      tokens: { input: 6004, output: 80, cached: 6000 },
+    });
+  });
+
+  it('reads Bedrock usage from response_metadata when usage_metadata is absent', () => {
+    const message = new AIMessage({
+      content: 'hi',
+      response_metadata: {
+        metadata: {
+          usage: {
+            inputTokens: 10,
+            outputTokens: 25,
+            cacheReadInputTokens: 400,
+            cacheWriteInputTokens: 100,
+          },
+        },
+      },
+    });
+
+    expect(readLlmOutput(message)).toEqual({
+      tokens: { input: 510, output: 25, cached: 400, cacheCreation: 100 },
+    });
+  });
+
+  it('does not double-count Bedrock cache tokens when usage_metadata already includes them', () => {
+    const withDetails = new AIMessage({
+      content: 'hi',
+      usage_metadata: {
+        input_tokens: 9504,
+        output_tokens: 120,
+        total_tokens: 9624,
+        input_token_details: { cache_read: 9000, cache_creation: 500 },
+      },
+      response_metadata: {
+        usage: {
+          inputTokens: 4,
+          outputTokens: 120,
+          cacheReadInputTokens: 9000,
+          cacheWriteInputTokens: 500,
+        },
+      },
+    });
+    expect(readLlmOutput(withDetails).tokens).toEqual({
+      input: 9504,
+      output: 120,
+      cached: 9000,
+      cacheCreation: 500,
+    });
+
+    const summedWithoutDetails = new AIMessage({
+      content: 'hi',
+      usage_metadata: { input_tokens: 9504, output_tokens: 120, total_tokens: 9624 },
+      response_metadata: {
+        usage: {
+          inputTokens: 4,
+          outputTokens: 120,
+          cacheReadInputTokens: 9000,
+          cacheWriteInputTokens: 500,
+        },
+      },
+    });
+    expect(readLlmOutput(summedWithoutDetails).tokens).toEqual({
+      input: 9504,
+      output: 120,
+      cached: 9000,
+      cacheCreation: 500,
     });
   });
 

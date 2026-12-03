@@ -74,8 +74,13 @@ function readMessage(message: Json | undefined): LlmCallDetails | undefined {
   const responseMetadata = asRecord(fields.response_metadata);
   if (!usage && !responseMetadata) return undefined;
 
+  const usageTokens = usage ? readUsageMetadata(usage) : undefined;
+  const tokens = usageTokens
+    ? mergeBedrockCacheUsage(usageTokens, responseMetadata)
+    : readLegacyUsage(responseMetadata);
+
   return compact({
-    tokens: usage ? readUsageMetadata(usage) : readLegacyUsage(responseMetadata),
+    tokens,
     model:
       readString(responseMetadata?.model_name) ??
       readString(responseMetadata?.model) ??
@@ -120,12 +125,71 @@ function readLegacyUsage(llmOutput: Json | undefined): TraceTokens | undefined {
       }) as TraceTokens;
     }
   }
-  return readProviderUsage(llmOutput.usage);
+  return (
+    readProviderUsage(llmOutput.usage) ?? readProviderUsage(asRecord(llmOutput.metadata)?.usage)
+  );
 }
 
 /**
- * A provider's raw `usage` object. Anthropic reports cache reads and writes next to, not inside,
- * `input_tokens`; OpenAI's prompt totals already include cached tokens.
+ * `@langchain/aws` 1.3 builds `usage_metadata` from Bedrock's uncached `inputTokens` only;
+ * `cacheReadInputTokens` and `cacheWriteInputTokens` only appear under `response_metadata.usage`
+ * (invoke) or `response_metadata.metadata.usage` (streaming). Merge them in without double-counting
+ * if a newer integration already includes them in `usage_metadata`.
+ */
+function mergeBedrockCacheUsage(
+  base: TraceTokens,
+  responseMetadata: Json | undefined,
+): TraceTokens {
+  if (!responseMetadata || base.cached !== undefined || base.cacheCreation !== undefined) {
+    return base;
+  }
+  const bedrock =
+    readBedrockUsage(responseMetadata.usage) ??
+    readBedrockUsage(asRecord(responseMetadata.metadata)?.usage);
+  if (!bedrock || (bedrock.cached === undefined && bedrock.cacheCreation === undefined)) {
+    return base;
+  }
+  return compact({
+    ...base,
+    input: Math.max(base.input, bedrock.input),
+    cached: bedrock.cached,
+    cacheCreation: bedrock.cacheCreation,
+  }) as TraceTokens;
+}
+
+/**
+ * Bedrock Converse `usage`: `inputTokens` excludes `cacheReadInputTokens` and
+ * `cacheWriteInputTokens`, so total `input` is their sum.
+ */
+function readBedrockUsage(value: unknown): TraceTokens | undefined {
+  const usage = asRecord(value);
+  if (!usage) return undefined;
+
+  const input = readNumber(usage.inputTokens);
+  const output = readNumber(usage.outputTokens);
+  const cacheRead = readNumber(usage.cacheReadInputTokens);
+  const cacheWrite = readNumber(usage.cacheWriteInputTokens);
+  if (
+    input === undefined &&
+    output === undefined &&
+    cacheRead === undefined &&
+    cacheWrite === undefined
+  ) {
+    return undefined;
+  }
+
+  return compact({
+    input: (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0),
+    output: output ?? 0,
+    cached: cacheRead,
+    cacheCreation: cacheWrite,
+  }) as TraceTokens;
+}
+
+/**
+ * A provider's raw `usage` object. Anthropic and Bedrock report cache reads and writes next to,
+ * not inside, their uncached input token counts; OpenAI's prompt totals already include cached
+ * tokens.
  */
 function readProviderUsage(value: unknown): TraceTokens | undefined {
   const usage = asRecord(value);
@@ -142,6 +206,9 @@ function readProviderUsage(value: unknown): TraceTokens | undefined {
       cacheCreation: cacheWrite,
     }) as TraceTokens;
   }
+
+  const bedrock = readBedrockUsage(usage);
+  if (bedrock) return bedrock;
 
   const input = readNumber(usage.prompt_tokens) ?? readNumber(usage.input_tokens);
   const output = readNumber(usage.completion_tokens) ?? readNumber(usage.output_tokens);
