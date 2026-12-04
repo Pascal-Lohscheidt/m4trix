@@ -244,8 +244,8 @@ function Bento() {
             <Image
               src="/screens/trace-viewer-ai-profile.webp"
               alt="The New AI profile dialog in the trace viewer, sampling the current trace and sending it to the Claude API with a key held in browser memory."
-              width={2060}
-              height={1010}
+              width={2096}
+              height={1020}
               sizes="(min-width: 1024px) 720px, 100vw"
               className="block h-auto w-full"
             />
