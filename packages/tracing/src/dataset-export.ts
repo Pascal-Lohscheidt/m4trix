@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { matchesLabelFilter } from './labels.js';
 import type {
   ContentBlock,
   DocumentContentBlock,
@@ -9,7 +10,7 @@ import type {
   NeutralToolCall,
   NeutralToolSpec,
 } from './model-call.js';
-import type { TraceLabels } from './types.js';
+import type { LabelFilter, TraceLabels } from './types.js';
 
 export type DatasetExportFormat =
   | 'neutral-jsonl'
@@ -48,10 +49,23 @@ export class DatasetExportGuardError extends Error {
   }
 }
 
+/**
+ * Call-level filter applied by {@link filterModelCalls} and {@link exportDataset}, plus optional
+ * provenance-only keys recorded in the export manifest (`projectId`, `traceIds`, etc.).
+ */
+export type DatasetCallFilter = {
+  agent?: string | string[] | null;
+  runName?: string | string[];
+  tags?: string | string[];
+  metadata?: Record<string, string | number | boolean>;
+  labels?: LabelFilter;
+  [key: string]: unknown;
+};
+
 export type ExportDatasetOptions = {
   format: DatasetExportFormat;
-  /** Filter criteria recorded in the manifest for provenance. */
-  filter?: Record<string, unknown>;
+  /** Call-level filter criteria applied before eligibility guards and recorded in the manifest. */
+  filter?: DatasetCallFilter;
   /**
    * When `true`, ineligible calls are omitted and recorded in `manifest.skipped` instead of
    * throwing {@link DatasetExportGuardError}. Defaults to `false`.
@@ -69,13 +83,14 @@ export type ExportDatasetOptions = {
 export type ExportManifest = {
   exportedAt: string;
   format: DatasetExportFormat;
-  filter?: Record<string, unknown>;
+  filter?: DatasetCallFilter;
   recordCount: number;
   skippedCount: number;
   skipped: DatasetExportRejection[];
   traceIds: string[];
   runIds: string[];
   labelSnapshot: Record<string, TraceLabels>;
+  byAgent: Record<string, number>;
   sha256: string;
 };
 
@@ -110,6 +125,7 @@ export type DatasetOverview = {
   duplicateInputGroups: DuplicateInputGroup[];
   tokens: DatasetTokenTotals;
   byLabel: Record<string, Record<string, number>>;
+  byAgent: Record<string, number>;
 };
 
 const APPROVED_PII_VALUES = new Set(['freeOfPII', 'redacted']);
@@ -136,6 +152,67 @@ const MIME_TO_BEDROCK_DOC_FORMAT: Record<string, string> = {
 };
 
 /**
+ * Filters {@link ModelCall}s by recognized call-level predicates (`agent`, `runName`, `tags`,
+ * `metadata`, `metadata.<key>`, and `labels`), combining predicates with AND and ignoring
+ * provenance-only keys such as `projectId` or `traceIds`.
+ */
+export function filterModelCalls(
+  calls: readonly ModelCall[],
+  filter?: DatasetCallFilter,
+): ModelCall[] {
+  if (!filter) return [...calls];
+
+  const hasAgentFilter = filter.agent !== undefined;
+  const agentFilter = filter.agent;
+
+  const hasRunNameFilter = filter.runName !== undefined;
+  const runNameFilter = filter.runName;
+
+  const requiredTags = normalizeRequiredTags(filter.tags);
+  const metadataPredicates = collectMetadataPredicates(filter);
+  const labelFilter = isPlainRecord(filter.labels) ? (filter.labels as LabelFilter) : undefined;
+  const matchUnreviewedAsNullPii =
+    labelFilter !== undefined &&
+    Object.entries(labelFilter).some(([group, val]) => group.trim() === 'pii' && val === null);
+
+  return calls.filter((call) => {
+    if (hasAgentFilter && !matchesAgentFilter(call, agentFilter)) {
+      return false;
+    }
+
+    if (hasRunNameFilter && !matchesRunNameFilter(call, runNameFilter)) {
+      return false;
+    }
+
+    if (requiredTags !== undefined) {
+      const callTags = call.tags ?? [];
+      for (const tag of requiredTags) {
+        if (!callTags.includes(tag)) return false;
+      }
+    }
+
+    if (metadataPredicates.length > 0) {
+      const callMeta = call.metadata;
+      for (const [key, expected] of metadataPredicates) {
+        if (callMeta?.[key] !== expected) return false;
+      }
+    }
+
+    if (labelFilter !== undefined) {
+      const effectiveLabels =
+        matchUnreviewedAsNullPii && call.labels?.pii === 'unreviewed'
+          ? omitPiiLabel(call.labels)
+          : call.labels;
+      if (!matchesLabelFilter(effectiveLabels, labelFilter)) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+}
+
+/**
  * Exports curated {@link ModelCall}s to JSONL in one of the supported training formats, enforcing
  * hard PII, truncation, and correction guards and returning a verifiable provenance manifest.
  */
@@ -145,11 +222,12 @@ export function exportDataset(
 ): ExportDatasetResult {
   const { format, filter, skipIneligible = false, useCorrection = true } = options;
   const now = options.now ?? new Date();
+  const matchedCalls = filter ? filterModelCalls(calls, filter) : calls;
 
   const eligible: ModelCall[] = [];
   const rejections: DatasetExportRejection[] = [];
 
-  for (const call of calls) {
+  for (const call of matchedCalls) {
     const { reasons, details } = evaluateEligibility(call, format);
     if (reasons.length > 0) {
       rejections.push({
@@ -174,11 +252,15 @@ export function exportDataset(
   const traceIdSet = new Set<string>();
   const runIds: string[] = [];
   const labelSnapshot: Record<string, TraceLabels> = {};
+  const byAgent: Record<string, number> = {};
 
   for (const call of eligible) {
     traceIdSet.add(call.sourceTraceId);
     runIds.push(call.sourceRunId);
     labelSnapshot[call.sourceRunId] = cloneLabels(call.labels);
+    if (call.agent?.name) {
+      byAgent[call.agent.name] = (byAgent[call.agent.name] ?? 0) + 1;
+    }
   }
 
   const manifest: ExportManifest = {
@@ -191,6 +273,7 @@ export function exportDataset(
     traceIds: Array.from(traceIdSet),
     runIds,
     labelSnapshot,
+    byAgent,
     sha256,
   };
 
@@ -200,7 +283,7 @@ export function exportDataset(
 /**
  * Computes summary statistics across a collection of {@link ModelCall}s for curation review and
  * dataset planning: eligibility counts, truncation/correction totals, duplicate input groups,
- * token sums, and distributions by label group.
+ * token sums, and distributions by label group and agent.
  */
 export function computeDatasetOverview(calls: readonly ModelCall[]): DatasetOverview {
   let exportEligibleCalls = 0;
@@ -220,6 +303,7 @@ export function computeDatasetOverview(calls: readonly ModelCall[]): DatasetOver
   for (const group of STANDARD_OVERVIEW_LABEL_GROUPS) {
     byLabel[group] = {};
   }
+  const byAgent: Record<string, number> = {};
 
   const byInputHash = new Map<string, { runIds: string[]; traceIds: Set<string> }>();
 
@@ -233,6 +317,10 @@ export function computeDatasetOverview(calls: readonly ModelCall[]): DatasetOver
     tokens.cached += call.usage.cached ?? 0;
     tokens.cacheWrite += call.usage.cacheWrite ?? 0;
     tokens.reasoning += call.usage.reasoning ?? 0;
+
+    if (call.agent?.name) {
+      byAgent[call.agent.name] = (byAgent[call.agent.name] ?? 0) + 1;
+    }
 
     if (call.inputHash) {
       const existing = byInputHash.get(call.inputHash);
@@ -290,7 +378,72 @@ export function computeDatasetOverview(calls: readonly ModelCall[]): DatasetOver
     duplicateInputGroups,
     tokens,
     byLabel,
+    byAgent,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Call-level filtering helpers
+// ---------------------------------------------------------------------------
+
+function matchesAgentFilter(call: ModelCall, expected: DatasetCallFilter['agent']): boolean {
+  if (expected === null) return !call.agent;
+  if (typeof expected === 'string') return call.agent?.name === expected;
+  if (Array.isArray(expected)) {
+    return Boolean(call.agent && expected.includes(call.agent.name));
+  }
+  return true;
+}
+
+function matchesRunNameFilter(call: ModelCall, expected: DatasetCallFilter['runName']): boolean {
+  if (typeof expected === 'string') return call.runName === expected;
+  if (Array.isArray(expected)) return expected.includes(call.runName);
+  return true;
+}
+
+function normalizeRequiredTags(tags: DatasetCallFilter['tags']): string[] | undefined {
+  if (typeof tags === 'string') return [tags];
+  if (Array.isArray(tags)) {
+    return tags.filter((item): item is string => typeof item === 'string');
+  }
+  return undefined;
+}
+
+function isScalarMetadataValue(value: unknown): value is string | number | boolean {
+  return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+}
+
+function collectMetadataPredicates(
+  filter: DatasetCallFilter,
+): Array<[string, string | number | boolean]> {
+  const predicates: Array<[string, string | number | boolean]> = [];
+
+  if (isPlainRecord(filter.metadata)) {
+    for (const [key, value] of Object.entries(filter.metadata)) {
+      if (isScalarMetadataValue(value)) {
+        predicates.push([key, value]);
+      }
+    }
+  }
+
+  const prefix = 'metadata.';
+  for (const [key, value] of Object.entries(filter)) {
+    if (!key.startsWith(prefix) || key.length <= prefix.length) continue;
+    if (isScalarMetadataValue(value)) {
+      predicates.push([key.slice(prefix.length), value]);
+    }
+  }
+
+  return predicates;
+}
+
+function omitPiiLabel(labels: TraceLabels): TraceLabels {
+  const copy: TraceLabels = {};
+  for (const [key, value] of Object.entries(labels)) {
+    if (key === 'pii') continue;
+    copy[key] = value;
+  }
+  return copy;
 }
 
 // ---------------------------------------------------------------------------
@@ -930,9 +1083,14 @@ function toPreferenceRecord(call: ModelCall): Record<string, unknown> {
     chosen,
     rejected,
     metadata: {
+      runName: call.runName,
       model: call.model,
       provider: call.provider,
       labels: call.labels,
+      ...(call.agent ? { agent: call.agent } : {}),
+      ...(call.tags?.length ? { tags: call.tags } : {}),
+      ...(call.path?.length ? { path: call.path } : {}),
+      ...(call.metadata ? { runMetadata: call.metadata } : {}),
       ...(call.correction
         ? {
             correction: {

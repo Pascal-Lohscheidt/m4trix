@@ -107,7 +107,7 @@ function toSpan(trace: Trace, traceId: string, run: TraceRun): OtlpSpan {
       run.timeToFirstTokenMs === undefined ? undefined : run.timeToFirstTokenMs / 1000,
     'gen_ai.tool.name': run.type === 'tool' ? run.name : undefined,
     'gen_ai.tool.call.id': toolCallId,
-    'gen_ai.agent.name': run.type === 'agent' ? run.name : undefined,
+    'gen_ai.agent.name': run.type === 'agent' ? run.name : run.agent?.name,
     'gen_ai.workflow.name': operation?.name === 'invoke_workflow' ? run.name : undefined,
     'gen_ai.conversation.id': trace.sessionId,
     'user.id': isRoot ? trace.userId : undefined,

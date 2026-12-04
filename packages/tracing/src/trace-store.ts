@@ -48,6 +48,7 @@ export const RESERVED_CURATION_ANNOTATION_KEYS = [
 ] as const;
 
 const KEEP_TAG_CONCURRENCY = 16;
+const BULK_KEEP_CONCURRENCY = 8;
 
 export type TraceStoreOptions = {
   structureStoreAdapter: StructureStoreAdapter;
@@ -78,6 +79,13 @@ export type PutProjectTagGroupsInput = {
 
 export type SetTraceKeepInput = {
   traceId: string;
+  keep: boolean;
+  author?: string;
+  note?: string;
+};
+
+export type BulkSetTraceKeepInput = {
+  traceIds: string[];
   keep: boolean;
   author?: string;
   note?: string;
@@ -432,6 +440,45 @@ export class TraceStore {
     }
 
     return updated;
+  }
+
+  /**
+   * Pins or unpins multiple traces with bounded concurrency, deduplicating trimmed non-empty
+   * trace IDs while preserving input order.
+   */
+  async bulkSetTraceKeep(
+    input: BulkSetTraceKeepInput,
+  ): Promise<Array<{ traceId: string; keep: boolean | null }>> {
+    const seen = new Set<string>();
+    const traceIds: string[] = [];
+    for (const rawTraceId of input.traceIds) {
+      const traceId = rawTraceId.trim();
+      if (!traceId || seen.has(traceId)) continue;
+      seen.add(traceId);
+      traceIds.push(traceId);
+    }
+
+    if (traceIds.length === 0) return [];
+
+    const results = new Array<{ traceId: string; keep: boolean | null }>(traceIds.length);
+    await forEachConcurrently(
+      traceIds.map((traceId, index) => ({ traceId, index })),
+      BULK_KEEP_CONCURRENCY,
+      async ({ traceId, index }) => {
+        const updated = await this.setTraceKeep({
+          traceId,
+          keep: input.keep,
+          author: input.author,
+          note: input.note,
+        });
+        results[index] = {
+          traceId,
+          keep: updated ? Boolean(updated.keep) : null,
+        };
+      },
+    );
+
+    return results;
   }
 
   putJsonPayload(path: string, value: unknown): Promise<string> {

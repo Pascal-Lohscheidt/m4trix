@@ -202,6 +202,47 @@ describe('toOtlpSpans', () => {
     expect(rootSpan).toMatchObject({ traceId: 'a'.repeat(32), parentSpanId: 'b'.repeat(16) });
     expect(childSpan.traceId).toBe('a'.repeat(32));
   });
+
+  it('emits gen_ai.agent.name for both type: "agent" runs and child llm runs carrying run.agent', () => {
+    const agentTrace: TraceRecord = {
+      trace: { ...record.trace, traceId: 't-agent', rootRunId: 'root-a' },
+      runs: [
+        run({ traceId: 't-agent', runId: 'root-a', type: 'chain', name: 'workflow' }),
+        run({
+          traceId: 't-agent',
+          runId: 'agent-1',
+          parentRunId: 'root-a',
+          type: 'agent',
+          name: 'researcher',
+        }),
+        run({
+          traceId: 't-agent',
+          runId: 'llm-1',
+          parentRunId: 'agent-1',
+          type: 'llm',
+          name: 'researcher · gpt-4o',
+          model: 'gpt-4o',
+          agent: { name: 'researcher', runId: 'agent-1' },
+        }),
+        run({
+          traceId: 't-agent',
+          runId: 'llm-2',
+          parentRunId: 'root-a',
+          type: 'llm',
+          name: 'standalone-llm',
+          model: 'gpt-4o-mini',
+        }),
+      ],
+    };
+
+    const exported = toOtlpSpans(agentTrace);
+    const spanFor = (runId: string) => exported.find((span) => span.spanId === otelSpanId(runId));
+
+    expect(attributes(spanFor('agent-1'))['gen_ai.agent.name']).toBe('researcher');
+    expect(attributes(spanFor('llm-1'))['gen_ai.agent.name']).toBe('researcher');
+    expect(attributes(spanFor('llm-2'))['gen_ai.agent.name']).toBeUndefined();
+    expect(attributes(spanFor('root-a'))['gen_ai.agent.name']).toBeUndefined();
+  });
 });
 
 describe('toOtlpTraceRequest', () => {

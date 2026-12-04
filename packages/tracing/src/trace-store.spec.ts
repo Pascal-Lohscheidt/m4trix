@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { S3Client } from '@aws-sdk/client-s3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BUILTIN_PII_TAG_GROUP,
@@ -23,6 +24,10 @@ import {
   type TraceRun,
   TraceStore,
 } from './index.js';
+import {
+  S3_KEEP_TAG_KEY,
+  S3PayloadStoreAdapter,
+} from './storage-adapter/s3-payload-store-adapter.js';
 
 describe('TraceStore', () => {
   it('composes structure and payload adapters behind the public API', async () => {
@@ -640,6 +645,162 @@ describe('TraceStore', () => {
     await store.setTraceKeep({ traceId: 'trace-1', keep: false });
     expect(events[0]).toBe('structure:false');
     expect(taggedRefs.get(correction.outputRef)).toBe(false);
+  });
+
+  it('bulkSetTraceKeep pins/unpins traces, deduplicates trimmed IDs in order, propagates S3 m4trix-keep tags, and writes audit history', async () => {
+    const objects = new Map<string, Uint8Array>();
+    const tags = new Map<string, Array<{ Key: string; Value: string }>>();
+    const s3Client = {
+      send: vi.fn(
+        async (command: { constructor: { name: string }; input: Record<string, unknown> }) => {
+          const name = command.constructor.name;
+          const input = command.input;
+          if (name === 'PutObjectCommand') {
+            const key = input.Key as string;
+            const body = input.Body;
+            objects.set(
+              key,
+              body instanceof Buffer ? body : new TextEncoder().encode(String(body)),
+            );
+            if (typeof input.Tagging === 'string' && input.Tagging.length > 0) {
+              tags.set(
+                key,
+                [...new URLSearchParams(input.Tagging).entries()].map(([Key, Value]) => ({
+                  Key,
+                  Value,
+                })),
+              );
+            }
+            return {};
+          }
+          if (name === 'GetObjectCommand') {
+            const bytes = objects.get(input.Key as string);
+            return {
+              Body: {
+                transformToString: async () => new TextDecoder().decode(bytes),
+              },
+            };
+          }
+          if (name === 'GetObjectTaggingCommand') {
+            return {
+              TagSet: (tags.get(input.Key as string) ?? []).map((tag) => ({ ...tag })),
+            };
+          }
+          if (name === 'PutObjectTaggingCommand') {
+            const tagging = input.Tagging as { TagSet?: Array<{ Key: string; Value: string }> };
+            tags.set(input.Key as string, tagging.TagSet ?? []);
+            return {};
+          }
+          throw new Error(`Unexpected S3 command: ${name}`);
+        },
+      ),
+    } as unknown as S3Client;
+
+    const structureStoreAdapter = new MemoryStructureStoreAdapter();
+    const payloadStoreAdapter = new S3PayloadStoreAdapter({
+      bucket: 'trace-payloads',
+      client: s3Client,
+    });
+    const store = TraceStore.of({ structureStoreAdapter, payloadStoreAdapter });
+
+    const ref1 = await store.putJsonPayload('traces/t1/payloads/r1/input.json', { q: 'one' });
+    const ref2 = await store.putJsonPayload('traces/t2/payloads/r2/input.json', { q: 'two' });
+    await store.upsertTrace(makeTrace({ traceId: 't1', rootRunId: 'r1' }));
+    await store.upsertRun(makeRun({ traceId: 't1', runId: 'r1', inputRef: ref1 }));
+    await store.upsertTrace(makeTrace({ traceId: 't2', rootRunId: 'r2' }));
+    await store.upsertRun(makeRun({ traceId: 't2', runId: 'r2', inputRef: ref2 }));
+
+    const pinned = await store.bulkSetTraceKeep({
+      traceIds: ['  t1  ', '', '   ', 'missing', 't2', 't1'],
+      keep: true,
+      author: 'alice',
+      note: 'retain eval batch',
+    });
+
+    expect(pinned).toEqual([
+      { traceId: 't1', keep: true },
+      { traceId: 'missing', keep: null },
+      { traceId: 't2', keep: true },
+    ]);
+    expect(tags.get(ref1)).toEqual([{ Key: S3_KEEP_TAG_KEY, Value: 'true' }]);
+    expect(tags.get(ref2)).toEqual([{ Key: S3_KEEP_TAG_KEY, Value: 'true' }]);
+
+    for (const traceId of ['t1', 't2']) {
+      const history = readAnnotationHistory((await store.getTrace(traceId))?.trace.annotation);
+      expect(history).toEqual([
+        expect.objectContaining({
+          kind: 'keep',
+          target: 'keep',
+          oldValue: false,
+          newValue: true,
+          author: 'alice',
+          note: 'retain eval batch',
+        }),
+      ]);
+    }
+
+    const unpinned = await store.bulkSetTraceKeep({
+      traceIds: ['t2', 't1'],
+      keep: false,
+      author: 'bob',
+    });
+
+    expect(unpinned).toEqual([
+      { traceId: 't2', keep: false },
+      { traceId: 't1', keep: false },
+    ]);
+    expect(tags.get(ref1)).toEqual([{ Key: S3_KEEP_TAG_KEY, Value: 'false' }]);
+    expect(tags.get(ref2)).toEqual([{ Key: S3_KEEP_TAG_KEY, Value: 'false' }]);
+
+    const t1History = readAnnotationHistory((await store.getTrace('t1'))?.trace.annotation);
+    expect(t1History).toHaveLength(2);
+    expect(t1History).toContainEqual(
+      expect.objectContaining({
+        kind: 'keep',
+        target: 'keep',
+        oldValue: true,
+        newValue: false,
+        author: 'bob',
+      }),
+    );
+
+    // Empty / whitespace-only list returns immediately.
+    await expect(store.bulkSetTraceKeep({ traceIds: ['  ', ''], keep: true })).resolves.toEqual([]);
+  });
+
+  it('bounds bulkSetTraceKeep concurrency to 8 while preserving result order', async () => {
+    const structureStoreAdapter = new MemoryStructureStoreAdapter();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    structureStoreAdapter.setTraceKeep = vi.fn(async ({ traceId, keep }) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise((r) => setTimeout(r, 2));
+        const record = await structureStoreAdapter.getTrace(traceId);
+        if (!record) return null;
+        const next: Trace = { ...record.trace };
+        if (keep) next.keep = true;
+        else delete next.keep;
+        await structureStoreAdapter.upsertTrace(next);
+        return next;
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    const store = TraceStore.of({
+      structureStoreAdapter,
+      payloadStoreAdapter: new MemoryPayloadStoreAdapter(),
+    });
+    const traceIds = Array.from({ length: 20 }, (_, i) => `trace-${i}`);
+    for (const traceId of traceIds) {
+      await store.upsertTrace(makeTrace({ traceId }));
+    }
+
+    const results = await store.bulkSetTraceKeep({ traceIds, keep: true, author: 'alice' });
+    expect(maxInFlight).toBe(8);
+    expect(results).toEqual(traceIds.map((traceId) => ({ traceId, keep: true })));
   });
 });
 

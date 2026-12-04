@@ -4,6 +4,7 @@ import {
   computeDatasetOverview,
   DatasetExportGuardError,
   exportDataset,
+  filterModelCalls,
 } from './dataset-export.js';
 import type { ModelCall } from './model-call.js';
 
@@ -11,6 +12,7 @@ function makeCall(overrides: Partial<ModelCall> = {}): ModelCall {
   return {
     sourceTraceId: 'trace-1',
     sourceRunId: 'run-1',
+    runName: 'ChatBedrockConverse',
     model: 'claude-sonnet-4-5',
     provider: 'bedrock',
     params: { maxTokens: 1024, temperature: 0 },
@@ -484,6 +486,7 @@ describe('exportDataset formats & manifest', () => {
         stopReason: 'end_turn',
       },
       metadata: {
+        runName: 'ChatBedrockConverse',
         model: 'claude-sonnet-4-5',
         provider: 'bedrock',
         labels: call.labels,
@@ -688,6 +691,7 @@ describe('computeDatasetOverview', () => {
       duplicateInputGroups: [],
       tokens: { input: 0, output: 0, cached: 0, cacheWrite: 0, reasoning: 0, total: 0 },
       byLabel: { pii: {}, quality: {}, split: {}, task: {}, language: {} },
+      byAgent: {},
     });
   });
 
@@ -784,5 +788,212 @@ describe('computeDatasetOverview', () => {
       language: { en: 2, de: 1 },
       issue: { minor: 2, tone: 1 },
     });
+    expect(overview.byAgent).toEqual({});
+  });
+
+  it('aggregates byAgent counts across overview calls', () => {
+    const calls = [
+      makeCall({ sourceRunId: 'r-1', agent: { name: 'planner', runId: 'a-1' } }),
+      makeCall({ sourceRunId: 'r-2', agent: { name: 'planner', runId: 'a-2' } }),
+      makeCall({ sourceRunId: 'r-3', agent: { name: 'writer', runId: 'a-3' } }),
+      makeCall({ sourceRunId: 'r-4' }),
+    ];
+
+    const overview = computeDatasetOverview(calls);
+    expect(overview.byAgent).toEqual({ planner: 2, writer: 1 });
+  });
+});
+
+describe('filterModelCalls & agent-aware export', () => {
+  it('filters by agent, runName, tags, metadata, metadata.<key>, and labels while ignoring provenance keys', () => {
+    const plannerCall = makeCall({
+      sourceRunId: 'r-planner',
+      runName: 'planner · ChatBedrockConverse',
+      agent: { name: 'planner', runId: 'a-1' },
+      tags: ['prod', 'v2'],
+      metadata: { env: 'prod', step: 1, retry: false },
+      labels: { pii: 'freeOfPII', split: 'train', quality: 'gold' },
+    });
+    const writerCall = makeCall({
+      sourceRunId: 'r-writer',
+      runName: 'writer · ChatOpenAI',
+      agent: { name: 'writer', runId: 'a-2' },
+      tags: ['prod', 'draft'],
+      metadata: { env: 'prod', step: 2, retry: true },
+      labels: { pii: 'redacted', split: 'validation' },
+    });
+    const unassignedCall = makeCall({
+      sourceRunId: 'r-none',
+      runName: 'ChatOpenAI',
+      tags: ['staging'],
+      metadata: { env: 'staging' },
+      labels: { pii: 'unreviewed' },
+    });
+
+    const all = [plannerCall, writerCall, unassignedCall];
+
+    // agent: string, string[], null
+    expect(filterModelCalls(all, { agent: 'planner' }).map((c) => c.sourceRunId)).toEqual([
+      'r-planner',
+    ]);
+    expect(
+      filterModelCalls(all, { agent: ['planner', 'writer'] }).map((c) => c.sourceRunId),
+    ).toEqual(['r-planner', 'r-writer']);
+    expect(filterModelCalls(all, { agent: null }).map((c) => c.sourceRunId)).toEqual(['r-none']);
+
+    // runName: string, string[]
+    expect(
+      filterModelCalls(all, { runName: 'writer · ChatOpenAI' }).map((c) => c.sourceRunId),
+    ).toEqual(['r-writer']);
+    expect(
+      filterModelCalls(all, { runName: ['ChatOpenAI', 'planner · ChatBedrockConverse'] }).map(
+        (c) => c.sourceRunId,
+      ),
+    ).toEqual(['r-planner', 'r-none']);
+
+    // tags: string and string[] (every tag must be present)
+    expect(filterModelCalls(all, { tags: 'prod' }).map((c) => c.sourceRunId)).toEqual([
+      'r-planner',
+      'r-writer',
+    ]);
+    expect(filterModelCalls(all, { tags: ['prod', 'v2'] }).map((c) => c.sourceRunId)).toEqual([
+      'r-planner',
+    ]);
+
+    // metadata object and top-level metadata.<key>
+    expect(
+      filterModelCalls(all, { metadata: { env: 'prod', retry: true } }).map((c) => c.sourceRunId),
+    ).toEqual(['r-writer']);
+    expect(
+      filterModelCalls(all, { 'metadata.env': 'prod', 'metadata.step': 1 }).map(
+        (c) => c.sourceRunId,
+      ),
+    ).toEqual(['r-planner']);
+
+    // labels: regular and pii: null matching materialized 'unreviewed'
+    expect(
+      filterModelCalls(all, { labels: { split: 'train', quality: 'gold' } }).map(
+        (c) => c.sourceRunId,
+      ),
+    ).toEqual(['r-planner']);
+    expect(filterModelCalls(all, { labels: { pii: null } }).map((c) => c.sourceRunId)).toEqual([
+      'r-none',
+    ]);
+
+    // Provenance-only keys are ignored so existing callers pass through untouched.
+    expect(
+      filterModelCalls(all, {
+        projectId: 'proj-1',
+        traceIds: ['t-999'],
+        capped: true,
+        status: 'error',
+        hasTruncatedPayloads: false,
+        keep: true,
+        split: 'train',
+      }).map((c) => c.sourceRunId),
+    ).toEqual(['r-planner', 'r-writer', 'r-none']);
+  });
+
+  it('applies filter before eligibility guards so excluded calls do not throw or inflate skipped', () => {
+    const cleanPlanner = makeCall({
+      sourceTraceId: 't-1',
+      sourceRunId: 'r-planner-ok',
+      agent: { name: 'planner', runId: 'a-1' },
+      labels: { pii: 'freeOfPII' },
+    });
+    const unreviewedOther = makeCall({
+      sourceTraceId: 't-2',
+      sourceRunId: 'r-other-unrev',
+      agent: { name: 'critic', runId: 'a-2' },
+      truncated: true,
+      labels: { pii: 'unreviewed' },
+    });
+
+    const result = exportDataset([cleanPlanner, unreviewedOther], {
+      format: 'neutral-jsonl',
+      filter: { agent: 'planner', projectId: 'proj-1' },
+    });
+
+    expect(result.manifest.recordCount).toBe(1);
+    expect(result.manifest.skippedCount).toBe(0);
+    expect(result.manifest.skipped).toEqual([]);
+    expect(result.manifest.runIds).toEqual(['r-planner-ok']);
+    expect(result.manifest.byAgent).toEqual({ planner: 1 });
+    expect(result.manifest.filter).toEqual({ agent: 'planner', projectId: 'proj-1' });
+
+    // Filtering with labels: { pii: null } still selects unreviewed calls and triggers the guard.
+    expect(() =>
+      exportDataset([cleanPlanner, unreviewedOther], {
+        format: 'neutral-jsonl',
+        filter: { labels: { pii: null } },
+      }),
+    ).toThrow(DatasetExportGuardError);
+  });
+
+  it('preserves enriched fields in neutral-jsonl and preference-jsonl while keeping SFT formats strictly clean', () => {
+    const enrichedCall = makeCall({
+      sourceTraceId: 't-rich',
+      sourceRunId: 'r-rich',
+      runName: 'researcher · ChatBedrockConverse',
+      agent: { name: 'researcher', runId: 'a-res' },
+      tags: ['prod', 'agent-v2'],
+      path: ['POST /chat', 'researcher', 'call_model'],
+      metadata: { modelRole: 'planner', temperatureTag: 'low' },
+      correction: {
+        outputRef: 'corr-rich',
+        author: 'alice',
+        createdAt: '2026-04-01T00:00:00.000Z',
+        output: { text: 'Corrected answer.' },
+      },
+    });
+
+    // neutral-jsonl includes full ModelCall fields.
+    const neutral = exportDataset([enrichedCall], { format: 'neutral-jsonl' });
+    const neutralRecord = JSON.parse(neutral.jsonl) as ModelCall;
+    expect(neutralRecord.runName).toBe('researcher · ChatBedrockConverse');
+    expect(neutralRecord.agent).toEqual({ name: 'researcher', runId: 'a-res' });
+    expect(neutralRecord.tags).toEqual(['prod', 'agent-v2']);
+    expect(neutralRecord.path).toEqual(['POST /chat', 'researcher', 'call_model']);
+    expect(neutralRecord.metadata).toEqual({ modelRole: 'planner', temperatureTag: 'low' });
+    expect(neutral.manifest.byAgent).toEqual({ researcher: 1 });
+
+    // preference-jsonl places enrichment fields inside its metadata envelope.
+    const pref = exportDataset([enrichedCall], { format: 'preference-jsonl' });
+    const prefRecord = JSON.parse(pref.jsonl) as { metadata: Record<string, unknown> };
+    expect(prefRecord.metadata).toEqual({
+      runName: 'researcher · ChatBedrockConverse',
+      model: 'claude-sonnet-4-5',
+      provider: 'bedrock',
+      labels: enrichedCall.labels,
+      agent: { name: 'researcher', runId: 'a-res' },
+      tags: ['prod', 'agent-v2'],
+      path: ['POST /chat', 'researcher', 'call_model'],
+      runMetadata: { modelRole: 'planner', temperatureTag: 'low' },
+      correction: {
+        author: 'alice',
+        createdAt: '2026-04-01T00:00:00.000Z',
+      },
+    });
+
+    // SFT formats emit ZERO extra top-level keys and untouched messages.
+    const openaiRecord = JSON.parse(
+      exportDataset([enrichedCall], { format: 'openai-sft-jsonl' }).jsonl,
+    ) as Record<string, unknown>;
+    expect(Object.keys(openaiRecord).sort()).toEqual(['messages', 'tools']);
+
+    const anthropicRecord = JSON.parse(
+      exportDataset([enrichedCall], { format: 'anthropic-sft-jsonl' }).jsonl,
+    ) as Record<string, unknown>;
+    expect(Object.keys(anthropicRecord).sort()).toEqual(['messages', 'system', 'tools']);
+
+    const bedrockRecord = JSON.parse(
+      exportDataset([enrichedCall], { format: 'bedrock-sft-jsonl' }).jsonl,
+    ) as Record<string, unknown>;
+    expect(Object.keys(bedrockRecord).sort()).toEqual([
+      'messages',
+      'schemaVersion',
+      'system',
+      'toolConfig',
+    ]);
   });
 });

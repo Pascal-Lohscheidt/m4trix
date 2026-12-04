@@ -1,12 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  BUILTIN_PII_TAG_GROUP,
   isTruncatedPayload,
   type PayloadContext,
+  type ProjectTagGroupsConfig,
   parentBasedSampler,
   ratioSampler,
+  readAnnotationHistory,
+  readLabels,
+  type StructureStoreAdapter,
   Tracer,
   type TracerFailure,
   type TracerOptions,
+  tracerLabelHistoryId,
 } from './index.js';
 import {
   isPayloadBlobRef,
@@ -636,5 +642,208 @@ describe('Tracer cancelled runs', () => {
     expect(structure.run('child')).toMatchObject({ status: 'cancelled' });
     expect(structure.trace('root')).toMatchObject({ status: 'cancelled' });
     expect(structure.run('other')).toMatchObject({ status: 'error', error: { message: 'boom' } });
+  });
+});
+
+describe('Tracer record-time label validation', () => {
+  it('reports invalid pii synchronously at construction and startRun while keeping valid sibling labels', async () => {
+    const { tracer, structure, failures } = setup({
+      defaultLabels: { pii: 'not-a-pii-value', env: 'prod' },
+    });
+
+    // Synchronous error fired during Tracer.from(...) construction.
+    expect(failures).toEqual([
+      expect.objectContaining({
+        kind: 'label',
+        message: expect.stringContaining('pii'),
+      }),
+    ]);
+
+    const root = tracer.startRun({
+      runId: 'root-invalid',
+      type: 'chain',
+      name: 'request',
+      labels: { pii: 'invalid-again', source: 'web' },
+    });
+
+    // Synchronous error fired during startRun(...) with traceId & runId.
+    expect(failures).toHaveLength(2);
+    expect(failures[1]).toMatchObject({
+      kind: 'label',
+      traceId: 'root-invalid',
+      runId: 'root-invalid',
+    });
+
+    const child = tracer.startRun({
+      runId: 'child-invalid',
+      type: 'llm',
+      name: 'model',
+      parentRunId: root.runId,
+      labels: { pii: 'bogus', stage: 'draft' },
+    });
+    expect(failures).toHaveLength(3);
+    expect(failures[2]).toMatchObject({
+      kind: 'label',
+      traceId: 'root-invalid',
+      runId: 'child-invalid',
+    });
+
+    await child.end();
+    await root.end();
+    await tracer.flush();
+
+    expect(readLabels(structure.trace('root-invalid')?.annotation)).toEqual({
+      env: 'prod',
+      source: 'web',
+    });
+    expect(readLabels(structure.run('child-invalid')?.annotation)).toEqual({
+      stage: 'draft',
+    });
+  });
+
+  it('validates custom tag groups against the store on flush, coerces multiple: true, caches for 60s, and keeps labels when config is null', async () => {
+    vi.useFakeTimers();
+    const { tracer, structure, failures } = setup({ autoFlush: false });
+
+    const configs = new Map<string, ProjectTagGroupsConfig | null>([
+      [
+        'strict-proj',
+        {
+          schemaVersion: 1,
+          projectId: 'strict-proj',
+          version: 1,
+          updatedAt: '2026-01-01T00:00:00.000Z',
+          groups: [
+            BUILTIN_PII_TAG_GROUP,
+            { name: 'issue', values: ['tone', 'format'], multiple: true },
+            { name: 'split', values: ['train', 'eval'] },
+          ],
+        },
+      ],
+      ['open-proj', null],
+    ]);
+
+    const getProjectTagGroups = vi.fn(async (projectId: string) => configs.get(projectId) ?? null);
+    (structure as StructureStoreAdapter).getProjectTagGroups = getProjectTagGroups;
+
+    const r1 = tracer.startRun({
+      runId: 't-strict',
+      type: 'chain',
+      name: 'strict-root',
+      projectId: 'strict-proj',
+      labels: {
+        issue: 'tone', // coerced to ['tone'] because multiple: true
+        split: 'invalid-split', // dropped + reported
+        freeform: 'kept', // not defined in config -> kept
+      },
+    });
+    const c1 = tracer.startRun({
+      runId: 'c-strict',
+      type: 'llm',
+      name: 'strict-child',
+      parentRunId: r1.runId,
+      labels: {
+        issue: 'format',
+        split: 'bad-child-split',
+      },
+    });
+    await c1.end();
+    await r1.end();
+
+    const r2 = tracer.startRun({
+      runId: 't-open',
+      type: 'chain',
+      name: 'open-root',
+      projectId: 'open-proj',
+      labels: { split: 'anything-goes', issue: 'single-string' },
+    });
+    await r2.end();
+
+    await tracer.flush();
+
+    const strictTrace = structure.trace('t-strict');
+    expect(readLabels(strictTrace?.annotation)).toEqual({
+      issue: ['tone'],
+      freeform: 'kept',
+    });
+    // Rebuilt history keeps the original startTime and coerced value.
+    const strictHistory = readAnnotationHistory(strictTrace?.annotation);
+    expect(strictHistory).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: tracerLabelHistoryId('issue'),
+          newValue: ['tone'],
+          timestamp: strictTrace?.startTime,
+        }),
+      ]),
+    );
+
+    const strictChild = structure.run('c-strict');
+    expect(readLabels(strictChild?.annotation)).toEqual({
+      issue: ['format'],
+    });
+    expect(readAnnotationHistory(strictChild?.annotation)).toEqual([
+      expect.objectContaining({
+        id: tracerLabelHistoryId('issue'),
+        newValue: ['format'],
+        timestamp: strictChild?.startTime,
+      }),
+    ]);
+
+    // Project with null config keeps custom labels as-is.
+    expect(readLabels(structure.trace('t-open')?.annotation)).toEqual({
+      split: 'anything-goes',
+      issue: 'single-string',
+    });
+
+    // Two invalid split errors (trace + child) reported.
+    expect(failures.filter((f) => f.kind === 'label')).toHaveLength(2);
+    expect(getProjectTagGroups).toHaveBeenCalledTimes(2);
+
+    // Second trace within 60s reuses cached tag groups without hitting the store again.
+    const r3 = tracer.startRun({
+      runId: 't-cached',
+      type: 'chain',
+      name: 'cached-root',
+      projectId: 'strict-proj',
+      labels: { issue: 'tone' },
+    });
+    await r3.end();
+    await tracer.flush();
+    expect(getProjectTagGroups).toHaveBeenCalledTimes(2);
+    expect(readLabels(structure.trace('t-cached')?.annotation)).toEqual({ issue: ['tone'] });
+
+    // After 60s TTL expires, cache refreshes.
+    vi.advanceTimersByTime(60_001);
+    const r4 = tracer.startRun({
+      runId: 't-refreshed',
+      type: 'chain',
+      name: 'refreshed-root',
+      projectId: 'strict-proj',
+      labels: { issue: 'format' },
+    });
+    await r4.end();
+    await tracer.flush();
+    expect(getProjectTagGroups).toHaveBeenCalledTimes(3);
+  });
+
+  it('ignores getProjectTagGroups adapter errors during flush and keeps labels', async () => {
+    const { tracer, structure, failures } = setup({ autoFlush: false });
+    (structure as StructureStoreAdapter).getProjectTagGroups = vi.fn(async () => {
+      throw new Error('store hiccup');
+    });
+
+    const r = tracer.startRun({
+      runId: 't-err',
+      type: 'chain',
+      name: 'root',
+      projectId: 'proj-err',
+      labels: { custom: 'val' },
+    });
+    await r.end();
+    await expect(tracer.flush()).resolves.toBeUndefined();
+
+    expect(readLabels(structure.trace('t-err')?.annotation)).toEqual({ custom: 'val' });
+    expect(failures).toEqual([]);
   });
 });

@@ -4,6 +4,7 @@ import { type ExtractModelCallOptions, extractModelCall, type ModelCall } from '
 import { readScores, type ScoreInput, type TraceScore } from './scores.js';
 import type {
   BulkLabelInput,
+  BulkSetTraceKeepInput,
   GetPayloadOptions,
   PutProjectTagGroupsInput,
   SetTraceKeepInput,
@@ -131,6 +132,12 @@ export class TraceViewerApi {
 
   setTraceKeep(input: SetTraceKeepInput): Promise<Trace | null> {
     return this.traceStore.setTraceKeep(input);
+  }
+
+  bulkSetTraceKeep(
+    input: BulkSetTraceKeepInput,
+  ): Promise<Array<{ traceId: string; keep: boolean | null }>> {
+    return this.traceStore.bulkSetTraceKeep(input);
   }
 
   /**

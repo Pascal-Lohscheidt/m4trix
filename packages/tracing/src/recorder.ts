@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import {
+  type AgentCandidateRun,
+  isLangGraphGraphSerialized,
+  resolveAgentFromAncestors,
+} from './agent-context.js';
 import { addTokens, type CostCalculator } from './cost.js';
 import { toTraceError } from './error-info.js';
+import { DEFAULT_PROJECT_ID } from './labels.js';
 import { DEFAULT_MIN_PART_BYTES, extractPayloadBlobs } from './payload-blobs.js';
 import {
   DEFAULT_MAX_PAYLOAD_BYTES,
@@ -10,14 +16,20 @@ import {
   type PayloadRedactor,
   preparePayload,
 } from './payload-policy.js';
+import { buildRecordTimeAnnotation, sanitizeRecordTimeLabels } from './record-labels.js';
 import { alwaysSample, type Sampler } from './sampling.js';
 import { CURRENT_SCHEMA_VERSION, TRACING_WRITER } from './schema.js';
 import { formatTraceparent, otelSpanId, otelTraceId, parseTraceparent } from './trace-context.js';
 import type { TraceStore } from './trace-store.js';
 import type {
+  LabelValue,
   RemoteParent,
+  TagGroupDefinition,
   Trace,
+  TraceAgentRef,
+  TraceAnnotation,
   TraceEvent,
+  TraceLabels,
   TraceMetadata,
   TraceRun,
   TraceRunType,
@@ -32,6 +44,12 @@ export type RunNameContext = {
   tags?: string[];
   model?: string;
   provider?: string;
+  parent?: {
+    type: TraceRunType;
+    name: string;
+    metadata?: TraceMetadata;
+  };
+  agent?: TraceAgentRef;
 };
 
 /** Returns a custom display name for a run, or `undefined` to keep the default name. */
@@ -82,9 +100,21 @@ export type TracerOptions = {
    * 30 s). Defaults to `true`.
    */
   autoFlush?: boolean;
+  /**
+   * Record-time curation labels applied to every root trace recorded by this tracer.
+   * Individual root runs can override or suppress a key (with `null`, `''`, or `[]`).
+   */
+  defaultLabels?: TraceLabels;
 };
 
-export type TracerFailureKind = 'payload' | 'redact' | 'flush' | 'dropped' | 'hook' | 'internal';
+export type TracerFailureKind =
+  | 'payload'
+  | 'redact'
+  | 'flush'
+  | 'dropped'
+  | 'hook'
+  | 'label'
+  | 'internal';
 
 export type TracerFailure = {
   kind: TracerFailureKind;
@@ -128,6 +158,12 @@ export type StartRunInput = {
   userId?: string;
   /** Root runs only: W3C `traceparent` of an upstream caller this trace continues. */
   traceparent?: string;
+  /**
+   * Record-time curation labels. On root runs, merged with `TracerOptions.defaultLabels` (passing
+   * `null`, `''`, or `[]` suppresses a default key) and attached to `Trace.annotation`. On child
+   * runs, attached to `TraceRun.annotation`.
+   */
+  labels?: TraceLabels | Record<string, LabelValue | null | undefined>;
 };
 
 /** Options for {@link Tracer.close}. */
@@ -170,6 +206,8 @@ type RunState = {
   events: TraceEvent[];
   ended: boolean;
   firstTokenAtMs?: number;
+  isLangGraphGraph: boolean;
+  unvalidatedRecordTimeLabels?: TraceLabels;
 };
 
 type RootAttributes = {
@@ -184,6 +222,9 @@ type TraceState = {
   running: number;
   rootRunId?: string;
   root?: RootAttributes;
+  traceAnnotation?: TraceAnnotation;
+  traceLabelTimestamp?: string;
+  unvalidatedRecordTimeLabels?: TraceLabels;
   writtenBlobHashes: Set<string>;
 };
 
@@ -191,6 +232,7 @@ const DEFAULT_MAX_BUFFERED_RUNS = 10_000;
 const MIN_RETRY_DELAY_MS = 1_000;
 const MAX_RETRY_DELAY_MS = 30_000;
 const WARN_INTERVAL_MS = 60_000;
+const TAG_GROUPS_CACHE_TTL_MS = 60_000;
 const DEFAULT_MAX_EVENTS_PER_RUN = 1_000;
 const MAX_UNSAMPLED_RUNS = 100_000;
 const LIFTED_METADATA_KEYS = new Set(['projectId', 'sessionId', 'userId', 'traceparent']);
@@ -210,6 +252,10 @@ export class TraceRecorder {
   /** Runs of sampled-out traces, with the OpenTelemetry trace id they would have had. */
   private readonly unsampledRuns = new Map<string, string>();
   private readonly inFlight = new Set<Promise<void>>();
+  private readonly tagGroupsCache = new Map<
+    string,
+    { groups: readonly TagGroupDefinition[] | null; expiresAtMs: number }
+  >();
   private flushQueue: Promise<void> = Promise.resolve();
   private bufferedRuns = 0;
   private retryDelayMs = 0;
@@ -229,6 +275,7 @@ export class TraceRecorder {
   private readonly cost: CostCalculator | undefined;
   private readonly nameRun: RunNamer | undefined;
   private readonly autoFlush: boolean;
+  private readonly defaultLabels: TraceLabels | undefined;
   private readonly counters = {
     droppedTraces: 0,
     droppedRuns: 0,
@@ -256,6 +303,17 @@ export class TraceRecorder {
     this.cost = options.cost;
     this.nameRun = options.nameRun;
     this.autoFlush = options.autoFlush ?? true;
+
+    const sanitizedDefaults = sanitizeRecordTimeLabels(options.defaultLabels);
+    for (const err of sanitizedDefaults.errors) {
+      this.report({
+        kind: 'label',
+        message: `Dropped invalid default label "${err.group}": ${err.message}`,
+        error: err.error,
+      });
+    }
+    this.defaultLabels =
+      Object.keys(sanitizedDefaults.valid).length > 0 ? sanitizedDefaults.valid : undefined;
   }
 
   stats(): TracerStats {
@@ -442,13 +500,65 @@ export class TraceRecorder {
       state = { runs: new Map(), running: 0, writtenBlobHashes: new Set() };
       this.traces.set(traceId, state);
     }
+
+    const startedAtMs = Date.now();
+    const startTime = new Date(startedAtMs).toISOString();
+
+    let runAnnotation: TraceAnnotation | undefined;
+    let runUnvalidatedLabels: TraceLabels | undefined;
+
     if (root) {
       state.rootRunId = runId;
       state.root = root;
+      const mergedRootLabels = mergeRawLabels(this.defaultLabels, input.labels);
+      if (mergedRootLabels) {
+        const { valid, errors } = sanitizeRecordTimeLabels(mergedRootLabels);
+        for (const err of errors) {
+          this.report({
+            kind: 'label',
+            message: `Dropped invalid trace label "${err.group}": ${err.message}`,
+            error: err.error,
+            traceId,
+            runId,
+          });
+        }
+        const traceAnnotation = buildRecordTimeAnnotation(valid, startTime);
+        state.traceAnnotation = traceAnnotation;
+        state.traceLabelTimestamp = traceAnnotation ? startTime : undefined;
+        state.unvalidatedRecordTimeLabels = traceAnnotation ? valid : undefined;
+      }
+    } else if (input.labels !== undefined) {
+      const { valid, errors } = sanitizeRecordTimeLabels(input.labels);
+      for (const err of errors) {
+        this.report({
+          kind: 'label',
+          message: `Dropped invalid run label "${err.group}": ${err.message}`,
+          error: err.error,
+          traceId,
+          runId,
+        });
+      }
+      runAnnotation = buildRecordTimeAnnotation(valid, startTime);
+      runUnvalidatedLabels = runAnnotation ? valid : undefined;
     }
 
+    const isLangGraphGraph = isLangGraphGraphSerialized(input.extra);
+    const { parentSummary, ancestors } = this.collectLiveAncestors(runId, input.parentRunId);
     const tags = input.tags && input.tags.length > 0 ? [...input.tags] : undefined;
     const defaultName = input.name || input.type;
+    const agent = resolveAgentFromAncestors(
+      {
+        runId,
+        ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),
+        type: input.type,
+        name: defaultName,
+        ...(metadata ? { metadata } : {}),
+        ...(input.extra ? { extra: input.extra } : {}),
+        isLangGraphGraph,
+      },
+      ancestors,
+    );
+
     const name = this.resolveRunName(traceId, runId, {
       type: input.type,
       name: defaultName,
@@ -456,6 +566,8 @@ export class TraceRecorder {
       ...(tags ? { tags: [...tags] } : {}),
       ...(input.model ? { model: input.model } : {}),
       ...(input.provider ? { provider: input.provider } : {}),
+      ...(parentSummary ? { parent: parentSummary } : {}),
+      ...(agent ? { agent: { ...agent } } : {}),
     });
 
     const extra = this.redactExtra(traceId, runId, input.type, name, input.extra);
@@ -468,20 +580,24 @@ export class TraceRecorder {
       ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),
       type: input.type,
       name,
+      ...(agent ? { agent } : {}),
       status: 'running',
-      startTime: new Date().toISOString(),
+      startTime,
       ...(input.model ? { model: input.model } : {}),
       ...(input.provider ? { provider: input.provider } : {}),
       ...(tags ? { tags } : {}),
       ...(metadata ? { metadata } : {}),
+      ...(runAnnotation ? { annotation: runAnnotation } : {}),
       ...(extra ? { extra } : {}),
     };
     const runState: RunState = {
       run,
-      startedAtMs: Date.now(),
+      startedAtMs,
       started: done,
       events: [],
       ended: false,
+      isLangGraphGraph,
+      ...(runUnvalidatedLabels ? { unvalidatedRecordTimeLabels: runUnvalidatedLabels } : {}),
     };
     state.runs.set(runId, runState);
     state.running += 1;
@@ -574,6 +690,7 @@ export class TraceRecorder {
 
   private async flushPending(): Promise<void> {
     await Promise.all([...this.inFlight]);
+    await this.validatePendingLabels();
 
     const runs = [...this.pendingRuns.values()];
     const traceIds = [...this.dirtyTraceIds];
@@ -724,7 +841,171 @@ export class TraceRecorder {
       ...(hasTruncatedPayloads ? { hasTruncatedPayloads: true } : {}),
       ...(attributes.remoteParent ? { remoteParent: attributes.remoteParent } : {}),
       ...(root.metadata ? { metadata: root.metadata } : {}),
+      ...(state.traceAnnotation ? { annotation: state.traceAnnotation } : {}),
     };
+  }
+
+  /** Walks the in-memory `parentRunId` chain (`[parent, grandparent, ..., root]`, cycle-safe). */
+  private collectLiveAncestors(
+    runId: string,
+    parentRunId: string | undefined,
+  ): {
+    parentSummary: RunNameContext['parent'];
+    ancestors: AgentCandidateRun[];
+  } {
+    const ancestors: AgentCandidateRun[] = [];
+    let parentSummary: RunNameContext['parent'];
+    if (!parentRunId) return { parentSummary, ancestors };
+
+    const visited = new Set<string>([runId]);
+    let currentParentId: string | undefined = parentRunId;
+
+    while (currentParentId && !visited.has(currentParentId)) {
+      const parentRunState: RunState | undefined = this.locate(currentParentId)?.runState;
+      if (!parentRunState) break;
+      visited.add(currentParentId);
+      const parentRun: TraceRun = parentRunState.run;
+      if (!parentSummary) {
+        parentSummary = {
+          type: parentRun.type,
+          name: parentRun.name,
+          ...(parentRun.metadata ? { metadata: { ...parentRun.metadata } } : {}),
+        };
+      }
+      ancestors.push({
+        runId: parentRun.runId,
+        ...(parentRun.parentRunId ? { parentRunId: parentRun.parentRunId } : {}),
+        type: parentRun.type,
+        name: parentRun.name,
+        ...(parentRun.metadata ? { metadata: parentRun.metadata } : {}),
+        ...(parentRun.extra ? { extra: parentRun.extra } : {}),
+        isLangGraphGraph: parentRunState.isLangGraphGraph,
+        ...(parentRun.agent ? { agent: parentRun.agent } : {}),
+      });
+      currentParentId = parentRun.parentRunId;
+    }
+
+    return { parentSummary, ancestors };
+  }
+
+  /**
+   * Lazily validates pending record-time labels against store-configured project tag groups
+   * (coercing `multiple: true` strings into arrays and dropping disallowed custom values).
+   */
+  private async validatePendingLabels(): Promise<void> {
+    if (!this.traceStore.structureStoreAdapter.getProjectTagGroups) return;
+
+    const checkedProjects = new Set<string>();
+    const projectGroups = new Map<string, readonly TagGroupDefinition[] | null>();
+
+    for (;;) {
+      const projectsToFetch = new Set<string>();
+
+      for (const traceId of this.dirtyTraceIds) {
+        const state = this.traces.get(traceId);
+        if (!state?.unvalidatedRecordTimeLabels) continue;
+        const projectId = state.root?.projectId?.trim() || DEFAULT_PROJECT_ID;
+        if (!checkedProjects.has(projectId)) projectsToFetch.add(projectId);
+      }
+
+      for (const run of this.pendingRuns.values()) {
+        const located = this.locate(run.runId);
+        if (!located?.runState.unvalidatedRecordTimeLabels) continue;
+        const projectId = located.state.root?.projectId?.trim() || DEFAULT_PROJECT_ID;
+        if (!checkedProjects.has(projectId)) projectsToFetch.add(projectId);
+      }
+
+      if (projectsToFetch.size === 0) break;
+
+      await Promise.all(
+        [...projectsToFetch].map(async (projectId) => {
+          checkedProjects.add(projectId);
+          projectGroups.set(projectId, await this.resolveProjectTagGroups(projectId));
+        }),
+      );
+    }
+
+    if (projectGroups.size === 0) return;
+
+    for (const traceId of this.dirtyTraceIds) {
+      const state = this.traces.get(traceId);
+      if (!state?.unvalidatedRecordTimeLabels) continue;
+      const projectId = state.root?.projectId?.trim() || DEFAULT_PROJECT_ID;
+      const groups = projectGroups.get(projectId);
+      if (!groups) continue;
+
+      const { valid, errors } = sanitizeRecordTimeLabels(state.unvalidatedRecordTimeLabels, groups);
+      for (const err of errors) {
+        this.report({
+          kind: 'label',
+          message: `Dropped invalid trace label "${err.group}": ${err.message}`,
+          error: err.error,
+          traceId,
+          ...(state.rootRunId ? { runId: state.rootRunId } : {}),
+        });
+      }
+      state.traceAnnotation = state.traceLabelTimestamp
+        ? buildRecordTimeAnnotation(valid, state.traceLabelTimestamp)
+        : undefined;
+      state.unvalidatedRecordTimeLabels = undefined;
+    }
+
+    for (const runId of [...this.pendingRuns.keys()]) {
+      const located = this.locate(runId);
+      if (!located?.runState.unvalidatedRecordTimeLabels) continue;
+      const { state, runState } = located;
+      const projectId = state.root?.projectId?.trim() || DEFAULT_PROJECT_ID;
+      const groups = projectGroups.get(projectId);
+      if (!groups) continue;
+
+      const { valid, errors } = sanitizeRecordTimeLabels(
+        runState.unvalidatedRecordTimeLabels,
+        groups,
+      );
+      for (const err of errors) {
+        this.report({
+          kind: 'label',
+          message: `Dropped invalid run label "${err.group}": ${err.message}`,
+          error: err.error,
+          traceId: runState.run.traceId,
+          runId,
+        });
+      }
+      const nextAnnotation = buildRecordTimeAnnotation(valid, runState.run.startTime);
+      runState.unvalidatedRecordTimeLabels = undefined;
+
+      const { annotation: _previous, ...runWithoutAnnotation } = runState.run;
+      const updatedRun: TraceRun = nextAnnotation
+        ? { ...runWithoutAnnotation, annotation: nextAnnotation }
+        : runWithoutAnnotation;
+      runState.run = updatedRun;
+      this.pendingRuns.set(runId, updatedRun);
+    }
+  }
+
+  private async resolveProjectTagGroups(
+    projectId: string,
+  ): Promise<readonly TagGroupDefinition[] | null> {
+    const getter = this.traceStore.structureStoreAdapter.getProjectTagGroups;
+    if (!getter) return null;
+
+    const now = Date.now();
+    const cached = this.tagGroupsCache.get(projectId);
+    if (cached && now < cached.expiresAtMs) {
+      return cached.groups;
+    }
+
+    try {
+      const config = await getter.call(this.traceStore.structureStoreAdapter, projectId);
+      const groups = config ? config.groups : null;
+      this.tagGroupsCache.set(projectId, {
+        groups,
+        expiresAtMs: Date.now() + TAG_GROUPS_CACHE_TTL_MS,
+      });
+      return groups;
+    } catch {
+      return null;
+    }
   }
 
   /** Redacts `run.extra` before persisting to the structure store; drops it on error. */
@@ -971,6 +1252,27 @@ function toTraceMetadata(metadata: Record<string, unknown> | undefined): TraceMe
 
   if (entries.length === 0) return undefined;
   return Object.fromEntries(entries);
+}
+
+function mergeRawLabels(
+  defaults: TraceLabels | undefined,
+  overrides: TraceLabels | Record<string, LabelValue | null | undefined> | undefined,
+): Record<string, LabelValue | null | undefined> | undefined {
+  if (!defaults && !overrides) return undefined;
+  const merged: Record<string, LabelValue | null | undefined> = {};
+  if (defaults) {
+    for (const [key, value] of Object.entries(defaults)) {
+      merged[key] = value;
+    }
+  }
+  if (overrides && typeof overrides === 'object' && !Array.isArray(overrides)) {
+    for (const [rawKey, value] of Object.entries(overrides)) {
+      if (value === undefined) continue;
+      const key = rawKey.trim() || rawKey;
+      merged[key] = value;
+    }
+  }
+  return merged;
 }
 
 function payloadPath(run: TraceRun, kind: PayloadKind): string {

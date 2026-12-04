@@ -25,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   FsPayloadStoreAdapter,
   FsStructureStoreAdapter,
+  nameByAgent,
   otelSpanId,
   otelTraceId,
   priceTable,
@@ -334,6 +335,121 @@ describe('Tracer with LangChain and LangGraph', () => {
         spanId: otelSpanId(callRemoteNode.runId),
         sampled: true,
       });
+    }
+  });
+
+  it('detects agent context across named LangGraph graphs, mounted subgraphs, and metadata.agent inheritance', async () => {
+    const tracer = Tracer.from(traceStore, {
+      nameRun: nameByAgent(),
+    });
+    const model = new ScriptedChatModel('Analysis complete');
+
+    // 1. Named graph (`CompiledStateGraph` with `name` / `runName`)
+    const namedGraph = new StateGraph(MessagesAnnotation)
+      .addNode('think', async (state) => {
+        const reply = await model.invoke(state.messages);
+        return { messages: [reply] };
+      })
+      .addEdge(START, 'think')
+      .addEdge('think', END)
+      .compile({ name: 'researcher' });
+
+    await namedGraph.invoke(
+      { messages: [new HumanMessage('Research quantum dots')] },
+      { callbacks: [tracer], metadata: { projectId: 'agent-test' } },
+    );
+
+    // 2. Nested unnamed subgraph ('LangGraph') mounted on a named node ('analyst')
+    const unnamedSubgraph = new StateGraph(MessagesAnnotation)
+      .addNode('call_model', async (state) => {
+        const reply = await model.invoke(state.messages);
+        return { messages: [reply] };
+      })
+      .addEdge(START, 'call_model')
+      .addEdge('call_model', END)
+      .compile();
+
+    const parentGraph = new StateGraph(MessagesAnnotation)
+      .addNode('triage', async (state) => {
+        const reply = await model.invoke(state.messages);
+        return { messages: [reply] };
+      })
+      .addNode('analyst', unnamedSubgraph)
+      .addEdge(START, 'triage')
+      .addEdge('triage', 'analyst')
+      .addEdge('analyst', END)
+      .compile({ name: 'orchestrator' });
+
+    await parentGraph.invoke(
+      { messages: [new HumanMessage('Analyze Q4 metrics')] },
+      { callbacks: [tracer], metadata: { projectId: 'agent-test' } },
+    );
+
+    // 3. Explicit `metadata.agent` inheritance overriding graph name
+    const metadataGraph = new StateGraph(MessagesAnnotation)
+      .addNode('step', async (state) => {
+        const reply = await model.invoke(state.messages);
+        return { messages: [reply] };
+      })
+      .addEdge(START, 'step')
+      .addEdge('step', END)
+      .compile({ name: 'some_graph' });
+
+    await metadataGraph.invoke(
+      { messages: [new HumanMessage('Review PR')] },
+      {
+        callbacks: [tracer],
+        metadata: { projectId: 'agent-test', agent: 'reviewer' },
+      },
+    );
+
+    await tracer.flush();
+
+    const { traces } = await api.listTraces({ projectId: 'agent-test' });
+    expect(traces).toHaveLength(3);
+
+    // Verify named graph
+    const researcherTrace = traces.find((t) => t.name === 'researcher');
+    expect(researcherTrace).toBeDefined();
+    if (researcherTrace) {
+      const record = await api.getTrace(researcherTrace.traceId);
+      const chatRun = record?.runs.find((r) => r.type === 'chat_model');
+      expect(chatRun?.agent).toEqual({
+        name: 'researcher',
+        runId: researcherTrace.rootRunId,
+      });
+      expect(chatRun?.name).toBe('researcher · ScriptedChatModel');
+    }
+
+    // Verify nested subgraph mounted on named node ('analyst') vs outer graph ('orchestrator')
+    const orchestratorTrace = traces.find((t) => t.name === 'orchestrator');
+    expect(orchestratorTrace).toBeDefined();
+    if (orchestratorTrace) {
+      const record = await api.getTrace(orchestratorTrace.traceId);
+      const chatRuns = (record?.runs ?? []).filter((r) => r.type === 'chat_model');
+      expect(chatRuns).toHaveLength(2);
+      const triageChat = chatRuns.find((r) => r.agent?.name === 'orchestrator');
+      const analystChat = chatRuns.find((r) => r.agent?.name === 'analyst');
+      expect(triageChat).toBeDefined();
+      expect(triageChat?.name).toBe('orchestrator · ScriptedChatModel');
+      expect(analystChat).toBeDefined();
+      expect(analystChat?.name).toBe('analyst · ScriptedChatModel');
+
+      const calls = await api.getModelCallsForTrace(orchestratorTrace.traceId);
+      expect(calls.map((c) => c.agent?.name).sort()).toEqual(['analyst', 'orchestrator']);
+    }
+
+    // Verify explicit `metadata.agent` inheritance
+    const reviewerTrace = traces.find((t) => t.name === 'some_graph');
+    expect(reviewerTrace).toBeDefined();
+    if (reviewerTrace) {
+      const record = await api.getTrace(reviewerTrace.traceId);
+      const chatRun = record?.runs.find((r) => r.type === 'chat_model');
+      expect(chatRun?.agent).toEqual({
+        name: 'reviewer',
+        runId: reviewerTrace.rootRunId,
+      });
+      expect(chatRun?.name).toBe('reviewer · ScriptedChatModel');
     }
   });
 });

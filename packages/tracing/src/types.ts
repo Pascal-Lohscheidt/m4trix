@@ -105,6 +105,12 @@ export type ProjectTagGroupsConfig = {
   groups: TagGroupDefinition[];
 };
 
+/** Identifies the owning agent span for a run (e.g. a sub-agent or LangGraph graph). */
+export type TraceAgentRef = {
+  name: string;
+  runId: string;
+};
+
 export type TraceRun = {
   schemaVersion: 1;
   /** Package and version that wrote this run (e.g. `@m4trix/tracing@0.12.2`); for debugging only. */
@@ -114,6 +120,8 @@ export type TraceRun = {
   parentRunId?: string;
   type: TraceRunType;
   name: string;
+  /** Owning agent context resolved from ancestor spans or explicit metadata. */
+  agent?: TraceAgentRef;
   status: TraceStatus;
   startTime: string;
   endTime?: string;

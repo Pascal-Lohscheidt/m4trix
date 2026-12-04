@@ -1,6 +1,17 @@
 import { AIMessage } from '@langchain/core/messages';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { priceTable, Tracer, type TracerFailure, type TracerOptions } from './index.js';
+import {
+  nameByAgent,
+  priceTable,
+  type RunNameContext,
+  readAnnotationHistory,
+  readLabels,
+  TRACER_LABEL_AUTHOR,
+  Tracer,
+  type TracerFailure,
+  type TracerOptions,
+  tracerLabelHistoryId,
+} from './index.js';
 import { recordingTraceStore } from './testing/recording-stores.js';
 
 function setup(options: TracerOptions = {}) {
@@ -405,5 +416,147 @@ describe('Tracer run API', () => {
     });
     expect(structure.trace(agent.runId)).toMatchObject({ runCount: 3 });
     expect(tracer.stats()).toEqual(child.stats());
+  });
+
+  it('attaches merged defaultLabels + root labels only to Trace.annotation, suppresses defaults with null/""/[], and puts child labels on TraceRun.annotation', async () => {
+    const { tracer, structure } = setup({
+      defaultLabels: { env: 'prod', source: 'api', team: 'core', tags: ['v1'] },
+    });
+
+    const root = tracer.startRun({
+      runId: 'root-labels',
+      type: 'chain',
+      name: 'request',
+      labels: {
+        pii: 'containsPII',
+        source: null,
+        team: '',
+        tags: [],
+        tier: 'gold',
+      },
+    });
+    const child = tracer.startRun({
+      runId: 'child-labels',
+      type: 'llm',
+      name: 'ChatOpenAI',
+      parentRunId: root.runId,
+      labels: { pii: 'redacted', noteGroup: 'child-only' },
+    });
+    await child.end();
+    await root.end();
+    await tracer.flush();
+
+    const trace = structure.trace('root-labels');
+    const rootRun = structure.run('root-labels');
+    const childRun = structure.run('child-labels');
+
+    expect(readLabels(trace?.annotation)).toEqual({
+      env: 'prod',
+      pii: 'containsPII',
+      tier: 'gold',
+    });
+    expect(readAnnotationHistory(trace?.annotation)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: tracerLabelHistoryId('env'),
+          author: TRACER_LABEL_AUTHOR,
+          target: 'labels.env',
+          newValue: 'prod',
+          timestamp: rootRun?.startTime,
+        }),
+        expect.objectContaining({
+          id: tracerLabelHistoryId('pii'),
+          author: TRACER_LABEL_AUTHOR,
+          target: 'labels.pii',
+          newValue: 'containsPII',
+          timestamp: rootRun?.startTime,
+        }),
+      ]),
+    );
+    // Root labels must NOT be duplicated onto rootRun.annotation.
+    expect(rootRun?.annotation).toBeUndefined();
+
+    // Child labels land on TraceRun.annotation and do NOT inherit tracer defaultLabels.
+    expect(readLabels(childRun?.annotation)).toEqual({
+      pii: 'redacted',
+      noteGroup: 'child-only',
+    });
+    expect(readAnnotationHistory(childRun?.annotation)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: tracerLabelHistoryId('pii'),
+          author: TRACER_LABEL_AUTHOR,
+          newValue: 'redacted',
+          timestamp: childRun?.startTime,
+        }),
+      ]),
+    );
+  });
+
+  it('passes parent and agent into RunNameContext, persists run.agent, and formats names via nameByAgent({ fallback })', async () => {
+    const seenContexts: RunNameContext[] = [];
+    const namer = nameByAgent({
+      fallback: (run) =>
+        run.type === 'chat_model' && typeof run.metadata?.modelRole === 'string'
+          ? `${run.metadata.modelRole} (${run.model ?? run.name})`
+          : undefined,
+    });
+    const { tracer, structure } = setup({
+      // Redact strips serialized extra completely; agent detection must still work because
+      // isLangGraphGraph is computed before redactExtra runs.
+      redact: (payload, ctx) => (ctx.kind === 'extra' ? {} : payload),
+      nameRun: (ctx) => {
+        seenContexts.push(ctx);
+        return namer(ctx);
+      },
+    });
+
+    const graph = tracer.startRun({
+      runId: 'graph-1',
+      type: 'chain',
+      name: 'researcher',
+      metadata: { scope: 'top' },
+      extra: { serialized: { id: ['langgraph', 'graph', 'state', 'CompiledStateGraph'] } },
+    });
+    const node = tracer.startRun({
+      runId: 'node-1',
+      type: 'chain',
+      name: 'synthesize',
+      parentRunId: graph.runId,
+      metadata: { langgraph_node: 'synthesize' },
+    });
+    const model = tracer.startRun({
+      runId: 'llm-1',
+      type: 'chat_model',
+      name: 'ChatOpenAI',
+      parentRunId: node.runId,
+      model: 'gpt-4o',
+      metadata: { modelRole: 'planner' },
+    });
+    const tool = tracer.startRun({
+      runId: 'tool-1',
+      type: 'tool',
+      name: 'web_search',
+      parentRunId: node.runId,
+    });
+    await tool.end();
+    await model.end();
+    await node.end();
+    await graph.end();
+    await tracer.flush();
+
+    expect(structure.run('graph-1')?.extra).toBeUndefined();
+    expect(structure.run('llm-1')?.name).toBe('researcher · planner (gpt-4o)');
+    expect(structure.run('llm-1')?.agent).toEqual({ name: 'researcher', runId: 'graph-1' });
+    expect(structure.run('tool-1')?.name).toBe('web_search');
+    expect(structure.run('tool-1')?.agent).toEqual({ name: 'researcher', runId: 'graph-1' });
+
+    const modelCtx = seenContexts.find((ctx) => ctx.type === 'chat_model');
+    expect(modelCtx?.parent).toEqual({
+      type: 'chain',
+      name: 'synthesize',
+      metadata: { langgraph_node: 'synthesize' },
+    });
+    expect(modelCtx?.agent).toEqual({ name: 'researcher', runId: 'graph-1' });
   });
 });

@@ -19,6 +19,18 @@ describe('package entry points', () => {
   it('loads the root entry without the AWS SDK', () => {
     expect(root.Tracer).toBeDefined();
     expect(root.FsStructureStoreAdapter).toBeDefined();
+    expect(root.nameByAgent).toBeTypeOf('function');
+    expect(root.resolveAgentFromAncestors).toBeTypeOf('function');
+    expect(root.inferAgentFromRuns).toBeTypeOf('function');
+    expect(root.buildRunPath).toBeTypeOf('function');
+    expect(root.isLangGraphGraphSerialized).toBeTypeOf('function');
+    expect(root.filterModelCalls).toBeTypeOf('function');
+    expect(root.sanitizeRecordTimeLabels).toBeTypeOf('function');
+    expect(root.buildRecordTimeAnnotation).toBeTypeOf('function');
+    expect(root.extractRecordTimeAnnotation).toBeTypeOf('function');
+    expect(root.mergeRecordTimeLabelsIfAbsent).toBeTypeOf('function');
+    expect(root.TRACER_LABEL_AUTHOR).toBe('tracer');
+    expect(root.tracerLabelHistoryId('pii')).toBe('tracer:label:pii');
     expect(root).not.toHaveProperty('DynamoStructureStoreAdapter');
     expect(root).not.toHaveProperty('S3PayloadStoreAdapter');
   });

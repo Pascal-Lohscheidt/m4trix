@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toLangGraph } from './adapters/langgraph.js';
 import {
+  DatasetExportGuardError,
+  exportDataset,
   FsPayloadStoreAdapter,
   FsStructureStoreAdapter,
   Tracer,
@@ -372,6 +374,81 @@ describe('Tracer.flush', () => {
       status: 'success',
       annotation: { note: 'slow' },
     });
+  });
+
+  it('lets a human trace-level freeOfPII unblock export while child containsPII still blocks export', async () => {
+    const traceStore = fsTraceStore(root);
+    const tracer = Tracer.from(traceStore, {
+      defaultLabels: { pii: 'containsPII', source: 'prod' },
+    });
+    const api = TraceViewerApi.from(traceStore);
+
+    // Trace 1: trace-level record-time containsPII, clean child LLM run.
+    const t1 = tracer.startRun({ runId: 't-unblock', type: 'chain', name: 'pipeline' });
+    const llm1 = tracer.startRun({
+      runId: 'llm-unblock',
+      type: 'chat_model',
+      name: 'ChatOpenAI',
+      parentRunId: t1.runId,
+      model: 'gpt-4o-mini',
+      provider: 'openai',
+      input: [[{ role: 'user', content: 'Hello' }]],
+    });
+    await llm1.end({
+      output: { generations: [[{ text: 'Hi!' }]] },
+      tokens: { input: 5, output: 2 },
+    });
+    await t1.end();
+
+    // Trace 2: trace-level record-time containsPII AND child LLM run also marked containsPII.
+    const t2 = tracer.startRun({ runId: 't-child-pii', type: 'chain', name: 'pipeline' });
+    const llm2 = tracer.startRun({
+      runId: 'llm-child-pii',
+      type: 'chat_model',
+      name: 'ChatOpenAI',
+      parentRunId: t2.runId,
+      model: 'gpt-4o-mini',
+      provider: 'openai',
+      labels: { pii: 'containsPII' },
+      input: [[{ role: 'user', content: 'My SSN is 123-45-6789' }]],
+    });
+    await llm2.end({
+      output: { generations: [[{ text: 'Noted' }]] },
+      tokens: { input: 8, output: 2 },
+    });
+    await t2.end();
+    await tracer.flush();
+
+    // Before human review, both traces are blocked from export.
+    const calls1Before = await api.getModelCallsForTrace('t-unblock');
+    expect(() => exportDataset(calls1Before, { format: 'openai-sft-jsonl' })).toThrow(
+      DatasetExportGuardError,
+    );
+
+    // Human reviews both traces at trace-level as freeOfPII.
+    await traceStore.label({
+      traceId: 't-unblock',
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'reviewer@example.com',
+    });
+    await traceStore.label({
+      traceId: 't-child-pii',
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'reviewer@example.com',
+    });
+
+    // Trace 1 is now unblocked (because root record-time pii was ONLY on Trace.annotation).
+    const calls1After = await api.getModelCallsForTrace('t-unblock');
+    const exported = exportDataset(calls1After, { format: 'openai-sft-jsonl' });
+    expect(exported.manifest.recordCount).toBe(1);
+
+    // Trace 2 is STILL blocked because child run's stricter containsPII wins over trace freeOfPII.
+    const calls2After = await api.getModelCallsForTrace('t-child-pii');
+    expect(() => exportDataset(calls2After, { format: 'openai-sft-jsonl' })).toThrow(
+      DatasetExportGuardError,
+    );
   });
 });
 

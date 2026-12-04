@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { buildRunPath, inferAgentFromRuns } from './agent-context.js';
 import { isPlainObject } from './annotation-merge.js';
 import { effectiveRunLabels } from './labels.js';
 import { readLangChainModelParams, readLlmOutput } from './llm-output.js';
@@ -12,9 +13,11 @@ import {
 import { isTruncatedPayload } from './payload-policy.js';
 import type {
   PayloadStoreAdapter,
+  TraceAgentRef,
   TraceAnnotation,
   TraceError,
   TraceLabels,
+  TraceMetadata,
   TraceRecord,
   TraceRun,
   TraceStatus,
@@ -148,6 +151,7 @@ export type ModelCallUsage = {
 export type ModelCall = {
   sourceTraceId: string;
   sourceRunId: string;
+  runName: string;
   model: string;
   provider: string;
   params: ModelCallParams;
@@ -161,6 +165,10 @@ export type ModelCall = {
   inputHash: string;
   truncated: boolean;
   labels: TraceLabels;
+  metadata?: TraceMetadata;
+  tags?: string[];
+  agent?: TraceAgentRef;
+  path?: string[];
   correction?: ModelCallCorrection;
   toolResults: JoinedToolResult[];
 };
@@ -350,9 +358,18 @@ export async function extractModelCall(
     traceId,
   );
 
+  const metadata =
+    run.metadata && Object.keys(run.metadata).length > 0 ? { ...run.metadata } : undefined;
+  const tags = run.tags && run.tags.length > 0 ? [...run.tags] : undefined;
+  const agent = run.agent
+    ? { name: run.agent.name, runId: run.agent.runId }
+    : inferAgentFromRuns(record.runs, run);
+  const path = buildRunPath(record.runs, run);
+
   return {
     sourceTraceId: record.trace.traceId,
     sourceRunId: run.runId,
+    runName: run.name,
     model,
     provider,
     params,
@@ -366,6 +383,10 @@ export async function extractModelCall(
     inputHash,
     truncated,
     labels,
+    ...(metadata !== undefined ? { metadata } : {}),
+    ...(tags !== undefined ? { tags } : {}),
+    ...(agent !== undefined ? { agent } : {}),
+    ...(path !== undefined ? { path } : {}),
     ...(correction !== undefined ? { correction } : {}),
     toolResults,
   };

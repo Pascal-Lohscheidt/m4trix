@@ -5,6 +5,18 @@ export {
   traceparentFromConfig,
 } from './adapters/langgraph.js';
 export { type M4trixTracerOptions, toM4trixTracer } from './adapters/m4trix-tracer.js';
+export {
+  type AgentCandidateRun,
+  type AgentRunNameContext,
+  buildRunPath,
+  GENERIC_GRAPH_NAMES,
+  inferAgentFromRuns,
+  isLangGraphGraphSerialized,
+  LANGGRAPH_PLUMBING_REGEX,
+  type NameByAgentOptions,
+  nameByAgent,
+  resolveAgentFromAncestors,
+} from './agent-context.js';
 export { isPlainObject, mergeTraceAnnotation } from './annotation-merge.js';
 export {
   type AnnotationHistoryEntry,
@@ -36,6 +48,7 @@ export {
 } from './cost.js';
 export {
   computeDatasetOverview,
+  type DatasetCallFilter,
   type DatasetExportFormat,
   DatasetExportGuardError,
   type DatasetExportRejection,
@@ -47,6 +60,7 @@ export {
   type ExportDatasetResult,
   type ExportManifest,
   exportDataset,
+  filterModelCalls,
 } from './dataset-export.js';
 export { toTraceError } from './error-info.js';
 export {
@@ -114,6 +128,16 @@ export {
   type PayloadRedactor,
   type TruncatedPayload,
 } from './payload-policy.js';
+export {
+  buildRecordTimeAnnotation,
+  extractRecordTimeAnnotation,
+  mergeRecordTimeLabelsIfAbsent,
+  type RecordTimeLabelError,
+  type SanitizeRecordTimeLabelsResult,
+  sanitizeRecordTimeLabels,
+  TRACER_LABEL_AUTHOR,
+  tracerLabelHistoryId,
+} from './record-labels.js';
 export type {
   CloseTracerOptions,
   EndRunInput,
@@ -177,6 +201,7 @@ export {
 } from './trace-context.js';
 export {
   type BulkLabelInput,
+  type BulkSetTraceKeepInput,
   type GetPayloadOptions,
   type PutProjectTagGroupsInput,
   RESERVED_CURATION_ANNOTATION_KEYS,
@@ -200,6 +225,7 @@ export type {
   StructureStoreAdapter,
   TagGroupDefinition,
   Trace,
+  TraceAgentRef,
   TraceAnnotation,
   TraceError,
   TraceEvent,

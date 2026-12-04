@@ -7,6 +7,7 @@ import {
   FsPayloadStoreAdapter,
   FsStructureStoreAdapter,
   type PayloadStoreAdapter,
+  readAnnotationHistory,
   type StructureStoreAdapter,
   type Trace,
   type TraceRun,
@@ -257,6 +258,39 @@ describe('TraceViewerApi', () => {
 
       const kept = await api.setTraceKeep({ traceId: 'trace-1', keep: true, author: 'bob' });
       expect(kept?.keep).toBe(true);
+
+      await expect(
+        api.bulkSetTraceKeep({
+          traceIds: ['trace-2', 'missing', 'trace-2'],
+          keep: true,
+          author: 'carol',
+          note: 'bulk pin',
+        }),
+      ).resolves.toEqual([
+        { traceId: 'trace-2', keep: true },
+        { traceId: 'missing', keep: null },
+      ]);
+      const bulkPinnedTrace2 = await api.getTrace('trace-2');
+      expect(bulkPinnedTrace2?.trace.keep).toBe(true);
+      expect(readAnnotationHistory(bulkPinnedTrace2?.trace.annotation)).toContainEqual(
+        expect.objectContaining({
+          kind: 'keep',
+          target: 'keep',
+          oldValue: false,
+          newValue: true,
+          author: 'carol',
+          note: 'bulk pin',
+        }),
+      );
+
+      await expect(
+        api.bulkSetTraceKeep({
+          traceIds: ['trace-2'],
+          keep: false,
+          author: 'carol',
+        }),
+      ).resolves.toEqual([{ traceId: 'trace-2', keep: false }]);
+      expect((await api.getTrace('trace-2'))?.trace.keep).toBeUndefined();
 
       // Non-LLM runs and missing traces/runs return null / [].
       await expect(api.getModelCall('missing', 'llm-1')).resolves.toBeNull();

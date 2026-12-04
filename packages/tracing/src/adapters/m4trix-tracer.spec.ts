@@ -7,7 +7,14 @@ import {
 } from '@m4trix/core/matrix';
 import { Effect, Schema as S } from 'effect';
 import { describe, expect, it } from 'vitest';
-import { type TraceEvent, Tracer, type TracerOptions } from '../index.js';
+import {
+  readAnnotationHistory,
+  readLabels,
+  TRACER_LABEL_AUTHOR,
+  type TraceEvent,
+  Tracer,
+  type TracerOptions,
+} from '../index.js';
 import { recordingTraceStore } from '../testing/recording-stores.js';
 import { toM4trixTracer } from './m4trix-tracer.js';
 
@@ -251,6 +258,57 @@ describe('toM4trixTracer', () => {
     });
 
     expect(structure.trace('run-1')).toMatchObject({ status: 'error' });
+  });
+
+  it('forwards record-time labels to the root trace and populates run.agent on model runs inside agents', async () => {
+    const { tracer, structure } = setup();
+    const network = toM4trixTracer(tracer, {
+      name: 'support-network',
+      projectId: 'support',
+      labels: { pii: 'containsPII', source: 'network' },
+    });
+
+    await network.onRunStart({ runId: 'run-1', contextId: 'ctx-1' });
+    const scope = await network.onAgentInvokeStart({
+      agentId: 'planner',
+      channel: 'main',
+      trigger: trigger('run-1'),
+    });
+    const llm = scope.startRun('llm', 'gpt-4o', { message: 'hello' });
+    await llm.end(
+      new AIMessage({
+        content: 'hi',
+        usage_metadata: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+      }),
+    );
+    await network.onAgentInvokeEnd(scope);
+    await network.onRunEnd({ runId: 'run-1', contextId: 'ctx-1' });
+
+    const trace = structure.trace('run-1');
+    expect(readLabels(trace?.annotation)).toEqual({ pii: 'containsPII', source: 'network' });
+    const history = readAnnotationHistory(trace?.annotation);
+    expect(history).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          target: 'labels.pii',
+          newValue: 'containsPII',
+          author: TRACER_LABEL_AUTHOR,
+        }),
+        expect.objectContaining({
+          target: 'labels.source',
+          newValue: 'network',
+          author: TRACER_LABEL_AUTHOR,
+        }),
+      ]),
+    );
+    // Record-time root labels are attached only to Trace.annotation, never duplicated on rootRun.
+    expect(structure.run('run-1')?.annotation).toBeUndefined();
+
+    // Model runs inside `type: 'agent'` automatically inherit `run.agent`.
+    expect(structure.run(llm.runId)?.agent).toEqual({
+      name: 'planner',
+      runId: scope.runId,
+    });
   });
 });
 

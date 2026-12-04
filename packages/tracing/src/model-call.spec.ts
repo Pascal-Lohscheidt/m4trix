@@ -987,4 +987,117 @@ describe('extractModelCall', () => {
     const callB = await extractModelCall(recordB, 'run-llm-2', storeB);
     expect(callA.inputHash).toBe(callB.inputHash);
   });
+
+  it('populates runName, cloned metadata, cloned tags, persisted agent, and ancestor path', async () => {
+    const store = createPayloadStore({
+      'in-1': [{ role: 'user', content: 'Summarize' }],
+      'out-1': { role: 'assistant', content: 'Summary.' },
+    });
+
+    const sourceMeta = { modelRole: 'summarizer', step: 2, cached: false };
+    const sourceTags = ['prod', 'v2'];
+    const sourceAgent = { name: 'researcher', runId: 'run-agent' };
+
+    const record: TraceRecord = {
+      trace: makeTrace(),
+      runs: [
+        makeRun({ runId: 'run-root', parentRunId: undefined, type: 'chain', name: 'POST /chat' }),
+        makeRun({
+          runId: 'run-agent',
+          parentRunId: 'run-root',
+          type: 'agent',
+          name: 'other-name',
+        }),
+        makeRun({
+          runId: 'run-llm',
+          parentRunId: 'run-agent',
+          type: 'chat_model',
+          name: 'researcher · ChatBedrockConverse',
+          metadata: sourceMeta,
+          tags: sourceTags,
+          agent: sourceAgent,
+          inputRef: 'in-1',
+          outputRef: 'out-1',
+        }),
+      ],
+    };
+
+    const call = await extractModelCall(record, 'run-llm', store);
+
+    expect(call.runName).toBe('researcher · ChatBedrockConverse');
+    expect(call.metadata).toEqual({ modelRole: 'summarizer', step: 2, cached: false });
+    expect(call.metadata).not.toBe(sourceMeta);
+    expect(call.tags).toEqual(['prod', 'v2']);
+    expect(call.tags).not.toBe(sourceTags);
+    // Persisted run.agent takes precedence over ancestor inference.
+    expect(call.agent).toEqual({ name: 'researcher', runId: 'run-agent' });
+    expect(call.agent).not.toBe(sourceAgent);
+    expect(call.path).toEqual(['POST /chat', 'other-name']);
+  });
+
+  it('falls back to inferAgentFromRuns for historical traces and omits empty metadata/tags/path', async () => {
+    const store = createPayloadStore({
+      'in-1': [{ role: 'user', content: 'Plan' }],
+      'out-1': { role: 'assistant', content: 'Step 1.' },
+    });
+
+    const historicalRecord: TraceRecord = {
+      trace: makeTrace(),
+      runs: [
+        makeRun({
+          runId: 'run-graph',
+          parentRunId: undefined,
+          type: 'chain',
+          name: 'planner_graph',
+        }),
+        makeRun({
+          runId: 'run-node',
+          parentRunId: 'run-graph',
+          type: 'chain',
+          name: 'plan_step',
+          metadata: {
+            langgraph_step: 1,
+            langgraph_node: 'plan_step',
+            langgraph_checkpoint_ns: 'plan_step:abc',
+          },
+        }),
+        makeRun({
+          runId: 'run-llm',
+          parentRunId: 'run-node',
+          type: 'chat_model',
+          name: 'ChatOpenAI',
+          metadata: {},
+          tags: [],
+          inputRef: 'in-1',
+          outputRef: 'out-1',
+        }),
+      ],
+    };
+
+    const historicalCall = await extractModelCall(historicalRecord, 'run-llm', store);
+    expect(historicalCall.runName).toBe('ChatOpenAI');
+    expect(historicalCall.agent).toEqual({ name: 'planner_graph', runId: 'run-graph' });
+    expect(historicalCall.path).toEqual(['planner_graph', 'plan_step']);
+    expect('metadata' in historicalCall).toBe(false);
+    expect('tags' in historicalCall).toBe(false);
+
+    // Root-level LLM run has no path and no agent.
+    const rootLlmRecord: TraceRecord = {
+      trace: makeTrace({ rootRunId: 'run-llm' }),
+      runs: [
+        makeRun({
+          runId: 'run-llm',
+          parentRunId: undefined,
+          type: 'chat_model',
+          name: 'ChatOpenAI',
+          inputRef: 'in-1',
+          outputRef: 'out-1',
+        }),
+      ],
+    };
+    const rootCall = await extractModelCall(rootLlmRecord, 'run-llm', store);
+    expect(rootCall.runName).toBe('ChatOpenAI');
+    expect('agent' in rootCall).toBe(false);
+    expect('path' in rootCall).toBe(false);
+  });
 });

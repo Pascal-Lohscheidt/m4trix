@@ -9,7 +9,7 @@ import type {
 import { readLlmOutput } from '../llm-output.js';
 import type { EndRunInput } from '../recorder.js';
 import type { Tracer } from '../tracer.js';
-import type { TraceTokens } from '../types.js';
+import type { LabelValue, TraceLabels, TraceTokens } from '../types.js';
 
 export type M4trixTracerOptions = {
   /** Name of each network run's root run. Defaults to `agent-network`. */
@@ -17,6 +17,8 @@ export type M4trixTracerOptions = {
   projectId?: string;
   /** Record published events on the network run. Defaults to `true`. */
   captureEvents?: boolean;
+  /** Record-time labels applied to each network run's root trace. */
+  labels?: TraceLabels | Record<string, LabelValue | null | undefined>;
 };
 
 /**
@@ -34,6 +36,7 @@ export function toM4trixTracer(tracer: Tracer, options: M4trixTracerOptions = {}
         name: options.name ?? 'agent-network',
         sessionId: contextId,
         ...(options.projectId ? { projectId: options.projectId } : {}),
+        ...(options.labels ? { labels: options.labels } : {}),
       });
     },
     onRunEnd: async ({ runId }, error, endOptions) => {
