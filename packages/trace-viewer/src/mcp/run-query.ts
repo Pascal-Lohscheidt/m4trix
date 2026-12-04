@@ -1,10 +1,12 @@
 import {
   effectiveRunLabels,
+  inferAgentFromRuns,
   type LabelFilter,
   matchesLabelFilter,
   readLabels,
   type Trace,
   type TraceAnnotation,
+  type TraceRun,
 } from '@m4trix/tracing';
 import { isRunTruncated, type RunTreeNode } from './trace-access';
 
@@ -12,6 +14,8 @@ export type RunFilter = {
   type?: string[];
   /** Case-insensitive regex against run names. */
   name?: string;
+  /** Owning agent name (case-insensitive exact match after trimming). */
+  agent?: string;
   status?: Trace['status'];
   /** Case-insensitive substring of the run error message. */
   errorContains?: string;
@@ -36,9 +40,18 @@ export function runMatchesFilter(
   filter: RunFilter,
   namePattern: RegExp | null,
   traceAnnotation?: TraceAnnotation,
+  runs?: readonly TraceRun[],
 ): boolean {
   if (filter.type?.length && !filter.type.includes(run.type)) return false;
   if (namePattern && !namePattern.test(run.name)) return false;
+  const wantedAgent = filter.agent?.trim().toLowerCase();
+  if (wantedAgent) {
+    const resolvedAgent =
+      run.agent?.name ??
+      (run.type === 'agent' ? run.name : undefined) ??
+      (runs ? inferAgentFromRuns(runs, run)?.name : undefined);
+    if (!resolvedAgent || resolvedAgent.trim().toLowerCase() !== wantedAgent) return false;
+  }
   if (filter.status && run.status !== filter.status) return false;
   if (filter.errorContains) {
     const message = run.error?.message.toLowerCase() ?? '';

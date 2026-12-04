@@ -46,6 +46,7 @@ export function TraceViewerPage(): ReactNode {
 
   const {
     traces,
+    hasMoreTraces,
     skippedIncompatibleCount,
     listErr,
     filters,
@@ -166,6 +167,7 @@ export function TraceViewerPage(): ReactNode {
                   <TraceSidebar
                     traces={filteredTraces}
                     allTraceCount={traces.length}
+                    hasMoreTraces={hasMoreTraces}
                     skippedIncompatibleCount={skippedIncompatibleCount}
                     selectedTraceId={traceId}
                     filters={filters}

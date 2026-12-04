@@ -2,10 +2,12 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import {
   type CorrectedToolCall,
+  type DatasetCallFilter,
   type DatasetExportFormat,
   DatasetExportGuardError,
   effectiveRunLabels,
   exportDataset,
+  inferAgentFromRuns,
   type LabelFilter,
   type LabelValue,
   type ModelCall,
@@ -189,6 +191,9 @@ export type ExportDatasetToolInput = {
   traceIds?: string[];
   projectId?: string;
   labels?: LabelFilter;
+  agent?: string | string[];
+  runName?: string | string[];
+  tags?: string | string[];
   limit?: number;
   format: DatasetExportFormat;
   useCorrection?: boolean;
@@ -348,7 +353,9 @@ export class TraceTools {
       const forest = buildRunForest(record);
       const lines: string[] = [];
       walkForest(forest, (node) => {
-        if (!runMatchesFilter(node, input, namePattern, record.trace.annotation)) return;
+        if (!runMatchesFilter(node, input, namePattern, record.trace.annotation, record.runs)) {
+          return;
+        }
         total += 1;
         if (shown >= limit) return;
         shown += 1;
@@ -380,6 +387,7 @@ export class TraceTools {
     const labels = effectiveRunLabels(record.trace.annotation, run.annotation);
     const correction = readCorrection(run.annotation);
     const history = readAnnotationHistory(run.annotation);
+    const agent = run.agent ?? inferAgentFromRuns(record.runs, run);
     const truncatedParts = [
       run.truncated?.input ? 'input' : '',
       run.truncated?.output ? 'output' : '',
@@ -390,6 +398,7 @@ export class TraceTools {
       formatRunLabel(run, { errorChars: 0 }),
       `runId: ${run.runId}`,
       `traceId: ${run.traceId}`,
+      agent ? `Agent: ${agent.name} (${agent.runId})` : '',
       `path: ${runAncestry(forest, run.runId)
         .map((ancestor) => ancestor.name)
         .join(' › ')}`,
@@ -749,12 +758,18 @@ export class TraceTools {
       );
     }
     const labelsText = formatLabels(call.labels);
+    const metadataText = formatMetadata(call.metadata, 50);
     const summary = [
       `model_call ${call.provider ? `${call.provider}/` : ''}${call.model || '(unknown model)'} [${shortId(call.sourceRunId)}]${call.truncated ? '  [truncated]' : ''}`,
       `traceId: ${call.sourceTraceId}  runId: ${call.sourceRunId}`,
+      call.runName ? `runName: ${call.runName}` : '',
+      call.agent ? `agent: ${call.agent.name} (${call.agent.runId})` : '',
+      call.path?.length ? `path: ${call.path.join(' › ')}` : '',
       `systemPromptHash: ${call.systemPromptHash}  inputHash: ${call.inputHash}`,
       `messages: ${call.messages.length}  tools: ${call.tools.length}  toolResults: ${call.toolResults.length}  usage: ${call.usage.input}/${call.usage.output}`,
+      call.tags?.length ? `tags: ${call.tags.join(', ')}` : '',
       labelsText ? `labels: ${labelsText}` : '',
+      metadataText ? `metadata: ${metadataText}` : '',
       call.correction
         ? `correction: by ${call.correction.author} at ${call.correction.createdAt} (${call.correction.outputRef})`
         : '',
@@ -802,12 +817,17 @@ export class TraceTools {
       calls.push(...traceCalls);
     }
 
-    const filter = input.traceIds?.length
-      ? { traceIds }
-      : {
-          ...(input.projectId ? { projectId: input.projectId } : {}),
-          ...(input.labels ? { labels: input.labels } : {}),
-        };
+    const filter: DatasetCallFilter = {
+      ...(input.traceIds?.length
+        ? { traceIds }
+        : {
+            ...(input.projectId ? { projectId: input.projectId } : {}),
+          }),
+      ...(input.labels ? { labels: input.labels } : {}),
+      ...(input.agent !== undefined ? { agent: input.agent } : {}),
+      ...(input.runName !== undefined ? { runName: input.runName } : {}),
+      ...(input.tags !== undefined ? { tags: input.tags } : {}),
+    };
 
     let result: ReturnType<typeof exportDataset>;
     try {
@@ -834,9 +854,13 @@ export class TraceTools {
     }
 
     const { manifest } = result;
+    const byAgentEntries = Object.entries(manifest.byAgent).sort(([a], [b]) => a.localeCompare(b));
     const header = [
       `Exported ${plural(manifest.recordCount, 'record')} (${manifest.format}) from ${plural(manifest.traceIds.length, 'trace')}${manifest.skippedCount > 0 ? `, skipped ${manifest.skippedCount}` : ''}`,
       `exportedAt: ${manifest.exportedAt}  sha256: ${manifest.sha256}`,
+      ...(byAgentEntries.length > 0
+        ? [`byAgent: ${byAgentEntries.map(([name, count]) => `${name}=${count}`).join(', ')}`]
+        : []),
     ];
     if (manifest.skipped.length > 0) {
       header.push(

@@ -11,12 +11,22 @@ import {
   ListChecksIcon,
   LockSimpleIcon,
   PlusIcon,
+  RobotIcon,
   ShieldWarningIcon,
   TagIcon,
   TrashIcon,
   WarningIcon,
+  XIcon,
 } from '@phosphor-icons/react';
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  type FormEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { client } from '../api/client';
 import {
   BUILTIN_PII_GROUP_NAME,
@@ -232,6 +242,9 @@ export function DatasetWorkspace({
   onOpenInTraces,
 }: DatasetWorkspaceProps): ReactNode {
   const [scope, setScope] = useState<ScopeMode>('filtered');
+  const [selectedAgent, setSelectedAgent] = useState<string>('');
+  const [customAgentInput, setCustomAgentInput] = useState<string>('');
+  const [knownAgents, setKnownAgents] = useState<Record<string, number>>({});
   const [format, setFormat] = useState<DatasetExportFormat>('openai-sft-jsonl');
   const [useCorrection, setUseCorrection] = useState(true);
   const [inlineMedia, setInlineMedia] = useState(false);
@@ -241,6 +254,7 @@ export function DatasetWorkspace({
   const [overview, setOverview] = useState<DatasetOverview | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(false);
   const [overviewErr, setOverviewErr] = useState<string | null>(null);
+  const overviewRequestIdRef = useRef(0);
 
   const [exporting, setExporting] = useState(false);
   const [exportErr, setExportErr] = useState<string | null>(null);
@@ -270,6 +284,7 @@ export function DatasetWorkspace({
   );
 
   const loadOverview = useCallback(async () => {
+    const requestId = ++overviewRequestIdRef.current;
     if (!scopeQuery) {
       setOverview({
         totalCalls: 0,
@@ -280,22 +295,37 @@ export function DatasetWorkspace({
         duplicateInputGroups: [],
         tokens: { input: 0, output: 0, cached: 0, cacheWrite: 0, reasoning: 0, total: 0 },
         byLabel: {},
+        byAgent: {},
       });
+      setKnownAgents({});
       setOverviewErr(null);
+      setLoadingOverview(false);
       return;
     }
 
     setLoadingOverview(true);
     setOverviewErr(null);
     try {
-      const res = await client.traces.datasetOverview.query(scopeQuery);
+      const res = await client.traces.datasetOverview.query({
+        ...scopeQuery,
+        ...(selectedAgent ? { agent: selectedAgent } : {}),
+      });
+      if (requestId !== overviewRequestIdRef.current) return;
       setOverview(res);
+      if (!selectedAgent) {
+        setKnownAgents(res.byAgent);
+      } else {
+        setKnownAgents((prev) => ({ ...prev, ...res.byAgent }));
+      }
     } catch (e) {
+      if (requestId !== overviewRequestIdRef.current) return;
       setOverviewErr(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoadingOverview(false);
+      if (requestId === overviewRequestIdRef.current) {
+        setLoadingOverview(false);
+      }
     }
-  }, [scopeQuery]);
+  }, [scopeQuery, selectedAgent]);
 
   useEffect(() => {
     void loadOverview();
@@ -310,6 +340,7 @@ export function DatasetWorkspace({
     try {
       const res = await client.traces.exportDataset.mutate({
         ...scopeQuery,
+        ...(selectedAgent ? { agent: selectedAgent } : {}),
         format,
         useCorrection,
         skipIneligible,
@@ -323,7 +354,30 @@ export function DatasetWorkspace({
     } finally {
       setExporting(false);
     }
-  }, [format, inlineMedia, scopeQuery, skipIneligible, useCorrection]);
+  }, [format, inlineMedia, scopeQuery, selectedAgent, skipIneligible, useCorrection]);
+
+  const handleSelectAgent = useCallback((agentName: string) => {
+    const trimmed = agentName.trim();
+    setSelectedAgent(trimmed);
+    setCustomAgentInput('');
+  }, []);
+
+  const handleToggleAgent = useCallback((agentName: string) => {
+    setSelectedAgent((prev) => (prev === agentName ? '' : agentName));
+    setCustomAgentInput('');
+  }, []);
+
+  const handleCustomAgentSubmit = useCallback(
+    (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      const trimmed = customAgentInput.trim();
+      setSelectedAgent(trimmed);
+      if (!trimmed) {
+        setCustomAgentInput('');
+      }
+    },
+    [customAgentInput],
+  );
 
   const handleCopySha = useCallback(() => {
     if (!result) return;
@@ -371,6 +425,21 @@ export function DatasetWorkspace({
       .map((name) => ({ name, counts: overview.byLabel[name] ?? {} }))
       .filter((entry) => Object.keys(entry.counts).length > 0);
   }, [overview]);
+
+  const knownAgentEntries = useMemo(
+    () => Object.entries(knownAgents).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
+    [knownAgents],
+  );
+
+  const overviewAgentEntries = useMemo(
+    () =>
+      overview
+        ? Object.entries(overview.byAgent).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        : [],
+    [overview],
+  );
+
+  const hasCustomSelectedAgent = Boolean(selectedAgent && !(selectedAgent in knownAgents));
 
   const structuredReasonSet = useMemo(() => {
     if (!exportRejections) return null;
@@ -460,6 +529,108 @@ export function DatasetWorkspace({
               );
             })}
           </fieldset>
+        </section>
+
+        {/* Agent filter */}
+        <section className="space-y-2 border-t border-[var(--border-muted)] pt-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+              <RobotIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5 text-indigo-400" />
+              Agent filter
+            </h2>
+            {selectedAgent ? (
+              <button
+                type="button"
+                onClick={() => handleSelectAgent('')}
+                className="inline-flex items-center gap-0.5 text-[10px] font-medium text-indigo-300 transition-colors hover:text-indigo-200"
+              >
+                <XIcon aria-hidden="true" weight="bold" className="h-2.5 w-2.5" />
+                Clear
+              </button>
+            ) : knownAgentEntries.length > 0 ? (
+              <span className="font-mono text-[10px] text-zinc-500 tabular-nums">
+                {knownAgentEntries.length} {knownAgentEntries.length === 1 ? 'agent' : 'agents'}
+              </span>
+            ) : null}
+          </div>
+
+          <fieldset className="m-0 flex flex-wrap gap-1.5 border-0 p-0">
+            <legend className="sr-only">Filter by agent</legend>
+            <button
+              type="button"
+              aria-pressed={!selectedAgent}
+              onClick={() => handleSelectAgent('')}
+              className={cx(
+                'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors',
+                !selectedAgent
+                  ? 'border-indigo-400/45 bg-indigo-500/15 text-indigo-50'
+                  : 'border-[var(--border-subtle)] bg-[var(--surface-well)] text-zinc-300 hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]',
+              )}
+            >
+              All agents
+            </button>
+            {knownAgentEntries.map(([agentName, count]) => {
+              const active = selectedAgent === agentName;
+              return (
+                <button
+                  key={agentName}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => handleToggleAgent(agentName)}
+                  className={cx(
+                    'inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors',
+                    active
+                      ? 'border-indigo-400/45 bg-indigo-500/15 font-medium text-indigo-50'
+                      : 'border-[var(--border-subtle)] bg-[var(--surface-well)] text-zinc-300 hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]',
+                  )}
+                >
+                  <span className="truncate font-mono">{agentName}</span>
+                  <span
+                    className={cx(
+                      'shrink-0 font-mono text-[10px] tabular-nums',
+                      active ? 'text-indigo-200' : 'text-zinc-500',
+                    )}
+                  >
+                    {formatNumber(count)}
+                  </span>
+                </button>
+              );
+            })}
+            {hasCustomSelectedAgent && (
+              <button
+                type="button"
+                aria-pressed
+                onClick={() => handleSelectAgent('')}
+                title="Click to clear custom agent filter"
+                className="inline-flex max-w-full items-center gap-1 rounded-md border border-indigo-400/45 bg-indigo-500/15 px-2 py-1 font-mono text-[11px] font-medium text-indigo-50 transition-colors hover:bg-indigo-500/20"
+              >
+                <span className="truncate">{selectedAgent}</span>
+                <XIcon
+                  aria-hidden="true"
+                  weight="bold"
+                  className="h-3 w-3 shrink-0 text-indigo-300"
+                />
+              </button>
+            )}
+          </fieldset>
+
+          <form onSubmit={handleCustomAgentSubmit} className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={customAgentInput}
+              onChange={(e) => setCustomAgentInput(e.target.value)}
+              placeholder="Custom agent name…"
+              aria-label="Filter by custom agent name"
+              className="min-w-0 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-well)] px-2.5 py-1 font-mono text-xs text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-indigo-500/60"
+            />
+            <button
+              type="submit"
+              disabled={!customAgentInput.trim() || customAgentInput.trim() === selectedAgent}
+              className="glass-chip shrink-0 rounded-md px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:text-zinc-50 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              Apply
+            </button>
+          </form>
         </section>
 
         {/* Export format */}
@@ -625,7 +796,25 @@ export function DatasetWorkspace({
           {/* Overview header */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h1 className="text-sm font-semibold text-zinc-50">Dataset readiness</h1>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-sm font-semibold text-zinc-50">Dataset readiness</h1>
+                {selectedAgent && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectAgent('')}
+                    title="Click to clear agent filter"
+                    className="inline-flex items-center gap-1 rounded-full border border-indigo-400/35 bg-indigo-500/12 px-2 py-0.5 font-mono text-[11px] font-medium text-indigo-200 transition-colors hover:bg-indigo-500/20"
+                  >
+                    <RobotIcon
+                      aria-hidden="true"
+                      weight="bold"
+                      className="h-3 w-3 shrink-0 text-indigo-300"
+                    />
+                    {selectedAgent}
+                    <XIcon aria-hidden="true" weight="bold" className="h-2.5 w-2.5 shrink-0" />
+                  </button>
+                )}
+              </div>
               <p className="mt-0.5 text-xs text-zinc-500">
                 Inspect export eligibility, label coverage, duplicate inputs, and JSONL output for
                 the selected scope.
@@ -963,6 +1152,95 @@ export function DatasetWorkspace({
                       <span>Reasoning: {formatNumber(overview.tokens.reasoning)}</span>
                     )}
                   </div>
+                )}
+
+                {/* Calls by agent distribution */}
+                {overviewAgentEntries.length > 0 && (
+                  <section>
+                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="text-xs font-medium text-zinc-400">Calls by agent</h2>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-[10px] text-zinc-500 tabular-nums">
+                          {overviewAgentEntries.length}{' '}
+                          {overviewAgentEntries.length === 1 ? 'agent' : 'agents'}
+                        </span>
+                        {selectedAgent && (
+                          <button
+                            type="button"
+                            onClick={() => handleSelectAgent('')}
+                            className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-zinc-300 transition-colors hover:border-[var(--border-strong)] hover:text-zinc-50"
+                          >
+                            <XIcon aria-hidden="true" weight="bold" className="h-2.5 w-2.5" />
+                            Show all
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="glass-well rounded-lg p-3.5">
+                      <div className="space-y-1.5">
+                        {overviewAgentEntries.map(([agentName, count]) => {
+                          const maxVal = Math.max(1, overview.totalCalls);
+                          const pct = Math.min(100, Math.round((count / maxVal) * 100));
+                          const active = selectedAgent === agentName;
+                          return (
+                            <button
+                              key={agentName}
+                              type="button"
+                              aria-pressed={active}
+                              title={
+                                active
+                                  ? 'Click to clear agent filter'
+                                  : `Filter dataset by agent "${agentName}"`
+                              }
+                              onClick={() => handleToggleAgent(agentName)}
+                              className={cx(
+                                'block w-full rounded-md px-2 py-1.5 text-left transition-colors',
+                                active
+                                  ? 'bg-indigo-500/12 ring-1 ring-indigo-400/30 ring-inset'
+                                  : 'hover:bg-[var(--surface-hover)]',
+                              )}
+                            >
+                              <div className="mb-1 flex items-center justify-between gap-2 text-xs">
+                                <span className="inline-flex min-w-0 items-center gap-1.5">
+                                  <RobotIcon
+                                    aria-hidden="true"
+                                    weight="bold"
+                                    className={cx(
+                                      'h-3.5 w-3.5 shrink-0',
+                                      active ? 'text-indigo-300' : 'text-indigo-400/80',
+                                    )}
+                                  />
+                                  <span
+                                    className={cx(
+                                      'truncate font-mono',
+                                      active ? 'font-medium text-indigo-100' : 'text-zinc-200',
+                                    )}
+                                  >
+                                    {agentName}
+                                  </span>
+                                  {active && (
+                                    <span className="shrink-0 rounded-full bg-indigo-500/20 px-1.5 py-px text-[10px] font-medium text-indigo-200">
+                                      Filtered
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="ml-2 shrink-0 font-mono text-zinc-400 tabular-nums">
+                                  {formatNumber(count)}{' '}
+                                  <span className="text-zinc-600">({pct}%)</span>
+                                </span>
+                              </div>
+                              <div className="h-1.5 overflow-hidden rounded-full bg-[var(--surface-active)]">
+                                <div
+                                  className="h-full rounded-full bg-indigo-400/75 transition-all"
+                                  style={{ width: `${Math.max(pct, count > 0 ? 3 : 0)}%` }}
+                                />
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </section>
                 )}
 
                 {/* Label distribution breakdown */}

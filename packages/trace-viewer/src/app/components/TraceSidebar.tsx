@@ -5,12 +5,22 @@ import {
   CheckSquareIcon,
   FunnelIcon,
   PushPinIcon,
+  PushPinSlashIcon,
   SquareIcon,
   TrashIcon,
   WarningIcon,
   XIcon,
 } from '@phosphor-icons/react';
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { client } from '../api/client';
 import {
   BUILTIN_PII_GROUP_NAME,
@@ -26,6 +36,17 @@ import {
   saveSavedViews,
   upsertSavedView,
 } from '../lib/saved-views';
+import {
+  clearSelection,
+  emptySelection,
+  reconcileVisibleSelection,
+  type SelectionState,
+  selectAllLoaded,
+  setAnchorFocus,
+  shiftMoveFocus,
+  shiftSelect,
+  toggleSingle,
+} from '../lib/selection';
 import { cx, formatTimestamp, getTraceEnv, statusDotClass } from '../lib/viewer';
 import { AUTO_UPDATE_PRESETS } from '../lib/viewer-settings';
 import { useViewerSettings } from '../state/viewer-settings-context';
@@ -41,6 +62,7 @@ import {
 type TraceSidebarProps = {
   traces: TraceRow[];
   allTraceCount: number;
+  hasMoreTraces?: boolean;
   skippedIncompatibleCount: number;
   selectedTraceId: string | null;
   filters: TraceFilters;
@@ -54,7 +76,24 @@ type TraceSidebarProps = {
   onTracesUpdated: () => void | Promise<void>;
 };
 
-const CLEAR_BULK_VALUE = '__clear__';
+function detectMac(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const platform = nav.userAgentData?.platform ?? nav.platform ?? nav.userAgent ?? '';
+  return /mac/i.test(platform);
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = (target as HTMLInputElement).type.toLowerCase();
+    return type !== 'checkbox' && type !== 'radio' && type !== 'button';
+  }
+  return false;
+}
 
 function piiIndicatorMeta(pii: string): { dot: string; text: string; label: string } {
   switch (pii) {
@@ -73,6 +112,7 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
   const {
     traces,
     allTraceCount,
+    hasMoreTraces = false,
     skippedIncompatibleCount,
     selectedTraceId,
     filters,
@@ -87,6 +127,7 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
   } = props;
   const { settings } = useViewerSettings();
 
+  const isMac = useMemo(() => detectMac(), []);
   const normalizedGroups = useMemo(() => normalizeTagGroups(tagGroups), [tagGroups]);
 
   // Secondary filter drawer collapses by default to maximize trace list density.
@@ -97,24 +138,39 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
   const [savingView, setSavingView] = useState(false);
   const [viewNameDraft, setViewNameDraft] = useState('');
 
-  // Bulk selection & bulk labeling state.
+  // Bulk selection & bulk action state.
   const [selectMode, setSelectMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [selection, setSelection] = useState<SelectionState>(() => emptySelection());
   const [bulkGroup, setBulkGroup] = useState<string>(BUILTIN_PII_GROUP_NAME);
   const [bulkValue, setBulkValue] = useState<string>('freeOfPII');
   const [bulkFreeText, setBulkFreeText] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkErr, setBulkErr] = useState<string | null>(null);
 
-  // Drop selected IDs that are no longer in the filtered list when filters change.
-  const visibleTraceIdSet = useMemo(() => new Set(traces.map((trace) => trace.traceId)), [traces]);
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const scrollFocusPendingRef = useRef(false);
+
+  const visibleIds = useMemo(() => traces.map((trace) => trace.traceId), [traces]);
+  const filtersKey = useMemo(() => JSON.stringify(filters), [filters]);
+  const prevFiltersKeyRef = useRef(filtersKey);
+
+  // Clear selection on filter change; reconcile still-visible rows on data refresh.
   useEffect(() => {
-    setSelectedIds((prev) => {
-      if (prev.size === 0) return prev;
-      const next = new Set([...prev].filter((id) => visibleTraceIdSet.has(id)));
-      return next.size === prev.size ? prev : next;
-    });
-  }, [visibleTraceIdSet]);
+    if (prevFiltersKeyRef.current !== filtersKey) {
+      prevFiltersKeyRef.current = filtersKey;
+      setSelection(clearSelection());
+      return;
+    }
+    setSelection((prev) => reconcileVisibleSelection(prev, visibleIds));
+  }, [filtersKey, visibleIds]);
+
+  // Keep keyboard-focused row scrolled into view after Shift+Arrow navigation.
+  useEffect(() => {
+    if (!scrollFocusPendingRef.current) return;
+    scrollFocusPendingRef.current = false;
+    if (!selection.focusId) return;
+    rowRefs.current.get(selection.focusId)?.scrollIntoView?.({ block: 'nearest' });
+  }, [selection.focusId]);
 
   const activeFilterGroupDef = useMemo(
     () => normalizedGroups.find((g) => g.name === filters.labelGroup) ?? null,
@@ -133,8 +189,8 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
       setBulkValue('');
       return;
     }
-    if (bulkValue !== CLEAR_BULK_VALUE && !activeBulkGroupDef.values.includes(bulkValue)) {
-      setBulkValue(activeBulkGroupDef.values[0] ?? CLEAR_BULK_VALUE);
+    if (!activeBulkGroupDef.values.includes(bulkValue)) {
+      setBulkValue(activeBulkGroupDef.values[0] ?? '');
     }
   }, [activeBulkGroupDef, bulkValue]);
 
@@ -172,37 +228,92 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
     [savedViews],
   );
 
-  const toggleTraceSelected = useCallback((traceId: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(traceId)) next.delete(traceId);
-      else next.add(traceId);
-      return next;
-    });
+  const selectedCount = selection.selectedIds.size;
+  const showSelectionUi = selectMode || selectedCount > 0;
+  const allFilteredSelected =
+    visibleIds.length > 0 && visibleIds.every((id) => selection.selectedIds.has(id));
+
+  const handleCheckboxClick = useCallback(
+    (event: ReactMouseEvent<HTMLInputElement>, traceId: string) => {
+      event.stopPropagation();
+      if (event.shiftKey) {
+        setSelection((prev) => shiftSelect(prev, traceId, visibleIds, selectedTraceId));
+      } else {
+        setSelection((prev) => toggleSingle(prev, traceId));
+      }
+    },
+    [selectedTraceId, visibleIds],
+  );
+
+  const handleRowClick = useCallback(
+    (event: ReactMouseEvent<HTMLElement>, traceId: string) => {
+      if (event.shiftKey) {
+        event.preventDefault();
+        setSelection((prev) => shiftSelect(prev, traceId, visibleIds, selectedTraceId));
+        return;
+      }
+      if ((event.metaKey || (event.ctrlKey && !isMac)) && event.button === 0) {
+        event.preventDefault();
+        setSelection((prev) => toggleSingle(prev, traceId));
+        return;
+      }
+      if (selectMode) {
+        setSelection((prev) => toggleSingle(prev, traceId));
+        return;
+      }
+      setSelection((prev) => setAnchorFocus(prev, traceId));
+      onSelectTrace(traceId);
+    },
+    [isMac, onSelectTrace, selectMode, selectedTraceId, visibleIds],
+  );
+
+  const handleListKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (isEditableTarget(event.target)) return;
+
+      if (event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+        event.preventDefault();
+        const delta = event.key === 'ArrowUp' ? -1 : 1;
+        scrollFocusPendingRef.current = true;
+        setSelection((prev) => shiftMoveFocus(prev, delta, visibleIds, selectedTraceId));
+        return;
+      }
+
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'a') {
+        event.preventDefault();
+        setSelection((prev) => selectAllLoaded(prev, visibleIds));
+        return;
+      }
+
+      if (event.key === 'Escape' && (selection.selectedIds.size > 0 || selectMode)) {
+        event.preventDefault();
+        setSelection(clearSelection());
+        setSelectMode(false);
+        setBulkErr(null);
+      }
+    },
+    [selectMode, selectedTraceId, selection.selectedIds.size, visibleIds],
+  );
+
+  const handleSelectAllLoaded = useCallback(() => {
+    setSelection((prev) => selectAllLoaded(prev, visibleIds));
+  }, [visibleIds]);
+
+  const handleClearSelection = useCallback(() => {
+    setSelection(clearSelection());
+    setBulkErr(null);
   }, []);
 
-  const allFilteredSelected =
-    traces.length > 0 && traces.every((trace) => selectedIds.has(trace.traceId));
-
-  const toggleSelectAllFiltered = useCallback(() => {
-    if (allFilteredSelected) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(traces.map((trace) => trace.traceId)));
-    }
-  }, [allFilteredSelected, traces]);
-
   const handleBulkApply = useCallback(async () => {
-    if (selectedIds.size === 0 || !activeBulkGroupDef) return;
+    if (selection.selectedIds.size === 0 || !activeBulkGroupDef) return;
 
-    let value: LabelValue | null;
-    if (bulkValue === CLEAR_BULK_VALUE) {
-      value = null;
-    } else if (activeBulkGroupDef.values.length === 0) {
+    let value: LabelValue;
+    if (activeBulkGroupDef.values.length === 0) {
       const trimmed = bulkFreeText.trim();
       if (!trimmed) return;
       value = activeBulkGroupDef.multiple ? [trimmed] : trimmed;
     } else {
+      if (!bulkValue) return;
       value = activeBulkGroupDef.multiple ? [bulkValue] : bulkValue;
     }
 
@@ -211,20 +322,63 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
     try {
       const author = loadSavedAuthor().trim() || undefined;
       await client.traces.bulkLabel.mutate({
-        traceIds: [...selectedIds],
+        traceIds: [...selection.selectedIds],
         group: activeBulkGroupDef.name,
         value,
         ...(author ? { author } : {}),
       });
       await onTracesUpdated();
-      setSelectedIds(new Set());
       setBulkFreeText('');
     } catch (e) {
       setBulkErr(e instanceof Error ? e.message : String(e));
     } finally {
       setBulkBusy(false);
     }
-  }, [activeBulkGroupDef, bulkFreeText, bulkValue, onTracesUpdated, selectedIds]);
+  }, [activeBulkGroupDef, bulkFreeText, bulkValue, onTracesUpdated, selection.selectedIds]);
+
+  const handleBulkClearLabel = useCallback(async () => {
+    if (selection.selectedIds.size === 0 || !activeBulkGroupDef) return;
+
+    setBulkBusy(true);
+    setBulkErr(null);
+    try {
+      const author = loadSavedAuthor().trim() || undefined;
+      await client.traces.bulkLabel.mutate({
+        traceIds: [...selection.selectedIds],
+        group: activeBulkGroupDef.name,
+        value: null,
+        ...(author ? { author } : {}),
+      });
+      await onTracesUpdated();
+    } catch (e) {
+      setBulkErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [activeBulkGroupDef, onTracesUpdated, selection.selectedIds]);
+
+  const handleBulkSetKeep = useCallback(
+    async (keep: boolean) => {
+      if (selection.selectedIds.size === 0) return;
+
+      setBulkBusy(true);
+      setBulkErr(null);
+      try {
+        const author = loadSavedAuthor().trim() || undefined;
+        await client.traces.bulkSetKeep.mutate({
+          traceIds: [...selection.selectedIds],
+          keep,
+          ...(author ? { author } : {}),
+        });
+        await onTracesUpdated();
+      } catch (e) {
+        setBulkErr(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBulkBusy(false);
+      }
+    },
+    [onTracesUpdated, selection.selectedIds],
+  );
 
   const activeFilterPills = useMemo(() => {
     const pills: Array<{ key: string; label: string; tone: string; onClear: () => void }> = [];
@@ -361,7 +515,7 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
             onClick={() => {
               setSelectMode((prev) => {
                 if (prev) {
-                  setSelectedIds(new Set());
+                  setSelection(clearSelection());
                   setBulkErr(null);
                 }
                 return !prev;
@@ -636,96 +790,27 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
         </div>
       )}
 
-      {/* Bulk selection bar */}
-      {selectMode && (
-        <div className="shrink-0 space-y-2 border-b border-indigo-400/20 bg-indigo-500/[0.08] px-3 py-2.5">
-          <div className="flex items-center justify-between gap-2 text-[11px]">
-            <button
-              type="button"
-              onClick={toggleSelectAllFiltered}
-              className="inline-flex items-center gap-1 font-medium text-indigo-200 hover:text-indigo-100"
-            >
-              {allFilteredSelected ? (
-                <CheckSquareIcon aria-hidden="true" weight="fill" className="h-3.5 w-3.5" />
-              ) : (
-                <SquareIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5" />
-              )}
-              <span>{allFilteredSelected ? 'Deselect all' : 'Select all filtered'}</span>
-            </button>
-            <span className="font-mono text-zinc-400 tabular-nums">{selectedIds.size} picked</span>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <select
-              aria-label="Bulk label group"
-              value={bulkGroup}
-              onChange={(event) => setBulkGroup(event.target.value)}
-              className="glass-well h-7 min-w-0 flex-1 rounded-md px-2 text-[11px] text-zinc-100 outline-none"
-            >
-              {normalizedGroups.map((group) => (
-                <option key={group.name} value={group.name}>
-                  {group.name}
-                </option>
-              ))}
-            </select>
-
-            {activeBulkGroupDef && activeBulkGroupDef.values.length > 0 ? (
-              <select
-                aria-label="Bulk label value"
-                value={bulkValue}
-                onChange={(event) => setBulkValue(event.target.value)}
-                className="glass-well h-7 min-w-0 flex-1 rounded-md px-2 text-[11px] text-zinc-100 outline-none"
-              >
-                {activeBulkGroupDef.values.map((val) => (
-                  <option key={val} value={val}>
-                    {val}
-                  </option>
-                ))}
-                <option value={CLEAR_BULK_VALUE}>Clear label</option>
-              </select>
-            ) : (
-              <input
-                type="text"
-                aria-label="Bulk free-text label value"
-                value={bulkFreeText}
-                onChange={(event) => setBulkFreeText(event.target.value)}
-                placeholder="Value…"
-                className="glass-well h-7 min-w-0 flex-1 rounded-md px-2 text-[11px] text-zinc-100 outline-none placeholder:text-zinc-500"
-              />
-            )}
-
-            <button
-              type="button"
-              disabled={
-                bulkBusy ||
-                selectedIds.size === 0 ||
-                (activeBulkGroupDef?.values.length === 0 &&
-                  bulkValue !== CLEAR_BULK_VALUE &&
-                  !bulkFreeText.trim())
-              }
-              onClick={() => void handleBulkApply()}
-              className="btn-primary inline-flex h-7 shrink-0 items-center rounded-md px-2.5 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              {bulkBusy ? '…' : 'Apply'}
-            </button>
-          </div>
-          {bulkErr && <div className="text-[11px] text-rose-300">{bulkErr}</div>}
+      {listErr && (
+        <div className="m-2.5 shrink-0 rounded-lg border border-rose-500/25 bg-rose-500/10 p-2.5 text-xs text-rose-300">
+          {listErr}
+        </div>
+      )}
+      {!listErr && skippedIncompatibleCount > 0 && (
+        <div className="m-2.5 shrink-0 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-xs text-amber-200/90">
+          {skippedIncompatibleCount} newer {skippedIncompatibleCount === 1 ? 'trace' : 'traces'}{' '}
+          hidden — upgrade trace-viewer to view them.
         </div>
       )}
 
       {/* Trace list */}
-      <div className="relative min-h-0 flex-1 overflow-y-auto">
-        {listErr && (
-          <div className="m-2.5 rounded-lg border border-rose-500/25 bg-rose-500/10 p-2.5 text-xs text-rose-300">
-            {listErr}
-          </div>
-        )}
-        {!listErr && skippedIncompatibleCount > 0 && (
-          <div className="m-2.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-xs text-amber-200/90">
-            {skippedIncompatibleCount} newer {skippedIncompatibleCount === 1 ? 'trace' : 'traces'}{' '}
-            hidden — upgrade trace-viewer to view them.
-          </div>
-        )}
+      <div
+        role="listbox"
+        aria-label="Traces"
+        aria-multiselectable="true"
+        tabIndex={0}
+        onKeyDown={handleListKeyDown}
+        className="relative min-h-0 flex-1 overflow-y-auto focus:outline-none"
+      >
         {!listErr && traces.length === 0 && (
           <div className="m-2.5 rounded-lg border border-dashed border-[var(--border-subtle)] p-4 text-center text-xs text-zinc-500">
             No traces match these filters.
@@ -734,8 +819,9 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
 
         {traces.map((trace) => {
           const env = getTraceEnv(trace);
-          const selected = selectedTraceId === trace.traceId;
-          const checked = selectedIds.has(trace.traceId);
+          const isInspected = selectedTraceId === trace.traceId;
+          const isChecked = selection.selectedIds.has(trace.traceId);
+          const isFocused = selection.focusId === trace.traceId;
           const rawPii = effectiveAnnotationLabel(
             trace.annotation,
             BUILTIN_PII_GROUP_NAME,
@@ -747,23 +833,68 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
           return (
             <div
               key={trace.traceId}
+              ref={(node) => {
+                if (node) {
+                  rowRefs.current.set(trace.traceId, node);
+                } else {
+                  rowRefs.current.delete(trace.traceId);
+                }
+              }}
+              role="option"
+              aria-selected={isChecked}
+              tabIndex={-1}
+              data-trace-id={trace.traceId}
+              onMouseDown={(event) => {
+                if (event.shiftKey) event.preventDefault();
+              }}
+              onClick={(event) => handleRowClick(event, trace.traceId)}
+              onKeyDown={(event) => {
+                if (
+                  event.target === event.currentTarget &&
+                  (event.key === 'Enter' || event.key === ' ')
+                ) {
+                  event.preventDefault();
+                  if (selectMode) {
+                    setSelection((prev) => toggleSingle(prev, trace.traceId));
+                  } else {
+                    setSelection((prev) => setAnchorFocus(prev, trace.traceId));
+                    onSelectTrace(trace.traceId);
+                  }
+                }
+              }}
               className={cx(
                 'group relative flex w-full items-start border-b border-[var(--border-muted)] transition-colors',
-                selected
-                  ? 'bg-[var(--surface-active)] before:absolute before:inset-y-0 before:left-0 before:w-[2px] before:bg-indigo-500'
-                  : 'hover:bg-[var(--surface-hover)]',
+                isChecked
+                  ? 'bg-indigo-500/[0.12]'
+                  : isInspected
+                    ? 'bg-[var(--surface-active)]'
+                    : 'hover:bg-[var(--surface-hover)]',
+                isInspected &&
+                  'before:absolute before:inset-y-0 before:left-0 before:w-[2px] before:bg-indigo-500',
+                isFocused && 'ring-1 ring-indigo-400/50 ring-inset',
               )}
             >
-              {selectMode && (
-                <label className="mt-2.5 ml-2.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-indigo-400 hover:bg-[var(--surface-active)]">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    aria-label={`Select trace ${trace.name || trace.traceId}`}
-                    onChange={() => toggleTraceSelected(trace.traceId)}
-                    className="sr-only"
-                  />
-                  {checked ? (
+              <div
+                className={cx(
+                  'relative mt-2.5 ml-2 inline-flex h-5 w-5 shrink-0 select-none items-center justify-center rounded-md text-indigo-400 transition-opacity hover:bg-[var(--surface-active)]',
+                  showSelectionUi
+                    ? 'opacity-100'
+                    : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100',
+                )}
+              >
+                <input
+                  type="checkbox"
+                  checked={isChecked}
+                  aria-label={`Select trace ${trace.name || trace.traceId}`}
+                  onMouseDown={(event) => {
+                    if (event.shiftKey) event.preventDefault();
+                  }}
+                  onClick={(event) => handleCheckboxClick(event, trace.traceId)}
+                  onChange={() => {}}
+                  className="peer absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0 focus:opacity-0"
+                />
+                <span className="pointer-events-none inline-flex h-5 w-5 items-center justify-center rounded-md peer-focus-visible:ring-2 peer-focus-visible:ring-indigo-400/70">
+                  {isChecked ? (
                     <CheckSquareIcon aria-hidden="true" weight="fill" className="h-4 w-4" />
                   ) : (
                     <SquareIcon
@@ -772,16 +903,15 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
                       className="h-4 w-4 text-zinc-500"
                     />
                   )}
-                </label>
-              )}
+                </span>
+              </div>
               <button
                 type="button"
-                aria-current={selected ? 'true' : undefined}
-                onClick={() => onSelectTrace(trace.traceId)}
-                className={cx(
-                  'flex min-w-0 flex-1 items-start gap-2.5 py-2.5 pr-3 text-left focus:outline-none focus-visible:bg-[var(--surface-active)]',
-                  selectMode ? 'pl-1.5' : 'pl-3',
-                )}
+                aria-current={isInspected ? 'true' : undefined}
+                onMouseDown={(event) => {
+                  if (event.shiftKey) event.preventDefault();
+                }}
+                className="flex min-w-0 flex-1 items-start gap-2.5 py-2.5 pr-3 pl-1.5 text-left focus:outline-none focus-visible:bg-[var(--surface-active)]"
               >
                 <span
                   aria-hidden="true"
@@ -796,7 +926,7 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
                     <span
                       className={cx(
                         'min-w-0 flex-1 truncate text-[13px] leading-snug font-medium',
-                        selected ? 'text-zinc-50' : 'text-zinc-200 group-hover:text-zinc-50',
+                        isInspected ? 'text-zinc-50' : 'text-zinc-200 group-hover:text-zinc-50',
                       )}
                     >
                       {trace.name || trace.traceId}
@@ -852,6 +982,128 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
           );
         })}
       </div>
+
+      {/* Sticky bulk action bar */}
+      {showSelectionUi && (
+        <section
+          aria-label="Bulk actions"
+          className="sticky bottom-0 z-10 shrink-0 space-y-2 border-t border-[var(--border-strong)] bg-[var(--surface-elevated)] px-3 py-2.5"
+        >
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="min-w-0 truncate font-mono font-medium text-zinc-200 tabular-nums">
+              {selectedCount} selected{hasMoreTraces ? ' (loaded rows only)' : ''}
+            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                disabled={visibleIds.length === 0 || allFilteredSelected}
+                onClick={handleSelectAllLoaded}
+                className="font-medium text-indigo-300 transition-colors hover:text-indigo-200 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Select all
+              </button>
+              <button
+                type="button"
+                disabled={selectedCount === 0}
+                onClick={handleClearSelection}
+                className="font-medium text-zinc-400 transition-colors hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <select
+              aria-label="Bulk label group"
+              value={bulkGroup}
+              onChange={(event) => setBulkGroup(event.target.value)}
+              className="glass-well h-7 min-w-0 rounded-md px-2 text-[11px] text-zinc-100 outline-none"
+            >
+              {normalizedGroups.map((group) => (
+                <option key={group.name} value={group.name}>
+                  {group.name}
+                </option>
+              ))}
+            </select>
+
+            {activeBulkGroupDef && activeBulkGroupDef.values.length > 0 ? (
+              <select
+                aria-label="Bulk label value"
+                value={bulkValue}
+                onChange={(event) => setBulkValue(event.target.value)}
+                className="glass-well h-7 min-w-0 rounded-md px-2 text-[11px] text-zinc-100 outline-none"
+              >
+                {activeBulkGroupDef.values.map((val) => (
+                  <option key={val} value={val}>
+                    {val}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                aria-label="Bulk free-text label value"
+                value={bulkFreeText}
+                onChange={(event) => setBulkFreeText(event.target.value)}
+                placeholder="Value…"
+                className="glass-well h-7 min-w-0 rounded-md px-2 text-[11px] text-zinc-100 outline-none placeholder:text-zinc-500"
+              />
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              disabled={
+                bulkBusy ||
+                selectedCount === 0 ||
+                !activeBulkGroupDef ||
+                (activeBulkGroupDef.values.length === 0 && !bulkFreeText.trim())
+              }
+              onClick={() => void handleBulkApply()}
+              className="btn-primary inline-flex h-7 items-center justify-center rounded-md px-2.5 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              {bulkBusy ? '…' : 'Apply'}
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy || selectedCount === 0 || !activeBulkGroupDef}
+              onClick={() => void handleBulkClearLabel()}
+              className="inline-flex h-7 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-[var(--border-strong)] hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              Clear label
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              disabled={bulkBusy || selectedCount === 0}
+              onClick={() => void handleBulkSetKeep(true)}
+              className="inline-flex h-7 items-center justify-center gap-1.5 rounded-md border border-sky-400/40 bg-sky-500/15 px-2 text-[11px] font-medium text-sky-200 transition-colors hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <PushPinIcon aria-hidden="true" weight="fill" className="h-3 w-3 text-sky-300" />
+              <span>Keep</span>
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy || selectedCount === 0}
+              onClick={() => void handleBulkSetKeep(false)}
+              className="inline-flex h-7 items-center justify-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-[var(--border-strong)] hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <PushPinSlashIcon
+                aria-hidden="true"
+                weight="bold"
+                className="h-3 w-3 text-zinc-400"
+              />
+              <span>Unpin</span>
+            </button>
+          </div>
+
+          {bulkErr && <div className="text-[11px] text-rose-300">{bulkErr}</div>}
+        </section>
+      )}
 
       {/* Compact live status footer */}
       <div className="flex shrink-0 items-center justify-between border-t border-[var(--border-muted)] px-3 py-1.5 text-[11px] text-zinc-500">

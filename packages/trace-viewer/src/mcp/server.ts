@@ -174,7 +174,7 @@ export function createTraceMcpServer(options: TraceMcpServerOptions): McpServer 
     {
       title: 'Find runs',
       description:
-        'Find runs by structural fields (type, name, status, error message, latency, tokens, tags, metadata) across one or more traces. Does not read payloads.',
+        'Find runs by structural fields (type, name, agent, status, error message, latency, tokens, tags, metadata) across one or more traces. Does not read payloads.',
       inputSchema: {
         traceIds: z
           .array(z.string().min(1))
@@ -184,6 +184,7 @@ export function createTraceMcpServer(options: TraceMcpServerOptions): McpServer 
         traceLimit: z.number().int().positive().max(500).optional().describe('Default 20.'),
         type: runTypesField.optional().describe('Run types, e.g. ["tool", "chat_model"].'),
         name: z.string().optional().describe('Case-insensitive regex against run names.'),
+        agent: z.string().optional().describe('Owning agent name (case-insensitive exact match).'),
         status: statusField.optional(),
         errorContains: z.string().optional(),
         minLatencyMs: z.number().nonnegative().optional(),
@@ -476,7 +477,7 @@ export function createTraceMcpServer(options: TraceMcpServerOptions): McpServer 
     {
       title: 'Get normalized model call',
       description:
-        'Extract a provider-neutral ModelCall (system blocks, messages, tools, output, usage, systemPromptHash, labels, correction, and joined toolResults) for an llm or chat_model run.',
+        'Extract a provider-neutral ModelCall (runName, agent, path, system blocks, messages, tools, output, usage, systemPromptHash, labels, correction, and joined toolResults) for an llm or chat_model run.',
       inputSchema: {
         traceId: traceIdField,
         runId: runIdField,
@@ -495,11 +496,25 @@ export function createTraceMcpServer(options: TraceMcpServerOptions): McpServer 
     {
       title: 'Export curated dataset as JSONL',
       description:
-        'Collect model calls from the specified traces (or traces matching projectId/labels) and export JSONL + provenance manifest. Enforces PII approval, truncation, and correction guards unless skipIneligible is true. Pass outputPath to write large exports to disk without hitting response size limits.',
+        'Collect model calls from the specified traces (or traces matching projectId/labels), optionally filtered by agent/runName/tags, and export JSONL + provenance manifest. Enforces PII approval, truncation, and correction guards unless skipIneligible is true. Pass outputPath to write large exports to disk without hitting response size limits.',
       inputSchema: {
         traceIds: z.array(z.string().min(1)).max(500).optional(),
         projectId: z.string().optional(),
         labels: labelFilterField.optional(),
+        agent: z
+          .union([z.string(), z.array(z.string()).max(100)])
+          .optional()
+          .describe(
+            'Only export model calls attributed to this agent name (or any of these names).',
+          ),
+        runName: z
+          .union([z.string(), z.array(z.string()).max(100)])
+          .optional()
+          .describe('Only export model calls with this run name (or any of these names).'),
+        tags: z
+          .union([z.string(), z.array(z.string()).max(100)])
+          .optional()
+          .describe('Only export model calls carrying all of these tags.'),
         limit: z.number().int().positive().max(500).optional().describe('Default 200.'),
         format: exportFormatField,
         useCorrection: z

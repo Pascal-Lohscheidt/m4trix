@@ -1,4 +1,4 @@
-import { WarningCircleIcon, WarningIcon } from '@phosphor-icons/react';
+import { RobotIcon, WarningCircleIcon, WarningIcon } from '@phosphor-icons/react';
 import type { ReactNode } from 'react';
 import {
   formatTruncatedParts,
@@ -40,6 +40,8 @@ export function RunDetail(props: RunDetailProps): ReactNode {
   const truncated = isTruncatedRun(run);
   const truncatedParts = formatTruncatedParts(run?.truncated);
   const showCorrection = isModelCallRun(run);
+  const agentRef =
+    run?.agent ?? (run?.type === 'agent' ? { name: run.name, runId: run.runId } : null);
 
   return (
     <GlassCard title="Run detail" className="min-h-0 min-w-0 flex-1">
@@ -83,6 +85,24 @@ export function RunDetail(props: RunDetailProps): ReactNode {
               <dt className="text-zinc-500">Type</dt>
               <dd className="m-0 font-mono text-zinc-200">{run.type}</dd>
             </div>
+            {agentRef && (
+              <div className="flex items-center gap-1.5">
+                <dt className="text-zinc-500">Agent</dt>
+                <dd className="m-0">
+                  <span
+                    title={`Agent run: ${agentRef.runId}`}
+                    className="inline-flex items-center gap-1 rounded-full border border-indigo-400/30 bg-indigo-500/12 px-2 py-0.5 font-mono text-[11px] font-medium text-indigo-200"
+                  >
+                    <RobotIcon
+                      aria-hidden="true"
+                      weight="bold"
+                      className="h-3 w-3 shrink-0 text-indigo-300"
+                    />
+                    {agentRef.name}
+                  </span>
+                </dd>
+              </div>
+            )}
             <div className="flex items-center gap-1.5">
               <dt className="text-zinc-500">Time</dt>
               <dd

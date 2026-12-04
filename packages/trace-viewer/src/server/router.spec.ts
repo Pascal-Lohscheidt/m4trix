@@ -20,6 +20,7 @@ function makeModelCall(overrides: Partial<ModelCall> = {}): ModelCall {
   return {
     sourceTraceId: 't1',
     sourceRunId: 'r1',
+    runName: 'ChatOpenAI',
     model: 'gpt-4o-mini',
     provider: 'openai',
     params: {},
@@ -543,5 +544,111 @@ describe('appRouter', () => {
         }),
       ).rejects.toThrow(/reserved/i);
     }
+  });
+
+  it('delegates traces.bulkSetKeep and validates input constraints', async () => {
+    const bulkSetTraceKeep = vi.fn(async () => [
+      { traceId: 't1', keep: true },
+      { traceId: 't2', keep: true },
+    ]);
+    const traceViewerApi = { bulkSetTraceKeep } as unknown as TraceViewerApi;
+    const caller = createCaller({ traceViewerApi });
+
+    const input = {
+      traceIds: ['t1', 't2'],
+      keep: true,
+      author: 'alice',
+      note: 'pin golden set',
+    };
+    await expect(caller.traces.bulkSetKeep(input)).resolves.toEqual([
+      { traceId: 't1', keep: true },
+      { traceId: 't2', keep: true },
+    ]);
+    expect(bulkSetTraceKeep).toHaveBeenCalledWith(input);
+
+    // Rejects empty traceIds array
+    await expect(caller.traces.bulkSetKeep({ traceIds: [], keep: true })).rejects.toThrow();
+  });
+
+  it('filters datasetOverview and exportDataset by agent (single or array) and reports byAgent counts', async () => {
+    const researcherCall = makeModelCall({
+      sourceTraceId: 't1',
+      sourceRunId: 'r1',
+      agent: { name: 'researcher', runId: 'ag-1' },
+      usage: { input: 100, output: 20 },
+      labels: { pii: 'freeOfPII' },
+    });
+    const writerCall = makeModelCall({
+      sourceTraceId: 't1',
+      sourceRunId: 'r2',
+      agent: { name: 'writer', runId: 'ag-2' },
+      usage: { input: 60, output: 40 },
+      labels: { pii: 'freeOfPII' },
+    });
+    const unassignedCall = makeModelCall({
+      sourceTraceId: 't2',
+      sourceRunId: 'r3',
+      usage: { input: 30, output: 10 },
+      labels: { pii: 'freeOfPII' },
+    });
+
+    const listTraces = vi.fn(async () => ({
+      traces: [{ traceId: 't1' }, { traceId: 't2' }],
+    }));
+    const getModelCallsForTrace = vi.fn(async (traceId: string) =>
+      traceId === 't1' ? [researcherCall, writerCall] : [unassignedCall],
+    );
+    const traceViewerApi = { listTraces, getModelCallsForTrace } as unknown as TraceViewerApi;
+    const caller = createCaller({ traceViewerApi });
+
+    // Unfiltered overview reports byAgent counts across all agent-attributed calls
+    const allOverview = await caller.traces.datasetOverview({ projectId: 'proj-1' });
+    expect(allOverview.totalCalls).toBe(3);
+    expect(allOverview.byAgent).toEqual({ researcher: 1, writer: 1 });
+
+    // Single-agent filter on datasetOverview
+    const researcherOverview = await caller.traces.datasetOverview({
+      projectId: 'proj-1',
+      agent: 'researcher',
+    });
+    expect(researcherOverview.totalCalls).toBe(1);
+    expect(researcherOverview.tokens.total).toBe(120);
+    expect(researcherOverview.byAgent).toEqual({ researcher: 1 });
+
+    // Multi-agent filter on datasetOverview
+    const multiOverview = await caller.traces.datasetOverview({
+      projectId: 'proj-1',
+      agent: ['researcher', 'writer'],
+    });
+    expect(multiOverview.totalCalls).toBe(2);
+    expect(multiOverview.byAgent).toEqual({ researcher: 1, writer: 1 });
+
+    // Agent filter on exportDataset (query-based) records agent in manifest.filter and byAgent
+    const exportedByQuery = await caller.traces.exportDataset({
+      projectId: 'proj-1',
+      agent: 'writer',
+      format: 'openai-sft-jsonl',
+    });
+    expect(exportedByQuery.manifest.recordCount).toBe(1);
+    expect(exportedByQuery.manifest.runIds).toEqual(['r2']);
+    expect(exportedByQuery.manifest.byAgent).toEqual({ writer: 1 });
+    expect(exportedByQuery.manifest.filter).toEqual({
+      projectId: 'proj-1',
+      agent: 'writer',
+    });
+
+    // Agent filter on exportDataset (explicit traceIds) also filters calls and records agent
+    const exportedByIds = await caller.traces.exportDataset({
+      traceIds: ['t1', 't2'],
+      agent: ['researcher', 'writer'],
+      format: 'openai-sft-jsonl',
+    });
+    expect(exportedByIds.manifest.recordCount).toBe(2);
+    expect(exportedByIds.manifest.runIds).toEqual(['r1', 'r2']);
+    expect(exportedByIds.manifest.byAgent).toEqual({ researcher: 1, writer: 1 });
+    expect(exportedByIds.manifest.filter).toEqual({
+      traceIds: ['t1', 't2'],
+      agent: ['researcher', 'writer'],
+    });
   });
 });

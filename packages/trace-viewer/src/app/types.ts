@@ -42,6 +42,7 @@ export type {
 
 export type TraceMetadata = Record<string, string | number | boolean>;
 export type TraceAnnotation = Record<string, unknown>;
+export type TraceAgentRef = { name: string; runId: string };
 
 export type TraceRow = {
   traceId: string;
@@ -62,6 +63,7 @@ export type RunNode = {
   parentRunId?: string;
   name: string;
   type: string;
+  agent?: TraceAgentRef;
   status: string;
   startTime: string;
   endTime?: string;

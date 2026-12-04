@@ -15,6 +15,7 @@ export function useTraceList(
   tagGroups?: readonly TagGroupDefinition[],
 ) {
   const [traces, setTraces] = useState<TraceRow[]>([]);
+  const [hasMoreTraces, setHasMoreTraces] = useState(false);
   const [skippedIncompatibleCount, setSkippedIncompatibleCount] = useState(0);
   const [listErr, setListErr] = useState<string | null>(null);
   const [filters, setFilters] = useState<TraceFilters>(DEFAULT_TRACE_FILTERS);
@@ -23,6 +24,7 @@ export function useTraceList(
     try {
       const r = await client.traces.list.query({});
       setTraces(r.traces as TraceRow[]);
+      setHasMoreTraces(Boolean(r.nextCursor));
       setSkippedIncompatibleCount(r.skippedIncompatibleCount ?? 0);
       setListErr(null);
     } catch (e) {
@@ -56,6 +58,7 @@ export function useTraceList(
 
   return {
     traces,
+    hasMoreTraces,
     skippedIncompatibleCount,
     listErr,
     filters,

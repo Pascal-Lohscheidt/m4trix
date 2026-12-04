@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { TraceViewerApi } from '@m4trix/tracing';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -302,5 +302,158 @@ describe('createTraceMcpServer', () => {
     expect(textOf(exportedToFile)).toContain(`outputPath: ${outputPath}`);
     expect(textOf(exportedToFile)).toContain(`manifestPath: ${outputPath}.manifest.json`);
     expect(await readFile(outputPath, 'utf-8')).toContain('Order 42 has shipped.');
+  });
+
+  it('supports agent filtering and agent/runName/path/byAgent context across MCP tools', async () => {
+    const traceId = 'mcp-agent-trace';
+    const traceDir = join(dir, 'traces', traceId);
+    const payloadDir = join(traceDir, 'payloads');
+    await mkdir(join(payloadDir, 'p-llm'), { recursive: true });
+    await mkdir(join(payloadDir, 'r-llm'), { recursive: true });
+
+    await writeFile(
+      join(payloadDir, 'p-llm', 'input.json'),
+      JSON.stringify({
+        messages: [
+          { role: 'system', content: 'Planner prompt' },
+          { role: 'user', content: 'Draft plan' },
+        ],
+      }),
+    );
+    await writeFile(
+      join(payloadDir, 'p-llm', 'output.json'),
+      JSON.stringify({ generations: [[{ text: 'Plan ready.' }]] }),
+    );
+    await writeFile(
+      join(payloadDir, 'r-llm', 'input.json'),
+      JSON.stringify({
+        messages: [
+          { role: 'system', content: 'Researcher prompt' },
+          { role: 'user', content: 'Find facts' },
+        ],
+      }),
+    );
+    await writeFile(
+      join(payloadDir, 'r-llm', 'output.json'),
+      JSON.stringify({ generations: [[{ text: 'Facts found.' }]] }),
+    );
+    await writeFile(
+      join(traceDir, 'trace.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        traceId,
+        rootRunId: 'root-agent',
+        name: 'supervisor',
+        status: 'success',
+        startTime: '2026-08-07T00:00:00.000Z',
+        runCount: 5,
+      }),
+    );
+    await writeFile(
+      join(traceDir, 'runs.ndjson'),
+      `${[
+        {
+          schemaVersion: 1,
+          traceId,
+          runId: 'root-agent',
+          type: 'agent',
+          name: 'supervisor',
+          status: 'success',
+          startTime: '2026-08-07T00:00:00.000Z',
+        },
+        {
+          schemaVersion: 1,
+          traceId,
+          runId: 'planner-agent',
+          parentRunId: 'root-agent',
+          type: 'agent',
+          name: 'planner',
+          status: 'success',
+          startTime: '2026-08-07T00:00:00.100Z',
+          agent: { name: 'supervisor', runId: 'root-agent' },
+        },
+        {
+          schemaVersion: 1,
+          traceId,
+          runId: 'p-llm',
+          parentRunId: 'planner-agent',
+          type: 'chat_model',
+          name: 'planner · ChatOpenAI',
+          model: 'gpt-4o-mini',
+          provider: 'openai',
+          status: 'success',
+          startTime: '2026-08-07T00:00:00.200Z',
+          tokens: { input: 40, output: 10 },
+          agent: { name: 'planner', runId: 'planner-agent' },
+          inputRef: `traces/${traceId}/payloads/p-llm/input.json`,
+          outputRef: `traces/${traceId}/payloads/p-llm/output.json`,
+        },
+        {
+          schemaVersion: 1,
+          traceId,
+          runId: 'researcher-agent',
+          parentRunId: 'root-agent',
+          type: 'agent',
+          name: 'researcher',
+          status: 'success',
+          startTime: '2026-08-07T00:00:00.300Z',
+          agent: { name: 'supervisor', runId: 'root-agent' },
+        },
+        {
+          schemaVersion: 1,
+          traceId,
+          runId: 'r-llm',
+          parentRunId: 'researcher-agent',
+          type: 'chat_model',
+          name: 'researcher · ChatOpenAI',
+          model: 'gpt-4o-mini',
+          provider: 'openai',
+          status: 'success',
+          startTime: '2026-08-07T00:00:00.400Z',
+          tokens: { input: 50, output: 12 },
+          agent: { name: 'researcher', runId: 'researcher-agent' },
+          inputRef: `traces/${traceId}/payloads/r-llm/input.json`,
+          outputRef: `traces/${traceId}/payloads/r-llm/output.json`,
+        },
+      ]
+        .map((run) => JSON.stringify(run))
+        .join('\n')}\n`,
+    );
+
+    await api.label({
+      traceId,
+      runId: 'p-llm',
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'alice',
+    });
+
+    const found = await call('find_runs', { traceIds: [traceId], agent: 'planner' });
+    expect(found.isError).toBeFalsy();
+    expect(textOf(found)).toContain('[p-llm]');
+    expect(textOf(found)).toContain('[agent: planner]');
+    expect(textOf(found)).not.toContain('[r-llm]');
+
+    const runDetails = await call('get_run', { traceId, runId: 'p-llm' });
+    expect(runDetails.isError).toBeFalsy();
+    expect(textOf(runDetails)).toContain('Agent: planner (planner-agent)');
+
+    const modelCall = await call('get_model_call', { traceId, runId: 'p-llm' });
+    expect(modelCall.isError).toBeFalsy();
+    expect(textOf(modelCall)).toContain('runName: planner · ChatOpenAI');
+    expect(textOf(modelCall)).toContain('agent: planner (planner-agent)');
+    expect(textOf(modelCall)).toContain('path: supervisor › planner');
+
+    const exported = await call('export_dataset', {
+      traceIds: [traceId],
+      agent: 'planner',
+      runName: 'planner · ChatOpenAI',
+      format: 'openai-sft-jsonl',
+    });
+    expect(exported.isError).toBeFalsy();
+    expect(textOf(exported)).toContain('Exported 1 record (openai-sft-jsonl) from 1 trace');
+    expect(textOf(exported)).toContain('byAgent: planner=1');
+    expect(textOf(exported)).toContain('Plan ready.');
+    expect(textOf(exported)).not.toContain('Facts found.');
   });
 });

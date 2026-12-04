@@ -3,6 +3,7 @@ import {
   type DatasetExportFormat,
   DatasetExportGuardError,
   exportDataset,
+  filterModelCalls,
   type ModelCall,
   type TraceViewerApi,
 } from '@m4trix/tracing';
@@ -28,6 +29,7 @@ const t = initTRPC.context<TraceViewerContext>().create({
 
 const labelValueSchema = z.union([z.string(), z.array(z.string())]);
 const labelFilterSchema = z.record(z.string(), z.union([labelValueSchema, z.null()]));
+const agentFilterSchema = z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]);
 
 const listInput = z
   .object({
@@ -232,6 +234,18 @@ const appRouterImpl = t.router({
       .mutation(async ({ ctx, input }) => {
         return ctx.traceViewerApi.setTraceKeep(input);
       }),
+    bulkSetKeep: t.procedure
+      .input(
+        z.object({
+          traceIds: z.array(z.string().min(1)).min(1).max(500),
+          keep: z.boolean(),
+          author: z.string().min(1).max(200).optional(),
+          note: z.string().max(1000).optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        return ctx.traceViewerApi.bulkSetTraceKeep(input);
+      }),
     addCorrection: t.procedure
       .input(
         z.object({
@@ -284,6 +298,7 @@ const appRouterImpl = t.router({
             labels: labelFilterSchema.optional(),
             hasTruncatedPayloads: z.boolean().optional(),
             keep: z.boolean().optional(),
+            agent: agentFilterSchema.optional(),
             limit: z.number().int().positive().max(MAX_COLLECT_TRACES).optional(),
           })
           .optional(),
@@ -293,7 +308,9 @@ const appRouterImpl = t.router({
           ...(input ?? {}),
           includeToolOutputs: false,
         });
-        return computeDatasetOverview(calls);
+        const filteredCalls =
+          input?.agent !== undefined ? filterModelCalls(calls, { agent: input.agent }) : calls;
+        return computeDatasetOverview(filteredCalls);
       }),
     exportDataset: t.procedure
       .input(
@@ -304,6 +321,7 @@ const appRouterImpl = t.router({
           labels: labelFilterSchema.optional(),
           hasTruncatedPayloads: z.boolean().optional(),
           keep: z.boolean().optional(),
+          agent: agentFilterSchema.optional(),
           limit: z.number().int().positive().max(MAX_COLLECT_TRACES).optional(),
           format: exportFormatSchema,
           useCorrection: z.boolean().optional(),
@@ -325,7 +343,10 @@ const appRouterImpl = t.router({
         });
         const hasExplicitTraceIds = Boolean(input.traceIds && input.traceIds.length > 0);
         const manifestFilter = hasExplicitTraceIds
-          ? { traceIds: input.traceIds }
+          ? {
+              traceIds: input.traceIds,
+              ...(input.agent !== undefined ? { agent: input.agent } : {}),
+            }
           : {
               ...(input.projectId ? { projectId: input.projectId } : {}),
               ...(input.status ? { status: input.status } : {}),
@@ -334,6 +355,7 @@ const appRouterImpl = t.router({
                 ? { hasTruncatedPayloads: input.hasTruncatedPayloads }
                 : {}),
               ...(input.keep !== undefined ? { keep: input.keep } : {}),
+              ...(input.agent !== undefined ? { agent: input.agent } : {}),
               ...(capped ? { capped: true } : {}),
             };
         try {

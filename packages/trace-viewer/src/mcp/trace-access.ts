@@ -250,8 +250,10 @@ export function formatRunLabel(run: TraceRun, options: { errorChars?: number } =
   const errorChars = options.errorChars ?? 160;
   const error =
     run.error && errorChars > 0 ? `  error: ${clip(run.error.message, errorChars)}` : '';
+  const agentName = run.agent?.name.trim();
   return [
     `${statusIcon(run.status)} ${run.type} ${run.name}`,
+    agentName ? `[agent: ${agentName}]` : '',
     run.model ? `model=${run.model}` : '',
     formatMs(run.latencyMs),
     formatTokens(run.tokens),

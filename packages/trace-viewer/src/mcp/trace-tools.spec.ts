@@ -1145,3 +1145,296 @@ describe('curation labels, truncated flags, and keep indicators', () => {
     expect(listedUnpinned).not.toContain('[keep]');
   });
 });
+
+describe('agent context and filtering', () => {
+  async function writeMultiAgentTrace(traceId: string): Promise<void> {
+    const traceDir = join(dir, 'traces', traceId);
+    const payloadDir = join(traceDir, 'payloads');
+    await mkdir(join(payloadDir, 'plan-llm'), { recursive: true });
+    await mkdir(join(payloadDir, 'res-llm'), { recursive: true });
+
+    await writeFile(
+      join(payloadDir, 'plan-llm', 'input.json'),
+      JSON.stringify({
+        messages: [
+          { role: 'system', content: 'You are the planner agent.' },
+          { role: 'user', content: 'Plan the research.' },
+        ],
+      }),
+    );
+    await writeFile(
+      join(payloadDir, 'plan-llm', 'output.json'),
+      JSON.stringify({
+        generations: [[{ text: 'Step 1: gather sources.' }]],
+      }),
+    );
+    await writeFile(
+      join(payloadDir, 'res-llm', 'input.json'),
+      JSON.stringify({
+        messages: [
+          { role: 'system', content: 'You are the researcher agent.' },
+          { role: 'user', content: 'Gather sources.' },
+        ],
+      }),
+    );
+    await writeFile(
+      join(payloadDir, 'res-llm', 'output.json'),
+      JSON.stringify({
+        generations: [[{ text: 'Found 3 primary sources.' }]],
+      }),
+    );
+
+    await writeFile(
+      join(traceDir, 'trace.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        traceId,
+        rootRunId: 'sup-root',
+        name: 'supervisor',
+        status: 'success',
+        startTime: '2026-08-05T00:00:00.000Z',
+        endTime: '2026-08-05T00:00:02.000Z',
+        latencyMs: 2000,
+        runCount: 6,
+      }),
+    );
+
+    const runs = [
+      {
+        schemaVersion: 1,
+        traceId,
+        runId: 'sup-root',
+        type: 'agent',
+        name: 'supervisor',
+        status: 'success',
+        startTime: '2026-08-05T00:00:00.000Z',
+      },
+      {
+        schemaVersion: 1,
+        traceId,
+        runId: 'ag-planner',
+        parentRunId: 'sup-root',
+        type: 'agent',
+        name: 'planner',
+        status: 'success',
+        startTime: '2026-08-05T00:00:00.100Z',
+        agent: { name: 'supervisor', runId: 'sup-root' },
+      },
+      {
+        schemaVersion: 1,
+        traceId,
+        runId: 'plan-llm',
+        parentRunId: 'ag-planner',
+        type: 'chat_model',
+        name: 'planner · ChatOpenAI',
+        model: 'gpt-4o-mini',
+        provider: 'openai',
+        status: 'success',
+        startTime: '2026-08-05T00:00:00.200Z',
+        tokens: { input: 60, output: 15 },
+        tags: ['tier:primary'],
+        metadata: { stage: 'plan' },
+        agent: { name: 'planner', runId: 'ag-planner' },
+        inputRef: `traces/${traceId}/payloads/plan-llm/input.json`,
+        outputRef: `traces/${traceId}/payloads/plan-llm/output.json`,
+      },
+      {
+        schemaVersion: 1,
+        traceId,
+        runId: 'ag-research',
+        parentRunId: 'sup-root',
+        type: 'agent',
+        name: 'researcher',
+        status: 'success',
+        startTime: '2026-08-05T00:00:00.500Z',
+        agent: { name: 'supervisor', runId: 'sup-root' },
+      },
+      {
+        schemaVersion: 1,
+        traceId,
+        runId: 'res-llm',
+        parentRunId: 'ag-research',
+        type: 'chat_model',
+        name: 'researcher · ChatOpenAI',
+        model: 'gpt-4o-mini',
+        provider: 'openai',
+        status: 'success',
+        startTime: '2026-08-05T00:00:00.600Z',
+        tokens: { input: 80, output: 25 },
+        tags: ['tier:worker'],
+        metadata: { stage: 'search' },
+        agent: { name: 'researcher', runId: 'ag-research' },
+        inputRef: `traces/${traceId}/payloads/res-llm/input.json`,
+        outputRef: `traces/${traceId}/payloads/res-llm/output.json`,
+      },
+      {
+        schemaVersion: 1,
+        traceId,
+        runId: 'res-tool',
+        parentRunId: 'ag-research',
+        type: 'tool',
+        name: 'web_search',
+        status: 'success',
+        startTime: '2026-08-05T00:00:00.800Z',
+        agent: { name: 'researcher', runId: 'ag-research' },
+      },
+    ];
+    await writeFile(
+      join(traceDir, 'runs.ndjson'),
+      `${runs.map((run) => JSON.stringify(run)).join('\n')}\n`,
+    );
+  }
+
+  it('filters runs by agent in findRuns (explicit and inferred) and formats [agent: <name>] labels', async () => {
+    const traceId = 'multi-agent-trace';
+    await writeMultiAgentTrace(traceId);
+
+    const plannerRuns = await tools.findRuns({ traceIds: [traceId], agent: 'planner' });
+    expect(plannerRuns).toContain('1 matching run');
+    expect(plannerRuns).toContain('[plan-llm]');
+    expect(plannerRuns).toContain('[agent: planner]');
+    expect(plannerRuns).not.toContain('[res-llm]');
+    expect(plannerRuns).not.toContain('[res-tool]');
+
+    // Case-insensitive and trimmed matching
+    const researcherRuns = await tools.findRuns({ traceIds: [traceId], agent: '  RESEARCHER ' });
+    expect(researcherRuns).toContain('2 matching runs');
+    expect(researcherRuns).toContain('[res-llm]');
+    expect(researcherRuns).toContain('[res-tool]');
+    expect(researcherRuns).toContain('[agent: researcher]');
+    expect(researcherRuns).not.toContain('[plan-llm]');
+
+    // Historical trace without persisted run.agent still matches via ancestor inference
+    const legacyTraceId = 'legacy-agent-trace';
+    const legacyDir = join(dir, 'traces', legacyTraceId);
+    await mkdir(legacyDir, { recursive: true });
+    await writeFile(
+      join(legacyDir, 'trace.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        traceId: legacyTraceId,
+        rootRunId: 'legacy-root',
+        name: 'LegacyAgent',
+        status: 'success',
+        startTime: '2026-08-06T00:00:00.000Z',
+        runCount: 2,
+      }),
+    );
+    await writeFile(
+      join(legacyDir, 'runs.ndjson'),
+      `${[
+        {
+          schemaVersion: 1,
+          traceId: legacyTraceId,
+          runId: 'legacy-root',
+          type: 'agent',
+          name: 'LegacyAgent',
+          status: 'success',
+          startTime: '2026-08-06T00:00:00.000Z',
+        },
+        {
+          schemaVersion: 1,
+          traceId: legacyTraceId,
+          runId: 'legacy-llm',
+          parentRunId: 'legacy-root',
+          type: 'chat_model',
+          name: 'ChatOpenAI',
+          status: 'success',
+          startTime: '2026-08-06T00:00:00.100Z',
+        },
+      ]
+        .map((run) => JSON.stringify(run))
+        .join('\n')}\n`,
+    );
+
+    const legacyMatches = await tools.findRuns({
+      traceIds: [legacyTraceId],
+      type: ['chat_model'],
+      agent: 'legacyagent',
+    });
+    expect(legacyMatches).toContain('[legacy-llm]');
+
+    const legacyDetails = await tools.getRun({ traceId: legacyTraceId, runId: 'legacy-llm' });
+    expect(legacyDetails).toContain('Agent: LegacyAgent (legacy-root)');
+  });
+
+  it('shows agent, runName, path, tags, and metadata in getRun and getModelCall', async () => {
+    const traceId = 'multi-agent-details';
+    await writeMultiAgentTrace(traceId);
+
+    const runDetails = await tools.getRun({ traceId, runId: 'plan-llm' });
+    expect(runDetails).toContain('[agent: planner]');
+    expect(runDetails).toContain('Agent: planner (ag-planner)');
+    expect(runDetails).toContain('path: supervisor › planner › planner · ChatOpenAI');
+
+    const modelCall = await tools.getModelCall({ traceId, runId: 'plan-llm' });
+    expect(modelCall).toContain('runName: planner · ChatOpenAI');
+    expect(modelCall).toContain('agent: planner (ag-planner)');
+    expect(modelCall).toContain('path: supervisor › planner');
+    expect(modelCall).toContain('tags: tier:primary');
+    expect(modelCall).toContain('metadata: stage=plan');
+  });
+
+  it('filters exportDataset by agent/runName before guards and reports byAgent in inline and file summaries', async () => {
+    const traceId = 'multi-agent-export';
+    await writeMultiAgentTrace(traceId);
+
+    // Approve PII only on plan-llm; res-llm remains unreviewed.
+    await api.label({
+      traceId,
+      runId: 'plan-llm',
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'alice',
+    });
+
+    // Filtering by agent: 'planner' excludes the unreviewed res-llm before PII guards run.
+    const inlineExport = await tools.exportDataset({
+      traceIds: [traceId],
+      agent: 'planner',
+      format: 'openai-sft-jsonl',
+    });
+    expect(inlineExport).toContain('Exported 1 record (openai-sft-jsonl) from 1 trace');
+    expect(inlineExport).toContain('byAgent: planner=1');
+    const inlineJsonl = inlineExport.split('\n\n')[1];
+    expect(inlineJsonl).toContain('Plan the research.');
+    expect(inlineJsonl).not.toContain('Gather sources.');
+
+    // Filtering by runName also works cleanly.
+    const byRunName = await tools.exportDataset({
+      traceIds: [traceId],
+      runName: 'planner · ChatOpenAI',
+      format: 'neutral-jsonl',
+    });
+    expect(byRunName).toContain('Exported 1 record (neutral-jsonl) from 1 trace');
+    expect(byRunName).toContain('byAgent: planner=1');
+
+    // Now approve res-llm and export both agents to outputPath.
+    await api.label({
+      traceId,
+      runId: 'res-llm',
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'alice',
+    });
+
+    const outFile = join(dir, 'exports', 'multi-agent.jsonl');
+    const fileSummary = await tools.exportDataset({
+      traceIds: [traceId],
+      agent: ['planner', 'researcher'],
+      format: 'openai-sft-jsonl',
+      outputPath: outFile,
+    });
+    expect(fileSummary).toContain('Exported 2 records (openai-sft-jsonl) from 1 trace');
+    expect(fileSummary).toContain('byAgent: planner=1, researcher=1');
+    expect(fileSummary).toContain(`outputPath: ${outFile}`);
+    expect(fileSummary).toContain('"agent":["planner","researcher"]');
+
+    const manifest = JSON.parse(await readFile(`${outFile}.manifest.json`, 'utf-8')) as {
+      byAgent: Record<string, number>;
+      filter?: Record<string, unknown>;
+    };
+    expect(manifest.byAgent).toEqual({ planner: 1, researcher: 1 });
+    expect(manifest.filter?.agent).toEqual(['planner', 'researcher']);
+  });
+});
