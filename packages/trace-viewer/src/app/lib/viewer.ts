@@ -27,13 +27,13 @@ export function statusTextClass(status: string): string {
 export function statusDotClass(status: string): string {
   switch (status) {
     case 'success':
-      return 'bg-emerald-400 shadow-[0_0_10px_rgb(52_211_153_/_0.6)]';
+      return 'bg-emerald-400';
     case 'error':
-      return 'bg-rose-400 shadow-[0_0_10px_rgb(251_113_133_/_0.6)]';
+      return 'bg-rose-400';
     case 'cancelled':
       return 'bg-zinc-500';
     default:
-      return 'bg-amber-300 shadow-[0_0_10px_rgb(252_211_77_/_0.6)]';
+      return 'bg-amber-300';
   }
 }
 

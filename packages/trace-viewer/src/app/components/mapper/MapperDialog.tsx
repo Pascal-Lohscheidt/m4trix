@@ -4,8 +4,8 @@ import { client } from '../../api/client';
 import { type CollectResult, collectSampleGroups } from '../../lib/payload-mapper/collect';
 import { type CoverageReport, coverageForSamples } from '../../lib/payload-mapper/coverage';
 import {
-  type GenerationEvent,
   GenerationError,
+  type GenerationEvent,
   type GenerationResult,
   runMappingGeneration,
 } from '../../lib/payload-mapper/generate';
@@ -55,11 +55,11 @@ export type MapperDialogProps = {
 };
 
 const button =
-  'rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-sm text-zinc-200 hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-40';
+  'rounded-md border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-[var(--surface-chip-hover)] disabled:cursor-not-allowed disabled:opacity-40';
 const primary =
-  'rounded-lg border border-violet-500/50 bg-violet-500/20 px-3 py-1.5 text-sm font-medium text-violet-100 hover:bg-violet-500/30 disabled:cursor-not-allowed disabled:opacity-40';
+  'btn-primary rounded-md px-3.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40';
 const inputClass =
-  'w-full rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-violet-500/60 focus:outline-none';
+  'w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-well)] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500/60 focus:outline-none';
 
 function snapshot(report: CoverageReport): CoverageSnapshot {
   const { score, total, mapped, partial, fallback, unmatched } = report;
@@ -299,13 +299,13 @@ export function MapperDialog({
       onClose={step === 'generating' || step === 'collecting' ? () => undefined : onClose}
       className="relative z-[120]"
     >
-      <DialogBackdrop className="fixed inset-0 bg-[#07060f]/55 backdrop-blur-[6px]" />
+      <DialogBackdrop className="fixed inset-0 bg-[var(--scrim)] backdrop-blur-[2px]" />
       <div className="fixed inset-0 flex w-screen items-center justify-center p-4">
-        <DialogPanel className="flex max-h-[92vh] w-full max-w-5xl flex-col glass glass-strong rounded-[28px] p-6">
+        <DialogPanel className="flex max-h-[92vh] w-full max-w-5xl flex-col rounded-xl border border-[var(--border-strong)] bg-[var(--surface-card)] p-5 shadow-[var(--shadow-modal)]">
           <DialogTitle className="flex items-center gap-2 text-base font-semibold text-zinc-50">
-            <span className="text-violet-300">✦</span>
+            <span className="text-indigo-400">✦</span>
             {title}
-            <span className="ml-auto flex gap-1 text-[10px] font-normal uppercase tracking-wide">
+            <span className="ml-auto flex gap-1 text-[10px] font-medium">
               {(['setup', 'review', 'preview'] as const).map((s, i) => {
                 const order = {
                   setup: 0,
@@ -319,8 +319,8 @@ export function MapperDialog({
                   <span
                     key={s}
                     className={cx(
-                      'rounded-md px-1.5 py-0.5',
-                      order === i ? 'bg-violet-500/20 text-violet-200' : 'text-zinc-600',
+                      'rounded-md px-2 py-0.5',
+                      order === i ? 'bg-indigo-500/20 text-indigo-200' : 'text-zinc-500',
                     )}
                   >
                     {i + 1}.{' '}
@@ -350,7 +350,7 @@ export function MapperDialog({
                         checked={scope === 'current'}
                         disabled={!currentTraceId}
                         onChange={() => setScope('current')}
-                        className="accent-violet-400"
+                        className="accent-indigo-500"
                       />
                       Current trace
                     </label>
@@ -359,13 +359,13 @@ export function MapperDialog({
                         type="radio"
                         checked={scope === 'recent'}
                         onChange={() => setScope('recent')}
-                        className="accent-violet-400"
+                        className="accent-indigo-500"
                       />
                       Last
                       <select
                         value={recentCount}
                         onChange={(e) => setRecentCount(Number(e.target.value))}
-                        className="rounded-md border border-white/10 bg-white/[0.04] px-1 py-0.5 text-xs"
+                        className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-well)] px-1 py-0.5 text-xs"
                       >
                         {RECENT_OPTIONS.map((n) => (
                           <option key={n} value={n}>
@@ -384,7 +384,7 @@ export function MapperDialog({
                     <select
                       value={perGroup}
                       onChange={(e) => setPerGroup(Number(e.target.value))}
-                      className="rounded-md border border-white/10 bg-white/[0.04] px-1 py-0.5 text-xs"
+                      className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-well)] px-1 py-0.5 text-xs"
                     >
                       {[1, 2, 3, 4, 5].map((n) => (
                         <option key={n} value={n}>
@@ -394,7 +394,7 @@ export function MapperDialog({
                     </select>
                   </label>
                   {pinnedRefs.length > 0 && (
-                    <div className="rounded-lg border border-violet-500/30 bg-violet-500/5 px-2 py-1.5 text-[11px] text-violet-200">
+                    <div className="rounded-lg border border-indigo-400/30 bg-indigo-500/10 px-2.5 py-1.5 text-[11px] text-indigo-200">
                       Includes the run you picked ({pinnedRefs.length} payload).
                     </div>
                   )}
@@ -428,7 +428,7 @@ export function MapperDialog({
                     <button
                       type="button"
                       onClick={() => setShowProvider((v) => !v)}
-                      className="text-[11px] text-violet-300 hover:text-violet-200"
+                      className="text-[11px] text-indigo-400 hover:text-indigo-300"
                     >
                       {showProvider ? 'Hide' : 'Change'}
                     </button>
@@ -436,7 +436,7 @@ export function MapperDialog({
                   {showProvider || providerProblems.length > 0 ? (
                     <ProviderSettingsPanel compact />
                   ) : (
-                    <div className="rounded-xl border border-white/[0.07] bg-white/[0.04] px-3 py-2 text-xs text-zinc-300">
+                    <div className="rounded-xl border border-[var(--border-muted)] bg-[var(--surface-hover)] px-3 py-2 text-xs text-zinc-300">
                       {providerInfo.label} · <span className="font-mono">{config.model}</span>
                     </div>
                   )}
@@ -461,14 +461,14 @@ export function MapperDialog({
                   </span>
                   <button
                     type="button"
-                    className="text-violet-300 hover:text-violet-200"
+                    className="text-indigo-400 hover:text-indigo-300"
                     onClick={() => setSelected(new Set(limitedGroups.map((g) => g.key)))}
                   >
                     Select all
                   </button>
                   <button
                     type="button"
-                    className="text-violet-300 hover:text-violet-200"
+                    className="text-indigo-400 hover:text-indigo-300"
                     onClick={() => setSelected(new Set())}
                   >
                     None
@@ -478,14 +478,14 @@ export function MapperDialog({
                       type="checkbox"
                       checked={redact}
                       onChange={(e) => setRedact(e.target.checked)}
-                      className="accent-violet-400"
+                      className="accent-indigo-500"
                     />
                     Redact strings longer than 40 chars
                   </label>
                 </div>
-                <div className="overflow-hidden rounded-xl border border-white/[0.07]">
+                <div className="overflow-hidden rounded-xl border border-[var(--border-muted)]">
                   <table className="w-full border-collapse text-left text-xs">
-                    <thead className="bg-white/[0.04] text-[11px] text-zinc-500">
+                    <thead className="bg-[var(--surface-elevated)] text-[11px] text-zinc-500">
                       <tr>
                         <th className="w-8 px-2 py-1.5" />
                         <th className="px-2 py-1.5 font-medium">Payload group</th>
@@ -498,7 +498,7 @@ export function MapperDialog({
                     </thead>
                     <tbody>
                       {limitedGroups.map((g) => (
-                        <tr key={g.key} className="border-t border-white/[0.05] align-top">
+                        <tr key={g.key} className="border-t border-[var(--border-muted)] align-top">
                           <td className="px-2 py-1.5">
                             <input
                               type="checkbox"
@@ -510,7 +510,7 @@ export function MapperDialog({
                                 else next.delete(g.key);
                                 setSelected(next);
                               }}
-                              className="accent-violet-400"
+                              className="accent-indigo-500"
                             />
                           </td>
                           <td className="px-2 py-1.5">
@@ -684,7 +684,7 @@ export function MapperDialog({
             )}
           </div>
 
-          <div className="mt-4 flex items-center justify-end gap-2 border-t border-white/[0.05] pt-3">
+          <div className="mt-4 flex items-center justify-end gap-2 border-t border-[var(--border-muted)] pt-3">
             {(step === 'collecting' || step === 'generating') && (
               <button type="button" className={button} onClick={cancel}>
                 Cancel

@@ -1,7 +1,7 @@
 import type { ReactNode, Ref } from 'react';
 import { cx } from '../../lib/viewer';
 
-/** Rounded glass surface with a fixed title row and its own scroll area. */
+/** Edge-to-edge workbench pane with a compact header bar and its own scroll area. */
 export function GlassCard({
   title,
   actions,
@@ -17,13 +17,16 @@ export function GlassCard({
 }): ReactNode {
   return (
     <section
-      className={cx('glass flex min-h-0 min-w-0 flex-col overflow-clip rounded-[28px]', className)}
+      className={cx(
+        'flex min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--surface-rail)]',
+        className,
+      )}
     >
-      <div className="flex shrink-0 items-center justify-between gap-3 px-6 pt-5 pb-3">
-        <h2 className="text-lg font-semibold tracking-tight text-zinc-50">{title}</h2>
+      <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-muted)] bg-[var(--surface-panel)] px-4">
+        <h2 className="text-[13px] font-semibold tracking-tight text-zinc-200">{title}</h2>
         {actions}
       </div>
-      <div ref={bodyRef} className="relative min-h-0 flex-1 overflow-auto px-4 pb-4">
+      <div ref={bodyRef} className="relative min-h-0 flex-1 overflow-auto p-3">
         {children}
       </div>
     </section>

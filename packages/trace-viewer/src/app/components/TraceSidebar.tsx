@@ -3,16 +3,21 @@ import {
   CaretDownIcon,
   CheckIcon,
   CheckSquareIcon,
-  PlusIcon,
+  FunnelIcon,
   PushPinIcon,
   SquareIcon,
   TrashIcon,
   WarningIcon,
+  XIcon,
 } from '@phosphor-icons/react';
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { client } from '../api/client';
-import { BUILTIN_PII_GROUP_NAME, loadSavedAuthor, normalizeTagGroups } from '../lib/curation';
-import { useReveal } from '../lib/motion';
+import {
+  BUILTIN_PII_GROUP_NAME,
+  effectiveAnnotationLabel,
+  loadSavedAuthor,
+  normalizeTagGroups,
+} from '../lib/curation';
 import {
   deleteSavedView,
   filtersMatchView,
@@ -49,9 +54,20 @@ type TraceSidebarProps = {
   onTracesUpdated: () => void | Promise<void>;
 };
 
-/** Only the first screenful staggers in; long lists should not take seconds to appear. */
-const REVEAL_LIMIT = 18;
 const CLEAR_BULK_VALUE = '__clear__';
+
+function piiIndicatorMeta(pii: string): { dot: string; text: string; label: string } {
+  switch (pii) {
+    case 'freeOfPII':
+      return { dot: 'bg-emerald-400', text: 'text-emerald-300', label: 'freeOfPII' };
+    case 'containsPII':
+      return { dot: 'bg-rose-400', text: 'text-rose-300', label: 'containsPII' };
+    case 'redacted':
+      return { dot: 'bg-sky-400', text: 'text-sky-300', label: 'redacted' };
+    default:
+      return { dot: 'bg-amber-400', text: 'text-amber-300/90', label: 'unreviewed' };
+  }
+}
 
 export function TraceSidebar(props: TraceSidebarProps): ReactNode {
   const {
@@ -70,11 +86,11 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
     onTracesUpdated,
   } = props;
   const { settings } = useViewerSettings();
-  const listRef = useRef<HTMLDivElement>(null);
-  const hasTraces = traces.length > 0;
-  useReveal(listRef, hasTraces, { distance: 8, staggerMs: 28 });
 
   const normalizedGroups = useMemo(() => normalizeTagGroups(tagGroups), [tagGroups]);
+
+  // Secondary filter drawer collapses by default to maximize trace list density.
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   // Saved views state persisted to localStorage.
   const [savedViews, setSavedViews] = useState<SavedView[]>(() => loadSavedViews());
@@ -122,14 +138,15 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
     }
   }, [activeBulkGroupDef, bulkValue]);
 
-  const filtersActive =
-    Boolean(filters.env) ||
-    Boolean(filters.status) ||
-    Boolean(filters.projectId) ||
-    Boolean(filters.query) ||
-    Boolean(filters.labelGroup && filters.labelValue) ||
-    filters.onlyTruncated ||
-    filters.onlyKept;
+  const secondaryFilterCount =
+    (filters.projectId ? 1 : 0) +
+    (filters.env ? 1 : 0) +
+    (filters.status ? 1 : 0) +
+    (filters.labelGroup && filters.labelValue ? 1 : 0) +
+    (filters.onlyTruncated ? 1 : 0) +
+    (filters.onlyKept ? 1 : 0);
+
+  const filtersActive = secondaryFilterCount > 0 || Boolean(filters.query);
 
   const autoUpdateLabel = AUTO_UPDATE_PRESETS.find(
     (preset) => preset.value === settings.autoUpdatePreset,
@@ -209,101 +226,214 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
     }
   }, [activeBulkGroupDef, bulkFreeText, bulkValue, onTracesUpdated, selectedIds]);
 
+  const activeFilterPills = useMemo(() => {
+    const pills: Array<{ key: string; label: string; tone: string; onClear: () => void }> = [];
+    if (filters.projectId) {
+      pills.push({
+        key: 'project',
+        label: `project: ${filters.projectId}`,
+        tone: 'border-[var(--border-subtle)] bg-[var(--surface-hover)] text-zinc-200',
+        onClear: () => onFiltersChange({ ...filters, projectId: '' }),
+      });
+    }
+    if (filters.env) {
+      pills.push({
+        key: 'env',
+        label: `env: ${filters.env}`,
+        tone: 'border-[var(--border-subtle)] bg-[var(--surface-hover)] text-zinc-200',
+        onClear: () => onFiltersChange({ ...filters, env: '' }),
+      });
+    }
+    if (filters.status) {
+      pills.push({
+        key: 'status',
+        label: `status: ${filters.status}`,
+        tone:
+          filters.status === 'success'
+            ? 'border-emerald-400/30 bg-emerald-500/12 text-emerald-200'
+            : filters.status === 'error'
+              ? 'border-rose-400/30 bg-rose-500/12 text-rose-200'
+              : 'border-[var(--border-subtle)] bg-[var(--surface-hover)] text-zinc-200',
+        onClear: () => onFiltersChange({ ...filters, status: '' }),
+      });
+    }
+    if (filters.labelGroup && filters.labelValue) {
+      const isPii = filters.labelGroup === BUILTIN_PII_GROUP_NAME;
+      const valLabel =
+        filters.labelValue === UNLABELED_FILTER_VALUE ? 'unlabeled' : filters.labelValue;
+      let tone = 'border-indigo-400/35 bg-indigo-500/15 text-indigo-200';
+      if (isPii) {
+        if (filters.labelValue === 'freeOfPII') {
+          tone = 'border-emerald-400/35 bg-emerald-500/12 text-emerald-200';
+        } else if (filters.labelValue === 'containsPII') {
+          tone = 'border-rose-400/35 bg-rose-500/12 text-rose-200';
+        } else if (filters.labelValue === 'redacted') {
+          tone = 'border-sky-400/35 bg-sky-500/12 text-sky-200';
+        } else if (filters.labelValue === 'unreviewed') {
+          tone = 'border-amber-400/35 bg-amber-500/12 text-amber-200';
+        }
+      }
+      pills.push({
+        key: 'label',
+        label: `${filters.labelGroup}: ${valLabel}`,
+        tone,
+        onClear: () => onFiltersChange({ ...filters, labelGroup: '', labelValue: '' }),
+      });
+    }
+    if (filters.onlyTruncated) {
+      pills.push({
+        key: 'truncated',
+        label: 'Truncated',
+        tone: 'border-amber-400/35 bg-amber-500/15 text-amber-200',
+        onClear: () => onFiltersChange({ ...filters, onlyTruncated: false }),
+      });
+    }
+    if (filters.onlyKept) {
+      pills.push({
+        key: 'kept',
+        label: 'Kept',
+        tone: 'border-sky-400/35 bg-sky-500/15 text-sky-200',
+        onClear: () => onFiltersChange({ ...filters, onlyKept: false }),
+      });
+    }
+    return pills;
+  }, [filters, onFiltersChange]);
+
+  const showChipsStrip = activeFilterPills.length > 0 || savedViews.length > 0 || savingView;
+
   return (
-    <aside className="glass flex h-full w-[300px] shrink-0 flex-col overflow-clip rounded-[28px]">
-      <div className="flex items-center gap-3 px-5 pt-5 pb-3.5">
-        <div className="flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-violet-400 via-violet-500 to-indigo-600 text-[15px] font-semibold text-white shadow-[inset_0_1px_0_rgb(255_255_255_/_0.4),0_6px_16px_-6px_rgb(124_58_237_/_0.8)]">
-          m
+    <aside className="flex h-full w-[310px] shrink-0 flex-col overflow-hidden border-r border-[var(--border-subtle)] bg-[var(--surface-panel)]">
+      {/* Compact top control bar */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-muted)] px-3 py-2.5">
+        <div
+          className="flex min-w-0 items-center gap-2"
+          title={live ? `Auto-updating every ${autoUpdateLabel}` : 'Auto-update off'}
+        >
+          <span
+            aria-hidden="true"
+            className={cx(
+              'h-2 w-2 shrink-0 rounded-full',
+              live ? 'live-dot bg-emerald-400' : 'bg-zinc-600',
+            )}
+          />
+          <span className="font-mono text-xs font-medium text-zinc-200 tabular-nums">
+            {traces.length}
+            <span className="text-zinc-500"> / {allTraceCount}</span>
+          </span>
         </div>
-        <div className="min-w-0">
-          <div className="text-[15px] font-semibold tracking-tight text-zinc-50">m4trix</div>
-          <div className="text-xs text-zinc-500">Trace viewer</div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            aria-expanded={filtersOpen}
+            onClick={() => setFiltersOpen((prev) => !prev)}
+            className={cx(
+              'inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors',
+              filtersOpen || secondaryFilterCount > 0
+                ? 'border-indigo-400/35 bg-indigo-500/15 text-indigo-100'
+                : 'border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-zinc-300 hover:border-[var(--border-strong)] hover:text-zinc-100',
+            )}
+          >
+            <FunnelIcon aria-hidden="true" weight="bold" className="h-3 w-3" />
+            <span>Filters</span>
+            {secondaryFilterCount > 0 && (
+              <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-500 px-1 font-mono text-[10px] font-semibold text-white tabular-nums">
+                {secondaryFilterCount}
+              </span>
+            )}
+          </button>
+
+          {filtersActive && !savingView && (
+            <button
+              type="button"
+              onClick={() => setSavingView(true)}
+              aria-label="Save current view"
+              title="Save current filters as a view"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-zinc-300 transition-colors hover:border-[var(--border-strong)] hover:text-indigo-200"
+            >
+              <BookmarkSimpleIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            aria-pressed={selectMode}
+            onClick={() => {
+              setSelectMode((prev) => {
+                if (prev) {
+                  setSelectedIds(new Set());
+                  setBulkErr(null);
+                }
+                return !prev;
+              });
+            }}
+            className={cx(
+              'inline-flex h-7 items-center rounded-md border px-2 text-[11px] font-medium transition-colors',
+              selectMode
+                ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100'
+                : 'border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-zinc-300 hover:border-[var(--border-strong)] hover:text-zinc-100',
+            )}
+          >
+            {selectMode ? 'Done' : 'Select'}
+          </button>
         </div>
       </div>
 
-      {/* Filters & Saved Views */}
-      <div className="space-y-2 px-3">
-        <div className="flex items-baseline justify-between px-2">
-          <span className="text-xs font-medium text-zinc-400">Filters</span>
-          <div className="flex items-center gap-2">
-            {!savingView && (
-              <button
-                type="button"
-                onClick={() => setSavingView(true)}
-                className="inline-flex items-center gap-1 text-[11px] text-zinc-400 transition-colors hover:text-violet-200"
-              >
-                <BookmarkSimpleIcon aria-hidden="true" weight="bold" className="h-3 w-3" />
-                Save view
-              </button>
-            )}
-            {filtersActive && (
-              <button
-                type="button"
-                onClick={() => onFiltersChange(DEFAULT_TRACE_FILTERS)}
-                className="text-xs text-violet-300 transition-colors hover:text-violet-200"
-              >
-                Reset
-              </button>
-            )}
+      {/* Collapsible filter drawer */}
+      {filtersOpen && (
+        <div className="shrink-0 space-y-2 border-b border-[var(--border-muted)] bg-[var(--surface-rail)] p-2.5">
+          <div className="grid grid-cols-2 gap-1.5">
+            <FilterSelect
+              label="Project"
+              value={filters.projectId}
+              options={projectOptions}
+              onChange={(value) => onFiltersChange({ ...filters, projectId: value })}
+            />
+            <FilterSelect
+              label="Env"
+              value={filters.env}
+              options={envOptions}
+              onChange={(value) => onFiltersChange({ ...filters, env: value })}
+            />
+            <FilterSelect
+              label="Status"
+              value={filters.status}
+              options={statusOptions}
+              onChange={(value) => onFiltersChange({ ...filters, status: value })}
+            />
+            <FilterSelect
+              label="Label group"
+              value={filters.labelGroup}
+              options={normalizedGroups.map((g) => g.name)}
+              onChange={(group) => {
+                if (!group) {
+                  onFiltersChange({ ...filters, labelGroup: '', labelValue: '' });
+                  return;
+                }
+                const defaultVal =
+                  group === BUILTIN_PII_GROUP_NAME ? 'unreviewed' : UNLABELED_FILTER_VALUE;
+                onFiltersChange({ ...filters, labelGroup: group, labelValue: defaultVal });
+              }}
+            />
           </div>
-        </div>
 
-        <div className="grid grid-cols-3 gap-1.5">
-          <FilterSelect
-            label="Env"
-            value={filters.env}
-            options={envOptions}
-            onChange={(value) => onFiltersChange({ ...filters, env: value })}
-          />
-          <FilterSelect
-            label="Status"
-            value={filters.status}
-            options={statusOptions}
-            onChange={(value) => onFiltersChange({ ...filters, status: value })}
-          />
-          <FilterSelect
-            label="Project"
-            value={filters.projectId}
-            options={projectOptions}
-            onChange={(value) => onFiltersChange({ ...filters, projectId: value })}
-          />
-        </div>
-
-        {/* Label group + value filter */}
-        <div className="grid grid-cols-2 gap-1.5">
-          <FilterSelect
-            label="Label group"
-            value={filters.labelGroup}
-            options={normalizedGroups.map((g) => g.name)}
-            onChange={(group) => {
-              if (!group) {
-                onFiltersChange({ ...filters, labelGroup: '', labelValue: '' });
-                return;
-              }
-              const defaultVal =
-                group === BUILTIN_PII_GROUP_NAME ? 'unreviewed' : UNLABELED_FILTER_VALUE;
-              onFiltersChange({ ...filters, labelGroup: group, labelValue: defaultVal });
-            }}
-          />
           <label
             className={cx(
-              'relative block rounded-xl px-2.5 pt-1.5 pb-1 transition-colors',
+              'relative block rounded-md px-2 pt-1 pb-1 transition-colors',
               filters.labelGroup && filters.labelValue
-                ? 'bg-violet-400/[0.12] ring-1 ring-violet-300/20'
+                ? 'bg-indigo-500/12 ring-1 ring-indigo-400/35'
                 : 'glass-well',
               !filters.labelGroup && 'opacity-50',
             )}
           >
-            <span className="block text-[10px] font-medium tracking-wide text-zinc-500 uppercase">
-              Value
-            </span>
+            <span className="block text-[10px] font-medium text-zinc-500">Label value</span>
             <select
               disabled={!filters.labelGroup}
               value={filters.labelValue}
               onChange={(event) => onFiltersChange({ ...filters, labelValue: event.target.value })}
               className={cx(
                 'w-full cursor-pointer appearance-none truncate bg-transparent pr-4 text-xs outline-none disabled:cursor-not-allowed',
-                filters.labelValue ? 'text-violet-100' : 'text-zinc-200',
+                filters.labelValue ? 'text-indigo-100' : 'text-zinc-200',
               )}
             >
               <option value="">Any</option>
@@ -317,167 +447,203 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
             <CaretDownIcon
               aria-hidden="true"
               weight="bold"
-              className="pointer-events-none absolute right-2 bottom-2 h-3 w-3 text-zinc-500"
+              className="pointer-events-none absolute right-2 bottom-1.5 h-3 w-3 text-zinc-500"
             />
           </label>
-        </div>
 
-        {/* Quick boolean toggles: Truncated & Kept */}
-        <div className="flex items-center gap-1.5 px-0.5">
-          <button
-            type="button"
-            aria-pressed={filters.onlyTruncated}
-            onClick={() => onFiltersChange({ ...filters, onlyTruncated: !filters.onlyTruncated })}
-            className={cx(
-              'inline-flex flex-1 items-center justify-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
-              filters.onlyTruncated
-                ? 'border-amber-300/40 bg-amber-400/15 text-amber-100'
-                : 'border-white/[0.07] bg-white/[0.03] text-zinc-400 hover:border-white/15 hover:text-zinc-200',
-            )}
-          >
-            <WarningIcon aria-hidden="true" weight="fill" className="h-3 w-3 text-amber-300" />
-            Truncated
-          </button>
-          <button
-            type="button"
-            aria-pressed={filters.onlyKept}
-            onClick={() => onFiltersChange({ ...filters, onlyKept: !filters.onlyKept })}
-            className={cx(
-              'inline-flex flex-1 items-center justify-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
-              filters.onlyKept
-                ? 'border-amber-300/40 bg-amber-400/15 text-amber-100'
-                : 'border-white/[0.07] bg-white/[0.03] text-zinc-400 hover:border-white/15 hover:text-zinc-200',
-            )}
-          >
-            <PushPinIcon
-              aria-hidden="true"
-              weight={filters.onlyKept ? 'fill' : 'bold'}
-              className="h-3 w-3 text-amber-300"
-            />
-            Kept
-          </button>
-        </div>
-
-        {/* Inline save view form */}
-        {savingView && (
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              handleSaveView();
-            }}
-            className="glass-well flex items-center gap-1.5 rounded-xl p-1.5"
-          >
-            <input
-              type="text"
-              value={viewNameDraft}
-              onChange={(event) => setViewNameDraft(event.target.value)}
-              placeholder="View name (e.g. PII unreviewed)"
-              aria-label="Saved view name"
-              className="min-w-0 flex-1 bg-transparent px-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-500"
-            />
+          {/* Boolean toggles: Truncated (amber) & Kept (sky) */}
+          <div className="grid grid-cols-2 gap-1.5">
             <button
-              type="submit"
-              disabled={!viewNameDraft.trim()}
-              aria-label="Save current view"
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-violet-400/20 text-violet-100 transition-colors hover:bg-violet-400/30 disabled:opacity-40"
+              type="button"
+              aria-pressed={filters.onlyTruncated}
+              onClick={() => onFiltersChange({ ...filters, onlyTruncated: !filters.onlyTruncated })}
+              className={cx(
+                'inline-flex h-7 items-center justify-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors',
+                filters.onlyTruncated
+                  ? 'border-amber-400/45 bg-amber-500/15 text-amber-200'
+                  : 'border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-zinc-400 hover:border-[var(--border-strong)] hover:text-zinc-200',
+              )}
             >
-              <CheckIcon aria-hidden="true" weight="bold" className="h-3 w-3" />
+              <WarningIcon
+                aria-hidden="true"
+                weight="fill"
+                className={cx(
+                  'h-3 w-3',
+                  filters.onlyTruncated ? 'text-amber-300' : 'text-amber-400/75',
+                )}
+              />
+              Truncated
             </button>
             <button
               type="button"
-              onClick={() => {
-                setSavingView(false);
-                setViewNameDraft('');
-              }}
-              className="px-1 text-[11px] text-zinc-500 hover:text-zinc-200"
+              aria-pressed={filters.onlyKept}
+              onClick={() => onFiltersChange({ ...filters, onlyKept: !filters.onlyKept })}
+              className={cx(
+                'inline-flex h-7 items-center justify-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors',
+                filters.onlyKept
+                  ? 'border-sky-400/45 bg-sky-500/15 text-sky-200'
+                  : 'border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-zinc-400 hover:border-[var(--border-strong)] hover:text-zinc-200',
+              )}
             >
-              Cancel
+              <PushPinIcon
+                aria-hidden="true"
+                weight={filters.onlyKept ? 'fill' : 'bold'}
+                className={cx('h-3 w-3', filters.onlyKept ? 'text-sky-300' : 'text-sky-400/75')}
+              />
+              Kept
             </button>
-          </form>
-        )}
+          </div>
 
-        {/* Saved views chips */}
-        {savedViews.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1 px-0.5 pt-0.5">
-            {savedViews.map((view) => {
-              const active = filtersMatchView(filters, view.filters);
-              return (
-                <div
-                  key={view.id}
+          <div className="flex items-center justify-between pt-0.5 text-[11px]">
+            {!savingView ? (
+              <button
+                type="button"
+                onClick={() => setSavingView(true)}
+                className="inline-flex items-center gap-1 text-zinc-400 transition-colors hover:text-indigo-300"
+              >
+                <BookmarkSimpleIcon aria-hidden="true" weight="bold" className="h-3 w-3" />
+                Save view
+              </button>
+            ) : (
+              <span />
+            )}
+            {filtersActive && (
+              <button
+                type="button"
+                onClick={() => onFiltersChange(DEFAULT_TRACE_FILTERS)}
+                className="text-indigo-400 transition-colors hover:text-indigo-300"
+              >
+                Reset all
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Active filter pills + Saved views strip */}
+      {showChipsStrip && (
+        <div className="shrink-0 space-y-1.5 border-b border-[var(--border-muted)] bg-[var(--surface-rail)] px-3 py-2">
+          {savingView && (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                handleSaveView();
+              }}
+              className="glass-well flex items-center gap-1 rounded-md p-1"
+            >
+              <input
+                type="text"
+                value={viewNameDraft}
+                onChange={(event) => setViewNameDraft(event.target.value)}
+                placeholder="View name (e.g. PII unreviewed)"
+                aria-label="Saved view name"
+                className="min-w-0 flex-1 bg-transparent px-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-500"
+              />
+              <button
+                type="submit"
+                disabled={!viewNameDraft.trim()}
+                aria-label="Save current view"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-indigo-500/25 text-indigo-100 transition-colors hover:bg-indigo-500/35 disabled:opacity-40"
+              >
+                <CheckIcon aria-hidden="true" weight="bold" className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSavingView(false);
+                  setViewNameDraft('');
+                }}
+                className="px-1.5 text-[11px] text-zinc-500 hover:text-zinc-200"
+              >
+                Cancel
+              </button>
+            </form>
+          )}
+
+          {activeFilterPills.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {activeFilterPills.map((pill) => (
+                <button
+                  key={pill.key}
+                  type="button"
+                  onClick={pill.onClear}
+                  title={`Remove ${pill.label} filter`}
                   className={cx(
-                    'inline-flex max-w-full items-center gap-0.5 rounded-full border pl-2 pr-1 py-0.5 text-[11px] transition-colors',
-                    active
-                      ? 'border-violet-300/40 bg-violet-400/18 text-violet-100'
-                      : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:border-white/20 hover:text-zinc-200',
+                    'inline-flex max-w-full items-center gap-1 rounded-full border py-0.5 pr-1.5 pl-2 text-[11px] font-medium transition-opacity hover:opacity-85',
+                    pill.tone,
                   )}
                 >
-                  <button
-                    type="button"
-                    onClick={() => onFiltersChange(view.filters)}
-                    className="inline-flex min-w-0 items-center gap-1 truncate"
-                    title={`Apply saved view "${view.name}"`}
-                  >
-                    <BookmarkSimpleIcon
-                      aria-hidden="true"
-                      weight={active ? 'fill' : 'regular'}
-                      className="h-3 w-3 shrink-0"
-                    />
-                    <span className="truncate">{view.name}</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Delete saved view ${view.name}`}
-                    onClick={() => handleDeleteView(view.id)}
-                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-white/10 hover:text-rose-300"
-                  >
-                    <TrashIcon aria-hidden="true" weight="bold" className="h-2.5 w-2.5" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Traces list header + Select toggle */}
-      <div className="mt-4 mb-1.5 flex items-center justify-between px-5">
-        <div className="flex items-baseline gap-2">
-          <span className="text-xs font-medium text-zinc-400">Traces</span>
-          <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
-            {traces.length}/{allTraceCount}
-          </span>
-        </div>
-        <button
-          type="button"
-          aria-pressed={selectMode}
-          onClick={() => {
-            setSelectMode((prev) => {
-              if (prev) {
-                setSelectedIds(new Set());
-                setBulkErr(null);
-              }
-              return !prev;
-            });
-          }}
-          className={cx(
-            'rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors',
-            selectMode
-              ? 'bg-violet-400/20 text-violet-100 ring-1 ring-violet-300/30'
-              : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200',
+                  <span className="truncate">{pill.label}</span>
+                  <XIcon
+                    aria-hidden="true"
+                    weight="bold"
+                    className="h-2.5 w-2.5 shrink-0 opacity-75"
+                  />
+                </button>
+              ))}
+              {activeFilterPills.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => onFiltersChange(DEFAULT_TRACE_FILTERS)}
+                  className="px-1 text-[11px] text-zinc-500 hover:text-zinc-200"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
           )}
-        >
-          {selectMode ? 'Done' : 'Select'}
-        </button>
-      </div>
+
+          {savedViews.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {savedViews.map((view) => {
+                const active = filtersMatchView(filters, view.filters);
+                return (
+                  <div
+                    key={view.id}
+                    className={cx(
+                      'inline-flex max-w-full items-center gap-0.5 rounded-full border py-0.5 pr-1 pl-2 text-[11px] transition-colors',
+                      active
+                        ? 'border-indigo-400/40 bg-indigo-500/18 text-indigo-100'
+                        : 'border-[var(--border-subtle)] bg-[var(--surface-hover)] text-zinc-400 hover:border-[var(--border-strong)] hover:text-zinc-200',
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onFiltersChange(view.filters)}
+                      className="inline-flex min-w-0 items-center gap-1 truncate"
+                      title={`Apply saved view "${view.name}"`}
+                    >
+                      <BookmarkSimpleIcon
+                        aria-hidden="true"
+                        weight={active ? 'fill' : 'regular'}
+                        className="h-3 w-3 shrink-0"
+                      />
+                      <span className="truncate">{view.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete saved view ${view.name}`}
+                      onClick={() => handleDeleteView(view.id)}
+                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-[var(--surface-active)] hover:text-rose-300"
+                    >
+                      <TrashIcon aria-hidden="true" weight="bold" className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Bulk selection bar */}
       {selectMode && (
-        <div className="mx-3 mb-2 space-y-2 rounded-2xl border border-violet-300/20 bg-violet-500/[0.08] p-2.5">
+        <div className="shrink-0 space-y-2 border-b border-indigo-400/20 bg-indigo-500/[0.08] px-3 py-2.5">
           <div className="flex items-center justify-between gap-2 text-[11px]">
             <button
               type="button"
               onClick={toggleSelectAllFiltered}
-              className="inline-flex items-center gap-1 font-medium text-violet-200 hover:text-violet-100"
+              className="inline-flex items-center gap-1 font-medium text-indigo-200 hover:text-indigo-100"
             >
               {allFilteredSelected ? (
                 <CheckSquareIcon aria-hidden="true" weight="fill" className="h-3.5 w-3.5" />
@@ -494,7 +660,7 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
               aria-label="Bulk label group"
               value={bulkGroup}
               onChange={(event) => setBulkGroup(event.target.value)}
-              className="glass-well h-7 min-w-0 flex-1 rounded-lg px-2 text-[11px] text-zinc-100 outline-none"
+              className="glass-well h-7 min-w-0 flex-1 rounded-md px-2 text-[11px] text-zinc-100 outline-none"
             >
               {normalizedGroups.map((group) => (
                 <option key={group.name} value={group.name}>
@@ -508,7 +674,7 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
                 aria-label="Bulk label value"
                 value={bulkValue}
                 onChange={(event) => setBulkValue(event.target.value)}
-                className="glass-well h-7 min-w-0 flex-1 rounded-lg px-2 text-[11px] text-zinc-100 outline-none"
+                className="glass-well h-7 min-w-0 flex-1 rounded-md px-2 text-[11px] text-zinc-100 outline-none"
               >
                 {activeBulkGroupDef.values.map((val) => (
                   <option key={val} value={val}>
@@ -524,7 +690,7 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
                 value={bulkFreeText}
                 onChange={(event) => setBulkFreeText(event.target.value)}
                 placeholder="Value…"
-                className="glass-well h-7 min-w-0 flex-1 rounded-lg px-2 text-[11px] text-zinc-100 outline-none placeholder:text-zinc-500"
+                className="glass-well h-7 min-w-0 flex-1 rounded-md px-2 text-[11px] text-zinc-100 outline-none placeholder:text-zinc-500"
               />
             )}
 
@@ -538,9 +704,8 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
                   !bulkFreeText.trim())
               }
               onClick={() => void handleBulkApply()}
-              className="btn-primary inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
+              className="btn-primary inline-flex h-7 shrink-0 items-center rounded-md px-2.5 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
             >
-              <PlusIcon aria-hidden="true" weight="bold" className="hidden h-3 w-3" />
               {bulkBusy ? '…' : 'Apply'}
             </button>
           </div>
@@ -548,42 +713,49 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
         </div>
       )}
 
-      <div ref={listRef} className="relative min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+      {/* Trace list */}
+      <div className="relative min-h-0 flex-1 overflow-y-auto">
         {listErr && (
-          <div className="mx-2 rounded-2xl bg-rose-500/10 p-3 text-[13px] text-rose-300">
+          <div className="m-2.5 rounded-lg border border-rose-500/25 bg-rose-500/10 p-2.5 text-xs text-rose-300">
             {listErr}
           </div>
         )}
         {!listErr && skippedIncompatibleCount > 0 && (
-          <div className="mx-2 mb-2 rounded-2xl bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200/90">
+          <div className="m-2.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-xs text-amber-200/90">
             {skippedIncompatibleCount} newer {skippedIncompatibleCount === 1 ? 'trace' : 'traces'}{' '}
             hidden — upgrade trace-viewer to view them.
           </div>
         )}
         {!listErr && traces.length === 0 && (
-          <div className="mx-2 rounded-2xl border border-dashed border-white/10 p-4 text-sm text-zinc-500">
+          <div className="m-2.5 rounded-lg border border-dashed border-[var(--border-subtle)] p-4 text-center text-xs text-zinc-500">
             No traces match these filters.
           </div>
         )}
 
-        {traces.map((trace, index) => {
+        {traces.map((trace) => {
           const env = getTraceEnv(trace);
           const selected = selectedTraceId === trace.traceId;
           const checked = selectedIds.has(trace.traceId);
+          const rawPii = effectiveAnnotationLabel(
+            trace.annotation,
+            BUILTIN_PII_GROUP_NAME,
+            normalizedGroups,
+          );
+          const piiValue = typeof rawPii === 'string' ? rawPii : 'unreviewed';
+          const piiMeta = piiIndicatorMeta(piiValue);
 
           return (
             <div
               key={trace.traceId}
-              data-reveal={index < REVEAL_LIMIT ? '' : undefined}
               className={cx(
-                'group mb-0.5 flex w-full items-start gap-1.5 rounded-2xl transition-[background-color,box-shadow] duration-200',
+                'group relative flex w-full items-start border-b border-[var(--border-muted)] transition-colors',
                 selected
-                  ? 'bg-violet-400/[0.14] shadow-[inset_0_1px_0_rgb(255_255_255_/_0.08),inset_0_0_0_1px_rgb(196_181_253_/_0.14)]'
-                  : 'hover:bg-white/[0.05]',
+                  ? 'bg-[var(--surface-active)] before:absolute before:inset-y-0 before:left-0 before:w-[2px] before:bg-indigo-500'
+                  : 'hover:bg-[var(--surface-hover)]',
               )}
             >
               {selectMode && (
-                <label className="mt-2.5 ml-2 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-violet-300 hover:bg-white/10">
+                <label className="mt-2.5 ml-2.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-indigo-400 hover:bg-[var(--surface-active)]">
                   <input
                     type="checkbox"
                     checked={checked}
@@ -607,23 +779,24 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
                 aria-current={selected ? 'true' : undefined}
                 onClick={() => onSelectTrace(trace.traceId)}
                 className={cx(
-                  'flex min-w-0 flex-1 items-start gap-3 py-2.5 pr-3 text-left',
-                  selectMode ? 'pl-1' : 'pl-3',
+                  'flex min-w-0 flex-1 items-start gap-2.5 py-2.5 pr-3 text-left focus:outline-none focus-visible:bg-[var(--surface-active)]',
+                  selectMode ? 'pl-1.5' : 'pl-3',
                 )}
               >
                 <span
                   aria-hidden="true"
                   className={cx(
-                    'mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full',
+                    'mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full',
                     statusDotClass(trace.status),
                   )}
                 />
                 <span className="min-w-0 flex-1">
+                  {/* Line 1: Trace name + Kept (sky) & Truncated (amber) indicators */}
                   <span className="flex items-center gap-1.5">
                     <span
                       className={cx(
-                        'min-w-0 flex-1 truncate text-sm font-medium',
-                        selected ? 'text-violet-50' : 'text-zinc-200 group-hover:text-zinc-50',
+                        'min-w-0 flex-1 truncate text-[13px] leading-snug font-medium',
+                        selected ? 'text-zinc-50' : 'text-zinc-200 group-hover:text-zinc-50',
                       )}
                     >
                       {trace.name || trace.traceId}
@@ -632,38 +805,46 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
                       <PushPinIcon
                         aria-label="Kept trace"
                         weight="fill"
-                        className="h-3.5 w-3.5 shrink-0 text-amber-300"
+                        className="h-3.5 w-3.5 shrink-0 text-sky-400"
+                      />
+                    )}
+                    {trace.hasTruncatedPayloads && (
+                      <WarningIcon
+                        aria-label="Contains truncated payloads"
+                        weight="fill"
+                        className="h-3.5 w-3.5 shrink-0 text-amber-400"
                       />
                     )}
                   </span>
-                  <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
+
+                  {/* Line 2: Runs · timestamp · neutral env chip · pii status */}
+                  <span className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-zinc-500">
                     <span className="sr-only">{trace.status},</span>
-                    <span className="tabular-nums">{trace.runCount} runs</span>
+                    <span className="font-mono text-zinc-400 tabular-nums">{trace.runCount}r</span>
+                    <span aria-hidden="true" className="text-zinc-700">
+                      ·
+                    </span>
+                    <span className="truncate tabular-nums" title={trace.startTime}>
+                      {formatTimestamp(trace.startTime)}
+                    </span>
                     {env && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="truncate">{env}</span>
-                      </>
-                    )}
-                    {trace.hasTruncatedPayloads && (
-                      <span
-                        title="Contains truncated payloads"
-                        className="inline-flex items-center gap-0.5 rounded-full bg-amber-400/15 px-1.5 py-px text-[10px] font-medium text-amber-200 ring-1 ring-amber-300/25 ring-inset"
-                      >
-                        <WarningIcon
-                          aria-hidden="true"
-                          weight="fill"
-                          className="h-2.5 w-2.5 text-amber-300"
-                        />
-                        Truncated
+                      <span className="max-w-[5.5rem] truncate rounded-full border border-[var(--border-muted)] bg-[var(--surface-hover)] px-1.5 py-px text-[10px] text-zinc-400">
+                        {env}
                       </span>
                     )}
-                  </span>
-                  <span
-                    className="mt-0.5 block truncate text-[11px] text-zinc-600 tabular-nums"
-                    title={trace.startTime}
-                  >
-                    {formatTimestamp(trace.startTime)}
+                    <span
+                      title={`pii: ${piiMeta.label}`}
+                      className={cx(
+                        'ml-auto inline-flex shrink-0 items-center gap-1 font-mono text-[10px]',
+                        piiMeta.text,
+                      )}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={cx('h-1.5 w-1.5 rounded-full', piiMeta.dot)}
+                      />
+                      {piiMeta.label === 'unreviewed' ? 'pii?' : piiMeta.label}
+                    </span>
                   </span>
                 </span>
               </button>
@@ -672,12 +853,12 @@ export function TraceSidebar(props: TraceSidebarProps): ReactNode {
         })}
       </div>
 
-      <div className="flex items-center gap-2.5 border-t border-white/[0.06] px-5 py-3.5 text-xs text-zinc-500">
-        <span
-          aria-hidden="true"
-          className={cx('h-2 w-2 rounded-full', live ? 'live-dot bg-emerald-400' : 'bg-zinc-600')}
-        />
-        {live ? `Auto-updating every ${autoUpdateLabel}` : 'Auto-update off'}
+      {/* Compact live status footer */}
+      <div className="flex shrink-0 items-center justify-between border-t border-[var(--border-muted)] px-3 py-1.5 text-[11px] text-zinc-500">
+        <span>{live ? `Auto-update: ${autoUpdateLabel}` : 'Auto-update off'}</span>
+        <span className="font-mono text-[10px] text-zinc-600 tabular-nums">
+          {traces.length} shown
+        </span>
       </div>
     </aside>
   );
@@ -693,19 +874,17 @@ function FilterSelect(props: {
   return (
     <label
       className={cx(
-        'relative block rounded-xl px-2.5 pt-1.5 pb-1 transition-colors',
-        active ? 'bg-violet-400/[0.12] ring-1 ring-violet-300/20' : 'glass-well',
+        'relative block rounded-md px-2 pt-1 pb-1 transition-colors',
+        active ? 'bg-indigo-500/12 ring-1 ring-indigo-400/35' : 'glass-well',
       )}
     >
-      <span className="block text-[10px] font-medium tracking-wide text-zinc-500 uppercase">
-        {props.label}
-      </span>
+      <span className="block text-[10px] font-medium text-zinc-500">{props.label}</span>
       <select
         value={props.value}
         onChange={(event) => props.onChange(event.target.value)}
         className={cx(
           'w-full cursor-pointer appearance-none truncate bg-transparent pr-4 text-xs outline-none',
-          active ? 'text-violet-100' : 'text-zinc-200',
+          active ? 'text-indigo-100' : 'text-zinc-200',
         )}
       >
         <option value="">All</option>
@@ -718,7 +897,7 @@ function FilterSelect(props: {
       <CaretDownIcon
         aria-hidden="true"
         weight="bold"
-        className="pointer-events-none absolute right-2 bottom-2 h-3 w-3 text-zinc-500"
+        className="pointer-events-none absolute right-2 bottom-1.5 h-3 w-3 text-zinc-500"
       />
     </label>
   );

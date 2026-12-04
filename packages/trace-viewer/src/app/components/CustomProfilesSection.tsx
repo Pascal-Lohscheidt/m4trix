@@ -39,7 +39,7 @@ function slug(name: string): string {
 }
 
 const iconButton =
-  'inline-flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-white/[0.08] hover:text-zinc-200';
+  'inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-[var(--surface-active)] hover:text-zinc-200';
 
 export function CustomProfilesSection(): ReactNode {
   const { profiles, warnings, createProfile, duplicateProfile, removeProfile, importProfileJson } =
@@ -119,9 +119,7 @@ export function CustomProfilesSection(): ReactNode {
   return (
     <div className="mt-5">
       <div className="flex items-center justify-between">
-        <div className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-          Custom profiles
-        </div>
+        <div className="text-xs font-semibold text-zinc-200">Custom profiles</div>
         <div className="flex gap-1.5">
           <button
             type="button"
@@ -129,7 +127,7 @@ export function CustomProfilesSection(): ReactNode {
               setImportOpen((v) => !v);
               setImportErrors([]);
             }}
-            className="rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1 text-[11px] text-zinc-300 hover:bg-white/[0.08]"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-2 py-1 text-[11px] text-zinc-300 hover:bg-[var(--surface-chip-hover)]"
           >
             Import
           </button>
@@ -137,7 +135,7 @@ export function CustomProfilesSection(): ReactNode {
             type="button"
             onClick={handleNew}
             title="Start from a hand-editable starter mapping"
-            className="rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1 text-[11px] text-zinc-300 hover:bg-white/[0.08]"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-2 py-1 text-[11px] text-zinc-300 hover:bg-[var(--surface-chip-hover)]"
           >
             New blank
           </button>
@@ -145,7 +143,7 @@ export function CustomProfilesSection(): ReactNode {
             <button
               type="button"
               onClick={() => mapper.openMapper({ mode: 'create' })}
-              className="rounded-lg border border-violet-500/40 bg-violet-500/15 px-2 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-500/25"
+              className="rounded-md border border-indigo-400/40 bg-indigo-500/15 px-2 py-1 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25"
             >
               ✦ Generate with AI
             </button>
@@ -166,17 +164,17 @@ export function CustomProfilesSection(): ReactNode {
       )}
 
       {importOpen && (
-        <div className="mt-3 space-y-2 rounded-xl border border-white/[0.07] bg-white/[0.04] p-3">
+        <div className="mt-3 space-y-2 rounded-lg border border-[var(--border-muted)] bg-[var(--surface-well)] p-3">
           <textarea
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
             placeholder="Paste an exported profile or a mapping JSON…"
             spellCheck={false}
             aria-label="Profile JSON"
-            className="h-28 w-full resize-y rounded-lg border border-white/[0.07] bg-black/25 p-2 font-mono text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:border-violet-500/60 focus:outline-none"
+            className="h-28 w-full resize-y rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] p-2 font-mono text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:border-indigo-500/60 focus:outline-none"
           />
           {importErrors.length > 0 && (
-            <ul className="m-0 max-h-24 list-none space-y-0.5 overflow-auto p-0 text-[11px] text-red-400">
+            <ul className="m-0 max-h-24 list-none space-y-0.5 overflow-auto p-0 text-[11px] text-rose-400">
               {importErrors.map((err) => (
                 <li key={err}>{err}</li>
               ))}
@@ -196,7 +194,7 @@ export function CustomProfilesSection(): ReactNode {
               type="button"
               disabled={!importText.trim()}
               onClick={() => handleImport(importText)}
-              className="rounded-lg border border-violet-500/40 bg-violet-500/15 px-2.5 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-500/25 disabled:opacity-40"
+              className="rounded-md border border-indigo-400/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-40"
             >
               Import JSON
             </button>
@@ -206,7 +204,7 @@ export function CustomProfilesSection(): ReactNode {
 
       <div className="mt-3 space-y-2">
         {profiles.length === 0 && !importOpen && (
-          <div className="rounded-xl border border-dashed border-white/[0.07] px-3 py-3 text-center text-[11px] text-zinc-600">
+          <div className="rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-3 text-center text-[11px] text-zinc-600">
             No custom profiles yet.
           </div>
         )}
@@ -218,12 +216,12 @@ export function CustomProfilesSection(): ReactNode {
           return (
             <div
               key={profile.id}
-              className="rounded-xl border border-white/[0.07] bg-white/[0.04] px-3 py-2"
+              className="rounded-lg border border-[var(--border-muted)] bg-[var(--surface-well)] px-3 py-2"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-medium text-zinc-200">
-                    <span className="mr-1 text-violet-300">✦</span>
+                    <span className="mr-1 text-indigo-400">✦</span>
                     {profile.name}
                   </div>
                   <div className="text-[11px] text-zinc-500">
@@ -235,11 +233,11 @@ export function CustomProfilesSection(): ReactNode {
                   checked={enabled}
                   onChange={(checked) => setEnabled(traceId, checked)}
                   aria-label={`Show ${profile.name} profile`}
-                  className="group relative mt-0.5 inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border border-white/10 bg-white/[0.07] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/80 data-checked:border-violet-500/50 data-checked:bg-violet-500/20"
+                  className="group relative mt-0.5 inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-active)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 data-checked:border-indigo-500/60 data-checked:bg-indigo-500"
                 >
                   <span
                     aria-hidden="true"
-                    className="pointer-events-none inline-block h-5 w-5 translate-x-0.5 rounded-full bg-zinc-300 shadow transition group-data-checked:translate-x-5 group-data-checked:bg-violet-300"
+                    className="pointer-events-none inline-block h-5 w-5 translate-x-0.5 rounded-full bg-white shadow-sm transition group-data-checked:translate-x-5"
                   />
                 </Switch>
               </div>
@@ -249,7 +247,7 @@ export function CustomProfilesSection(): ReactNode {
                     type="button"
                     title="Re-sample traces and improve with AI"
                     aria-label="Improve with AI"
-                    className={`${iconButton} hover:text-violet-200`}
+                    className={`${iconButton} hover:text-indigo-200`}
                     onClick={() => mapper.openMapper({ mode: 'improve', profileId: profile.id })}
                   >
                     <SparkleIcon className="h-3.5 w-3.5" weight="bold" />
@@ -300,7 +298,7 @@ export function CustomProfilesSection(): ReactNode {
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteId(null)}
-                      className="rounded-md px-1.5 py-0.5 text-zinc-400 hover:bg-white/[0.08]"
+                      className="rounded-md px-1.5 py-0.5 text-zinc-400 hover:bg-[var(--surface-active)]"
                     >
                       Cancel
                     </button>

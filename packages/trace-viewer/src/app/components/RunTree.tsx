@@ -7,10 +7,9 @@ import {
   WarningIcon,
   WrenchIcon,
 } from '@phosphor-icons/react';
-import { type ReactNode, useRef, useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { formatTruncatedParts, isTruncatedRun } from '../lib/curation';
 import { buildMatchContext, nodeDisplayEffect } from '../lib/filter-groups';
-import { useReveal } from '../lib/motion';
 import {
   formatSubtreeCostSuffix,
   formatSubtreeRollupTitle,
@@ -47,14 +46,14 @@ type RunTreeProps = {
 export const WATERFALL_COLUMN_CLASS = 'w-[clamp(10rem,46cqw,40rem)]';
 /** Bar track; vertical grid lines follow the axis tick step set on the card. */
 export const WATERFALL_TRACK_CLASS =
-  'relative h-5 min-w-0 flex-1 bg-[linear-gradient(to_right,rgb(255_255_255_/_0.06)_1px,transparent_1px)] bg-[size:var(--waterfall-grid-step,25%)_100%]';
+  'relative h-5 min-w-0 flex-1 bg-[linear-gradient(to_right,var(--border-muted)_1px,transparent_1px)] bg-[size:var(--waterfall-grid-step,25%)_100%]';
 /** Fixed duration slot to the right of the track, so numbers line up down the column. */
 export const WATERFALL_LABEL_CLASS = 'w-14 shrink-0 text-right whitespace-nowrap';
 
 const waterfallBarClass: Record<RunKind, string> = {
-  llm: 'bg-amber-300/85',
-  tool: 'bg-sky-400/85',
-  chain: 'bg-violet-400/55',
+  llm: 'bg-amber-400/80',
+  tool: 'bg-sky-400/80',
+  chain: 'bg-indigo-400/65',
   other: 'bg-zinc-400/55',
 };
 
@@ -89,10 +88,10 @@ function WaterfallCell({
           <span
             aria-hidden="true"
             className={cx(
-              'absolute top-1/2 h-2.5 -translate-y-1/2 rounded-full transition-[filter,box-shadow] duration-200',
+              'absolute top-1/2 h-2 -translate-y-1/2 rounded-full transition-[filter,box-shadow] duration-150',
               run.status === 'error' ? 'bg-rose-400' : waterfallBarClass[runKind(run.type)],
               bar.open && 'animate-pulse',
-              selected && 'shadow-[0_0_0_1.5px_rgb(255_255_255_/_0.7)] brightness-125',
+              selected && 'ring-1 ring-zinc-50/75 brightness-115',
             )}
             style={{ left: `${bar.leftPct}%`, width: `max(3px, ${bar.widthPct}%)` }}
           />
@@ -124,12 +123,12 @@ function SubtreeRollupBadge({
   if (!tokenCount && !showCostOnly) return null;
 
   const badgeClass = cx(
-    'ml-2 inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px]',
+    'ml-2 inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] tabular-nums',
     complete
-      ? 'border-violet-300/20 bg-violet-400/10 text-violet-200'
-      : 'border-violet-300/10 bg-violet-400/5 text-violet-300/80',
+      ? 'border-[var(--border-subtle)] bg-[var(--surface-hover)] text-zinc-300'
+      : 'border-[var(--border-muted)] bg-[var(--surface-hover)] text-zinc-400',
   );
-  const iconClass = 'h-3 w-3 shrink-0';
+  const iconClass = 'h-3 w-3 shrink-0 text-zinc-400';
 
   return (
     <span
@@ -141,7 +140,7 @@ function SubtreeRollupBadge({
           <CoinsIcon aria-hidden="true" weight="bold" className={iconClass} />
           <span className="sr-only">{subtreeRollupTotalTokens(rollup)} tokens</span>
           <span>{tokenCount}</span>
-          {costSuffix ? <span className="text-violet-300/80">{costSuffix}</span> : null}
+          {costSuffix ? <span className="text-zinc-400">{costSuffix}</span> : null}
         </>
       ) : (
         <>
@@ -156,11 +155,11 @@ function SubtreeRollupBadge({
 
 function runTypeBadge(type: string): ReactNode {
   const kind = runKind(type);
-  const iconClassName = 'h-3.5 w-3.5';
+  const iconClassName = 'h-3 w-3';
 
   if (kind === 'tool') {
     return (
-      <span className="mr-2 inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-400/10 px-2 py-0.5 text-[11px] font-medium text-sky-200 ring-1 ring-sky-300/20 ring-inset">
+      <span className="mr-2 inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-200 ring-1 ring-sky-400/25 ring-inset">
         <WrenchIcon aria-hidden="true" weight="bold" className={iconClassName} />
         {type}
       </span>
@@ -169,7 +168,7 @@ function runTypeBadge(type: string): ReactNode {
 
   if (kind === 'chain') {
     return (
-      <span className="mr-2 inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-400/10 px-2 py-0.5 text-[11px] font-medium text-violet-200 ring-1 ring-violet-300/20 ring-inset">
+      <span className="mr-2 inline-flex shrink-0 items-center gap-1 rounded-full bg-indigo-500/12 px-2 py-0.5 text-[11px] font-medium text-indigo-200 ring-1 ring-indigo-400/25 ring-inset">
         <LinkSimpleIcon aria-hidden="true" weight="bold" className={iconClassName} />
         {type}
       </span>
@@ -178,14 +177,14 @@ function runTypeBadge(type: string): ReactNode {
 
   if (kind === 'llm') {
     return (
-      <span className="mr-2 inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-400/10 px-2 py-0.5 text-[11px] font-medium text-amber-200 ring-1 ring-amber-300/20 ring-inset">
+      <span className="mr-2 inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-200 ring-1 ring-amber-400/25 ring-inset">
         <BrainIcon aria-hidden="true" weight="bold" className={iconClassName} />
         {type}
       </span>
     );
   }
 
-  return <span className="mr-2 shrink-0 text-[11px] text-zinc-500">{type}</span>;
+  return <span className="mr-2 shrink-0 font-mono text-[11px] text-zinc-500">{type}</span>;
 }
 
 export function RunTree(props: RunTreeProps): ReactNode {
@@ -212,15 +211,6 @@ export function RunTree(props: RunTreeProps): ReactNode {
   const [expanded, setExpanded] = useState(true);
   const showChildren = hasChildren && expanded && !forceCollapse;
   const chevronExpanded = expanded && !forceCollapse;
-  const childrenRef = useRef<HTMLDivElement>(null);
-  const expandedByUser = useRef(false);
-  // Only animate children the user just expanded, not the initial render of the whole tree.
-  useReveal(childrenRef, showChildren, {
-    distance: 6,
-    staggerMs: 18,
-    selector: ':scope > *',
-    enabled: expandedByUser.current,
-  });
 
   if (hidden && !bypassHide) return null;
 
@@ -228,10 +218,10 @@ export function RunTree(props: RunTreeProps): ReactNode {
     <div key={node.runId} className={timeline ? 'w-full' : 'w-max min-w-full'}>
       <div
         className={cx(
-          'mb-0.5 flex w-full items-center rounded-xl text-[13px] whitespace-nowrap transition-[background-color,box-shadow] duration-200',
+          'mb-0.5 flex w-full items-center rounded-md text-[13px] whitespace-nowrap transition-colors duration-100',
           selected
-            ? 'bg-violet-400/[0.14] text-violet-50 shadow-[inset_0_1px_0_rgb(255_255_255_/_0.08),inset_0_0_0_1px_rgb(196_181_253_/_0.16)]'
-            : 'text-zinc-200 hover:bg-white/[0.05]',
+            ? 'bg-indigo-500/15 text-zinc-50 ring-1 ring-indigo-400/30 ring-inset'
+            : 'text-zinc-200 hover:bg-[var(--surface-hover)]',
         )}
       >
         {hasChildren ? (
@@ -243,11 +233,10 @@ export function RunTree(props: RunTreeProps): ReactNode {
             aria-expanded={chevronExpanded}
             onClick={() => {
               if (forceCollapse) return;
-              expandedByUser.current = true;
               setExpanded((current) => !current);
             }}
             className={cx(
-              'ml-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-white/10 hover:text-zinc-100',
+              'ml-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-[var(--surface-active)] hover:text-zinc-100',
               forceCollapse && 'cursor-not-allowed opacity-50',
             )}
           >
@@ -255,7 +244,7 @@ export function RunTree(props: RunTreeProps): ReactNode {
               aria-hidden="true"
               weight="bold"
               className={cx(
-                'h-3 w-3 transition-transform duration-300 ease-[var(--ease-glass)]',
+                'h-3 w-3 transition-transform duration-150',
                 chevronExpanded && 'rotate-90',
               )}
             />
@@ -266,7 +255,7 @@ export function RunTree(props: RunTreeProps): ReactNode {
         <button
           type="button"
           onClick={() => onSelect(node.runId)}
-          className="flex min-w-0 flex-1 items-center px-2.5 py-1.5 text-left"
+          className="flex min-w-0 flex-1 items-center px-2 py-1.5 text-left focus:outline-none"
         >
           <span className="flex min-w-0 flex-1 items-center">
             {runTypeBadge(node.type)}
@@ -289,7 +278,7 @@ export function RunTree(props: RunTreeProps): ReactNode {
             {isTruncatedRun(node) && (
               <span
                 title={`Truncated payload: ${formatTruncatedParts(node.truncated)}`}
-                className="ml-2 inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-400/15 px-2 py-0.5 text-[10px] font-medium text-amber-200 ring-1 ring-amber-300/30 ring-inset"
+                className="ml-2 inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200 ring-1 ring-amber-400/30 ring-inset"
               >
                 <WarningIcon
                   aria-hidden="true"
@@ -314,7 +303,7 @@ export function RunTree(props: RunTreeProps): ReactNode {
         </button>
       </div>
       {showChildren && (
-        <div ref={childrenRef} className="ml-[18px] border-l border-white/[0.07] pl-2.5">
+        <div className="ml-[17px] border-l border-[var(--border-muted)] pl-2.5">
           {node.children.map((child) => (
             <RunTree
               key={child.runId}

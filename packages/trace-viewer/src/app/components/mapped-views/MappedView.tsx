@@ -17,9 +17,18 @@ const ROLE_STYLES: Record<RoleClass, { card: string; badge: string }> = {
     card: 'border-emerald-500/25 bg-emerald-500/5',
     badge: 'bg-emerald-500/15 text-emerald-200',
   },
-  system: { card: 'border-white/10 bg-white/[0.04]', badge: 'bg-zinc-700/60 text-zinc-300' },
-  tool: { card: 'border-violet-500/25 bg-violet-500/5', badge: 'bg-violet-500/15 text-violet-200' },
-  other: { card: 'border-white/[0.07] bg-black/25', badge: 'bg-white/[0.07] text-zinc-300' },
+  system: {
+    card: 'border-[var(--border-subtle)] bg-[var(--surface-hover)]',
+    badge: 'bg-[var(--surface-active)] text-zinc-300',
+  },
+  tool: {
+    card: 'border-indigo-400/25 bg-indigo-500/[0.06]',
+    badge: 'bg-indigo-500/15 text-indigo-200',
+  },
+  other: {
+    card: 'border-[var(--border-muted)] bg-[var(--surface-well)]',
+    badge: 'bg-[var(--surface-active)] text-zinc-300',
+  },
 };
 
 function Section({ title, children }: { title?: string; children: ReactNode }): ReactNode {
@@ -49,7 +58,7 @@ function ScalarValue({ value }: { value: unknown }): ReactNode {
 
 function KeyValueGrid({ entries }: { entries: { label: string; value: unknown }[] }): ReactNode {
   return (
-    <dl className="m-0 grid gap-1 rounded-xl border border-white/[0.07] bg-black/25 p-2 text-xs">
+    <dl className="m-0 grid gap-1 rounded-xl border border-[var(--border-muted)] bg-[var(--surface-well)] p-2 text-xs">
       {entries.map((entry) => (
         <div key={entry.label} className="grid grid-cols-[minmax(0,8rem)_1fr] gap-2">
           <dt className="truncate font-mono text-zinc-500" title={entry.label}>
@@ -80,10 +89,10 @@ function ToolArgs({ args }: { args: unknown }): ReactNode {
 
 export function ToolCallCard({ call }: { call: ResolvedToolCall }): ReactNode {
   return (
-    <div className="space-y-1.5 rounded-xl border border-violet-500/30 bg-violet-500/5 p-2">
+    <div className="space-y-1.5 rounded-lg border border-sky-400/25 bg-sky-500/[0.06] p-2">
       <div className="flex items-center gap-1.5 text-xs">
-        <WrenchIcon aria-hidden="true" className="h-3.5 w-3.5 text-violet-300" weight="bold" />
-        <span className="font-mono font-semibold text-violet-200">{call.name ?? 'tool call'}</span>
+        <WrenchIcon aria-hidden="true" className="h-3.5 w-3.5 text-sky-300" weight="bold" />
+        <span className="font-mono font-semibold text-sky-200">{call.name ?? 'tool call'}</span>
         {call.id && <code className="ml-auto truncate text-[10px] text-zinc-500">{call.id}</code>}
       </div>
       <ToolArgs args={call.args} />
@@ -104,7 +113,7 @@ export function ContentParts({ parts }: { parts: ResolvedContentPart[] }): React
             return (
               <details
                 key={key}
-                className="rounded-lg border border-white/[0.07] bg-black/25 px-2 py-1 text-xs"
+                className="rounded-lg border border-[var(--border-muted)] bg-[var(--surface-well)] px-2 py-1 text-xs"
               >
                 <summary className="cursor-pointer text-zinc-400">Reasoning</summary>
                 <div className="mt-1 whitespace-pre-wrap italic text-zinc-400">{part.text}</div>
@@ -120,7 +129,7 @@ export function ContentParts({ parts }: { parts: ResolvedContentPart[] }): React
                   'space-y-1.5 rounded-xl border p-2',
                   part.isError
                     ? 'border-red-500/30 bg-red-500/5'
-                    : 'border-white/[0.07] bg-black/25',
+                    : 'border-[var(--border-muted)] bg-[var(--surface-well)]',
                 )}
               >
                 <div className="text-[11px] text-zinc-500">
@@ -134,7 +143,7 @@ export function ContentParts({ parts }: { parts: ResolvedContentPart[] }): React
             return (
               <span
                 key={key}
-                className="inline-block rounded-md border border-white/10 px-1.5 py-0.5 text-[11px] text-zinc-500"
+                className="inline-block rounded-md border border-[var(--border-subtle)] px-1.5 py-0.5 text-[11px] text-zinc-500"
               >
                 [{part.label}]
               </span>
@@ -231,14 +240,14 @@ export function MappedView({ view }: { view: ResolvedView }): ReactNode {
         <Section title={view.title}>
           <div
             className={cx(
-              'space-y-2 rounded-xl border p-2',
-              isError ? 'border-red-500/30 bg-red-500/5' : 'border-violet-500/25 bg-violet-500/5',
+              'space-y-2 rounded-lg border p-2',
+              isError ? 'border-rose-500/30 bg-rose-500/5' : 'border-sky-400/25 bg-sky-500/[0.06]',
             )}
           >
             {(view.name || view.status) && (
               <div className="flex items-center gap-2 text-xs">
                 {view.name && (
-                  <span className="font-mono font-semibold text-violet-200">{view.name}</span>
+                  <span className="font-mono font-semibold text-sky-200">{view.name}</span>
                 )}
                 {view.status && (
                   <span
@@ -294,14 +303,14 @@ export function MappedView({ view }: { view: ResolvedView }): ReactNode {
     case 'table':
       return (
         <Section title={view.title}>
-          <div className="max-h-96 overflow-auto rounded-xl border border-white/[0.07]">
+          <div className="max-h-96 overflow-auto rounded-xl border border-[var(--border-muted)]">
             <table className="w-full border-collapse text-left text-xs">
-              <thead className="sticky top-0 bg-white/[0.04]">
+              <thead className="sticky top-0 bg-[var(--surface-elevated)]">
                 <tr>
                   {view.columns.map((col) => (
                     <th
                       key={col}
-                      className="border-b border-white/[0.07] px-2 py-1 font-medium text-zinc-400"
+                      className="border-b border-[var(--border-muted)] px-2 py-1 font-medium text-zinc-400"
                     >
                       {col}
                     </th>
@@ -311,10 +320,13 @@ export function MappedView({ view }: { view: ResolvedView }): ReactNode {
               <tbody>
                 {view.rows.map((row, i) => (
                   // biome-ignore lint/suspicious/noArrayIndexKey: rows are positional
-                  <tr key={i} className="odd:bg-white/[0.025]">
+                  <tr key={i} className="odd:bg-[var(--surface-hover)]">
                     {row.map((cell, j) => (
-                      // biome-ignore lint/suspicious/noArrayIndexKey: columns are positional
-                      <td key={j} className="border-b border-white/[0.05] px-2 py-1 align-top">
+                      <td
+                        // biome-ignore lint/suspicious/noArrayIndexKey: columns are positional
+                        key={j}
+                        className="border-b border-[var(--border-muted)] px-2 py-1 align-top"
+                      >
                         <ScalarValue value={cell} />
                       </td>
                     ))}

@@ -11,7 +11,7 @@ import { useMapperProvider } from '../../state/mapper-provider-context';
 import { RouteDiagram } from './RouteDiagram';
 
 const inputClass =
-  'mt-1 w-full rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-violet-500/60 focus:outline-none';
+  'mt-1 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-well)] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500/60 focus:outline-none';
 
 type TestState =
   | { status: 'idle' }
@@ -47,7 +47,7 @@ export function ProviderSettingsPanel({ compact }: { compact?: boolean }): React
 
   return (
     <div className="space-y-3">
-      <fieldset className="m-0 grid grid-cols-4 gap-1 rounded-xl border border-white/[0.07] bg-white/[0.04] p-0.5">
+      <fieldset className="m-0 grid grid-cols-4 gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-well)] p-0.5">
         <legend className="sr-only">Provider</legend>
         {PROVIDER_ORDER.map((id) => (
           <button
@@ -58,10 +58,10 @@ export function ProviderSettingsPanel({ compact }: { compact?: boolean }): React
               setTest({ status: 'idle' });
             }}
             className={cx(
-              'truncate rounded-lg px-1.5 py-1 text-[11px] font-medium transition-colors',
+              'truncate rounded-[4px] px-1.5 py-1 text-[11px] font-medium transition-colors',
               settings.provider === id
-                ? 'bg-violet-500/20 text-violet-200'
-                : 'text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-200',
+                ? 'bg-indigo-500/20 text-indigo-100'
+                : 'text-zinc-400 hover:bg-[var(--surface-active)] hover:text-zinc-200',
             )}
           >
             {PROVIDERS[id].label}
@@ -110,7 +110,7 @@ export function ProviderSettingsPanel({ compact }: { compact?: boolean }): React
                 onChange={() =>
                   updateSettings({ authModes: { ...settings.authModes, [config.provider]: mode } })
                 }
-                className="accent-violet-400"
+                className="accent-indigo-500"
               />
               {mode === 'apiKey' ? 'Bedrock API key' : 'AWS access keys (SigV4)'}
             </label>
@@ -170,7 +170,7 @@ export function ProviderSettingsPanel({ compact }: { compact?: boolean }): React
           type="checkbox"
           checked={settings.rememberKeys}
           onChange={(e) => updateSettings({ rememberKeys: e.target.checked })}
-          className="accent-violet-400"
+          className="accent-indigo-500"
         />
         Remember keys on this device (localStorage)
       </label>
@@ -180,7 +180,7 @@ export function ProviderSettingsPanel({ compact }: { compact?: boolean }): React
             type="checkbox"
             checked={settings.keepSamples}
             onChange={(e) => updateSettings({ keepSamples: e.target.checked })}
-            className="accent-violet-400"
+            className="accent-indigo-500"
           />
           Keep truncated samples with AI profiles (re-checked for regressions when improving)
         </label>
@@ -194,7 +194,7 @@ export function ProviderSettingsPanel({ compact }: { compact?: boolean }): React
           disabled={problems.length > 0 || test.status === 'running'}
           onClick={runTest}
           title={problems.join('\n') || 'Send a tiny request to check credentials'}
-          className="rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-40"
+          className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-[var(--surface-chip-hover)] disabled:cursor-not-allowed disabled:opacity-40"
         >
           {test.status === 'running' ? 'Testing…' : 'Test connection'}
         </button>

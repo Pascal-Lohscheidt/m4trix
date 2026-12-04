@@ -32,10 +32,10 @@ function Node({
   return (
     <div
       className={cx(
-        'flex min-w-0 flex-1 items-center gap-2 rounded-xl border px-2.5 py-2',
-        tone === 'local' && 'border-sky-500/30 bg-sky-500/5',
-        tone === 'remote' && 'border-violet-500/30 bg-violet-500/5',
-        tone === 'muted' && 'border-dashed border-white/[0.07] bg-transparent opacity-60',
+        'flex min-w-0 flex-1 items-center gap-2 rounded-lg border px-2.5 py-2',
+        tone === 'local' && 'border-sky-400/30 bg-sky-500/8',
+        tone === 'remote' && 'border-indigo-400/30 bg-indigo-500/8',
+        tone === 'muted' && 'border-dashed border-[var(--border-muted)] bg-transparent opacity-60',
       )}
     >
       <span className="shrink-0 text-zinc-300">{icon}</span>
@@ -81,7 +81,7 @@ export function RouteDiagram({
           <svg
             aria-hidden="true"
             viewBox="0 0 80 10"
-            className="mt-0.5 h-2.5 w-20 text-violet-400/70"
+            className="mt-0.5 h-2.5 w-20 text-indigo-400/75"
           >
             <line
               x1="0"

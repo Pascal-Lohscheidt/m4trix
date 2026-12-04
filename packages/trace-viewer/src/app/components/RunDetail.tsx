@@ -1,12 +1,11 @@
 import { WarningCircleIcon, WarningIcon } from '@phosphor-icons/react';
-import { type ReactNode, useRef } from 'react';
+import type { ReactNode } from 'react';
 import {
   formatTruncatedParts,
   isModelCallRun,
   isTruncatedRun,
   readAnnotationCorrection,
 } from '../lib/curation';
-import { useReveal } from '../lib/motion';
 import { cx, formatLatency, formatTimestamp, statusDotClass, statusTextClass } from '../lib/viewer';
 import { useViewerSettings } from '../state/viewer-settings-context';
 import type { RunNode, TagGroupDefinition, TraceAnnotation } from '../types';
@@ -37,62 +36,71 @@ export function RunDetail(props: RunDetailProps): ReactNode {
     onRunUpdated,
   } = props;
   const { activeProfile: profile } = useViewerSettings();
-  const bodyRef = useRef<HTMLDivElement>(null);
-  useReveal(bodyRef, run?.runId, { distance: 8, staggerMs: 45 });
 
   const truncated = isTruncatedRun(run);
   const truncatedParts = formatTruncatedParts(run?.truncated);
   const showCorrection = isModelCallRun(run);
 
   return (
-    <GlassCard title="Run detail" bodyRef={bodyRef} className="min-w-[300px]">
-      {!run && <div className="px-2 text-sm text-zinc-500">Select a run in the tree.</div>}
+    <GlassCard title="Run detail" className="min-h-0 min-w-0 flex-1">
+      {!run && <div className="px-1 text-xs text-zinc-500">Select a run in the tree.</div>}
       {run && (
-        <div className="px-2 text-[13px] text-zinc-300">
-          <div data-reveal>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="text-xl leading-snug font-semibold tracking-tight break-words text-zinc-50">
-                {run.name}
-              </div>
-              {truncated && (
-                <span
-                  title={`Truncated payload: ${truncatedParts}`}
-                  className="inline-flex items-center gap-1 rounded-full bg-amber-400/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-200 ring-1 ring-amber-300/30 ring-inset"
-                >
-                  <WarningIcon
-                    aria-hidden="true"
-                    weight="fill"
-                    className="h-3 w-3 text-amber-300"
-                  />
-                  Truncated{truncatedParts ? ` (${truncatedParts})` : ''}
-                </span>
-              )}
-            </div>
-            <div className="mt-0.5 text-xs text-zinc-500">{run.type}</div>
+        <div className="px-1 text-[13px] text-zinc-300">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="min-w-0 text-base leading-snug font-semibold tracking-tight break-words text-zinc-50">
+              {run.name}
+            </h3>
+            {truncated && (
+              <span
+                title={`Truncated payload: ${truncatedParts}`}
+                className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-200 ring-1 ring-amber-400/30 ring-inset"
+              >
+                <WarningIcon aria-hidden="true" weight="fill" className="h-3 w-3 text-amber-300" />
+                Truncated{truncatedParts ? ` (${truncatedParts})` : ''}
+              </span>
+            )}
           </div>
 
-          <dl data-reveal className="mt-4 grid grid-cols-2 gap-2">
-            <Stat label="Status">
-              <span className="inline-flex items-center gap-1.5">
+          {/* Compact single-row horizontal metadata bar */}
+          <dl className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 border-y border-[var(--border-muted)] py-2 text-xs tabular-nums">
+            <div className="flex items-center gap-1.5">
+              <dt className="text-zinc-500">Status</dt>
+              <dd className="m-0 inline-flex items-center gap-1.5 font-medium">
                 <span
                   aria-hidden="true"
                   className={cx('h-1.5 w-1.5 rounded-full', statusDotClass(run.status))}
                 />
                 <span className={statusTextClass(run.status)}>{run.status}</span>
-              </span>
-            </Stat>
-            <Stat label="Latency">
-              {run.latencyMs != null ? formatLatency(run.latencyMs) : '—'}
-            </Stat>
-            <Stat label="Start" title={run.startTime}>
-              {formatTimestamp(run.startTime)}
-            </Stat>
-            <Stat label="End" title={run.endTime}>
-              {run.endTime ? formatTimestamp(run.endTime) : '—'}
-            </Stat>
+              </dd>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <dt className="text-zinc-500">Latency</dt>
+              <dd className="m-0 font-mono font-medium text-zinc-100">
+                {run.latencyMs != null ? formatLatency(run.latencyMs) : '—'}
+              </dd>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <dt className="text-zinc-500">Type</dt>
+              <dd className="m-0 font-mono text-zinc-200">{run.type}</dd>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <dt className="text-zinc-500">Time</dt>
+              <dd
+                className="m-0 font-mono text-zinc-300"
+                title={run.endTime ? `${run.startTime} → ${run.endTime}` : run.startTime}
+              >
+                {formatTimestamp(run.startTime)}
+                {run.endTime ? (
+                  <>
+                    <span className="mx-1 text-zinc-600">→</span>
+                    {formatTimestamp(run.endTime)}
+                  </>
+                ) : null}
+              </dd>
+            </div>
           </dl>
 
-          <div data-reveal className="mt-3">
+          <div className="mt-2.5">
             <LabelBar
               traceId={traceId}
               runId={run.runId}
@@ -105,7 +113,7 @@ export function RunDetail(props: RunDetailProps): ReactNode {
           </div>
 
           {showCorrection && (
-            <div data-reveal className="mt-3">
+            <div className="mt-2.5">
               <CorrectionEditor
                 key={run.runId}
                 traceId={traceId}
@@ -117,10 +125,7 @@ export function RunDetail(props: RunDetailProps): ReactNode {
           )}
 
           {run.error && (
-            <div
-              data-reveal
-              className="mt-3 flex gap-2 rounded-2xl bg-rose-500/10 p-3 text-rose-200 ring-1 ring-rose-400/20 ring-inset"
-            >
+            <div className="mt-2.5 flex gap-2 rounded-lg bg-rose-500/10 p-2.5 text-rose-200 ring-1 ring-rose-400/20 ring-inset">
               <WarningCircleIcon
                 aria-hidden="true"
                 weight="fill"
@@ -134,7 +139,8 @@ export function RunDetail(props: RunDetailProps): ReactNode {
               </div>
             </div>
           )}
-          <div data-reveal>
+
+          <div>
             {profile.renderMetadata({
               run,
               payloadCache,
@@ -157,24 +163,5 @@ export function RunDetail(props: RunDetailProps): ReactNode {
         </div>
       )}
     </GlassCard>
-  );
-}
-
-function Stat({
-  label,
-  title,
-  children,
-}: {
-  label: string;
-  title?: string;
-  children: ReactNode;
-}): ReactNode {
-  return (
-    <div className="glass-well min-w-0 rounded-2xl px-3 py-2" title={title}>
-      <dt className="text-[11px] text-zinc-500">{label}</dt>
-      <dd className="m-0 mt-0.5 truncate text-[13px] font-medium text-zinc-100 tabular-nums">
-        {children}
-      </dd>
-    </div>
   );
 }

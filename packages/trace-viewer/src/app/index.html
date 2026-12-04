@@ -4,6 +4,25 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>m4trix trace viewer</title>
+    <script>
+      (() => {
+        try {
+          const pref = window.localStorage.getItem('m4trix.traceViewer.theme.v1');
+          const resolved =
+            pref === 'light' || pref === 'dark'
+              ? pref
+              : typeof window.matchMedia === 'function' &&
+                  !window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'light'
+                : 'dark';
+          document.documentElement.dataset.theme = resolved;
+          document.documentElement.style.colorScheme = resolved;
+        } catch {
+          document.documentElement.dataset.theme = 'dark';
+          document.documentElement.style.colorScheme = 'dark';
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

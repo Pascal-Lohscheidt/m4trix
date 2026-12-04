@@ -6,7 +6,7 @@ import {
   PencilSimpleIcon,
   WarningIcon,
 } from '@phosphor-icons/react';
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { client } from '../api/client';
 import { loadSavedAuthor, saveAuthor } from '../lib/curation';
 import { computeLineDiff, summarizeDiff } from '../lib/text-diff';
@@ -16,11 +16,16 @@ import type { CorrectedOutput, CorrectedToolCall, ModelCall, TraceCorrection } f
 export type CorrectionEditorProps = {
   traceId: string;
   runId: string;
-  /** Optional pre-fetched ModelCall (e.g. from ReviewModeModal). Fetched on expand when omitted. */
+  /** Optional pre-fetched ModelCall (e.g. from ReviewWorkspace). Fetched on expand when omitted. */
   modelCall?: ModelCall | null;
   existingCorrection?: TraceCorrection;
   onSaved: () => void | Promise<void>;
   defaultOpen?: boolean;
+  /** Optional controlled open state (e.g. toggled via keyboard shortcut in ReviewWorkspace). */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** Incrementing signal that scrolls to and focuses the correction textarea when open. */
+  focusSignal?: number;
 };
 
 function extractTextFromBlocks(blocks: ModelCall['output']['content'] | undefined): string {
@@ -89,8 +94,23 @@ export function CorrectionEditor({
   existingCorrection,
   onSaved,
   defaultOpen = false,
+  open: controlledOpen,
+  onOpenChange,
+  focusSignal = 0,
 }: CorrectionEditorProps): ReactNode {
-  const [open, setOpen] = useState(defaultOpen);
+  const [internalOpen, setInternalOpen] = useState(defaultOpen);
+  const open = controlledOpen !== undefined ? controlledOpen : internalOpen;
+  const setOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved = typeof next === 'function' ? next(open) : next;
+      if (controlledOpen === undefined) {
+        setInternalOpen(resolved);
+      }
+      onOpenChange?.(resolved);
+    },
+    [controlledOpen, onOpenChange, open],
+  );
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [fetchedCall, setFetchedCall] = useState<ModelCall | null>(null);
   const [loadingCall, setLoadingCall] = useState(false);
   const [loadErr, setLoadErr] = useState<string | null>(null);
@@ -105,6 +125,15 @@ export function CorrectionEditor({
   const [savedToast, setSavedToast] = useState(false);
 
   const modelCall = providedModelCall !== undefined ? providedModelCall : fetchedCall;
+
+  useEffect(() => {
+    if (focusSignal <= 0 || !open) return;
+    const frame = window.requestAnimationFrame(() => {
+      textareaRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      textareaRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [focusSignal, open]);
 
   // Fetch ModelCall on demand when the editor is opened without a pre-fetched call.
   useEffect(() => {
@@ -238,13 +267,13 @@ export function CorrectionEditor({
   };
 
   return (
-    <div className="glass-well rounded-2xl p-3">
+    <div className="glass-well rounded-lg p-3">
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setOpen((prev) => !prev)}
           aria-expanded={open}
-          className="inline-flex min-w-0 items-center gap-1.5 text-left text-xs font-semibold text-zinc-100 transition-colors hover:text-violet-100"
+          className="inline-flex min-w-0 items-center gap-1.5 text-left text-xs font-semibold text-zinc-100 transition-colors hover:text-indigo-200"
         >
           {open ? (
             <CaretDownIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5 text-zinc-400" />
@@ -258,14 +287,14 @@ export function CorrectionEditor({
           <PencilSimpleIcon
             aria-hidden="true"
             weight="bold"
-            className="h-3.5 w-3.5 text-violet-300"
+            className="h-3.5 w-3.5 text-indigo-400"
           />
           <span>Output correction</span>
         </button>
 
         {activeCorrection && (
           <span
-            className="inline-flex items-center gap-1 rounded-full bg-emerald-400/12 px-2 py-0.5 text-[10px] font-medium text-emerald-200 ring-1 ring-emerald-300/25 ring-inset"
+            className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-200 ring-1 ring-emerald-400/25 ring-inset"
             title={`Corrected by ${activeCorrection.author} at ${activeCorrection.createdAt}`}
           >
             <CheckCircleIcon aria-hidden="true" weight="fill" className="h-3 w-3" />
@@ -285,13 +314,13 @@ export function CorrectionEditor({
         <div className="mt-3 space-y-3">
           {loadingCall && (
             <div className="space-y-2">
-              <div className="h-20 animate-pulse rounded-xl bg-white/[0.04]" />
-              <div className="h-8 animate-pulse rounded-xl bg-white/[0.04]" />
+              <div className="h-20 animate-pulse rounded-md bg-[var(--surface-hover)]" />
+              <div className="h-8 animate-pulse rounded-md bg-[var(--surface-hover)]" />
             </div>
           )}
 
           {loadErr && (
-            <div className="rounded-xl bg-rose-500/10 px-3 py-2 text-xs text-rose-300 ring-1 ring-rose-400/20">
+            <div className="rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-300 ring-1 ring-rose-400/20">
               Could not load model call: {loadErr}
             </div>
           )}
@@ -321,6 +350,7 @@ export function CorrectionEditor({
                   </button>
                 </div>
                 <textarea
+                  ref={textareaRef}
                   id={`corr-text-${runId}`}
                   rows={5}
                   value={text}
@@ -329,7 +359,7 @@ export function CorrectionEditor({
                     setSavedToast(false);
                   }}
                   placeholder="Enter corrected assistant response…"
-                  className="w-full resize-y rounded-xl border border-white/10 bg-black/35 px-3 py-2 font-mono text-xs leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-violet-400/55"
+                  className="w-full resize-y rounded-md border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-3 py-2 font-mono text-xs leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-indigo-500/60"
                 />
               </div>
 
@@ -351,9 +381,9 @@ export function CorrectionEditor({
                   }}
                   placeholder='[{"id":"call_1","name":"search","args":{"q":"..."}}]'
                   className={cx(
-                    'w-full resize-y rounded-xl border bg-black/35 px-3 py-2 font-mono text-xs leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-600',
+                    'w-full resize-y rounded-md border bg-[var(--surface-panel)] px-3 py-2 font-mono text-xs leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-600',
                     toolCallsValidation.ok
-                      ? 'border-white/10 focus:border-violet-400/55'
+                      ? 'border-[var(--border-subtle)] focus:border-indigo-500/60'
                       : 'border-rose-400/50 focus:border-rose-400',
                   )}
                 />
@@ -373,7 +403,7 @@ export function CorrectionEditor({
                     <GitDiffIcon
                       aria-hidden="true"
                       weight="bold"
-                      className="h-3.5 w-3.5 text-violet-300"
+                      className="h-3.5 w-3.5 text-indigo-400"
                     />
                     <span>Diff vs original</span>
                     {diffSummary.hasChanges ? (
@@ -387,7 +417,7 @@ export function CorrectionEditor({
                   </button>
                 </div>
                 {showDiff && (
-                  <div className="max-h-48 overflow-auto rounded-xl border border-white/[0.07] bg-black/40 font-mono text-[11px] leading-relaxed">
+                  <div className="max-h-48 overflow-auto rounded-lg border border-[var(--border-muted)] bg-[var(--surface-rail)] font-mono text-[11px] leading-relaxed">
                     {diffLines.length === 0 ? (
                       <div className="px-3 py-2 text-zinc-500">Empty output.</div>
                     ) : (
@@ -430,7 +460,7 @@ export function CorrectionEditor({
                       saveAuthor(event.target.value);
                     }}
                     placeholder="your-name"
-                    className="w-full rounded-xl border border-white/10 bg-black/35 px-3 py-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-violet-400/55"
+                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-indigo-500/60"
                   />
                 </div>
                 <div>
@@ -446,13 +476,13 @@ export function CorrectionEditor({
                     value={note}
                     onChange={(event) => setNote(event.target.value)}
                     placeholder="Why was this output corrected?"
-                    className="w-full rounded-xl border border-white/10 bg-black/35 px-3 py-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-violet-400/55"
+                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-indigo-500/60"
                   />
                 </div>
               </div>
 
               {/* Explicit amber PII reset reminder */}
-              <div className="flex items-start gap-2 rounded-xl bg-amber-400/10 px-3 py-2 text-[11px] text-amber-200 ring-1 ring-amber-300/25 ring-inset">
+              <div className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 ring-1 ring-amber-400/25 ring-inset">
                 <WarningIcon
                   aria-hidden="true"
                   weight="fill"
@@ -460,7 +490,7 @@ export function CorrectionEditor({
                 />
                 <span>
                   Saving a correction resets this run&apos;s PII label to{' '}
-                  <code className="rounded bg-amber-300/15 px-1 font-mono text-amber-100">
+                  <code className="rounded bg-amber-400/15 px-1 font-mono text-amber-100">
                     unreviewed
                   </code>
                   .
@@ -468,7 +498,7 @@ export function CorrectionEditor({
               </div>
 
               {saveErr && (
-                <div className="rounded-xl bg-rose-500/10 px-3 py-2 text-xs text-rose-300 ring-1 ring-rose-400/20">
+                <div className="rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-300 ring-1 ring-rose-400/20">
                   {saveErr}
                 </div>
               )}
@@ -486,7 +516,7 @@ export function CorrectionEditor({
                   type="button"
                   disabled={saving || !toolCallsValidation.ok}
                   onClick={() => void handleSave()}
-                  className="btn-primary rounded-full px-4 py-1.5 text-xs font-medium whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
+                  className="btn-primary rounded-md px-3.5 py-1.5 text-xs font-medium whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {saving ? 'Saving…' : activeCorrection ? 'Update correction' : 'Save correction'}
                 </button>

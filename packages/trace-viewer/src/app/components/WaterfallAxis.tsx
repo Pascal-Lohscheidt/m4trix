@@ -21,7 +21,7 @@ export function WaterfallAxis({
   ticks: number[];
 }): ReactNode {
   return (
-    <div className="sticky top-0 z-10 -mx-1 mb-1 flex justify-end rounded-xl bg-zinc-950/55 px-1 py-1.5 pr-3.5 backdrop-blur-md">
+    <div className="sticky top-0 z-10 -mx-1 mb-1 flex justify-end border-b border-[var(--border-muted)] bg-[var(--surface-rail)] px-1 py-1.5 pr-3.5">
       <div className={cx('ml-3 flex items-center gap-2', WATERFALL_COLUMN_CLASS)}>
         <div className={cx(WATERFALL_TRACK_CLASS, 'h-4 bg-none')}>
           {ticks.map((tick) => {

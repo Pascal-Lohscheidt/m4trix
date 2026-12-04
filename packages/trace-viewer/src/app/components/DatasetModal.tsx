@@ -1,26 +1,20 @@
-import {
-  Dialog,
-  DialogBackdrop,
-  DialogPanel,
-  DialogTitle,
-  Switch,
-  SwitchGroup,
-  SwitchLabel,
-} from '@headlessui/react';
+import { Switch, SwitchGroup, SwitchLabel } from '@headlessui/react';
 import {
   ArrowsClockwiseIcon,
+  CaretDownIcon,
+  CaretRightIcon,
   CheckCircleIcon,
   CopyIcon,
-  DatabaseIcon,
   DownloadSimpleIcon,
   ExportIcon,
+  FingerprintIcon,
+  ListChecksIcon,
   LockSimpleIcon,
   PlusIcon,
   ShieldWarningIcon,
   TagIcon,
   TrashIcon,
   WarningIcon,
-  XIcon,
 } from '@phosphor-icons/react';
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { client } from '../api/client';
@@ -44,9 +38,7 @@ import {
 } from '../types';
 import { Segmented } from './ui/Segmented';
 
-type DatasetModalProps = {
-  open: boolean;
-  onClose: () => void;
+export type DatasetWorkspaceProps = {
   traces: readonly TraceRow[];
   filters: TraceFilters;
   selectedTraceId: string | null;
@@ -58,13 +50,16 @@ type DatasetModalProps = {
     groups: TagGroupDefinition[],
     updatedBy?: string,
   ) => Promise<ProjectTagGroupsConfig>;
+  onOpenReview?: () => void;
+  onOpenInTraces?: (traceId: string, runId?: string | null) => void;
 };
 
-type DatasetTab = 'overview' | 'tag-groups' | 'export';
-type ScopeMode = 'filtered' | 'selected' | 'project';
+type ScopeMode = 'project' | 'filtered' | 'selected';
+type PreviewTab = 'jsonl' | 'manifest';
 
 const MAX_EXPLICIT_TRACE_IDS = 500;
 const DEFAULT_QUERY_LIMIT = 2000;
+const MAX_PREVIEW_LINES = 50;
 
 type DatasetScopeQuery = {
   traceIds?: string[];
@@ -224,9 +219,7 @@ function formatNumber(value: number): string {
   return value.toLocaleString();
 }
 
-export function DatasetModal({
-  open,
-  onClose,
+export function DatasetWorkspace({
   traces,
   filters,
   selectedTraceId,
@@ -235,9 +228,27 @@ export function DatasetModal({
   tagGroupsConfig,
   savingTagGroups,
   onSaveTagGroups,
-}: DatasetModalProps): ReactNode {
-  const [tab, setTab] = useState<DatasetTab>('overview');
+  onOpenReview,
+  onOpenInTraces,
+}: DatasetWorkspaceProps): ReactNode {
   const [scope, setScope] = useState<ScopeMode>('filtered');
+  const [format, setFormat] = useState<DatasetExportFormat>('openai-sft-jsonl');
+  const [useCorrection, setUseCorrection] = useState(true);
+  const [inlineMedia, setInlineMedia] = useState(false);
+  const [skipIneligible, setSkipIneligible] = useState(false);
+  const [tagGroupsOpen, setTagGroupsOpen] = useState(false);
+
+  const [overview, setOverview] = useState<DatasetOverview | null>(null);
+  const [loadingOverview, setLoadingOverview] = useState(false);
+  const [overviewErr, setOverviewErr] = useState<string | null>(null);
+
+  const [exporting, setExporting] = useState(false);
+  const [exportErr, setExportErr] = useState<string | null>(null);
+  const [exportRejections, setExportRejections] = useState<DatasetExportRejection[] | null>(null);
+  const [result, setResult] = useState<ExportDatasetResult | null>(null);
+  const [previewTab, setPreviewTab] = useState<PreviewTab>('jsonl');
+  const [copiedSha, setCopiedSha] = useState(false);
+  const [copiedPreview, setCopiedPreview] = useState(false);
 
   const filteredTraceIds = useMemo(() => traces.map((t) => t.traceId), [traces]);
 
@@ -258,152 +269,6 @@ export function DatasetModal({
     [filteredTraceIds, filters, projectId, scope, selectedTraceId],
   );
 
-  return (
-    <Dialog open={open} onClose={onClose} className="relative z-[100]">
-      <DialogBackdrop
-        transition
-        className="fixed inset-0 bg-[#07060f]/65 backdrop-blur-[8px] transition duration-150 ease-out data-closed:opacity-0"
-      />
-      <div className="fixed inset-0 flex w-screen items-center justify-center p-3 sm:p-5">
-        <DialogPanel
-          transition
-          className="glass glass-strong flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-[28px] transition duration-150 ease-out data-closed:scale-95 data-closed:opacity-0"
-        >
-          {/* Header */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] px-6 py-4">
-            <div className="flex items-center gap-2.5">
-              <DatabaseIcon aria-hidden="true" weight="bold" className="h-5 w-5 text-violet-300" />
-              <div>
-                <DialogTitle className="text-base font-semibold text-zinc-50">
-                  Dataset curation
-                </DialogTitle>
-                <div className="text-[11px] text-zinc-500">
-                  Project:{' '}
-                  <span className="font-mono text-zinc-300">{projectId || '_default'}</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2.5">
-              <Segmented<DatasetTab>
-                legend="Dataset sections"
-                size="sm"
-                value={tab}
-                onChange={setTab}
-                items={[
-                  { key: 'overview', label: 'Overview' },
-                  { key: 'tag-groups', label: 'Tag Groups' },
-                  { key: 'export', label: 'Export JSONL' },
-                ]}
-              />
-              <button
-                type="button"
-                aria-label="Close dataset modal"
-                onClick={onClose}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-white/10 hover:text-zinc-100"
-              >
-                <XIcon aria-hidden="true" weight="bold" className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Content */}
-          <div className="min-h-0 flex-1 overflow-y-auto p-6">
-            {tab === 'overview' && (
-              <OverviewTab
-                open={open}
-                scope={scope}
-                onScopeChange={setScope}
-                scopeQuery={scopeQuery}
-                truncatedClientScope={truncatedClientScope}
-                filteredCount={filteredTraceIds.length}
-                selectedTraceId={selectedTraceId}
-                projectId={projectId}
-              />
-            )}
-            {tab === 'tag-groups' && (
-              <TagGroupsTab
-                tagGroups={tagGroups}
-                config={tagGroupsConfig}
-                saving={savingTagGroups}
-                onSave={onSaveTagGroups}
-              />
-            )}
-            {tab === 'export' && (
-              <ExportTab
-                scope={scope}
-                onScopeChange={setScope}
-                scopeQuery={scopeQuery}
-                truncatedClientScope={truncatedClientScope}
-                filteredCount={filteredTraceIds.length}
-                selectedTraceId={selectedTraceId}
-                projectId={projectId}
-              />
-            )}
-          </div>
-        </DialogPanel>
-      </div>
-    </Dialog>
-  );
-}
-
-function ScopeSelector({
-  scope,
-  onScopeChange,
-  filteredCount,
-  selectedTraceId,
-  projectId,
-}: {
-  scope: ScopeMode;
-  onScopeChange: (scope: ScopeMode) => void;
-  filteredCount: number;
-  selectedTraceId: string | null;
-  projectId?: string;
-}): ReactNode {
-  const items: Array<{ key: ScopeMode; label: string }> = [
-    { key: 'filtered', label: `Filtered traces (${filteredCount})` },
-    ...(selectedTraceId ? [{ key: 'selected' as const, label: 'Selected trace' }] : []),
-    {
-      key: 'project',
-      label: projectId ? `All in ${projectId}` : `All traces (up to ${DEFAULT_QUERY_LIMIT})`,
-    },
-  ];
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <Segmented<ScopeMode>
-        legend="Dataset scope"
-        size="sm"
-        value={scope}
-        onChange={onScopeChange}
-        items={items}
-      />
-    </div>
-  );
-}
-
-function OverviewTab({
-  open,
-  scope,
-  onScopeChange,
-  scopeQuery,
-  truncatedClientScope,
-  filteredCount,
-  selectedTraceId,
-  projectId,
-}: {
-  open: boolean;
-  scope: ScopeMode;
-  onScopeChange: (scope: ScopeMode) => void;
-  scopeQuery: DatasetScopeQuery | null;
-  truncatedClientScope: boolean;
-  filteredCount: number;
-  selectedTraceId: string | null;
-  projectId?: string;
-}): ReactNode {
-  const [overview, setOverview] = useState<DatasetOverview | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
   const loadOverview = useCallback(async () => {
     if (!scopeQuery) {
       setOverview({
@@ -416,26 +281,83 @@ function OverviewTab({
         tokens: { input: 0, output: 0, cached: 0, cacheWrite: 0, reasoning: 0, total: 0 },
         byLabel: {},
       });
-      setError(null);
+      setOverviewErr(null);
       return;
     }
 
-    setLoading(true);
-    setError(null);
+    setLoadingOverview(true);
+    setOverviewErr(null);
     try {
       const res = await client.traces.datasetOverview.query(scopeQuery);
       setOverview(res);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setOverviewErr(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      setLoadingOverview(false);
     }
   }, [scopeQuery]);
 
   useEffect(() => {
-    if (!open) return;
     void loadOverview();
-  }, [loadOverview, open]);
+  }, [loadOverview]);
+
+  const handleExport = useCallback(async () => {
+    if (!scopeQuery) return;
+    setExporting(true);
+    setExportErr(null);
+    setExportRejections(null);
+    setResult(null);
+    try {
+      const res = await client.traces.exportDataset.mutate({
+        ...scopeQuery,
+        format,
+        useCorrection,
+        skipIneligible,
+        inlineMedia,
+      });
+      setResult(res);
+      setPreviewTab('jsonl');
+    } catch (e) {
+      setExportRejections(extractExportRejections(e));
+      setExportErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExporting(false);
+    }
+  }, [format, inlineMedia, scopeQuery, skipIneligible, useCorrection]);
+
+  const handleCopySha = useCallback(() => {
+    if (!result) return;
+    void navigator.clipboard?.writeText(result.manifest.sha256);
+    setCopiedSha(true);
+    window.setTimeout(() => setCopiedSha(false), 1800);
+  }, [result]);
+
+  const manifestJson = useMemo(
+    () => (result ? JSON.stringify(result.manifest, null, 2) : ''),
+    [result],
+  );
+
+  const jsonlPreview = useMemo(() => {
+    if (!result) return { text: '', totalLines: 0, truncated: false };
+    const lines = result.jsonl ? result.jsonl.split('\n') : [];
+    const nonEmptyCount = lines.filter((line) => line.length > 0).length;
+    if (lines.length <= MAX_PREVIEW_LINES) {
+      return { text: result.jsonl, totalLines: nonEmptyCount, truncated: false };
+    }
+    return {
+      text: lines.slice(0, MAX_PREVIEW_LINES).join('\n'),
+      totalLines: nonEmptyCount,
+      truncated: true,
+    };
+  }, [result]);
+
+  const handleCopyPreviewContent = useCallback(() => {
+    if (!result) return;
+    const text = previewTab === 'jsonl' ? result.jsonl : manifestJson;
+    void navigator.clipboard?.writeText(text);
+    setCopiedPreview(true);
+    window.setTimeout(() => setCopiedPreview(false), 1800);
+  }, [manifestJson, previewTab, result]);
 
   const labelGroups = useMemo(() => {
     if (!overview) return [];
@@ -450,174 +372,740 @@ function OverviewTab({
       .filter((entry) => Object.keys(entry.counts).length > 0);
   }, [overview]);
 
+  const structuredReasonSet = useMemo(() => {
+    if (!exportRejections) return null;
+    return new Set(exportRejections.flatMap((item) => item.reasons));
+  }, [exportRejections]);
+
+  const hasPiiRejection = structuredReasonSet
+    ? structuredReasonSet.has('pii_not_approved')
+    : Boolean(exportErr?.includes('pii_not_approved'));
+  const hasTruncatedRejection = structuredReasonSet
+    ? structuredReasonSet.has('truncated')
+    : Boolean(exportErr?.includes('truncated'));
+  const hasMissingCorrectionRejection = structuredReasonSet
+    ? structuredReasonSet.has('missing_correction')
+    : Boolean(exportErr?.includes('missing_correction'));
+
+  const isPiiOrTruncatedBlock =
+    (exportRejections !== null && exportRejections.length > 0) ||
+    (exportErr != null &&
+      (hasPiiRejection ||
+        hasTruncatedRejection ||
+        hasMissingCorrectionRejection ||
+        exportErr.includes('refused')));
+
+  const scopeOptions: Array<{ key: ScopeMode; label: string; detail: string; disabled?: boolean }> =
+    [
+      {
+        key: 'project',
+        label: projectId ? `All in ${projectId}` : 'All traces',
+        detail: `Up to ${formatNumber(DEFAULT_QUERY_LIMIT)} traces`,
+      },
+      {
+        key: 'filtered',
+        label: 'Filtered traces',
+        detail: `${formatNumber(filteredTraceIds.length)} matching active filters`,
+      },
+      {
+        key: 'selected',
+        label: 'Selected trace',
+        detail: selectedTraceId ? selectedTraceId : 'Select a trace first',
+        disabled: !selectedTraceId,
+      },
+    ];
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <ScopeSelector
-          scope={scope}
-          onScopeChange={onScopeChange}
-          filteredCount={filteredCount}
-          selectedTraceId={selectedTraceId}
-          projectId={projectId}
-        />
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => void loadOverview()}
-          className="glass-chip inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs text-zinc-300 transition-colors hover:text-zinc-50 disabled:opacity-50"
-        >
-          <ArrowsClockwiseIcon
-            aria-hidden="true"
-            weight="bold"
-            className={cx('h-3.5 w-3.5', loading && 'animate-spin')}
-          />
-          Refresh
-        </button>
-      </div>
-
-      {truncatedClientScope && (
-        <div className="rounded-2xl bg-amber-400/12 px-3.5 py-2.5 text-xs text-amber-200 ring-1 ring-amber-300/25">
-          Client-side search/env filter matched more than {MAX_EXPLICIT_TRACE_IDS} traces; showing
-          the first {MAX_EXPLICIT_TRACE_IDS}. Clear the search/env filter to query up to{' '}
-          {DEFAULT_QUERY_LIMIT} traces server-side.
-        </div>
-      )}
-
-      {error && (
-        <div className="rounded-2xl bg-rose-500/10 p-3.5 text-xs text-rose-300 ring-1 ring-rose-400/20">
-          {error}
-        </div>
-      )}
-
-      {loading && !overview && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-          {['calls', 'eligible', 'truncated', 'corrected', 'dupes', 'tokens'].map((slot) => (
-            <div key={slot} className="h-20 animate-pulse rounded-2xl bg-white/[0.04]" />
-          ))}
-        </div>
-      )}
-
-      {overview && (
-        <>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <MetricTile label="Total model calls" value={formatNumber(overview.totalCalls)} />
-            <MetricTile
-              label="Export-eligible"
-              value={formatNumber(overview.exportEligibleCalls)}
-              accent="emerald"
-              sublabel={
-                overview.totalCalls > 0
-                  ? `${Math.round((overview.exportEligibleCalls / overview.totalCalls) * 100)}% of calls`
-                  : undefined
-              }
-            />
-            <MetricTile
-              label="Truncated"
-              value={formatNumber(overview.truncatedCalls)}
-              accent={overview.truncatedCalls > 0 ? 'amber' : undefined}
-            />
-            <MetricTile
-              label="Corrected"
-              value={formatNumber(overview.correctedCalls)}
-              accent="violet"
-            />
-            <MetricTile
-              label="Duplicate inputs"
-              value={formatNumber(overview.duplicateInputCount)}
-              sublabel={
-                overview.duplicateInputGroups.length > 0
-                  ? `${overview.duplicateInputGroups.length} duplicate group${overview.duplicateInputGroups.length === 1 ? '' : 's'}`
-                  : 'All unique'
-              }
-            />
-            <MetricTile
-              label="Total tokens"
-              value={formatNumber(overview.tokens.total)}
-              sublabel={`${formatNumber(overview.tokens.input)} in · ${formatNumber(overview.tokens.output)} out`}
-            />
+    <div className="flex min-h-0 flex-1 overflow-hidden bg-[var(--surface-canvas)]">
+      {/* Left configuration rail */}
+      <aside className="flex w-[340px] shrink-0 flex-col gap-5 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--surface-panel)] p-4">
+        {/* Scope selector */}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-semibold text-zinc-200">Scope</h2>
+            <span className="font-mono text-[10px] text-zinc-500">{projectId || '_default'}</span>
           </div>
+          <fieldset className="m-0 space-y-1.5 border-0 p-0">
+            <legend className="sr-only">Dataset scope</legend>
+            {scopeOptions.map((option) => {
+              const active = scope === option.key;
+              return (
+                <button
+                  key={option.key}
+                  type="button"
+                  aria-pressed={active}
+                  disabled={option.disabled}
+                  onClick={() => setScope(option.key)}
+                  className={cx(
+                    'flex w-full items-center justify-between gap-2 rounded-md border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-40',
+                    active
+                      ? 'border-indigo-400/45 bg-indigo-500/15 text-indigo-50'
+                      : 'border-[var(--border-subtle)] bg-[var(--surface-well)] text-zinc-300 hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]',
+                  )}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium">{option.label}</div>
+                    <div className="truncate font-mono text-[10px] text-zinc-500">
+                      {option.detail}
+                    </div>
+                  </div>
+                  <span
+                    aria-hidden="true"
+                    className={cx(
+                      'h-2 w-2 shrink-0 rounded-full',
+                      active ? 'bg-indigo-400' : 'bg-[var(--border-strong)]',
+                    )}
+                  />
+                </button>
+              );
+            })}
+          </fieldset>
+        </section>
 
-          {/* Token detail strip when cached / reasoning tokens are present */}
-          {(overview.tokens.cached > 0 ||
-            overview.tokens.cacheWrite > 0 ||
-            overview.tokens.reasoning > 0) && (
-            <div className="glass-well flex flex-wrap items-center gap-x-5 gap-y-1.5 rounded-2xl px-4 py-2.5 font-mono text-xs text-zinc-400 tabular-nums">
-              <span>Input: {formatNumber(overview.tokens.input)}</span>
-              <span>Output: {formatNumber(overview.tokens.output)}</span>
-              {overview.tokens.cached > 0 && (
-                <span>Cached: {formatNumber(overview.tokens.cached)}</span>
-              )}
-              {overview.tokens.cacheWrite > 0 && (
-                <span>Cache write: {formatNumber(overview.tokens.cacheWrite)}</span>
-              )}
-              {overview.tokens.reasoning > 0 && (
-                <span>Reasoning: {formatNumber(overview.tokens.reasoning)}</span>
-              )}
+        {/* Export format */}
+        <section className="space-y-2 border-t border-[var(--border-muted)] pt-4">
+          <h2 className="text-xs font-semibold text-zinc-200">Export format</h2>
+          <fieldset className="m-0 space-y-1.5 border-0 p-0">
+            <legend className="sr-only">Export format</legend>
+            {EXPORT_FORMATS.map((option) => {
+              const active = format === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setFormat(option.value)}
+                  className={cx(
+                    'w-full rounded-md border px-3 py-2 text-left transition-colors',
+                    active
+                      ? 'border-indigo-400/45 bg-indigo-500/15 text-indigo-50'
+                      : 'border-[var(--border-subtle)] bg-[var(--surface-well)] text-zinc-300 hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]',
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium">{option.label}</span>
+                    <span className="font-mono text-[10px] text-zinc-500">{option.value}</span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-snug text-zinc-500">
+                    {option.description}
+                  </p>
+                </button>
+              );
+            })}
+          </fieldset>
+        </section>
+
+        {/* Options */}
+        <section className="space-y-2 border-t border-[var(--border-muted)] pt-4">
+          <h2 className="text-xs font-semibold text-zinc-200">Options</h2>
+          <SwitchGroup as="div" className="glass-well space-y-3 rounded-lg p-3">
+            <ToggleRow
+              label="Use human corrections"
+              description="Prefer corrected outputs when available."
+              checked={useCorrection}
+              onChange={setUseCorrection}
+            />
+            <ToggleRow
+              label="Inline media blobs"
+              description="Embed base64 image/PDF blobs into JSONL."
+              checked={inlineMedia}
+              onChange={setInlineMedia}
+            />
+            <ToggleRow
+              label="Include tool outputs"
+              description="Joined tool run results are always included in exports."
+              checked
+              disabled
+              onChange={() => undefined}
+            />
+            <ToggleRow
+              label="Skip ineligible calls"
+              description="Omit unreviewed, PII, truncated, or uncorrected calls."
+              checked={skipIneligible}
+              onChange={setSkipIneligible}
+            />
+          </SwitchGroup>
+        </section>
+
+        {/* Export & Download actions */}
+        <section className="space-y-2.5 border-t border-[var(--border-muted)] pt-4">
+          <button
+            type="button"
+            disabled={exporting || !scopeQuery}
+            onClick={() => void handleExport()}
+            className="btn-primary inline-flex w-full items-center justify-center gap-1.5 rounded-md px-4 py-2 text-xs font-medium whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <ExportIcon aria-hidden="true" weight="bold" className="h-4 w-4" />
+            {exporting ? 'Exporting…' : 'Export JSONL'}
+          </button>
+
+          {result && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadTextFile('dataset.jsonl', result.jsonl, 'application/x-ndjson')
+                }
+                className="glass-chip inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-1.5 text-[11px] font-medium text-zinc-100 hover:text-zinc-50"
+              >
+                <DownloadSimpleIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5" />
+                dataset.jsonl
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadTextFile('manifest.json', manifestJson, 'application/json')}
+                className="glass-chip inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-1.5 text-[11px] font-medium text-zinc-100 hover:text-zinc-50"
+              >
+                <DownloadSimpleIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5" />
+                manifest.json
+              </button>
             </div>
           )}
 
-          {/* Label breakdowns */}
-          <div>
-            <h3 className="mb-2.5 text-xs font-medium text-zinc-400">Label breakdowns</h3>
-            {labelGroups.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-white/10 p-5 text-center text-xs text-zinc-500">
-                No model calls to summarize in this scope.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                {labelGroups.map(({ name, counts }) => {
-                  const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
-                  const maxVal = Math.max(1, overview.totalCalls);
-                  return (
-                    <div key={name} className="glass-well rounded-2xl p-3.5">
-                      <div className="mb-2.5 flex items-center justify-between">
-                        <span className="font-mono text-xs font-semibold text-zinc-100">
-                          {name}
-                        </span>
-                        <span className="font-mono text-[10px] text-zinc-500">
-                          {entries.length} {entries.length === 1 ? 'bucket' : 'buckets'}
-                        </span>
-                      </div>
-                      <div className="space-y-2">
-                        {entries.map(([val, count]) => {
-                          const pct = Math.min(100, Math.round((count / maxVal) * 100));
-                          const barColor =
-                            name === 'pii'
-                              ? val === 'freeOfPII'
-                                ? 'bg-emerald-400/75'
-                                : val === 'containsPII'
-                                  ? 'bg-rose-400/75'
-                                  : val === 'redacted'
-                                    ? 'bg-sky-400/75'
-                                    : 'bg-amber-300/75'
-                              : 'bg-violet-400/75';
-                          return (
-                            <div key={val}>
-                              <div className="mb-0.5 flex items-center justify-between text-xs">
-                                <span className="truncate font-mono text-zinc-300">{val}</span>
-                                <span className="ml-2 shrink-0 font-mono text-zinc-400 tabular-nums">
-                                  {formatNumber(count)}{' '}
-                                  <span className="text-zinc-600">({pct}%)</span>
-                                </span>
-                              </div>
-                              <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
-                                <div
-                                  className={cx('h-full rounded-full transition-all', barColor)}
-                                  style={{ width: `${Math.max(pct, count > 0 ? 3 : 0)}%` }}
-                                />
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+          <div className="flex items-start gap-1.5 text-[11px] leading-snug text-zinc-500">
+            <WarningIcon
+              aria-hidden="true"
+              weight="fill"
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300"
+            />
+            <span>
+              Guard requires <code className="font-mono text-zinc-300">pii</code> ={' '}
+              <code className="font-mono text-emerald-300">freeOfPII</code> or{' '}
+              <code className="font-mono text-sky-300">redacted</code> and non-truncated payloads.
+            </span>
           </div>
-        </>
-      )}
+        </section>
+
+        {/* Collapsible Tag Groups editor */}
+        <section className="border-t border-[var(--border-muted)] pt-4">
+          <button
+            type="button"
+            aria-expanded={tagGroupsOpen}
+            onClick={() => setTagGroupsOpen((prev) => !prev)}
+            className="flex w-full items-center justify-between gap-2 rounded-md py-1 text-left transition-colors hover:text-zinc-50"
+          >
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+              {tagGroupsOpen ? (
+                <CaretDownIcon
+                  aria-hidden="true"
+                  weight="bold"
+                  className="h-3.5 w-3.5 text-zinc-400"
+                />
+              ) : (
+                <CaretRightIcon
+                  aria-hidden="true"
+                  weight="bold"
+                  className="h-3.5 w-3.5 text-zinc-400"
+                />
+              )}
+              <TagIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5 text-indigo-400" />
+              <span>Tag groups</span>
+            </span>
+            <span className="rounded-full bg-[var(--surface-active)] px-2 py-0.5 font-mono text-[10px] text-zinc-400 tabular-nums">
+              {tagGroups.length}
+            </span>
+          </button>
+
+          {tagGroupsOpen && (
+            <div className="mt-3">
+              <TagGroupsEditor
+                tagGroups={tagGroups}
+                config={tagGroupsConfig}
+                saving={savingTagGroups}
+                onSave={onSaveTagGroups}
+              />
+            </div>
+          )}
+        </section>
+      </aside>
+
+      {/* Right full-height overview & export output area */}
+      <main className="min-h-0 flex-1 overflow-y-auto p-5">
+        <div className="mx-auto max-w-5xl space-y-5">
+          {/* Overview header */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="text-sm font-semibold text-zinc-50">Dataset readiness</h1>
+              <p className="mt-0.5 text-xs text-zinc-500">
+                Inspect export eligibility, label coverage, duplicate inputs, and JSONL output for
+                the selected scope.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={loadingOverview}
+              onClick={() => void loadOverview()}
+              className="glass-chip inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs text-zinc-300 hover:text-zinc-50 disabled:opacity-50"
+            >
+              <ArrowsClockwiseIcon
+                aria-hidden="true"
+                weight="bold"
+                className={cx('h-3.5 w-3.5', loadingOverview && 'animate-spin')}
+              />
+              Refresh
+            </button>
+          </div>
+
+          {truncatedClientScope && (
+            <div className="rounded-lg bg-amber-500/12 px-3.5 py-2.5 text-xs text-amber-200 ring-1 ring-amber-400/25">
+              Client-side search/env filter matched more than {MAX_EXPLICIT_TRACE_IDS} traces;
+              querying the first {MAX_EXPLICIT_TRACE_IDS}. Clear the search/env filter to query up
+              to {DEFAULT_QUERY_LIMIT} traces server-side.
+            </div>
+          )}
+
+          {overviewErr && (
+            <div className="rounded-lg bg-rose-500/10 p-3.5 text-xs text-rose-300 ring-1 ring-rose-400/20">
+              {overviewErr}
+            </div>
+          )}
+
+          {/* Structured export rejections / guard refusal banner (M8) */}
+          {exportErr && (
+            <div className="rounded-lg border border-rose-400/30 bg-rose-500/12 p-4 text-xs text-rose-100">
+              <div className="flex items-start gap-2.5">
+                <ShieldWarningIcon
+                  aria-hidden="true"
+                  weight="fill"
+                  className="mt-0.5 h-5 w-5 shrink-0 text-rose-400"
+                />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-rose-50">
+                      {isPiiOrTruncatedBlock ? 'Export blocked by safety guard' : 'Export failed'}
+                    </span>
+                    {hasPiiRejection && onOpenReview && (
+                      <button
+                        type="button"
+                        onClick={onOpenReview}
+                        className="inline-flex items-center gap-1 rounded-md border border-rose-300/30 bg-rose-500/20 px-2.5 py-1 text-[11px] font-medium text-rose-50 transition-colors hover:bg-rose-500/30"
+                      >
+                        <ListChecksIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5" />
+                        Review PII labels
+                      </button>
+                    )}
+                  </div>
+                  <div className="font-mono text-[11px] break-words text-rose-200">{exportErr}</div>
+                  {exportRejections && exportRejections.length > 0 && (
+                    <div className="rounded-lg border border-rose-400/20 bg-[var(--surface-well)] p-2.5 text-[11px]">
+                      <div className="mb-1 font-medium text-rose-100">
+                        Rejected calls ({exportRejections.length})
+                      </div>
+                      <ul className="m-0 max-h-40 list-none space-y-1 overflow-y-auto p-0 font-mono text-[10px]">
+                        {exportRejections.slice(0, 25).map((item) => (
+                          <li
+                            key={`${item.sourceTraceId}-${item.sourceRunId}`}
+                            className="flex items-center justify-between gap-2"
+                          >
+                            {onOpenInTraces ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenInTraces(item.sourceTraceId, item.sourceRunId)}
+                                className="truncate text-left text-rose-200/85 underline decoration-rose-300/30 underline-offset-2 hover:text-rose-50"
+                              >
+                                {item.sourceTraceId} / {item.sourceRunId}
+                              </button>
+                            ) : (
+                              <span className="truncate text-rose-200/80">
+                                {item.sourceTraceId} / {item.sourceRunId}
+                              </span>
+                            )}
+                            <span className="shrink-0 text-rose-300">
+                              {item.reasons.join(', ')}
+                            </span>
+                          </li>
+                        ))}
+                        {exportRejections.length > 25 && (
+                          <li className="text-rose-200/60">
+                            …and {exportRejections.length - 25} more
+                          </li>
+                        )}
+                      </ul>
+                    </div>
+                  )}
+                  {isPiiOrTruncatedBlock && (
+                    <ul className="m-0 list-disc space-y-0.5 pl-4 text-[11px] text-rose-200/85">
+                      {hasPiiRejection && (
+                        <li>
+                          One or more calls have <code>pii</code> set to <code>unreviewed</code> or{' '}
+                          <code>containsPII</code>. Use Review Mode to approve PII status first.
+                        </li>
+                      )}
+                      {hasTruncatedRejection && (
+                        <li>
+                          One or more calls have truncated payloads and cannot be exported cleanly.
+                        </li>
+                      )}
+                      {hasMissingCorrectionRejection && (
+                        <li>
+                          Preference JSONL requires a human output correction on every exported
+                          call.
+                        </li>
+                      )}
+                      <li>
+                        Or enable <strong>Skip ineligible calls</strong> in the left rail to export
+                        only eligible records and record skipped calls in <code>manifest.json</code>
+                        .
+                      </li>
+                    </ul>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Export output + live JSONL / Manifest preview */}
+          {result && (
+            <section className="space-y-3 rounded-lg border border-emerald-400/25 bg-emerald-500/[0.06] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-emerald-100">
+                  <CheckCircleIcon
+                    aria-hidden="true"
+                    weight="fill"
+                    className="h-4 w-4 text-emerald-400"
+                  />
+                  Export ready
+                  <span className="rounded-full bg-[var(--surface-active)] px-2 py-0.5 font-mono text-[10px] font-normal text-zinc-300">
+                    {format}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadTextFile('dataset.jsonl', result.jsonl, 'application/x-ndjson')
+                    }
+                    className="btn-primary inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap"
+                  >
+                    <DownloadSimpleIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5" />
+                    Download dataset.jsonl
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadTextFile('manifest.json', manifestJson, 'application/json')
+                    }
+                    className="glass-chip inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap text-zinc-100 hover:text-zinc-50"
+                  >
+                    <DownloadSimpleIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5" />
+                    Download manifest.json
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                <div className="glass-well rounded-lg px-3 py-2">
+                  <div className="text-[10px] text-zinc-400">Records exported</div>
+                  <div className="mt-0.5 font-mono text-base font-semibold text-emerald-200 tabular-nums">
+                    {formatNumber(result.manifest.recordCount)}
+                  </div>
+                </div>
+                <div className="glass-well rounded-lg px-3 py-2">
+                  <div className="text-[10px] text-zinc-400">Skipped</div>
+                  <div className="mt-0.5 font-mono text-base font-semibold text-amber-200 tabular-nums">
+                    {formatNumber(result.manifest.skippedCount)}
+                  </div>
+                </div>
+                <div className="glass-well col-span-2 rounded-lg px-3 py-2 sm:col-span-1">
+                  <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                    <span>SHA-256</span>
+                    <button
+                      type="button"
+                      onClick={handleCopySha}
+                      className="inline-flex items-center gap-0.5 text-indigo-400 hover:text-indigo-200"
+                    >
+                      <CopyIcon aria-hidden="true" weight="bold" className="h-3 w-3" />
+                      {copiedSha ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                  <div
+                    title={result.manifest.sha256}
+                    className="mt-0.5 truncate font-mono text-xs text-zinc-200"
+                  >
+                    {result.manifest.sha256}
+                  </div>
+                </div>
+              </div>
+
+              {/* Live preview tabs (JSONL + Manifest) */}
+              <div className="glass-well overflow-hidden rounded-lg">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-muted)] bg-[var(--surface-panel)] px-3 py-2">
+                  <Segmented<PreviewTab>
+                    legend="Export preview file"
+                    size="sm"
+                    value={previewTab}
+                    onChange={setPreviewTab}
+                    items={[
+                      {
+                        key: 'jsonl',
+                        label: `dataset.jsonl (${formatNumber(jsonlPreview.totalLines)} lines)`,
+                      },
+                      { key: 'manifest', label: 'manifest.json' },
+                    ]}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCopyPreviewContent}
+                    className="glass-chip inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-medium text-zinc-200 hover:text-zinc-50"
+                  >
+                    <CopyIcon aria-hidden="true" weight="bold" className="h-3 w-3" />
+                    {copiedPreview
+                      ? 'Copied'
+                      : previewTab === 'jsonl'
+                        ? 'Copy JSONL'
+                        : 'Copy manifest'}
+                  </button>
+                </div>
+                <pre className="m-0 max-h-72 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
+                  {previewTab === 'jsonl' ? jsonlPreview.text || '(empty dataset)' : manifestJson}
+                </pre>
+                {previewTab === 'jsonl' && jsonlPreview.truncated && (
+                  <div className="border-t border-[var(--border-muted)] bg-[var(--surface-panel)] px-3 py-1.5 font-mono text-[10px] text-zinc-500">
+                    Showing first {MAX_PREVIEW_LINES} of {formatNumber(jsonlPreview.totalLines)}{' '}
+                    lines — download or copy for the full file.
+                  </div>
+                )}
+              </div>
+
+              {result.manifest.skipped.length > 0 && (
+                <div className="glass-well rounded-lg p-3 text-[11px] text-zinc-300">
+                  <div className="mb-1.5 font-medium text-amber-200">
+                    Skipped calls ({result.manifest.skipped.length})
+                  </div>
+                  <ul className="m-0 max-h-32 list-none space-y-1 overflow-y-auto p-0 font-mono text-[10px]">
+                    {result.manifest.skipped.slice(0, 25).map((item) => (
+                      <li
+                        key={`${item.sourceTraceId}-${item.sourceRunId}`}
+                        className="flex items-center justify-between gap-2"
+                      >
+                        <span className="truncate text-zinc-400">
+                          {item.sourceTraceId} / {item.sourceRunId}
+                        </span>
+                        <span className="shrink-0 text-amber-300">{item.reasons.join(', ')}</span>
+                      </li>
+                    ))}
+                    {result.manifest.skipped.length > 25 && (
+                      <li className="text-zinc-500">
+                        …and {result.manifest.skipped.length - 25} more in manifest.json
+                      </li>
+                    )}
+                  </ul>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Readiness KPIs */}
+          {loadingOverview && !overview ? (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {['calls', 'eligible', 'truncated', 'corrected', 'dupes', 'tokens'].map((slot) => (
+                <div
+                  key={slot}
+                  className="h-20 animate-pulse rounded-lg bg-[var(--surface-hover)]"
+                />
+              ))}
+            </div>
+          ) : (
+            overview && (
+              <>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  <MetricTile label="Total model calls" value={formatNumber(overview.totalCalls)} />
+                  <MetricTile
+                    label="Export-eligible"
+                    value={formatNumber(overview.exportEligibleCalls)}
+                    accent="emerald"
+                    sublabel={
+                      overview.totalCalls > 0
+                        ? `${Math.round((overview.exportEligibleCalls / overview.totalCalls) * 100)}% of calls`
+                        : undefined
+                    }
+                  />
+                  <MetricTile
+                    label="Truncated"
+                    value={formatNumber(overview.truncatedCalls)}
+                    accent={overview.truncatedCalls > 0 ? 'amber' : undefined}
+                  />
+                  <MetricTile
+                    label="Corrected"
+                    value={formatNumber(overview.correctedCalls)}
+                    accent="indigo"
+                  />
+                  <MetricTile
+                    label="Duplicate inputs"
+                    value={formatNumber(overview.duplicateInputCount)}
+                    sublabel={
+                      overview.duplicateInputGroups.length > 0
+                        ? `${overview.duplicateInputGroups.length} duplicate group${overview.duplicateInputGroups.length === 1 ? '' : 's'}`
+                        : 'All unique'
+                    }
+                  />
+                  <MetricTile
+                    label="Total tokens"
+                    value={formatNumber(overview.tokens.total)}
+                    sublabel={`${formatNumber(overview.tokens.input)} in · ${formatNumber(overview.tokens.output)} out`}
+                  />
+                </div>
+
+                {/* Token detail strip when cached / reasoning tokens are present */}
+                {(overview.tokens.cached > 0 ||
+                  overview.tokens.cacheWrite > 0 ||
+                  overview.tokens.reasoning > 0) && (
+                  <div className="glass-well flex flex-wrap items-center gap-x-5 gap-y-1.5 rounded-lg px-4 py-2.5 font-mono text-xs text-zinc-400 tabular-nums">
+                    <span>Input: {formatNumber(overview.tokens.input)}</span>
+                    <span>Output: {formatNumber(overview.tokens.output)}</span>
+                    {overview.tokens.cached > 0 && (
+                      <span>Cached: {formatNumber(overview.tokens.cached)}</span>
+                    )}
+                    {overview.tokens.cacheWrite > 0 && (
+                      <span>Cache write: {formatNumber(overview.tokens.cacheWrite)}</span>
+                    )}
+                    {overview.tokens.reasoning > 0 && (
+                      <span>Reasoning: {formatNumber(overview.tokens.reasoning)}</span>
+                    )}
+                  </div>
+                )}
+
+                {/* Label distribution breakdown */}
+                <section>
+                  <h2 className="mb-2.5 text-xs font-medium text-zinc-400">Label distribution</h2>
+                  {labelGroups.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-[var(--border-subtle)] p-5 text-center text-xs text-zinc-500">
+                      No model calls to summarize in this scope.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      {labelGroups.map(({ name, counts }) => {
+                        const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+                        const maxVal = Math.max(1, overview.totalCalls);
+                        return (
+                          <div key={name} className="glass-well rounded-lg p-3.5">
+                            <div className="mb-2.5 flex items-center justify-between">
+                              <span className="font-mono text-xs font-semibold text-zinc-100">
+                                {name}
+                              </span>
+                              <span className="font-mono text-[10px] text-zinc-500">
+                                {entries.length} {entries.length === 1 ? 'bucket' : 'buckets'}
+                              </span>
+                            </div>
+                            <div className="space-y-2">
+                              {entries.map(([val, count]) => {
+                                const pct = Math.min(100, Math.round((count / maxVal) * 100));
+                                const barColor =
+                                  name === 'pii'
+                                    ? val === 'freeOfPII'
+                                      ? 'bg-emerald-400/75'
+                                      : val === 'containsPII'
+                                        ? 'bg-rose-400/75'
+                                        : val === 'redacted'
+                                          ? 'bg-sky-400/75'
+                                          : 'bg-amber-400/75'
+                                    : 'bg-indigo-400/75';
+                                return (
+                                  <div key={val}>
+                                    <div className="mb-0.5 flex items-center justify-between text-xs">
+                                      <span className="truncate font-mono text-zinc-300">
+                                        {val}
+                                      </span>
+                                      <span className="ml-2 shrink-0 font-mono text-zinc-400 tabular-nums">
+                                        {formatNumber(count)}{' '}
+                                        <span className="text-zinc-600">({pct}%)</span>
+                                      </span>
+                                    </div>
+                                    <div className="h-1.5 overflow-hidden rounded-full bg-[var(--surface-active)]">
+                                      <div
+                                        className={cx(
+                                          'h-full rounded-full transition-all',
+                                          barColor,
+                                        )}
+                                        style={{ width: `${Math.max(pct, count > 0 ? 3 : 0)}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                {/* Duplicate input groups */}
+                {overview.duplicateInputGroups.length > 0 && (
+                  <section>
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
+                      <h2 className="text-xs font-medium text-zinc-400">
+                        Duplicate input groups ({overview.duplicateInputGroups.length})
+                      </h2>
+                      <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
+                        {formatNumber(overview.duplicateInputCount)} duplicate calls
+                      </span>
+                    </div>
+                    <div className="glass-well divide-y divide-[var(--border-muted)] overflow-hidden rounded-lg">
+                      {overview.duplicateInputGroups.slice(0, 20).map((group) => (
+                        <div
+                          key={group.inputHash}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              title={`Input SHA-256: ${group.inputHash}`}
+                              className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-hover)] px-2 py-0.5 font-mono text-[11px] text-zinc-200"
+                            >
+                              <FingerprintIcon
+                                aria-hidden="true"
+                                weight="bold"
+                                className="h-3 w-3 text-indigo-400"
+                              />
+                              {group.inputHash.slice(0, 12)}
+                            </span>
+                            <span className="rounded-full bg-amber-500/12 px-2 py-0.5 font-mono text-[10px] font-medium text-amber-200 ring-1 ring-amber-400/25 tabular-nums">
+                              ×{group.count}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-zinc-400">
+                            {group.traceIds.slice(0, 4).map((tid, idx) => {
+                              const rid = group.runIds[idx];
+                              return onOpenInTraces ? (
+                                <button
+                                  key={`${tid}-${rid ?? idx}`}
+                                  type="button"
+                                  onClick={() => onOpenInTraces(tid, rid)}
+                                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-zinc-300 transition-colors hover:border-indigo-400/40 hover:text-indigo-200"
+                                >
+                                  {tid.slice(0, 10)}
+                                </button>
+                              ) : (
+                                <span
+                                  key={`${tid}-${rid ?? idx}`}
+                                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-1.5 py-0.5"
+                                >
+                                  {tid.slice(0, 10)}
+                                </span>
+                              );
+                            })}
+                            {group.traceIds.length > 4 && (
+                              <span className="text-zinc-500">
+                                +{group.traceIds.length - 4} more
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                      {overview.duplicateInputGroups.length > 20 && (
+                        <div className="px-3.5 py-2 text-[11px] text-zinc-500">
+                          …and {overview.duplicateInputGroups.length - 20} more duplicate groups
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                )}
+              </>
+            )
+          )}
+        </div>
+      </main>
     </div>
   );
 }
@@ -631,19 +1119,19 @@ function MetricTile({
   label: string;
   value: string;
   sublabel?: string;
-  accent?: 'emerald' | 'amber' | 'violet';
+  accent?: 'emerald' | 'amber' | 'indigo';
 }): ReactNode {
   const valueColor =
     accent === 'emerald'
       ? 'text-emerald-200'
       : accent === 'amber'
         ? 'text-amber-200'
-        : accent === 'violet'
-          ? 'text-violet-200'
+        : accent === 'indigo'
+          ? 'text-indigo-200'
           : 'text-zinc-50';
 
   return (
-    <div className="glass-well rounded-2xl px-4 py-3">
+    <div className="glass-well rounded-lg px-4 py-3">
       <div className="text-[11px] text-zinc-400">{label}</div>
       <div
         className={cx(
@@ -680,7 +1168,7 @@ function toDrafts(groups: readonly TagGroupDefinition[]): EditableGroupDraft[] {
     }));
 }
 
-function TagGroupsTab({
+function TagGroupsEditor({
   tagGroups,
   config,
   saving,
@@ -787,37 +1275,33 @@ function TagGroupsTab({
   );
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
-        <span>
-          Define structured curation tag groups for this project. Leave allowed values empty for
-          free-text groups.
-        </span>
-        {config && config.version > 0 && (
-          <span className="font-mono text-[11px] text-zinc-500">
-            v{config.version} · {formatTimestamp(config.updatedAt)}
-          </span>
-        )}
-      </div>
+    <div className="space-y-3">
+      {config && config.version > 0 && (
+        <div className="font-mono text-[10px] text-zinc-500">
+          v{config.version} · {formatTimestamp(config.updatedAt)}
+        </div>
+      )}
 
       {/* Built-in PII group (locked / read-only) */}
-      <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <LockSimpleIcon aria-hidden="true" weight="bold" className="h-4 w-4 text-zinc-400" />
-            <span className="font-mono text-sm font-semibold text-zinc-100">pii</span>
-            <span className="rounded-full bg-white/[0.07] px-2 py-0.5 text-[10px] font-medium text-zinc-400">
-              Built-in · Read-only
-            </span>
+      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-well)] p-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <LockSimpleIcon
+              aria-hidden="true"
+              weight="bold"
+              className="h-3.5 w-3.5 text-zinc-400"
+            />
+            <span className="font-mono text-xs font-semibold text-zinc-100">pii</span>
           </div>
-          <span className="font-mono text-[11px] text-zinc-500">default: unreviewed</span>
+          <span className="rounded-full bg-[var(--surface-active)] px-1.5 py-0.5 text-[10px] text-zinc-400">
+            Built-in
+          </span>
         </div>
-        <p className="mt-1 text-xs text-zinc-500">{BUILTIN_PII_TAG_GROUP.description}</p>
-        <div className="mt-2.5 flex flex-wrap gap-1.5">
+        <div className="mt-2 flex flex-wrap gap-1">
           {BUILTIN_PII_TAG_GROUP.values.map((val) => (
             <span
               key={val}
-              className="rounded-full border border-white/10 bg-black/30 px-2.5 py-0.5 font-mono text-[11px] text-zinc-300"
+              className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-px font-mono text-[10px] text-zinc-300"
             >
               {val}
             </span>
@@ -827,16 +1311,16 @@ function TagGroupsTab({
 
       {/* Quick preset chips */}
       {availablePresets.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] text-zinc-500">Quick add:</span>
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="text-[10px] text-zinc-500">Quick add:</span>
           {availablePresets.map((preset) => (
             <button
               key={preset.name}
               type="button"
               onClick={() => addDraft(preset)}
-              className="glass-chip inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-zinc-300 transition-colors hover:text-violet-100"
+              className="glass-chip inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 text-[10px] text-zinc-300 hover:text-zinc-50"
             >
-              <PlusIcon aria-hidden="true" weight="bold" className="h-3 w-3 text-violet-300" />
+              <PlusIcon aria-hidden="true" weight="bold" className="h-2.5 w-2.5 text-indigo-400" />
               {preset.name}
             </button>
           ))}
@@ -844,92 +1328,73 @@ function TagGroupsTab({
       )}
 
       {/* Custom groups editor */}
-      <div className="space-y-3">
+      <div className="space-y-2.5">
         {drafts.map((draft) => {
           const parsedValues = draft.valuesText
             .split(',')
             .map((v) => v.trim())
             .filter(Boolean);
           return (
-            <div key={draft.id} className="glass-well space-y-3 rounded-2xl p-4">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-2">
-                  <div>
-                    <label
-                      htmlFor={`tg-name-${draft.id}`}
-                      className="mb-1 block text-[11px] font-medium text-zinc-400"
-                    >
-                      Group name
-                    </label>
-                    <input
-                      id={`tg-name-${draft.id}`}
-                      type="text"
-                      value={draft.name}
-                      onChange={(e) => updateDraft(draft.id, { name: e.target.value })}
-                      placeholder="e.g. quality, split, issue"
-                      className="w-full rounded-xl border border-white/10 bg-black/35 px-3 py-1.5 font-mono text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-violet-400/55"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor={`tg-desc-${draft.id}`}
-                      className="mb-1 block text-[11px] font-medium text-zinc-400"
-                    >
-                      Description <span className="font-normal text-zinc-500">(optional)</span>
-                    </label>
-                    <input
-                      id={`tg-desc-${draft.id}`}
-                      type="text"
-                      value={draft.description}
-                      onChange={(e) => updateDraft(draft.id, { description: e.target.value })}
-                      placeholder="What does this group track?"
-                      className="w-full rounded-xl border border-white/10 bg-black/35 px-3 py-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-violet-400/55"
-                    />
-                  </div>
+            <div key={draft.id} className="glass-well space-y-2.5 rounded-lg p-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <label
+                    htmlFor={`tg-name-${draft.id}`}
+                    className="mb-1 block text-[10px] font-medium text-zinc-400"
+                  >
+                    Group name
+                  </label>
+                  <input
+                    id={`tg-name-${draft.id}`}
+                    type="text"
+                    value={draft.name}
+                    onChange={(e) => updateDraft(draft.id, { name: e.target.value })}
+                    placeholder="e.g. quality, split"
+                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1 font-mono text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-indigo-500/60"
+                  />
                 </div>
                 <button
                   type="button"
                   aria-label={`Remove ${draft.name || 'custom'} group`}
                   onClick={() => removeDraft(draft.id)}
-                  className="mt-5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-500 transition-colors hover:bg-rose-500/15 hover:text-rose-300"
+                  className="mt-4 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-rose-500/15 hover:text-rose-300"
                 >
-                  <TrashIcon aria-hidden="true" weight="bold" className="h-4 w-4" />
+                  <TrashIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5" />
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1.5fr_1fr]">
-                <div>
-                  <label
-                    htmlFor={`tg-values-${draft.id}`}
-                    className="mb-1 block text-[11px] font-medium text-zinc-400"
-                  >
-                    Allowed values{' '}
-                    <span className="font-normal text-zinc-500">
-                      (comma-separated; leave empty for free text)
-                    </span>
-                  </label>
-                  <input
-                    id={`tg-values-${draft.id}`}
-                    type="text"
-                    value={draft.valuesText}
-                    onChange={(e) => updateDraft(draft.id, { valuesText: e.target.value })}
-                    placeholder="good, bad, needs_edit"
-                    className="w-full rounded-xl border border-white/10 bg-black/35 px-3 py-1.5 font-mono text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-violet-400/55"
-                  />
-                </div>
+              <div>
+                <label
+                  htmlFor={`tg-values-${draft.id}`}
+                  className="mb-1 block text-[10px] font-medium text-zinc-400"
+                >
+                  Allowed values{' '}
+                  <span className="font-normal text-zinc-500">(comma-separated)</span>
+                </label>
+                <input
+                  id={`tg-values-${draft.id}`}
+                  type="text"
+                  value={draft.valuesText}
+                  onChange={(e) => updateDraft(draft.id, { valuesText: e.target.value })}
+                  placeholder="good, bad, needs_edit"
+                  className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1 font-mono text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-indigo-500/60"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label
                     htmlFor={`tg-default-${draft.id}`}
-                    className="mb-1 block text-[11px] font-medium text-zinc-400"
+                    className="mb-1 block text-[10px] font-medium text-zinc-400"
                   >
-                    Default value <span className="font-normal text-zinc-500">(optional)</span>
+                    Default
                   </label>
                   {parsedValues.length > 0 ? (
                     <select
                       id={`tg-default-${draft.id}`}
                       value={draft.defaultValue}
                       onChange={(e) => updateDraft(draft.id, { defaultValue: e.target.value })}
-                      className="w-full rounded-xl border border-white/10 bg-black/35 px-3 py-1.5 font-mono text-xs text-zinc-100 outline-none focus:border-violet-400/55"
+                      className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 font-mono text-xs text-zinc-100 outline-none focus:border-indigo-500/60"
                     >
                       <option value="">None</option>
                       {parsedValues.map((val) => (
@@ -944,25 +1409,41 @@ function TagGroupsTab({
                       type="text"
                       value={draft.defaultValue}
                       onChange={(e) => updateDraft(draft.id, { defaultValue: e.target.value })}
-                      placeholder="Optional default"
-                      className="w-full rounded-xl border border-white/10 bg-black/35 px-3 py-1.5 font-mono text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-violet-400/55"
+                      placeholder="Optional"
+                      className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 font-mono text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-indigo-500/60"
                     />
                   )}
+                </div>
+                <div>
+                  <label
+                    htmlFor={`tg-desc-${draft.id}`}
+                    className="mb-1 block text-[10px] font-medium text-zinc-400"
+                  >
+                    Description
+                  </label>
+                  <input
+                    id={`tg-desc-${draft.id}`}
+                    type="text"
+                    value={draft.description}
+                    onChange={(e) => updateDraft(draft.id, { description: e.target.value })}
+                    placeholder="Optional"
+                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-indigo-500/60"
+                  />
                 </div>
               </div>
 
               <SwitchGroup as="div" className="flex items-center justify-between pt-0.5">
-                <SwitchLabel className="text-xs text-zinc-300">
-                  Allow multiple values per trace/run
+                <SwitchLabel className="text-[11px] text-zinc-300">
+                  Allow multiple values
                 </SwitchLabel>
                 <Switch
                   checked={draft.multiple}
                   onChange={(checked) => updateDraft(draft.id, { multiple: checked })}
-                  className="group relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-white/10 bg-white/[0.07] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/80 data-checked:border-violet-400/50 data-checked:bg-violet-500/30"
+                  className="group relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-active)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 data-checked:border-indigo-500/60 data-checked:bg-indigo-500"
                 >
                   <span
                     aria-hidden="true"
-                    className="pointer-events-none inline-block h-4 w-4 translate-x-0.5 rounded-full bg-zinc-300 shadow transition group-data-checked:translate-x-4 group-data-checked:bg-violet-200"
+                    className="pointer-events-none inline-block h-4 w-4 translate-x-0.5 rounded-full bg-white shadow-sm transition group-data-checked:translate-x-4"
                   />
                 </Switch>
               </SwitchGroup>
@@ -971,377 +1452,36 @@ function TagGroupsTab({
         })}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+      <div className="flex items-center justify-between gap-2 pt-1">
         <button
           type="button"
           onClick={() => addDraft()}
-          className="glass-chip inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:text-violet-100"
+          className="glass-chip inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:text-zinc-50"
         >
-          <TagIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5 text-violet-300" />
-          Add custom group
+          <PlusIcon aria-hidden="true" weight="bold" className="h-3 w-3 text-indigo-400" />
+          Add group
         </button>
 
-        <div className="flex items-center gap-3">
-          {savedOk && (
-            <span className="inline-flex items-center gap-1 text-xs text-emerald-300">
-              <CheckCircleIcon aria-hidden="true" weight="fill" className="h-4 w-4" />
-              Tag groups saved
-            </span>
-          )}
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleSave()}
-            className="btn-primary rounded-full px-4 py-1.5 text-xs font-medium whitespace-nowrap disabled:opacity-50"
-          >
-            {saving ? 'Saving…' : 'Save tag groups'}
-          </button>
-        </div>
-      </div>
-
-      {saveErr && (
-        <div className="rounded-2xl bg-rose-500/10 p-3 text-xs text-rose-300 ring-1 ring-rose-400/20">
-          {saveErr}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ExportTab({
-  scope,
-  onScopeChange,
-  scopeQuery,
-  truncatedClientScope,
-  filteredCount,
-  selectedTraceId,
-  projectId,
-}: {
-  scope: ScopeMode;
-  onScopeChange: (scope: ScopeMode) => void;
-  scopeQuery: DatasetScopeQuery | null;
-  truncatedClientScope: boolean;
-  filteredCount: number;
-  selectedTraceId: string | null;
-  projectId?: string;
-}): ReactNode {
-  const [format, setFormat] = useState<DatasetExportFormat>('openai-sft-jsonl');
-  const [useCorrection, setUseCorrection] = useState(true);
-  const [skipIneligible, setSkipIneligible] = useState(false);
-  const [inlineMedia, setInlineMedia] = useState(false);
-
-  const [exporting, setExporting] = useState(false);
-  const [exportErr, setExportErr] = useState<string | null>(null);
-  const [exportRejections, setExportRejections] = useState<DatasetExportRejection[] | null>(null);
-  const [result, setResult] = useState<ExportDatasetResult | null>(null);
-  const [copiedSha, setCopiedSha] = useState(false);
-
-  const handleExport = async () => {
-    if (!scopeQuery) return;
-    setExporting(true);
-    setExportErr(null);
-    setExportRejections(null);
-    setResult(null);
-    try {
-      const res = await client.traces.exportDataset.mutate({
-        ...scopeQuery,
-        format,
-        useCorrection,
-        skipIneligible,
-        inlineMedia,
-      });
-      setResult(res);
-    } catch (e) {
-      setExportRejections(extractExportRejections(e));
-      setExportErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  const handleCopySha = () => {
-    if (!result) return;
-    void navigator.clipboard?.writeText(result.manifest.sha256);
-    setCopiedSha(true);
-    window.setTimeout(() => setCopiedSha(false), 1800);
-  };
-
-  const structuredReasonSet = useMemo(() => {
-    if (!exportRejections) return null;
-    return new Set(exportRejections.flatMap((item) => item.reasons));
-  }, [exportRejections]);
-
-  const hasPiiRejection = structuredReasonSet
-    ? structuredReasonSet.has('pii_not_approved')
-    : Boolean(exportErr?.includes('pii_not_approved'));
-  const hasTruncatedRejection = structuredReasonSet
-    ? structuredReasonSet.has('truncated')
-    : Boolean(exportErr?.includes('truncated'));
-  const hasMissingCorrectionRejection = structuredReasonSet
-    ? structuredReasonSet.has('missing_correction')
-    : Boolean(exportErr?.includes('missing_correction'));
-
-  const isPiiOrTruncatedBlock =
-    (exportRejections !== null && exportRejections.length > 0) ||
-    (exportErr != null &&
-      (hasPiiRejection ||
-        hasTruncatedRejection ||
-        hasMissingCorrectionRejection ||
-        exportErr.includes('refused')));
-
-  return (
-    <div className="space-y-5">
-      <ScopeSelector
-        scope={scope}
-        onScopeChange={onScopeChange}
-        filteredCount={filteredCount}
-        selectedTraceId={selectedTraceId}
-        projectId={projectId}
-      />
-
-      {truncatedClientScope && (
-        <div className="rounded-2xl bg-amber-400/12 px-3.5 py-2.5 text-xs text-amber-200 ring-1 ring-amber-300/25">
-          Client-side search/env filter matched more than {MAX_EXPLICIT_TRACE_IDS} traces; exporting
-          the first {MAX_EXPLICIT_TRACE_IDS}. Clear the search/env filter to export up to{' '}
-          {DEFAULT_QUERY_LIMIT} traces server-side.
-        </div>
-      )}
-
-      {/* Format selection */}
-      <div>
-        <div className="mb-2 text-xs font-medium text-zinc-400">Export format</div>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {EXPORT_FORMATS.map((option) => {
-            const active = format === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setFormat(option.value)}
-                className={cx(
-                  'rounded-2xl border p-3 text-left transition-colors',
-                  active
-                    ? 'border-violet-300/45 bg-violet-400/15 text-violet-50'
-                    : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:border-white/20 hover:bg-white/[0.05]',
-                )}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold">{option.label}</span>
-                  <span className="font-mono text-[10px] text-zinc-500">{option.value}</span>
-                </div>
-                <p className="mt-1 text-[11px] text-zinc-400">{option.description}</p>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Options */}
-      <SwitchGroup as="div" className="glass-well space-y-3 rounded-2xl p-4">
-        <ToggleRow
-          label="Use human corrections"
-          description="Prefer corrected assistant outputs when available for SFT formats."
-          checked={useCorrection}
-          onChange={setUseCorrection}
-        />
-        <ToggleRow
-          label="Skip ineligible calls"
-          description="Omit unreviewed/containsPII, truncated, or uncorrected calls instead of refusing the export."
-          checked={skipIneligible}
-          onChange={setSkipIneligible}
-        />
-        <ToggleRow
-          label="Inline media blobs"
-          description="Embed base64 image/PDF blobs directly into exported JSONL lines."
-          checked={inlineMedia}
-          onChange={setInlineMedia}
-        />
-      </SwitchGroup>
-
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
-          <WarningIcon aria-hidden="true" weight="fill" className="h-3.5 w-3.5 text-amber-300" />
-          <span>
-            Export guard requires <code className="font-mono text-zinc-300">pii</code> ={' '}
-            <code className="font-mono text-emerald-300">freeOfPII</code> or{' '}
-            <code className="font-mono text-sky-300">redacted</code> and non-truncated payloads.
-          </span>
-        </div>
         <button
           type="button"
-          disabled={exporting || !scopeQuery}
-          onClick={() => void handleExport()}
-          className="btn-primary inline-flex shrink-0 items-center gap-1.5 rounded-full px-5 py-2 text-xs font-medium whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45"
+          disabled={saving}
+          onClick={() => void handleSave()}
+          className="btn-primary rounded-md px-3 py-1.5 text-[11px] font-medium whitespace-nowrap disabled:opacity-50"
         >
-          <ExportIcon aria-hidden="true" weight="bold" className="h-4 w-4" />
-          {exporting ? 'Exporting…' : 'Export JSONL'}
+          {saving ? 'Saving…' : 'Save groups'}
         </button>
       </div>
 
-      {/* Guard refusal / error banner */}
-      {exportErr && (
-        <div className="rounded-2xl border border-rose-400/30 bg-rose-500/12 p-4 text-xs text-rose-100">
-          <div className="flex items-start gap-2.5">
-            <ShieldWarningIcon
-              aria-hidden="true"
-              weight="fill"
-              className="mt-0.5 h-5 w-5 shrink-0 text-rose-400"
-            />
-            <div className="min-w-0 flex-1 space-y-2">
-              <div className="font-semibold text-rose-50">
-                {isPiiOrTruncatedBlock ? 'Export blocked by safety guard' : 'Export failed'}
-              </div>
-              <div className="font-mono text-[11px] break-words text-rose-200">{exportErr}</div>
-              {exportRejections && exportRejections.length > 0 && (
-                <div className="rounded-xl bg-black/25 p-2.5 text-[11px]">
-                  <div className="mb-1 font-medium text-rose-100">
-                    Rejected calls ({exportRejections.length})
-                  </div>
-                  <ul className="m-0 max-h-32 list-none space-y-1 overflow-y-auto p-0 font-mono text-[10px]">
-                    {exportRejections.slice(0, 25).map((item) => (
-                      <li
-                        key={`${item.sourceTraceId}-${item.sourceRunId}`}
-                        className="flex items-center justify-between gap-2"
-                      >
-                        <span className="truncate text-rose-200/80">
-                          {item.sourceTraceId} / {item.sourceRunId}
-                        </span>
-                        <span className="shrink-0 text-rose-300">{item.reasons.join(', ')}</span>
-                      </li>
-                    ))}
-                    {exportRejections.length > 25 && (
-                      <li className="text-rose-200/60">…and {exportRejections.length - 25} more</li>
-                    )}
-                  </ul>
-                </div>
-              )}
-              {isPiiOrTruncatedBlock && (
-                <ul className="m-0 list-disc space-y-0.5 pl-4 text-[11px] text-rose-200/85">
-                  {hasPiiRejection && (
-                    <li>
-                      One or more calls have <code>pii</code> set to <code>unreviewed</code> or{' '}
-                      <code>containsPII</code>. Use Review Mode to approve PII status first.
-                    </li>
-                  )}
-                  {hasTruncatedRejection && (
-                    <li>
-                      One or more calls have truncated payloads and cannot be exported cleanly.
-                    </li>
-                  )}
-                  {hasMissingCorrectionRejection && (
-                    <li>
-                      Preference JSONL requires a human output correction on every exported call.
-                    </li>
-                  )}
-                  <li>
-                    Or toggle <strong>Skip ineligible calls</strong> above to export only eligible
-                    records and log skipped calls in <code>manifest.json</code>.
-                  </li>
-                </ul>
-              )}
-            </div>
-          </div>
+      {savedOk && (
+        <div className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
+          <CheckCircleIcon aria-hidden="true" weight="fill" className="h-3.5 w-3.5" />
+          Tag groups saved
         </div>
       )}
 
-      {/* Export result + downloads */}
-      {result && (
-        <div className="space-y-3 rounded-2xl border border-emerald-400/25 bg-emerald-500/[0.08] p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-semibold text-emerald-100">
-              <CheckCircleIcon
-                aria-hidden="true"
-                weight="fill"
-                className="h-4 w-4 text-emerald-400"
-              />
-              Export ready
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  downloadTextFile('dataset.jsonl', result.jsonl, 'application/x-ndjson')
-                }
-                className="btn-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap"
-              >
-                <DownloadSimpleIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5" />
-                Download dataset.jsonl
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  downloadTextFile(
-                    'manifest.json',
-                    JSON.stringify(result.manifest, null, 2),
-                    'application/json',
-                  )
-                }
-                className="glass-chip inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap text-zinc-100 hover:text-violet-100"
-              >
-                <DownloadSimpleIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5" />
-                Download manifest.json
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            <div className="glass-well rounded-xl px-3 py-2">
-              <div className="text-[10px] text-zinc-400">Records exported</div>
-              <div className="mt-0.5 font-mono text-base font-semibold text-emerald-200 tabular-nums">
-                {formatNumber(result.manifest.recordCount)}
-              </div>
-            </div>
-            <div className="glass-well rounded-xl px-3 py-2">
-              <div className="text-[10px] text-zinc-400">Skipped</div>
-              <div className="mt-0.5 font-mono text-base font-semibold text-amber-200 tabular-nums">
-                {formatNumber(result.manifest.skippedCount)}
-              </div>
-            </div>
-            <div className="glass-well col-span-2 rounded-xl px-3 py-2 sm:col-span-1">
-              <div className="flex items-center justify-between text-[10px] text-zinc-400">
-                <span>SHA-256</span>
-                <button
-                  type="button"
-                  onClick={handleCopySha}
-                  className="inline-flex items-center gap-0.5 text-violet-300 hover:text-violet-100"
-                >
-                  <CopyIcon aria-hidden="true" weight="bold" className="h-3 w-3" />
-                  {copiedSha ? 'Copied' : 'Copy'}
-                </button>
-              </div>
-              <div
-                title={result.manifest.sha256}
-                className="mt-0.5 truncate font-mono text-xs text-zinc-200"
-              >
-                {result.manifest.sha256}
-              </div>
-            </div>
-          </div>
-
-          {result.manifest.skipped.length > 0 && (
-            <div className="glass-well rounded-xl p-3 text-[11px] text-zinc-300">
-              <div className="mb-1.5 font-medium text-amber-200">
-                Skipped calls ({result.manifest.skipped.length})
-              </div>
-              <ul className="m-0 max-h-32 list-none space-y-1 overflow-y-auto p-0 font-mono text-[10px]">
-                {result.manifest.skipped.slice(0, 25).map((item) => (
-                  <li
-                    key={`${item.sourceTraceId}-${item.sourceRunId}`}
-                    className="flex items-center justify-between gap-2"
-                  >
-                    <span className="truncate text-zinc-400">{item.sourceRunId}</span>
-                    <span className="shrink-0 text-amber-300">{item.reasons.join(', ')}</span>
-                  </li>
-                ))}
-                {result.manifest.skipped.length > 25 && (
-                  <li className="text-zinc-500">
-                    …and {result.manifest.skipped.length - 25} more in manifest.json
-                  </li>
-                )}
-              </ul>
-            </div>
-          )}
+      {saveErr && (
+        <div className="rounded-lg bg-rose-500/10 p-2.5 text-[11px] text-rose-300 ring-1 ring-rose-400/20">
+          {saveErr}
         </div>
       )}
     </div>
@@ -1352,27 +1492,30 @@ function ToggleRow({
   label,
   description,
   checked,
+  disabled = false,
   onChange,
 }: {
   label: string;
   description: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (checked: boolean) => void;
 }): ReactNode {
   return (
-    <div className="flex items-center justify-between gap-4">
+    <div className={cx('flex items-center justify-between gap-3', disabled && 'opacity-70')}>
       <SwitchLabel className="text-xs font-medium text-zinc-200">
         {label}
         <span className="mt-0.5 block text-[11px] font-normal text-zinc-500">{description}</span>
       </SwitchLabel>
       <Switch
         checked={checked}
+        disabled={disabled}
         onChange={onChange}
-        className="group relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-white/10 bg-white/[0.07] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/80 data-checked:border-violet-400/50 data-checked:bg-violet-500/30"
+        className="group relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-active)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 disabled:cursor-not-allowed data-checked:border-indigo-500/60 data-checked:bg-indigo-500"
       >
         <span
           aria-hidden="true"
-          className="pointer-events-none inline-block h-4 w-4 translate-x-0.5 rounded-full bg-zinc-300 shadow transition group-data-checked:translate-x-4 group-data-checked:bg-violet-200"
+          className="pointer-events-none inline-block h-4 w-4 translate-x-0.5 rounded-full bg-white shadow-sm transition group-data-checked:translate-x-4"
         />
       </Switch>
     </div>

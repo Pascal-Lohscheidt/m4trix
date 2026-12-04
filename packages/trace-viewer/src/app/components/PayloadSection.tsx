@@ -36,23 +36,23 @@ export function PayloadSection(props: PayloadSectionProps): ReactNode {
 
   if (!refId) {
     return (
-      <div className="mt-5 text-xs text-zinc-500">
+      <div className="mt-4 text-xs text-zinc-500">
         {label}: <em>no ref</em>
       </div>
     );
   }
 
   return (
-    <div className="mt-5">
-      <div className="mb-2 flex items-center gap-2">
-        <span className="text-sm font-semibold text-zinc-100">{label}</span>
+    <div className="mt-4">
+      <div className="mb-1.5 flex items-center gap-2">
+        <span className="text-[13px] font-semibold text-zinc-100">{label}</span>
         <code className="truncate font-mono text-[11px] text-zinc-500">{refId}</code>
         {!loaded && (
           <button
             type="button"
             onClick={() => onLoad(refId)}
             disabled={loadingRef === refId}
-            className="glass-chip ml-auto shrink-0 rounded-full px-3 py-1 text-xs font-medium text-zinc-100 transition-colors hover:text-violet-100 disabled:cursor-wait disabled:opacity-70"
+            className="glass-chip ml-auto shrink-0 rounded-md px-2.5 py-1 text-xs font-medium text-zinc-200 hover:text-zinc-50 disabled:cursor-wait disabled:opacity-70"
           >
             {loadingRef === refId ? 'Loading...' : 'Load JSON'}
           </button>
@@ -63,7 +63,7 @@ export function PayloadSection(props: PayloadSectionProps): ReactNode {
         (renderLoaded ? (
           renderLoaded(data)
         ) : (
-          <pre className="glass-well m-0 max-h-80 overflow-auto rounded-2xl p-3 font-mono text-xs leading-relaxed text-zinc-300">
+          <pre className="glass-well m-0 max-h-80 overflow-auto rounded-lg p-3 font-mono text-xs leading-relaxed text-zinc-300">
             {JSON.stringify(data, null, 2)}
           </pre>
         ))}
@@ -74,9 +74,9 @@ export function PayloadSection(props: PayloadSectionProps): ReactNode {
 export function MediaBlobStrip({ refs }: { refs: readonly PayloadBlobRef[] }): ReactNode {
   if (refs.length === 0) return null;
   return (
-    <div className="mb-3 rounded-2xl border border-white/[0.07] bg-white/[0.025] p-2.5">
+    <div className="mb-2.5 rounded-lg border border-[var(--border-muted)] bg-[var(--surface-hover)] p-2.5">
       <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
-        <PaperclipIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5 text-violet-300" />
+        <PaperclipIcon aria-hidden="true" weight="bold" className="h-3.5 w-3.5 text-indigo-400" />
         <span>Media attachments ({refs.length})</span>
       </div>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -159,7 +159,7 @@ export function MediaBlobCard({ blobRef }: { blobRef: PayloadBlobRef }): ReactNo
   }`;
 
   return (
-    <div className="glass-well flex flex-col gap-2 overflow-hidden rounded-xl p-2.5">
+    <div className="glass-well flex flex-col gap-2 overflow-hidden rounded-lg p-2.5">
       <div className="flex items-center justify-between gap-2 text-[11px]">
         <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-zinc-200">
           {isPdf ? (
@@ -172,7 +172,7 @@ export function MediaBlobCard({ blobRef }: { blobRef: PayloadBlobRef }): ReactNo
             <ImageIcon
               aria-hidden="true"
               weight="bold"
-              className="h-3.5 w-3.5 shrink-0 text-violet-300"
+              className="h-3.5 w-3.5 shrink-0 text-indigo-400"
             />
           )}
           <span className="truncate">{effectiveMediaType}</span>
@@ -182,10 +182,10 @@ export function MediaBlobCard({ blobRef }: { blobRef: PayloadBlobRef }): ReactNo
         </span>
       </div>
 
-      {loading && <div className="h-24 animate-pulse rounded-lg bg-white/[0.04]" />}
+      {loading && <div className="h-24 animate-pulse rounded-md bg-[var(--surface-hover)]" />}
 
       {error && (
-        <div className="rounded-lg bg-rose-500/10 px-2 py-1.5 text-[11px] text-rose-300">
+        <div className="rounded-md bg-rose-500/10 px-2 py-1.5 text-[11px] text-rose-300">
           Failed to load media: {error}
         </div>
       )}
@@ -196,7 +196,7 @@ export function MediaBlobCard({ blobRef }: { blobRef: PayloadBlobRef }): ReactNo
           target="_blank"
           rel="noreferrer"
           title="Open image in new tab"
-          className="group relative block overflow-hidden rounded-lg border border-white/[0.08] bg-black/40"
+          className="group relative block overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--surface-panel)]"
         >
           <img
             src={dataUrl}
@@ -208,7 +208,7 @@ export function MediaBlobCard({ blobRef }: { blobRef: PayloadBlobRef }): ReactNo
 
       {!loading && !error && blob && isSvg && dataUrl && (
         <div className="flex flex-col gap-1.5">
-          <div className="overflow-hidden rounded-lg border border-white/[0.08] bg-black/40">
+          <div className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--surface-panel)]">
             <img
               src={dataUrl}
               alt={`Attachment ${effectiveMediaType}`}
@@ -219,7 +219,7 @@ export function MediaBlobCard({ blobRef }: { blobRef: PayloadBlobRef }): ReactNo
             <a
               href={blobUrl}
               download={filename}
-              className="glass-chip inline-flex w-fit items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:text-zinc-50"
+              className="glass-chip inline-flex w-fit items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:text-zinc-50"
             >
               <DownloadSimpleIcon aria-hidden="true" weight="bold" className="h-3 w-3" />
               Download SVG
@@ -234,7 +234,7 @@ export function MediaBlobCard({ blobRef }: { blobRef: PayloadBlobRef }): ReactNo
             href={blobUrl}
             target="_blank"
             rel="noreferrer"
-            className="glass-chip inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition-colors hover:text-violet-100"
+            className="glass-chip inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:text-zinc-50"
           >
             <ArrowSquareOutIcon aria-hidden="true" weight="bold" className="h-3 w-3" />
             Preview PDF
@@ -242,7 +242,7 @@ export function MediaBlobCard({ blobRef }: { blobRef: PayloadBlobRef }): ReactNo
           <a
             href={blobUrl}
             download={filename}
-            className="glass-chip inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:text-zinc-50"
+            className="glass-chip inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:text-zinc-50"
           >
             <DownloadSimpleIcon aria-hidden="true" weight="bold" className="h-3 w-3" />
             Download
@@ -254,7 +254,7 @@ export function MediaBlobCard({ blobRef }: { blobRef: PayloadBlobRef }): ReactNo
         <a
           href={blobUrl}
           download={filename}
-          className="glass-chip inline-flex w-fit items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:text-zinc-50"
+          className="glass-chip inline-flex w-fit items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:text-zinc-50"
         >
           <DownloadSimpleIcon aria-hidden="true" weight="bold" className="h-3 w-3" />
           Download attachment
@@ -262,7 +262,7 @@ export function MediaBlobCard({ blobRef }: { blobRef: PayloadBlobRef }): ReactNo
       )}
 
       {!loading && !error && blob && decodeError && (
-        <div className="rounded-lg bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-200">
+        <div className="rounded-md bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-200">
           Unable to decode attachment payload (invalid base64 data).
         </div>
       )}

@@ -4,7 +4,7 @@ import type { ProfileRenderProps } from '../types';
 
 function JsonBlock({ value }: { value: unknown }): ReactNode {
   return (
-    <pre className="m-0 overflow-auto rounded-xl border border-white/[0.07] bg-black/25 p-2.5 text-xs">
+    <pre className="glass-well m-0 overflow-auto rounded-lg p-2.5 font-mono text-xs text-zinc-300">
       {JSON.stringify(value, null, 2)}
     </pre>
   );

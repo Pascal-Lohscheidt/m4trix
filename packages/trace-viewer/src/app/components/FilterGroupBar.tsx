@@ -104,10 +104,7 @@ function FilterGroupForm({
   return (
     <div className="flex flex-col gap-3">
       <div>
-        <label
-          htmlFor={nameFieldId}
-          className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-zinc-500"
-        >
+        <label htmlFor={nameFieldId} className="mb-1 block text-xs font-medium text-zinc-400">
           Group name
         </label>
         <input
@@ -115,20 +112,18 @@ function FilterGroupForm({
           value={draftName}
           onChange={(e) => setDraftName(e.target.value)}
           placeholder="e.g. Hide tools"
-          className="w-full rounded-lg border border-white/[0.07] bg-white/[0.04] px-2.5 py-1.5 text-sm text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-violet-400/60"
+          className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-well)] px-2.5 py-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-indigo-500/60"
         />
       </div>
       <div>
-        <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-          Conditions (all must match)
-        </div>
+        <div className="mb-1 text-xs font-medium text-zinc-400">Conditions (all must match)</div>
         <div className="max-h-48 space-y-2 overflow-y-auto">
           {draftRows.map((row) => {
             const cond = row.condition;
             return (
               <div
                 key={row.id}
-                className="rounded-xl border border-white/[0.07] bg-white/[0.04] p-2 text-xs"
+                className="rounded-lg border border-[var(--border-muted)] bg-[var(--surface-well)] p-2 text-xs"
               >
                 <select
                   value={cond.kind}
@@ -141,7 +136,7 @@ function FilterGroupForm({
                     else if (kind === 'tag') updateRowCondition(row.id, { kind: 'tag', value: '' });
                     else updateRowCondition(row.id, { kind: 'depth', operator: 'eq', value: 0 });
                   }}
-                  className="mb-2 w-full rounded-md border border-white/10 bg-black/25 px-2 py-1 text-zinc-200"
+                  className="mb-2 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-zinc-200 outline-none focus:border-indigo-500/60"
                 >
                   <option value="regex">Regex (name or run id)</option>
                   <option value="spanType">Span type contains</option>
@@ -155,7 +150,7 @@ function FilterGroupForm({
                       updateRowCondition(row.id, { kind: 'regex', pattern: e.target.value })
                     }
                     placeholder="Pattern (JS regex)"
-                    className="w-full rounded-md border border-white/10 bg-black/25 px-2 py-1 font-mono text-zinc-100"
+                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 font-mono text-zinc-100 outline-none focus:border-indigo-500/60"
                   />
                 )}
                 {cond.kind === 'spanType' && (
@@ -165,7 +160,7 @@ function FilterGroupForm({
                       updateRowCondition(row.id, { kind: 'spanType', value: e.target.value })
                     }
                     placeholder="e.g. tool, chain"
-                    className="w-full rounded-md border border-white/10 bg-black/25 px-2 py-1 text-zinc-100"
+                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-zinc-100 outline-none focus:border-indigo-500/60"
                   />
                 )}
                 {cond.kind === 'tag' && (
@@ -175,7 +170,7 @@ function FilterGroupForm({
                       updateRowCondition(row.id, { kind: 'tag', value: e.target.value })
                     }
                     placeholder="e.g. langsmith:hidden, nostream"
-                    className="w-full rounded-md border border-white/10 bg-black/25 px-2 py-1 font-mono text-zinc-100"
+                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 font-mono text-zinc-100 outline-none focus:border-indigo-500/60"
                   />
                 )}
                 {cond.kind === 'depth' && (
@@ -189,7 +184,7 @@ function FilterGroupForm({
                           value: cond.value,
                         })
                       }
-                      className="rounded-md border border-white/10 bg-black/25 px-2 py-1 text-zinc-200"
+                      className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-zinc-200 outline-none focus:border-indigo-500/60"
                     >
                       {depthOperators.map((op) => (
                         <option key={op.value} value={op.value}>
@@ -208,7 +203,7 @@ function FilterGroupForm({
                           value: Number.isFinite(v) ? v : 0,
                         });
                       }}
-                      className="min-w-0 flex-1 rounded-md border border-white/10 bg-black/25 px-2 py-1 text-zinc-100"
+                      className="min-w-0 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-zinc-100 outline-none focus:border-indigo-500/60"
                     />
                   </div>
                 )}
@@ -216,7 +211,7 @@ function FilterGroupForm({
                   <button
                     type="button"
                     onClick={() => setDraftRows((prev) => prev.filter((r) => r.id !== row.id))}
-                    className="mt-2 text-red-400 hover:underline"
+                    className="mt-2 text-rose-400 hover:underline"
                   >
                     Remove condition
                   </button>
@@ -228,16 +223,16 @@ function FilterGroupForm({
         <button
           type="button"
           onClick={() => setDraftRows((prev) => [...prev, makeDraftRow()])}
-          className="mt-2 text-xs text-violet-300 hover:underline"
+          className="mt-2 text-xs text-indigo-400 hover:text-indigo-300 hover:underline"
         >
           + Add condition
         </button>
       </div>
-      {formError && <div className="text-[13px] text-red-400">{formError}</div>}
-      <div className="flex justify-end gap-2 border-t border-white/[0.07] pt-2">
+      {formError && <div className="text-xs text-rose-400">{formError}</div>}
+      <div className="flex justify-end gap-2 border-t border-[var(--border-muted)] pt-2">
         <button
           type="button"
-          className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-zinc-300 hover:bg-white/[0.08]"
+          className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-[var(--surface-chip-hover)]"
           onClick={resetAndClose}
         >
           Cancel
@@ -245,7 +240,7 @@ function FilterGroupForm({
         <button
           type="button"
           onClick={handleSave}
-          className="btn-primary rounded-full px-4 py-1.5 text-sm font-medium"
+          className="btn-primary rounded-md px-3.5 py-1.5 text-xs font-medium"
         >
           {submitLabel}
         </button>
@@ -301,19 +296,19 @@ export function FilterGroupBar(): ReactNode {
   );
 
   return (
-    <div className="mb-3 flex flex-wrap items-center gap-2 border-b border-white/[0.07] pb-3">
+    <div className="mb-2.5 flex flex-wrap items-center gap-1.5 border-b border-[var(--border-muted)] pb-2.5">
       <Popover className="relative">
         <PopoverButton
           type="button"
-          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-zinc-300 transition-colors hover:border-white/20 hover:bg-white/[0.08] hover:text-zinc-100"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-zinc-300 transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-chip-hover)] hover:text-zinc-100"
           aria-label="Add filter group"
         >
-          <PlusIcon aria-hidden="true" className="h-4 w-4" weight="bold" />
+          <PlusIcon aria-hidden="true" className="h-3.5 w-3.5" weight="bold" />
         </PopoverButton>
         <PopoverPanel
           anchor="bottom start"
           transition
-          className="z-50 mt-1 w-[min(100vw-2rem,22rem)] glass glass-strong rounded-2xl p-3 [--anchor-gap:6px] data-closed:scale-95 data-closed:opacity-0 data-enter:duration-150 data-enter:ease-out data-leave:duration-100 data-leave:ease-in"
+          className="glass-strong z-50 mt-1 w-[min(100vw-2rem,22rem)] rounded-xl p-3 [--anchor-gap:6px] data-closed:scale-95 data-closed:opacity-0 data-enter:duration-150 data-enter:ease-out data-leave:duration-100 data-leave:ease-in"
         >
           {({ close }) => (
             <FilterGroupForm
@@ -334,7 +329,7 @@ export function FilterGroupBar(): ReactNode {
           type="button"
           onClick={() => persist([createLangGraphPlumbingGroup(), ...groups])}
           title="Hide ChannelWrite<…>, Branch<…>, __start__ and __end__ spans (errors stay visible)"
-          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-dashed border-white/15 px-3 text-xs text-zinc-400 transition-colors hover:border-violet-300/40 hover:text-violet-100"
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-dashed border-[var(--border-strong)] px-2.5 text-xs text-zinc-400 transition-colors hover:border-indigo-400/45 hover:text-indigo-200"
         >
           <EyeSlashIcon aria-hidden="true" className="h-3.5 w-3.5" weight="bold" />
           Hide LangGraph plumbing
@@ -346,7 +341,7 @@ export function FilterGroupBar(): ReactNode {
           type="button"
           onClick={() => persist([...groups, createHiddenRunsGroup()])}
           title="Collapse runs tagged langsmith:hidden (toggle to expand)"
-          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-dashed border-white/15 px-3 text-xs text-zinc-400 transition-colors hover:border-violet-300/40 hover:text-violet-100"
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-dashed border-[var(--border-strong)] px-2.5 text-xs text-zinc-400 transition-colors hover:border-indigo-400/45 hover:text-indigo-200"
         >
           <ArrowsInLineVerticalIcon aria-hidden="true" className="h-3.5 w-3.5" weight="bold" />
           Collapse hidden runs
@@ -356,7 +351,7 @@ export function FilterGroupBar(): ReactNode {
       {groups.map((group) => (
         <div
           key={group.id}
-          className="flex max-w-full items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] py-0.5 pl-2.5 pr-1 text-xs text-zinc-200"
+          className="flex max-w-full items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-elevated)] py-0.5 pr-1 pl-2 text-xs text-zinc-200"
         >
           <span className="max-w-[10rem] truncate font-medium" title={group.name}>
             {group.name}
@@ -364,15 +359,15 @@ export function FilterGroupBar(): ReactNode {
           <Popover className="relative inline-flex">
             <PopoverButton
               type="button"
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-white/[0.08] hover:text-zinc-100"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-[var(--surface-active)] hover:text-zinc-100"
               aria-label={`Edit filter group ${group.name}`}
             >
-              <PencilSimpleIcon aria-hidden="true" className="h-4 w-4" weight="bold" />
+              <PencilSimpleIcon aria-hidden="true" className="h-3.5 w-3.5" weight="bold" />
             </PopoverButton>
             <PopoverPanel
               anchor="bottom start"
               transition
-              className="z-50 mt-1 w-[min(100vw-2rem,22rem)] glass glass-strong rounded-2xl p-3 [--anchor-gap:6px] data-closed:scale-95 data-closed:opacity-0 data-enter:duration-150 data-enter:ease-out data-leave:duration-100 data-leave:ease-in"
+              className="glass-strong z-50 mt-1 w-[min(100vw-2rem,22rem)] rounded-xl p-3 [--anchor-gap:6px] data-closed:scale-95 data-closed:opacity-0 data-enter:duration-150 data-enter:ease-out data-leave:duration-100 data-leave:ease-in"
             >
               {({ close }) => (
                 <FilterGroupForm
@@ -393,14 +388,14 @@ export function FilterGroupBar(): ReactNode {
             aria-pressed={group.hideEnabled}
             onClick={() => updateGroup(group.id, { hideEnabled: !group.hideEnabled })}
             className={cx(
-              'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-white/[0.08] hover:text-zinc-100',
+              'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-[var(--surface-active)] hover:text-zinc-100',
               group.hideEnabled && 'text-amber-300',
             )}
           >
             {group.hideEnabled ? (
-              <EyeSlashIcon aria-hidden="true" className="h-4 w-4" weight="bold" />
+              <EyeSlashIcon aria-hidden="true" className="h-3.5 w-3.5" weight="bold" />
             ) : (
-              <EyeIcon aria-hidden="true" className="h-4 w-4" weight="bold" />
+              <EyeIcon aria-hidden="true" className="h-3.5 w-3.5" weight="bold" />
             )}
           </button>
           <button
@@ -411,21 +406,21 @@ export function FilterGroupBar(): ReactNode {
             aria-pressed={group.collapseEnabled}
             onClick={() => updateGroup(group.id, { collapseEnabled: !group.collapseEnabled })}
             className={cx(
-              'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-white/[0.08] hover:text-zinc-100',
-              group.collapseEnabled && 'text-violet-300',
+              'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-[var(--surface-active)] hover:text-zinc-100',
+              group.collapseEnabled && 'text-indigo-400',
             )}
           >
             {group.collapseEnabled ? (
-              <ArrowsInLineVerticalIcon aria-hidden="true" className="h-4 w-4" weight="bold" />
+              <ArrowsInLineVerticalIcon aria-hidden="true" className="h-3.5 w-3.5" weight="bold" />
             ) : (
-              <ArrowsOutLineVerticalIcon aria-hidden="true" className="h-4 w-4" weight="bold" />
+              <ArrowsOutLineVerticalIcon aria-hidden="true" className="h-3.5 w-3.5" weight="bold" />
             )}
           </button>
           <button
             type="button"
             aria-label={`Remove group ${group.name}`}
             onClick={() => removeGroup(group.id)}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-zinc-500 hover:bg-white/[0.08] hover:text-red-400"
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 hover:bg-[var(--surface-active)] hover:text-rose-400"
           >
             ×
           </button>

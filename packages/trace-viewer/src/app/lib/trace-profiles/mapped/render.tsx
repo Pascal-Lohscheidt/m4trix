@@ -2,11 +2,11 @@ import { type ReactNode, useMemo, useState } from 'react';
 import { JsonBlock } from '../../../components/mapped-views/JsonBlock';
 import { MappedView } from '../../../components/mapped-views/MappedView';
 import { PayloadSection } from '../../../components/PayloadSection';
+import { useMapperDialog } from '../../../state/mapper-dialog-context';
 import type { RunNode } from '../../../types';
 import { resolveView } from '../../payload-mapper/extract';
 import type { PayloadMapping } from '../../payload-mapper/mapping-schema';
 import { type PayloadSide, selectRule } from '../../payload-mapper/match';
-import { useMapperDialog } from '../../../state/mapper-dialog-context';
 import { cx } from '../../viewer';
 import type { ProfileRenderProps } from '../types';
 
@@ -32,7 +32,7 @@ function ImproveWithRunButton({ improve }: { improve: MappedPayloadProps['improv
           pinnedRefs: [improve.refId],
         })
       }
-      className="rounded-md border border-violet-500/30 px-1.5 py-0.5 text-violet-300 transition-colors hover:bg-violet-500/15"
+      className="rounded-md border border-indigo-400/35 px-1.5 py-0.5 text-indigo-300 transition-colors hover:bg-indigo-500/15"
       title="Re-sample including this payload and ask the AI mapper to improve the profile"
     >
       ✦ Improve with this run
@@ -72,7 +72,7 @@ export function MappedPayload({
     <div className="space-y-2">
       <div className="flex items-center gap-2 text-[11px]">
         <span
-          className="rounded-md border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 font-mono text-violet-300"
+          className="rounded-md border border-indigo-400/35 bg-indigo-500/12 px-1.5 py-0.5 font-mono text-indigo-200"
           title={rule.description ?? `Matched rule "${rule.id}"`}
         >
           {rule.id}
@@ -91,8 +91,8 @@ export function MappedPayload({
           className={cx(
             'ml-auto rounded-md px-1.5 py-0.5 transition-colors',
             showRaw
-              ? 'bg-zinc-700 text-zinc-100'
-              : 'text-zinc-500 hover:bg-white/[0.08] hover:text-zinc-300',
+              ? 'bg-[var(--surface-active)] text-zinc-100'
+              : 'text-zinc-500 hover:bg-[var(--surface-active)] hover:text-zinc-300',
           )}
         >
           Raw JSON
@@ -124,10 +124,10 @@ export function renderMappedMetadata(
   return (
     <div className="mt-3">
       <div className="mb-1.5 font-semibold">Metadata</div>
-      <dl className="mb-2 grid gap-1 rounded-xl border border-violet-500/20 bg-violet-500/5 p-2 text-xs">
+      <dl className="mb-2 grid gap-1 rounded-lg border border-indigo-400/20 bg-indigo-500/[0.06] p-2.5 text-xs">
         {picked.map(([label, value]) => (
           <div key={label} className="grid grid-cols-[minmax(0,7rem)_1fr] gap-2">
-            <dt className="truncate font-mono text-violet-300/90">{label}</dt>
+            <dt className="truncate font-mono text-indigo-300">{label}</dt>
             <dd className="m-0 break-all text-zinc-200">{value}</dd>
           </div>
         ))}

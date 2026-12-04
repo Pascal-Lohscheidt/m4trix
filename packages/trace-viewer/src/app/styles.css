@@ -2,31 +2,142 @@
 @import "@fontsource-variable/geist-mono";
 @import "tailwindcss";
 
+@custom-variant light (&:where([data-theme="light"], [data-theme="light"] *));
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
 /*
- * Neutral scale retuned to a cool, slightly violet-tinted dark so every existing `zinc-*`
- * utility sits naturally on the aurora backdrop. Accent is Tailwind's violet.
+ * Neutral scale retuned to a crisp cool-graphite workbench palette (dark)
+ * and crisp Vercel/Linear white + cool-slate workbench palette (light).
+ * Accent is refined indigo (#4f46e5 / #6366f1 / #818cf8) reserved for focus, selection, and primary actions.
  */
 @theme {
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --color-zinc-50: #f7f6fc;
-  --color-zinc-100: #eceaf6;
-  --color-zinc-200: #d9d6ea;
-  --color-zinc-300: #bbb7d2;
-  --color-zinc-400: #918cad;
-  --color-zinc-500: #6e698b;
-  --color-zinc-600: #504b6b;
-  --color-zinc-700: #39354f;
-  --color-zinc-800: #27243b;
-  --color-zinc-900: #1a1829;
-  --color-zinc-950: #0e0d18;
+  --color-zinc-50: #fafafa;
+  --color-zinc-100: #f4f4f5;
+  --color-zinc-200: #e4e4e7;
+  --color-zinc-300: #d4d4d8;
+  --color-zinc-400: #a1a1aa;
+  --color-zinc-500: #71717a;
+  --color-zinc-600: #52525b;
+  --color-zinc-700: #3f3f46;
+  --color-zinc-800: #27272a;
+  --color-zinc-900: #18181b;
+  --color-zinc-950: #09090b;
 
   --ease-glass: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-:root {
+:root,
+:root[data-theme="dark"] {
   color-scheme: dark;
+
+  --surface-canvas: #09090b;
+  --surface-rail: #0b0c10;
+  --surface-panel: #0d0e13;
+  --surface-card: #111218;
+  --surface-elevated: #181a22;
+  --surface-well: #090a0e;
+  --surface-hover: rgb(255 255 255 / 0.045);
+  --surface-active: rgb(255 255 255 / 0.08);
+  --surface-popover: rgb(18 20 28 / 0.96);
+  --surface-chip-hover: #1f222d;
+  --surface-segment-active: rgb(255 255 255 / 0.09);
+
+  --border-subtle: rgb(255 255 255 / 0.08);
+  --border-muted: rgb(255 255 255 / 0.06);
+  --border-strong: rgb(255 255 255 / 0.14);
+
+  --scrim: rgb(0 0 0 / 0.65);
+  --scrollbar-thumb: rgb(255 255 255 / 0.14);
+
+  --shadow-modal: 0 24px 64px -16px rgb(0 0 0 / 0.8), 0 4px 16px -4px rgb(0 0 0 / 0.45);
+  --shadow-popover: 0 8px 24px -6px rgb(0 0 0 / 0.8);
+  --shadow-segment: none;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --surface-canvas: #f8f9fb;
+  --surface-rail: #f1f3f6;
+  --surface-panel: #ffffff;
+  --surface-card: #ffffff;
+  --surface-elevated: #f3f4f7;
+  --surface-well: #f4f5f8;
+  --surface-hover: rgb(15 23 42 / 0.045);
+  --surface-active: rgb(15 23 42 / 0.08);
+  --surface-popover: rgb(255 255 255 / 0.97);
+  --surface-chip-hover: #e7eaf0;
+  --surface-segment-active: #ffffff;
+
+  --border-subtle: rgb(15 23 42 / 0.1);
+  --border-muted: rgb(15 23 42 / 0.07);
+  --border-strong: rgb(15 23 42 / 0.18);
+
+  --scrim: rgb(15 23 42 / 0.42);
+  --scrollbar-thumb: rgb(15 23 42 / 0.18);
+
+  --shadow-modal: 0 24px 48px -12px rgb(15 23 42 / 0.18), 0 4px 16px -4px rgb(15 23 42 / 0.08);
+  --shadow-popover: 0 10px 24px -6px rgb(15 23 42 / 0.16), 0 2px 6px -1px rgb(15 23 42 / 0.06);
+  --shadow-segment: 0 1px 2px 0 rgb(15 23 42 / 0.08);
+
+  /* Cleanly inverted neutral text hierarchy for WCAG AA contrast on white/cool-slate surfaces. */
+  --color-zinc-50: #09090b;
+  --color-zinc-100: #18181b;
+  --color-zinc-200: #27272a;
+  --color-zinc-300: #3f3f46;
+  --color-zinc-400: #52525b;
+  --color-zinc-500: #71717a;
+  --color-zinc-600: #a1a1aa;
+  --color-zinc-700: #d4d4d8;
+  --color-zinc-800: #e4e4e7;
+  --color-zinc-900: #f4f4f5;
+  --color-zinc-950: #ffffff;
+
+  /* Calibrated semantic inks: deep, legible dark tones over soft tinted pills in light mode. */
+  --color-emerald-50: #022c22;
+  --color-emerald-100: #064e3b;
+  --color-emerald-200: #065f46;
+  --color-emerald-300: #047857;
+  --color-emerald-400: #059669;
+
+  --color-amber-50: #451a03;
+  --color-amber-100: #78350f;
+  --color-amber-200: #92400e;
+  --color-amber-300: #b45309;
+  --color-amber-400: #d97706;
+
+  --color-rose-50: #4c0519;
+  --color-rose-100: #881337;
+  --color-rose-200: #9f1239;
+  --color-rose-300: #be123c;
+  --color-rose-400: #e11d48;
+
+  --color-red-50: #450a0a;
+  --color-red-100: #7f1d1d;
+  --color-red-200: #991b1b;
+  --color-red-300: #b91c1c;
+  --color-red-400: #dc2626;
+
+  --color-sky-50: #082f49;
+  --color-sky-100: #0c4a6e;
+  --color-sky-200: #075985;
+  --color-sky-300: #0369a1;
+  --color-sky-400: #0284c7;
+
+  --color-indigo-50: #1e1b4b;
+  --color-indigo-100: #312e81;
+  --color-indigo-200: #3730a3;
+  --color-indigo-300: #4338ca;
+  --color-indigo-400: #4f46e5;
+
+  --color-violet-50: #2e1065;
+  --color-violet-100: #4c1d95;
+  --color-violet-200: #5b21b6;
+  --color-violet-300: #6d28d9;
+  --color-violet-400: #7c3aed;
 }
 
 @layer base {
@@ -39,7 +150,7 @@
     height: 100%;
     margin: 0;
     overflow: hidden;
-    background: #0b0a14;
+    background: var(--surface-canvas);
     color: var(--color-zinc-200);
     font-family: var(--font-sans);
     font-feature-settings: "ss01", "cv11";
@@ -50,124 +161,81 @@
     height: 100%;
   }
 
+  option {
+    background-color: var(--surface-panel);
+    color: var(--color-zinc-100);
+  }
+
   ::selection {
-    background: rgb(167 139 250 / 0.35);
+    background: rgb(99 102 241 / 0.3);
   }
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgb(255 255 255 / 0.12) transparent;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
 }
 
 @layer components {
-  /* Aurora wash behind the whole app (the Kolhorn-style gradient, taken to night mode). */
+  /* Clean solid workbench canvas. */
   .aurora {
     position: relative;
     isolation: isolate;
-    background:
-      radial-gradient(56rem 38rem at 6% -8%, rgb(139 92 246 / 0.55), transparent 62%),
-      radial-gradient(48rem 34rem at 96% -4%, rgb(99 102 241 / 0.42), transparent 64%),
-      radial-gradient(44rem 36rem at 68% 108%, rgb(192 38 211 / 0.28), transparent 62%),
-      radial-gradient(38rem 30rem at -6% 96%, rgb(56 189 248 / 0.16), transparent 62%),
-      radial-gradient(30rem 24rem at 45% 40%, rgb(124 58 237 / 0.1), transparent 70%), #0b0a14;
+    background: var(--surface-canvas);
   }
 
-  /* Grain on a fixed, non-scrolling layer only. */
-  .aurora::after {
-    content: "";
-    position: fixed;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    opacity: 0.06;
-    mix-blend-mode: overlay;
-    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
-  }
-
-  /*
-   * Liquid-glass approximation (web glassmorphism, not Apple's official material):
-   * translucent fill + backdrop blur/saturation + specular rim + inner light.
-   * Scroll content must live in a child element so the rim does not scroll away.
-   */
+  /* Crisp flat workbench panel surface. */
   .glass {
     position: relative;
-    background: linear-gradient(
-      165deg,
-      rgb(255 255 255 / 0.075) 0%,
-      rgb(255 255 255 / 0.025) 45%,
-      rgb(255 255 255 / 0.04) 100%
-    );
-    backdrop-filter: blur(28px) saturate(170%);
-    -webkit-backdrop-filter: blur(28px) saturate(170%);
-    box-shadow:
-      inset 0 1px 0 0 rgb(255 255 255 / 0.12),
-      inset 0 -18px 36px -28px rgb(196 181 253 / 0.18),
-      0 30px 60px -32px rgb(0 0 0 / 0.75),
-      0 2px 8px -2px rgb(0 0 0 / 0.35);
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
   }
 
-  .glass::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    padding: 1px;
-    pointer-events: none;
-    background: linear-gradient(
-      140deg,
-      rgb(255 255 255 / 0.32),
-      rgb(255 255 255 / 0.06) 28%,
-      rgb(255 255 255 / 0.02) 62%,
-      rgb(196 181 253 / 0.2)
-    );
-    -webkit-mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
-    -webkit-mask-composite: xor;
-    mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
-    mask-composite: exclude;
-  }
-
-  /* Opaque-leaning glass for dialogs and popovers that sit over busy content. */
+  /* Floating modal and popover surface with restrained blur and crisp elevation. */
   .glass-strong {
-    background: linear-gradient(165deg, rgb(38 35 60 / 0.82), rgb(20 18 34 / 0.9));
+    background: var(--surface-popover);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-modal);
   }
 
-  /* Recessed well inside a glass surface (inputs, code, stat tiles). No extra blur. */
+  /* Recessed well for inputs, code blocks, and stat containers. */
   .glass-well {
-    background: rgb(5 4 14 / 0.35);
-    box-shadow:
-      inset 0 1px 2px 0 rgb(0 0 0 / 0.35),
-      inset 0 0 0 1px rgb(255 255 255 / 0.05);
+    background: var(--surface-well);
+    box-shadow: inset 0 0 0 1px var(--border-muted);
   }
 
-  /* Raised chip inside a glass surface. */
+  /* Raised interactive chip / secondary button surface. */
   .glass-chip {
-    background: linear-gradient(180deg, rgb(255 255 255 / 0.08), rgb(255 255 255 / 0.03));
-    box-shadow:
-      inset 0 1px 0 0 rgb(255 255 255 / 0.1),
-      inset 0 0 0 1px rgb(255 255 255 / 0.06);
+    background: var(--surface-elevated);
+    box-shadow: inset 0 0 0 1px var(--border-subtle);
+    transition:
+      background-color 150ms ease,
+      box-shadow 150ms ease,
+      color 150ms ease;
+  }
+  .glass-chip:hover {
+    background: var(--surface-chip-hover);
+    box-shadow: inset 0 0 0 1px var(--border-strong);
   }
 
-  /* Primary pill, the "Join call" button. */
+  /* High-contrast indigo primary action button (explicit white text in both themes). */
   .btn-primary {
-    background: linear-gradient(180deg, #a78bfa, #7c3aed);
-    color: white;
+    background: #4f46e5;
+    color: #ffffff;
     box-shadow:
-      inset 0 1px 0 0 rgb(255 255 255 / 0.35),
-      0 8px 20px -8px rgb(124 58 237 / 0.7);
+      inset 0 1px 0 0 rgb(255 255 255 / 0.18),
+      0 1px 2px 0 rgb(15 23 42 / 0.25);
     transition:
-      filter 200ms var(--ease-glass),
-      transform 200ms var(--ease-glass);
+      background-color 150ms ease,
+      transform 150ms var(--ease-glass);
   }
   .btn-primary:hover {
-    filter: brightness(1.08);
+    background: #6366f1;
   }
   .btn-primary:active {
-    transform: scale(0.97);
+    transform: scale(0.98);
   }
 
   .live-dot {
@@ -186,11 +254,11 @@
 @keyframes live-ping {
   0% {
     transform: scale(1);
-    opacity: 0.6;
+    opacity: 0.55;
   }
   70%,
   100% {
-    transform: scale(2.6);
+    transform: scale(2.4);
     opacity: 0;
   }
 }
@@ -204,7 +272,7 @@
 @media (prefers-reduced-transparency: reduce) {
   .glass,
   .glass-strong {
-    background: #1a1829;
+    background: var(--surface-card);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
