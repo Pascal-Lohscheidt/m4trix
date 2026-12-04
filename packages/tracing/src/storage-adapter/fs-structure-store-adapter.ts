@@ -7,6 +7,7 @@ import {
   readLabels,
   validateTagGroupsConfig,
 } from '../labels.js';
+import { extractRecordTimeAnnotation, mergeRecordTimeLabelsIfAbsent } from '../record-labels.js';
 import {
   tryUpcastTrace,
   type UnsupportedSchemaVersionError,
@@ -288,8 +289,19 @@ function keepStoredAnnotation<T extends Trace | TraceRun>(
   incoming: T,
   stored: T | null | undefined,
 ): T {
-  if (incoming.annotation !== undefined || stored?.annotation === undefined) return incoming;
-  return { ...incoming, annotation: stored.annotation };
+  if (incoming.annotation === undefined) {
+    return stored?.annotation === undefined
+      ? incoming
+      : { ...incoming, annotation: stored.annotation };
+  }
+
+  const seed = extractRecordTimeAnnotation(incoming.annotation);
+  if (seed && stored?.annotation !== undefined) {
+    const { annotation } = mergeRecordTimeLabelsIfAbsent(stored.annotation, seed);
+    return { ...incoming, annotation };
+  }
+
+  return incoming;
 }
 
 function keepStoredTraceFields(incoming: Trace, stored: Trace | null | undefined): Trace {

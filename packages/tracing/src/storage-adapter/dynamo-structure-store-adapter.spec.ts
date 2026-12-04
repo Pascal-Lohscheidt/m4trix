@@ -1,7 +1,9 @@
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BUILTIN_PII_TAG_GROUP } from '../labels.js';
+import { readAnnotationHistory } from '../audit-history.js';
+import { BUILTIN_PII_TAG_GROUP, readLabels } from '../labels.js';
+import { buildRecordTimeAnnotation, tracerLabelHistoryId } from '../record-labels.js';
 import { UnsupportedSchemaVersionError } from '../schema.js';
 import { RecordingPayloadStoreAdapter } from '../testing/recording-stores.js';
 import { TraceStore } from '../trace-store.js';
@@ -778,6 +780,137 @@ describe('DynamoStructureStoreAdapter', () => {
     expect(second.traces.map((t) => t.traceId)).toEqual(['t1']);
     expect(second.nextCursor).toBeUndefined();
   });
+
+  it('seeds record-time tracer labels on brand-new traces and runs in 1 UpdateCommand', async () => {
+    const table = createFakeTable();
+    const adapter = new DynamoStructureStoreAdapter({ tableName: 'traces', client: table.client });
+    const ts = '2026-01-01T00:00:00.000Z';
+    const traceSeed = buildRecordTimeAnnotation({ pii: 'freeOfPII', env: 'prod' }, ts);
+    const runSeed = buildRecordTimeAnnotation({ issues: ['tone'] }, ts);
+
+    await adapter.upsertTrace(makeTrace({ annotation: traceSeed }));
+    expect(table.sent('UpdateCommand')).toHaveLength(1);
+    expect(table.sent('GetCommand')).toHaveLength(0);
+
+    await adapter.upsertRunBatch([makeRun({ annotation: runSeed })]);
+    expect(table.sent('UpdateCommand')).toHaveLength(2);
+    expect(table.sent('GetCommand')).toHaveLength(0);
+
+    // Nested trace / run documents must still have `annotation` stripped.
+    const rawTraceItem = table.items().find((item) => item.sk === 'TRACE');
+    const rawRunItem = table.items().find((item) => item.sk === 'RUN#run-1');
+    expect(rawTraceItem?.trace).not.toHaveProperty('annotation');
+    expect(rawRunItem?.run).not.toHaveProperty('annotation');
+
+    await expect(adapter.getTrace('trace-1')).resolves.toEqual({
+      trace: makeTrace({ annotation: traceSeed }),
+      runs: [makeRun({ annotation: runSeed })],
+    });
+  });
+
+  it('never overwrites human label or addCorrection pii reset when re-shipping tracer labels', async () => {
+    const table = createFakeTable();
+    const adapter = new DynamoStructureStoreAdapter({ tableName: 'traces', client: table.client });
+    const store = TraceStore.of({
+      structureStoreAdapter: adapter,
+      payloadStoreAdapter: new RecordingPayloadStoreAdapter(),
+    });
+    const ts = '2026-01-01T00:00:00.000Z';
+    const seed = buildRecordTimeAnnotation({ pii: 'containsPII' }, ts);
+
+    await adapter.upsertTrace(makeTrace());
+    await adapter.upsertRun(makeRun());
+
+    // Human sets trace `pii` to `freeOfPII`, and `addCorrection` sets run `pii` to `unreviewed`.
+    await store.label({
+      traceId: 'trace-1',
+      group: 'pii',
+      value: 'freeOfPII',
+      author: 'alice',
+    });
+    await store.addCorrection({
+      traceId: 'trace-1',
+      runId: 'run-1',
+      output: { text: 'fixed' },
+      author: 'bob',
+    });
+
+    const traceHistoryBefore = readAnnotationHistory(
+      (await adapter.getTrace('trace-1'))?.trace.annotation,
+    );
+    const runHistoryBefore = readAnnotationHistory(
+      (await adapter.getTrace('trace-1'))?.runs[0]?.annotation,
+    );
+    const updatesBefore = table.sent('UpdateCommand').length;
+    const getsBefore = table.sent('GetCommand').length;
+
+    // Re-shipping with tracer `pii` must NOT overwrite either value and takes 0 extra round-trips.
+    await adapter.upsertTrace(makeTrace({ status: 'success', annotation: seed }));
+    await adapter.upsertRunBatch([makeRun({ status: 'success', annotation: seed })]);
+
+    expect(table.sent('UpdateCommand').length - updatesBefore).toBe(2);
+    expect(table.sent('GetCommand').length - getsBefore).toBe(0);
+
+    const record = await adapter.getTrace('trace-1');
+    expect(readLabels(record?.trace.annotation)).toEqual({ pii: 'freeOfPII' });
+    expect(readLabels(record?.runs[0]?.annotation)).toEqual({ pii: 'unreviewed' });
+    expect(readAnnotationHistory(record?.trace.annotation)).toEqual(traceHistoryBefore);
+    expect(readAnnotationHistory(record?.runs[0]?.annotation)).toEqual(runHistoryBefore);
+  });
+
+  it('seeds pii and hyphenated/colon keys via CAS fallback on pre-existing scores-only annotations and sanitizes special attribute names', async () => {
+    const table = createFakeTable();
+    const adapter = new DynamoStructureStoreAdapter({
+      tableName: 'traces',
+      client: table.client,
+      ttlSeconds: 3600,
+      ttlAttribute: 'meta:expires-at.v1',
+    });
+    const ts = '2026-01-01T00:00:00.000Z';
+
+    // Pre-existing item with `annotation: { scores: ... }` and NO `annotation.labels`.
+    await adapter.upsertTrace(makeTrace());
+    await adapter.patchTraceAnnotation({
+      traceId: 'trace-1',
+      annotation: { scores: { helpful: { value: 0.9, source: 'human' } } },
+    });
+
+    // Verify ExpressionBuilder mapped `meta:expires-at.v1` to a safe `#n_*` placeholder.
+    const firstUpdate = table.sent('UpdateCommand')[0];
+    expect(firstUpdate?.ExpressionAttributeNames).toMatchObject({
+      '#n_0': 'meta:expires-at.v1',
+    });
+
+    const seed = buildRecordTimeAnnotation(
+      {
+        pii: 'freeOfPII',
+        'user-tier': 'enterprise',
+        'org:env.tier': ['prod', 'eu'],
+      },
+      ts,
+    );
+
+    // Upserting triggers CAS fallback and merges labels without ValidationException or losing scores.
+    await adapter.upsertTrace(makeTrace({ status: 'success', annotation: seed }));
+
+    const record = await adapter.getTrace('trace-1');
+    expect(record?.trace.annotation).toMatchObject({
+      scores: { helpful: { value: 0.9, source: 'human' } },
+      labels: {
+        pii: 'freeOfPII',
+        'user-tier': 'enterprise',
+        'org:env.tier': ['prod', 'eu'],
+      },
+    });
+    const historyIds = readAnnotationHistory(record?.trace.annotation).map((entry) => entry.id);
+    expect(historyIds).toEqual(
+      expect.arrayContaining([
+        tracerLabelHistoryId('pii'),
+        tracerLabelHistoryId('user-tier'),
+        tracerLabelHistoryId('org:env.tier'),
+      ]),
+    );
+  });
 });
 
 type Item = Record<string, unknown>;
@@ -1027,6 +1160,13 @@ class Expressions {
     if (values !== undefined && Object.keys(values).length === 0) {
       throw new Error('ValidationException: ExpressionAttributeValues must not be empty');
     }
+    if (names) {
+      for (const placeholder of Object.keys(names)) {
+        if (!/^#[A-Za-z0-9_]+$/.test(placeholder)) {
+          throw new Error(`ValidationException: invalid expression attribute name ${placeholder}`);
+        }
+      }
+    }
     this.names = names ?? {};
     this.values = values ?? {};
   }
@@ -1034,8 +1174,23 @@ class Expressions {
   applyUpdate(expression: string, item: Item): void {
     const clauses = expression.matchAll(/(SET|REMOVE)\s+(.*?)(?=\s+(?:SET|REMOVE)\s+|$)/g);
     for (const [, action, body] of clauses) {
-      for (const part of body.split(',').map((value) => value.trim())) {
+      for (const part of splitTopLevelComma(body)) {
         if (action === 'SET') {
+          const ifNotExistsMatch = /^(\S+)\s*=\s*if_not_exists\(\s*(\S+)\s*,\s*(:\w+)\s*\)$/.exec(
+            part,
+          );
+          if (ifNotExistsMatch) {
+            const targetPath = this.path(ifNotExistsMatch[1]);
+            const existingPath = this.path(ifNotExistsMatch[2]);
+            const fallbackValue = this.value(ifNotExistsMatch[3]);
+            const existingValue = this.readPath(item, existingPath);
+            this.setPath(
+              item,
+              targetPath,
+              existingValue !== undefined ? existingValue : clone(fallbackValue),
+            );
+            continue;
+          }
           const match = /^(\S+)\s*=\s*(:\w+)$/.exec(part);
           if (!match) throw new Error(`Unsupported SET clause: ${part}`);
           this.setPath(item, this.path(match[1]), clone(this.value(match[2])));
@@ -1161,6 +1316,24 @@ class Expressions {
   private removePath(item: Item, path: string[]): void {
     delete this.parent(item, path)[path.at(-1) as string];
   }
+}
+
+function splitTopLevelComma(input: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < input.length; index++) {
+    const char = input[index];
+    if (char === '(') depth += 1;
+    else if (char === ')') depth -= 1;
+    else if (char === ',' && depth === 0) {
+      parts.push(input.slice(start, index).trim());
+      start = index + 1;
+    }
+  }
+  const tail = input.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
 }
 
 function compare(actual: unknown, operator: string, expected: unknown): boolean {

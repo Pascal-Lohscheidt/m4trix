@@ -32,13 +32,14 @@ import {
   type QueryCommandInput,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { mergeTraceAnnotation } from '../annotation-merge.js';
+import { isPlainObject, mergeTraceAnnotation } from '../annotation-merge.js';
 import {
   ensureBuiltInTagGroups,
   matchesLabelFilter,
   readLabels,
   validateTagGroupsConfig,
 } from '../labels.js';
+import { extractRecordTimeAnnotation, mergeRecordTimeLabelsIfAbsent } from '../record-labels.js';
 import {
   CURRENT_SCHEMA_VERSION,
   type SchemaUpcastResult,
@@ -554,34 +555,59 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
         message: `Refusing to overwrite ${attribute} "${recordId}" stored with a schemaVersion newer than ${CURRENT_SCHEMA_VERSION}. Upgrade @m4trix/tracing to write it.`,
       });
 
+    const seed = extractRecordTimeAnnotation(annotation);
+    const directAnnotation = seed ? undefined : annotation;
+    let attributes: Item | undefined;
+
     if (options.ttl) {
       const { attribute: ttlAttr, value: ttlValue } = options.ttl;
+      let written = false;
       try {
-        await this.sendUpsert(
+        attributes = await this.sendUpsert(
           key,
           attribute,
           record,
-          annotation,
+          directAnnotation,
+          seed,
           { ...extra, [ttlAttr]: ttlValue },
           options.removeAttributes ?? [],
           'unpinned',
         );
-        return;
+        written = true;
       } catch (error) {
         if (!isConditionalCheckFailed(error)) throw error;
       }
 
+      if (!written) {
+        try {
+          attributes = await this.sendUpsert(
+            key,
+            attribute,
+            record,
+            directAnnotation,
+            seed,
+            extra,
+            [...(options.removeAttributes ?? []), ttlAttr],
+            'pinned',
+          );
+        } catch (error) {
+          if (isConditionalCheckFailed(error)) {
+            throw schemaError();
+          }
+          throw error;
+        }
+      }
+    } else {
       try {
-        await this.sendUpsert(
+        attributes = await this.sendUpsert(
           key,
           attribute,
           record,
-          annotation,
+          directAnnotation,
+          seed,
           extra,
-          [...(options.removeAttributes ?? []), ttlAttr],
-          'pinned',
+          options.removeAttributes ?? [],
         );
-        return;
       } catch (error) {
         if (isConditionalCheckFailed(error)) {
           throw schemaError();
@@ -590,20 +616,13 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
       }
     }
 
-    try {
-      await this.sendUpsert(
-        key,
-        attribute,
-        record,
-        annotation,
-        extra,
-        options.removeAttributes ?? [],
-      );
-    } catch (error) {
-      if (isConditionalCheckFailed(error)) {
-        throw schemaError();
+    if (seed !== undefined) {
+      const storedAnnotation = isPlainObject(attributes?.annotation)
+        ? (attributes.annotation as TraceAnnotation)
+        : undefined;
+      if (mergeRecordTimeLabelsIfAbsent(storedAnnotation, seed).changed) {
+        await this.seedMissingLabels(key, attribute, seed);
       }
-      throw error;
     }
   }
 
@@ -611,18 +630,25 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
     key: Item,
     attribute: RecordAttribute,
     record: Item,
-    annotation: TraceAnnotation | undefined,
+    directAnnotation: TraceAnnotation | undefined,
+    seed: TraceAnnotation | undefined,
     extra: Item,
     removeAttributes: string[],
     keepCondition?: 'unpinned' | 'pinned',
-  ): Promise<void> {
+  ): Promise<Item | undefined> {
     const expression = new ExpressionBuilder();
     const assignments = Object.entries({
       [attribute]: record,
       schemaVersion: CURRENT_SCHEMA_VERSION,
       ...extra,
-      ...(annotation === undefined ? {} : { annotation }),
+      ...(directAnnotation === undefined ? {} : { annotation: directAnnotation }),
     }).map(([name, value]) => `${expression.name(name)} = ${expression.value(value)}`);
+    if (seed !== undefined) {
+      const annotationName = expression.name('annotation');
+      assignments.push(
+        `${annotationName} = if_not_exists(${annotationName}, ${expression.value(seed)})`,
+      );
+    }
     const removeClauses = removeAttributes.map((name) => expression.name(name));
     const updateParts = [`SET ${assignments.join(', ')}`];
     if (removeClauses.length > 0) {
@@ -641,14 +667,71 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
       condition = `(${schemaCondition}) AND ${keepName} = ${keepTrue}`;
     }
 
-    await this.client.send(
+    const result = await this.client.send(
       new UpdateCommand({
         TableName: this.tableName,
         Key: key,
         UpdateExpression: updateParts.join(' '),
         ConditionExpression: condition,
+        ...(seed !== undefined ? { ReturnValues: 'ALL_NEW' as const } : {}),
         ...expression.attributes(),
       }),
+    );
+    return result.Attributes;
+  }
+
+  /**
+   * Fallback CAS merge for record-time tracer labels when the item already had a top-level
+   * `annotation` missing one or more groups from `seed`.
+   */
+  private async seedMissingLabels(
+    key: Item,
+    attribute: RecordAttribute,
+    seed: TraceAnnotation,
+  ): Promise<void> {
+    for (let attempt = 0; attempt < MAX_ANNOTATION_ATTEMPTS; attempt++) {
+      const { Item: item } = await this.client.send(
+        new GetCommand({ TableName: this.tableName, Key: key, ConsistentRead: true }),
+      );
+      if (!item?.[attribute]) return;
+
+      const current = readRecord<Trace | TraceRun>(item, attribute).annotation;
+      const { annotation, changed } = mergeRecordTimeLabelsIfAbsent(current, seed);
+      if (!changed) return;
+
+      const version = typeof item.annotationVersion === 'number' ? item.annotationVersion : 0;
+      const expression = new ExpressionBuilder();
+      const annotationName = expression.name('annotation');
+      const versionName = expression.name('annotationVersion');
+      const set = [
+        `${versionName} = ${expression.value(version + 1)}`,
+        `${annotationName} = ${expression.value(annotation)}`,
+      ];
+      const remove = [`${expression.name(attribute)}.${annotationName}`];
+      const versionCondition =
+        version === 0
+          ? `attribute_not_exists(${versionName})`
+          : `${versionName} = ${expression.value(version)}`;
+      const schemaCondition = writableSchemaCondition(expression, attribute);
+
+      try {
+        await this.client.send(
+          new UpdateCommand({
+            TableName: this.tableName,
+            Key: key,
+            UpdateExpression: `SET ${set.join(', ')} REMOVE ${remove.join(', ')}`,
+            ConditionExpression: `attribute_exists(${expression.name('pk')}) AND ${versionCondition} AND ${schemaCondition}`,
+            ...expression.attributes(),
+          }),
+        );
+        return;
+      } catch (error) {
+        if (!isConditionalCheckFailed(error)) throw error;
+      }
+    }
+
+    throw new Error(
+      `Annotation seed update for ${String(key.pk)}/${String(key.sk)} kept conflicting with concurrent writes after ${MAX_ANNOTATION_ATTEMPTS} attempts`,
     );
   }
 
@@ -708,14 +791,30 @@ export class DynamoStructureStoreAdapter implements StructureStoreAdapter {
   }
 }
 
+const SAFE_EXPRESSION_NAME = /^[A-Za-z0-9_]+$/;
+
 /** Collects `#name` / `:value` placeholders so expressions never collide with reserved words. */
 class ExpressionBuilder {
   private readonly names: Record<string, string> = {};
+  private readonly nameToPlaceholder = new Map<string, string>();
   private readonly values: Record<string, unknown> = {};
+  private nextSafeNameIndex = 0;
 
   name(attribute: string): string {
-    const placeholder = `#${attribute}`;
+    const existing = this.nameToPlaceholder.get(attribute);
+    if (existing) return existing;
+
+    let placeholder: string;
+    if (SAFE_EXPRESSION_NAME.test(attribute) && !(`#${attribute}` in this.names)) {
+      placeholder = `#${attribute}`;
+    } else {
+      do {
+        placeholder = `#n_${this.nextSafeNameIndex}`;
+        this.nextSafeNameIndex += 1;
+      } while (placeholder in this.names);
+    }
     this.names[placeholder] = attribute;
+    this.nameToPlaceholder.set(attribute, placeholder);
     return placeholder;
   }
 

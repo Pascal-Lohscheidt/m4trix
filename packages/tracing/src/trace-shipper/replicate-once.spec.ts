@@ -1,8 +1,11 @@
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readAnnotationHistory } from '../audit-history.js';
+import { buildRecordTimeAnnotation } from '../record-labels.js';
 import { UnsupportedSchemaVersionError } from '../schema.js';
+import { FsStructureStoreAdapter } from '../storage-adapter/fs-structure-store-adapter.js';
 import type { PayloadStoreAdapter, StructureStoreAdapter, Trace, TraceRun } from '../types.js';
 import { blobsDirReplicated } from './collect-refs.js';
 import { listPending } from './list-pending.js';
@@ -245,7 +248,7 @@ describe('trace-shipper', () => {
     await access(join(root, 'traces', 'trace-1', 'trace.json'));
   });
 
-  it('never ships annotations, so hosted review edits are not overwritten', async () => {
+  it('never ships arbitrary or human local annotations, while shipping record-time tracer labels', async () => {
     await writeStructure(root, 'trace-1', makeTrace({ annotation: { local: true } }), [
       makeRun({ annotation: { local: 'run' } }),
     ]);
@@ -255,6 +258,101 @@ describe('trace-shipper', () => {
 
     expect(destinations.traces.get('trace-1')).toEqual(makeTrace());
     expect(destinations.runs.get('run-1')).toEqual(makeRun());
+  });
+
+  it('ships record-time tracer labels while stripping sibling human/local annotations', async () => {
+    const ts = '2026-01-01T00:00:00.000Z';
+    const traceSeed = buildRecordTimeAnnotation({ pii: 'freeOfPII', env: 'prod' }, ts);
+    const runSeed = buildRecordTimeAnnotation({ issues: ['tone'] }, ts);
+
+    await writeStructure(
+      root,
+      'trace-1',
+      makeTrace({
+        annotation: {
+          local: true,
+          labels: {
+            ...(traceSeed?.labels as Record<string, unknown>),
+            quality: 'good',
+          },
+          history: {
+            ...(traceSeed?.history as Record<string, unknown>),
+            'human-1': {
+              id: 'human-1',
+              kind: 'label',
+              target: 'quality',
+              oldValue: null,
+              newValue: 'good',
+              author: 'alice',
+              timestamp: ts,
+            },
+          },
+        },
+      }),
+      [
+        makeRun({
+          annotation: {
+            note: 'local-only',
+            ...runSeed,
+          },
+        }),
+      ],
+    );
+
+    const destinations = createDestinations();
+    await replicateOnce({ root, ...destinations });
+
+    expect(destinations.traces.get('trace-1')).toEqual(makeTrace({ annotation: traceSeed }));
+    expect(destinations.runs.get('run-1')).toEqual(makeRun({ annotation: runSeed }));
+  });
+
+  it('is idempotent across repeated replicateOnce passes with zero duplicate history entries', async () => {
+    const destRoot = await mkdtemp(join(tmpdir(), 'm4trix-trace-shipper-dest-'));
+    try {
+      const ts = '2026-01-01T00:00:00.000Z';
+      const traceSeed = buildRecordTimeAnnotation({ pii: 'freeOfPII', env: 'prod' }, ts);
+      const runSeed = buildRecordTimeAnnotation({ pii: 'freeOfPII' }, ts);
+      const destinations = createDestinations();
+      const structureDest = new FsStructureStoreAdapter({ path: destRoot });
+
+      await writeStructure(root, 'trace-1', makeTrace({ annotation: traceSeed }), [
+        makeRun({ annotation: runSeed }),
+      ]);
+
+      const first = await replicateOnce({
+        root,
+        payloadDest: destinations.payloadDest,
+        structureDest,
+      });
+      expect(first.uploadedStructure).toBe(2);
+
+      // Rewrite local files with updated status and newer mtime so shipper re-ships them.
+      await writeStructure(
+        root,
+        'trace-1',
+        makeTrace({ status: 'success', annotation: traceSeed }),
+        [makeRun({ status: 'success', annotation: runSeed })],
+      );
+      const future = new Date(Date.now() + 10_000);
+      await utimes(join(root, 'traces', 'trace-1', 'trace.json'), future, future);
+      await utimes(join(root, 'traces', 'trace-1', 'runs.ndjson'), future, future);
+
+      const second = await replicateOnce({
+        root,
+        payloadDest: destinations.payloadDest,
+        structureDest,
+      });
+      expect(second.uploadedStructure).toBe(2);
+
+      const stored = await structureDest.getTrace('trace-1');
+      expect(stored?.trace.status).toBe('success');
+      expect(stored?.trace.annotation).toEqual(traceSeed);
+      expect(readAnnotationHistory(stored?.trace.annotation)).toHaveLength(2);
+      expect(stored?.runs[0]?.annotation).toEqual(runSeed);
+      expect(readAnnotationHistory(stored?.runs[0]?.annotation)).toHaveLength(1);
+    } finally {
+      await rm(destRoot, { force: true, recursive: true });
+    }
   });
 
   it('refuses a newer shipper state file and leaves it untouched', async () => {

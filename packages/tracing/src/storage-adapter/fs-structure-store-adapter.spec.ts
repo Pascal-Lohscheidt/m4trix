@@ -4,13 +4,18 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BUILTIN_PII_TAG_GROUP,
+  FsPayloadStoreAdapter,
   FsStructureStoreAdapter,
   type ListTracesQuery,
   type ProjectTagGroupsConfig,
+  readAnnotationHistory,
+  readLabels,
   type Trace,
   type TraceRun,
+  TraceStore,
   UnsupportedSchemaVersionError,
 } from '../index.js';
+import { buildRecordTimeAnnotation, tracerLabelHistoryId } from '../record-labels.js';
 
 describe('FsStructureStoreAdapter', () => {
   let root: string;
@@ -429,6 +434,79 @@ describe('FsStructureStoreAdapter', () => {
     });
     expect(v2.version).toBe(2);
     expect((await adapter.getProjectTagGroups('demo'))?.version).toBe(2);
+  });
+
+  it('merges record-time tracer labels set-if-absent without overwriting human edits or addCorrection pii reset', async () => {
+    const adapter = new FsStructureStoreAdapter({ path: root });
+    const store = TraceStore.of({
+      structureStoreAdapter: adapter,
+      payloadStoreAdapter: new FsPayloadStoreAdapter({ path: root }),
+    });
+    const ts = '2026-01-01T00:00:00.000Z';
+    const initialSeed = buildRecordTimeAnnotation({ pii: 'freeOfPII' }, ts);
+    if (!initialSeed) throw new Error('expected seed');
+
+    // Initial upsert stores tracer-seeded labels.
+    await adapter.upsertTrace(makeTrace({ annotation: initialSeed }));
+    await adapter.upsertRun(makeRun({ annotation: initialSeed }));
+
+    // Human edits trace `pii` and adds a correction on the run (which resets run `pii` to `unreviewed`).
+    await store.label({
+      traceId: 'trace-1',
+      group: 'pii',
+      value: 'containsPII',
+      author: 'alice',
+    });
+    await store.addCorrection({
+      traceId: 'trace-1',
+      runId: 'run-1',
+      output: { text: 'fixed output' },
+      author: 'bob',
+    });
+
+    // Re-upserting with tracer labels (including an already-set `pii` and a new absent group `env`)
+    // must keep human `pii` / correction `pii: 'unreviewed'` and only seed absent `env`.
+    const laterSeed = buildRecordTimeAnnotation({ pii: 'freeOfPII', env: 'prod' }, ts);
+    if (!laterSeed) throw new Error('expected later seed');
+
+    await adapter.upsertTrace(makeTrace({ status: 'success', annotation: laterSeed }));
+    await adapter.upsertRunBatch([makeRun({ status: 'success', annotation: laterSeed })]);
+
+    const record = await adapter.getTrace('trace-1');
+    expect(readLabels(record?.trace.annotation)).toEqual({
+      pii: 'containsPII',
+      env: 'prod',
+    });
+    expect(readLabels(record?.runs[0]?.annotation)).toEqual({
+      pii: 'unreviewed',
+      env: 'prod',
+    });
+
+    const traceHistoryBefore = readAnnotationHistory(record?.trace.annotation);
+    const runHistoryBefore = readAnnotationHistory(record?.runs[0]?.annotation);
+    expect(traceHistoryBefore.some((e) => e.id === tracerLabelHistoryId('env'))).toBe(true);
+    expect(runHistoryBefore.some((e) => e.id === tracerLabelHistoryId('env'))).toBe(true);
+
+    // Repeating the same upsert is idempotent (no duplicate history entries).
+    await adapter.upsertTrace(makeTrace({ status: 'success', annotation: laterSeed }));
+    await adapter.upsertRunBatch([makeRun({ status: 'success', annotation: laterSeed })]);
+
+    const reloaded = await adapter.getTrace('trace-1');
+    expect(readAnnotationHistory(reloaded?.trace.annotation)).toEqual(traceHistoryBefore);
+    expect(readAnnotationHistory(reloaded?.runs[0]?.annotation)).toEqual(runHistoryBefore);
+
+    // Pre-existing annotation without `labels` (e.g. only `scores`) receives seeded labels cleanly.
+    await adapter.upsertTrace(
+      makeTrace({ traceId: 'trace-scores', annotation: { scores: { helpful: { value: 1 } } } }),
+    );
+    await adapter.upsertTrace(
+      makeTrace({ traceId: 'trace-scores', status: 'success', annotation: laterSeed }),
+    );
+    const scored = await adapter.getTrace('trace-scores');
+    expect(scored?.trace.annotation).toMatchObject({
+      scores: { helpful: { value: 1 } },
+      labels: { pii: 'freeOfPII', env: 'prod' },
+    });
   });
 });
 

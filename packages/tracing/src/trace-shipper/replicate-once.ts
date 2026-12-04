@@ -1,6 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { extractRecordTimeAnnotation } from '../record-labels.js';
 import { upcastTrace } from '../schema.js';
 import type { PayloadStoreAdapter, Trace, TraceRun } from '../types.js';
 import { removeShippedTraces } from './cleanup.js';
@@ -28,8 +29,9 @@ type PutStream = NonNullable<PayloadStoreAdapter['putStream']>;
 
 /**
  * One replication pass. A failing item is recorded in `failures` and left pending for the next
- * pass; it never stops the other items. Annotations are not shipped: they are owned by the
- * destination store, and shipping local copies would overwrite review edits made there.
+ * pass; it never stops the other items. Post-hoc local annotations are stripped so review edits in
+ * the destination store are never overwritten, while tracer-seeded record-time labels are shipped
+ * for set-if-absent merging at the destination.
  */
 export async function replicateOnce(deps: TraceShipperDeps): Promise<ReplicateOnceResult> {
   const putStream = deps.payloadDest.putStream?.bind(deps.payloadDest);
@@ -124,7 +126,7 @@ async function shipRuns(deps: TraceShipperDeps, item: StructureRunsShipWorkItem)
   if (!(await blobsDirReplicated(deps.root, item.traceId))) return false;
 
   if (runs.length > 0) {
-    const records = runs.map(withoutAnnotation);
+    const records = runs.map(withRecordTimeAnnotation);
     if (deps.structureDest.upsertRunBatch) {
       await deps.structureDest.upsertRunBatch(records);
     } else {
@@ -147,13 +149,14 @@ async function shipTrace(
     JSON.parse(await readFile(item.localPath, 'utf-8')) as unknown,
     item.traceId,
   );
-  await deps.structureDest.upsertTrace(withoutAnnotation(trace));
+  await deps.structureDest.upsertTrace(withRecordTimeAnnotation(trace));
   return true;
 }
 
-function withoutAnnotation<T extends Trace | TraceRun>(record: T): T {
-  const { annotation: _annotation, ...rest } = record;
-  return rest as T;
+function withRecordTimeAnnotation<T extends Trace | TraceRun>(record: T): T {
+  const { annotation, ...rest } = record;
+  const seed = extractRecordTimeAnnotation(annotation);
+  return (seed ? { ...rest, annotation: seed } : rest) as T;
 }
 
 function sortStructureItems(items: ShipWorkItem[]): ShipWorkItem[] {
