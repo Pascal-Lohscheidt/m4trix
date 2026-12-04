@@ -56,19 +56,32 @@ If the binary is not on your shell path, run it through your package manager:
 pnpm exec m4trix-trace-viewer --adapter fs --path ./tmp/traces --port 4319
 ```
 
-## Fine-Tuning Curation UI
+## Workbench Layout & Fine-Tuning Curation UI
 
-In addition to run-tree inspection, waterfall timing, and custom payload profiles, the browser UI provides a full curation workflow:
+The browser UI is organized as a full-height workbench anchored by a thin left icon **navigation rail**:
 
+- **Full-screen workspaces**: switch cleanly between **Traces** (trace list, run tree / waterfall, and run detail inspector), **Review** (dedicated sequential review queue with an unreviewed count badge on the rail), and **Dataset** (dataset readiness overview, tag group management, and guarded JSONL export).
+- **Theme toggle & Settings**: toggle dark and light modes directly from the bottom of the navigation rail, or choose **Dark**, **Light**, or **System** preference (alongside custom payload profiles and auto-refresh settings) inside **Settings**.
+
+In addition to run-tree inspection, waterfall timing, and custom payload profiles, the workbench provides a full curation workflow:
+
+- **Agent badge in Run Detail**: displays the owning agent (`run.agent.name`) directly in the Run Detail panel so multi-agent LLM and tool spans are immediately attributable.
 - **Label bar, keyboard shortcuts, and audit history**: assign or clear structured labels per tag group on traces and runs, triage rapidly with keyboard shortcuts, and expand the audit history (`annotation.history`) to inspect every label, score, correction, and keep change.
-- **Bulk labelling**: multi-select traces in the sidebar to apply or clear a label across many traces in one mutation.
+- **Range & keyboard multi-select and sticky bulk bar**: select multiple traces directly in the sidebar without hunting for checkboxes:
+  - `Shift+Click`: inclusive range select or deselect from the anchor row; subsequent `Shift+Click` clicks resize the active range from the same anchor while preserving selections outside the range.
+  - `Cmd/Ctrl+Click`: toggle an individual trace in or out of the selection.
+  - `Shift+↑` / `Shift+↓`: extend or adjust the selected range with the keyboard.
+  - `Cmd/Ctrl+A`: select all currently loaded/visible rows (always scoped to **loaded rows only**, never mutating unloaded pages).
+  - `Esc`: clear the current selection.
+  - **Persistent selection across bulk actions**: completing a bulk action keeps the selected rows active so you can chain multiple mutations (for example labeling `pii=freeOfPII`, labeling `split=train`, and pinning with Keep) without re-selecting.
+  - **Sticky bulk action bar**: stays anchored while scrolling with **Label** (`traces.bulkLabel`), **Clear label** (`traces.bulkLabel` with `value: null`), and **Keep / Unpin** (`traces.bulkSetKeep`).
 - **Saved views**: save and switch between named filter presets (combining status, project, tags, label filters including `null` unlabeled checks, truncated state, and pinned `keep` state).
-- **Review mode ("next unreviewed")**: step sequentially through the current review queue (such as `pii=unreviewed`), labeling or correcting each trace and jumping directly to the next unreviewed item.
+- **Review workspace ("next unreviewed")**: step sequentially through the current review queue (such as `pii=unreviewed`), labeling or correcting each trace and jumping directly to the next unreviewed item.
 - **Correction editor and diff**: edit any `llm` or `chat_model` run's assistant text or tool calls to record a human correction, inspect the diff against the original output, and re-verify `pii` (which automatically resets to `unreviewed` on every edit).
 - **Media blob rendering**: previews extracted `kind: 'media'` blobs (images and PDFs) inline inside run payloads.
 - **Truncated badges**: highlights traces with `hasTruncatedPayloads` and runs with `truncated` payloads so reviewers can spot incomplete captures that export guards refuse.
-- **Keep pin toggle**: pin or unpin a trace from the header to exempt it from DynamoDB TTL and flip its S3 lifecycle tag from the default `m4trix-keep=false` to `m4trix-keep=true` across its payloads and blobs (preserving existing user tags).
-- **Dataset overview, Tag Groups editor, and Guarded JSONL export**: inspect dataset readiness (`totalCalls`, `exportEligibleCalls`, `truncatedCalls`, `correctedCalls`, `duplicateInputGroups`, token totals, and `byLabel` breakdowns), edit per-project custom tag groups alongside the locked built-in `pii` group, and export guarded `neutral-jsonl`, `openai-sft-jsonl`, `anthropic-sft-jsonl`, `bedrock-sft-jsonl`, or `preference-jsonl` files with a SHA-256 provenance manifest.
+- **Keep pin toggle**: pin or unpin a trace from the header (or in bulk from the sidebar sticky bar) to exempt it from DynamoDB TTL and flip its S3 lifecycle tag from the default `m4trix-keep=false` to `m4trix-keep=true` across its payloads and blobs (preserving existing user tags).
+- **Dataset workspace (Dataset Readiness, Tag Groups editor, and Guarded JSONL export)**: inspect dataset readiness (`totalCalls`, `exportEligibleCalls`, `truncatedCalls`, `correctedCalls`, `duplicateInputGroups`, token totals, `byLabel` distributions, and per-agent `byAgent` breakdown), filter overview and exports by `agent`, edit per-project custom tag groups alongside the locked built-in `pii` group, and export guarded `neutral-jsonl`, `openai-sft-jsonl`, `anthropic-sft-jsonl`, `bedrock-sft-jsonl`, or `preference-jsonl` files with a SHA-256 provenance manifest.
 
 ## MCP Server for Coding Agents
 
@@ -84,7 +97,7 @@ Available MCP tools:
 |------|---------|
 | `list_traces` | Newest-first traces filtered by status, project, session, user, name, `tags`, `labels` (including `null` for unlabeled), `truncated`, `keep`, metadata, time range, latency |
 | `get_trace` | Run tree outline (LangGraph plumbing hidden by default; errors are never hidden) |
-| `find_runs` | Find runs by type, name, status, error text, latency, tokens, `tags`, `excludeTags`, `labels`, `truncated`, and metadata across traces |
+| `find_runs` | Find runs by type, name / `runName`, `agent`, status, error text, latency, tokens, `tags`, `excludeTags`, `labels`, `truncated`, and metadata across traces |
 | `get_run` | Run details: ancestry, timing, full error, children, and payload previews |
 | `get_payload` | Read a payload as an outline or JSON, narrowed by JSONPath and paged with `offset` |
 | `load_trace_payloads` | Load trace payloads into the in-memory search index |
@@ -96,7 +109,7 @@ Available MCP tools:
 | `label_record` | Set or clear a structured label on a trace or run (validated against project tag groups and built-in `pii`; appends audit history). Approving `pii` (`freeOfPII` / `redacted`) is blocked by default unless `allowPiiApproval: true` is set on the MCP server |
 | `add_correction` | Store a human-corrected assistant output on a model run (resets `pii` to `unreviewed` and logs audit history) |
 | `get_model_call` | Extract a provider-neutral `ModelCall` for an `llm` or `chat_model` run |
-| `export_dataset` | Run guarded JSONL dataset export (`neutral-jsonl`, `openai-sft-jsonl`, `anthropic-sft-jsonl`, `bedrock-sft-jsonl`, `preference-jsonl`) with SHA-256 manifest; refuses unapproved PII and truncated runs. Pass `outputPath` to write JSONL (`<outputPath>`) and manifest (`<outputPath>.manifest.json`) to disk instead of returning inline |
+| `export_dataset` | Run guarded JSONL dataset export (`neutral-jsonl`, `openai-sft-jsonl`, `anthropic-sft-jsonl`, `bedrock-sft-jsonl`, `preference-jsonl`) with optional `agent` and `runName` call-level filters and a SHA-256 manifest (`byAgent` included); refuses unapproved PII and truncated runs. Pass `outputPath` to write JSONL (`<outputPath>`) and manifest (`<outputPath>.manifest.json`) to disk instead of returning inline |
 | `get_tag_groups` | Read a project's structured tag group definitions (always includes built-in `pii`) |
 | `put_tag_groups` | Save custom tag group definitions for a project (keeps built-in `pii` intact) |
 | `set_trace_keep` | Pin or unpin a trace to exempt it from retention / DynamoDB TTL and S3 lifecycle rules |
@@ -145,10 +158,11 @@ The viewer serves a tRPC API under `/trpc`:
 - `traces.label` sets or clears a validated label on a trace or run.
 - `traces.bulkLabel` applies a label change across up to 500 traces.
 - `traces.setKeep` pins or unpins a trace and propagates lifecycle keep tags.
+- `traces.bulkSetKeep` pins or unpins up to 500 traces in one mutation (`TraceViewerApi.bulkSetTraceKeep`).
 - `traces.addCorrection` stores a corrected output on a run and resets `pii` to `unreviewed`.
 - `traces.getModelCall` and `traces.getModelCallsForTrace` extract provider-neutral `ModelCall` records.
-- `traces.datasetOverview` computes `DatasetOverview` metrics across matching traces.
-- `traces.exportDataset` runs guarded JSONL export and returns `{ jsonl, lines, manifest }`.
+- `traces.datasetOverview` computes `DatasetOverview` metrics (including `byAgent`) across matching traces with optional `agent` filtering.
+- `traces.exportDataset` runs guarded JSONL export (with optional `agent` filtering) and returns `{ jsonl, lines, manifest }`.
 
 The browser app uses these procedures to keep the trace list fast and load large payloads only when needed.
 

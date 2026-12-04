@@ -17,7 +17,7 @@ A `Trace` is the summary record shown in trace lists:
 A `TraceRun` is one node in the trace tree:
 
 - `schemaVersion`, optional `writer`, `runId`, `traceId`, and optional `parentRunId`
-- `type`, `name`, `status`, and timing fields (`startTime`, `endTime`, `latencyMs`, `timeToFirstTokenMs`)
+- `type`, `name`, optional `agent` (`TraceAgentRef`: `{ name, runId }`), `status`, and timing fields (`startTime`, `endTime`, `latencyMs`, `timeToFirstTokenMs`)
 - optional `model`, `provider`, `tokens`, `costUsd`, `error`, `tags`
 - optional `inputRef`, `outputRef`, `eventsRef`, `truncated`
 - optional `metadata`, `annotation`, and `extra`
@@ -84,7 +84,48 @@ await graph.invoke(input, {
 });
 ```
 
-Use `projectId` to scope viewer queries, DynamoDB project indexes, and per-project curation tag groups. You can also pass `nameRun` to `Tracer.from(traceStore, { nameRun })` to derive custom run names from `type`, `name`, `metadata`, `tags`, `model`, or `provider`.
+Use `projectId` to scope viewer queries, DynamoDB project indexes, and per-project curation tag groups.
+
+## Agent Context and `nameByAgent`
+
+In multi-agent graphs and sub-agent pipelines, individual `llm` / `chat_model` or `tool` runs often share generic names like `ChatBedrockConverse` or `ChatOpenAI`. The tracer automatically detects each run's owning agent and stores it on `TraceRun.agent` (`TraceAgentRef`: `{ name, runId }`):
+
+- **Tier 1 (explicit, nearest ancestor first)**:
+  - The nearest ancestor with `type: 'agent'` (using that ancestor's `name` and `runId`).
+  - The nearest ancestor with a non-empty `metadata.agent` string — traced back to the **originating ancestor** that introduced that `metadata.agent` value (or `run.metadata.agent` directly on leaf spans such as `llm`, `chat_model`, `tool`, `retriever`, `embedding`, `prompt`, and `parser`).
+- **Tier 2 (LangGraph fallback)**:
+  - The nearest compiled LangGraph graph ancestor (`CompiledStateGraph`, `CompiledGraph`, or `Pregel` under a `langgraph` serialized namespace) whose name is not a generic graph or plumbing name (`LangGraph`, `Pregel`, `CompiledStateGraph`, `chain`, `RunnableSequence`, `RunnableLambda`, `__start__`, `__end__`, `ChannelWrite<...>`, `Branch<...>`).
+  - If an unnamed `'LangGraph'` subgraph is mounted as a named `chain` node, the mounting node's name and `runId` are used.
+
+For historical traces recorded before `TraceRun.agent` existed (or when `extra` was redacted), `extractModelCall` falls back to `inferAgentFromRuns(runs, targetRun)` using the same two-tier rules plus LangGraph node/checkpoint namespace structure.
+
+### Custom Run Naming with `RunNameContext` and `nameByAgent`
+
+Pass `nameRun` to `Tracer.from(traceStore, { nameRun })` to derive custom display names. The callback receives a `RunNameContext` with `type`, `name`, `metadata`, `tags`, `model`, `provider`, immediate `parent` (`{ type, name, metadata? }`), and resolved `agent` (`TraceAgentRef`).
+
+For the common case of prefixing model calls with their owning agent, use the opt-in `nameByAgent` helper:
+
+```ts
+import { nameByAgent, Tracer } from '@m4trix/tracing';
+
+const tracer = Tracer.from(traceStore, {
+  nameRun: nameByAgent({
+    // Optional: defaults shown below
+    types: ['llm', 'chat_model'],
+    separator: ' · ',
+    fallback: (run) =>
+      typeof run.metadata?.modelRole === 'string'
+        ? `${run.name} (${run.metadata.modelRole})`
+        : undefined,
+  }),
+});
+```
+
+`nameByAgent` formats matching runs as `<agent.name><separator><base>` (for example `researcher · ChatBedrockConverse`), avoids adding a duplicate prefix when the base name already starts with `<agent.name><separator>`, and delegates to `fallback` when provided.
+
+### OTLP Export (`gen_ai.agent.name`)
+
+When exporting traces with `@m4trix/tracing/otel`, `toOtlpSpans` emits the OpenTelemetry GenAI attribute `gen_ai.agent.name` on both `type: 'agent'` spans (set to `run.name`) and descendant spans carrying `run.agent` (set to `run.agent.name`), so downstream APM tools group LLM and tool spans by agent automatically.
 
 ## Status and Errors
 
@@ -118,6 +159,50 @@ Each project stores a versioned `ProjectTagGroupsConfig` via `getProjectTagGroup
 
 Custom groups can define a fixed list of allowed `values` (single or `multiple: true`), an optional `defaultValue`, or an empty `values: []` array for free-text values.
 
+In sidecar deployments, `ProjectTagGroupsConfig` is owned by the hosted destination store (such as DynamoDB) and is **not** shipped from ephemeral local sidecar volumes. Undeclared custom labels set at record time still ship cleanly to the hosted store and are validated lazily whenever the tracer's store implements `getProjectTagGroups`.
+
+### Record-Time Labels
+
+When a traffic source already knows curation metadata at capture time (for example, synthetic eval runs, smoke tests, or traffic passed through a verified redactor), you can seed labels directly from the tracer instead of waiting for post-hoc curation:
+
+```ts
+import { toM4trixTracer, Tracer } from '@m4trix/tracing';
+
+const tracer = Tracer.from(traceStore, {
+  defaultLabels: { source: 'eval-suite', split: 'test' },
+});
+
+// Override or suppress individual defaults on a root run
+const root = tracer.startRun({
+  type: 'chain',
+  name: 'eval-case-42',
+  labels: { split: 'val', source: null }, // `null`, `''`, or `[]` suppresses a default key
+});
+
+// Seed labels on a child run (lands on TraceRun.annotation)
+const child = tracer.startRun({
+  type: 'llm',
+  name: 'grader',
+  parentRunId: root.runId,
+  labels: { quality: 'good' },
+});
+
+// Or apply root labels to every m4trix agent network run
+const networkTracer = toM4trixTracer(tracer, {
+  name: 'eval-network',
+  projectId: 'evals',
+  labels: { pii: 'freeOfPII', source: 'synthetic' },
+});
+```
+
+Key guarantees of record-time labeling:
+
+- **Placement and suppression**: Root run labels (merged from `TracerOptions.defaultLabels` and `StartRunInput.labels`) are stored on `Trace.annotation` only — never duplicated onto `rootRun.annotation`. Child run labels are stored on `TraceRun.annotation`. Passing `null`, `''`, or `[]` for a key suppresses that key from `defaultLabels`.
+- **Non-throwing validation**: Built-in `pii` is always validated immediately, and configured project tag groups are validated lazily before flush when the store supports `getProjectTagGroups`. Invalid label entries are dropped and reported to `onError` with `kind: 'label'` while valid sibling labels are kept.
+- **Set-if-absent across stores and sidecars**: Every tracer-seeded label is paired with a deterministic audit history entry keyed by `tracer:label:<group>` (`author: 'tracer'`). Across `FsStructureStoreAdapter`, `DynamoStructureStoreAdapter`, and the sidecar's `replicateOnce` (which ships **only** verified tracer-seeded pairs via `extractRecordTimeAnnotation` and strips arbitrary local annotations), record-time labels merge **set-if-absent** per group. A re-flush or sidecar re-ship never overwrites a human review, a later label edit, or `addCorrection`'s automatic `pii: 'unreviewed'` reset.
+
+> **PII safety guidance:** Only set `pii: 'freeOfPII'` at record time for synthetic, fixture, or non-user traffic where you can guarantee no personal data exists. Only set `pii: 'redacted'` when a verified `redact` hook is configured and tested on all payload shapes. Never stamp `pii: 'freeOfPII'` as a global `defaultLabels` value on live user traffic — leave `pii` unset (`unreviewed`) so export guards require human review.
+
 ### Atomic Labels and Audit History
 
 `label` and `bulkLabel` write validated label values under `annotation.labels.<group>` (passing `null` clears a label). `listTraces({ labels })` filters by label group using AND semantics, and accepts `null` to match traces with no explicit label in a group.
@@ -140,12 +225,23 @@ Writing a correction automatically resets the run's `annotation.labels.pii` to `
 - Strips provider cache-point markers (such as Bedrock `cachePoint`)
 - Resolves `kind: 'part'` blobs automatically (and optionally inlines `kind: 'media'` blobs with `inlineMedia: true`)
 - Computes canonical SHA-256 `systemPromptHash` and `inputHash`
+- Captures run context fields (`runName`, `metadata`, `tags`, resolved `agent`, and root-to-parent display `path` via `buildRunPath`)
 - Resolves trace + run labels with `effectiveRunLabels` (non-`pii` run labels override trace labels while unset/`null` inherits from the trace; for `pii`, the stricter value between trace and run always wins: `containsPII` > `unreviewed` > `redacted` > `freeOfPII`) and loads `correction.output` if present
 - Joins emitted tool calls to downstream `tool` runs by `toolCallId` under `toolResults`
 
-Use `computeDatasetOverview(calls)` to inspect export eligibility, truncation/correction counts, duplicate input groups, token sums, and label distributions. Then call `exportDataset(calls, { format })` to generate JSONL in `neutral-jsonl`, `openai-sft-jsonl`, `anthropic-sft-jsonl`, `bedrock-sft-jsonl`, or `preference-jsonl` along with a SHA-256 `ExportManifest`.
+Use `computeDatasetOverview(calls)` to inspect export eligibility, truncation/correction counts, duplicate input groups, token sums, `byLabel` distributions, and per-agent `byAgent` counts.
 
-By default (`skipIneligible: false`), `exportDataset` throws `DatasetExportGuardError` if any call has an unapproved `pii` label (`pii_not_approved`), is `truncated` (`truncated`), or lacks `correction.output` for `preference-jsonl` (`missing_correction`).
+When calling `exportDataset(calls, { format, filter })`, recognized call-level predicates on `filter` (`DatasetCallFilter`) are applied **before** eligibility guards via `filterModelCalls` (combined with AND):
+
+- `agent`: exact agent name, list of agent names (OR), or `null` to match calls with no owning agent
+- `runName`: exact run name or list of run names
+- `tags`: required tag or list of tags (all must be present)
+- `metadata` and flat `metadata.<key>` keys: exact scalar equality (`string | number | boolean`)
+- `labels`: `LabelFilter` against the call's effective labels
+
+Unrecognized keys on `filter` (such as `projectId` or `traceIds`) are ignored during filtering and passed straight through into `manifest.filter` for provenance. Both `ExportManifest` and `DatasetOverview` include `byAgent` counts for exported/inspected calls.
+
+Supported export formats are `neutral-jsonl`, `openai-sft-jsonl`, `anthropic-sft-jsonl`, `bedrock-sft-jsonl`, and `preference-jsonl`, each accompanied by a SHA-256 `ExportManifest`. By default (`skipIneligible: false`), `exportDataset` throws `DatasetExportGuardError` if any matched call has an unapproved `pii` label (`pii_not_approved`), is `truncated` (`truncated`), or lacks `correction.output` for `preference-jsonl` (`missing_correction`).
 
 ## Schema Versioning and Read-Time Upcasting
 

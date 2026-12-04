@@ -100,6 +100,11 @@ writes to or reads from a shared trace table.
 ## Core Types
 
 ```ts
+export type TraceAgentRef = {
+  name: string;
+  runId: string;
+};
+
 export type TraceRun = {
   schemaVersion: 1;
   writer?: string; // e.g. "@m4trix/tracing@0.13.0" (debugging only)
@@ -112,6 +117,7 @@ export type TraceRun = {
     | "prompt" | "parser"
     | (string & {});
   name: string;
+  agent?: TraceAgentRef; // owning agent resolved from ancestors or metadata.agent
   status: "running" | "success" | "error" | "cancelled";
   startTime: string;
   endTime?: string;
@@ -244,7 +250,7 @@ status, tags and scalar metadata, and additionally:
 ### Options
 
 ```ts
-import { priceTable, ratioSampler, Tracer } from "@m4trix/tracing";
+import { nameByAgent, priceTable, ratioSampler, Tracer } from "@m4trix/tracing";
 
 const tracer = Tracer.from(traceStore, {
   onError: (failure) => logger.warn(failure.message, failure), // default: throttled console.warn
@@ -260,15 +266,21 @@ const tracer = Tracer.from(traceStore, {
     "gpt-4o": { input: 2.5, output: 10, cacheRead: 1.25 }, // USD per 1M tokens
     "claude-sonnet-4-5": { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
   }),
-  nameRun: (run) =>
-    typeof run.metadata?.modelRole === "string" ? `${run.name} (${run.metadata.modelRole})` : undefined,
+  nameRun: nameByAgent({
+    fallback: (run) =>
+      typeof run.metadata?.modelRole === "string"
+        ? `${run.name} (${run.metadata.modelRole})`
+        : undefined,
+  }),
+  defaultLabels: { source: "eval-suite" }, // seeded onto every root Trace.annotation
   autoFlush: true, // default
 });
 ```
 
-- **Never throws.** Callbacks and `flush()` always resolve. Storage, redaction, sampler, and cost
-  failures go to `onError` with a `kind` (`payload`, `redact`, `flush`, `dropped`, `hook`, `internal`)
-  and are counted in `tracer.stats()`. The default handler warns at most once a minute per kind.
+- **Never throws.** Callbacks and `flush()` always resolve. Storage, redaction, sampler, cost, and
+  record-time label failures go to `onError` with a `kind` (`payload`, `redact`, `flush`, `dropped`,
+  `hook`, `label`, `internal`) and are counted in `tracer.stats()`. The default handler warns at
+  most once a minute per kind.
 - **Outages.** A failed flush keeps its records and is retried after 1 s, doubling up to 30 s;
   traces finishing meanwhile join that retry instead of each hitting the store.
 - **Bounded memory.** Runs are buffered until written. If more than `maxBufferedRuns` are buffered
@@ -285,9 +297,25 @@ const tracer = Tracer.from(traceStore, {
 - **Cost** is computed per run from the served model and tokens, and summed per trace. The library
   ships no prices; `priceTable` matches a model by exact id or the longest prefix
   (`gpt-4o` covers `gpt-4o-2024-08-06`).
-- **Custom run names (`nameRun`).** Pass a `RunNamer` callback `(run: RunNameContext) => string | undefined`
-  to derive cleaner display names from `type`, `name`, `metadata`, `tags`, `model`, or `provider`.
-  Returning `undefined` or an empty string keeps the default name.
+- **Automatic agent context & `nameByAgent`.** The tracer resolves each run's owning agent onto
+  `run.agent` (`TraceAgentRef`: `{ name, runId }`):
+  - **Tier 1 (explicit, nearest ancestor first):** nearest ancestor with `type: "agent"`, or
+    `metadata.agent` resolved back to the originating ancestor that set it (or `run.metadata.agent`
+    directly on leaf spans: `llm`, `chat_model`, `tool`, `retriever`, `embedding`, `prompt`,
+    `parser`).
+  - **Tier 2 (LangGraph fallback):** nearest compiled LangGraph graph (`CompiledStateGraph`,
+    `CompiledGraph`, or `Pregel` under a `langgraph` namespace) with a non-generic/non-plumbing
+    name, or the mounting `chain` node name when an unnamed `"LangGraph"` subgraph is mounted on a
+    named node.
+  - Pass `nameRun` (`(run: RunNameContext) => string | undefined`) to customize display names using
+    `type`, `name`, `metadata`, `tags`, `model`, `provider`, immediate `parent` (`{ type, name,
+    metadata? }`), and resolved `agent`. Use the opt-in `nameByAgent({ fallback?, types?,
+    separator? })` helper (defaults: `types: ["llm", "chat_model"]`, `separator: " · "`) to prefix
+    model runs with their agent name (e.g. `researcher · ChatBedrockConverse`) without duplicating
+    prefixes.
+- **Record-time labels (`defaultLabels`, `startRun({ labels })`, `toM4trixTracer({ labels })`).**
+  Seed curation labels at capture time (see [Record-Time Labels](#record-time-labels) below).
+  Invalid labels are dropped and reported through `onError` with `kind: "label"`.
 - **Graceful shutdown (`tracer.close({ graceMs })`).** Call `await tracer.close({ graceMs: 5_000 })`
   on process shutdown to wait up to `graceMs` (default `0`) for in-flight runs to finish, end any
   remaining open runs as `cancelled` (with `extra.closeReason = "open_at_close"`), clear retry
@@ -338,7 +366,8 @@ downstream fine-tuning:
   `m4trix-keep=false` to `m4trix-keep=true` (preserving any other user tags) across all run
   payloads, corrections, and referenced `_blobs/` objects. Configure an S3 lifecycle expiration rule
   matching the payload prefix and tag `m4trix-keep=false` so pinned traces are automatically spared.
-  Filter pinned traces with `listTraces({ keep: true })`.
+  Use `bulkSetTraceKeep({ traceIds, keep, author?, note? })` to pin or unpin multiple traces with
+  bounded concurrency, and filter pinned traces with `listTraces({ keep: true })`.
 
 ### Schema Versioning & Read-Time Upcasting
 
@@ -403,7 +432,11 @@ const graph = new StateGraph(State)
 import { toM4trixTracer } from "@m4trix/tracing";
 
 const network = AgentNetwork.setup(setup, {
-  networkTracer: toM4trixTracer(tracer, { name: "support-bot", projectId: "support" }),
+  networkTracer: toM4trixTracer(tracer, {
+    name: "support-bot",
+    projectId: "support",
+    labels: { source: "prod-network" }, // optional record-time root labels
+  }),
 });
 ```
 
@@ -454,7 +487,10 @@ after a trace completes.
 
 Annotations are owned by the patch APIs. `upsertTrace` / `upsertRun` / `upsertRunBatch` calls that
 omit `annotation` keep the stored one, so the tracer flushing a still-running trace (or the sidecar
-re-shipping it) never wipes a review. Passing `annotation` to an upsert explicitly replaces it.
+re-shipping it) never wipes a review. Record-time tracer seed annotations (built by
+`buildRecordTimeAnnotation` with `author: "tracer"` and `tracer:label:<group>` history entries)
+merge **set-if-absent** per label group so existing reviews and `addCorrection`'s `pii: "unreviewed"`
+reset are never overwritten. Passing a non-seed `annotation` to an upsert explicitly replaces it.
 
 Concurrent edits do not overwrite each other: the filesystem adapter serializes writes per trace
 within a process, and the DynamoDB adapter uses version-checked conditional updates with retries.
@@ -521,6 +557,49 @@ const updated = await traceViewerApi.putProjectTagGroups({
 An empty `values: []` array defines a free-text group that accepts any non-empty string. Helper
 functions `ensureBuiltInTagGroups`, `validateTagGroupsConfig`, `effectiveLabel`, and
 `isExportSafePii` are exported for custom tooling.
+
+In sidecar deployments, `ProjectTagGroupsConfig` is owned by the hosted destination store (such as
+DynamoDB) and is **not** shipped from ephemeral local sidecar volumes. Undeclared custom labels
+seeded at record time still ship cleanly and validate lazily whenever the tracer's store supports
+`getProjectTagGroups`.
+
+### Record-Time Labels
+
+Seed curation labels directly during capture with `Tracer.from(store, { defaultLabels })`,
+`tracer.startRun({ labels })`, or `toM4trixTracer(tracer, { labels })`:
+
+```ts
+const tracer = Tracer.from(traceStore, {
+  defaultLabels: { source: "eval-suite", split: "test" },
+});
+
+const root = tracer.startRun({
+  type: "chain",
+  name: "eval-case-42",
+  // Root labels merge with `defaultLabels` and land on `Trace.annotation` only
+  // (not duplicated on `rootRun.annotation`). Pass `null`, `""`, or `[]` to suppress a default key.
+  labels: { split: "val", source: null },
+});
+
+const child = tracer.startRun({
+  type: "llm",
+  name: "grader",
+  parentRunId: root.runId,
+  // Child run labels land on `TraceRun.annotation`.
+  labels: { quality: "good" },
+});
+```
+
+- **Set-if-absent across FS, DynamoDB, and the sidecar:** Every tracer-seeded label writes a
+  deterministic `tracer:label:<group>` history entry (`author: "tracer"`). `FsStructureStoreAdapter`,
+  `DynamoStructureStoreAdapter`, and the sidecar's `replicateOnce` (which ships **only**
+  tracer-seeded pairs extracted via `extractRecordTimeAnnotation`) merge each group only when absent
+  in the destination store, so human reviews and `addCorrection`'s `pii: "unreviewed"` reset are
+  never overwritten.
+- **PII safety guidance:** Only set `pii: "freeOfPII"` at record time for synthetic, fixture, or
+  non-user traffic guaranteed to contain no personal data. Only set `pii: "redacted"` when a
+  verified `redact` hook is enabled on the tracer. Never apply `pii: "freeOfPII"` globally to live
+  user traffic — leave `pii` unset (`"unreviewed"`) so human reviewers gate exports.
 
 ### Labeling, Filtering & Audit History
 
@@ -630,24 +709,29 @@ What extraction handles automatically:
   `blobRef` unless `inlineMedia: true`.
 - **Tool-call-to-result joins:** matches each emitted tool call against downstream `tool` runs in
   the trace by `toolCallId` and attaches status, latency, output, and error under `call.toolResults`.
+- **Run & agent context:** populates `runName`, `metadata`, `tags`, `agent` (falling back to
+  `inferAgentFromRuns` for historical traces), and `path` (root-to-parent display path via
+  `buildRunPath`).
 - **Merged labels & corrections:** merges trace + run labels (run overrides trace, defaulting `pii`
   to `"unreviewed"`) and loads `call.correction.output` when present.
 
 ### Guarded JSONL Dataset Export & Overview
 
-Use `computeDatasetOverview` to audit dataset readiness before exporting, and `exportDataset` to
-produce training JSONL with a verifiable SHA-256 provenance manifest:
+Use `computeDatasetOverview` to audit dataset readiness before exporting, `filterModelCalls` to
+slice calls by agent/run/tag/metadata/label, and `exportDataset` to produce training JSONL with a
+verifiable SHA-256 provenance manifest:
 
 ```ts
 import {
   computeDatasetOverview,
   DatasetExportGuardError,
   exportDataset,
+  filterModelCalls,
 } from "@m4trix/tracing";
 
 const overview = computeDatasetOverview(calls);
 // { totalCalls, exportEligibleCalls, truncatedCalls, correctedCalls,
-//   duplicateInputCount, duplicateInputGroups, tokens, byLabel }
+//   duplicateInputCount, duplicateInputGroups, tokens, byLabel, byAgent }
 
 try {
   const { jsonl, lines, manifest } = exportDataset(calls, {
@@ -655,10 +739,19 @@ try {
                                 // | "bedrock-sft-jsonl" | "preference-jsonl"
     useCorrection: true,        // default: true — use correction.output as target in SFT formats
     skipIneligible: false,      // default: false — throw DatasetExportGuardError on violations
-    filter: { projectId: "support-agent", labels: { pii: "freeOfPII", quality: "good" } },
+    filter: {
+      // Call-level predicates applied before eligibility guards (AND):
+      agent: "researcher", // string | string[] | null (`null` = no agent)
+      runName: "researcher · ChatBedrockConverse", // string | string[]
+      tags: ["model:main"], // string | string[]
+      metadata: { env: "prod" }, // or flat `"metadata.env": "prod"`
+      labels: { pii: "freeOfPII", quality: "good" },
+      // Provenance-only keys pass through into `manifest.filter`:
+      projectId: "support-agent",
+    },
   });
   // manifest: { exportedAt, format, filter?, recordCount, skippedCount, skipped,
-  //   traceIds, runIds, labelSnapshot, sha256 }
+  //   traceIds, runIds, labelSnapshot, byAgent, sha256 }
 } catch (error) {
   if (error instanceof DatasetExportGuardError) {
     console.error(error.reasons, error.rejections);
@@ -757,7 +850,7 @@ DynamoDB table schema (single-table):
 | `listSk` | GSI `byStartTime` SK (and optional project GSI SK) | trace `startTime` (ISO) |
 | `projectPk` | optional project GSI PK | `PROJECT#<projectId>` on trace items with a project |
 | `trace` / `run` | — | trace / run documents, without `annotation` |
-| `annotation` | — | review annotation, written only by the patch APIs |
+| `annotation` | — | review annotation (patch APIs) and set-if-absent record-time tracer label seeds |
 | `annotationVersion` | — | optimistic-concurrency counter for annotation patches |
 | `keep` | — | `true` when pinned via `setTraceKeep` (removes TTL attribute) |
 | `tagGroups` | — | `ProjectTagGroupsConfig` stored on `CONFIG#TAG_GROUPS` items |
@@ -806,7 +899,8 @@ Payload refs remain logical paths like `traces/{traceId}/payloads/{runId}/input.
 `@m4trix/tracing/otel` exports traces to any OTLP/HTTP backend (an OpenTelemetry Collector, Jaeger,
 Honeycomb, Datadog, Grafana Tempo...) following the GenAI semantic conventions: `chat {model}`,
 `execute_tool {name}`, `invoke_agent {name}` spans with `gen_ai.usage.*` tokens (including cache and
-reasoning), `gen_ai.request.model`, `gen_ai.provider.name`, `gen_ai.conversation.id` (the session),
+reasoning), `gen_ai.request.model`, `gen_ai.provider.name`, `gen_ai.agent.name` (on both
+`type: "agent"` runs and child runs carrying `run.agent`), `gen_ai.conversation.id` (the session),
 time to first chunk, error status, and scores as `gen_ai.evaluation.result` events. It needs no
 OpenTelemetry SDK. Payload contents (prompts and outputs) are not exported.
 
@@ -860,8 +954,12 @@ Failure handling:
 
 - A failing item (S3/DynamoDB error, malformed file) is logged and retried on the next pass; it
   never blocks other traces, and an interrupted pass never strands a trace.
-- Annotations are not shipped. They belong to the hosted store, so review edits made there survive
-  re-shipping.
+- Post-hoc local annotations are not shipped — review edits belong to the hosted store and survive
+  re-shipping. Tracer-seeded record-time labels (`extractRecordTimeAnnotation`, `author: "tracer"`,
+  deterministic `tracer:label:<group>` history entries) **are** shipped by `replicateOnce` and
+  merged set-if-absent at the destination so they never overwrite human reviews or `addCorrection`'s
+  `pii: "unreviewed"` reset. `ProjectTagGroupsConfig` is owned by the hosted store and is not
+  shipped from ephemeral sidecar volumes.
 - Fully shipped traces are deleted from local disk once idle for `--retain` (default `5m`), so the
   shared volume does not fill up. Traces still marked running (e.g. the app crashed mid-trace) wait
   for `--retain-running` (default `24h`). Folders mid-write, with payloads left, or with files the

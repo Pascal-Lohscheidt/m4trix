@@ -9,15 +9,20 @@ This page summarizes the main public APIs exported from `@m4trix/tracing` and `@
 Use `Tracer.from(traceStore, options?)` to create a callback handler and manual span tracer backed by a `TraceStore`.
 
 ```ts
-import { Tracer, toLangGraph } from '@m4trix/tracing';
+import { nameByAgent, Tracer, toLangGraph } from '@m4trix/tracing';
 
 const tracer = Tracer.from(traceStore, {
   maxPayloadBytes: 4 * 1024 * 1024, // default 4 MiB
   extractMediaBlobs: true,          // default: extract base64 images/PDFs under _blobs/
   dedupePayloadParts: true,         // default: deduplicate large repeated parts per trace
   minPartBytes: 1024,               // default: minimum canonical JSON bytes to deduplicate
-  nameRun: (run) =>
-    typeof run.metadata?.modelRole === 'string' ? `${run.name} (${run.metadata.modelRole})` : undefined,
+  nameRun: nameByAgent({
+    fallback: (run) =>
+      typeof run.metadata?.modelRole === 'string'
+        ? `${run.name} (${run.metadata.modelRole})`
+        : undefined,
+  }),
+  defaultLabels: { source: 'eval-suite' }, // record-time labels applied to root traces
 });
 const lgTracer = tracer.adapt(toLangGraph);
 
@@ -27,7 +32,7 @@ await lgTracer.flush();
 
 `TracerOptions`:
 
-- `onError?: (failure: TracerFailure) => void` — default: throttled `console.warn`
+- `onError?: (failure: TracerFailure) => void` — default: throttled `console.warn`. `TracerFailure.kind` (`TracerFailureKind`) is `'payload' | 'redact' | 'flush' | 'dropped' | 'hook' | 'label' | 'internal'`
 - `sampler?: Sampler` — default: `alwaysSample` (helpers: `ratioSampler`, `parentBasedSampler`)
 - `redact?: PayloadRedactor` — runs before blob extraction and storage; errors drop the payload
 - `maxPayloadBytes?: number` — default `4 * 1024 * 1024` (`DEFAULT_MAX_PAYLOAD_BYTES`)
@@ -37,14 +42,22 @@ await lgTracer.flush();
 - `maxBufferedRuns?: number` — default `10_000`
 - `maxEventsPerRun?: number` — default `1_000`
 - `cost?: CostCalculator` — helper: `priceTable(...)`
-- `nameRun?: RunNamer` — `(run: RunNameContext) => string | undefined`
+- `nameRun?: RunNamer` — `(run: RunNameContext) => string | undefined` (see [Agent Context & Run Naming](#agent-context--run-naming))
+- `defaultLabels?: TraceLabels` — record-time curation labels applied to every root trace (`Trace.annotation` only); individual root runs can override or suppress keys with `null`, `''`, or `[]`
 - `autoFlush?: boolean` — default `true`
 
 Use `tracer.adapt(toLangGraph)` when you want an explicit LangGraph-oriented callback type (`LangGraphTracer`). You can also import `toLangGraph` from `@m4trix/tracing/adapters/langgraph`.
 
+For `@m4trix/core` agent networks, `toM4trixTracer(tracer, options?: M4trixTracerOptions)` accepts:
+
+- `name?: string` — root run name (default `'agent-network'`)
+- `projectId?: string`
+- `captureEvents?: boolean` — default `true`
+- `labels?: TraceLabels | Record<string, LabelValue | null | undefined>` — record-time labels applied to each network run's root trace
+
 Core methods on `Tracer`:
 
-- `startRun(input: StartRunInput): RunHandle` — start any custom span; returns `{ runId, recorded, end, addEvent, traceparent }`
+- `startRun(input: StartRunInput): RunHandle` — start any custom span; returns `{ runId, recorded, end, addEvent, traceparent }`. `StartRunInput` accepts `labels?: TraceLabels | Record<string, LabelValue | null | undefined>` (root runs merge with `defaultLabels` onto `Trace.annotation`; child runs attach to `TraceRun.annotation`; `null`, `''`, or `[]` suppresses a default key)
 - `endRun(runId, result?: EndRunInput)`
 - `addEvent(runId, name, data?)`
 - `childOf(parentRunId)` — returns a `Tracer` whose top-level runs nest under `parentRunId`
@@ -90,6 +103,7 @@ Methods:
 - `getProjectTagGroups(projectId?: string): Promise<ProjectTagGroupsConfig>`
 - `putProjectTagGroups(input: PutProjectTagGroupsInput): Promise<ProjectTagGroupsConfig>`
 - `setTraceKeep(input: SetTraceKeepInput): Promise<Trace | null>`
+- `bulkSetTraceKeep(input: BulkSetTraceKeepInput): Promise<Array<{ traceId: string; keep: boolean | null }>>` — pins or unpins multiple traces with bounded concurrency, deduplicating trimmed trace IDs while preserving input order (`BulkSetTraceKeepInput`: `{ traceIds: string[], keep: boolean, author?, note? }`)
 - `putJsonPayload(path, value)`
 - `getPayload<T>(ref, options?: GetPayloadOptions)` — resolves `kind: 'part'` blobs by default (`resolveBlobs: true`); pass `{ inlineMedia: true }` to inline `kind: 'media'` blobs
 - `putPayloadStream(path, body)` / `getPayloadStream(ref)` — requires a payload adapter implementing `putStream` and `getStream`
@@ -144,6 +158,7 @@ Methods:
 - `getProjectTagGroups(projectId?: string)`
 - `putProjectTagGroups(input: PutProjectTagGroupsInput)`
 - `setTraceKeep(input: SetTraceKeepInput)`
+- `bulkSetTraceKeep(input: BulkSetTraceKeepInput): Promise<Array<{ traceId: string; keep: boolean | null }>>`
 - `getModelCall(traceId, runId, options?: ExtractModelCallOptions): Promise<ModelCall | null>`
 - `getModelCallsForTrace(traceId, options?: ExtractModelCallOptions): Promise<ModelCall[]>`
 - `patchTraceAnnotation(input)` / `patchRunAnnotation(input)`
@@ -162,6 +177,27 @@ Methods:
 - `isExportSafePii(labelsOrAnnotation)` — `true` only for `'freeOfPII'` or `'redacted'`
 - `matchesLabelFilter(labels, filter, tagGroups?)` — evaluates `LabelFilter` (`string | string[] | null`, combined with AND)
 - `normalizeLabelValue(group, value, tagGroups?)` and `labelAnnotationPatch(input, existingAnnotation?, now?)`
+
+### Record-Time Labels
+
+Helpers exported from `@m4trix/tracing` for validating, building, extracting, and set-if-absent merging tracer-seeded record-time labels (used by `TraceRecorder`, `FsStructureStoreAdapter`, `DynamoStructureStoreAdapter`, the sidecar's `replicateOnce`, and custom stores):
+
+- `TRACER_LABEL_AUTHOR` (`'tracer'`) — author recorded on tracer-seeded label history entries
+- `tracerLabelHistoryId(group: string): string` — deterministic history key `tracer:label:<group>`
+- `sanitizeRecordTimeLabels(labels, definitions?): SanitizeRecordTimeLabelsResult` — validates and normalizes record-time labels (always enforcing built-in `pii`), omitting `undefined` / `null` / `''` / `[]` suppression values and returning `{ valid: TraceLabels, errors: RecordTimeLabelError[] }` so invalid entries can be reported via `onError` (`kind: 'label'`) without dropping valid siblings
+- `buildRecordTimeAnnotation(labels: TraceLabels, timestamp: string): TraceAnnotation | undefined` — builds a deterministic `{ labels, history }` annotation with `tracerLabelHistoryId(group)` entries and `author: TRACER_LABEL_AUTHOR`
+- `extractRecordTimeAnnotation(annotation?: TraceAnnotation): TraceAnnotation | undefined` — extracts **only** verified tracer-seeded `{ labels, history }` pairs whose current value matches the deterministic `author: 'tracer'` history entry; strips arbitrary local annotations and human edits
+- `mergeRecordTimeLabelsIfAbsent(existing: TraceAnnotation | undefined, seed: TraceAnnotation): { annotation: TraceAnnotation; changed: boolean }` — merges each group in `seed.labels` into `existing.labels` only when `existing.labels[group]` is `undefined`, copying the matching `tracer:label:<group>` history entry only for added groups and leaving all existing annotation fields untouched
+
+### Agent Context & Run Naming
+
+- `TraceAgentRef`: `{ name: string; runId: string }` — stored on `TraceRun.agent` when an owning agent is resolved
+- `RunNameContext`: `{ type, name, metadata?, tags?, model?, provider?, parent?: { type, name, metadata? }, agent?: TraceAgentRef }` — passed to `TracerOptions.nameRun`
+- `nameByAgent(options?: NameByAgentOptions): (run: AgentRunNameContext) => string | undefined` — opt-in `RunNamer` that prefixes runs matching `types` (default `['llm', 'chat_model']`) with `<agent.name><separator><base>` (default `separator: ' · '`), composes with `fallback?: (run: AgentRunNameContext) => string | undefined`, and avoids duplicate prefixes
+- `resolveAgentFromAncestors(run: AgentCandidateRun, ancestors: readonly AgentCandidateRun[], options?: { graphRunIds?: ReadonlySet<string> }): TraceAgentRef | undefined` — resolves a run's owning agent nearest-first across Tier 1 (`type === 'agent'`, originating `metadata.agent`, or `run.metadata.agent` on leaf spans) and Tier 2 (named LangGraph `CompiledStateGraph` / `CompiledGraph` / `Pregel` graphs or named mounting chain nodes)
+- `inferAgentFromRuns(runs: readonly TraceRun[], targetRun: TraceRun): TraceAgentRef | undefined` — infers the owning agent from a trace's full run list (including a structural LangGraph fallback for historical traces with redacted `extra`)
+- `buildRunPath(runs: readonly TraceRun[], targetRun: TraceRun): string[] | undefined` — builds the root-to-parent display name path (`[root.name, ..., parent.name]`), excluding `targetRun` itself, or `undefined` for root runs
+- `isLangGraphGraphSerialized(extra?)`, `GENERIC_GRAPH_NAMES`, and `LANGGRAPH_PLUMBING_REGEX` — LangGraph graph detection helpers and name filters
 
 ### Audit History
 
@@ -189,7 +225,7 @@ const call = await extractModelCall(record, runId, payloadStore, {
 
 `ModelCall` fields:
 
-- `sourceTraceId`, `sourceRunId`, `model`, `provider`
+- `sourceTraceId`, `sourceRunId`, `runName`, `model`, `provider`
 - `params: ModelCallParams` (`maxTokens`, `temperature`, `topP`, `topK`, `stopSequences`, `effort`, `thinking`, plus additional fields)
 - `system: ContentBlock[]`, `messages: NeutralMessage[]`, `tools: NeutralToolSpec[]`, `toolChoice?`
 - `output: ModelCallOutput` (`{ content, toolCalls, stopReason? }`)
@@ -197,26 +233,43 @@ const call = await extractModelCall(record, runId, payloadStore, {
 - `systemPromptHash`, `inputHash` (canonical SHA-256 hex digests)
 - `truncated: boolean`
 - `labels: TraceLabels` (resolved with `effectiveRunLabels`: non-`pii` run labels override trace, strictest `pii` wins)
+- `metadata?: TraceMetadata`, `tags?: string[]`
+- `agent?: TraceAgentRef` (from `run.agent`, falling back to `inferAgentFromRuns` on historical traces)
+- `path?: string[]` (root-to-parent display name path via `buildRunPath`)
 - `correction?: ModelCallCorrection` (includes loaded `output?: ModelCallCorrectionOutput`)
 - `toolResults: JoinedToolResult[]` (downstream `tool` runs matched by `toolCallId`)
 
-### `computeDatasetOverview` & `exportDataset`
+### `filterModelCalls`, `computeDatasetOverview` & `exportDataset`
 
 ```ts
-const overview = computeDatasetOverview(calls);
+const researcherCalls = filterModelCalls(calls, {
+  agent: 'researcher', // string | string[] | null (`null` matches calls without an agent)
+  runName: 'researcher · ChatBedrockConverse', // string | string[]
+  tags: ['model:main'], // string | string[] (all must match)
+  metadata: { env: 'prod' }, // or flat `'metadata.env': 'prod'`
+  labels: { pii: 'freeOfPII', quality: 'good' },
+});
+
+const overview = computeDatasetOverview(researcherCalls);
 const { jsonl, lines, manifest } = exportDataset(calls, {
   format: 'openai-sft-jsonl', // 'neutral-jsonl' | 'openai-sft-jsonl' | 'anthropic-sft-jsonl'
                               // | 'bedrock-sft-jsonl' | 'preference-jsonl'
-  filter: { projectId: 'support-agent' },
+  filter: {
+    agent: 'researcher',
+    labels: { pii: 'freeOfPII' },
+    projectId: 'support-agent', // provenance-only key passed through to `manifest.filter`
+  },
   skipIneligible: false,      // default: false — throw DatasetExportGuardError on violations
   useCorrection: true,        // default: true — substitute correction.output in SFT formats
   now: new Date(),
 });
 ```
 
-- `DatasetOverview`: `{ totalCalls, exportEligibleCalls, truncatedCalls, correctedCalls, duplicateInputCount, duplicateInputGroups, tokens, byLabel }`
+- `DatasetCallFilter`: `{ agent?: string | string[] | null; runName?: string | string[]; tags?: string | string[]; metadata?: Record<string, string | number | boolean>; labels?: LabelFilter; [key: string]: unknown }` — recognized predicates (`agent`, `runName`, `tags`, `metadata`, `metadata.<key>`, `labels`) are applied with AND by `filterModelCalls` before `exportDataset` evaluates eligibility guards; unrecognized keys pass through unchanged to `manifest.filter`
+- `filterModelCalls(calls: readonly ModelCall[], filter?: DatasetCallFilter): ModelCall[]`
+- `DatasetOverview`: `{ totalCalls, exportEligibleCalls, truncatedCalls, correctedCalls, duplicateInputCount, duplicateInputGroups, tokens, byLabel, byAgent }`
 - `DatasetExportGuardError`: thrown when `skipIneligible` is `false` and any call fails a guard; exposes `reasons: DatasetExportRejectionReason[]` (`'pii_not_approved' | 'truncated' | 'missing_correction'`) and `rejections: DatasetExportRejection[]`
-- `ExportManifest`: `{ exportedAt, format, filter?, recordCount, skippedCount, skipped, traceIds, runIds, labelSnapshot, sha256 }`
+- `ExportManifest`: `{ exportedAt, format, filter?, recordCount, skippedCount, skipped, traceIds, runIds, labelSnapshot, byAgent, sha256 }`
 
 ## Payload Blobs & Schema Versioning
 
@@ -254,6 +307,11 @@ type LabelValue = string | string[];
 type TraceLabels = Record<string, LabelValue>;
 type LabelFilterValue = string | string[] | null;
 type LabelFilter = Record<string, LabelFilterValue>;
+
+type TraceAgentRef = {
+  name: string;
+  runId: string;
+};
 ```
 
 `Trace` fields:
@@ -271,7 +329,7 @@ type LabelFilter = Record<string, LabelFilterValue>;
 
 - `schemaVersion`, `writer`
 - `traceId`, `runId`, `parentRunId`
-- `type`, `name`, `status`
+- `type`, `name`, `agent`, `status`
 - `startTime`, `endTime`, `latencyMs`, `timeToFirstTokenMs`
 - `model`, `provider`, `tokens`, `costUsd`, `error`, `tags`
 - `inputRef`, `outputRef`, `eventsRef`, `truncated`

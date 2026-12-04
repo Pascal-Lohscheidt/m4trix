@@ -59,6 +59,10 @@ Before writing storage code, review these six behavioral contracts. `@m4trix/tra
 `Tracer` flushes and sidecars can re-upsert a trace or run after reviewers have already added scores, labels, corrections, or a `keep` pin.
 
 - **`upsertTrace`, `upsertRun`, and `upsertRunBatch` must never overwrite an existing `annotation`** when the incoming record omits `annotation`. Store `annotation` in a separate top-level field/column next to the trace/run document, or read-and-preserve it atomically during upsert.
+- **Merge record-time tracer seed labels set-if-absent**: When `TracerOptions.defaultLabels`, `StartRunInput.labels`, or `toM4trixTracer({ labels })` is used, `Tracer` (and the sidecar's `replicateOnce`) passes a deterministic tracer-seeded `annotation` containing `{ labels, history }` with `author: 'tracer'` and `tracer:label:<group>` history IDs. In `upsertTrace` / `upsertRun`, detect this with `extractRecordTimeAnnotation(incoming.annotation)` from `@m4trix/tracing`:
+  - If `seed` is present and an existing `stored.annotation` already exists, merge with `mergeRecordTimeLabelsIfAbsent(stored.annotation, seed).annotation` so each group in `seed.labels` is written **only when absent** from `stored.annotation.labels` (copying only the matching `tracer:label:<group>` history entry). This guarantees re-flushes and sidecar re-ships never overwrite human label edits or `addCorrection`'s automatic `pii: 'unreviewed'` reset.
+  - If `seed` is present and no `stored.annotation` exists yet, write `seed` (or `incoming.annotation`) as the initial annotation.
+  - If `incoming.annotation` is present and `extractRecordTimeAnnotation(incoming.annotation)` returns `undefined`, treat it as an explicit replacement (for direct store callers).
 - Likewise, if a trace (or run) is already pinned with `keep: true`, a subsequent upsert that omits `keep` must preserve `keep: true` and keep its database TTL exempted.
 
 ### 2. Deep-merge annotations safely with optimistic concurrency
@@ -404,9 +408,11 @@ import { DefaultAzureCredential } from '@azure/identity';
 import {
   CURRENT_SCHEMA_VERSION,
   ensureBuiltInTagGroups,
+  extractRecordTimeAnnotation,
   type ListTracesQuery,
   type ListTracesResult,
   matchesLabelFilter,
+  mergeRecordTimeLabelsIfAbsent,
   mergeTraceAnnotation,
   type PatchRunAnnotationInput,
   type PatchTraceAnnotationInput,
@@ -526,7 +532,7 @@ export class CosmosStructureStoreAdapter implements StructureStoreAdapter {
         assertWritableSchema(existing, 'trace', trace.traceId);
       }
 
-      const effectiveAnnotation = annotation !== undefined ? annotation : existing?.annotation;
+      const effectiveAnnotation = resolveUpsertAnnotation(annotation, existing?.annotation);
       const effectiveKeep = keep === true || existing?.keep === true;
       const ttl = effectiveKeep ? -1 : this.computeTtl(trace.startTime);
 
@@ -554,7 +560,7 @@ export class CosmosStructureStoreAdapter implements StructureStoreAdapter {
         assertWritableSchema(existing, 'run', recordId);
       }
 
-      const effectiveAnnotation = annotation !== undefined ? annotation : existing?.annotation;
+      const effectiveAnnotation = resolveUpsertAnnotation(annotation, existing?.annotation);
       const effectiveKeep = existing?.keep === true;
       const ttl = effectiveKeep ? -1 : this.computeTtl(run.startTime);
 
@@ -982,6 +988,18 @@ function readCosmosRecord<T extends Trace | TraceRun>(
   const result = tryReadCosmosRecord<T>(doc, kind);
   if (!result.ok) throw result.error;
   return result.value;
+}
+
+function resolveUpsertAnnotation(
+  incoming: TraceAnnotation | undefined,
+  existing: TraceAnnotation | undefined,
+): TraceAnnotation | undefined {
+  if (incoming === undefined) return existing;
+  const seed = extractRecordTimeAnnotation(incoming);
+  if (seed && existing !== undefined) {
+    return mergeRecordTimeLabelsIfAbsent(existing, seed).annotation;
+  }
+  return incoming;
 }
 
 function buildListTracesQuerySpec(query: ListTracesQuery): SqlQuerySpec {
