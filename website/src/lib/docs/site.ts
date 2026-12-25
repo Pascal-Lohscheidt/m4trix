@@ -25,3 +25,6 @@ export function markdownUrl(slug: string): string {
 export function editUrl(slug: string): string {
   return `${GITHUB_REPO}/edit/main/${DOCS_SOURCE_DIR}/${slug}.mdx`;
 }
+
+/** Imprint and privacy policy, kept on the maintainer's site. */
+export const IMPRINT_HREF = 'https://pascal-lohscheidt.com/about/imprint-privacy';

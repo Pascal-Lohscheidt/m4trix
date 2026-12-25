@@ -6,7 +6,7 @@ import { Mdx } from '@/components/docs/Mdx';
 import { PageActions } from '@/components/docs/PageActions';
 import { Toc } from '@/components/docs/Toc';
 import { DOCS_SLUGS, docsHref, findGroup, findTab, siblings } from '@/lib/docs/navigation';
-import { editUrl, markdownUrl, pageUrl } from '@/lib/docs/site';
+import { editUrl, IMPRINT_HREF, markdownUrl, pageUrl } from '@/lib/docs/site';
 import { getPage, isDocSlug } from '@/lib/docs/source';
 
 type Params = { slug?: string[] };
@@ -89,6 +89,9 @@ export default async function DocPage({ params }: { params: Params }) {
             </a>
             <a href={mdPath} className="docs-foot-link">
               View as Markdown
+            </a>
+            <a href={IMPRINT_HREF} className="docs-foot-link">
+              Impressum &amp; Datenschutz
             </a>
           </div>
           <nav aria-label="Pagination" className="docs-pager-row">

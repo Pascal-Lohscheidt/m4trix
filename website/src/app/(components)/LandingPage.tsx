@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { siGithub } from 'simple-icons';
 import { BrandIcon } from '@/components/BrandIcon';
 import { Brand } from '@/components/Logo';
+import { IMPRINT_HREF } from '@/lib/docs/site';
 import { DEFAULT_PACKAGE, isPackageId, type PackageId, PKG_NAV_META, TABS } from '@/lib/packages';
 import MatrixRain from './MatrixRain';
 import PackagePanel from './PackageTabs';
@@ -170,7 +171,7 @@ function SiteFooter() {
       <div className="px-4 sm:px-6 lg:px-8">
         <div className="mx-auto flex max-w-6xl flex-col gap-4 py-8 text-sm text-text-3 sm:flex-row sm:items-center sm:justify-between">
           <p>MIT licensed. Built by Pascal Lohscheidt.</p>
-          <div className="flex items-center gap-6">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
             <a href="/docs" className="transition-colors hover:text-text-1">
               Docs
             </a>
@@ -182,6 +183,9 @@ function SiteFooter() {
             </a>
             <a href={GITHUB_HREF} className="transition-colors hover:text-text-1">
               GitHub
+            </a>
+            <a href={IMPRINT_HREF} className="transition-colors hover:text-text-1">
+              Impressum &amp; Datenschutz
             </a>
           </div>
         </div>
