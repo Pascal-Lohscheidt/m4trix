@@ -79,6 +79,7 @@
       "body-parser@^2": "^2.4.0",
       "browserslist": "^4.28.7",
       "engine.io": "^6.6.12",
+      "es-toolkit@^1": "^1.53.1",
       "nanoid@^3": "^3.3.18",
       "postcss": "^8.5.18",
       "js-yaml@^4": "^4.3.2",
