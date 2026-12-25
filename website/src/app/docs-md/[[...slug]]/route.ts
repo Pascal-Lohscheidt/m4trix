@@ -16,8 +16,9 @@ export function generateStaticParams(): Params[] {
   return DOCS_SLUGS.map((slug) => ({ slug: slug === 'index' ? [] : slug.split('/') }));
 }
 
-export async function GET(_request: Request, { params }: { params: Params }) {
-  const slug = params.slug?.length ? params.slug.join('/') : 'index';
+export async function GET(_request: Request, { params }: { params: Promise<Params> }) {
+  const { slug: segments } = await params;
+  const slug = segments?.length ? segments.join('/') : 'index';
   if (!isDocSlug(slug)) return new Response('Not found', { status: 404 });
   return new Response(await pageToMarkdown(await getPage(slug)), {
     headers: {

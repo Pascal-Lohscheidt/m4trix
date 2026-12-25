@@ -21,8 +21,8 @@ function toSlug(params: Params): string {
   return params.slug?.length ? params.slug.join('/') : 'index';
 }
 
-export async function generateMetadata({ params }: { params: Params }): Promise<Metadata> {
-  const slug = toSlug(params);
+export async function generateMetadata({ params }: { params: Promise<Params> }): Promise<Metadata> {
+  const slug = toSlug(await params);
   if (!isDocSlug(slug)) return {};
   const page = await getPage(slug);
   const tab = findTab(slug);
@@ -57,8 +57,8 @@ async function PagerLink({ slug, direction }: { slug?: string; direction: 'prev'
   );
 }
 
-export default async function DocPage({ params }: { params: Params }) {
-  const slug = toSlug(params);
+export default async function DocPage({ params }: { params: Promise<Params> }) {
+  const slug = toSlug(await params);
   if (!isDocSlug(slug)) notFound();
   const page = await getPage(slug);
   const group = findGroup(slug);

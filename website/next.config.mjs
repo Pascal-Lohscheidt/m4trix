@@ -3,16 +3,14 @@ const nextConfig = {
   pageExtensions: ['js', 'jsx', 'ts', 'tsx'],
   // Shared docs visuals ship as TypeScript + CSS source from the workspace.
   transpilePackages: ['docs-visual-gen'],
-  experimental: {
-    // Twoslash runs the TypeScript language service on the server (`<Snippet />`); its
-    // virtual file system needs Node's own `require`, so it must not be bundled.
-    serverComponentsExternalPackages: ['@shikijs/twoslash'],
-    // The MCP route reads docs at request time; ship the MDX sources (and the snippets and
-    // recorded runs `<Snippet />`, `<NetworkDiagram />` and `<RunPlayer />` expand to in
-    // Markdown) with it.
-    outputFileTracingIncludes: {
-      '/mcp': ['./content/docs/**/*', './content/snippets/**/*', './content/runs/**/*'],
-    },
+  // Twoslash runs the TypeScript language service on the server (`<Snippet />`); its
+  // virtual file system needs Node's own `require`, so it must not be bundled.
+  serverExternalPackages: ['@shikijs/twoslash'],
+  // The MCP route reads docs at request time; ship the MDX sources (and the snippets and
+  // recorded runs `<Snippet />`, `<NetworkDiagram />` and `<RunPlayer />` expand to in
+  // Markdown) with it.
+  outputFileTracingIncludes: {
+    '/mcp': ['./content/docs/**/*', './content/snippets/**/*', './content/runs/**/*'],
   },
   async redirects() {
     return [
