@@ -1,19 +1,21 @@
 import clsx from 'clsx';
 import type { Metadata } from 'next';
-import { Inter, JetBrains_Mono } from 'next/font/google';
 import localFont from 'next/font/local';
 
 import CookieNotice from '@/components/CookieNotice';
 import '@/styles/tailwind.css';
 
-const inter = Inter({
-  subsets: ['latin'],
+// Fonts are committed to the repo: neither visitors nor builds contact Google Fonts.
+const inter = localFont({
+  src: '../fonts/inter.woff2',
+  weight: '100 900',
   display: 'swap',
   variable: '--font-inter',
 });
 
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ['latin'],
+const jetbrainsMono = localFont({
+  src: '../fonts/jetbrains-mono.woff2',
+  weight: '100 800',
   display: 'swap',
   variable: '--font-jetbrains-mono',
 });
