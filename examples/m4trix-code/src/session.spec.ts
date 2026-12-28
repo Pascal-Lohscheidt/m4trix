@@ -29,7 +29,6 @@ describe('session', () => {
     expect(JSON.parse(await readFile(join(dir, 'session.json'), 'utf8'))).toEqual({
       contextId: session.contextId,
     });
-    expect(session.store.file).toBe(join(dir, 'events.jsonl'));
     const key = { namespace: 'anonymous', contextId: session.contextId };
     expect(await session.store.readContext(key)).toEqual({ events: [] });
   });
@@ -37,13 +36,13 @@ describe('session', () => {
   test('reopening it resumes the same context with its history, as a new process does', async () => {
     const first = await openSession(root);
     const key = { namespace: 'anonymous', contextId: first.contextId };
-    await first.store.append(key, event(first.contextId, 'user-prompt'));
+    await first.store.append(key, event(first.contextId, 'chat.user-message'));
 
     const second = await openSession(root);
     expect(second.resumed).toBe(true);
     expect(second.contextId).toBe(first.contextId);
     expect((await second.store.readContext(key)).events).toEqual([
-      event(first.contextId, 'user-prompt'),
+      event(first.contextId, 'chat.user-message'),
     ]);
   });
 
@@ -52,7 +51,7 @@ describe('session', () => {
     const old = session.contextId;
     await session.store.append(
       { namespace: 'anonymous', contextId: old },
-      event(old, 'user-prompt'),
+      event(old, 'chat.user-message'),
     );
 
     const fresh = await session.newContext();
@@ -73,6 +72,22 @@ describe('session', () => {
         `${join(root, 'session.json')} is not an m4trix-code session`,
       );
     }
+  });
+
+  test('a conversation of the old version fails the open, and nothing is changed', async () => {
+    const old = await openSession(root);
+    const key = { namespace: 'anonymous', contextId: old.contextId };
+    await old.store.append(key, event(old.contextId, 'user-prompt'));
+    const before = await readFile(join(root, 'events.jsonl'), 'utf8');
+
+    await expect(openSession(root)).rejects.toThrow(
+      `${root} was written by an older version of m4trix-code`,
+    );
+    expect(await readFile(join(root, 'events.jsonl'), 'utf8')).toBe(before);
+
+    // Only the current conversation counts.
+    await old.newContext();
+    expect((await openSession(root)).resumed).toBe(true);
   });
 
   test('a session.json it cannot read fails the open', async () => {

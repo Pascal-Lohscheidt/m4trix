@@ -3,14 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "A simplified Claude Code clone whose agent loop is an @m4trix/core event network",
+  "description": "A terminal coding agent built on the LoopAgent of @m4trix/core",
   "scripts": {
     "start": "tsx src/cli.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@m4trix/core": "workspace:*",
-    "effect": "^3.20.0"
+    "effect": "^4.2.2"
   },
   "devDependencies": {
     "@types/node": "^20",
