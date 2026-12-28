@@ -6,9 +6,12 @@ import type { AskFn, AskHandler } from './agent-network/replies.js';
 import {
   assertUniqueLayerNames,
   type DependencyLayerDef,
+  type LayerArgs,
   type LayersFromDeps,
-  toLayerArray,
+  type LayersIn,
+  layersIn,
 } from './dependency-layer.js';
+import type { ItemArgs, ItemsIn } from './item-args.js';
 import { decodeWire } from './json-codec.js';
 import type { ModelMessage } from './model/chat-model.js';
 import type { Principal } from './principal.js';
@@ -418,14 +421,15 @@ async function runAttempt<TOutput>(
   }
 }
 
-export function toToolArray<T extends AnyToolDefinition>(
-  tools: [T, ...T[]] | [ReadonlyArray<T>],
-): ReadonlyArray<T> {
-  if (tools.length === 1 && Array.isArray(tools[0])) {
-    return tools[0];
-  }
-  return [...(tools as [T, ...T[]])];
-}
+/** What `.tools()` takes: `.tools(search, refund)` or `.tools([search, refund])`. */
+export type ToolArgs = ItemArgs<AnyToolDefinition>;
+
+/** The tools in the arguments of `.tools()`, as a union. */
+export type ToolsIn<TArgs extends ToolArgs> = ItemsIn<TArgs, AnyToolDefinition>;
+
+/** The tools in the arguments of `.tools()`, in order. */
+export const toolsIn = <TArgs extends ToolArgs>(args: TArgs): ReadonlyArray<ToolsIn<TArgs>> =>
+  args.flat() as unknown as ReadonlyArray<ToolsIn<TArgs>>;
 
 export class AgentToolCollection<
   TTools extends AnyToolDefinition = never,
@@ -687,15 +691,20 @@ export class Tool<
     });
   }
 
-  dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
-    ...layers: [D, ...D[]] | [ReadonlyArray<D>]
-  ): Tool<TInput, TOutput, TDeps | D, TEmits> {
-    const normalized = toLayerArray(layers);
-    const allLayers = [...this._layers, ...normalized];
-    assertUniqueLayerNames(allLayers);
+  /** Declares the dependency layers the tool gets as `layers`. Accumulates over calls. */
+  dependsOn<const L extends LayerArgs>(
+    ...layers: L
+  ): Tool<TInput, TOutput, TDeps | LayersIn<L>, TEmits> {
+    const all = [...this._layers, ...layersIn(layers)];
+    assertUniqueLayerNames(all);
     return new Tool({
-      ...(this.getState() as unknown as ConstructorParams<TInput, TOutput, TDeps | D, TEmits>),
-      layers: allLayers as unknown as ReadonlyArray<TDeps | D>,
+      ...(this.getState() as unknown as ConstructorParams<
+        TInput,
+        TOutput,
+        TDeps | LayersIn<L>,
+        TEmits
+      >),
+      layers: all as unknown as ReadonlyArray<TDeps | LayersIn<L>>,
     });
   }
 

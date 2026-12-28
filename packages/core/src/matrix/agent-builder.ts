@@ -7,11 +7,13 @@ import { addFolds, type UniqueFolds } from './context/fold-reader.js';
 import {
   assertUniqueLayerNames,
   type DependencyLayerDef,
+  type LayerArgs,
+  type LayersIn,
+  layersIn,
   mergeDependencyLayers,
-  toLayerArray,
 } from './dependency-layer.js';
-import type { AnyToolDefinition, ToolDeps } from './tool.js';
-import { toToolArray } from './tool.js';
+import type { AnyToolDefinition, ToolArgs, ToolDeps, ToolsIn } from './tool.js';
+import { toolsIn } from './tool.js';
 import type { BaseSchemaDefinition } from './types.js';
 import { AgentParamsError, decodeOrAccept } from './validation.js';
 
@@ -187,24 +189,32 @@ export class AgentBuilder<
   }
 
   /** Declares the dependency layers the logic gets as `layers`. Accumulates over calls. */
-  dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
-    ...layers: [D, ...D[]] | [ReadonlyArray<D>]
-  ): AgentBuilder<TParams, TListensTo, TEmits, TDeps | D, TTools, TFolds> {
-    const dependencyLayers = [...this.#state.dependencyLayers, ...toLayerArray(layers)];
+  dependsOn<const L extends LayerArgs>(
+    ...layers: L
+  ): AgentBuilder<TParams, TListensTo, TEmits, TDeps | LayersIn<L>, TTools, TFolds> {
+    const dependencyLayers = [...this.#state.dependencyLayers, ...layersIn(layers)];
     assertUniqueLayerNames(dependencyLayers);
-    return this.#with<TParams, TListensTo, TEmits, TDeps | D>({ dependencyLayers });
+    return this.#with<TParams, TListensTo, TEmits, TDeps | LayersIn<L>>({ dependencyLayers });
   }
 
   /** Gives the agent tools, bound to its run as `ctx.tools`. Accumulates over calls. */
-  tools<T extends AnyToolDefinition>(
-    ...tools: [T, ...T[]] | [ReadonlyArray<T>]
-  ): AgentBuilder<TParams, TListensTo, TEmits, TDeps | ToolDeps<T>, TTools | T, TFolds> {
-    const added = toToolArray(tools);
+  tools<const T extends ToolArgs>(
+    ...tools: T
+  ): AgentBuilder<
+    TParams,
+    TListensTo,
+    TEmits,
+    TDeps | ToolDeps<ToolsIn<T>>,
+    TTools | ToolsIn<T>,
+    TFolds
+  > {
+    type Deps = TDeps | ToolDeps<ToolsIn<T>>;
+    const added = toolsIn(tools);
     const dependencyLayers = mergeDependencyLayers<
       DependencyLayerDef<string, unknown, S.Constraint>
     >([...this.#state.dependencyLayers, ...added.flatMap((tool) => tool.dependencyLayers)]);
-    return this.#with<TParams, TListensTo, TEmits, TDeps | ToolDeps<T>, TTools | T>({
-      dependencyLayers: dependencyLayers as ReadonlyArray<TDeps | ToolDeps<T>>,
+    return this.#with<TParams, TListensTo, TEmits, Deps, TTools | ToolsIn<T>>({
+      dependencyLayers: dependencyLayers as ReadonlyArray<Deps>,
       tools: [...this.#state.tools, ...added],
     });
   }

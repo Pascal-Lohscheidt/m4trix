@@ -3,6 +3,7 @@ import { describe, expect, expectTypeOf, test } from 'vitest';
 import { Agent } from './agent.js';
 import { AgentBuilder } from './agent-builder.js';
 import { AgentNetworkEvent } from './agent-network/agent-network-event.js';
+import { EventAggregator } from './agent-network/event-aggregator.js';
 import { DependencyLayer } from './dependency-layer.js';
 import { Tool } from './tool.js';
 import { AgentParamsError, type ValidationIssue } from './validation.js';
@@ -179,6 +180,31 @@ describe('AgentBuilder', () => {
 
     expect(factory.getTools()).toEqual([findUser]);
     expect(factory.getDependencyLayers()).toEqual([dbLayer]);
+  });
+
+  test('tools takes several, one by one or in a list, and knows each of them', () => {
+    const search = Tool.of({ name: 'search', description: 'Searches' })
+      .input(S.Struct({ query: S.String }))
+      .output(S.String)
+      .define(({ input }) => input.query);
+    const add = Tool.of({ name: 'add', description: 'Adds' })
+      .input(S.Struct({ a: S.Number, b: S.Number }))
+      .output(S.Number)
+      .define(({ input }) => input.a + input.b);
+
+    const agents = [
+      Agent.of('agent').tools(search, add),
+      Agent.of('agent').tools([search, add]),
+      Agent.of('agent').tools(search).tools(add),
+    ];
+    for (const agent of agents) {
+      expect(agent.getTools()).toEqual([search, add]);
+      expectTypeOf(agent.getTools()).toEqualTypeOf<ReadonlyArray<typeof search | typeof add>>();
+    }
+    const aggregator = EventAggregator.of('aggregator')
+      .tools(search, add)
+      .mapToEmit(() => {});
+    expect(aggregator.getTools()).toEqual([search, add]);
   });
 
   test('tools deduplicates shared dependency layers across multiple tools', () => {

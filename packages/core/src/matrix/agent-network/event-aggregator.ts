@@ -8,8 +8,8 @@ import {
 } from '../agent-builder.js';
 import type { AnyContextFold } from '../context/context-fold.js';
 import type { UniqueFolds } from '../context/fold-reader.js';
-import type { DependencyLayerDef } from '../dependency-layer.js';
-import type { AnyToolDefinition, ToolDeps } from '../tool.js';
+import type { DependencyLayerDef, LayerArgs, LayersIn } from '../dependency-layer.js';
+import type { AnyToolDefinition, ToolArgs, ToolDeps, ToolsIn } from '../tool.js';
 import type { AgentNetworkEventDef } from './agent-network-event.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
@@ -81,16 +81,22 @@ export class EventAggregator<
   }
 
   /** Declares the dependency layers the callbacks get as `layers` (see `AgentBuilder.dependsOn`). */
-  dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
-    ...layers: [D, ...D[]] | [ReadonlyArray<D>]
-  ): EventAggregator<TListensTo, TEmits, TFolds, TDeps | D, TTools> {
+  dependsOn<const L extends LayerArgs>(
+    ...layers: L
+  ): EventAggregator<TListensTo, TEmits, TFolds, TDeps | LayersIn<L>, TTools> {
     return new EventAggregator(this.#agent.dependsOn(...layers), this.#emitWhen);
   }
 
   /** Gives the callbacks tools (see `AgentBuilder.tools`). */
-  tools<T extends AnyToolDefinition>(
-    ...tools: [T, ...T[]] | [ReadonlyArray<T>]
-  ): EventAggregator<TListensTo, TEmits, TFolds, TDeps | ToolDeps<T>, TTools | T> {
+  tools<const T extends ToolArgs>(
+    ...tools: T
+  ): EventAggregator<
+    TListensTo,
+    TEmits,
+    TFolds,
+    TDeps | ToolDeps<ToolsIn<T>>,
+    TTools | ToolsIn<T>
+  > {
     return new EventAggregator(this.#agent.tools(...tools), this.#emitWhen);
   }
 

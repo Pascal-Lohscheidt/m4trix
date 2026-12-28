@@ -2,7 +2,7 @@
 import { Redacted } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';
 import { AgentNetworkEvent, S } from '../agent-network/agent-network-event.js';
-import { DependencyLayer } from '../dependency-layer.js';
+import { DependencyLayer, type DependencyLayerDef } from '../dependency-layer.js';
 import {
   AgentToolCollection,
   type AnyToolDefinition,
@@ -342,11 +342,11 @@ describe('call_tool', () => {
 });
 
 /** A second tool with the same layer. */
-const lookUpToo = (Db: Parameters<Tool['dependsOn']>[0]) =>
+const lookUpToo = (layer: DependencyLayerDef<string, unknown, S.Constraint>) =>
   Tool.of({ name: 'look_up_too', description: 'Looks a row up too' })
     .input(S.Struct({}))
     .output(S.String)
-    .dependsOn(Db as never)
+    .dependsOn(layer)
     .define(() => 'row');
 
 describe('toolSearch', () => {

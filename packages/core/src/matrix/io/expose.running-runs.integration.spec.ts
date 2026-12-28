@@ -306,6 +306,34 @@ describe('app.expose()', () => {
     await reader.done;
   });
 
+  test('subscribeOutbound ends when its signal aborts, without an event to come first', async () => {
+    const { network } = askingNetwork();
+    const app = await network.start();
+    const abort = new AbortController();
+    const seen: string[] = [];
+    let reading: Promise<void> | undefined;
+    app.expose(
+      registerCustomProxy({
+        kind: 'sse',
+        options: {},
+        expose: (context) => {
+          reading = context.subscribeOutbound(({ name }) => {
+            seen.push(name);
+          }, abort.signal);
+          return context.createInteractiveStream({});
+        },
+      }),
+    );
+    await app.start(Asked.make({ text: '' }));
+    await vi.waitFor(() => expect(seen).toEqual(['request']));
+    abort.abort();
+    await reading;
+
+    // The app goes on without it.
+    await app.stop();
+    expect(seen).toEqual(['request']);
+  });
+
   test('once the app was stopped, a request that would start a run is refused: 503', async () => {
     const { network } = askingNetwork();
     const app = await network.start();

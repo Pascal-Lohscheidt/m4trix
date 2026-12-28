@@ -8,7 +8,9 @@ import {
   assertDependencyMatch,
   assertUniqueLayerNames,
   type DependencyLayerDef,
-  toLayerArray,
+  type LayerArgs,
+  type LayersIn,
+  layersIn,
 } from '../dependency-layer.js';
 import { expose } from '../io/expose.js';
 import type {
@@ -231,13 +233,10 @@ export class AgentNetworkBuilder<
     return new AgentNetworkBuilder(layers);
   }
 
-  dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
-    ...layers: [D, ...D[]] | [ReadonlyArray<D>]
-  ): AgentNetworkBuilder<TDeps | D> {
-    const normalized = toLayerArray(layers);
-    const allLayers = [...this._dependencyLayers, ...normalized];
+  dependsOn<const L extends LayerArgs>(...layers: L): AgentNetworkBuilder<TDeps | LayersIn<L>> {
+    const allLayers = [...this._dependencyLayers, ...layersIn(layers)];
     assertUniqueLayerNames(allLayers);
-    return new AgentNetworkBuilder<TDeps | D>(allLayers);
+    return new AgentNetworkBuilder<TDeps | LayersIn<L>>(allLayers);
   }
 
   /**
@@ -301,10 +300,12 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
 
   /* ─── Public Static Factory ─── */
 
-  static dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
-    ...layers: [D, ...D[]] | [ReadonlyArray<D>]
-  ): AgentNetworkBuilder<D> {
-    return AgentNetworkBuilder.fromLayers(toLayerArray(layers));
+  /**
+   * The layers the network is started with, for its agents and their tools (see `DependencyLayer`):
+   * `AgentNetwork.dependsOn(Db, Mail).setup(…)`.
+   */
+  static dependsOn<const L extends LayerArgs>(...layers: L): AgentNetworkBuilder<LayersIn<L>> {
+    return AgentNetworkBuilder.fromLayers(layersIn(layers));
   }
 
   static setup(

@@ -119,7 +119,7 @@ export type ProxyExposeContext<
   ) => Promise<boolean>;
   /**
    * Calls `handler` with every event published to the proxy's channel, in its JSON form, until
-   * the app stops, or up to the first event after `signal` aborted. Needs an app (`app.expose`).
+   * the app stops or `signal` aborts. Needs an app (`app.expose`).
    */
   subscribeOutbound: (
     handler: (envelope: Envelope) => void | Promise<void>,
@@ -436,6 +436,15 @@ function isEnvelope(event: UnboundEvent | Envelope): event is Envelope {
   return 'meta' in event && typeof event.meta === 'object' && event.meta != null;
 }
 
+/** Succeeds once `signal` aborts; never without one. */
+const untilAborted = (signal: AbortSignal | undefined): Effect.Effect<undefined> =>
+  Effect.callback((resume) => {
+    const abort = (): void => resume(Effect.succeed(undefined));
+    if (signal?.aborted) return abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    return Effect.sync(() => signal?.removeEventListener('abort', abort));
+  });
+
 async function subscribeOutbound(input: {
   plane?: EventPlane;
   channels: ChannelNameType[];
@@ -457,8 +466,9 @@ async function subscribeOutbound(input: {
         const dequeue = yield* plane.subscribe(channel);
         const close = runStreams(plane).open();
         yield* Effect.addFinalizer(() => Effect.sync(close));
-        while (!signal?.aborted) {
-          const envelope = yield* Effect.promise(() => takeWireEvent(plane, dequeue, true));
+        while (true) {
+          const next = Effect.promise(() => takeWireEvent(plane, dequeue, true));
+          const envelope = yield* Effect.raceFirst(untilAborted(signal), next);
           if (!envelope) return;
           yield* Effect.promise(() => Promise.resolve(input.handler(envelope)));
         }

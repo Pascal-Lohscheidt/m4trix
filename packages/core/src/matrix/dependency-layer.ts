@@ -1,4 +1,5 @@
 import { Brand, Effect, Schema as S } from 'effect';
+import type { ItemArgs, ItemsIn } from './item-args.js';
 import { decodeGiven } from './json-codec.js';
 
 /** Regex: PascalCase (e.g. MyLayerFoo) */
@@ -38,6 +39,7 @@ export type DependencyLayerValue<DepType, ConfigSchema extends S.Constraint> = [
   ? DepType
   : Omit<DepType, 'config'> & ConfigField<ConfigSchema, S.Schema.Type<ConfigSchema>>;
 
+/** What `make` returns. The brand is for types: at run time only a layer with config has it. */
 export type DependencyLayerInstance<
   N extends string,
   DepType,
@@ -69,6 +71,18 @@ export type DependencyLayerDef<N extends string, DepType, ConfigSchema extends S
     value: DependencyLayerMakeInput<DepType, ConfigSchema>,
   ): DependencyLayerInstance<N, DepType, ConfigSchema>;
 };
+
+type AnyLayer = DependencyLayerDef<string, unknown, S.Constraint>;
+
+/** What `dependsOn` takes: `dependsOn(Db, Mail)` or `dependsOn([Db, Mail])`. */
+export type LayerArgs = ItemArgs<AnyLayer>;
+
+/** The layers in the arguments of `dependsOn`, as a union. */
+export type LayersIn<TArgs extends LayerArgs> = ItemsIn<TArgs, AnyLayer>;
+
+/** The layers in the arguments of `dependsOn`, in order. */
+export const layersIn = <TArgs extends LayerArgs>(args: TArgs): ReadonlyArray<LayersIn<TArgs>> =>
+  args.flat() as unknown as ReadonlyArray<LayersIn<TArgs>>;
 
 /** Build layers object type from a tuple of dependency definitions */
 type DependenciesToLayers<T> =
@@ -113,13 +127,16 @@ type DependencyLayerBuilder<
 export const DependencyLayer = {
   /**
    * Declares something agents and tools need from outside (a client, a database): its name
-   * (PascalCase), its type with `.define<T>()`, and `config` for settings checked by a schema when
-   * the layer is made. Without `config`, neither `make()` nor `layers.<Name>` has one.
+   * (PascalCase) and its type with `.define<T>()`. Agents get what `make()` was given, the very
+   * object: a client of an SDK, a function, or a stand-in in a test.
    *
    * ```ts
-   * const Db = DependencyLayer.of({ name: 'Db' }).define<{ query: (sql: string) => Promise<Row[]> }>();
-   * const app = await network.start({ layers: { Db: Db.make({ query }) } });
+   * const Db = DependencyLayer.of({ name: 'Db' }).define<Database>();
+   * const app = await network.start({ layers: { Db: Db.make(new Database(url)) } });
    * ```
+   *
+   * With `config`, a schema, the layer also has settings, checked when it is made. It is then a copy
+   * of the object `make()` was given, with the decoded `config` in it.
    */
   of<const N extends string, ConfigSchema extends S.Constraint = S.Never>(def: {
     name: N;
@@ -136,11 +153,9 @@ export const DependencyLayer = {
       config,
       decodeConfig,
       make(value: object & { config?: unknown }) {
-        const instance = {
-          ...value,
-          ...(def.config && { config: Effect.runSync(decodeConfig(value.config)) }),
-        } as DependencyLayerInstance<N, unknown, ConfigSchema>;
-
+        if (!def.config) return value;
+        assertCopyable(def.name, value);
+        const instance = { ...value, config: Effect.runSync(decodeConfig(value.config)) };
         Object.defineProperty(instance, DependencyLayerInstanceTypeId, {
           value: { name: def.name },
           enumerable: false,
@@ -155,14 +170,25 @@ export const DependencyLayer = {
   },
 };
 
-/** Normalize single or array of layers to readonly array */
-export function toLayerArray<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
-  layers: [D, ...D[]] | [ReadonlyArray<D>],
-): ReadonlyArray<D> {
-  if (layers.length === 1 && Array.isArray(layers[0])) {
-    return layers[0];
+/** Throws when a copy of `value` would lose what it has from its class. */
+function assertCopyable(layer: string, value: object): void {
+  const own = new Set(Object.getOwnPropertyNames(value));
+  let proto = Object.getPrototypeOf(value);
+  // The last prototype is that of all objects.
+  while (proto !== null && Object.getPrototypeOf(proto) !== null) {
+    const lost = Object.getOwnPropertyNames(proto).find(
+      (key) => key !== 'constructor' && !own.has(key),
+    );
+    if (lost !== undefined) {
+      const kind = value.constructor.name;
+      throw new Error(
+        `DependencyLayer "${layer}": a layer with config is a copy of what make() is given, and a ` +
+          `copy of a ${kind} has no "${lost}". Give it an object with what agents need, or leave ` +
+          `out the config: then the layer is the ${kind} itself.`,
+      );
+    }
+    proto = Object.getPrototypeOf(proto);
   }
-  return [...(layers as [D, ...D[]])];
 }
 
 /** Check for duplicate layer names and throw if found */
@@ -233,13 +259,17 @@ export function assertLayersProvided(
     throw new Error(`The network needs its layers: pass { layers } with ${names}`);
   }
 
-  const missing = networkLayers.map((layer) => layer._name).filter((name) => !(name in injected));
+  const missing = networkLayers
+    .map((layer) => layer._name)
+    .filter((name) => injected[name] === undefined);
 
   if (missing.length > 0) {
     throw new Error(`Missing injected layer(s): ${missing.join(', ')}`);
   }
 
   const invalid = networkLayers
+    // One without config is whatever it was made of: nothing tells it from anything else.
+    .filter((layer) => layer.config !== S.Never)
     .map((layer) => layer._name)
     .filter((name) => {
       const value = injected[name];
