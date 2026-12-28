@@ -709,7 +709,9 @@ describe('what holds for a detached run', () => {
     const run = await shop.app.start(order('a'), { contextId });
     const build = await shop.buildOf('a');
     expect(build.contextId).toBe(contextId);
-    await vi.waitFor(() => expect(shop.log()).toContain('rang completed a'));
+    await vi.waitFor(() =>
+      expect(shop.log().slice(-2)).toEqual(['rang completed a', 'run.completed']),
+    );
     expect(shop.log()).toEqual([
       'order a',
       'child.started',
