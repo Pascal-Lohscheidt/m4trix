@@ -8,7 +8,7 @@ A model needs the conversation with every call: what the user wrote, what it ans
 
 <Tip>
 
-A [`LoopAgent`](../guides/loop-agent.md) does all of this by itself, long chats included. Read on when you write an agent of your own that calls a model, or when agents need another kind of state.
+A [`LoopAgent`](../guides/loop-agent.md) does all of this by itself, long chats included. The coding agent in the repository, [`m4trix-code`](https://github.com/Pascal-Lohscheidt/m4trix/tree/main/examples/m4trix-code), is built on it: with `--context-budget 6000` you can watch it write summaries. Read on when you write an agent of your own that calls a model, or when agents need another kind of state.
 
 </Tip>
 
@@ -32,6 +32,7 @@ An agent names the folds it reads, and gets them as `folds`:
 - **`state`** is the schema of the state. You can leave it out, and the type is what `initial()` returns. A fold needs it to be [compacted](#compaction).
 - **Handlers are pure.** No clock, no random numbers, no I/O, and no change to the state they get: return a new one. The cache relies on the same events making the same state.
 - **One handler per event.** A second one for the same event is a type error.
+- **A [run that an agent began](../guides/sub-agents.md#a-run-of-its-own)** has a conversation of its own, and so a state of its own. Its events are not in the fold of the conversation around it. What it ended with is: `.on(ChildRunEnded, (state, { payload }) => …)`, with the event in `payload.result`.
 - **`scope: 'run'`** folds only the events of this run. That is good for progress and limits:
 
 <Snippet file="concepts/context/fold.ts" region="run-scope" title="step-limit.ts" />
