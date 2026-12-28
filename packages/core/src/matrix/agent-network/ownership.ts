@@ -27,8 +27,12 @@ type RunId = Omit<OwnedRun, 'epoch'> & Partial<Pick<OwnedRun, 'epoch'>>;
 /**
  * Gets what other processes have sent to a run of this one: each message once, in their order. Until
  * `done` is called it is not dealt with, and somebody else gets it when this process loses the run.
+ * With `withEnd` that holds until the ledger has the end of the run.
  */
-export type OnMessage = (message: Pick<RunMessage, 'id' | 'body'>, done: () => void) => void;
+export type OnMessage = (
+  message: Pick<RunMessage, 'id' | 'body'>,
+  done: (options?: { readonly withEnd: boolean }) => void,
+) => void;
 
 /**
  * Those runs in the ledger that are of one started app, or of all requests that a network serves
@@ -101,9 +105,13 @@ type Entry = {
   onLost: () => void;
   /** Without it, what was sent to the run waits: one that was taken over does not go on yet. */
   onMessage: OnMessage | undefined;
-  /** The ids of all messages it got, and of those that the ledger is still to forget. */
+  /**
+   * The ids of all messages it got, and of those that the ledger is still to forget: with the next
+   * sign of life, or with the end of the run.
+   */
   readonly got: Set<string>;
   readonly done: Set<string>;
+  readonly doneWithEnd: Set<string>;
   /** It is being closed: that the ledger has it no more says nothing then. */
   isClosing: boolean;
   /** What closes it, for one that is over here already. */
@@ -156,6 +164,7 @@ export function createOwnership(options: OwnershipOptions): Ownership {
       onMessage: undefined,
       got: new Set(),
       done: new Set(),
+      doneWithEnd: new Set(),
       isClosing: false,
       end: undefined,
       ending: undefined,
@@ -244,7 +253,9 @@ export function createOwnership(options: OwnershipOptions): Ownership {
       // The one before may have ended the run.
       if (!entry?.onMessage || !goesOn(entry) || entry.got.has(id)) continue;
       entry.got.add(id);
-      entry.onMessage({ id, body }, () => entry.done.add(id));
+      entry.onMessage({ id, body }, ({ withEnd } = { withEnd: false }) =>
+        (withEnd ? entry.doneWithEnd : entry.done).add(id),
+      );
     }
   };
 
@@ -401,7 +412,11 @@ export function createOwnership(options: OwnershipOptions): Ownership {
         const entry = find(run);
         if (entry) drop(idOf(run), entry);
       };
-      const acknowledge = [...(end?.acknowledge ?? []), ...(entry?.done ?? [])];
+      const acknowledge = [
+        ...(end?.acknowledge ?? []),
+        ...(entry?.done ?? []),
+        ...(entry?.doneWithEnd ?? []),
+      ];
       try {
         const left = await ledger.close(
           run,

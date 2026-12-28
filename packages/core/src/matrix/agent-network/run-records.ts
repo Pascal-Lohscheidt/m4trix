@@ -162,6 +162,8 @@ export type RunRecord = {
   earlier: EarlierRun | undefined;
   /** What processes before this one have done of it; `undefined` for a run that began in this one. */
   resumed: ResumedRun | undefined;
+  /** For such a run: done once its agents have all that came before. */
+  behind: Deferred.Deferred<void> | undefined;
   /** The events that complete the run, on top of the network's `endsOn` (see `RunClaim`). */
   until: ReadonlySet<string> | undefined;
   /** The events that have steered the run and whose answer somebody waits for. */
@@ -326,6 +328,7 @@ const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
   neverBegan: false,
   earlier: undefined,
   resumed: undefined,
+  behind: undefined,
   until: undefined,
   awaiting: new Set(),
   asks: new Map(),

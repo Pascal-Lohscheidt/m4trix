@@ -29,6 +29,10 @@ export type Ask = {
   state: 'open' | 'answered' | 'given-up';
   /** Whether an event answers it, which it has then; unset until its request is on its way. */
   isAnswer?: (candidate: Envelope) => boolean;
+  /** The event it was promised (see `takeAnswer`). */
+  promised?: Envelope | undefined;
+  /** Its asker does not wait any more. */
+  isOver?: boolean;
   /** Its asker is looked after, as that may be waiting for itself (see `watchForAskedBack`). */
   isWatched?: boolean;
 };
@@ -101,13 +105,24 @@ export function takeAnswer(asks: RunAsks, event: Envelope): boolean {
   for (const ask of asks.values()) {
     if (ask.state !== 'open') continue;
     try {
-      if (ask.isAnswer?.(event)) return true;
+      if (!ask.isAnswer?.(event)) continue;
+      ask.promised = event;
+      return true;
     } catch {
       // Its own `where`. Who asked is told of it by the transport, once that has the event.
       hasFailed = true;
     }
   }
   return hasFailed;
+}
+
+/** Takes that back: `event` is not published after all, so the ask waits for another one. */
+export function returnAnswer(asks: RunAsks, event: Envelope): void {
+  for (const ask of asks.values()) {
+    if (ask.promised !== event) continue;
+    ask.promised = undefined;
+    ask.state = ask.isOver ? 'given-up' : 'open';
+  }
 }
 
 type AskInRun = {
@@ -178,6 +193,8 @@ export function askInRun({
     if (matches && ask.state === 'open') ask.state = 'answered';
     return matches;
   };
+  // Whoever has the request may answer it already.
+  if (earlier) ask.isAnswer = isReply;
   /** The answer, when `next` gives the first one to come from now on. */
   const answerOr = (next: Effect.Effect<Envelope>): Effect.Effect<Envelope, AskTimeoutError> => {
     const wait = awaitReplyWithin(next, request.name, timeout);
@@ -209,6 +226,7 @@ export function askInRun({
       Effect.ensuring(
         Effect.suspend(() => {
           if (ask.state === 'open') ask.state = 'given-up';
+          ask.isOver = true;
           return Scope.close(waiting, Exit.void);
         }),
       ),

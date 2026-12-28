@@ -1,7 +1,15 @@
 import { Effect } from 'effect';
+import { InvalidEventError, type ValidationIssue } from '../validation.js';
+import type { AgentNetwork } from './agent-network.js';
+import type { EventMeta } from './agent-network-event.js';
+import { ChannelName } from './channel.js';
+import type { Envelope } from './envelope.js';
+import type { OnMessage } from './ownership.js';
+import { publishIntoRun, replyChannelOf } from './run-control.js';
 import type { RunCancelledPayload } from './run-lifecycle.js';
 import type { RunPlaces } from './run-places.js';
-import type { RunRegistry } from './run-registry.js';
+import type { RunningRun } from './run-registry.js';
+import { isFencedError } from './stores/run-ledger.js';
 
 /**
  * What a process sends to a run that goes on in another one (`RunLedger.send`). The process that has
@@ -11,7 +19,7 @@ import type { RunRegistry } from './run-registry.js';
  * Another version of the app, or of this package, may read it: so change what is here only by adding
  * to it, or with a new `version`.
  */
-export type RunRequest = CancelRequest;
+export type RunRequest = CancelRequest | EventRequest;
 
 /**
  * End the run, or one that waits there. With `interrupted` everything in its conversation, as
@@ -24,44 +32,148 @@ export type CancelRequest = {
   readonly reason: RunCancelledPayload['reason'];
 };
 
+/** Publish an event in the run, whose `eventId` is then the id of the message. */
+export type EventRequest = {
+  readonly version: 1;
+  readonly kind: 'event';
+  readonly name: string;
+  /** Encoded with the schema of the event. */
+  readonly payload: unknown;
+  /** Where it is published. An answer goes to the main channel, if that takes it. */
+  readonly channel?: string;
+  /** What it says of itself, besides whose event it is. */
+  readonly meta: Partial<EventMeta>;
+  /** Only publish it when an `ask` of the run takes it as its answer. The note says so. */
+  readonly isReply: boolean;
+};
+
+/** What became of an answer: noted for the run by its process, or by the one that gave up waiting. */
+export type ReplyNote = {
+  readonly isTaken: boolean;
+  /** Why the event is none that can be published. */
+  readonly issues?: readonly ValidationIssue[];
+};
+
+/** The id of the note about the answer that was sent with the message `id`. */
+export const replyNoteOf = (id: string): string => `reply:${id}`;
+
 export const cancelRequest = (
   runId: string,
   reason: RunCancelledPayload['reason'],
 ): CancelRequest => ({ version: 1, kind: 'cancel', runId, reason });
 
+export const eventRequest = (
+  event: Omit<EventRequest, 'version' | 'kind' | 'isReply'>,
+  isReply: boolean,
+): EventRequest => ({ version: 1, kind: 'event', ...event, isReply });
+
 /** What `body` asks for; `undefined` for what this version does not know, which it leaves alone. */
 export function requestOf(body: unknown): RunRequest | undefined {
   const { version, kind } = (body ?? {}) as Partial<RunRequest>;
-  return version === 1 && kind === 'cancel' ? (body as RunRequest) : undefined;
+  const isKnown = version === 1 && (kind === 'cancel' || kind === 'event');
+  return isKnown ? (body as RunRequest) : undefined;
 }
 
 /** Does what other processes ask of the runs of a plane. */
 export type RunReceiver = {
   /**
-   * `body` was sent to a run of `principalId`. Calls `done` when it need not come again: at once for
-   * what ends the run, as that is acknowledged with its end. Who asks for the end of one that is over
-   * already is told so by the message that is left.
+   * `message` was sent to `running`. Calls `done` when it need not come again. What is done with the
+   * end of the run, or was too late for it, is left: so who sent it is told that it was not heard.
    */
-  readonly receive: (body: unknown, principalId: string | undefined, done: () => void) => void;
+  readonly receive: (
+    message: Parameters<OnMessage>[0],
+    running: RunningRun,
+    done: Parameters<OnMessage>[1],
+  ) => void;
 };
 
 export function createRunReceiver(own: {
-  readonly registry: RunRegistry;
+  readonly network: AgentNetwork;
   readonly places: () => Pick<RunPlaces, 'interrupt'>;
+  /** How long it waits before it tells the store something again. */
+  readonly beatMs: number;
+  readonly logger: { readonly warn: (message: string, details?: Record<string, unknown>) => void };
 }): RunReceiver {
-  const { registry, places } = own;
-  return {
-    receive: (body, principalId, done) => {
-      const request = requestOf(body);
-      if (!request) return;
-      const running = registry.find(request.runId, principalId);
-      if (!running || running.run.outcome()) return;
-      done();
-      if (request.reason === 'interrupted') {
-        places().interrupt({ ...running.meta, principalId });
-      } else {
-        Effect.runFork(running.run.cancel(request.reason));
+  const { network, places, beatMs, logger } = own;
+
+  const cancel = (
+    { runId, reason }: CancelRequest,
+    of: RunningRun,
+    done: Parameters<OnMessage>[1],
+  ): void => {
+    const { principalId } = of;
+    const running = network.getRunRegistry().find(runId, principalId);
+    if (!running || running.run.outcome()) return;
+    // Until the store has the end, whoever goes on with the run has to know that it is to end.
+    done({ withEnd: runId === of.meta.runId });
+    if (reason === 'interrupted') places().interrupt({ ...running.meta, principalId });
+    else Effect.runFork(running.run.cancel(reason));
+  };
+
+  /** Notes what became of an answer, and resolves with what counts: somebody may have given up. */
+  const noteReply = async (
+    { run, place }: RunningRun,
+    id: string,
+    note: ReplyNote,
+  ): Promise<ReplyNote> => {
+    while (place && !run.outcome()) {
+      try {
+        return (await place.note(replyNoteOf(id), note)) as ReplyNote;
+      } catch (error) {
+        if (isFencedError(error)) break;
       }
+      await new Promise<void>((resolve) => setTimeout(resolve, beatMs));
+    }
+    return { isTaken: false };
+  };
+
+  const publish = async (
+    id: string,
+    request: EventRequest,
+    running: RunningRun,
+    done: () => void,
+  ): Promise<void> => {
+    const { name, payload, channel, meta, isReply } = request;
+    const { run } = running;
+    /** Whether an `ask` waits for it, and whoever sent it still wants it to have it. */
+    const isWanted = async (event: Envelope): Promise<boolean> => {
+      if (!run.takeAnswer(event)) {
+        // A process before this one may have said that it is taken, and that counts.
+        return (await noteReply(running, id, { isTaken: false })).isTaken;
+      }
+      const { isTaken } = await noteReply(running, id, { isTaken: true });
+      if (!isTaken) run.returnAnswer(event);
+      return isTaken;
+    };
+    try {
+      const isPublished = await publishIntoRun(
+        running,
+        isReply || channel === undefined ? replyChannelOf(network, name) : ChannelName(channel),
+        { name, payload },
+        { ...meta, eventId: id },
+        { isWire: true, ...(isReply && { isWanted }) },
+      );
+      if (isPublished || !isReply) done();
+    } catch (error) {
+      if (!isReply) {
+        logger.warn(`[m4trix] refused ${name}, which another process has sent: ${String(error)}`, {
+          event: name,
+          runId: running.meta.runId,
+        });
+        done();
+        return;
+      }
+      const issues =
+        error instanceof InvalidEventError ? error.issues : [{ path: '', message: String(error) }];
+      await noteReply(running, id, { isTaken: false, issues });
+    }
+  };
+
+  return {
+    receive: ({ id, body }, running, done) => {
+      const request = requestOf(body);
+      if (request?.kind === 'cancel') cancel(request, running, done);
+      if (request?.kind === 'event') void publish(id, request, running, done);
     },
   };
 }

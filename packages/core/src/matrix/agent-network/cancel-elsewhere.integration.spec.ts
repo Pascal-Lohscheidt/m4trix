@@ -3,6 +3,7 @@ import { FetchEndpoint } from '../io/adapters/fetch-endpoint.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
 import {
   BEAT,
+  changeRuns,
   contextId,
   key,
   SECOND,
@@ -161,21 +162,19 @@ describe('a run whose process says nothing', () => {
 
   it('is not waited for longer when the store says nothing either', async () => {
     let isDown = false;
-    const { other, one, run } = await twoProcesses((store) => ({
-      ...store,
-      runs: {
-        ...(store.runs as NonNullable<typeof store.runs>),
+    const { other, one, run } = await twoProcesses(
+      changeRuns((runs) => ({
         get: async (...args) => {
           if (isDown) throw new Error('down');
-          return (store.runs as NonNullable<typeof store.runs>).get(...args);
+          return runs.get(...args);
         },
         send: async (...args) => {
-          const isSent = await (store.runs as NonNullable<typeof store.runs>).send(...args);
+          const isSent = await runs.send(...args);
           isDown = true;
           return isSent;
         },
-      },
-    }));
+      })),
+    );
     const cancelled = other.app.cancel(run.runId);
     expect(await timeOf(cancelled)).toBeLessThanOrEqual(3 * BEAT + 100);
     expect(await cancelled).toBe(true);
@@ -185,15 +184,13 @@ describe('a run whose process says nothing', () => {
   });
 
   it('is not said to be cancelled when the store does not take that', async () => {
-    const { other, run, one } = await twoProcesses((store) => ({
-      ...store,
-      runs: {
-        ...(store.runs as NonNullable<typeof store.runs>),
+    const { other, run, one } = await twoProcesses(
+      changeRuns(() => ({
         send: async () => {
           throw new Error('down');
         },
-      },
-    }));
+      })),
+    );
     await expect(soon(other.app.cancel(run.runId))).rejects.toThrow('down');
     one.release('a');
     expect((await run.outcome()).status).toBe('completed');
@@ -241,16 +238,14 @@ describe('a run that interrupts those of another process', () => {
 
   it('asks again when the store has not taken that', async () => {
     let failures = 2;
-    const { other, run } = await twoProcesses((store) => ({
-      ...store,
-      runs: {
-        ...(store.runs as NonNullable<typeof store.runs>),
+    const { other, run } = await twoProcesses(
+      changeRuns((runs) => ({
         send: async (...args) => {
           if (failures-- > 0) throw new Error('down');
-          return (store.runs as NonNullable<typeof store.runs>).send(...args);
+          return runs.send(...args);
         },
-      },
-    }));
+      })),
+    );
     const next = await other.app.start(say('b'), { contextId, whenBusy: 'interrupt' });
     other.releaseAll();
     expect((await soon(next.outcome())).status).toBe('completed');

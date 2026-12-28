@@ -1,5 +1,5 @@
-import { Result, type Schema as S } from 'effect';
-import { decodeJson } from '../json-codec.js';
+import { Redacted, Result, type Schema as S } from 'effect';
+import { decodeJson, redactedIn } from '../json-codec.js';
 import {
   acceptJson,
   acceptValue,
@@ -53,6 +53,12 @@ export type EventPayloads = {
   readonly accept: (envelope: Envelope) => AcceptedPublish;
   /** See `acceptWire`. */
   readonly acceptWire: (envelope: Envelope) => AcceptedPublish;
+  /**
+   * The payload of `envelope` for another process of the network, which accepts it with `acceptWire`.
+   * With `isWire` it has that form, and is only checked. Fails for what `accept` fails for, and for a
+   * payload with a secret (`S.Redacted`), as it goes through the store.
+   */
+  readonly toSend: (envelope: Envelope, isWire?: boolean) => StoredPayload;
   /** Gives `copy`, a stamped copy of `envelope`, the payload prepared for it. */
   readonly sharePrepared: (envelope: Envelope, copy: Envelope) => void;
   /**
@@ -83,6 +89,9 @@ export type EventPayloads = {
   readonly whereUnreadable: (event: Envelope) => string;
 };
 
+/** A payload in the form in which the store has it, or why it has none. */
+export type StoredPayload = Result.Result<unknown, InvalidEventError | NonJsonPayloadError>;
+
 /** An event from outside as it is published, or why it is refused (see `acceptPublish`). */
 export type AcceptedPublish = Result.Result<Envelope, InvalidEventError | NonJsonPayloadError>;
 
@@ -112,6 +121,23 @@ export function createEventPayloads(
    */
   const acceptedEnvelopes = new WeakMap<Envelope, Envelope>();
 
+  /** The form in which the store has `payload`, a value of the type of the event `name`. */
+  const storedFormFor = (name: string, payload: unknown): StoredPayload => {
+    const schema = schemaOf(name);
+    const stored = readNested(() =>
+      schema
+        ? Result.mapError(storedPayloadOf(schema, payload), (error) =>
+            error instanceof NotJsonCompatibleError ? error : toValidationIssues(error),
+          )
+        : storedJsonOf(payload),
+    );
+    return Result.mapError(stored, (error) =>
+      error instanceof NotJsonCompatibleError
+        ? new NonJsonPayloadError(name, error.path, error.what)
+        : new InvalidEventError(name, error),
+    );
+  };
+
   /** `envelope` as it is published with `payload`, a value of its schema's type. */
   const acceptAs = (envelope: Envelope, payload: unknown): AcceptedPublish => {
     // Only the runtime says which agent emitted an event, and for which tool: a claim from outside is
@@ -120,22 +146,8 @@ export function createEventPayloads(
     const accepted = { ...envelope, meta, payload };
     // Transient events are never stored.
     if (!isTransient(envelope.name)) {
-      const schema = schemaOf(envelope.name);
-      const stored = readNested(() =>
-        schema
-          ? Result.mapError(storedPayloadOf(schema, payload), (error) =>
-              error instanceof NotJsonCompatibleError ? error : toValidationIssues(error),
-            )
-          : storedJsonOf(payload),
-      );
-      if (Result.isFailure(stored)) {
-        const error = stored.failure;
-        return Result.fail(
-          error instanceof NotJsonCompatibleError
-            ? new NonJsonPayloadError(envelope.name, error.path, error.what)
-            : new InvalidEventError(envelope.name, error),
-        );
-      }
+      const stored = storedFormFor(envelope.name, payload);
+      if (Result.isFailure(stored)) return Result.fail(stored.failure);
       preparedPayloads.set(accepted, stored.success);
     }
     acceptedEnvelopes.set(envelope, accepted);
@@ -187,6 +199,20 @@ export function createEventPayloads(
     },
 
     acceptWire: (envelope) => acceptWith(envelope, acceptJson),
+
+    toSend: (envelope, isWire = false) => {
+      const { name } = envelope;
+      const schema = schemaOf(name);
+      return Result.flatMap(
+        acceptWith(envelope, isWire ? acceptJson : acceptValue),
+        ({ payload }): StoredPayload => {
+          const secret = schema ? redactedIn(schema) : redactedInValue(payload);
+          return secret
+            ? Result.fail(new InvalidEventError(name, [{ ...secret, message: SECRET_ELSEWHERE }]))
+            : storedFormFor(name, payload);
+        },
+      );
+    },
 
     sharePrepared: (envelope, copy) => {
       if (preparedPayloads.has(envelope)) {
@@ -250,6 +276,19 @@ function eventSchemasOf(network: AgentNetwork): Map<string, S.Constraint> {
     if (!schemas.has(def.name)) schemas.set(def.name, def.payload);
   }
   return schemas;
+}
+
+const SECRET_ELSEWHERE =
+  'a secret (S.Redacted) only gets to a run in this process: for another one the store would keep it';
+
+/** Where `payload`, which is JSON-compatible, holds a Redacted value. */
+function redactedInValue(payload: unknown): { readonly path: string } | undefined {
+  let found: { readonly path: string } | undefined;
+  JSON.stringify(payload, function (this: Record<string, unknown>, key, json) {
+    if (Redacted.isRedacted(this[key])) found ??= { path: key };
+    return json;
+  });
+  return found;
 }
 
 /** The issue of an emit whose (encoded) payload is not JSON-compatible. */

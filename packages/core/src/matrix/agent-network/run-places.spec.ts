@@ -128,6 +128,8 @@ function createPlaces(
       listen: () => () => {},
       writing: () => undefined,
       takeAnswer: () => false,
+      returnAnswer: () => {},
+      behind: () => undefined,
       hold: () => () => {},
       awaitAnswer: () => () => {},
       supervise: () => Effect.void,

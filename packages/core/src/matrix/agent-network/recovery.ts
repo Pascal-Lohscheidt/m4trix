@@ -7,6 +7,7 @@ import { noopRunTraceScope } from '../tracing/network-tracer.js';
 import { mergeUsage, type RunUsage } from '../usage.js';
 import { AT_ONCE, endOfRun } from './abandoned-runs.js';
 import type { AgentNetwork } from './agent-network.js';
+import { isQuestion } from './agent-network-event.js';
 import { ConfiguredChannel } from './channel.js';
 import { recallAnswer } from './child-answer.js';
 import {
@@ -553,9 +554,14 @@ export function createRecovery(own: {
       for (const agentId of [...(data.agents ?? []), ...work.agentIds]) {
         if (!internals.agentOf(agentId)) agents.add(agentId);
       }
+      const questions = new Set(
+        work.log.filter(({ meta }) => isQuestion(meta)).map(({ meta }) => meta.eventId),
+      );
       for (const event of work.log) {
-        const { name } = event;
-        const isKnown = internals.payloads.isKnown(name) || isReservedEventName(name);
+        const { name, meta } = event;
+        // What only an `ask` knows is an answer from outside.
+        const isAnswer = meta.agent === undefined && questions.has(meta.correlationId);
+        const isKnown = internals.payloads.isKnown(name) || isReservedEventName(name) || isAnswer;
         if (!isKnown && internals.listenersOf(event).length === 0) events.add(name);
       }
     }

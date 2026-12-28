@@ -30,6 +30,8 @@ function runOn(plane = newPlane(), runId = 'r', principalId?: string): RunningRu
     listen: () => () => {},
     writing: () => undefined,
     takeAnswer: () => false,
+    returnAnswer: () => {},
+    behind: () => undefined,
     hold: () => () => {},
     endAtStart: () => {},
     awaitAnswer: () => () => {},

@@ -128,13 +128,18 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    * Answers an agent's `ask` from outside: `to` is the `meta` of the event it asked with, as a
    * client got it over its stream. Resolves `true` when an `ask` that still waited took `event` as
    * its answer; it is published into that run like any other then. Else `false`, and nothing is
-   * published: the ask has its answer or was given up, the run is not going on in this process or
-   * belongs to somebody else, or `to` is no such `meta` (never told apart). Rejects, publishing
-   * nothing, with `InvalidEventError` for an event that does not match its schema.
+   * published: the ask has its answer or was given up, the run is over or belongs to somebody else,
+   * or `to` is no such `meta` (never told apart). Rejects, publishing nothing, with
+   * `InvalidEventError` for an event that does not match its schema.
    *
    * ```ts
    * await app.reply(request.meta, ApprovalGiven.make({ approved: true }), { principal });
    * ```
+   *
+   * With a store that several processes share, the run may go on in another one: that gets the answer
+   * within two seconds. When it says nothing for six seconds, `reply` resolves with `false`, and the
+   * answer is not taken later either: send it again. A payload with a secret (`S.Redacted`) is
+   * refused then, as the store would keep it. Rejects when the store does not answer.
    */
   reply(to: ReplyTarget, event: UnboundEvent, options?: ActingPrincipal): Promise<boolean>;
   /**
@@ -388,7 +393,7 @@ export function startNetwork<TDeps extends LayerDef>(
         });
         return 'started' in run ? run.started : answerOf(run.first, until, 'app.run', signal);
       },
-      reply: (to, event, replyOptions) => replyToRun(anyNetwork, to, event, replyOptions),
+      reply: (to, event, replyOptions) => replyToRun(anyNetwork, to, event, replyOptions, plane),
       cancel: (runId, cancelOptions) => cancelRunningRun(anyNetwork, runId, cancelOptions, plane),
       deleteConversation: (scope) => deleteConversation(anyNetwork, scope),
       expose: (consumer: ProxyConsumer<TDeps>) =>

@@ -156,6 +156,12 @@ export type RunPlace = {
    * store takes it. Resolves after the first time, and never rejects.
    */
   readonly abandon: () => Promise<void>;
+  /**
+   * Keeps a fact about the run in the ledger. Resolves with what that has under `id`: the first one
+   * counts, whichever process it came from. Rejects with `RunFencedError` when this one does not have
+   * the run any more.
+   */
+  readonly note: (id: string, value: unknown) => Promise<unknown>;
   /** Resolves once the ledger has the end of the run, if others have to know of it. */
   readonly settled: () => Promise<void>;
   /**
@@ -234,8 +240,11 @@ export type RunPlaces = {
     run: RunMeta & Conversation & { readonly takenId?: string | undefined },
     app: AskingApp,
   ) => RunElsewhere;
-  /** The run if it goes on in another process. That may be over by the time that this resolves. */
-  readonly reach: (run: RunNamed, app: AskingApp) => Promise<RunElsewhere | undefined>;
+  /**
+   * The run if it goes on in another process, which may be over by the time that this resolves.
+   * `undefined` at once when no other process has the store.
+   */
+  readonly reach: (run: RunNamed, app: AskingApp) => Promise<RunElsewhere | undefined> | undefined;
   /** For tests: how many runs are open, and how many are in line. */
   readonly inspect: () => Promise<{ readonly open: number; readonly inLine: number }>;
 };
@@ -885,6 +894,10 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         goOnWith(key);
       },
 
+      note: async (id, value) => {
+        if (!isOpen || !ref) throw new RunFencedError(runId);
+        return ledger.note(ref, id, value);
+      },
       settled: () => ownership.settled(ref ?? self),
       isDeleted: async () => (await ledger.get(key, runId)) === undefined,
       lose: () => {
@@ -957,6 +970,22 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       isStopped,
     });
 
+  const reach = async (
+    { runId, contextId, principalId }: RunNamed,
+    app: AskingApp,
+  ): Promise<RunElsewhere | undefined> => {
+    const { namespace } = storeKeyOf({ contextId: '', principalId });
+    const key = { namespace, ...(contextId !== undefined && { contextId }) };
+    const record = await ledger.get(key, runId);
+    // Another network that shares the store has runs of its own.
+    if (!record?.open || record.group !== group()) return undefined;
+    const { contextId: found } = record.key;
+    return elsewhere(
+      { runId, contextId: found, ...(principalId !== undefined && { principalId }) },
+      app,
+    );
+  };
+
   return {
     claim,
     abandoned,
@@ -1000,22 +1029,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       return ofApp;
     },
     elsewhere,
-    reach: async ({ runId, contextId, principalId }, app) => {
-      // Nobody else has the store.
-      if (!ledger.durable) return undefined;
-      const { namespace } = storeKeyOf({ contextId: '', principalId });
-      const record = await ledger.get(
-        { namespace, ...(contextId !== undefined && { contextId }) },
-        runId,
-      );
-      // Another network that shares the store has runs of its own.
-      if (!record?.open || record.group !== group()) return undefined;
-      const { contextId: found } = record.key;
-      return elsewhere(
-        { runId, contextId: found, ...(principalId !== undefined && { principalId }) },
-        app,
-      );
-    },
+    reach: (run, app) => (ledger.durable ? reach(run, app) : undefined),
     inspect: async () => ({
       open: (await Promise.all([...ownerships].map(({ count }) => count()))).reduce(
         (sum, count) => sum + count,

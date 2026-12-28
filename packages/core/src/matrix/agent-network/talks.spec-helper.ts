@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, vi } from 'vitest';
 import type { AgentNetworkSetupOptions } from './agent-network.js';
 import { FAKED, letTimePass } from './fake-clock.spec-helper.js';
-import type { RunningNetwork } from './running-network.js';
+import type { NetworkStartOptions, RunningNetwork } from './running-network.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import type { RunLedger } from './stores/run-ledger.js';
@@ -39,6 +39,14 @@ export async function timeOf(done: Promise<unknown>): Promise<number> {
   return Date.now() - since;
 }
 
+/** A store whose ledger does what `change` makes of it. */
+export const changeRuns =
+  (change: (runs: RunLedger) => Partial<RunLedger>) =>
+  (store: AgentNetworkStore): AgentNetworkStore => {
+    const runs = store.runs as RunLedger;
+    return { ...store, runs: { ...runs, ...change(runs) } };
+  };
+
 /** A store that several processes share, with a clock of its own. */
 export function shareStore(wrap: (store: AgentNetworkStore) => AgentNetworkStore = (it) => it) {
   let ahead = 0;
@@ -61,10 +69,17 @@ export function shareStore(wrap: (store: AgentNetworkStore) => AgentNetworkStore
 /** A process: the network of `createTalk`, started, on the store that it shares with others. */
 export async function startTalk(
   { store }: { readonly store: AgentNetworkStore },
-  { setup, ...options }: TalkOptions & { readonly setup?: AgentNetworkSetupOptions } = {},
+  {
+    setup,
+    start,
+    ...options
+  }: TalkOptions & {
+    readonly setup?: AgentNetworkSetupOptions;
+    readonly start?: NetworkStartOptions;
+  } = {},
 ) {
   const talk = createTalk({ ...options, setup: { store, name: 'support', ...setup } });
-  const app: RunningNetwork = await talk.network.start();
+  const app: RunningNetwork = await talk.network.start(start);
   let stopping: Promise<void> | undefined;
   const stop = (): Promise<void> => {
     stopping ??= app.stop();

@@ -948,7 +948,7 @@ export function createInteractiveStream<
     authorize: (req) => authorize(req, beginsNothing),
     cancel: (runId, cancelOptions) =>
       cancelRunningRun(anyNetwork, runId, cancelOptions, app?.plane),
-    reply: (to, event, replyOptions) => replyToRun(anyNetwork, to, event, replyOptions),
+    reply: (to, event, replyOptions) => replyToRun(anyNetwork, to, event, replyOptions, app?.plane),
     createStream: createStream as StreamFactory,
     ...(startsRuns && { startRun }),
     createConversationStream: conversationStreams({

@@ -20,6 +20,8 @@ import {
   findRunning,
   publishIntoRun,
   type ReplyTarget,
+  reachRun,
+  toSend,
 } from '../agent-network/run-control.js';
 import {
   isReservedEventName,
@@ -253,12 +255,14 @@ export type InteractiveProxyHandle = ExposedAPI & {
   /** The app's plane, on a handle of `app.expose()`. */
   readonly plane?: EventPlane;
   /**
-   * Publishes an event from outside: into the run `meta.runId` names, when it is going on in this
-   * process, else (on an app only) as the first event of that run, which it begins as `app.start`
-   * would, with the limits, timeouts and tracer the handle was given. The payload is a value, as
-   * `Event.make` and `makeBound` hold it; make an event of JSON with `Event.fromJson`. Resolves
-   * `false` when nobody took it (the run is over, or belongs to another principal); rejects with
-   * `InvalidEventError`, `ReservedEventNameError` or `NonJsonPayloadError`, publishing nothing.
+   * Publishes an event from outside: into the run `meta.runId` names, when it is going on, else (on
+   * an app only) as the first event of that run, which it begins as `app.start` would, with the
+   * limits, timeouts and tracer the handle was given. The payload is a value, as `Event.make` and
+   * `makeBound` hold it; make an event of JSON with `Event.fromJson`. Resolves `false` when nobody
+   * took it (the run is over, or belongs to another principal); rejects with `InvalidEventError`,
+   * `ReservedEventNameError` or `NonJsonPayloadError`, publishing nothing. For a run in another
+   * process it resolves with `true` once the store has the event: that process publishes it within
+   * two seconds, unless the run ends before that.
    * When another run is going on in the conversation, a run it begins waits for that, and so does
    * this call; or it rejects with `ConversationBusyError` (see `whenBusy`).
    */
@@ -267,10 +271,10 @@ export type InteractiveProxyHandle = ExposedAPI & {
   /**
    * Answers an agent's `ask`: `to` is the `meta` of the event it asked with, as the client got it
    * over its stream. Resolves `true` when an `ask` that still waited took it as its answer. Else
-   * `false`, and nothing is published: it has an answer or was given up, the run is not going on in
-   * this process or belongs to somebody else, or `to` says nothing of the kind. Rejects with
-   * `InvalidEventError` for an event that does not match its schema. A server-side call: you vouch
-   * for `principal`.
+   * `false`, and nothing is published: it has an answer or was given up, the run is over or belongs
+   * to somebody else, or `to` says nothing of the kind. Rejects with `InvalidEventError` for an event
+   * that does not match its schema. The run may go on in another process (see `app.reply`). A
+   * server-side call: you vouch for `principal`.
    */
   reply?(to: ReplyTarget, event: UnboundEvent, options?: ActingPrincipal): Promise<boolean>;
 };
@@ -533,7 +537,14 @@ async function publishAsPrincipal(input: {
   }
   if (runId !== undefined) {
     const running = findRunning(network, { runId, contextId }, principal?.id);
-    if (running) return publishIntoRun(running, channel, event, meta, { accept });
+    if (running) return publishIntoRun(running, channel, event, meta, { isWire: isFromOutside });
+    const found = reachRun(network, plane, { runId, contextId, principalId: principal?.id });
+    // Not waited for without need: what is published into a run comes after what begins it.
+    const elsewhere = found && (await found);
+    if (elsewhere) {
+      const sent = toSend(network, plane, event, elsewhere, isFromOutside);
+      if (await elsewhere.publish({ ...sent, channel, meta })) return true;
+    }
   }
   if (!plane) return false;
   if (isFromOutside) {

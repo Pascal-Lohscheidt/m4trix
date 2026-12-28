@@ -129,7 +129,8 @@ export function createAbandonedRuns(options: {
     const requests = new Map<string, CancelRequest & { readonly id: string }>();
     for (const { run, id, body } of await ownership.sentTo(records)) {
       const request = requestOf(body);
-      if (request?.runId !== run.runId || requests.has(run.runId)) continue;
+      if (request?.kind !== 'cancel' || request.runId !== run.runId) continue;
+      if (requests.has(run.runId)) continue;
       requests.set(run.runId, { ...request, id });
     }
     const cancels: Map<string, Cancel> = new Map();

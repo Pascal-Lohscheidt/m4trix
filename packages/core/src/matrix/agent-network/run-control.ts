@@ -4,8 +4,9 @@ import type { AgentNetwork } from './agent-network.js';
 import type { EventMeta } from './agent-network-event.js';
 import { type ChannelName, channelAcceptsEvent } from './channel.js';
 import type { Envelope } from './envelope.js';
+import { createEventPayloads } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
-import { acceptPublish, internalsOf } from './plane-internals.js';
+import { acceptPublish, acceptWire, internalsOf } from './plane-internals.js';
 import { cancelWherever } from './run-handle.js';
 import { isReservedEventName, ReservedEventNameError } from './run-lifecycle.js';
 import type { RunNamed } from './run-places.js';
@@ -42,14 +43,15 @@ export type ActingPrincipal = {
 };
 
 /**
- * A run that goes on in another process. `plane`: that of the app which asks, if there is one: what
- * is to be done for the runs of a process that is gone is done there.
+ * @internal A run that goes on in another process; `undefined` at once when there is no other one.
+ * `plane`: that of the app which asks, if there is one: what is to be done for the runs of a process
+ * that is gone is done there.
  */
-const reachRun = (
+export const reachRun = (
   network: AgentNetwork,
   plane: EventPlane | undefined,
   run: RunNamed,
-): Promise<RunElsewhere | undefined> =>
+): Promise<RunElsewhere | undefined> | undefined =>
   plane
     ? internalsOf(plane).reach(run)
     : network.getRunPlaces().reach(run, { isStopped: () => false });
@@ -86,37 +88,75 @@ export function findRunning(
 
 /**
  * @internal Publishes `event` to `channel` (without one, only to who waits for it) in the run, with
- * `meta` on top of the run's own. `accept` says what form its payload has (see `acceptPublish`,
- * `acceptWire`). Rejects, publishing nothing, for an event that is refused (see `PublishError`).
- * `false` when the run did not take it, or `isWanted` says that nobody waits for it: it is not
- * published then.
+ * `meta` on top of the run's own. With `isWire` its payload is JSON, not a value (see `acceptWire`).
+ * Rejects, publishing nothing, for an event that is refused (see `PublishError`). `false` when the run
+ * did not take it, or `isWanted` says that nobody waits for it: it is not published then.
  */
 export async function publishIntoRun(
-  { plane, meta: runMeta, principalId }: RunningRun,
+  { plane, run, meta: runMeta, principalId }: RunningRun,
   channel: ChannelName | undefined,
   event: Pick<Envelope, 'name' | 'payload'>,
   meta: Partial<EventMeta>,
   {
-    accept = acceptPublish,
+    isWire = false,
     isWanted = () => true,
   }: {
-    readonly accept?: typeof acceptPublish;
-    readonly isWanted?: (event: Envelope) => boolean;
+    readonly isWire?: boolean;
+    readonly isWanted?: (event: Envelope) => boolean | Promise<boolean>;
   } = {},
 ): Promise<boolean> {
   if (isReservedEventName(event.name)) throw new ReservedEventNameError(event.name);
-  const accepted = accept(plane, {
+  const accepted = (isWire ? acceptWire : acceptPublish)(plane, {
     name: event.name,
     meta: { ...meta, ...runMeta, ...(principalId !== undefined && { principalId }) },
     payload: event.payload,
   });
   if (Result.isFailure(accepted)) throw accepted.failure;
-  if (!isWanted(accepted.success)) return false;
+  const behind = run.behind();
+  if (behind) await behind;
+  const wanted = isWanted(accepted.success);
+  // At once, when that is known.
+  if (!(typeof wanted === 'boolean' ? wanted : await wanted)) return false;
   return Effect.runPromise(
     channel === undefined
       ? plane.publishToChannels([], accepted.success)
       : plane.publish(channel, accepted.success),
   );
+}
+
+/**
+ * @internal `event` as it is sent to a run in another process. With `isWire` its payload is JSON, not
+ * a value. Throws for an event that is refused, like `publishIntoRun`, as far as this process knows
+ * what it looks like.
+ */
+export function toSend(
+  network: AgentNetwork,
+  plane: EventPlane | undefined,
+  { name, payload }: Pick<Envelope, 'name' | 'payload'>,
+  { meta }: Pick<RunElsewhere, 'meta'>,
+  isWire = false,
+): Pick<Envelope, 'name' | 'payload'> {
+  if (isReservedEventName(name)) throw new ReservedEventNameError(name);
+  const payloads = plane
+    ? internalsOf(plane).payloads
+    : createEventPayloads(network, (name) => isTransientIn(network, name));
+  const sent = payloads.toSend({ name, payload, meta }, isWire);
+  if (Result.isFailure(sent)) throw sent.failure;
+  return { name, payload: sent.success };
+}
+
+const isTransientIn = (network: AgentNetwork, name: string): boolean =>
+  [...network.getAgentRegistrations().values()].some(({ agent }) =>
+    agent.getTransientEvents?.().includes(name),
+  );
+
+/**
+ * @internal Where the answer `event` to an `ask` is published. The agent that asks gets it whether or
+ * not the main channel takes it.
+ */
+export function replyChannelOf(network: AgentNetwork, event: string): ChannelName | undefined {
+  const main = network.getMainChannel();
+  return main && channelAcceptsEvent(main, event) ? main.name : undefined;
 }
 
 const stringOf = (value: unknown): string | undefined =>
@@ -125,30 +165,30 @@ const stringOf = (value: unknown): string | undefined =>
 /** @internal See `RunningNetwork.reply`. */
 export async function replyToRun(
   network: AgentNetwork,
-  to: ReplyTarget,
+  target: ReplyTarget,
   event: UnboundEvent,
   { principal }: ActingPrincipal = {},
+  plane?: EventPlane,
 ): Promise<boolean> {
   if (principal !== undefined) assertPrincipal(principal, 'reply');
   // Often what a client sent back: taken for what it says only as far as it is a string.
-  const said: Partial<Record<keyof ReplyTarget, unknown>> = to ?? {};
+  const said: Partial<Record<keyof ReplyTarget, unknown>> = target ?? {};
   const runId = stringOf(said.runId);
   const contextId = stringOf(said.contextId);
   const correlationId = stringOf(said.correlationId);
   const causationId = stringOf(said.eventId);
-  const running =
-    runId === undefined ? undefined : findRunning(network, { runId, contextId }, principal?.id);
-  if (!running) return false;
-  const main = network.getMainChannel();
-  return publishIntoRun(
-    running,
-    // The agent that asks gets its answer whether or not the main channel takes the event.
-    main && channelAcceptsEvent(main, event.name) ? main.name : undefined,
-    event,
-    {
-      ...(correlationId !== undefined && { correlationId }),
-      ...(causationId !== undefined && { causationId }),
-    },
-    { isWanted: running.run.takeAnswer },
-  );
+  if (runId === undefined) return false;
+  const principalId = principal?.id;
+  const meta = {
+    ...(correlationId !== undefined && { correlationId }),
+    ...(causationId !== undefined && { causationId }),
+  };
+  const running = findRunning(network, { runId, contextId }, principalId);
+  if (running) {
+    const { takeAnswer } = running.run;
+    const channel = replyChannelOf(network, event.name);
+    return publishIntoRun(running, channel, event, meta, { isWanted: takeAnswer });
+  }
+  const elsewhere = await reachRun(network, plane, { runId, contextId, principalId });
+  return elsewhere ? elsewhere.reply({ ...toSend(network, plane, event, elsewhere), meta }) : false;
 }

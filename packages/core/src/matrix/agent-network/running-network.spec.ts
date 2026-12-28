@@ -21,6 +21,7 @@ import { ReservedEventNameError, RunLifecycleEvent, type RunOutcome } from './ru
 import { TRANSIENT_EVENTS_HELD } from './run-log.js';
 import type { RunHandle } from './run-options.js';
 import type { NetworkStartOptions, RunningNetwork } from './running-network.js';
+import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
@@ -67,18 +68,32 @@ const worker = Agent.of('worker')
 /** Where the store keeps a conversation without a principal. */
 const anonymous = (contextId: string) => ({ namespace: 'anonymous', contextId });
 
-const createNetwork = (options?: AgentNetworkSetupOptions) =>
+const createNetwork = (options?: AgentNetworkSetupOptions): AgentNetwork =>
   AgentNetwork.setup(({ mainChannel, registerAgent }) => {
     registerAgent(worker).subscribe(mainChannel).publishTo(mainChannel);
   }, options);
 
+/** Makes a network of one agent that begins with `asked` and does what `logic` says. */
+const createBuyer =
+  (logic: Parameters<typeof buyer.logic>[0]) =>
+  (options: AgentNetworkSetupOptions): AgentNetwork =>
+    AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+      registerAgent(buyer.logic(logic)).subscribe(mainChannel).publishTo(mainChannel);
+    }, options);
+const buyer = Agent.of('buyer').listensTo([Asked]).emits([ApprovalAsked, Answered]);
+
+type AppOptions = {
+  readonly store?: AgentNetworkStore;
+  readonly create?: (options: AgentNetworkSetupOptions) => AgentNetwork;
+};
+
 /** Runs `use` with a started network, and stops it whatever happens. */
 async function withApp<A>(
   use: (app: RunningNetwork, network: AgentNetwork) => Promise<A>,
-  options: AgentNetworkSetupOptions & { start?: NetworkStartOptions } = {},
+  options: AgentNetworkSetupOptions & AppOptions & { start?: NetworkStartOptions } = {},
 ): Promise<A> {
-  const { start, ...setup } = options;
-  const network = createNetwork(setup);
+  const { start, create = createNetwork, ...setup } = options;
+  const network = create({ name: 'office', ...setup });
   const app = await network.start(start);
   try {
     return await use(app, network);
@@ -86,6 +101,33 @@ async function withApp<A>(
     await app.stop();
   }
 }
+
+/**
+ * The same with a second process on the store of the first one: that is asked to `cancel` and to
+ * `reply`, and does not have the runs.
+ */
+async function withAppElsewhere<A>(
+  use: (app: RunningNetwork) => Promise<A>,
+  {
+    create = createNetwork,
+    store = createInMemoryNetworkStore({ durable: true }),
+  }: AppOptions = {},
+): Promise<A> {
+  // Every 400 ms it gets what others have sent to its runs.
+  const options = { name: 'office', store, lease: '2 seconds' } as const;
+  const app = await create(options).start();
+  const { cancel, reply, stop } = await create(options).start();
+  try {
+    return await use({ ...app, cancel, reply });
+  } finally {
+    await Promise.all([app.stop(), stop()]);
+  }
+}
+
+const ASKED = [
+  ['the process of the run', withApp],
+  ['another process', withAppElsewhere],
+] as const;
 
 async function collect<E>(events: AsyncIterable<E>): Promise<E[]> {
   const all: E[] = [];
@@ -677,7 +719,7 @@ describe('run.events', () => {
   });
 });
 
-describe('app.reply', () => {
+describe.each(ASKED)('app.reply of %s', (_where, withApp) => {
   const eve = { id: 'eve' };
 
   test('answers the ask of an agent with the meta its request was read with', async () => {
@@ -742,45 +784,27 @@ describe('app.reply', () => {
 
   test('an answer nothing declares is known from the ask: checked, stored and streamed by its schema', async () => {
     const Paid = AgentNetworkEvent.of('paid', S.Struct({ at: S.Date }));
-    const KeyGiven = AgentNetworkEvent.of('key-given', S.Struct({ key: S.Redacted(S.String) }), {
-      transient: true,
+    const store = createInMemoryNetworkStore({ durable: true });
+    const create = createBuyer(async ({ ask: askFor, emit }) => {
+      const paid = await askFor(ApprovalAsked.make({ what: 'pay' }), Paid);
+      emit(Answered.make({ text: 'paid', at: paid.at }));
     });
-    const buyer = Agent.of('buyer')
-      .listensTo([Asked])
-      .emits([ApprovalAsked, Answered])
-      .logic(async ({ ask: askFor, emit }) => {
-        const paid = await askFor(ApprovalAsked.make({ what: 'pay' }), Paid);
-        const { key } = await askFor(ApprovalAsked.make({ what: 'key' }), KeyGiven);
-        emit(Answered.make({ text: Redacted.value(key), at: paid.at }));
-      });
-    const store = createInMemoryNetworkStore();
-    const network = AgentNetwork.setup(
-      ({ mainChannel, registerAgent }) => {
-        registerAgent(buyer).subscribe(mainChannel).publishTo(mainChannel);
+    await withApp(
+      async (app) => {
+        const run = await app.start(ask('answer'), { runId: 'r', contextId: 'c' });
+        const { meta } = await waitForEvent(run, 'approval-asked');
+        await expect(app.reply(meta, { name: 'paid', payload: { at: 'today' } })).rejects.toThrow(
+          'Invalid "paid" event:\n- at: ',
+        );
+        expect(await app.reply(meta, Paid.make({ at }))).toBe(true);
+        expect((await waitForEvent(run, 'answered')).payload).toEqual({ text: 'paid', at });
       },
-      { store },
+      { create, store },
     );
-    const app = await network.start();
-    const run = await app.start(ask('answer'), { contextId: 'c' });
-    const requests = run.events([ApprovalAsked])[Symbol.asyncIterator]();
-    const nextMeta = async (): Promise<EventMeta> => (await requests.next()).value.meta;
-
-    const pay = await nextMeta();
-    await expect(app.reply(pay, { name: 'paid', payload: { at: 'today' } })).rejects.toThrow(
-      'Invalid "paid" event:\n- at: ',
-    );
-    expect(await app.reply(pay, Paid.make({ at }))).toBe(true);
-    const key = await nextMeta();
-    expect(await app.reply(key, KeyGiven.make({ key: Redacted.make('s3cret') }))).toBe(true);
-    expect((await waitForEvent(run, 'answered')).payload).toEqual({ text: 's3cret', at });
-    await app.stop();
-
-    const stored = await store.readRun(anonymous('c'), run.runId);
+    const stored = await store.readRun(anonymous('c'), 'r');
     expect(stored.find((event) => event.name === 'paid')?.payload).toEqual({
       at: at.toISOString(),
     });
-    // Transient by its definition: a secret in it is never stored.
-    expect(names(stored)).not.toContain('key-given');
   });
 
   test('takes only strings from a meta a client sent back', async () => {
@@ -798,21 +822,65 @@ describe('app.reply', () => {
   });
 
   test('reaches the asking agent when the main channel does not take the event', async () => {
-    const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
-      mainChannel.events([Asked]);
-      registerAgent(worker).subscribe(mainChannel).publishTo(createChannel('out'));
-    });
-    const app = await network.start();
-    const run = await app.start(ask('approve', 'x'));
-    const { meta } = await waitForEvent(run, 'approval-asked');
+    const create = (options: AgentNetworkSetupOptions) =>
+      AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
+        mainChannel.events([Asked]);
+        registerAgent(worker).subscribe(mainChannel).publishTo(createChannel('out'));
+      }, options);
+    await withApp(
+      async (app) => {
+        const run = await app.start(ask('approve', 'x'));
+        const { meta } = await waitForEvent(run, 'approval-asked');
 
-    expect(await app.reply(meta, ApprovalGiven.make({ approved: true }))).toBe(true);
-    expect((await waitForEvent(run, 'answered')).payload).toEqual({ text: 'x', at });
-    await app.stop();
+        expect(await app.reply(meta, ApprovalGiven.make({ approved: true }))).toBe(true);
+        expect((await waitForEvent(run, 'answered')).payload).toEqual({ text: 'x', at });
+      },
+      { create },
+    );
   });
 });
 
-describe('app.cancel', () => {
+describe('app.reply with a secret', () => {
+  const KeyGiven = AgentNetworkEvent.of('key-given', S.Struct({ key: S.Redacted(S.String) }), {
+    transient: true,
+  });
+  const create = createBuyer(async ({ ask: askFor, emit }) => {
+    const { key } = await askFor(ApprovalAsked.make({ what: 'key' }), KeyGiven);
+    emit(Answered.make({ text: Redacted.value(key), at }));
+  });
+
+  test('gives it to the agent, and never to the store', async () => {
+    const store = createInMemoryNetworkStore();
+    await withApp(
+      async (app) => {
+        const run = await app.start(ask('answer'), { runId: 'r', contextId: 'c' });
+        const { meta } = await waitForEvent(run, 'approval-asked');
+        expect(await app.reply(meta, KeyGiven.make({ key: Redacted.make('s3cret') }))).toBe(true);
+        expect((await waitForEvent(run, 'answered')).payload).toEqual({ text: 's3cret', at });
+      },
+      { create, store },
+    );
+    // Transient by its definition: a secret in it is never stored.
+    expect(names(await store.readRun(anonymous('c'), 'r'))).not.toContain('key-given');
+  });
+
+  test('is refused for a run in another process, as it would get there through the store', async () => {
+    await withAppElsewhere(
+      async (app) => {
+        const run = await app.start(ask('answer'));
+        const { meta } = await waitForEvent(run, 'approval-asked');
+        const given = KeyGiven.make({ key: Redacted.make('s3cret') });
+        const error = await rejection(app.reply(meta, given));
+        expect(error).toBeInstanceOf(InvalidEventError);
+        expect(String(error)).toContain('- key: a secret (S.Redacted) only gets to a run in this');
+        expect(String(error)).not.toContain('s3cret');
+      },
+      { create },
+    );
+  });
+});
+
+describe.each(ASKED)('app.cancel of %s', (_where, withApp) => {
   test('stops a run of the principal, once; false for others and unknown ones', async () => {
     await withApp(async (app) => {
       const eve = { id: 'eve' };

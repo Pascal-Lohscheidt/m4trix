@@ -36,7 +36,7 @@ import { handleEntry } from './agent-invocation.js';
 import type { AgentNetwork } from './agent-network.js';
 import type { AgentNetworkEventDef, EventMeta } from './agent-network-event.js';
 import { permitsOf } from './agent-permits.js';
-import { askBehind, failAsk, takeAnswer } from './asks.js';
+import { askBehind, failAsk, returnAnswer, takeAnswer } from './asks.js';
 import { type AttachedAgent, hears } from './attached-agent.js';
 import {
   type ChannelName,
@@ -61,7 +61,7 @@ import {
   openLastWords,
 } from './last-words.js';
 import { closeMailboxes, createMailboxes, ensureOutbox, type MailboxEntry } from './mailboxes.js';
-import type { Ownership } from './ownership.js';
+import { beatOf, type Ownership } from './ownership.js';
 import {
   internalsOf,
   type PlaneInternals,
@@ -364,6 +364,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     const leavePlace = (place: RunPlace): Effect.Effect<void> =>
       Effect.promise(() => place.abandon());
 
+    /** Whoever waits for a run that this process carries on, to publish something in it, goes on. */
+    const catchUp = ({ behind }: RunRecord): void => {
+      if (behind) Deferred.doneUnsafe(behind, Exit.void);
+    };
+
     /** Releases an ended run's state; remembers its outcome for late events. */
     const retireRun = (runId: string, run: RunRecord): Effect.Effect<void> =>
       Effect.suspend(() => {
@@ -377,6 +382,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         run.asks.clear();
         run.putOff.length = 0;
         run.resumed = undefined;
+        catchUp(run);
         // What is left of them took too long: the run is over without.
         run.children.clear();
         run.begunAs = undefined;
@@ -1561,8 +1567,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       },
     };
     const receiver = createRunReceiver({
-      registry: network.getRunRegistry(),
+      network,
       places: () => network.getRunPlaces(store),
+      beatMs: beatOf(network.getLeaseMillis()),
+      logger,
     });
     const app = { ownership: options.ownership, plane: foundBy, isStopped: () => shutDown };
     const elsewhereOf: PlaneInternals['elsewhere'] = (run) =>
@@ -1608,7 +1616,14 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           return () => told.delete(listener);
         },
         writing: () => run.writing,
+        behind: () => {
+          const { behind } = run;
+          return behind && !Deferred.isDoneUnsafe(behind)
+            ? Effect.runPromise(Deferred.await(behind))
+            : undefined;
+        },
         takeAnswer: (event) => takeAnswer(run.asks, event),
+        returnAnswer: (event) => returnAnswer(run.asks, event),
         hold: () => {
           beginWork(run);
           return () => endWork(run);
@@ -1796,6 +1811,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       },
       isUpToDate: (run) => {
         if (run.start) hasDelivered(run, run.start);
+        catchUp(run);
       },
       isEnding: (envelope) => isTerminal(envelope) || isAwaited(envelope),
       budgetSpent: exceededBudget,
@@ -1886,6 +1902,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         if (resumed) {
           const { work, usage, begunRuns } = resumed;
           run.resumed = resumed;
+          run.behind = Deferred.makeUnsafe();
           run.startedAt = work.log[0]?.meta.ts;
           run.durableEvents = work.durableEvents;
           run.usage = usage && snapshotUsage(usage);
@@ -1963,7 +1980,14 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           onWaiting: (position) => tellWaiting(meta, run, start, position),
           steerer: run.steerer,
           onLost: () => Effect.runFork(leaveRun(meta, run)),
-          onMessage: ({ body }, done) => receiver.receive(body, principal?.id, done),
+          onMessage: (message, done) => {
+            const running = network.getRunRegistry().find(meta.runId, principal?.id);
+            if (!running) return;
+            const isDone = resumed?.work.log.some(({ meta }) => meta.eventId === message.id);
+            // By a process before this one, which was gone before it could say so.
+            if (isDone) done();
+            else receiver.receive(message, running, done);
+          },
         });
         register(meta.runId, run, claim.idempotencyKey);
         return trackRun(meta, run);

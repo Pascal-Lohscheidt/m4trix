@@ -34,7 +34,7 @@ import type {
 } from './run-lifecycle.js';
 import type { RunNotes } from './run-notes.js';
 import type { RunTimeouts } from './run-options.js';
-import type { RunNamed } from './run-places.js';
+import type { RunNamed, RunPlaces } from './run-places.js';
 import type { RunInTree, RunRecord, RunRefusal } from './run-records.js';
 import type { Conversation, RunRegistry } from './run-registry.js';
 import type { RunStreams } from './run-streams.js';
@@ -104,7 +104,7 @@ export type PlaneInternals = {
     channels: StoredEvent['channels'],
     isFor: (agentId: string) => boolean,
   ) => Effect.Effect<void>;
-  /** The agents of the run have all that came before: what steers has its turn now. */
+  /** The agents of the run have all that came before: what steers or answers has its turn now. */
   readonly isUpToDate: (run: RunRecord) => void;
   /** Whether the event completes its run. */
   readonly isEnding: (envelope: Envelope) => boolean;
@@ -199,7 +199,7 @@ export type PlaneInternals = {
     run: RunMeta & Conversation & { readonly takenId?: string | undefined },
   ) => RunElsewhere;
   /** See `RunPlaces`. */
-  readonly reach: (run: RunNamed) => Promise<RunElsewhere | undefined>;
+  readonly reach: (run: RunNamed) => ReturnType<RunPlaces['reach']>;
   /** See `RunPlaces`. */
   readonly findStarted: (
     idempotencyKey: string,
@@ -413,6 +413,14 @@ export type TrackedRun = {
    * publish it, and no other one for it.
    */
   readonly takeAnswer: (event: Envelope) => boolean;
+  /**
+   * For a run that this process carries on, while its agents do not have all that came before: resolves
+   * when they do, or when the run is over. Nothing is to be published in it sooner, and its asks are
+   * not known yet.
+   */
+  readonly behind: () => Promise<void> | undefined;
+  /** Takes that back, for an event that is not published after all. */
+  readonly returnAnswer: (event: Envelope) => void;
   /** Something is left to do in the run until what it returns is called, once. */
   readonly hold: () => () => void;
   /**
