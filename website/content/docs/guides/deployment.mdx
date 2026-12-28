@@ -19,7 +19,7 @@ A network is a part of your server, so it goes wherever your [Next.js](nextjs.md
 ## Behind a proxy or load balancer
 
 - **Buffering.** A proxy that collects a response before it sends it breaks streaming. Responses have the header `X-Accel-Buffering: no`, which nginx follows. Turn buffering off yourself in other proxies.
-- **Idle connections.** While nothing happens, a comment (`: ping`) is sent every 15 seconds, so that nobody closes the connection. Change that with the option `heartbeat` of the endpoint.
+- **Idle connections.** While nothing happens, a comment (`: ping`) is sent every 8 seconds, so that nobody closes the connection. Change that with the option `heartbeat` of the endpoint.
 - **Long responses.** If your proxy limits how long a response may take, set that limit above the `maxDuration` of your runs.
 
 ## Restarts and deploys

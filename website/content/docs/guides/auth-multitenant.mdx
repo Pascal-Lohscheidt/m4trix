@@ -14,6 +14,8 @@ A client says which conversation it is in. It must not be able to say whose. So 
 - **`id`** must be a non-empty string; otherwise the request fails. All other fields are yours.
 - **When `auth` refuses,** the response has your `status` (401 by default) and your `message` as text. No run starts, and the payload is not looked at.
 - **`auth` gets** the `request` with `FetchEndpoint`, or `req` and `res` with `ExpressEndpoint`, and the `contextId` and `runId` that your `requestTo…` functions made of it.
+- **To let only some send an event,** ask which one it is: [What is sent](../api-reference/io-adapters.md#what-is-sent).
+- **A cookie also comes with requests that other sites make.** m4trix refuses those that could start a run: [Pages on another origin](../api-reference/io-adapters.md#pages-on-another-origin).
 
 ## What the principal decides
 

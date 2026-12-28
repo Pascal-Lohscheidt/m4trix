@@ -96,7 +96,11 @@ Each answer is an event, `ApprovalDecided`, that starts a run.
 - **It can take days.** The question is in the store, so any server can go on from the answer.
 - **Tools behind [`toolSearch`](tool-sources.md#many-tools-search)** ask like all others. Code that runs with [`codeTool`](tool-sources.md#code-that-calls-tools) cannot wait for a person: there such a call fails.
 
-Whoever may write in a chat may decide in it. If only some may decide, let `auth` read the event of a `POST`, `await request.clone().json()`, and refuse those with the `name` `chat.approval-decided` with a 403.
+Whoever may write in a chat may decide in it. If only some may, let `auth` ask what is sent:
+
+<Snippet file="guides/loop-agent/decide.ts" region="some" title="app/api/chat/route.ts" />
+
+`event()` is `undefined` for a request that sends nothing: one that loads the chat, goes on with an answer, or stops it. `auth` is asked about these too, so let them through. Do not read the body yourself: most of these requests have none.
 
 Tools with `needsApproval` are safe in agents you write yourself as well: `execute` rejects with a `ToolApprovalError` unless you pass `{ approved: true }`.
 

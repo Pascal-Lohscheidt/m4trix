@@ -47,6 +47,25 @@ const api = app.expose(
 );
 // #endregion expose
 
+// #region auth-event
+const approvals = app.expose(
+  registerSSEStream({
+    channel: 'client',
+    triggerEvents: [Question, Approved],
+    auth: async ({ request }, { event }) => {
+      const user = await getUser(request);
+      if (!user) return { allowed: false };
+      const sent = await event();
+      if (sent?.name === 'approved' && user.role !== 'manager') {
+        return { allowed: false, status: 403, message: 'Only managers approve' };
+      }
+      return { allowed: true, principal: user };
+    },
+  }),
+);
+// #endregion auth-event
+console.log(approvals);
+
 // #region fetch
 import { FetchEndpoint } from '@m4trix/core';
 
@@ -101,10 +120,17 @@ await api.publish(Approved.make({ by: user.id }), {
 // #region adapter
 import {
   ExposeAuthError,
+  ExposeCrossOriginError,
   ExposeRunNotFoundError,
   ExposeValidationError,
   formatSSE,
+  SSE_HEARTBEAT,
 } from '@m4trix/core';
+
+const isRefusal = (error: unknown) =>
+  error instanceof ExposeValidationError ||
+  error instanceof ExposeRunNotFoundError ||
+  error instanceof ExposeCrossOriginError;
 
 /** `reply` is what your server gives you to answer with. */
 export async function stream(
@@ -114,6 +140,7 @@ export async function stream(
   try {
     await api.createStream({ request }, async (events) => {
       if (events.isEmpty) return reply.refuse(204, '');
+      await reply.write(SSE_HEARTBEAT); // and again while nothing happens
       if (events.startId) await reply.write(`id: ${events.startId}\n\n`);
       for await (const event of events) {
         await reply.write(formatSSE(event, { id: events.idOf?.(event) }));
@@ -121,9 +148,7 @@ export async function stream(
     });
   } catch (error) {
     if (error instanceof ExposeAuthError) return reply.refuse(error.status, error.message);
-    if (error instanceof ExposeValidationError || error instanceof ExposeRunNotFoundError) {
-      return reply.refuse(error.status, JSON.stringify(error));
-    }
+    if (isRefusal(error)) return reply.refuse(error.status, JSON.stringify(error));
     throw error;
   }
 }

@@ -68,6 +68,8 @@ For a `fetch` of your own, send `content-type: application/json`. Without it the
 
 - **Add a listener for each event name.** `onmessage` only gets frames without a name, and here every frame has one.
 - **Close it when the run is over.** `EventSource` takes a closed response for a lost connection and connects again.
+- **It only works on pages of the same origin.** To a page on another one, a GET is [answered with a 403](../api-reference/io-adapters.md#pages-on-another-origin). Use `followRun` there.
+- **Leave the `GET` out of your route when you do not need it.** A GET can also be a link in a mail, and whoever clicks it starts the run.
 
 ## When the connection drops
 

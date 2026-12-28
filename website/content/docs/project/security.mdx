@@ -16,6 +16,7 @@ sidebarTitle: "Security"
 
 - **The `contextId` is not a secret.** It comes from the client. Conversations are stored for a `principal` and a `contextId`, so another user with the same `contextId` gets another conversation. Requests without a principal all share one space: whoever knows a `contextId` there reads that conversation.
 - **A run belongs to its principal.** Events of other users do not get into it, and nobody else can stop it or read its stream.
+- **Another site cannot act for your users,** though a browser may send their cookies along with what it requests. See [Pages on another origin](../api-reference/io-adapters.md#pages-on-another-origin), also before you allow an origin with CORS.
 - **Take the user from something the client cannot forge,** such as a session, and never from a plain header or the payload of an event.
 - **`app.run`, `app.start` and `app.reply` do not check anyone.** They are for your own server code. Check the caller before, and pass `principal`.
 
@@ -38,7 +39,7 @@ See [Auth + multi-tenant](../guides/auth-multitenant.md).
 ## What a model may do
 
 - **Text from outside can carry instructions:** web pages, documents, tool outputs, messages of users. Assume that a model may follow them, and give it only tools whose worst use you can live with.
-- **Approvals show the exact input,** and only that runs. Anyone who may write in the chat may approve: check it in [`auth`](../guides/loop-agent.md#ask-before-a-tool-runs) if only some may.
+- **Approvals show the exact input,** and only that runs. Anyone who may write in the chat may approve. If only some may, [say so in `auth`](../guides/loop-agent.md#ask-before-a-tool-runs).
 - **MCP servers are not your code:** [A server is not your code](../guides/tool-sources.md#a-server-is-not-your-code).
 
 ## Keys

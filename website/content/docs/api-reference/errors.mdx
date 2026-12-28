@@ -96,12 +96,13 @@ What a request is refused with. The [endpoints](io-adapters.md#request-validatio
 | Error | `status` | Body |
 |-------|----------|------|
 | `ExposeAuthError` | 401, or what `auth` returned | the `message`, as text |
+| `ExposeCrossOriginError` | 403 | `{ error: 'cross_origin', message }` |
 | `ExposeValidationError` | 400 | `{ error: 'invalid_request', issues }` |
 | `ExposeRunNotFoundError` | 404 | `{ error: 'run_not_found' }` |
 | `RunIdInUseError` | 409 | `{ error: 'run_id_in_use' }` |
 | `NetworkStoppedError` | 503 | `{ error: 'network_stopped' }` |
 
-All but the first give their body with `toJSON()`, so `Response.json(error)` is enough. You can throw the first two yourself in [`onRequest`](io-adapters.md#onrequest): `throw new ExposeValidationError([{ path: 'link', message: 'Not a link' }])`.
+All but the first give their body with `toJSON()`, so `Response.json(error)` is enough. You can throw an `ExposeAuthError` and an `ExposeValidationError` yourself in [`onRequest`](io-adapters.md#onrequest): `throw new ExposeValidationError([{ path: 'link', message: 'Not a link' }])`.
 
 ## Stores
 

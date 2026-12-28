@@ -36,7 +36,7 @@ data: {"name":"m4trix:run.completed","meta":{…},"payload":{"reason":"terminal-
 - **Each event has its own type,** the name of the m4trix event. An `EventSource` therefore needs `addEventListener('answer', …)`: `onmessage` is not called.
 - **Payloads are JSON,** as in the store: a date is a string. Read them with the event's own schema: `Answer.decode(JSON.parse(e.data))`. [Wire format](../api-reference/io-adapters.md#wire-format) has the rules.
 - **The last event** is always one of `m4trix:run.completed`, `m4trix:run.failed` and `m4trix:run.cancelled`. Then the response ends.
-- **`: ping`** lines come every 15 seconds. They keep the connection open and mean nothing.
+- **Lines that begin with a colon** mean nothing. `: open` comes first, and `: ping` every 8 seconds. They keep the connection open.
 
 [Streaming](../guides/streaming.md) shows how to read this in a browser, and how to build a stop button.
 

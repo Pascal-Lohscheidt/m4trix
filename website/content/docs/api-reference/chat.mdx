@@ -12,13 +12,13 @@ sidebarTitle: "Chat Endpoint and Client"
 
 | Option | Default | |
 |--------|---------|---|
-| `auth(request)` | everybody | Who a request is from: `{ allowed: true, principal }` or `{ allowed: false, status?, message? }`. Asked first, once for every request. The chats are those of the `principal`. **Without `auth`, whoever knows the id of a chat can read it, write in it, stop it and decide in it** |
+| `auth(request, { event })` | everybody | Who a request is from: `{ allowed: true, principal }` or `{ allowed: false, status?, message? }`. Asked first, once for every request. The chats are those of the `principal`. **Without `auth`, whoever knows the id of a chat can read it, write in it, stop it and decide in it.** `await event()` is [what is sent](io-adapters.md#what-is-sent): the `UserMessage` or the `ApprovalDecided`, or `undefined` |
 | `chatId(request)` | `chat` in the query | Which chat it is about |
 | `children` | `false` | Also send what [sub-agents](../guides/loop-agent.md#show-what-a-sub-agent-does) do |
 | `maxDuration`, `idleTimeout`, `maxTokens`, `reconnectWindow`, … | | As for [`registerSSEStream`](io-adapters.md#registerssestream-options) |
 | `heartbeat`, `logger` | | As for [`FetchEndpoint`](io-adapters.md#fetchendpoint) |
 
-It returns `GET`, `POST` and `DELETE` for a route file of Next.js, and `fetch`, which is all three, for every other server: `app.all('/api/chat', (c) => chat.fetch(c.req.raw))` in Hono, or `Bun.serve({ fetch: chat.fetch, idleTimeout: 60 })`. Bun closes a connection that is silent for 10 seconds unless you set `idleTimeout`, and a store or a model may take longer.
+It returns `GET`, `POST` and `DELETE` for a route file of Next.js, and `fetch`, which is all three, for every other server: `app.all('/api/chat', (c) => chat.fetch(c.req.raw))` in Hono, or `Bun.serve({ fetch: chat.fetch, idleTimeout: 60 })`. Without `idleTimeout`, Bun closes a connection that is silent for 10 seconds. A stream says something every 8, but until it begins, your sign-in, the start of the app or a store may take longer.
 
 | Request | Answer |
 |---------|--------|
@@ -31,6 +31,7 @@ It returns `GET`, `POST` and `DELETE` for a route file of Next.js, and `fetch`, 
 |--------|------|------|
 | 400 | `{ "error": "invalid_request", "issues": […] }` | No id of a chat, or an event that does not fit |
 | 401, or what `auth` says | the `message`, as text | `auth` refused |
+| 403 | `{ "error": "cross_origin", "message": … }` | It came from a [page on another origin](io-adapters.md#pages-on-another-origin), and not as JSON |
 | 404 | `{ "error": "run_not_found" }` | Nothing to go on with or to stop, for this user |
 | 409 | `{ "error": "run_id_in_use" }` | A run with this `run` has begun already: the message has arrived |
 | 503 | `{ "error": "network_stopped" }` | The app is stopping |
@@ -46,7 +47,7 @@ A run can only be followed and stopped where it goes on. With several servers, s
 | Option | |
 |--------|---|
 | `headers` | Sent with every request. A function, which may be async, is asked each time: for tokens. When it throws, the request fails with that error |
-| `fetch` | In place of the one of the browser, for example with `credentials: 'include'` |
+| `fetch` | In place of the one of the browser, for example to send cookies to [another origin](io-adapters.md#pages-on-another-origin) |
 
 | Member | |
 |--------|---|

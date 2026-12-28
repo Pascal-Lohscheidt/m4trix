@@ -49,7 +49,18 @@ With neither `triggerEvents` nor `onRequest`, a request to `app.expose` starts n
 | `{ allowed: true }` | Come in without a name. All of these share one namespace: whoever knows a `contextId` reads the conversation |
 | `{ allowed: false, status?, message? }` | Refused, with 401 and `Unauthorized` if you say nothing else |
 
-It gets `request` from `FetchEndpoint`, `req` and `res` from `ExpressEndpoint`, and the `contextId` and `runId` of the request. It does not get the payload. See [Auth and tenants](../guides/auth-multitenant.md).
+It gets `request` from `FetchEndpoint`, `req` and `res` from `ExpressEndpoint`, and the `contextId` and `runId` of the request. See [Auth and tenants](../guides/auth-multitenant.md).
+
+### What is sent
+
+To let only some send an event, ask for it with the second argument:
+
+<Snippet file="guides/reference/io.ts" region="auth-event" title="approvals.ts" />
+
+- **`event()`** is one of your `triggerEvents`: its `name`, and its `payload` as agents get it. It is what the run begins with.
+- **It is `undefined`** for a request that starts no run, but resumes or stops one, or reads a channel. `auth` is asked about these as well.
+- **The body is read when you ask,** and only once. One that is wrong is the [400](#request-validation) it always is: `event()` rejects with it, so do not catch that.
+- **With an `onRequest`** it always rejects, as only that knows what will start. Decide there: it gets the `principal` and the `payload`. Throw an `ExposeAuthError('Only managers approve', 403)`.
 
 ## `FetchEndpoint`
 
@@ -64,7 +75,7 @@ It gets `request` from `FetchEndpoint`, `req` and `res` from `ExpressEndpoint`, 
 |--------|---------|---|
 | `requestToContextId` | a new id | Which conversation a request belongs to |
 | `requestToRunId` | a new id | The id of the run, when the client chooses it. Every request needs its own: with one that a run has or had, it gets a 409 |
-| `heartbeat` | `'15 seconds'` | How often a `: ping` is sent, so that proxies keep a silent stream open. `Infinity` turns it off |
+| `heartbeat` | `'8 seconds'` | How often a `: ping` is sent, so that proxies keep a silent stream open, and Bun, which waits for 10 seconds. `Infinity` turns it off |
 | `logger` | that of the network | Where a stream that breaks is logged |
 
 `api` can also be a function that returns the handle, or a promise of it, for example `async () => (await startApp()).expose(…)`. It is called for the first request, and what it returns is kept. When it fails, that request fails, and the next one tries again.
@@ -85,7 +96,7 @@ A request is checked before anything runs.
 
 | Request | Payload |
 |---|---|
-| `POST` | The payload is the JSON body. **Send `content-type: application/json`.** Without it the answer is a 400 that says so, unless there is an `onRequest`: that gets `{}`, and can read the body itself |
+| `POST` | The payload is the JSON body. **Send `content-type: application/json`,** or one that ends in `+json`. Without it the answer is a 400 that says so, unless there is an `onRequest`: that gets `{}`, and can read the body itself |
 | `GET` | It is in the address: `?payload=<JSON, URL-encoded>` |
 | One trigger event | The payload is that of the event: `{ "text": "Hi" }` |
 | Several | It names the event: `{ "name": "question", "payload": { "text": "Hi" } }` |
@@ -97,6 +108,7 @@ The payload is the [JSON form](#wire-format) of the event. Fields the schema doe
 | 204 | none | [`onRequest`](#onrequest) began no run |
 | 400 | `{ "error": "invalid_request", "issues": [{ "path": "text", "message": "Missing key" }] }` | The payload does not match, or is not JSON. Or the `contextId` is that of a [child run](#child-runs) |
 | 401, or what `auth` says | the `message`, as text | `auth` refused |
+| 403 | `{ "error": "cross_origin", "message": … }` | It came from a [page on another origin](#pages-on-another-origin), and is no `POST` with JSON |
 | 404 | `{ "error": "run_not_found" }` | Nothing to [resume](#resuming-a-stream-last-event-id) or to [stop](#cancelhandler) |
 | 409 | `{ "error": "run_id_in_use" }` | A run with this `runId` goes on or has ended, whoever it belongs to |
 | 503 | `{ "error": "network_stopped" }` | After [`app.stop()`](running-network.md#stop) |
@@ -114,11 +126,48 @@ For a request that does not look like your event, make the event yourself:
 - **`payload` is unchecked** JSON from the client.
 - **It also gets** `req` as `auth` does, and the `principal` that `auth` returned. The run belongs to them, whatever you emit.
 
+## Pages on another origin
+
+**No other site can start or stop a run for your users.** A browser sends some requests to every site without asking first, and the user's cookies with them. A page anywhere could send a form to your server, and the run would be that of the user who is logged in. So these get a 403, and nothing runs:
+
+| From a page on another origin | |
+|---|---|
+| Every `GET` | `EventSource`, a link, an image |
+| A `POST` that is not declared as JSON | A form, `sendBeacon`, a `fetch` with a text, or with no body |
+
+The browser says where the page is, in the header `Sec-Fetch-Site`. A subdomain or another port is another origin too. Requests of your own pages, and of clients that are no browsers, do not change. Browsers have sent the header since 2023, over `https` and to `localhost`: **use `https`.**
+
+All other requests, a `POST` with JSON, a `DELETE` or one with `Last-Event-ID`, a browser only sends after it has asked your server, with an `OPTIONS` request (CORS). m4trix does not say yes to that, so no other origin gets in.
+
+**What the 400 and the 403 are for:** the [400](#request-validation) is for your own client. It forgot to say that its body is JSON, and the answer tells it so. The 403 is for a page on another origin: whatever its body says, nothing runs, because the browser did not ask your server first.
+
+### Let one in
+
+When your page is on another origin than your server, let that one in:
+
+<Snippet file="guides/reference/origins.ts" region="cors" title="route.ts" />
+
+The page sends its cookies when you say so. `followRun` takes the same `fetch`:
+
+<Snippet file="guides/reference/other-origin.ts" region="page" title="page.ts" />
+
+- **Name the headers your page sends,** such as `authorization`, in `Access-Control-Allow-Headers`.
+- **`Access-Control-Expose-Headers`** lets the page read what it needs to load a chat only when it has changed, and to wait as long as your server says.
+- **The cookie:** between subdomains of one site nothing changes. From another site the browser only sends it with `SameSite=None; Secure`, and some browsers send none at all. A token in a header works everywhere.
+- **While you develop,** a page on `localhost:5173` and a server on `localhost:3000` are two origins as well. The easiest is a proxy in your dev server for the paths of the API: then they are one.
+- **In Express,** the package `cors` does it: `cors({ origin: 'https://app.example.com', credentials: true, exposedHeaders: ['etag', 'retry-after'] })`.
+
+**Never let in every origin.** Whoever you let in with `credentials` can do all that the user can: read the chats, write in them, approve. Middleware that sends back the `Origin` of the request, such as `cors({ origin: true, credentials: true })`, lets in every site there is. `Access-Control-Allow-Origin: *` is only right for an endpoint without a login that everybody may use.
+
+**Routes you write yourself** have none of this. In one that calls `app.start` or `app.reply`, check that the content type is `application/json` before you read the body. A browser asks nobody before it opens a WebSocket: compare the `Origin` yourself there.
+
 ## Wire format
 
 Each event is a frame with its name, and the whole event as JSON:
 
 ```text
+: open
+
 id: ctx-1/run-1/4f0c…
 
 id: ctx-1/run-1/9a2e…
@@ -132,6 +181,7 @@ data: {"name":"token","meta":{…},"payload":{"text":"Hi"}}
 ```
 
 - **The payload is encoded with its schema,** as it is stored: a `Date` of an `S.Date` is an ISO string. `Answer.decode(event)` gives you the value again.
+- **Lines that begin with a colon** mean nothing. One comes first, also when a stream is resumed, so that the client knows at once that it is there.
 - **`id`** is where the client is in the run. The first frame has nothing else. [Transient](agent-network-event.md#transient-events) events have none, as nobody can go back to them, and those of [child runs](#child-runs) have none either.
 - **`S.Redacted`** in a transient event arrives as `"<redacted>"`. Stored events cannot have one.
 - **What JSON cannot hold** does not break the stream: a `BigInt` becomes a string, a cycle `"[Circular]"`, and it is logged. It only happens with transient events, as others are [refused](agent-network-event.md#in-the-store-and-on-the-wire) before.
@@ -218,6 +268,7 @@ For an id in the path, say where it is: `cancelHandler({ requestToRunId: (reques
 | 200 `{ "cancelled": true }` | This request stopped it |
 | 404 `{ "error": "run_not_found" }` | No such run goes on in this process, or it belongs to somebody else |
 | 400 | No run id, or two different ones |
+| 403 `{ "error": "cross_origin", … }` | It came from a [page on another origin](#pages-on-another-origin), as a `GET`, or as a `POST` without JSON. A `DELETE` works, once you have let the origin in |
 | what `auth` says | `auth` refused |
 
 Only the principal of a run can stop it. If your `auth` returns none, let it decide by the `runId` it gets, or everybody can stop any run whose id they know.
@@ -252,7 +303,8 @@ For a server that has neither `Request` handlers nor Express, read the stream yo
 - **`events.runId`** is the run it is about. With `children: true` the stream has the ends of other runs in it too.
 - **`events.isEmpty`** is `true` when [`onRequest`](#onrequest) began no run. Answer with a 204.
 - **`{ request }` is a `Request`.** Instead of one you can pass `{ req }` as Express has it. `contextId`, `runId` and `lastEventId` can be given too.
-- **`formatSSE(event, { id, logger })`** writes a frame. `toSSEStream(events, signal, { idOf, logger })` makes a `ReadableStream` of a whole stream, `SSE_HEARTBEAT` is the `: ping`, and `sseEventId(event.meta)` the id of an event.
+- **`formatSSE(event, { id, logger })`** writes a frame. `toSSEStream(events, signal, { idOf, logger })` makes a `ReadableStream` of a whole stream, and `sseEventId(event.meta)` is the id of an event.
+- **`SSE_HEARTBEAT`** is the `: ping`. Send one first, and one every few seconds while there is nothing else to send. Otherwise somebody in between may close the connection.
 
 ## Custom proxies
 
