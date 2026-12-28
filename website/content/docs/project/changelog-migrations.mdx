@@ -1,23 +1,391 @@
 ---
-title: "Migration Guides"
+title: "Migration From 0.18"
+description: "How to move an app from @m4trix/core 0.18 to the release after it: install, schemas, events, agents, networks, and what behaves differently."
+sidebarTitle: "Migration From 0.18"
 ---
 
-## Where to Find Updates
+The release after 0.18 moves `@m4trix/core` to Effect 4 and gives it a new API: an event, an agent and an answer are a typed line each, and your code needs no `Effect` any more. The old names are gone. There are no aliases, so the compiler finds nearly everything that you have to change.
 
-- **[Changelog](/project/changelog)** — auto-generated from conventional commits (Agents / Evals / Tracing tabs each have their own)
-- **GitHub** — [Releases](https://github.com/Pascal-Lohscheidt/m4trix/releases) and commit history
-- **npm** — [@m4trix/core](https://www.npmjs.com/package/@m4trix/core), [@m4trix/evals](https://www.npmjs.com/package/@m4trix/evals), and [@m4trix/tracing](https://www.npmjs.com/package/@m4trix/tracing)
+Go through the steps in this order. After step 5, `tsc` should be quiet. Step 6 is what the compiler cannot find.
 
-## Migration Guides
+<Note>
 
-When we introduce breaking changes, we will publish migration guides in the release notes and in this documentation. During alpha, changes may be documented in:
+You can stay on 0.18 as long as you like: `@m4trix/core@0.18` with `effect@3`. Both versions cannot be in one program, as they need different versions of Effect.
 
-- Release notes on GitHub
-- The [Changelog](/project/changelog) for your package area
-- Inline deprecation warnings in the codebase
+</Note>
 
-## Staying Up to Date
+## 1. Install
 
-- Watch the repository for releases
-- Pin versions in production until the API stabilizes
-- Run `pnpm update @m4trix/core` (or your package manager) to check for updates
+```bash
+npm install @m4trix/core@latest effect@4
+```
+
+- **TypeScript 5.7 or newer,** with `"moduleResolution": "bundler"` or `"nodenext"`. With the old `"node"`, the types of Effect 4 are not found.
+- **CommonJS needs Node 20.19 or 22.12.** Effect 4 has only ES modules, and older versions cannot `require()` those. With `import`, Node 20 is enough.
+
+Then the imports. There is no `matrix` entry point any more. Replace in all files:
+
+| Before | After |
+| --- | --- |
+| `from '@m4trix/core/matrix'` | `from '@m4trix/core'` |
+| `import { Schema as S } from 'effect'` | works as before, and so does `import { S } from '@m4trix/core'` |
+
+`@m4trix/core/testing` stays. `@m4trix/core/chat` is new.
+
+## 2. Schemas
+
+Effect 4 writes some schemas differently. Unless the table says so, the JSON in your store and on your streams stays the same.
+
+### Often used
+
+| Before | After |
+| --- | --- |
+| `S.Literal('a', 'b')` | `S.Literals(['a', 'b'])` |
+| `S.Literal('a')` | the same |
+| `S.Union(A, B)` | `S.Union([A, B])` |
+| `S.Union(A, S.Null)` | `S.NullOr(A)` |
+| `S.Tuple(A, B)` | `S.Tuple([A, B])` |
+| `S.Record({ key: S.String, value: V })` | `S.Record(S.String, V)` |
+| `S.optional(x)` | the same |
+| `S.optionalWith(x, { exact: true })` | `S.optionalKey(x)` |
+| `S.optionalWith(x, { nullable: true })` | `S.optional(x)` |
+| `S.optionalWith(x, { default: () => v })` | `x.pipe(S.withDecodingDefaultType(Effect.succeed(v)))`, with `Effect` from `effect`. It holds [for `fromJson` only](#3-events) |
+| `S.DateFromSelf` | `S.Date` |
+| `S.Date` | the same: a `Date` in your code, a string in JSON |
+| `S.NumberFromString` | `S.FiniteFromString`. The old name still exists, but turns `"x"` into `NaN` instead of refusing it |
+| `x.annotations({ description })` | `x.annotate({ description })` |
+| `S.parseJson(x)` | `S.fromJsonString(x)` |
+| `S.instanceOf(X)` | `S.instanceOf(X, { identifier: 'X' })` |
+| `S.extend(A, B)` | `S.Struct({ ...A.fields, ...B.fields })` |
+
+`S.Struct`, `S.String`, `S.Number`, `S.Boolean`, `S.Int`, `S.Array`, `S.NullOr`, `S.Unknown`, `S.TaggedStruct`, `S.Class` and `S.brand` have not changed.
+
+### Checks
+
+| Before | After |
+| --- | --- |
+| `x.pipe(S.minLength(1))`, `S.maxLength(5)`, `S.minItems(1)`, `S.maxItems(5)` | `x.check(S.isMinLength(1))`, `S.isMaxLength(5)` |
+| `x.pipe(S.pattern(/^x/))` | `x.check(S.isPattern(/^x/))` |
+| `x.pipe(S.between(1, 5))` | `x.check(S.isBetween({ minimum: 1, maximum: 5 }))` |
+| `x.pipe(S.positive())` | `x.check(S.isGreaterThan(0))` |
+| `x.pipe(S.filter((v) => ok(v) \|\| 'message'))` | `x.check(S.makeFilter((v) => ok(v) \|\| 'message'))` |
+| `S.UUID` | `S.String.check(S.isUUID())` |
+
+Several at once: `S.String.check(S.isMinLength(1), S.isMaxLength(5))`.
+
+### Less often used
+
+| Before | After |
+| --- | --- |
+| `S.Enums(E)` | `S.Enum(E)` |
+| `S.Object` | `S.ObjectKeyword` |
+| `S.Tuple([A], B)` | `S.TupleWithRest(S.Tuple([A]), [B])` |
+| `S.Tuple(A, S.optionalElement(B))` | `S.Tuple([A, S.optionalKey(B)])` |
+| `S.Struct({ a: A }, { key: S.String, value: V })` | `S.StructWithRest(S.Struct({ a: A }), [S.Record(S.String, V)])` |
+| `S.optionalWith(x, { as: 'Option' })` | `S.OptionFromOptional(x)` |
+| `S.propertySignature(x).pipe(S.fromKey('N'))` as field `n` | `S.Struct({ n: x }).pipe(S.encodeKeys({ n: 'N' }))` |
+| `A.pipe(S.pick('a'))`, `A.pipe(S.omit('a'))` | `A.mapFields(Struct.pick(['a']))`, `A.mapFields(Struct.omit(['a']))`, with `Struct` from `effect` |
+| `S.partial(A)` | `A.mapFields(Struct.map(S.optional))` |
+| `S.Map({ key: K, value: V })`, `S.Set(x)` | `S.ReadonlyMap(K, V)`, `S.ReadonlySet(x)` |
+| `S.HashMap({ key: K, value: V })` | `S.HashMap(K, V)` |
+| `S.TemplateLiteral('id-', S.Number)` | `S.TemplateLiteral(['id-', S.Number])` |
+| `S.parseJson()` | `S.fromJsonString(S.Unknown)` |
+| `S.Redacted(x)` | `S.RedactedFromValue(x)` |
+| `S.BooleanFromString` | gone: see [transformations](#transformations) |
+| `S.Either({ left: L, right: R })` | `S.Result(R, L)`. **The JSON changes,** as it does for `S.Duration` and `S.Uint8Array`: [see below](#json-that-looks-different) |
+| `const Tree: S.Schema<Tree> = …` for a recursive schema | `const Tree: S.Codec<Tree> = …` |
+| the annotation `jsonSchema` on a tool's input | is ignored, **without an error**. Use `S.String.check(S.makeFilter(() => true, { toJsonSchema: () => ({ format: 'color' }) }))` |
+
+### Transformations
+
+`S.transform(From, To, { decode, encode })` becomes `S.decodeTo`:
+
+```ts
+import { SchemaTransformation } from 'effect';
+
+const BooleanFromString = S.Literals(['true', 'false']).pipe(
+  S.decodeTo(
+    S.Boolean,
+    SchemaTransformation.transform({
+      decode: (text) => text === 'true',
+      encode: (value) => (value ? 'true' : 'false'),
+    }),
+  ),
+);
+```
+
+In place of `S.transformOrFail`, the `decode` of `S.decodeTo` is a `SchemaGetter.transformEffect` that may fail with a `SchemaIssue`. See the [Effect docs](https://effect.website/docs).
+
+### Using a schema
+
+| Before | After |
+| --- | --- |
+| `S.decodeUnknownSync`, `S.decodeUnknownPromise`, `S.is`, `S.encodeSync` | the same |
+| `S.decodeUnknown` | `S.decodeUnknownEffect` |
+| `S.decodeUnknownEither`, `Either.isRight` | `S.decodeUnknownResult`, `Result.isSuccess` |
+| `ParseResult.ParseError` | `S.SchemaError` (`_tag: 'SchemaError'`) |
+| the types `S.Schema.Any`, `S.Schema<A, I>` | `S.Constraint`, `S.Codec<A, I>` |
+| the type `Duration.DurationInput` | `Duration.Input` |
+
+`S.encodeSync(X)(value)` leaves a `Date` as it is. For JSON, write `S.encodeSync(S.toCodecJson(X))(value)`.
+
+## 3. Events
+
+`make` now takes a **value**, and is typed. JSON goes into `fromJson`.
+
+| Before | After |
+| --- | --- |
+| `OrderShipped.make({ at: '2026-01-01T00:00:00Z' })` | `OrderShipped.make({ at: new Date() })` |
+| `Question.make(body as Payload)`, for a request body, a webhook, a queue message | `Question.fromJson(body)` |
+| `Event.makeBound(meta, json)` | `Event.makeBound(meta, value)`. A missing `runId` or `contextId` is filled in |
+| `Effect.runSync(Event.makeEffect(p))` | `Event.make(value)` |
+| `Effect.runSync(Event.makeBoundEffect(meta, p))` | `Event.makeBound(meta, value)` |
+| `Effect.runSync(Event.decode(envelope))` | `Event.decode(envelope)` |
+| `Event.decodePayload(json)` | `Event.fromJson(json).payload` |
+
+- **They throw an `InvalidEventError`** with `eventName` and `issues`. Code that looks for a `ParseError` has to look for that.
+- **Defaults** of `S.withDecodingDefaultType` are filled in by `fromJson` and `decode`. If `make` should fill them in as well, add `S.withConstructorDefault(Effect.succeed(v))`.
+
+## 4. Agents and tools
+
+### Agents
+
+Every agent has a name now. It has to be unique in its network, with letters, digits, `_` and `-`.
+
+```ts
+// Before
+const answerer = AgentFactory.run()
+  .listensTo([Question])
+  .emits([Answer])
+  .logic(async ({ triggerEvent, emit }) => {
+    emit({ name: 'answer', payload: { text: triggerEvent.payload.text } });
+  })
+  .produce({});
+
+// After
+const answerer = Agent.of('answerer')
+  .listensTo([Question])
+  .emits([Answer])
+  .logic(async ({ triggerEvent, emit }) => {
+    emit(Answer.make({ text: triggerEvent.payload.text }));
+  });
+```
+
+- **`.produce({})` goes away.** `registerAgent` takes the agent as it is. Where you need the agent itself, such as for `agent.invoke()` in a test, write `.produce()`. Agents with `.params()` keep their `.produce(params)`.
+- **The same agent twice** in a network needs two names: `.produce(params, { name: 'other' })`. To give one agent more channels, chain the calls: `registerAgent(a).subscribe(x).subscribe(y)`. Registering it twice throws.
+- **`emit({ name, payload })`** still works. Its payload has to be a value now, not JSON.
+- **`new Agent(logic, params, …)`** and `AgentRuntimeOptions` are gone: use the builder.
+
+### Waiting for a reply
+
+`emitAndAwait` is now `ask`. It resolves with the payload, typed:
+
+```ts
+// Before
+const found = await emitAndAwait(Lookup.make({ id }), (e) => Found.is(e) && e.payload.id === id, {
+  timeout: '30 seconds',
+});
+const { order } = found.payload as FoundPayload;
+
+// After
+const { order } = await ask(Lookup.make({ id }), Found, { timeout: '30 seconds' });
+```
+
+- **You need no condition** to find the right reply. A reply belongs to the request that it was emitted for. If you match on something else, such as a field of a webhook: `ask(request, Found, { where: (event) => event.payload.id === id })`.
+- **One of several events:** `ask(request, [Accepted, Refused])` resolves with the event. Its `name` says which one it is.
+- **`PublishAndAwaitTimeoutError`** is now `AskTimeoutError`.
+
+### Aggregators
+
+An aggregator is an agent now, with a name:
+
+| Before | After |
+| --- | --- |
+| `EventAggregator.listensTo([Chunk])` | `EventAggregator.of('join-chunks').listensTo([Chunk])` |
+| `registerAggregator(joinChunks)` | `registerAgent(joinChunks)` |
+
+### Layers
+
+A layer without settings needs no `config`:
+
+| Before | After |
+| --- | --- |
+| `DependencyLayer.of({ name: 'Db', config: S.Struct({}) }).define<…>()` | `DependencyLayer.of({ name: 'Db' }).define<…>()` |
+| `Db.make({ config: {}, find })` | `Db.make({ find })` |
+
+Layers with a real `config` stay as they are. But `make` now refuses an instance of a class that it would have to copy, as it would lose its methods: put it into a field.
+
+### Skills
+
+`Skill` and `Done` are gone. What a model calls is a [tool](../getting-started/how-to.md#how-to-add-tools-to-an-agent). What streams chunks is a generator function:
+
+```ts
+// Before
+const thinking = Skill.of()
+  .input(S.Struct({ problem: S.String }))
+  .chunk(S.String)
+  .done(S.String)
+  .define(async ({ input, emit }) => {
+    for (const word of ['let', 'me', 'see']) emit(word);
+    return `solved: ${input.problem}`;
+  });
+
+for await (const chunk of thinking.invokeStream({ problem })) {
+  if (Done.is(chunk)) result = chunk.done;
+  else show(chunk);
+}
+
+// After
+async function* thinking(problem: string): AsyncGenerator<string, string> {
+  for (const word of ['let', 'me', 'see']) yield word;
+  return `solved: ${problem}`;
+}
+
+const steps = thinking(problem);
+let step = await steps.next();
+for (; !step.done; step = await steps.next()) show(step.value);
+result = step.value;
+```
+
+(Not to be confused with [`skills`](../guides/tool-sources.md#skills), which is new: instructions that a model loads when it needs them.)
+
+## 5. Networks
+
+### Routes
+
+| Before | After |
+| --- | --- |
+| `NextEndpoint.from(api)` | `FetchEndpoint.from(api)`. The same options. It also works in Hono, Bun, Deno and Workers |
+| `NextEndpointOptions`, `NextGetHandler` | `FetchEndpointOptions`, `FetchHandler` |
+
+`network.expose(registerSSEStream({ … }))` and `ExpressEndpoint` stay as they are, unless you pass a `plane`: see the next step.
+
+### A network that keeps running
+
+`network.run()` and the `Scope` around it become `network.start()`:
+
+```ts
+// Before
+const scope = Effect.runSync(Scope.make());
+const plane = Effect.runSync(network.run({ layers }).pipe(Scope.extend(scope)));
+const api = network.expose(registerSSEStream({ plane, layers, triggerEvents: [Question] }));
+const stop = () => Effect.runPromise(Scope.close(scope, Exit.void));
+
+// After
+const app = await network.start({ layers });
+const api = app.expose(registerSSEStream({ triggerEvents: [Question] }));
+const stop = () => app.stop({ drain: '30 seconds' });
+```
+
+Starting a run and waiting for its answer:
+
+```ts
+// Before
+await Effect.runPromise(plane.publish(main, Question.makeBound({ runId, contextId }, { text })));
+await Effect.runPromise(plane.awaitRunEnd(runId));
+const { events } = await plane.history({ runId, contextId }).context();
+const answer = events.find(Answer.is);
+
+// After
+const answer = await app.run(Question.make({ text }), { until: Answer, contextId });
+```
+
+| Before | After |
+| --- | --- |
+| `plane.publish(main, …)` to start a run | `const run = await app.start(Question.make({ text }), { runId, contextId, principal })` |
+| `plane.awaitRunEnd(runId)` | `await run.outcome()` |
+| `plane.subscribe(channel)`, to follow a run | `for await (const event of run.events())` |
+| `plane.history(scope)` in a route | `app.history({ contextId, principal })` |
+| `plane.publish(…)` of a reply that an agent waits for | `await app.reply(request.meta, Reply.make(…), { principal })` |
+| `network.run()` in an Effect program | `network.startScoped()`. It gives the app, whose plane is `app.plane` |
+| the type `NetworkRunOptions` | `NetworkStartOptions` |
+
+`plane` itself is still there as `app.plane`, for what `app` does not offer.
+
+### Custom proxies
+
+- **`publishInbound` takes JSON** as it came over the wire, decodes it, and refuses what does not match. For values, there is `publish`.
+- **The `plane`** that you handed to your proxy is `ctx.plane` now, when it is exposed with `app.expose`.
+- **`createInteractiveStream()`** returns a handle with `cancel` and `authorize` as well. Mocks of it need them.
+
+### Stores of your own
+
+- **`append` stores an event once** for each `meta.eventId`. If the conversation already has an event with this id, resolve without storing it. In SQL that is a unique index and `ON CONFLICT DO NOTHING`.
+- **`append` has a third parameter,** `guard`. A store that wraps another one passes it on: `append: (key, event, guard) => inner.append(key, event, guard)`.
+
+Run [`runStoreContract`](../api-reference/agent-network.md#event-history-and-stores) to check yours. For Postgres there is one [ready to use](../guides/postgres-store.md).
+
+### Tests
+
+| Before | After |
+| --- | --- |
+| `agent.invoke({ triggerEvent, emit, layers, emitAndAwait: async () => event })` | `agent.invoke({ triggerEvent, emit, layers, ask: async () => payload })`: what `ask` resolves with, so the payload |
+| `tool.bind({ layers, emitAndAwait })` | `tool.bind({ layers, ask })` |
+| `Effect.runSync(Question.makeBoundEffect({ runId, contextId }, p))` | `Question.makeBound({}, p)` |
+
+### Other types that were renamed
+
+| Before | After |
+| --- | --- |
+| `AgentFactory` | `AgentBuilder` |
+| `EventAggregatorInstance` | `Agent` |
+| `EmitAndAwaitFn`, `ToolEmitAndAwaitFn` | `AskFn`; in tests `AskHandler` |
+| `FoldReadAccessors` | `FoldAccessors`. Aggregators can `compact` too |
+
+## 6. What behaves differently
+
+The compiler does not find these. Go through the list once.
+
+### Runs
+
+- **Runs have timeouts, also without HTTP.** `app.start` and `app.run` end a run after 60 seconds in which nothing happens, and after 10 minutes in all. Runs that you published to a plane had no limit. Set `idleTimeout` and `maxDuration` in `network.start()` or for one run; `Infinity` means none.
+- **A chain of agents may be 100 long,** not 25, before the run fails. For the old limit, set `maxDepth: 25` in the options of `AgentNetwork.setup`.
+- **`.concurrency(n)` counts over all requests** of the process. Before, each request had `n` of its own, so the same number now allows less. An agent that starts a run of its own network and waits for it should have no limit, or it can wait for itself.
+- **`m4trix:run.cancelled` has two more reasons:** `requested` for a stop button, and `shutdown` when the network stops.
+
+### What you publish is checked
+
+- **A payload that does not match its schema is refused** wherever server code publishes: `emit`, `ask`, `app.*`, `plane.publish`, a proxy's `publish`. Before, `plane.publish` passed it on.
+- **`publish` on the handle of `network.expose()`** works without a started network, for a run that is going on in this process. Otherwise it resolves with `false`. Before, it threw.
+- **`null` for an optional field** in a request, a tool call or a stored event means that it is not there.
+
+### Messages and errors
+
+- **The texts of validation errors are different:** `Missing key` instead of `is missing`. Compare `path`, not `message`.
+- **Errors come as they were thrown.** `Effect.runPromise` no longer wraps them into a `FiberFailure`, so `instanceof` works.
+- **The id of an agent** in errors, traces and metrics is its name, not `agent-<uuid>`. Dashboards may need a new filter.
+- **A negative duration** is an error when the network is set up. Use `0`.
+
+### JSON that looks different
+
+Three schemas have a new form, in the store and on streams:
+
+| Schema | Before | After |
+| --- | --- | --- |
+| `S.Duration` | `{ "_tag": "Millis", "millis": 5 }` | `{ "_tag": "Millis", "value": 5 }` |
+| `S.Uint8Array` | `[1, 2, 3]` | `"AQID"` (base64) |
+| `S.Either`, now `S.Result` | `{ "_tag": "Right", "right": … }` | `{ "_tag": "Success", "success": … }` |
+
+Events that 0.18 stored are read as before. But 0.18 cannot read the new ones: if you use one of these schemas, do not let both versions work on one store. Clients that read these fields by hand need the new form.
+
+### If you still use Effect yourself
+
+- **`Effect.never` no longer keeps a process alive.** A worker that only waits needs something open: a server, the connection of its queue, or `NodeRuntime.runMain`.
+- **`plane.subscribe`** gives a `Queue.Dequeue` of Effect 4. `Queue.takeAll` waits for a first element; `Queue.clear` does not.
+- **Renamed:** `Effect.zipRight` → `andThen`, `either` → `result`, `catchAll` → `catch`, `fork` → `forkChild`, `forkDaemon` → `forkDetach`, `Scope.extend` → `Scope.provide`.
+
+## 7. Check that nothing is left
+
+```bash
+grep -rnE "core/matrix|AgentFactory|NextEndpoint|emitAndAwait|registerAggregator|PublishAndAwaitTimeoutError|EventAggregatorInstance|Skill\.of|Done\.is|makeEffect|makeBoundEffect|decodePayload|network\.run\(|DateFromSelf|optionalWith|NumberFromString|\.annotations\(|jsonSchema:" src
+```
+
+Then run your tests, and send one request to each route.
+
+## What you can use now
+
+Not needed for the move, but good to know: a [chat with tools](../guides/loop-agent.md) in a few lines, [models](../guides/models.md) with retries, a [Postgres store](../guides/postgres-store.md), [tools of MCP servers](../guides/tool-sources.md), a [stop button](../guides/streaming.md#stop-button).
+
+## Other packages
+
+`@m4trix/evals` and `@m4trix/tracing` have version numbers and changelogs of their own: see [Changelog](/project/changelog).

@@ -1,76 +1,80 @@
 ---
 title: "Streaming, Proxies & Adapters"
+description: "How events leave the network: the stream a client gets, what happens when the connection drops, and the adapters for your server."
+sidebarTitle: "Streaming"
 ---
 
-## Streaming
+Events leave a network through a channel with a proxy. The one that is built in streams them to a browser as [server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events) (SSE): a normal HTTP response that stays open while events come.
 
-m4trix uses **Server-Sent Events (SSE)** for streaming responses to clients. When an agent emits events to a channel with an `sse()` proxy, those events are streamed as SSE to the browser.
+Three pieces work together:
 
-### SSE Format
+| Piece | What it does |
+| --- | --- |
+| `createChannel('client').proxy(proxy.sse())` | Says that the events of this channel may leave |
+| `network.expose(registerSSEStream({ … }))` | Starts a run for each request, and reads that channel |
+| `FetchEndpoint.from(api).handler()` | Makes a route for your server of it |
+
+[Put it behind a route](../getting-started/run-expected-output.md) has them in one file.
+
+## What the client gets
 
 ```text
 id: ctx-1/run-1/4f0c…
 
-id: ctx-1/run-1/9a2e…
-event: agent-response
-data: {"name":"agent-response","meta":{"runId":"run-1",…},"payload":{"text":"Hello!"}}
-
 event: token
-data: {"name":"token","meta":{…},"payload":{"delta":" World"}}
+data: {"name":"token","meta":{"runId":"run-1",…},"payload":{"text":"You "}}
 
-: ping
+id: ctx-1/run-1/9a2e…
+event: answer
+data: {"name":"answer","meta":{"runId":"run-1",…},"payload":{"text":"You asked: Hi"}}
+
+id: ctx-1/run-1/52b1…
+event: m4trix:run.completed
+data: {"name":"m4trix:run.completed","meta":{…},"payload":{"reason":"terminal-event","event":"answer"}}
 ```
 
-Payloads are in the [wire format](../api-reference/io-adapters.md#wire-format): encoded with their event's schema, as the store keeps them, live and resumed alike. Every durable event carries an `id:`: its position in the run. The first `id:` (without data) is the position of the run's start event. Transient events (token deltas) have none. `: ping` is a heartbeat comment, every 15 seconds by default, that keeps idle connections open through proxies; adapters also send `X-Accel-Buffering: no` so nginx does not buffer the stream.
+- **Each event has its own type,** the name of the m4trix event. An `EventSource` therefore needs `addEventListener('answer', …)`: `onmessage` is not called.
+- **Payloads are JSON,** as in the store: a date is a string. Read them with the event's own schema: `Answer.decode(JSON.parse(e.data))`. [Wire format](../api-reference/io-adapters.md#wire-format) has the rules.
+- **The last event** is always one of `m4trix:run.completed`, `m4trix:run.failed` and `m4trix:run.cancelled`. Then the response ends.
+- **`: ping`** lines come every 15 seconds. They keep the connection open and mean nothing.
 
-### Reconnecting
+[Streaming](../guides/streaming.md) shows how to read this in a browser, and how to build a stop button.
 
-When the connection drops, `EventSource` reconnects by itself and sends the last id as `Last-Event-ID` (polyfills can use `?lastEventId=`). The server then **resumes** the run instead of starting a new one: it replays the run's durable events after that id from the store (only the requesting principal's), and continues live while the run is still going, or ends with the run's end event. Transient events are not replayed. A run whose stream drops keeps going for `reconnectWindow` (30 seconds by default) for a reconnect, then is cancelled; `reconnectWindow: 0` cancels it at once. See [Resuming a stream](../api-reference/io-adapters.md#resuming-a-stream-last-event-id).
+## When the connection drops
 
-### Streaming from Agents
+The run goes on for 30 seconds (`reconnectWindow`). An `EventSource` connects again by itself and says which event it saw last. The new response begins after that one, with what was stored in the meantime, and goes on live. When nobody comes back, the run is cancelled.
 
-Emit multiple events during an LLM stream:
+[Transient events](events.md#events-nobody-has-to-keep) are not stored, so the ones that were missed are gone. That is why the whole answer should come as a normal event at the end.
 
-```ts
-for await (const chunk of stream) {
-  const content = chunk.choices[0]?.delta?.content;
-  if (content) {
-    emit({
-      name: 'response',
-      payload: { text: content, isFinal: false },
-    });
-  }
-}
-emit({ name: 'response', payload: { text: '', isFinal: true } });
-```
-
-### Ending a Stream
-
-A stream lasts as long as its **run**. The run ends on a terminal event declared with `endsOn`, when an agent calls `complete()` or fails, on the `idleTimeout` / `maxDuration` safety net (60 seconds idle, i.e. no agent running and no events / 10 minutes by default), when it exceeds a run limit (`maxDepth` 100 hops and `maxEvents` 1000 events by default; optional `maxTokens` / `maxCostUsd` budgets), or when it is cancelled: by a [stop request](../guides/streaming.md#stop-button), or because its client left and did not come back. The last event a client receives is `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled`; then the response closes.
-
-```ts
-AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
-  // ...
-  endsOn(responseEvent, (event) => event.payload.isFinal);
-});
-```
-
-See [Run Lifecycle](../api-reference/io-adapters.md#run-lifecycle).
-
-## Proxies
-
-Proxies declare how events leave a channel:
-
-- **`proxy.sse()`** — Streams events as SSE to HTTP clients
-- **`proxy.custom(kind)`** — Your own proxy kind, exposed with `registerCustomProxy` (see [Custom Proxies](../api-reference/io-adapters.md#custom-proxies)). Kafka and Socket.IO bridges are planned on top of `EventTransport`
-
-A channel can have multiple proxies.
+A `fetch` does not connect again by itself. See [Resuming a stream](../api-reference/io-adapters.md#resuming-a-stream-last-event-id).
 
 ## Adapters
 
-Adapters expose the network as an HTTP API:
+| Your server | Adapter |
+| --- | --- |
+| Next.js (App Router), Hono, Bun, Deno, Cloudflare Workers | `FetchEndpoint`: a function from `Request` to `Response` |
+| Express | `ExpressEndpoint` |
 
-- **NextEndpoint** — Next.js App Router (`GET`/`POST` handlers)
-- **ExpressEndpoint** — Express.js route handlers
+```ts
+const endpoint = FetchEndpoint.from(api, {
+  requestToContextId: (request) => new URL(request.url).searchParams.get('chat') ?? crypto.randomUUID(),
+});
 
-Both adapters handle request parsing (POST body or GET `?payload=` for `EventSource`), auth, SSE response formatting, heartbeats, resumes and errors after the response started. See [IO + Adapters](../api-reference/io-adapters.md) and [Streaming guide](../guides/streaming.md) for details.
+export const POST = endpoint.handler(); // start a run and stream it
+export const DELETE = endpoint.cancelHandler(); // stop a run
+```
+
+`requestToContextId` says which conversation a request belongs to. The id comes from the client, so on its own it protects nothing: return a [`principal` from `auth`](../guides/auth-multitenant.md), and every user has conversations of their own.
+
+The handler answers `POST` with the payload as JSON, and `GET` with `?payload=<JSON>`, for `EventSource`. With several `triggerEvents`, the body says which one it is: `{ "name": "question", "payload": { … } }`.
+
+## Other ways out
+
+SSE goes in one direction: the client starts a run and listens. For anything else, such as tRPC, a WebSocket or a queue, declare a proxy of your own with `proxy.custom('my-kind')`. It gets the events of its channel, and may publish into the network. See [Custom Proxies](../api-reference/io-adapters.md#custom-proxies).
+
+## What goes wrong
+
+- **Everything arrives at once, at the end.** Something between server and browser collects the response: a proxy, compression, a serverless platform without streaming. See [Behind a proxy](../guides/deployment.md#behind-a-proxy-or-load-balancer).
+- **The stream ends with `m4trix:run.failed` after a minute.** Nothing ended the run: [name the last event with `endsOn`](networks.md#how-a-run-ends).
+- **Nothing but the last event arrives.** The agent publishes to another channel than the one with `proxy.sse()`.
+- **Closing the page does not stop the agents** at once, since the page may come back. Send a [stop request](../guides/streaming.md#stop-button).

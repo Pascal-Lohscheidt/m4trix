@@ -1,74 +1,59 @@
 ---
-title: "Hello World"
+title: "First Answer"
+description: "Two small programs that print an answer: a chat with tools, and a network of your own agents."
 icon: keyboard
 ---
 
-Copy and paste this minimal example into a Next.js API route (e.g. `app/api/chat/route.ts`):
+Pick the one that is closer to what you want to build. Both are whole programs. Save one as an `.mts` file and run it with [`npx tsx`](https://tsx.is). (`.mts` so that `await` works outside of functions, whatever your `package.json` says.)
 
-```ts
-import {
-  Agent,
-  AgentNetwork,
-  AgentNetworkEvent,
-  NextEndpoint,
-  registerSSEStream,
-  S,
-} from '@m4trix/core/matrix';
+## A chat with tools
 
-// 1. Define events
-const requestEvent = AgentNetworkEvent.of(
-  'user-request',
-  S.Struct({ query: S.String }),
-);
-
-const responseEvent = AgentNetworkEvent.of(
-  'agent-response',
-  S.Struct({ answer: S.String, done: S.Boolean }),
-);
-
-// 2. Create an agent
-const myAgent = Agent.of('answerer')
-  .listensTo([requestEvent])
-  .emits([responseEvent])
-  .logic(async ({ triggerEvent, emit }) => {
-    emit({
-      name: 'agent-response',
-      payload: {
-        answer: `You asked: ${triggerEvent.payload.query}`,
-        done: true,
-      },
-    });
-  })
-  .produce({});
-
-// 3. Wire the network
-const network = AgentNetwork.setup(
-  ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
-    const client = createChannel('client').proxy(proxy.sse());
-    registerAgent(myAgent).subscribe(mainChannel).publishTo(client);
-    endsOn(responseEvent); // the run, and the response, end with the answer
-  },
-);
-
-// 4. Expose as an API
-const api = network.expose(
-  registerSSEStream({
-    channel: 'client',
-    triggerEvents: [requestEvent],
-  }),
-);
-
-export const GET = NextEndpoint.from(api).handler();
-export const POST = NextEndpoint.from(api).handler();
+```bash
+npm install @m4trix/core effect@4 ai @ai-sdk/anthropic
 ```
 
-## What This Does
+<Snippet file="getting-started/first-chat.mts" title="chat.mts" />
 
-1. **Events** — `requestEvent` and `responseEvent` define typed messages with schema validation.
-2. **Agent** — `myAgent` listens for `user-request`, runs logic, and emits `agent-response`.
-3. **Network** — The main channel receives requests; the client channel streams responses via HTTP. `endsOn(responseEvent)` ends the run once the answer is published, so the response closes after `m4trix:run.completed`.
-4. **API** — `expose()` turns the network into an SSE endpoint; `NextEndpoint` adapts it for Next.js.
+```bash
+ANTHROPIC_API_KEY=... npx tsx chat.mts
+```
+
+The model reads the question, calls `find_order`, gets `{ status: 'shipped' }` back, and writes an answer about it.
+
+- **`LoopAgent.of`** needs only `model`. For another provider, change that line: every model of the [AI SDK](https://ai-sdk.dev) works.
+- **`app.run`** sends the user's message and waits for the answer. `UserMessage` and `AssistantMessage` are events that come with m4trix.
+- **To go on with the same chat**, pass the same `contextId` each time: `app.run(UserMessage.make({ text }), { until: AssistantMessage, contextId: 'chat-1' })`.
+
+### Without an API key
+
+`scriptedModel` answers with what you tell it to. It is made for tests, and good for a first try:
+
+<Snippet file="getting-started/scripted-chat.mts" region="model" title="chat.mts" />
+
+[Loop agent](../guides/loop-agent.md) goes on from here: approvals, long chats, guardrails, typed answers.
+
+## A network of your own agents
+
+```bash
+npm install @m4trix/core effect@4
+```
+
+<Snippet file="getting-started/first-network.mts" title="hello.mts" />
+
+```bash
+npx tsx hello.mts
+# You asked: Hi
+```
+
+- **An event** has a name and a schema. `Question.make({ txt: 'Hi' })` is a type error, and throws when it runs.
+- **An agent** is a function with a list of what it listens to and what it may emit. Here you would call a model, a database or anything else.
+- **`mainChannel`** is where the first event of a run arrives. This agent also answers there.
+- **`app.run`** publishes the question and resolves with the payload of the first `Answer`, typed. That ends the run.
+- **`app.stop`** ends everything, so that the program can exit. A server keeps its `app` for as long as it lives.
+
+When no answer comes, `app.run` rejects with a `RunEndedError` that says why. When an agent threw, its error is the `cause`.
 
 ## Next
 
-* [Run + Expected Output](run-expected-output.md) — How to run and what you'll see
+- [Put it behind a route](run-expected-output.md): stream answers to a browser
+- [What happens in a run](whats-happening.md): the picture behind the code

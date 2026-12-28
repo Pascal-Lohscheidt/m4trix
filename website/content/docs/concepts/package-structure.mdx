@@ -1,56 +1,31 @@
 ---
 title: "Package Structure"
+description: "What is in @m4trix/core, what the other packages are for, and what you need in a browser."
+sidebarTitle: "Package Structure"
 ---
 
-@m4trix/core is organized into multiple entry points. Import only what you need for tree-shaking and smaller bundles.
+Agents, networks and everything around them are in one package, `@m4trix/core`. It depends on nothing but `effect`, and uses nothing that only Node.js has.
 
-## Entry Points
+## Entry points of `@m4trix/core`
 
-```typescript
-// Matrix — Event-driven agent orchestration (primary)
-import {
-  Agent,
-  AgentNetwork,
-  AgentNetworkEvent,
-  NextEndpoint,
-  ExpressEndpoint,
-  S,
-} from '@m4trix/core/matrix';
+| Import from | What is in it |
+| --- | --- |
+| `@m4trix/core` | `Agent`, `AgentNetwork`, `AgentNetworkEvent`, `S`, `LoopAgent`, `Tool`, models, stores, `FetchEndpoint`, `ExpressEndpoint`, … |
+| `@m4trix/core/chat` | `applyChatEvent`, `chatMessages` and their types: what a page needs to show a chat |
+| `@m4trix/core/testing` | `scriptedModel`, and `runStoreContract` and `runTransportContract` to check a store or transport of your own |
 
-// Stream utilities — Composable stream processing
-import { Pump, ensureFullWords } from '@m4trix/stream';
+**In the browser,** import from `@m4trix/core/chat`. The main entry would bring the whole runtime into your bundle. Types are fine from anywhere, with `import type`.
 
-// React hooks — Framework integration
-import { useConversation, useSocketConversation } from '@m4trix/react';
+All of them are there as ES modules and as CommonJS, with types. What you do not import is left out of a bundle (`"sideEffects": false`).
 
-// UI components — Visual elements for AI interfaces
-import { AiCursor } from '@m4trix/ui';
-```
+## Other packages
 
-## Matrix (Primary)
+| Package | What it is |
+| --- | --- |
+| [`@m4trix/tracing`](../tracing/overview.md) | Records what runs did: model calls, tools, tokens. Works with m4trix, LangChain and LangGraph |
+| `@m4trix/trace-viewer` | Shows those traces, in a browser on your machine |
+| [`@m4trix/evals`](../evals/overview.md) | Runs datasets against your agents and scores the answers. Has a version of Effect of its own, 3 |
+| `@m4trix/stream` | `Pump`: `map`, `filter`, `batch` and more for a stream of chunks |
+| `@m4trix/react`, `@m4trix/ui` | Hooks for voice conversations, and an AI cursor. Experimental |
 
-The **Matrix** entry point is the core. It provides:
-
-- **Agent** — `Agent.of(name)` starts the fluent builder (`AgentFactory`) for type-safe agents
-- **AgentNetwork** — Orchestrator for wiring agents to channels
-- **AgentNetworkEvent** — Schema-validated event definitions
-- **Channels & Proxies** — Event routing, SSE and custom proxies
-- **NextEndpoint / ExpressEndpoint** — Framework adapters for exposing networks as APIs
-
-## Stream Utilities
-
-The `Pump` class provides composable stream processing with `map`, `filter`, `batch`, `bundle`, `rechunk`, and more.
-
-## React Hooks
-
-`useConversation` and `useSocketConversation` handle SSE connections and state management for React apps.
-
-## Bundle Formats
-
-All entry points are available in ESM and CommonJS, with TypeScript type definitions included.
-
-## Tree-Shaking Benefits
-
-- **Reduced Bundle Size** — Only the code you use gets included
-- **Improved Performance** — Smaller bundles, faster load times
-- **Framework Flexibility** — Use only the parts that fit your stack
+Core needs none of them. They have version numbers of their own: see the [Changelog](../project/changelog.mdx).

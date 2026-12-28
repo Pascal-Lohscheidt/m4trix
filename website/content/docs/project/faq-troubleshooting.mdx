@@ -1,69 +1,114 @@
 ---
 title: "FAQ / Troubleshooting"
+description: "Errors people run into with m4trix, what they mean, and what to do."
 ---
 
 ## Installation
 
-### does not provide an export named 'Either'
+### does not provide an export named 'JsonSchema'
 
 ```text
-SyntaxError: The requested module 'effect' does not provide an export named 'Either'
+SyntaxError: The requested module 'effect' does not provide an export named 'JsonSchema'
 ```
 
-Effect 4 is installed, and `@m4trix/core` needs Effect 3 (`^3.20`). Without a version, `pnpm add effect` installs npm's `latest`, which is 4. Install 3 next to core:
+Your project still has Effect 3, and `@m4trix/core` needs Effect 4. With `require`, the same problem reads `Cannot read properties of undefined (reading 'makeTransformation')`. Install 4:
 
 ```bash
-pnpm add @m4trix/core effect@3
+npm install @m4trix/core effect@4
 ```
 
-If the error stays, something else in your project still brings Effect 4: `pnpm why effect` (or `npm ls effect`) shows what.
+If the error stays, something else in your project brings Effect 3: `npm ls effect` (or `pnpm why effect`) shows what. Your own schemas may need changes too: [migration guide](changelog-migrations.md).
 
-### Peer dependency warnings
+### ERESOLVE, or unmet peer effect@^4.2.2
 
-[Effect](https://effect.website/) is a peer dependency of `@m4trix/core`, so that your schemas and m4trix share one copy. A warning like `unmet peer effect@^3.20.0: found 4.x` means the wrong major version is installed: see above.
+The same: [Effect](https://effect.website/) is a peer dependency of `@m4trix/core`, so that your schemas and m4trix share one copy, and the wrong major version is installed.
 
-### TypeScript errors
+### require() of ES Module … not supported
 
-Ensure you have `"moduleResolution": "bundler"` or `"node16"` in your `tsconfig.json` if you use modern imports. m4trix ships with TypeScript types.
+The code of this error is `ERR_REQUIRE_ESM`. Effect 4 has ES modules only. A CommonJS project can `require` them from Node.js 20.19 and 22.12 on. Update Node, or make your project an ES module with `"type": "module"` in `package.json`.
 
-## Runtime
+### Cannot find module 'effect' or its corresponding type declarations
 
-### SSE not streaming / connection hangs
+`tsconfig.json` has `"moduleResolution": "node"`, which does not find the types of Effect. With `skipLibCheck` there may be no error at all: schemas and payloads are then `any`, and mistakes go unnoticed. Set it to `"bundler"` when a bundler or a framework builds your code, and to `"nodenext"` when Node runs it. TypeScript has to be 5.7 or newer.
 
-- Ensure your deployment platform supports streaming responses (Vercel, Node.js do; some edge runtimes may not)
-- Check that the client channel has `proxy.sse()` attached
-- Verify `expose()` has `channel: 'client'` (or your output channel name)
+### Top-level await is not supported with the "cjs" output format
 
-### Events not reaching the agent
+`tsx` takes a `.ts` file for CommonJS unless `package.json` says `"type": "module"`. Name the file `.mts`.
 
-- Confirm the agent is registered with `subscribe(main)` (or the channel where start events are published)
-- Check that the start event name in `expose()` matches the event your agent `listensTo`
-- Ensure the payload schema matches — invalid payloads may be rejected before reaching the agent
+### '@m4trix/core' has no exported member
 
-### Auth failing
+Most names of `@m4trix/core` changed in the release after 0.18, and the old ones are gone. The [migration guide](changelog-migrations.md) lists all of them.
 
-- The `auth` callback receives a request-like object. Ensure you're reading headers correctly (e.g. `req.request?.headers?.get?.('authorization')`)
-- Return `{ allowed: false, message: '...', status: 401 }` for auth failures
+## Running
 
-### An agent sees no history (or another conversation's history is missing)
+### Nothing happens, or the agent is never called
 
-- History is namespaced by the principal `auth` returns: the same `contextId` under two principals (or anonymous vs. signed in) is two conversations. Check that `auth` returns the same `principal.id` for the user's requests
-- Transient events are never stored, so they never appear in `ctx.history`
-- The default in-memory store drops a conversation 30 minutes after its last event and keeps at most 1000; it is per process. Pass a persistent `store` to `AgentNetwork.setup()` for longer-lived history
+`AgentNetwork.setup` checks the wiring and logs a warning for what looks wrong, such as `agent-unreachable`. Look for it in the output of your server first. Then:
+
+- Is the agent registered with `.subscribe(channel)`, on the channel where its event arrives? The first event of a run arrives on `mainChannel`.
+- Is the event in its `.listensTo([…])`?
+- For a route: is the event in `triggerEvents`?
+
+### The answer arrives, but the run fails after a minute
+
+The stream ends with `m4trix:run.failed`, 60 seconds after the last event: nothing told the run that it was done. Name the last event with [`endsOn`](../concepts/networks.md#how-a-run-ends).
+
+### The stream only has m4trix:run.completed
+
+The agent publishes to a channel that clients do not get. Clients see the channel with `proxy.sse()`: `registerAgent(agent).subscribe(mainChannel).publishTo(client)`.
+
+### Everything arrives at once
+
+Something between server and browser collects the response before it sends it: a proxy, compression, or a platform without streaming. See [Behind a proxy](../guides/deployment.md#behind-a-proxy-or-load-balancer).
+
+### app.run rejects with a RunEndedError
+
+The run ended without the event you wait for. The message says how, and `error.cause` is what the agent threw, for example that an API key is missing.
+
+### The agent does not remember the conversation
+
+- **Is the `contextId` the same each time?** Without one, every run is a new conversation. In a route, `requestToContextId` reads it from the request.
+- **Is the user the same?** The same `contextId` with another `principal`, or with none, is another conversation.
+- **Was the server restarted?** The default store is in memory. It also forgets a conversation 30 minutes after its last event, and keeps 1000 at most. Use [Postgres](../guides/postgres-store.md), or [another store](../api-reference/agent-network.md#event-history-and-stores).
+- **Is the event transient?** Those are never stored.
+
+### Status 400, 401 or 403
+
+- **400:** the body does not fit the schema of the event. `issues` in the response says where.
+- **401:** your `auth` returned `{ allowed: false }`. The request is at `req.request`, so a header is `req.request?.headers.get('authorization')`.
+- **403:** the `runId` belongs to a run of another user.
+
+## Questions
+
+### Do I have to learn Effect?
+
+No. You describe data with `S`, which is the schema part of Effect, and get it from `@m4trix/core`. Agents and tools are `async` functions. If you use Effect already, `network.startScoped()` starts a network inside your program.
+
+### Which models can I use?
+
+Every model of the [AI SDK](https://ai-sdk.dev), with [`aiSdkModel`](../guides/models.md#create-a-model). In an agent of your own, you can also call any SDK you like: [Tools with the SDK you know](../getting-started/how-to.md#tools-with-the-sdk-you-know).
+
+### Does a run survive a restart?
+
+Its events do, with a store that lasts. The run does not: nobody goes on with it. The next run of the conversation starts from what is stored.
 
 ## Evals
 
 ### eval-agents-simple not found
 
-Ensure `@m4trix/evals` is installed and the CLI is in your `node_modules/.bin`. Run via `pnpm exec eval-agents-simple` or add a script in `package.json`.
+Install `@m4trix/evals`, and run it with `npx eval-agents-simple` or from a script in `package.json`.
+
+### Cannot use 'import.meta' outside a module
+
+Your eval files import `@m4trix/core`, and your Node.js is too old for that: [Eval harness](../examples/eval-harness.md#score-a-network).
 
 ### Dataset or evaluator not found
 
-- Check that your files use the correct suffixes (`.dataset.ts`, `.evaluator.ts`, `.test-case.ts`)
-- Verify `m4trix-eval.config.ts` if you use custom discovery paths
-- Names are matched by string or pattern — use exact names or glob patterns like `*Demo*`
+- Files need the right endings: `.dataset.ts`, `.evaluator.ts`, `.test-case.ts`, `.run-config.ts`.
+- If you have an `m4trix-eval.config.ts`, check its `discovery`.
+- For several evaluators at once, use a pattern such as `*Demo*`.
 
-## Getting Help
+## Getting help
 
 - [GitHub Issues](https://github.com/Pascal-Lohscheidt/m4trix/issues)
 - [pascal@stepsailor.com](mailto:pascal@stepsailor.com)

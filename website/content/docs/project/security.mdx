@@ -1,40 +1,49 @@
 ---
 title: "Security Considerations"
+description: "What m4trix checks for you, what it leaves to you, and what to look at before you go live."
+sidebarTitle: "Security"
 ---
 
-## API Keys and Secrets
+## Before you go live
 
-- **Never** commit API keys, tokens, or secrets to the repository
-- Use environment variables (`process.env.OPENAI_API_KEY`, etc.) and inject them in agent logic
-- Use your platform's secret management (Vercel, AWS Secrets Manager, etc.)
+- **Add `auth`.** Without it, anyone who can reach the route can start runs, and spend your tokens.
+- **Return a `principal`.** It keeps the conversations of your users apart.
+- **Let tools ask** before they do something that cannot be undone: [`.needsApproval()`](../guides/loop-agent.md#ask-before-a-tool-runs).
+- **Set `maxTokens` or `maxCostUsd`.** They have no default: [Limits](../guides/error-handling-observability.md#run-limits-usage-and-budgets).
+- **Look at what clients get:** which channel has `proxy.sse()`, and what is published there.
 
-## Authentication
+## Who may do what
 
-- Use the `auth` callback in `expose()` to validate tokens or sessions before processing requests
-- Return the request's **principal** (`{ allowed: true, principal: { id } }`) so its history is namespaced: the `contextId` comes from the client and is not a secret
-- Return appropriate HTTP status codes (401, 403) when auth fails
-- Do not log sensitive tokens or credentials
+- **The `contextId` is not a secret.** It comes from the client. Conversations are stored for a `principal` and a `contextId`, so another user with the same `contextId` gets another conversation. Requests without a principal all share one space: whoever knows a `contextId` there reads that conversation.
+- **A run belongs to its principal.** Events of other users do not get into it, and nobody else can stop it or read its stream.
+- **Take the user from something the client cannot forge,** such as a session, and never from a plain header or the payload of an event.
+- **`app.run`, `app.start` and `app.reply` do not check anyone.** They are for your own server code. Check the caller before, and pass `principal`.
 
-## Input Validation
+See [Auth + multi-tenant](../guides/auth-multitenant.md).
 
-- Event payloads are validated via Effect Schema at runtime
-- Invalid payloads are rejected before reaching agent logic
-- For custom validation, add checks in `onRequest` or at the start of your agent logic
+## What comes in
 
-## Multi-Tenant Isolation
+- **Payloads are checked** against the schema of their event before an agent gets them. Fields that the schema does not know are dropped.
+- **In your own code, use `fromJson`** for everything from outside: a webhook, a queue. It throws when something does not fit.
+- **A schema checks the shape, not the intent.** Limit the length of texts, and what a user may ask for, in `onRequest` or in the agent.
+- **Names that start with `m4trix:`** cannot be published from outside, so no client can end a run by sending an event.
 
-- History is stored and read per `(principal, contextId)`. Requests without a principal share one anonymous namespace where anyone who knows a `contextId` reads that conversation; do not rely on it for multi-user apps
-- Runs belong to their principal: events for another principal's run are refused, and streams only yield their own principal's events
-- Proxy publishes never trust `meta.principalId`; pass `principal` explicitly from your server-side auth (see [Auth + Multi-Tenant](../guides/auth-multitenant.md))
-- Store adapters must scope every read and write by both `namespace` and `contextId` (check yours with `runStoreContract` from `@m4trix/core/testing`)
-- Keep per-tenant resources (credentials, indexes) behind dependency layers selected by the run's `principal`
-- Avoid sharing mutable state between tenants
+## What goes out
 
-## Dependencies
+- **The message of an error reaches the client.** When an agent throws and the run fails, `m4trix:run.failed` has the name and the message of that error (not the stack, and not the cause). Catch errors whose message says too much, such as the address of your database, and throw another one.
+- **Everything on a channel with `proxy.sse()`** goes to the client, with the `meta` of the event: names of agents and the id of the principal, among others.
+- **Secrets do not belong into events.** They are stored and sent. A schema with `S.Redacted` in an event that is stored makes `AgentNetwork.setup` throw.
 
-- Keep `@m4trix/core` and `@m4trix/evals` up to date for security patches
-- Run `pnpm audit` (or equivalent) regularly
+## What a model may do
 
-## Reporting Vulnerabilities
+- **Text from outside can carry instructions:** web pages, documents, tool outputs, messages of users. Assume that a model may follow them, and give it only tools whose worst use you can live with.
+- **Approvals show the exact input,** and only that runs. Anyone who may write in the chat may approve: check it in `onRequest` if somebody else has to.
+- **MCP servers are not your code:** [A server is not your code](../guides/tool-sources.md#a-server-is-not-your-code).
 
-Please report security issues privately to [pascal@stepsailor.com](mailto:pascal@stepsailor.com) before opening a public issue.
+## Keys
+
+Keep API keys in environment variables or in the secret store of your platform. Pass clients to your agents as [layers](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers), and never import `@m4trix/core` with a key into code that runs in a browser. For the browser there is `@m4trix/core/chat`.
+
+## Report a problem
+
+Please write to [pascal@stepsailor.com](mailto:pascal@stepsailor.com) before you open a public issue.

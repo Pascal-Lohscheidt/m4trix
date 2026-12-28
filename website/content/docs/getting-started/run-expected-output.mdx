@@ -1,49 +1,59 @@
 ---
-title: "Run + Expected Output"
+title: "Put It Behind a Route"
+description: "Expose a network as an HTTP route that streams its events, call it with curl, and read what comes back."
 ---
 
-## Running the Hello World Example
+`network.expose()` turns a network into something that answers requests, and `FetchEndpoint` makes a route handler of it: a function from `Request` to `Response`. That is what a route in Next.js is, and in Hono, Bun, Deno and Cloudflare Workers. (For Express, use [`ExpressEndpoint`](../guides/express.md).)
 
-1. Create a Next.js project (or use an existing one):
+## The route
 
-```bash
-npx create-next-app@latest my-m4trix-app
-cd my-m4trix-app
-```
+In a Next.js app, this is a whole file:
 
-2. Install m4trix:
+<Snippet file="getting-started/route.ts" title="app/api/ask/route.ts" />
 
-```bash
-pnpm add @m4trix/core effect@3
-```
+Three things are new compared to the [first program](hello-world.md#a-network-of-your-own-agents):
 
-3. Create `app/api/chat/route.ts` with the [Hello World](hello-world.md) code.
+- **A `client` channel with `proxy.sse()`.** Only what is published there goes to the client. Everything else stays in the network.
+- **`endsOn(Answer)`** says when a run is done. The response ends with it.
+- **`triggerEvents`** says what a request may start a run with. The body of the request is the event's payload.
 
-4. Start the dev server:
+Nothing has to be started. Each request runs the network for itself.
 
-```bash
-pnpm dev
-```
-
-5. Call the API:
+## Call it
 
 ```bash
-curl -X POST http://localhost:3000/api/chat \
-  -H "Content-Type: application/json" \
-  -d '{"query": "Hello"}'
+curl -N http://localhost:3000/api/ask \
+  -H 'content-type: application/json' \
+  -d '{"text":"Hi"}'
 ```
 
-## Expected Output
-
-You'll receive an SSE stream:
+The answer is a stream of [server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events). Shortened:
 
 ```text
-event: agent-response
-data: {"name":"agent-response","meta":{"runId":"..."},"payload":{"answer":"You asked: Hello","done":true}}
+event: answer
+data: {"name":"answer","meta":{"agent":"answerer","runId":"9c67…","contextId":"98cd…",…},"payload":{"text":"You asked: Hi"}}
+
+event: m4trix:run.completed
+data: {"name":"m4trix:run.completed","meta":{…},"payload":{"reason":"terminal-event","event":"answer"}}
 ```
 
-Or from a browser, use `EventSource` or fetch with `ReadableStream` to consume the stream.
+- **The last event** is always one of `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled`.
+- **A body that does not fit** never reaches an agent. `{"txt":"Hi"}` is answered with status 400:
+
+```json
+{ "error": "invalid_request", "issues": [{ "path": "text", "message": "Missing key" }] }
+```
+
+## The same for a chat
+
+`LoopAgent.network` has its channels wired already:
+
+<Snippet file="getting-started/chat-route.ts" title="app/api/chat/route.ts" />
+
+[Stream it to a browser](../guides/loop-agent.md#stream-it-to-a-browser) shows the page for it: showing messages, a chat per user, a stop button.
 
 ## Next
 
-- [What's Happening (Mental Model)](whats-happening.md) — Understand the flow
+- [Streaming](../guides/streaming.md): read the stream in a browser, stop a run
+- [Auth](../guides/auth-multitenant.md): who may call the route, and whose conversation it is. **Without `auth`, anyone may.**
+- [Next.js](../guides/nextjs.md), [Express](../guides/express.md), [Deployment](../guides/deployment.md)

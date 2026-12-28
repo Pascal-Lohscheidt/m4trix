@@ -1,4 +1,4 @@
-import { Agent, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core/matrix';
+import { Agent, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core';
 
 // #region events
 export const UserMessage = AgentNetworkEvent.of('user-message', S.Struct({ text: S.String }));
@@ -11,24 +11,21 @@ export const router = Agent.of('router')
   .listensTo([UserMessage])
   .emits([Task])
   .logic(async ({ triggerEvent, emit }) => {
-    emit({ name: 'task', payload: { topic: triggerEvent.payload.text } });
-  })
-  .produce({});
+    emit(Task.make({ topic: triggerEvent.payload.text }));
+  });
 
+// Gets its tasks from the `work` channel.
 export const worker = Agent.of('worker')
   .listensTo([Task])
   .emits([Answer])
   .logic(async ({ triggerEvent, emit }) => {
-    emit({ name: 'answer', payload: { text: `Looked into: ${triggerEvent.payload.topic}` } });
-  })
-  .produce({});
+    emit(Answer.make({ text: `Looked into: ${triggerEvent.payload.topic}` }));
+  });
 
 // No listensTo: it receives every event on the channels it subscribes to.
-export const auditLog = Agent.of('audit-log')
-  .logic(async ({ triggerEvent }) => {
-    console.log('[audit]', triggerEvent);
-  })
-  .produce({});
+export const auditLog = Agent.of('audit-log').logic(async ({ triggerEvent }) => {
+  console.log('[audit]', triggerEvent);
+});
 // #endregion agents
 
 // #region wiring
@@ -47,7 +44,10 @@ export const network = AgentNetwork.setup(
 // #endregion wiring
 
 // #region scenario
-/** What the docs recorder publishes to start a run of this snippet. */
+/**
+ * What the docs recorder publishes to start a run of this snippet. The recording
+ * (`content/runs/concepts/channels.json`) names lines of this file: record it again when they move.
+ */
 export const scenario = {
   start: UserMessage.make({ text: 'Why did checkout get slower?' }),
 };

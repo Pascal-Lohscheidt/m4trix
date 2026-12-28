@@ -1,62 +1,93 @@
 ---
-title: "Events (Type System + Schema)"
+title: "Events"
+description: "Messages with a name and a schema: how to define them, make them from values or from JSON, and what the runtime adds."
+sidebarTitle: "Events"
 ---
 
-Events are typed messages that flow through the system. Each event has a **name**, a **payload schema** (validated at runtime via [Effect Schema](https://effect.website/)), and automatically-attached **metadata** (run ID, timestamps, correlation IDs).
+An event is a message with a name and a payload. Agents talk to each other, and to your app, only through events.
 
-## Defining Events
+## Define one
 
-Use `AgentNetworkEvent.of()` to define an event with a name and a payload schema:
+<Snippet file="concepts/events.mts" region="define" title="events.mts" />
 
-```ts
-import { AgentNetworkEvent, S } from '@m4trix/core/matrix';
+The name is unique in a network. The schema says what the payload looks like: it gives you the types, and it checks every event when it is published. `S` is [Effect Schema](https://effect.website/docs/schema/introduction/), and comes with `@m4trix/core`. These are the parts you need most:
 
-const userMessage = AgentNetworkEvent.of(
-  'user-message',
-  S.Struct({
-    text: S.String,
-    userId: S.optional(S.String),
-  }),
-);
+| Schema | Type |
+| --- | --- |
+| `S.String`, `S.Number`, `S.Boolean` | `string`, `number`, `boolean` |
+| `S.Struct({ name: S.String })` | `{ readonly name: string }` |
+| `S.Array(S.String)` | `readonly string[]` |
+| `S.Literals(['low', 'high'])` | `'low' \| 'high'` |
+| `S.optional(S.String)` as a field | `name?: string \| undefined` |
+| `S.NullOr(S.String)` | `string \| null` |
+| `S.Union([A, B])` | `A \| B` |
+| `S.Date` | `Date` |
+| `S.Unknown` | `unknown` |
+
+## Make one
+
+<Snippet file="concepts/events.mts" region="make" />
+
+This is what you pass to `emit`, `ask`, `app.start` and `app.run`. A field that is missing or wrong is a type error, and `make` throws.
+
+### From JSON
+
+`make` takes a value, with a `Date` where the schema says `S.Date`. A request body, a webhook or a queue message is JSON, where the date is a string. For those there is `fromJson`:
+
+<Snippet file="concepts/events.mts" region="json" />
+
+A client that sends `null` for an optional field means that the field is not there, and `fromJson` takes it so.
+
+### When it does not fit
+
+Both throw an `InvalidEventError` that lists everything that is wrong:
+
+<Snippet file="concepts/events.mts" region="invalid" />
+
+```text
+order-shipped [
+  { path: 'orderId', message: 'Expected string' },
+  { path: 'shippedAt', message: 'Missing key' }
+]
 ```
 
-The resulting event definition is a constant you reference throughout your code — in agent factories, network setup, and expose configuration.
+Fields the schema does not know are dropped without an error.
 
-## Event Envelope
+## What the runtime adds
 
-Every event flowing through the system is wrapped in an envelope:
+In a run, an event also has a `meta`. You never write it yourself:
 
 ```ts
 {
-  name: 'user-message',        // Event name (literal type)
+  name: 'order-shipped',
+  payload: { orderId: '1042', shippedAt: Date },
   meta: {
-    runId: 'uuid-...',         // Unique run identifier
-    contextId: '...',          // Optional context grouping
-    eventId: '...',            // Unique event id (set on publish)
-    correlationId: '...',      // Shared by an emitAndAwait request and its replies
-    causationId: '...',        // eventId of the event whose handling emitted this one
-    ts: 1700000000000,         // Publish time, epoch ms (set on publish)
-    depth: 1,                  // Hops from the run's start event (start event: 0)
-  },
-  payload: {
-    text: 'Hello!',            // Validated against the schema
-    userId: 'user-123',
+    runId: '9c67…',       // the run it belongs to
+    contextId: '98cd…',   // the conversation the run belongs to
+    eventId: '167c…',     // the event itself
+    agent: 'shipping',    // who emitted it; absent when it came from outside
+    causationId: 'be74…', // the event this one is a reaction to
+    correlationId: '…',   // ties a reply to the request it answers
+    depth: 1,             // how many agents it is away from the first event
+    ts: 1798434771562,    // when it was published
+    principalId: 'u_1',   // the user the run acts for
   },
 }
 ```
 
-The `meta` fields are automatically managed by the runtime. You only need to provide the `name` and `payload` when emitting events from agents.
+## Events nobody has to keep
 
-## API Summary
+Every event is stored in the history of its conversation. For pieces of text while a model writes, or a progress bar, that is too much. Make those transient:
 
-| Method | Description |
-|--------|-------------|
-| `AgentNetworkEvent.of(name, schema)` | Creates an event definition |
-| `.make(payload)` | Creates an unbound event for `emit`; meta injected at runtime |
-| `.makeBound(meta, payload)` | Creates full envelope for tests or manual triggers |
-| `.makeEffect(payload)` | Effect version of `make` |
-| `.makeBoundEffect(meta, payload)` | Effect version of `makeBound` |
-| `.decode(unknown)` | Decodes unknown value into validated envelope |
-| `.is(value)` | Type guard for event shape |
+<Snippet file="concepts/events.mts" region="transient" />
 
-See [AgentNetworkEvent API](../api-reference/agent-network-event.md) for full details.
+A transient event is delivered and streamed like any other, but it is not stored. So it is not in `history`, and a client that reconnects does not get it again. When an agent or a client cannot keep up, older transient events are dropped. Put what matters into a normal event at the end, such as the whole answer.
+
+## What goes wrong
+
+- **JSON in `make`.** `OrderShipped.make({ …, shippedAt: '2026-10-10T08:00:00Z' })` is a type error and throws. Use `fromJson`.
+- **A payload that JSON cannot hold,** such as a function or an instance of a class of yours. It cannot be stored, so publishing it fails.
+- **A schema that changed.** Old events are still in the store as they were written. Add new fields as `S.optional`, or [events the schema no longer reads are left out](context.md#stored-events-are-decoded).
+- **Names that start with `m4trix:`** are the runtime's own. `AgentNetworkEvent.of` refuses them.
+
+See [AgentNetworkEvent](../api-reference/agent-network-event.md) for every method.

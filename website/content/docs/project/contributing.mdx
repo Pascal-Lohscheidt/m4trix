@@ -1,76 +1,73 @@
 ---
 title: "Contributing"
+description: "Set up the repository, check your change, and write a commit that the changelog can use."
 ---
 
-We welcome contributions! Please follow these guidelines.
+m4trix is developed on [GitHub](https://github.com/Pascal-Lohscheidt/m4trix). For a larger change, open an [issue](https://github.com/Pascal-Lohscheidt/m4trix/issues) first, so that we can talk about it before you write it.
 
-## How to Contribute
+## Set up
 
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Make your changes following our commit conventions
-4. Push the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
+You need Node.js 20 and [pnpm](https://pnpm.io). Fork the repository, then:
 
-## Commit Conventions
-
-We follow [Conventional Commits](https://www.conventionalcommits.org/):
-
-```
-<type>(<scope>): <description>
-
-[optional body]
-
-[optional footer(s)]
+```bash
+git clone https://github.com/<you>/m4trix.git
+cd m4trix
+pnpm install
+pnpm --filter @m4trix/core build
 ```
 
-**Types:**
+| Folder | What is in it |
+| --- | --- |
+| `packages/` | The npm packages: `core`, `evals`, `tracing`, `trace-viewer`, `react`, `stream`, `ui` |
+| `examples/` | [Apps](../examples/minimal-starter.md) that use them |
+| `website/` | This website. The docs are MDX files in `website/content/docs` |
 
-- `feat` — A new feature
-- `fix` — A bug fix
-- `docs` — Documentation only
-- `style` — Formatting, no logic change
-- `refactor` — Code change, no new feature or fix
-- `perf` — Performance improvement
-- `test` — Tests
-- `chore` — Build, tooling, etc.
+## Check your change
 
-**Example:**
-
-```
-feat(matrix): add retry support to agent logic
-
-- Add optional retry config to AgentFactory
-- Document in guides
-
-Closes #123
+```bash
+pnpm exec vitest run packages/core       # tests
+pnpm --filter @m4trix/core typecheck     # sources and tests
+pnpm exec biome lint <files>             # the files you changed
+pnpm exec biome format --write <files>
 ```
 
-## Changelog
+- **Behaviour needs a test,** next to the code, as `*.spec.ts`.
+- **The public API is recorded** in `packages/core/api`. When you change it on purpose, build core and run `pnpm --filter @m4trix/core api:update`.
+- **Code in the docs** is in `website/content/snippets`, and `pnpm --filter website docs:snippets` checks its types.
 
-Docs changelogs are generated from conventional commits. After merging product changes, run:
+## Commits
+
+We use [Conventional Commits](https://www.conventionalcommits.org/), with the package as the scope:
+
+```text
+feat(core): let a tool say how long it may take
+
+- .timeout() limits each attempt, and aborts the tool's signal
+```
+
+The types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test` and `chore`. A change that breaks code gets a `!` (`feat(core)!: …`) and a `BREAKING CHANGE:` paragraph that says what to do.
+
+The [changelog](changelog.md) is made of these messages, so write them for the people who use the package.
+
+## Pull request
+
+Push your branch and open a pull request against `main`. The CI runs the tests, checks the types, and compares the API with the recorded one.
+
+## For maintainers: the changelog
 
 ```bash
 pnpm changelog:commit
 ```
 
-This updates the Mintlify changelog pages for Agents, Evals, and Tracing (routed by commit scope). Version labels come from **git release tags** (`@m4trix/<package>@x.y.z`), not `package.json`. Use `--fetch-tags` if tags are only on the remote. Commits with `[skip ci]` so CI does not re-run.
+This writes the changelog pages of core, evals and tracing from the commits, sorted by scope, and commits them. The versions come from the release tags (`@m4trix/<package>@x.y.z`). If your tags are not up to date, add `--fetch-tags`.
 
 ## Principles
 
-From the project README:
-
-- **Event-driven** — Components communicate via events; loose coupling
-- **Agent definition and orchestration decoupling** — Define agents separately from how they are composed
-- **DX First** — Developer experience matters
-- **TypeScript first** — Full type inference
-- **Treeshaking friendly** — Import only what you need
-- **Agnostic** — No vendor lock-in; adapters for different runtimes
+- **Events in between.** Agents know events, not each other.
+- **An agent does not know its network.** Who listens where is decided in `AgentNetwork.setup`.
+- **No provider is built in.** SDKs, stores and transports are passed in.
+- **Types all the way,** and code that reads like what it does.
 
 ## License
 
-MIT. See the repository for the full license text.
-
----
-
-Created by [Stepsailor](https://stepsailor.com) (Pascal Lohscheidt)
+MIT

@@ -1,57 +1,51 @@
 ---
 title: "Install"
+description: "Install @m4trix/core and its one peer dependency, and check what your project needs."
 ---
-
-Install `@m4trix/core` and its peer dependency [Effect](https://effect.website/) using your preferred package manager:
 
 <CodeGroup>
 
-```bash title="pnpm"
-pnpm add @m4trix/core effect@3
+```bash title="npm"
+npm install @m4trix/core effect@4
 ```
 
-```bash title="npm"
-npm install @m4trix/core effect@3
+```bash title="pnpm"
+pnpm add @m4trix/core effect@4
 ```
 
 ```bash title="yarn"
-yarn add @m4trix/core effect@3
+yarn add @m4trix/core effect@4
 ```
 
 </CodeGroup>
 
-Keep the `@3`: npm's `latest` is Effect 4, and m4trix needs Effect 3. If an import fails with `does not provide an export named 'Either'`, Effect 4 is installed (see [Troubleshooting](../project/faq-troubleshooting.md#does-not-provide-an-export-named-either)).
+[Effect](https://effect.website/) is the library behind the schemas. m4trix needs it next to itself, so that your code and m4trix share one copy. You do not have to learn it: `S`, which you describe data with, comes from `@m4trix/core`.
 
-Requires Node.js 20+; also runs on Edge runtimes (no Node built-ins, see [Deployment](../guides/deployment.md#edge--serverless)).
+For a chat with a language model, add the [AI SDK](https://ai-sdk.dev) and the package of your provider:
 
-## Entry Points
-
-@m4trix/core is organized into multiple entry points. Import only what you need:
-
-```typescript
-// Matrix — Event-driven agent orchestration (primary)
-import {
-  Agent,
-  AgentNetwork,
-  AgentNetworkEvent,
-  NextEndpoint,
-  ExpressEndpoint,
-  S,
-} from '@m4trix/core/matrix';
-
-// Stream utilities
-import { Pump } from '@m4trix/stream';
-
-// React hooks
-import { useConversation } from '@m4trix/react';
+```bash
+npm install ai @ai-sdk/anthropic
 ```
 
-The **Matrix** module is the primary entry point. It provides the full agent orchestration system including typed events, agent factories, network wiring, and HTTP adapters.
+## What you need
 
-## Peer Dependencies
+| | Version and settings |
+| --- | --- |
+| Node.js | 20 or newer. A CommonJS project (`require`) needs 20.19 or 22.12: Effect 4 has ES modules only |
+| Other runtimes | Bun, Deno, Cloudflare Workers, Vercel Edge: core uses nothing of Node ([Deployment](../guides/deployment.md#edge--serverless)) |
+| TypeScript | 5.7 or newer. In `tsconfig.json`, `strict`, and `moduleResolution` set to `bundler` or `nodenext`: with the old `node` the types of Effect are not found |
+| Effect | 4.2.2 or newer. Coming from `effect@3`? See the [migration guide](../project/changelog-migrations.md) |
 
-Matrix uses [Effect](https://effect.website/) (`^3.20`, not 4) for schema validation and concurrency. It is a peer dependency: install it next to `@m4trix/core` (see above), so your code and m4trix share one copy, and `S` (`Schema`) schemas you define work with it. `@m4trix/core` depends on nothing else.
+## What to import
+
+| From | What |
+| --- | --- |
+| `@m4trix/core` | Everything you build with: agents, networks, events, tools, models, stores, endpoints |
+| `@m4trix/core/chat` | What a page needs to show a chat. No server code comes along |
+| `@m4trix/core/testing` | A model that plays a script, and checks for your own store or transport |
+
+The other packages are in [Package structure](../concepts/package-structure.md).
 
 ## Next
 
-- [Hello World](hello-world.md) — Copy/paste your first agent network
+[First answer](hello-world.md): two small programs, one with a model and one without.

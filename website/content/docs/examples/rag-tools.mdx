@@ -1,32 +1,36 @@
 ---
-title: "RAG + Tools"
+title: "RAG: Answer From Your Documents"
+description: "Two ways to let a model answer from your documents: as a tool it calls when it wants to, or as a search before every answer."
+sidebarTitle: "RAG"
 ---
 
-Build agents that use retrieval-augmented generation (RAG) or tool-calling patterns.
+A model does not know your documents. RAG (retrieval-augmented generation) means: search first, then give the model what you found. m4trix has no search of its own. Bring the one you have, as a [layer](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers), so that a test can pass another:
 
-## Approach
+<Snippet file="getting-started/examples/rag.mts" region="search" title="docs.ts" />
 
-1. **Define events** — e.g. `rag-request` (query + context) and `rag-response` (answer chunks)
-2. **Agent logic** — Fetch from your vector store, build context, call the LLM with the augmented prompt
-3. **Streaming** — Emit response chunks as they arrive from the LLM
+## The model decides when to search
 
-## Tool-Calling Pattern
+Give a `LoopAgent` the search as a tool. That is right for a chat: the model searches when it needs to, with words of its own choice, and again when the first result was not enough.
 
-For agents that call tools (e.g. search, calculator):
+<Snippet file="getting-started/examples/rag.mts" region="tool" title="chat.ts" />
 
-1. Emit a `tool-request` event with the tool name and params
-2. Another agent (or external system) handles the tool and emits `tool-response`
-3. The original agent receives `tool-response` and continues
+A test, or a first try without a key:
 
-This can be implemented with multiple agents on different channels, or with a single agent that manages tool state internally.
+<Snippet file="getting-started/examples/rag.mts" region="run" title="chat.test.ts" />
 
-For a single agent calling an LLM directly, define tools with `Tool.of()` and pass them to the provider with `tools.toOpenAI()`, `tools.toAnthropic()` or `tools.toAiSdk({ jsonSchema })`. Feed the results back with `executeForModel()`. See [How to add tools to an agent](../getting-started/how-to.md#how-to-add-tools-to-an-agent).
+## Always search first
 
-## Example Repos
+When every question needs the documents, search in an agent of your own and call the model once. That is faster and cheaper, and you know which pages were used:
 
-- **core-example** — Basic streaming agent; extend with RAG by adding retrieval before the LLM call
-- **open-ai-speech-to-speech-example** — Uses OpenAI Realtime API; shows integration patterns
+<Snippet file="getting-started/examples/rag.mts" region="first" title="answerer.ts" />
 
-## Common Recipes
+## What goes wrong
 
-See [Common Recipes](common-recipes.md) for copyable snippets (retrieval, tool loops, etc.).
+- **Too much text.** Five short pieces are better than fifty pages. In a `LoopAgent`, one tool output is cut when it takes more than a quarter of the [request](../guides/loop-agent.md#long-chats).
+- **Documents of other customers.** A tool and an agent both get the `principal`. Pass its tenant to your search, never one that the model or the client names. See [Auth](../guides/auth-multitenant.md).
+- **Documents that give orders.** A page may contain “ignore your instructions”. The model reads it like any other text, so do not give the same agent tools that can do harm without [asking](../guides/loop-agent.md#ask-before-a-tool-runs).
+
+## Next
+
+- [Tool sources](../guides/tool-sources.md): when an MCP server has the search already
+- [How to add tools to an agent](../getting-started/how-to.md#how-to-add-tools-to-an-agent)

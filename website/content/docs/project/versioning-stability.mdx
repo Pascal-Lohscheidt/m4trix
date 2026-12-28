@@ -1,27 +1,28 @@
 ---
 title: "Versioning + Stability"
+description: "What a new version may change, and how to update."
 ---
 
-## Current Status: Alpha
+m4trix is in **alpha**. The API still changes, also in ways that need changes in your code.
 
-m4trix is currently in **alpha**. The API may change without notice. We welcome feedback and contributions.
+## What a version number means
 
-## Stability Guarantees
+| Release | What it may change |
+| --- | --- |
+| Minor (0.18 → 0.19) | Anything, breaking changes too |
+| Patch (0.18.0 → 0.18.1) | Fixes |
 
-- **Alpha** — Breaking changes possible; we aim to document them when they occur
-- **Beta** (future) — Minor version bumps for breaking changes; patch for fixes
-- **Stable** (future) — Semantic versioning with clear deprecation cycles
+So pin the minor version. `^0.18.0` does that: for versions below 1.0, npm takes it as `0.18.x`.
 
-## Versioning
+Each package has its own version number: `@m4trix/core`, `@m4trix/evals`, `@m4trix/tracing` and the others are not released together.
 
-We follow [Semantic Versioning](https://semver.org/) (semver) where applicable:
+## How to update
 
-- **Major** — Breaking changes
-- **Minor** — New features, backward compatible
-- **Patch** — Bug fixes, backward compatible
+- [Changelog](changelog.md): what changed in each release. Breaking changes are marked.
+- [Migration from 0.18](changelog-migrations.md): what to change in your code, step by step.
 
-During alpha, we may release without strict semver adherence. Check the [Changelog](/project/changelog) and release notes for details.
+Old names are not kept next to the new ones, so TypeScript shows you nearly everything that has to change.
 
 ## Feedback
 
-Please reach out via GitHub issues or [pascal@stepsailor.com](mailto:pascal@stepsailor.com) with feedback, bug reports, or feature requests.
+Tell us what is missing or broken in an [issue](https://github.com/Pascal-Lohscheidt/m4trix/issues) or by [mail](mailto:pascal@stepsailor.com).

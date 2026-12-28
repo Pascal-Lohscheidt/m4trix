@@ -33,7 +33,7 @@ One run of this network, recorded from the real runtime, starting with a `user-m
 ### Defining channels
 
 - **Names are kebab-case:** lowercase letters and digits in hyphen-separated segments, such as `work` or `client-output`. Any other name makes `AgentNetwork.setup()` throw. Names are typed as the branded `ChannelName`.
-- **`main` always exists.** The network creates it, and `mainChannel` in the setup context is that channel, not a function: pass it straight to `subscribe` or `publishTo`. `expose()` publishes start events to it.
+- **`main` always exists.** The network creates it, and `mainChannel` in the setup context is that channel, not a function: pass it straight to `subscribe` or `publishTo`. The first event of every run is published there.
 - **One channel per name.** `createChannel(name)` returns the existing channel when the name is taken, so `createChannel('main')` is `mainChannel`.
 - **Agents choose their channels.** Each `subscribe(channel)` or `publishTo(channel)` call on the binding from `registerAgent` adds one channel; an agent can have several of each.
 
@@ -42,7 +42,7 @@ One run of this network, recorded from the real runtime, starting with a `user-m
 - **Everything, unless declared.** `.events([...])` limits a channel to those events. Calling it again replaces the list, and an empty list carries everything again. See [`.events()`](../api-reference/channel-api.md#events).
 - **An agent's emit goes where it is accepted.** The event is published to each of the agent's `publishTo` channels that accepts it and skips the others. If the agent has `publishTo` channels and none of them accepts it, `emit` throws `EmitValidationError` (`reason: 'channel'`): the invocation fails even if the agent catches the error, and the network's [`onAgentError`](../api-reference/agent-network.md#setup-options) policy applies (run failure kind `invalid-emit`). An agent without any `publishTo` channel publishes nowhere instead (see [Common mistakes](#common-mistakes)).
 - **Outside publishes are dropped, not thrown.** `plane.publish`, or a proxy's `publish` / `publishInbound`, of an event the channel does not accept resolves `false`, delivers nothing and logs a warning through the network's `logger`. The run keeps going.
-- **Start events must fit `main`.** `expose()` throws at setup when `main` declares events that exclude one of its `triggerEvents`.
+- **Start events must fit `main`.** `expose()` throws when `main` declares events that exclude one of its `triggerEvents`, and `app.start` and `app.run` reject.
 
 ### Delivery
 
@@ -58,15 +58,15 @@ One run of this network, recorded from the real runtime, starting with a `user-m
 
 ### Proxies
 
-- **A proxy is a declaration.** `.proxy(...)` marks a channel whose events cross the network's border; `network.expose(...)` creates the stream that reads it. A channel can declare several proxies.
+- **A proxy is a declaration.** `.proxy(...)` marks a channel whose events cross the network's border; `network.expose(...)`, or `app.expose(...)`, creates the stream that reads it. A channel can declare several proxies.
 - **`proxy.sse()` is built in.** `registerSSEStream()` streams one channel: the one passed as `channel` (it must declare `sse`, or `expose()` throws), else the only channel with an `sse` proxy, else `client`, else `main`. With several `sse` channels and no `channel`, `expose()` throws. See [registerSSEStream() options](../api-reference/io-adapters.md#registerssestream-options).
 - **Other kinds are your own.** Declare one with `proxy.custom(kind, config?, direction?)` or `defineProxyKind(kind)` and expose it with `registerCustomProxy` or the kind's `.register()`. The direction defaults to `'outbound'`. Kafka and Socket.IO bridges are not built in. See [Custom Proxies](../api-reference/io-adapters.md#custom-proxies).
 
 ### Setup-time check
 
 - **Contradictions throw.** When the setup callback returns, `AgentNetwork.setup()` compares what each agent (and its tools) emits and listens to with what its channels accept. It throws a `NetworkWiringError` listing every `emit-not-accepted` (no `publishTo` channel accepts an event from `.emits()`) and `listen-not-accepted` (no subscribed channel accepts an event from `.listensTo()`).
-- **Smells are logged.** `unconsumed-event`, `agent-publishes-nowhere`, `agent-not-subscribed`, `agent-unreachable` and `terminal-event-not-emitted` go to the network's `logger`, and the network runs.
-- **What counts as the border.** The check treats `main` and channels with an `'inbound'` or `'bidirectional'` proxy as fed from outside, and channels with a proxy that is not `'inbound'`, or named `client`, as streamed out.
+- **Smells are logged.** Warnings such as `unconsumed-event`, `agent-publishes-nowhere`, `agent-not-subscribed` and `agent-unreachable` go to the network's `logger`, and the network runs.
+- **What counts as the border.** The check treats `main` and channels with an `'inbound'` or `'bidirectional'` proxy as fed from outside, and channels with a proxy that is not `'inbound'`, or named `client`, as streamed out. What agents publish to `main` counts as read, because `app.run()` and `run.events()` read it there.
 - `network.validate()` runs the same check without throwing. See [Wiring check](../api-reference/agent-network.md#wiring-check).
 
 ## Common mistakes

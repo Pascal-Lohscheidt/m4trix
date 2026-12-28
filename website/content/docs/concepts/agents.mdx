@@ -1,55 +1,86 @@
 ---
-title: "Agents (Logic + Lifecycle)"
+title: "Agents"
+description: "A function that runs when an event arrives: what it gets, how it asks other agents, and what happens when it throws."
+sidebarTitle: "Agents"
 ---
 
-Agents are units of work. You build them with `Agent.of(name)`, declaring which events they listen to, which events they emit, and the async logic that runs when triggered.
+An agent is a function with a name, a list of events it listens to, and a list of events it may emit.
 
-## Basic Usage
+<Snippet file="concepts/agents.ts" region="basic" title="echo.ts" />
 
-```ts title="echo-agent.ts"
-import { Agent, AgentNetworkEvent, S } from '@m4trix/core/matrix';
+- **The name** identifies the agent in errors, traces and in `meta.agent` of its events. It is unique in a network.
+- **`.listensTo()`** says which events run the logic, and gives `triggerEvent` its type.
+- **`.emits()`** is everything the agent may emit. Anything else is a type error, and `emit` throws.
+- **`.logic()`** is the function. What it returns is ignored: an agent answers with events.
 
-const inputEvent = AgentNetworkEvent.of('user-input', S.Struct({ text: S.String }));
-const outputEvent = AgentNetworkEvent.of('agent-output', S.Struct({ reply: S.String }));
+An agent does nothing until it is [registered in a network](networks.md).
 
-const echoAgent = Agent.of('echo')
-  .listensTo([inputEvent])
-  .emits([outputEvent])
-  .logic(async ({ triggerEvent, emit }) => {
-    emit({
-      name: 'agent-output',
-      payload: { reply: `Echo: ${triggerEvent.payload.text}` },
-    });
-  })
-  .produce({});
-```
+## What the logic gets
 
-## Lifecycle
+| Name | What it is |
+| --- | --- |
+| `triggerEvent` | The event to handle: `payload`, `name` and [`meta`](events.md#what-the-runtime-adds) |
+| `emit(event)` | Publishes an event. Returns at once |
+| `ask(event, Reply)` | Publishes an event and waits for the reply: [below](#ask-another-agent) |
+| `signal` | Aborts when the run ends. Pass it to `fetch` and to your model |
+| `tools` | The [tools](../getting-started/how-to.md#how-to-add-tools-to-an-agent) of `.tools()` |
+| `layers` | The [services](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers) of `.dependsOn()` |
+| `history` | The stored events of the [run and the conversation](../getting-started/how-to.md#how-to-use-the-conversation-in-an-agent) |
+| `folds` | State made of those events, with `.folds()`: see [Context](context.md) |
+| `principal` | The user the run acts for, from [`auth`](../guides/auth-multitenant.md) |
+| `complete()`, `fail(error)` | End the [run](networks.md#how-a-run-ends) |
+| `reportUsage(usage)` | Counts tokens and cost for the run and its [budget](../guides/error-handling-observability.md#run-limits-usage-and-budgets) |
+| `tracing` | Your own spans in the [trace](../tracing/overview.md) |
+| `params` | What it was produced with: [below](#one-agent-several-times) |
 
-1. **Definition** — `Agent.of(name)` starts the builder. The name identifies the agent in errors, metrics and traces, and is unique in a network; `.listensTo()`, `.emits()`, `.logic()` configure the agent.
-2. **Production** — `.produce(params)` finalizes and returns an `Agent` instance.
-3. **Registration** — The agent is registered in a network via `registerAgent(agent).subscribe(...).publishTo(...)`.
-4. **Execution** — When a matching event arrives on a subscribed channel, the logic runs. The agent can emit events to its publish channels.
+## How it runs
 
-## Type Safety
+- **One event at a time, per run.** While the logic is at work on one event, the next of the same run waits, in order. Two runs do not wait for each other.
+- **Different agents run at the same time,** also on the same event.
+- **Emits keep their order.** They are published in the order of the calls.
+- **`.concurrency(5)`** lets at most five invocations of the agent run at once, over all runs of the process. That helps with the rate limit of a provider.
 
-The builder provides end-to-end type inference:
+## Ask another agent
 
-* **Trigger events** — `triggerEvent` in `.logic()` is typed as a union of all `listensTo` event envelopes
-* **Emit payloads** — The `emit()` function only accepts payloads matching declared `emits` events
-* **Parameters** — `params` in `.logic()` matches the schema from `.params()` (validated by `.produce()`)
-* **Runtime emit checks** — `emit` only publishes events declared with `.emits()` (or a tool's `.emits()`) whose payload passes the event's schema; anything else throws `EmitValidationError` and fails the invocation. An agent without `.emits()` may emit nothing
+`emit` does not wait. When an agent needs an answer to go on, it asks:
 
-## Catch-All Agents
+<Snippet file="concepts/ask.mts" region="ask" title="agents.ts" />
 
-If you omit `.listensTo()`, the agent receives **every event** on its subscribed channels, except the runtime's own `m4trix:*` events. Useful for logging and monitoring.
+`ask` resolves with the payload of the reply. The runtime finds the right one by itself, also when several questions are open: whatever an agent emits while it handles your request belongs to that request.
 
-```ts
-const loggerAgent = Agent.of('logger')
-  .logic(async ({ triggerEvent }) => {
-    console.log('Event received:', triggerEvent);
-  })
-  .produce({});
-```
+- **Several possible replies:** `ask(Order.make(order), [Accepted, Refused])` resolves with the event, and `reply.name` says which one it is.
+- **`{ reply: true }`** tells the [check of the wiring](channels.md#setup-time-check) that nobody has to listen to `Found`.
+- **`timeout`** rejects with an `AskTimeoutError`. Without one, the wait ends with the run.
+- **Tools can ask too:** `ask` is in what a tool gets.
+- **A person can answer:** see [Networks](networks.md#answer-an-agent-from-outside).
 
-See [AgentFactory API](../api-reference/agent-factory.md) for the full builder reference.
+## When it throws
+
+An agent that throws ends the run. The stream ends with `m4trix:run.failed`, and `app.run` rejects. The client only sees the name and message of the error.
+
+That is the right default for one agent that answers. If the others should go on, set `onAgentError: 'continue'` on the network: the error is published as `m4trix:agent.error`, and the run goes on. Then make sure that something else still ends it.
+
+A mistake in an emit counts as throwing, even inside a `try`: an event that is not in `.emits()`, a payload that does not fit, or a channel that does not take it.
+
+## An agent that sees everything
+
+Without `.listensTo()`, an agent gets every event on its channels. Only the runtime's own `m4trix:*` events are left out. That is good for logs:
+
+<Snippet file="concepts/agents.ts" region="logger" title="logger.ts" />
+
+## One agent, several times
+
+An agent can have parameters. `.produce()` makes one with its own values, and a name of its own, because names are unique in a network:
+
+<Snippet file="concepts/agents.ts" region="params" title="translator.ts" />
+
+Agents without parameters are registered as they are. They need no `.produce()`.
+
+## What goes wrong
+
+- **Asking yourself.** An agent handles one event at a time, so it cannot answer its own question while it waits. The `ask` waits until its timeout, or until the run ends.
+- **Forgetting `signal`.** The run is over, but the call to the model goes on and costs money.
+- **Waiting for `emit`.** It returns nothing. To know what became of an event, use `ask`.
+- **State in a variable.** One agent serves all runs and all users at once. Keep state in events, and read it with a [fold](context.md).
+
+See [Agent](../api-reference/agent.md) for the whole builder.

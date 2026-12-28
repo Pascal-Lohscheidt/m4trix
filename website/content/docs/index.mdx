@@ -1,41 +1,67 @@
 ---
 title: "What is m4trix?"
-description: "Event-driven, type-safe AI agent networks for TypeScript."
+description: "A TypeScript library for AI agents: a chat with tools in a few lines, or a network of agents that talk through typed events."
 ---
 
-**m4trix** is a TypeScript library for building event-driven, type-safe AI agent networks — from a single agent to full multi-agent workflows, with built-in SSE streaming and framework adapters.
+m4trix is a TypeScript library for AI agents. You say what an agent does and which tools it has. m4trix runs it, keeps the conversation, and streams what happens to your users.
 
-> **Alpha Release** — This project is in alpha. The API may change. Feedback welcome via [issues](https://github.com/Pascal-Lohscheidt/m4trix/issues) or [pascal@stepsailor.com](mailto:pascal@stepsailor.com).
+There are two ways in:
 
-## How are agents orchestrated?
+<Columns cols={2}>
+  <Card title="A chat with tools" icon="bot" href="/getting-started/hello-world#a-chat-with-tools">
+    You bring a model and some functions. `LoopAgent` calls the model, runs the tools it asks for, and answers.
+  </Card>
+  <Card title="A network of your own agents" icon="network" href="/getting-started/hello-world#a-network-of-your-own-agents">
+    You write what each agent does and which events it reacts to. m4trix delivers the events and ends the run.
+  </Card>
+</Columns>
 
-**m4trix** consists of just a few components working together: a network with channels, actors, and events. Users interact with the network through events. An agent can trigger and listen to events.
+They are the same thing underneath: a `LoopAgent` is an agent in a network. You can start with a chat and put other agents next to it later.
 
-![An AgentNetwork with three channels: plannerAgent subscribes to main and publishes to processing, executorAgent publishes to client, which leaves the network through proxy.sse().](/docs/visuals/network-anatomy.png)
+## Try it
 
-## Why all this event fiddling
+```bash
+npm install @m4trix/core effect@4
+```
 
-Currently, most agentic frameworks are either designed for smaller workflows (e.g., a simple ReAct agent or a pipeline). Others, like langgraph, are designed for larger agent orchestration.
+This is a whole program. It needs no API key. Save it as `hello.mts`:
 
-#### The pain
+<Snippet file="getting-started/first-network.mts" title="hello.mts" />
 
-You often start simple in agentic systems. A simple ReAct agent with some tools. Over time, you gain more requirements and skills that must work. You begin to engineer your way around these requirements. Tools become pipelines, agents turn into subgraphs, and you end up facing classic software design issues. The complexity gets out of hand.
+```bash
+npx tsx hello.mts
+# You asked: Hi
+```
 
-You want reusability, not tightly coupled agents. You want strong typing. You want sections of agents that can be replaced with a new pattern. You also want to keep the code complexity manageable, even when your agent system has 60 different agents working on something.
+Now put a model behind it: [First answer](getting-started/hello-world.md).
 
-## m4trix is great for you when...
+## The parts
 
-* **Use it when** you have complicated multi-step agents.
-* **Use it when** you want reliable production-grade agents.
-* **Use it when** you prefer loose coupling and composability over rigid graph structures.
+![An AgentNetwork with three channels: loggerAgent and plannerAgent subscribe to main, plannerAgent publishes to processing, executorAgent takes it from there and publishes to client, which leaves the network through proxy.sse().](/docs/visuals/network-anatomy.png)
 
-## When Not to Use m4trix
+| Part | What it is |
+| --- | --- |
+| [Event](concepts/events.md) | A message with a name and a schema: `question`, `plan-step`, `answer` |
+| [Agent](concepts/agents.md) | A function that runs when an event it listens to arrives, and emits other events |
+| [Channel](concepts/channels.md) | A named stream of events. Agents subscribe to channels and publish to them |
+| [Network](concepts/networks.md) | The wiring: which agent is on which channel |
+| Run | One request from its first event to its end. All runs with the same `contextId` are one conversation |
 
-* **Avoid** if you just need a simple ReAct agent with a few tools.
-* **Avoid** if you want to build agentic systems with drag-and-drop systems.
+Agents never call each other. They only know events, so you can add, replace or test one without touching the others.
 
-## Golden Paths
+## When it fits
 
-1. [**Install**](getting-started/install.md) — Get `@m4trix/core` and run your first agent in under 10 minutes.
-2. [**Hello World**](getting-started/hello-world.md) — Copy/paste a minimal example and see it run.
-3. [**Concepts: Events & Channels**](concepts/events.md) — Understand the mental model before building more.
+- **You build a chat with tools** for a web app: streaming, a stop button, approvals, long conversations.
+- **Several agents work together**, and you do not want them to be one long function.
+- **Your code is TypeScript**, and you want events, tools and answers to have types.
+
+## When it does not
+
+- **Work that has to finish even after a crash.** A run lives in one process. With a store like [Postgres](guides/postgres-store.md) its events outlive the process, but nobody finishes the run. The next run of the conversation goes on from what is stored.
+- **You want to click agents together.** There is no visual editor.
+
+<Note>
+
+m4trix is in **alpha**: the API still changes between releases, and the [migration guide](project/changelog-migrations.md) says how to follow. Tell us what is missing in an [issue](https://github.com/Pascal-Lohscheidt/m4trix/issues) or by [mail](mailto:pascal@stepsailor.com).
+
+</Note>

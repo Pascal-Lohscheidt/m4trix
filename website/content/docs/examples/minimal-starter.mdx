@@ -1,42 +1,33 @@
 ---
-title: "Minimal Starter"
+title: "Example Apps"
+description: "Apps in the repository that you can run, read and copy from: a chat with tools in Next.js, a terminal agent, and more."
 ---
 
-The simplest m4trix setup: one agent, one request event, one response event, exposed as an SSE endpoint.
+These apps are in the [repository](https://github.com/Pascal-Lohscheidt/m4trix/tree/main/examples). For something smaller, start with the [first answer](../getting-started/hello-world.md).
 
-## Location
+| Folder in `examples/` | What it is |
+| --- | --- |
+| `core-example` | A chat with tools in Next.js. **Start here** |
+| `m4trix-code` | A coding agent for the terminal, with files, commands, permissions and sessions on disk |
+| `assistant-app` | A terminal chat with a server, connected with tRPC. Its agent uses LangChain |
+| `evals-example` | Test cases and scores: [Eval harness](eval-harness.md) |
+| `tracing-example` | Runs recorded with [`@m4trix/tracing`](../tracing/overview.md) |
 
-Clone the repo and see:
+## The chat app
 
-```
-examples/core-example/
-```
-
-## What It Does
-
-- Defines `MessageEvent` (request) and response events
-- Creates a single agent that echoes or processes the message
-- Wires the agent to main → client channels
-- Exposes the network as a Next.js API route
-
-## Run It
+`core-example` is what most people build first: a page with a chat, and a `LoopAgent` behind a route. It shows tool calls, asks before a tool does something important, and can be stopped.
 
 ```bash
-cd examples/core-example
+git clone https://github.com/Pascal-Lohscheidt/m4trix.git
+cd m4trix
 pnpm install
-pnpm dev
+pnpm --filter @m4trix/core build
+pnpm --filter core-example dev
 ```
 
-Then `POST` to `http://localhost:3000/api/reasoning` with a JSON body like `{"request": "Hello"}`.
-
-## Key Files
-
-- `app/api/reasoning/events.ts` — Event definitions
-- `app/api/reasoning/example-agent.ts` — Agent logic
-- `app/api/reasoning/network.ts` — Network wiring
-- `app/api/reasoning/route.ts` — Next.js route + expose config
+Then open [http://localhost:3000/sse](http://localhost:3000/sse). Without an API key, a script plays the model. The README of the example says how to use a real one.
 
 ## Next
 
-- [Multi-Agent Workflow](multi-agent-workflow.md)
-- [Hello World](../getting-started/hello-world.md)
+- [Loop agent](../guides/loop-agent.md) explains each part of the chat app
+- [Several agents](multi-agent-workflow.md): a chat that asks another agent

@@ -1,34 +1,36 @@
 ---
-title: "Multi-Agent Workflow"
+title: "Several Agents: A Chat That Asks Another Agent"
+description: "A whole program: a chat agent with a tool that asks a second agent, and a third one that listens in."
+sidebarTitle: "Several Agents"
 ---
 
-Chain multiple agents so events flow through a pipeline: request → planner → executor → client.
+A chat about a book shop should not know the rules for returns. So another agent does, and the chat asks it. For the model, that other agent is a tool.
 
-## Pattern
+This is a whole program. It needs no API key, because a script plays the model:
 
-```ts
-const main = mainChannel;
-const processing = createChannel('processing');
-const client = createChannel('client').proxy(proxy.sse());
+<Snippet file="getting-started/examples/team.mts" title="team.mts" />
 
-registerAgent(plannerAgent).subscribe(main).publishTo(processing);
-registerAgent(executorAgent).subscribe(processing).publishTo(client);
+```bash
+npx tsx team.mts
+# [log] { allowed: true, reason: 'bought 5 days ago' }
+# Yes, you can send it back: you bought it 5 days ago.
 ```
 
-## Example Structure
+What happens:
 
-Create two (or more) agents with compatible events:
+1. `support` gets the message and calls the model, which wants to use `check_return`.
+2. The tool publishes a `return-check` on the `desk` channel, and waits.
+3. `returns-desk` gets it and answers with a `return-decision`. The tool returns that to the model.
+4. `returns-log` sees the decision as well. It only had to subscribe.
+5. The model writes its answer, and the `assistant-message` ends the run.
 
-1. **Planner** — Listens to `request`, emits `plan-ready` with a plan payload
-2. **Executor** — Listens to `plan-ready`, emits `agent-response` with the result
+## Change it
 
-Each agent is built with `AgentFactory` and registered with `subscribe`/`publishTo` to form the chain.
+- **Use a real model:** put `aiSdkModel(…)` in place of `scriptedModel(…)`, as in [First answer](../getting-started/hello-world.md#a-chat-with-tools).
+- **Let the desk think too:** call a model in its logic with [`complete`](../guides/models.md#call-it-in-an-agent).
+- **Put it behind a route:** clients get what is on `client`, that is the chat, and nothing of the `desk`. See [Put it behind a route](../getting-started/run-expected-output.md).
+- **Do not let the user wait forever:** give the question a limit, `ask(request, ReturnDecision, { timeout: '20 seconds' })`. If no answer comes, the tool fails, and the model gets to know.
 
-## Location
+## Without a chat
 
-The [core-example](minimal-starter.md) can be extended to add a second agent. See [Patterns: Agent Chain](../guides/patterns.md) for the full pattern.
-
-## Next
-
-- [Patterns](../guides/patterns.md)
-- [Networks](../concepts/networks.md)
+Agents that work one after the other, or side by side, need no `ask`: each listens to what the one before it emits. See [Networks](../concepts/networks.md) for a planner and a writer, [Patterns](../guides/patterns.md) for the common shapes, and [Common recipes](common-recipes.md) for a router and a critic.

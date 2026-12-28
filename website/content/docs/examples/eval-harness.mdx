@@ -1,73 +1,99 @@
 ---
 title: "Eval Harness"
+description: "Score the answers of a network against a list of cases with @m4trix/evals, from the command line or in CI."
 ---
 
-Use `@m4trix/evals` to define datasets, test cases, and evaluators for repeatable AI evaluation runs.
-
-## Location
-
-```
-examples/evals-example/
-```
-
-## How It Works
-
-1. **Dataset** — Groups test cases by tags and/or file paths
-2. **Test Case** — Defines input/output pairs (e.g. prompt + expected score threshold)
-3. **Evaluator** — Applies scoring logic to each test case
-4. **RunConfig + CLI** — Group dataset/evaluator jobs and execute with `eval-agents-simple run --run-config "..."`
-
-## Setup
+A test says whether your code works. An eval says how good the answers are: many cases, each with a score. `@m4trix/evals` runs them.
 
 ```bash
-pnpm add @m4trix/evals
+npm install --save-dev @m4trix/evals
 ```
 
-Create files with suffixes:
+It finds four kinds of files by the end of their name:
 
-- `*.dataset.ts` — Dataset definitions
-- `*.evaluator.ts` — Evaluator definitions
-- `*.test-case.ts` — Test case definitions
-- `*.run-config.ts` — Named multi-job configs
+| File | What is in it |
+| --- | --- |
+| `*.test-case.ts` | What goes in, and what should come out |
+| `*.dataset.ts` | Which cases belong together, by tag or path |
+| `*.evaluator.ts` | Runs a case, and gives it a score |
+| `*.run-config.ts` | Which datasets to run with which evaluators |
 
-## Run Evals
+## Score a network
+
+The evaluator is where your network comes in. Start it once, and run it for each case:
+
+```ts title="src/evals/support.evaluator.ts"
+import { AssistantMessage, UserMessage } from '@m4trix/core';
+import { Evaluator, latencyMetric, percentScore, S } from '@m4trix/evals';
+import { network } from '../network';
+
+const app = network.start(); // a promise: these files cannot `await` outside of functions
+
+export const saysIt = Evaluator.use({ name: 'none', resolve: () => ({}) })
+  .define({
+    name: 'says-it',
+    inputSchema: S.Struct({ question: S.String }),
+    outputSchema: S.Struct({ mustSay: S.String }),
+    scoreSchema: S.Struct({ scores: S.Array(S.Unknown) }),
+  })
+  .evaluate(async ({ input, output }) => {
+    const startedAt = Date.now();
+    const { text } = await (await app).run(UserMessage.make({ text: input.question }), {
+      until: AssistantMessage,
+    });
+    const value = output && text.includes(output.mustSay) ? 100 : 0;
+    return {
+      scores: [percentScore.make({ value }, { definePassed: (data) => data.value === 100 })],
+      metrics: [latencyMetric.make({ ms: Date.now() - startedAt })],
+    };
+  });
+```
+
+The other three files:
+
+<CodeGroup>
+
+```ts title="support.test-case.ts"
+import { S, TestCase } from '@m4trix/evals';
+
+export const orderStatus = TestCase.describe({
+  name: 'order-status',
+  tags: ['support'],
+  inputSchema: S.Struct({ question: S.String }),
+  input: { question: 'Where is my order 1042?' },
+  outputSchema: S.Struct({ mustSay: S.String }),
+  output: { mustSay: 'shipped' },
+});
+```
+
+```ts title="support.dataset.ts"
+import { Dataset } from '@m4trix/evals';
+
+export const supportDataset = Dataset.define({ name: 'support', includedTags: ['support'] });
+```
+
+```ts title="support.run-config.ts"
+import { RunConfig } from '@m4trix/evals';
+import { supportDataset } from './support.dataset';
+import { saysIt } from './support.evaluator';
+
+export const supportRun = RunConfig.define({
+  name: 'support',
+  runs: [{ dataset: supportDataset, evaluators: [saysIt] }],
+});
+```
+
+</CodeGroup>
 
 ```bash
-eval-agents-simple run --run-config "example-name"
+npx eval-agents-simple run --run-config support
 ```
 
-Repeat `--run-config` to queue multiple configs; they share one `--concurrency` cap.
+With `--ci`, the command fails when a case fails.
 
-RunConfig **names** allow kebab-case, snake_case, camelCase, etc.: only letters, digits, `_`, and `-` (no spaces). The CLI matches names **case-insensitively**.
+- **Node.js 20.19, 22.12 or newer.** The runner loads your files with `require`, and Effect 4, which `@m4trix/core` needs, has ES modules only. An older Node says `Cannot use 'import.meta' outside a module`.
+- **Take `S` from `@m4trix/evals`** in these files, and not the one from `@m4trix/core`. The two packages use different versions of Effect.
 
-## Key Files in evals-example
+## A larger example
 
-- `src/evals/demo.dataset.ts` — Dataset with `includedTags: ['demo']`
-- `src/evals/demo.evaluator.ts` — Evaluators (score, length, multi-score, diff)
-- `src/evals/demo.test-case.ts` — Test cases with prompts and expected outputs
-- `src/evals/example-name.run-config.ts` — Example `RunConfig`
-- `m4trix-eval.config.ts` — Discovery and artifact paths
-
-## Config
-
-Optional `m4trix-eval.config.ts` at project root:
-
-```ts
-import { defineConfig, type ConfigType } from '@m4trix/evals';
-
-export default defineConfig((): ConfigType => ({
-  discovery: {
-    rootDir: 'src/evals',
-    datasetFilePatterns: ['.dataset.ts'],
-    evaluatorFilePatterns: ['.evaluator.ts'],
-    testCaseFilePatterns: ['.test-case.ts'],
-    excludeDirectories: ['node_modules', 'dist'],
-  },
-  artifactDirectory: 'src/evals/.eval-results',
-}));
-```
-
-## Next
-
-- [Testing Guide](../guides/testing.md)
-- [@m4trix/evals](https://github.com/Pascal-Lohscheidt/m4trix) package docs
+`examples/evals-example` in the [repository](https://github.com/Pascal-Lohscheidt/m4trix/tree/main/examples/evals-example) has several evaluators, samples of a large dataset, and a config file. Everything about the package is in the [Evals docs](../evals/overview.md).
