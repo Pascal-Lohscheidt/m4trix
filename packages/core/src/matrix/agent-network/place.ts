@@ -1,5 +1,6 @@
 import { Effect } from 'effect';
 import type { PausableTimer } from '../pausable-timer.js';
+import { type Waiter, watchForStuck } from './stuck-wait.js';
 
 /**
  * The places of an agent with `concurrency(n)`, across all runs. One that gets free belongs to the
@@ -19,6 +20,8 @@ export type Places = {
 type Seeker = {
   /** Called when it gets its place. */
   readonly onPlace: () => void;
+  /** Who it is, to be told when it waits for itself. */
+  readonly waiter?: Waiter | undefined;
 };
 
 export function createPlaces(limit: number): Places {
@@ -26,6 +29,12 @@ export function createPlaces(limit: number): Places {
   // Each in the order they came.
   const back = new Set<Seeker>();
   const fresh = new Set<Seeker>();
+  /** Ends the watch over each that waits. */
+  const watches = new Map<Seeker, () => void>();
+  const unwatch = (seeker: Seeker): void => {
+    watches.get(seeker)?.();
+    watches.delete(seeker);
+  };
   let isGiving = false;
   const give = (): void => {
     // Who gets a place may leave it at once: the loop below goes on from there.
@@ -36,6 +45,7 @@ export function createPlaces(limit: number): Places {
       const [next] = queue;
       if (!next) break;
       queue.delete(next);
+      unwatch(next);
       holders.add(next);
       next.onPlace();
     }
@@ -43,10 +53,15 @@ export function createPlaces(limit: number): Places {
   };
   return {
     seek: (seeker, isBack) => {
-      (isBack ? back : fresh).add(seeker);
+      const queue = isBack ? back : fresh;
+      queue.add(seeker);
       give();
+      if (!seeker.waiter || !queue.has(seeker)) return;
+      const waiters = () => [...holders].map(({ waiter }) => waiter);
+      watches.set(seeker, watchForStuck(seeker.waiter, waiters));
     },
     leave: (seeker) => {
+      unwatch(seeker);
       back.delete(seeker);
       fresh.delete(seeker);
       if (holders.delete(seeker)) give();
@@ -96,7 +111,7 @@ export type Place = Worker & {
   readonly stop: () => void;
 };
 
-function createPlace(places: Places, runEnded: Effect.Effect<unknown>) {
+function createPlace(places: Places, runEnded: Effect.Effect<unknown>, waiter?: Waiter) {
   /** The runs waited for by the agent's logic, and by each call of a tool. */
   const own = new Set<symbol>();
   const calls = new Map<Set<symbol>, PausableTimer | undefined>();
@@ -142,6 +157,7 @@ function createPlace(places: Places, runEnded: Effect.Effect<unknown>) {
     }
   };
   const seeker: Seeker = {
+    waiter,
     onPlace: () => {
       state = 'placed';
       hasBegun = true;
@@ -243,15 +259,17 @@ export const awaitTurn = (take: () => Turn): Effect.Effect<void> =>
 
 /**
  * Runs `use`, an invocation in a run that is over with `runEnded`, once a place is free, and frees
- * it (wherever it is by then) at its end.
+ * it (wherever it is by then) at its end. `waiter` says who it is, to be told when it may wait for
+ * itself.
  */
 export const withPlace = <A, E>(
   places: Places,
   runEnded: Effect.Effect<unknown>,
   use: (place: Place) => Effect.Effect<A, E>,
+  waiter?: Waiter,
 ): Effect.Effect<A, E> =>
   Effect.acquireUseRelease(
-    Effect.sync(() => createPlace(places, runEnded)),
+    Effect.sync(() => createPlace(places, runEnded, waiter)),
     ({ place, begin }) => Effect.flatMap(awaitTurn(begin), () => use(place)),
     ({ end }) => Effect.sync(end),
   );

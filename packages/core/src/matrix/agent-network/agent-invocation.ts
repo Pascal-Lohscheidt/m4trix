@@ -27,6 +27,7 @@ import {
 } from './run-lifecycle.js';
 import { foldReadReporter } from './run-metrics.js';
 import type { RunRecord } from './run-records.js';
+import { LONG_WAIT } from './stuck-wait.js';
 
 type InvocationResult =
   | { readonly _tag: 'returned' }
@@ -366,8 +367,20 @@ export function handleEntry(
   const guarded = (place?: Place) =>
     Effect.suspend(() => (runEnded() ? Effect.void : tracked(place)));
 
+  /** It may be waited for by those it waits for. */
+  const onStuck = (): void =>
+    internals.logger.warn(
+      `[m4trix] agent "${agentId}" has waited ${LONG_WAIT / 1_000} seconds for a place to handle ` +
+        `"${envelope.name}", as .concurrency(${agent.getConcurrency?.()}) allows no more at once: ` +
+        'invocations in the runs above its own have them all. If those wait for it, as with ask(), ' +
+        'none of them ever goes on: use run() there instead, which gives the place up while it ' +
+        'waits, or a higher cap',
+      { agentId, event: envelope.name, runId: meta.runId },
+    );
   return (
-    attached.permits ? withPlace(attached.permits, Deferred.await(run.ended), guarded) : guarded()
+    attached.permits
+      ? withPlace(attached.permits, Deferred.await(run.ended), guarded, { run, onStuck })
+      : guarded()
   ).pipe(
     // Agent failures are handled above; anything reaching here is a runtime defect.
     Effect.catchCause((cause: Cause.Cause<unknown>) =>

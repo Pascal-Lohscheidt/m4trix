@@ -435,3 +435,110 @@ test('ToolTimeoutError is what a call gets that timed out in the queue for nothi
   await both;
   expect(errors).toEqual([expect.any(ToolTimeoutError)]);
 });
+
+describe('an invocation that waits for a place held in the runs above its own', () => {
+  const Ask = AgentNetworkEvent.of('ask', S.Struct({}));
+  const Answer = AgentNetworkEvent.of('answer', S.Struct({}));
+  const CLOCK: NonNullable<Parameters<typeof vi.useFakeTimers>[0]>['toFake'] = [
+    'setTimeout',
+    'clearTimeout',
+    'setInterval',
+    'clearInterval',
+    'setImmediate',
+  ];
+  const TEN_SECONDS = 10_000;
+
+  /**
+   * `a` asks `b`, which runs an event that `a` handles: with `n: 0`; with `n: 1` it just works on.
+   */
+  const selfish = (concurrency: number) => [
+    Agent.of('a')
+      .listensTo([Go, Work])
+      .emits([Ask, Worked])
+      .concurrency(concurrency)
+      .logic(async ({ triggerEvent, ask, emit, signal }) => {
+        if (triggerEvent.name === 'work') emit(Worked.make({}));
+        else if (triggerEvent.payload.n === 1) await untilAborted(signal);
+        else await ask(Ask.make({}), Answer);
+      }),
+    Agent.of('b')
+      .listensTo([Ask])
+      .emits([Work, Answer])
+      .logic(async ({ run, emit }) => {
+        await run(Work.make({ millis: 0 }), { until: Worked });
+        emit(Answer.make({}));
+      }),
+  ];
+  const startWarned = async (concurrency: number) => {
+    const warn = vi.fn();
+    const app = await start(selfish(concurrency), {
+      logger: { warn },
+      wiring: { ignore: ['unconsumed-event'] },
+    });
+    warn.mockClear();
+    return { app, warn };
+  };
+  /** Lets the faked clock go on until `promise` is settled for sure. */
+  const soon = async <A>(promise: Promise<A>): Promise<A> => {
+    await vi.advanceTimersByTimeAsync(100);
+    return promise;
+  };
+
+  test('is worth one warning after ten seconds: who, on what, and what helps', async () => {
+    const { app, warn } = await startWarned(1);
+    vi.useFakeTimers({ toFake: CLOCK });
+    try {
+      const run = await soon(app.start(Go.make({ n: 0 }), { until: Answer }));
+      await vi.advanceTimersByTimeAsync(TEN_SECONDS - 200);
+      expect(inspectEventPlane(app.plane)).toMatchObject({ activeRuns: 2 });
+      expect(warn).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(6 * TEN_SECONDS);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const [message, details] = warn.mock.calls[0] ?? [];
+      expect(message).toContain('agent "a" has waited 10 seconds for a place to handle "work"');
+      expect(message).toContain('.concurrency(1)');
+      expect(message).toMatch(/ask.*run.*instead/);
+      expect(details).toEqual({ agentId: 'a', event: 'work', runId: expect.any(String) });
+      expect(details.runId).not.toBe(run.runId);
+
+      await soon(run.cancel());
+      // Nor does it go on watching.
+      await vi.advanceTimersByTimeAsync(6 * TEN_SECONDS);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('not while another one has a place, which will be free one day', async () => {
+    const { app, warn } = await startWarned(2);
+    vi.useFakeTimers({ toFake: CLOCK });
+    try {
+      const busy = await soon(app.start(Go.make({ n: 1 })));
+      const first = await soon(app.start(Go.make({ n: 0 }), { until: Answer }));
+      await vi.advanceTimersByTimeAsync(3 * TEN_SECONDS);
+      expect(inspectEventPlane(app.plane)).toMatchObject({ activeRuns: 3 });
+      expect(warn).not.toHaveBeenCalled();
+
+      await soon(busy.cancel());
+      expect((await soon(first.outcome())).status).toBe('completed');
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('nor in the queue of a busy agent', async () => {
+    const { app, warn } = await startWarned(1);
+    vi.useFakeTimers({ toFake: CLOCK });
+    try {
+      await soon(app.start(Go.make({ n: 1 })));
+      await soon(app.start(Go.make({ n: 1 })));
+      await vi.advanceTimersByTimeAsync(5 * TEN_SECONDS);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

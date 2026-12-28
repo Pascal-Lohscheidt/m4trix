@@ -257,7 +257,7 @@ export class AgentBuilder<
    *   `Promise.race([run(…), sleep(…)])`. Limit the run itself with its `maxDuration` instead.
    * - `ask` keeps the place. An agent `a` that asks `b`, which in turn runs an event that `a` handles,
    *   waits for itself when all places are taken like this: raise the cap, or use `run` instead of
-   *   `ask`.
+   *   `ask`. An invocation that may be waiting like this is logged after ten seconds.
    */
   concurrency(limit: number): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds> {
     assertLimit(limit, 'concurrency');
