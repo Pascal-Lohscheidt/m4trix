@@ -7,15 +7,18 @@ import { describe, expect, test } from 'vitest';
 import { childContextPrefix } from '../agent-network/child-context.js';
 import { applyChatEvent } from './apply-chat-event.js';
 import {
+  call,
   conversationOf,
   historyOf,
+  inChild,
   inRun,
   type StoredChatEvent,
+  says,
   withoutSubAgents,
 } from './chat-history.spec-helper.js';
 import type { ChatMessage } from './chat-message.js';
 import { chatMessages } from './chat-messages.js';
-import { ApprovalDecided, UserMessage } from './events.js';
+import { ApprovalDecided, AssistantStep, ToolFinished, UserMessage } from './events.js';
 import { generator, randomHistory } from './random-history.spec-helper.js';
 
 const freeze = <T>(value: T): T => {
@@ -91,6 +94,54 @@ describe('chatMessages and applyChatEvent', () => {
       }
     }
     expect(shown).toBeGreaterThan(200);
+  });
+
+  test('show each of several sub-agents of a call as if it was the only one', () => {
+    const calls = historyOf(
+      inRun(
+        'r1',
+        UserMessage.make({ text: 'Hi' }),
+        AssistantStep.make({ messageId: 'm', message: says('', call('a')) }),
+      ),
+    );
+    const inCall = (messages: ReadonlyArray<ChatMessage>) => {
+      const [part] = messages[1]?.parts ?? [];
+      return (part?.type === 'tool-call' && part.messages) || [];
+    };
+    let mixed = 0;
+    for (let seed = 1; seed <= 200; seed++) {
+      const random = generator(seed);
+      const agents = ['c1', 'c2', 'c3'].map((runId, at) =>
+        inChild(runId, 'r1/a', ...randomHistory(3 * seed + at, 15)),
+      );
+      const ends = [
+        ToolFinished.make({
+          toolCallId: 'a',
+          toolName: 'refund',
+          output: 1,
+          isError: seed % 2 > 0,
+        }),
+        { name: 'm4trix:run.cancelled', payload: {} },
+      ];
+      const end = inRun('r1', ...ends.slice(seed % 3));
+      const left = agents.map((events) => [...events]);
+      const together: StoredChatEvent[] = [];
+      while (left.some((events) => events.length > 0)) {
+        together.push(...(left[Math.floor(random() * 3)]?.splice(0, 1 + random() * 2) ?? []));
+      }
+      const messages = inCall(follow([...calls, ...together, ...end]));
+
+      expect(new Set(messages.map(({ id }) => id)).size).toBe(messages.length);
+      const order = messages.map(({ contextId }) => contextId);
+      // Each in one piece.
+      expect(order.filter((id, at) => id !== order[at - 1])).toEqual([...new Set(order)]);
+      for (const events of agents) {
+        const own = messages.filter(({ contextId }) => contextId === events[0]?.meta.contextId);
+        expect(own).toEqual(inCall(follow([...calls, ...events, ...end])));
+        mixed += own.length > 0 && own.length < messages.length ? 1 : 0;
+      }
+    }
+    expect(mixed).toBeGreaterThan(300);
   });
 
   test('end up the same on a page that shows at once what the user does', () => {

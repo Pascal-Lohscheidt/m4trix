@@ -108,7 +108,7 @@ function inSubAgent(messages: Messages, event: ChatEventLike): Messages {
       const isCaller = mayBeCaller && part.toolCallId === toolCallId;
       // The sub-agent was cut short with its call.
       if (isCaller && (part.state === 'failed' || part.state === 'interrupted')) return messages;
-      const after = isCaller ? applied(before, event) : inSubAgent(before, event);
+      const after = isCaller ? inItsConversation(before, event) : inSubAgent(before, event);
       if (after === before) {
         if (isCaller) return messages;
         continue;
@@ -123,7 +123,20 @@ function inSubAgent(messages: Messages, event: ChatEventLike): Messages {
   return messages;
 }
 
-/** The call with what its sub-agent has said, if that is anything. */
+/**
+ * The `messages` of a call, which may have several sub-agents at work, with an event of one of them.
+ * Those of each stay in one piece.
+ */
+function inItsConversation(messages: Messages, event: ChatEventLike): Messages {
+  const isOwn = ({ contextId }: ChatMessage): boolean => contextId === event.meta?.contextId;
+  const own = messages.filter(isOwn);
+  const next = applied(own, event);
+  if (next === own) return messages;
+  const at = own.length === 0 ? messages.length : messages.findIndex(isOwn);
+  return [...messages.slice(0, at), ...next, ...messages.slice(at + own.length)];
+}
+
+/** The call with what its sub-agents have said, if that is anything. */
 function withMessages({ messages: _, ...call }: ChatToolPart, messages: Messages): ChatToolPart {
   return messages.length === 0 ? call : { ...call, messages };
 }
@@ -425,26 +438,27 @@ function closed(parts: ReadonlyArray<Part>): ReadonlyArray<Part> {
   });
 }
 
-/** A call that nothing came of, and with it the sub-agent whose own end the stream may not have. */
+/** A call that nothing came of, and with it the sub-agents whose own ends the stream may not have. */
 function cutShort(call: ChatToolPart, state: 'failed' | 'interrupted'): ChatToolPart {
-  if (!call.messages) return { ...call, state };
-  const messages = withoutStreamed(call.messages);
-  const last = messages[messages.length - 1];
-  const isAtWork = last?.role === 'assistant' && !isOver(last.status);
-  return withMessages(
-    { ...call, state },
-    isAtWork
-      ? replaceLast(messages, { ...last, parts: closed(last.parts), status: state })
-      : messages,
-  );
+  const messages = (call.messages ?? [])
+    .flatMap((message) => withoutStreamed([message]))
+    .map((message) =>
+      message.role === 'user' || isOver(message.status)
+        ? message
+        : { ...message, parts: closed(message.parts), status: state },
+    );
+  return withMessages({ ...call, state }, messages);
 }
 
 /** The entry of the agent at the end of `messages`, or the one that begins now. */
 function replyIn(messages: Messages, meta: Meta): ChatAssistantMessage {
   const last = messages[messages.length - 1];
   if (last?.role === 'assistant') return last;
+  // The sub-agents of a call have their messages in one list.
+  const { contextId = '' } = meta ?? {};
+  const before = last?.id ?? (isChildContext(contextId) ? contextId : undefined);
   return {
-    id: last ? `${last.id}:reply` : 'reply',
+    id: before === undefined ? 'reply' : `${before}:reply`,
     role: 'assistant',
     ...placeOf(last ?? meta),
     parts: [],

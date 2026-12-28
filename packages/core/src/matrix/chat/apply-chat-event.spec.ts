@@ -680,6 +680,42 @@ describe('applyChatEvent', () => {
       expect(chatMessages(conversationOf(own))).toEqual(follow(own));
     });
 
+    test('shows several at work in one call next to each other, each in a message of its own', () => {
+      const working = follow(
+        historyOf(
+          calls,
+          inChild('c1', 'r1/a', task, delta('s1', 'Cats ')),
+          inChild('c2', 'r1/a', task, step('t1', says('Looking.', call('x')))),
+          inChild('c1', 'r1/a', delta('s1', 'purr.')),
+          inChild('c2', 'r1/a', delta('t2', 'Dogs')),
+          inChild('c1', 'r1/a', answer('s1', 'Cats purr.')),
+          // What another one did under the same id, or its end, is not theirs.
+          inChild('c3', 'r1/a', step('t1', says('Me too.', call('x'))), finished('x', 1), failed),
+        ),
+      );
+      const messages = partOf(working, 'a')?.messages ?? [];
+
+      expect(messages).toMatchObject([
+        { runId: 'c1', status: 'done', parts: [{ text: 'Cats purr.' }] },
+        {
+          runId: 'c2',
+          status: 'running',
+          parts: [{ text: 'Looking.' }, { state: 'running' }, { text: 'Dogs', streaming: true }],
+        },
+        { runId: 'c3', status: 'failed', parts: [{ text: 'Me too.' }, { state: 'done' }] },
+      ]);
+      // Good for keys, as all ids are.
+      expect(new Set(messages.map(({ id }) => id)).size).toBe(3);
+
+      // None is left at work when the call fails.
+      const over = partOf(applyChatEvent(working, finished('a', 'Too long.', true)), 'a');
+      expect(over?.messages).toMatchObject([
+        { status: 'done' },
+        { status: 'failed', parts: [{ text: 'Looking.' }, { state: 'interrupted' }] },
+        { status: 'failed' },
+      ]);
+    });
+
     test('shows a sub-agent of a sub-agent in the call of that one', () => {
       const messages = follow(
         historyOf(
@@ -772,7 +808,9 @@ describe('applyChatEvent', () => {
 
       expect(said).toMatchObject([{ status: 'done' }]);
       for (const isError of [true, false]) {
-        expect(partOf(applyChatEvent(done, finished('a', 1, isError)), 'a')?.messages).toBe(said);
+        const after = partOf(applyChatEvent(done, finished('a', 1, isError)), 'a')?.messages;
+        expect(after).toHaveLength(1);
+        expect(after?.[0]).toBe(said?.[0]);
       }
     });
 

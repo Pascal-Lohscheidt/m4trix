@@ -111,7 +111,7 @@ For a task of one or two calls, give the agent the tools instead.
 
 - **Limits:** a task has those of the turn it is called in, and what it uses counts towards that turn. Set `maxTokens`, `maxCostUsd`, `maxDuration` and the like to give a task its own. `maxSteps` is 50 here too.
 - **When it stops early or fails,** the model reads why and what the sub-agent had said by then: `It stopped after 50 steps; this is what it had: …`. For an error of its model it only reads that there was one, because everybody in the chat can read results. The error itself is [in the log](observability.md#failures-that-are-logged).
-- **Nobody can be asked inside a sub-agent.** A tool that needs an approval does not run there. The sub-agent is told so, goes on without it, and says in its answer what is left to do. To ask about the whole task, give the sub-agent a `needsApproval` of its own.
+- **Nobody can be asked inside a sub-agent.** A tool that needs an approval does not run there. The sub-agent is told so, goes on without it, and says in its answer what is left to do. To ask about the whole task, give the sub-agent a `needsApproval` of its own, and take it off the tools inside: a yes to the task is none to them.
 - **It has [guardrails](#guardrails-and-logs) of its own.** Those of the agent that calls it see the task and the result, and nothing in between.
 - **When the turn is stopped,** its sub-agents stop too.
 - **Behind [`toolSearch`](tool-sources.md#many-tools-search) and [`codeTool`](tool-sources.md#code-that-calls-tools)** it works when their `tools` are a list. Name the layers its tools need in `dependsOn` of the agent that has it. A function that returns it is an error: the network has to know its agents when it starts.
@@ -123,7 +123,7 @@ By default the page shows the call and, at the end, its result. With `children: 
 
 <Snippet file="guides/loop-agent/sub-agents.ts" region="stream" title="app/api/chat/route.ts" />
 
-That is in the `messages` of the tool call: `ChatMessage`s like those of the chat, so you can show them with the same component. **They are only there live.** After a reload the call has its result and no `messages`. A sub-agent that is called by [code](tool-sources.md#code-that-calls-tools) is never shown, because the page has no part for that call.
+That is in the `messages` of the tool call: `ChatMessage`s like those of the chat, so you can show them with the same component. A tool of yours that [runs](sub-agents.md#a-run-of-its-own) several agents has the messages of each there. **They are only there live.** After a reload the call has its result and no `messages`. A sub-agent that is called by [code](tool-sources.md#code-that-calls-tools) is never shown, because the page has no part for that call.
 
 A sub-agent publishes to the channels of the agent that calls it, as far as these [take it](../api-reference/channel-api.md#events). So whoever may follow the chat then sees everything its sub-agents write, and the results of their tools.
 
