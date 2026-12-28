@@ -2,7 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import type { Principal } from '../principal.js';
 import { ChildRunEnded } from './child-run-ended.js';
-import { Built, createDoors, createWorkshop, order, Rang } from './detached-runs.spec-helper.js';
+import {
+  Built,
+  createDoors,
+  createWorkshop,
+  Ordered,
+  order,
+  Rang,
+} from './detached-runs.spec-helper.js';
 import { storeKeyOf } from './history.js';
 import {
   key,
@@ -26,7 +33,7 @@ useFakeProcesses();
 const { contextId } = key;
 
 /** A process in which one agent hears of messages and of builds, one after the other. */
-async function open(store: AgentNetworkStore) {
+async function open(store: AgentNetworkStore, options: NonNullable<WorkshopOptions> = {}) {
   const calls = createDoors();
   const desk = Agent.of('desk')
     .listensTo([Say, ChildRunEnded])
@@ -46,10 +53,12 @@ async function open(store: AgentNetworkStore) {
     ...{ hasSpeaker: false, hasBell: false, agents: [desk] },
     setup: { store, name: 'support' },
     how: { contextId: 'yard' },
+    ...options,
   });
   stopAfterwards(shop.app);
   return { ...shop, calls };
 }
+type WorkshopOptions = Parameters<typeof createWorkshop>[0];
 type Shop = Awaited<ReturnType<typeof open>>;
 
 /** What is in the conversation: each event with what it says. */
@@ -198,5 +207,52 @@ describe('the end of a detached run', () => {
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(await logOf(shared.store)).toEqual([]);
     expectNoWarning();
+  });
+});
+
+describe('the run that the end of a detached run begins', () => {
+  /** Its runs wait for events from outside, as another one has `endsOn`. */
+  const options: WorkshopOptions = {
+    ...{ endsOn: [Ordered], start: { idleTimeout: '1 minute' } },
+    ...{ agents: [], hasSpeaker: true },
+  };
+
+  /** The build is over after the run it was begun in, and the agent that hears of it is at work. */
+  async function begunByReport() {
+    const shared = sharedStore();
+    const calls = createDoors();
+    const slow = Agent.of('slow')
+      .listensTo([ChildRunEnded])
+      .logic(({ signal }) => calls.pass('slow', signal));
+    const builder = await open(shared.store, { ...options, agents: [slow] });
+    const one = await open(shared.store, options);
+    builder.releaseAll();
+    const ordered = await builder.app.start(order('a'), { contextId });
+    await soon(ordered.outcome());
+    await builder.buildOf('a');
+    builder.doors.open('a');
+    await until(() => expect(calls.reached).toEqual(['slow']));
+    const since = async (): Promise<string[]> => (await logOf(shared.store)).slice(4);
+    return { builder, one, calls, since };
+  }
+
+  it('is complete once nothing is left to do in it', async () => {
+    const { builder, calls, since } = await begunByReport();
+    calls.open('slow');
+    await soon(builder.expectAllOver());
+    expect(await since()).toEqual(['child.ended completed', 'run.completed']);
+  });
+
+  it('is like any other once a message of another process has come into it', async () => {
+    const { builder, one, calls, since } = await begunByReport();
+    const steering = one.app.start(say('hi'), { contextId, whenBusy: 'steer' });
+    await until(() => expect(waitingIn(builder)).toBe(1));
+    calls.open('slow');
+    const run = await soon(steering);
+    // As it would be for a run that began with that.
+    expect(await soon(run.outcome())).toMatchObject({
+      ...{ status: 'failed', payload: { error: { kind: 'idle-timeout' } } },
+    });
+    expect(await since()).toEqual(['child.ended completed', 'say hi', 'said hi', 'run.failed']);
   });
 });

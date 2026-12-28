@@ -1,7 +1,10 @@
 import { Redacted, Schema as S } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
+import { scriptedModel } from '../../testing/scripted-model.js';
 import { Agent } from '../agent.js';
+import { AssistantMessage, AssistantStep, UserMessage } from '../chat/events.js';
 import { ContextFold } from '../context/context-fold.js';
+import { LoopAgent } from '../loop-agent/loop-agent.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { letTimePass } from './fake-clock.spec-helper.js';
 import type { RunData } from './run-data.js';
@@ -539,6 +542,21 @@ describe('a message that steers elsewhere, and is cancelled while it waits', () 
     await expectNothingLeft(one, other);
   }
 
+  /** A store that takes its time to put a message into a run: until the test says `stored()`. */
+  function slowToTake() {
+    let stored = (): void => {};
+    const isStored = new Promise<void>((resolve) => {
+      stored = resolve;
+    });
+    const slow = changeRuns(({ open }) => ({
+      open: async (run) => {
+        if (run.parent) await isStored;
+        return open(run);
+      },
+    }));
+    return { slow, stored: () => stored() };
+  }
+
   it('begins nothing any more in either process', async () => {
     const abort = new AbortController();
     const all = await waiting({ signal: abort.signal });
@@ -598,17 +616,7 @@ describe('a message that steers elsewhere, and is cancelled while it waits', () 
   });
 
   it('is in no run when it is cancelled before the store has it in one, and that goes on', async () => {
-    let stored = (): void => {};
-    const isStored = new Promise<void>((resolve) => {
-      stored = resolve;
-    });
-    /** It takes its time to put the message into a run. */
-    const slow = changeRuns(({ open }) => ({
-      open: async (run) => {
-        if (run.parent) await isStored;
-        return open(run);
-      },
-    }));
+    const { slow, stored } = slowToTake();
     const shared = shareStore();
     const one = await startTalk({ store: slow(shared.inner) });
     const other = await startTalk(shared);
@@ -628,16 +636,7 @@ describe('a message that steers elsewhere, and is cancelled while it waits', () 
   });
 
   it('is cancelled when an agent took it from its inbox before the store had it in the run', async () => {
-    let stored = (): void => {};
-    const isStored = new Promise<void>((resolve) => {
-      stored = resolve;
-    });
-    const slow = changeRuns(({ open }) => ({
-      open: async (run) => {
-        if (run.parent && !(run.data as RunData).withdrawn) await isStored;
-        return open(run);
-      },
-    }));
+    const { slow, stored } = slowToTake();
     const taken: string[] = [];
     const Heard = ContextFold.of('heard', { state: S.Array(S.String) })
       .initial(() => [])
@@ -672,6 +671,41 @@ describe('a message that steers elsewhere, and is cancelled while it waits', () 
     await expectNothingLeft(one, other);
     // It is not in what the agent reads then either.
     expect(await logOf(shared)).toEqual(['0 say 1', '0 say 3', '0 said 1,3', '0 run.completed']);
+  });
+
+  it('is cancelled when a `LoopAgent` was about to answer it, and what that has said is its answer', async () => {
+    const { slow, stored } = slowToTake();
+    let answer = (): void => {};
+    const mayAnswer = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const model = scriptedModel(() => ({ text: 'an answer', waitFor: mayAnswer }));
+    const options = { hasSpeaker: false, agents: [LoopAgent.of('assistant', { model })] };
+    const shared = shareStore();
+    const one = await startTalk({ store: slow(shared.inner) }, options);
+    const other = await startTalk(shared, options);
+    const run = await one.app.start(UserMessage.make({ text: '1' }), { contextId });
+    const message = UserMessage.make({ text: '2' });
+    const steering = other.app.start(message, steer({ runId: 'mine' }));
+    await until(() => expect(waitingIn(one)).toEqual(['2']));
+    answer();
+    // The answer is a step, as the turn is to go on with the message.
+    const isStep = vi.waitFor(
+      async () => expect(await shared.stored()).toEqual([UserMessage.name, AssistantStep.name]),
+      { interval: 1 },
+    );
+    await letTimePass(isStep, 20);
+    expect(await soon(other.app.cancel('mine'))).toBe(true);
+    expect(await soon((await soon(steering)).outcome())).toEqual(cancelledWith('requested'));
+    stored();
+    expect((await soon(run.outcome())).status).toBe('completed');
+    await expectNothingLeft(one, other);
+    // The model is not asked again, as there is nothing new.
+    expect((await shared.stored()).slice(2)).toEqual([
+      AssistantMessage.name,
+      'm4trix:run.completed',
+    ]);
+    expect(model.requests).toHaveLength(1);
   });
 
   it('is cancelled when the store does not say what has become of it', async () => {
