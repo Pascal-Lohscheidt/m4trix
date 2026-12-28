@@ -70,9 +70,16 @@ export type OnRequestContext<T = unknown> = {
 /** Protocol-agnostic stream source that adapters consume */
 export type ExposedStream = AsyncIterable<Envelope> & {
   /**
+   * The run the stream is about: the stream ends with it. With `children: true` events of the runs
+   * begun in it come as well, their ends (`m4trix:run.*`) included. Absent on a stream of all
+   * that is published to a channel.
+   */
+  readonly runId?: string;
+  /**
    * The SSE id of `envelope`: its resume position (`<contextId>/<runId>/<eventId>`), sent as
    * `id:` so a reconnect can resume after it (`Last-Event-ID`). `undefined` for transient events,
-   * which are never replayed. Absent on streams that do not support resuming.
+   * which are never replayed, and for those of runs begun in the one it is about (`children`).
+   * Absent on streams that do not support resuming.
    */
   readonly idOf?: (envelope: Envelope) => string | undefined;
   /**

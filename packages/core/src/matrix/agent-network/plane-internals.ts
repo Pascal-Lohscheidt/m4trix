@@ -93,6 +93,8 @@ export type PlaneInternals = {
   readonly trackRun: (meta: RunMeta) => TrackedRun;
   /** See `inspectRun`. */
   readonly runInfo: (runId: string) => RunInfo | undefined;
+  /** See `isInTree`. */
+  readonly isInTree: (runId: string, rootRunId: string) => boolean;
   /** See `listenToRun`. */
   readonly listen: (
     runId: string,
@@ -234,6 +236,14 @@ export const acceptWire = (plane: EventPlane, envelope: Envelope): AcceptedPubli
  */
 export const inspectRun = (plane: EventPlane, runId: string): RunInfo | undefined =>
   internalsOf(plane).runInfo(runId);
+
+/**
+ * @internal True when `runId` is the run `rootRunId` on `plane`, or one begun in it (or in one of
+ * those). To be asked while the run goes on, such as when one of its events is published: an ended
+ * run is remembered for a while only.
+ */
+export const isInTree = (plane: EventPlane, runId: string, rootRunId: string): boolean =>
+  internalsOf(plane).isInTree(runId, rootRunId);
 
 /** @internal The run of `meta` on `plane`, to hold on to while it is streamed (or to cancel it). */
 export const trackRun = (plane: EventPlane, meta: RunMeta): TrackedRun =>

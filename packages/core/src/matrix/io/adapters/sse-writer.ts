@@ -64,9 +64,11 @@ export async function pipeSSE(
       await send(`id: ${stream.startId.replace(/[\r\n\0]/g, ' ')}\n\n`);
     for await (const envelope of stream as AsyncIterable<Envelope>) {
       if (signal?.aborted) break;
-      meta = envelope.meta;
+      // Of its own run, not of one begun in it.
+      const isOwn = stream.runId === undefined || envelope.meta.runId === stream.runId;
+      if (isOwn) meta = envelope.meta;
       await send(formatSSE(envelope, { id: stream.idOf?.(envelope), logger }));
-      if (isRunEndEnvelope(envelope)) ended = true;
+      if (isOwn && isRunEndEnvelope(envelope)) ended = true;
     }
   } catch (error) {
     // A client that went away is not a server failure.

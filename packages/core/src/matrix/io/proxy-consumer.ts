@@ -48,7 +48,18 @@ export type SseProxyConsumerOptions<
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
 > = {
   channel?: ChannelNameType | string;
+  /** Names of the only events to stream. The run's own end (`m4trix:run.*`) always comes too. */
   events?: string[];
+  /**
+   * Stream the events of the runs begun in the run as well (`ctx.run`, `ctx.start`), and of those
+   * begun in them. Tell them apart by `meta.runId`; `meta.parentRunId` says which run began one.
+   * Default `false`: only that they began and ended (`m4trix:child.started`, `m4trix:child.ended`).
+   *
+   * Their events carry no SSE id. After a reconnect the run itself goes on exactly where the client
+   * was, but a run begun in it that was still going on then is sent from its beginning: drop what
+   * came before by `meta.eventId`.
+   */
+  children?: boolean;
   auth?: (req: ExposeRequest) => AuthResult | Promise<AuthResult>;
   /**
    * Events that start a run. Without `onRequest`, the request payload is decoded with the trigger

@@ -89,6 +89,7 @@ export {
   type EventPlaneStats,
   inspectEventPlane,
   inspectRun,
+  isInTree,
   isTransientEvent,
   type ListenOptions,
   listenToRun,
@@ -1063,6 +1064,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       logger,
       metric,
       isTransient: (name) => transientEvents.has(name),
+      isInTree: (runId, rootRunId) => {
+        let id: string | undefined = runId;
+        while (id !== undefined && id !== rootRunId) id = runs.find(id)?.parent?.meta.runId;
+        return id !== undefined;
+      },
       listen: (runId, listener, { children }) => {
         const { listeners, treeListeners } = runs.record(runId);
         (children ? treeListeners : listeners).add(listener);

@@ -15,6 +15,7 @@ import {
   claimRun,
   createEventPlane,
   inspectRun,
+  isInTree,
   isTransientEvent,
   runStreams,
   setRunLimits,
@@ -58,6 +59,7 @@ import {
   type SseProxyConsumerOptions,
   type SseProxyHandle,
 } from './proxy-consumer.js';
+import { createTreeFilter, isEndOf, readReplay } from './run-tree.js';
 import { takeWireEvent } from './take-event.js';
 import type { ExposedStream, ExposeRequest, StreamFactory } from './types.js';
 
@@ -282,8 +284,8 @@ function lastEventIdOf(request: Request | undefined): string | undefined {
 
 /**
  * A stream of one run (with `runId`) or of everything on the channel: first `replay`, then what
- * `take` delivers (skipping events whose id is in `seen`), respecting the AbortSignal. With a
- * `runId` it only yields the run's events and ends after its run-end lifecycle event. Both yield
+ * `take` delivers (skipping events whose id is in `seen`, or that `isOfStream` refuses), respecting
+ * the AbortSignal. With a `runId` it ends after the run's own run-end lifecycle event. Both yield
  * the wire form (see `wireEnvelope`): `replay` comes from the store, `take` maps live events. Ends
  * when `take` has no more (its app was stopped).
  */
@@ -294,22 +296,26 @@ function createExposedStream(input: {
   runId?: string;
   replay?: readonly Envelope[];
   seen?: ReadonlySet<string>;
+  isOfStream?: (envelope: Envelope) => boolean;
   idOf: (envelope: Envelope) => string | undefined;
   startId?: string;
 }): ExposedStream {
-  const { take, signal, eventFilter, runId, replay = [], seen, idOf, startId } = input;
+  const { take, signal, eventFilter, runId, replay = [], seen, isOfStream, startId } = input;
   const shouldInclude = (e: Envelope): boolean =>
     !eventFilter?.length || eventFilter.includes(e.name);
+  const isTheEnd = (e: Envelope): boolean => runId !== undefined && isEndOf(runId, e);
   const aborted = Symbol('aborted');
 
   return {
-    idOf,
+    // A position is one in the run itself (see `sseEventId`).
+    idOf: (e) => (runId === undefined || e.meta.runId === runId ? input.idOf(e) : undefined),
+    ...(runId !== undefined && { runId }),
     ...(startId !== undefined && { startId }),
     async *[Symbol.asyncIterator](): AsyncIterableIterator<Envelope> {
       for (const envelope of replay) {
         if (signal?.aborted) return;
         yield envelope;
-        if (runId !== undefined && isRunEndEnvelope(envelope)) return;
+        if (isTheEnd(envelope)) return;
       }
       if (!take) return;
 
@@ -324,9 +330,9 @@ function createExposedStream(input: {
         // An aborted stream's pending take ends when its subscription shuts down.
         if (next === aborted || next === undefined) return;
 
-        if (runId !== undefined && next.meta.runId !== runId) continue;
+        if (isOfStream && !isOfStream(next)) continue;
         if (next.meta.eventId !== undefined && seen?.has(next.meta.eventId)) continue;
-        if (runId !== undefined && isRunEndEnvelope(next)) {
+        if (isTheEnd(next)) {
           yield next;
           return;
         }
@@ -374,6 +380,7 @@ export function createInteractiveStream<
     idleTimeout = app?.timeouts.idleTimeout ?? DEFAULT_RUN_IDLE_TIMEOUT,
     maxDuration = app?.timeouts.maxDuration ?? DEFAULT_RUN_MAX_DURATION,
     reconnectWindow = DEFAULT_RECONNECT_WINDOW,
+    children = false,
   } = options;
   const reconnectMillis = Duration.toMillis(reconnectWindow);
   if (!(reconnectMillis >= 0)) {
@@ -427,6 +434,9 @@ export function createInteractiveStream<
   const runLimits = pickRunLimits(options, 'registerSSEStream');
   const hasRunLimits = Object.keys(runLimits).length > 0;
   const eventFilter = options.events;
+  /** True for events a stream of the run `runId` carries, when they are published on `plane`. */
+  const isStreamed = (plane: EventPlane, { meta }: Envelope, runId: string): boolean =>
+    children ? isInTree(plane, meta.runId, runId) : meta.runId === runId;
   const mainChannel = network.getMainChannel();
 
   if (channels.length === 0) {
@@ -506,6 +516,7 @@ export function createInteractiveStream<
         yield* startAgents(network, plane, {
           networkTracer,
           layers: layers as Record<string, unknown> | undefined,
+          timeouts: { idleTimeout, maxDuration },
         });
       }
 
@@ -633,12 +644,12 @@ export function createInteractiveStream<
 
       // Subscribe to first channel before emitting (so we don't miss agent output). Once this
       // stream owns a run, other runs' events are not queued for it, so a slow reader only
-      // holds back its own run on a shared plane.
+      // holds back its own run (and those it has begun, if it streams them) on a shared plane.
       const dequeue = yield* plane.subscribe(
         firstChannel,
         (envelope) =>
           envelope.meta.principalId === principalId &&
-          (!liveRun || envelope.meta.runId === liveRun.meta.runId),
+          (!liveRun || isStreamed(plane, envelope, liveRun.meta.runId)),
       );
 
       /**
@@ -728,6 +739,9 @@ export function createInteractiveStream<
           signal,
           eventFilter,
           runId: run?.runId,
+          // What came before the stream had its run is still in the queue.
+          isOfStream:
+            run && (children ? createTreeFilter(run.runId) : (e) => e.meta.runId === run.runId),
           idOf: idOfOn(plane),
           startId: run ? runState.startId : undefined,
         });
@@ -807,7 +821,7 @@ export function createInteractiveStream<
 
     /** True for stored events this stream would have carried (see `StoredEvent.channels`). */
     const onStream = (event: StoredEvent): boolean => {
-      if (isRunEndEnvelope(event)) return true;
+      if (isEndOf(runId, event)) return true;
       // Published to no channel, whatever the store kept: never streamed.
       if (isFoldCheckpointEvent(event)) return false;
       const onChannel = event.channels
@@ -826,7 +840,8 @@ export function createInteractiveStream<
         ? yield* running.plane.subscribe(
             channel,
             (envelope) =>
-              envelope.meta.runId === runId && envelope.meta.principalId === principalId,
+              envelope.meta.principalId === principalId &&
+              isStreamed(running.plane, envelope, runId),
           )
         : undefined;
       const live = running?.live;
@@ -840,25 +855,20 @@ export function createInteractiveStream<
       }
 
       const stored = yield* Effect.promise(() =>
-        store.readRun(storeKeyOf({ contextId, principalId }), runId),
+        readReplay({
+          readRun: (run) =>
+            store.readRun(storeKeyOf({ contextId: run.contextId, principalId }), run.runId),
+          run: { runId, contextId },
+          position: target.eventId,
+          children,
+        }),
       );
-      const at = stored.findIndex((event) => event.meta.eventId === target.eventId);
-      const resumedAt = stored[at];
-      if (!resumedAt) throw new ExposeRunNotFoundError();
+      if (!stored) throw new ExposeRunNotFoundError();
 
-      const seen = new Set<string>();
-      const replay: Envelope[] = [];
-      for (const event of stored.slice(at + 1)) {
-        const id = event.meta.eventId;
-        if (id !== undefined) {
-          if (seen.has(id)) continue;
-          seen.add(id);
-        }
-        if (onStream(event)) replay.push(toEnvelope(event));
-      }
+      const replay = stored.events.filter(onStream).map(toEnvelope);
       // A stream of an ended run always ends with its run-end event, even resumed right at it.
-      const ended = replay.some(isRunEndEnvelope) || isRunEndEnvelope(resumedAt);
-      if (isRunEndEnvelope(resumedAt)) replay.push(toEnvelope(resumedAt));
+      if (isRunEndEnvelope(stored.position)) replay.push(toEnvelope(stored.position));
+      const ended = replay.some((event) => isEndOf(runId, event));
 
       const meta: EventMeta = {
         runId,
@@ -880,7 +890,7 @@ export function createInteractiveStream<
         // The run goes on here: its live events follow, in their wire form like the replay.
         take:
           !ended && running && dequeue ? () => takeWireEvent(running.plane, dequeue) : undefined,
-        seen,
+        seen: stored.seen,
         signal: req.request?.signal,
         eventFilter,
         runId,

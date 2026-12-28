@@ -38,6 +38,9 @@ type Answer = {
  * into the conversation, such as half an answer. Importing it brings none of the runtime into your
  * bundle.
  *
+ * A stream with `children: true` carries several conversations: that of the run, and one for each
+ * run begun in it. Keep the messages of each apart, by `event.meta.runId`.
+ *
  * ```ts
  * for await (const event of events) setMessages((all) => applyChatEvent(all, event));
  * ```
