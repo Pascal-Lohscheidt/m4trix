@@ -68,7 +68,7 @@ function sessionOf(
 
 /** Before it was built on `LoopAgent`, this program had events of its own. */
 async function refuseOldEvents(dir: string, store: AgentNetworkStore, contextId: string) {
-  const key = { namespace: principalNamespace(undefined), contextId };
+  const key = { namespace: principalNamespace(), contextId };
   const { events } = await store.readContext(key, { names: ['user-prompt'], limit: 1 });
   if (events.length === 0) return;
   throw new Error(

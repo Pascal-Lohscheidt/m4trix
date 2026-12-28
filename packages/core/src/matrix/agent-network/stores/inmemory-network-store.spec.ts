@@ -1,10 +1,12 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import type {
-  AgentNetworkStore,
-  AgentNetworkStoreKey,
-  EventPage,
-  ReadContextOptions,
-  StoredEvent,
+import {
+  type AgentNetworkStore,
+  type AgentNetworkStoreKey,
+  ANONYMOUS_NAMESPACE,
+  type EventPage,
+  principalNamespace,
+  type ReadContextOptions,
+  type StoredEvent,
 } from './agent-network-store.js';
 import {
   createInMemoryNetworkStore,
@@ -13,6 +15,18 @@ import {
 } from './inmemory-network-store.js';
 import type { RunGuard } from './run-ledger.js';
 import { runStoreContract, type StoreContractTestApi } from './store-contract.js';
+
+describe('principalNamespace', () => {
+  it('is that of the principal, or of anonymous runs without one', () => {
+    expect(principalNamespace('alice')).toBe('principal:alice');
+    // A principal may have any id: this one gets no anonymous history.
+    expect(principalNamespace('anonymous')).toBe('principal:anonymous');
+    expect(principalNamespace()).toBe(ANONYMOUS_NAMESPACE);
+    // As in `principalNamespace(user?.id)`.
+    expect(principalNamespace(undefined)).toBe(ANONYMOUS_NAMESPACE);
+    expectTypeOf(principalNamespace).toEqualTypeOf<(principalId?: string) => string>();
+  });
+});
 
 describe('createInMemoryNetworkStore', () => {
   runStoreContract({ describe, it, expect }, () => createInMemoryNetworkStore());

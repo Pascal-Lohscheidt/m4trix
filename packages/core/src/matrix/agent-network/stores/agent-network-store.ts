@@ -169,8 +169,8 @@ export interface AgentNetworkStore {
 export const ANONYMOUS_NAMESPACE = 'anonymous';
 
 /**
- * The store namespace of a principal id: `principal:<id>`, or `anonymous` without one. The prefix
- * keeps a principal whose id is `anonymous` out of the anonymous namespace.
+ * The store namespace of a principal id: `principal:<id>`. Without an id, as `principalNamespace()`,
+ * it is that of anonymous runs. The prefix keeps a principal whose id is `anonymous` out of there.
  */
-export const principalNamespace = (principalId: string | undefined): string =>
+export const principalNamespace = (principalId?: string): string =>
   principalId === undefined ? ANONYMOUS_NAMESPACE : `principal:${principalId}`;
