@@ -101,6 +101,20 @@ const OPEN_ATTEMPTS = 50;
 
 const toJson = (value: unknown): string => JSON.stringify(value) ?? 'null';
 
+/** What Postgres calls a table that is not there, and a column (an SQLSTATE). */
+const NOT_THERE: readonly unknown[] = ['42P01', '42703'];
+
+/** The error of the driver; for tables that are missing or too old one that says what to do. */
+const explained = (error: unknown): unknown =>
+  NOT_THERE.includes((error as { code?: unknown } | undefined)?.code)
+    ? Object.assign(
+        new Error(
+          'The tables of the Postgres store are missing or out of date. Call `await store.setup()` before the network starts, or run a migration made with `postgresStoreSchema()`.',
+        ),
+        { cause: error },
+      )
+    : error;
+
 /** A row as the statements below give it: every column text, JSON where it is structured. */
 type Row = { readonly r: string };
 
@@ -130,7 +144,7 @@ const recordOf = (row: RecordRow): RunRecord => {
  * const store = createPostgresStore({ query: (text, params) => pool.query(text, params) });
  * await store.setup();
  *
- * const network = AgentNetwork.setup(setup, { store });
+ * const network = AgentNetwork.setup(setup, { name: 'support', store });
  * ```
  *
  * - Every statement stands on its own; nothing expects two of them on one connection. Any pool
@@ -159,11 +173,13 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
    */
 
   const rows = async <R>(text: string, ...params: ReadonlyArray<string | number | undefined>) => {
-    const result = await query(
-      text,
-      params.map((param) => (param === undefined ? null : String(param))),
-    );
-    return (result.rows as readonly Row[]).map((row) => JSON.parse(row.r) as R);
+    const values = params.map((param) => (param === undefined ? null : String(param)));
+    try {
+      const result = await query(text, values);
+      return (result.rows as readonly Row[]).map((row) => JSON.parse(row.r) as R);
+    } catch (error) {
+      throw explained(error);
+    }
   };
 
   const row = async <R>(

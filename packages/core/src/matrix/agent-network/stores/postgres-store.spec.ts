@@ -401,6 +401,26 @@ describe('createPostgresStore on PGlite', () => {
     await expect(store.setup()).rejects.toBe(down);
   });
 
+  it('says what to do when its tables are not there, or are those of an older version', async () => {
+    const isTold = (code: string) => ({
+      message: expect.stringContaining('Call `await store.setup()` before the network starts'),
+      cause: expect.objectContaining({ code }),
+    });
+    const key = freshKey();
+    const missing = createPostgresStore({ query, schema: 'nowhere' });
+    const { store: old, table } = await freshStore();
+    await db.exec(`ALTER TABLE ${table('events')} DROP COLUMN event_id CASCADE`);
+
+    await expect(missing.append(key, makeEvent(key, 'run-1', 'a'))).rejects.toMatchObject(
+      isTold('42P01'),
+    );
+    await expect(missing.runs.open(input())).rejects.toMatchObject(isTold('42P01'));
+    await expect(missing.purge({ olderThan: '1 day' })).rejects.toMatchObject(isTold('42P01'));
+    await expect(old.append(key, makeEvent(key, 'run-1', 'a'))).rejects.toMatchObject(
+      isTold('42703'),
+    );
+  });
+
   it('needs nothing of a driver: one statement at a time, text in and text out', async () => {
     const sent: Array<{ text: string; params: Array<string | null> }> = [];
     const answered: unknown[] = [];
