@@ -65,6 +65,40 @@ describe('toM4trixTracer', () => {
     });
   });
 
+  it('gives a detached run a trace of its own, which says what began it', async () => {
+    const { tracer, structure } = setup();
+    const network = toM4trixTracer(tracer, { name: 'support-bot', labels: { source: 'prod' } });
+    const build = { contextId: 'ctx-1/build', event: 'build' };
+    const detachedFrom = { runId: 'run-1', contextId: 'ctx-1', agentId: 'planner' };
+    const tool = { name: 'start_build', toolCallId: 'call-1' };
+
+    await network.onRunStart(firstRun);
+    await network.onRunStart({ ...build, runId: 'run-2', detachedFrom });
+    await network.onRunStart({ ...build, runId: 'run-3', detachedFrom: { ...detachedFrom, tool } });
+    await network.onRunEnd({ runId: 'run-1', contextId: 'ctx-1' });
+    // Both go on after the trace of the run they were begun in is over.
+    await network.onRunEnd({ runId: 'run-2', contextId: 'ctx-1/build' });
+    await network.onRunEnd({ runId: 'run-3', contextId: 'ctx-1/build' });
+
+    expect(structure.trace('run-1')).toMatchObject({ status: 'success', runCount: 1 });
+    const from = { detachedFromRunId: 'run-1', detachedFromContextId: 'ctx-1', agentId: 'planner' };
+    expect(structure.trace('run-2')).toMatchObject({
+      name: 'support-bot',
+      sessionId: 'ctx-1/build',
+      status: 'success',
+      runCount: 1,
+    });
+    expect(structure.run('run-2')?.metadata).toEqual({ ...from, event: 'build' });
+    expect(structure.run('run-3')?.metadata).toEqual({
+      ...from,
+      event: 'build',
+      tool: 'start_build',
+      toolCallId: 'call-1',
+    });
+    // One that nothing began has none of it.
+    expect(structure.run('run-1')?.metadata).toBeUndefined();
+  });
+
   it('nests a run begun in another one under the invocation that began it', async () => {
     const { tracer, structure } = setup();
     const network = toM4trixTracer(tracer, { name: 'support-bot', labels: { source: 'prod' } });

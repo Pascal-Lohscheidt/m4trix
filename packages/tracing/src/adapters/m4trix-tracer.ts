@@ -75,7 +75,7 @@ export function toM4trixTracer(tracer: Tracer, options: M4trixTracerOptions = {}
   };
 
   return {
-    onRunStart: async ({ runId, contextId, event, parent }) => {
+    onRunStart: async ({ runId, contextId, event, parent, detachedFrom }) => {
       if (parent) {
         // Session, project and labels are the trace's, which its first run has set.
         const parentRunId = placeOf(parent);
@@ -90,6 +90,20 @@ export function toM4trixTracer(tracer: Tracer, options: M4trixTracerOptions = {}
         sessionId: contextId,
         ...(options.projectId ? { projectId: options.projectId } : {}),
         ...(options.labels ? { labels: options.labels } : {}),
+        // It goes on after the trace of the run it was begun in, so the two are linked by ids only.
+        ...(detachedFrom
+          ? {
+              metadata: {
+                event,
+                detachedFromRunId: detachedFrom.runId,
+                detachedFromContextId: detachedFrom.contextId,
+                agentId: detachedFrom.agentId,
+                ...(detachedFrom.tool
+                  ? { tool: detachedFrom.tool.name, toolCallId: detachedFrom.tool.toolCallId }
+                  : {}),
+              },
+            }
+          : {}),
       });
     },
     onRunEnd: async ({ runId }, error, endOptions) => {
