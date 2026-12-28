@@ -1,7 +1,10 @@
 // @vitest-environment node
+import { Schema as S } from 'effect';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Agent } from '../agent.js';
+import { AgentNetworkEvent, type EventMeta } from './agent-network-event.js';
 import { build, createWorkshop, order } from './detached-runs.spec-helper.js';
-import { isRunEndEnvelope } from './run-lifecycle.js';
+import { isRunEndEnvelope, RunLifecycleEvent } from './run-lifecycle.js';
 import { breakableConnection } from './stores/connection.spec-helper.js';
 import { unique } from './stores/contract-fixtures.js';
 import { sharedStores } from './stores/shared-stores.spec-helper.js';
@@ -11,6 +14,18 @@ import { say } from './when-busy.spec-helper.js';
  * That processes with one store behave like one, in short, for each store that several can have. All
  * that may go wrong between them is tested with the one in memory.
  */
+
+const Go = AgentNetworkEvent.of('go', S.Struct({}));
+const MayI = AgentNetworkEvent.of('may-i', S.Struct({}));
+const YouMay = AgentNetworkEvent.of('you-may', S.Struct({ text: S.String }));
+/** Asks once, and is at work until its run is cancelled. */
+const asker = Agent.of('asker')
+  .listensTo([Go])
+  .emits([MayI])
+  .logic(async ({ ask, signal }) => {
+    await ask(MayI.make({}), YouMay);
+    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
+  });
 
 describe.each(sharedStores)('processes that have one store, %s', (_, create) => {
   let shared: ReturnType<typeof create>;
@@ -34,6 +49,7 @@ describe.each(sharedStores)('processes that have one store, %s', (_, create) => 
       [store, shared.store].map((own) =>
         createWorkshop({
           how,
+          agents: [asker],
           setup: { store: own, name, lease: '1 second' },
           start: { recovery: false },
         }),
@@ -75,7 +91,9 @@ describe.each(sharedStores)('processes that have one store, %s', (_, create) => 
     const { one, other, contextId, log } = await open();
     for (const { release } of [one, other]) release('1');
     const start = ({ app }: typeof one) => app.start(say('1'), { contextId, idempotencyKey: 'k' });
-    const runs = await Promise.all([start(one), start(other), start(other)]);
+    const runs = await Promise.all(
+      Array.from({ length: 10 }, (_, i) => start(i % 2 ? one : other)),
+    );
     for (const run of runs) expect(await run.outcome()).toMatchObject({ status: 'completed' });
     const later = await start(one);
     expect(await later.outcome()).toMatchObject({ status: 'completed' });
@@ -97,6 +115,40 @@ describe.each(sharedStores)('processes that have one store, %s', (_, create) => 
     expect(again).toMatchObject({ runId: run.runId, duplicate: true });
     expect(await again.outcome()).toMatchObject({ status: 'completed' });
     expect(await log()).toEqual(['say 1', 'said 1', 'say 2', 'said 2', 'run.completed']);
+    expect(other.heard).toEqual([]);
+  });
+
+  it('write to, answer, follow and cancel the runs of each other', async () => {
+    const { one, other, contextId, log } = await open();
+    const seen: string[] = [];
+    const requests: EventMeta[] = [];
+    const following = (async () => {
+      for await (const { name, meta } of other.app.events({ contextId })) {
+        // Told at once, and only where the message waits.
+        if (name !== RunLifecycleEvent.queued) seen.push(name.replace('m4trix:', ''));
+        if (name === MayI.name) requests.push(meta);
+        if (name === RunLifecycleEvent.cancelled) break;
+      }
+    })();
+    const run = await one.app.start(Go.make({}), { contextId });
+    await vi.waitFor(() => expect(requests).toHaveLength(1), { timeout: 5_000 });
+    const answer = YouMay.make({ text: 'yes' });
+    expect(await other.app.reply(requests[0] as EventMeta, answer)).toBe(true);
+    expect(await other.app.reply(requests[0] as EventMeta, answer)).toBe(false);
+
+    one.release('hi');
+    const hi = await other.app.start(say('hi'), { contextId, whenBusy: 'steer' });
+    await vi.waitFor(async () => expect(await log()).toContain('said hi'), { timeout: 5_000 });
+    // The agent that has asked is still at work.
+    expect(await other.app.cancel(run.runId)).toBe(true);
+    for (const { outcome } of [run, hi]) {
+      expect(await outcome()).toEqual({ status: 'cancelled', payload: { reason: 'requested' } });
+    }
+
+    const all = ['go', 'may-i', 'you-may yes', 'say hi', 'said hi', 'run.cancelled'];
+    expect(await log()).toEqual(all);
+    await following;
+    expect(seen).toEqual(all.map((event) => event.split(' ')[0]));
     expect(other.heard).toEqual([]);
   });
 
