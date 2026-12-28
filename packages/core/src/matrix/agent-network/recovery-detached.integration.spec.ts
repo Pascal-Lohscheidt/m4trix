@@ -188,6 +188,60 @@ describe('a detached run whose process is killed', () => {
     }
   });
 
+  it('is told of when the store is back, at whichever call that begins to fail', async () => {
+    let isThrough = false;
+    const fates: string[] = [];
+    for (let n = 1; !isThrough; n++) {
+      const servers = deployment();
+      const dieAt: DieAt = ({ name, event, runId }) =>
+        name === 'runs.close' && event === 'run.completed' && runId !== undefined && isBuilding
+          ? 'after'
+          : undefined;
+      let isBuilding = false;
+      await order(servers, { dieAt });
+      isBuilding = true;
+      await untilOver(servers, await buildIn(servers), 'yard');
+      let calls = 0;
+      let isDown = false;
+      let failedFirst: string | undefined;
+      const line = connectionTo(servers.store, async (name, goOn) => {
+        const isCounted = !isDown && name !== 'runs.claim' && name !== 'runs.heartbeat';
+        if (isCounted && ++calls === n) {
+          isDown = true;
+          failedFirst = name;
+        }
+        if (isDown) throw new Error('the store is down');
+        return goOn();
+      });
+      const { app } = await startWith(line, shop('b'));
+      await wait(60 * SECOND);
+      isThrough = !isDown;
+      isDown = false;
+      calls = Number.NEGATIVE_INFINITY;
+      await wait(120 * SECOND);
+      const log = (await servers.log()).filter((name) => name !== 'run.recovered');
+      const where = `${n}: ${failedFirst}`;
+      expect(log.slice(0, 4), where).toEqual([...started, 'child.ended']);
+      const last = (await servers.events()).slice(-2).map(({ payload }) => payload);
+      if (log.includes('rang')) expect(last[0], where).toEqual({ what: 'completed a' });
+      // By then the report has begun, and its run fails like any other that cannot store an event.
+      else expect(last[1], where).toMatchObject({ error: { kind: 'store-error' } });
+      if (!isThrough) fates.push(`${failedFirst}: ${log.slice(4)}`);
+      await app.stop();
+      // Nothing is left of it.
+      const claim = { owner: 'x', leaseMs: SECOND, group: 'support', limit: 100 };
+      expect(await servers.store.runs?.claim(claim), where).toEqual([]);
+    }
+    const [isTold, isCutOff] = ['rang,run.completed', 'run.failed'];
+    expect(fates).toEqual([
+      // The answer of the run, its record, and that of the run that begins with the report.
+      ...[`readRun: ${isTold}`, `runs.get: ${isTold}`, `runs.open: ${isTold}`],
+      // What says that it is told is written while the bell begins to ring.
+      ...[`runs.close: ${isCutOff}`, `append: ${isCutOff}`],
+      `runs.close: ${isTold}`,
+    ]);
+  }, 60_000);
+
   it('is not told of when no agent listens to that', async () => {
     const servers = deployment();
     const first = await order(servers, undefined, { hasBell: false });

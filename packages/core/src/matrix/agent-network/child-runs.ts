@@ -146,7 +146,8 @@ export function childRunsOf(beginner: Beginner): {
       const endWait = (within.placed ?? place)?.wait();
       const answer = yield* Effect.exit(
         Effect.tryPromise({
-          try: () => answerOf(child, options.until, 'ctx.run'),
+          // Aborted when nobody waits for it any more.
+          try: (signal) => answerOf(child, options.until, 'ctx.run', signal),
           catch: (error) => error,
         }),
       );

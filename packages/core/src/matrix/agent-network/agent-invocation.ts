@@ -16,7 +16,7 @@ import { type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
 import { triggerOf } from './child-ended.js';
 import { channelsOf, childRunsOf, PARENT_ENDED } from './child-runs.js';
 import { createDetachedKeys } from './detached-runs.js';
-import { answersIn } from './earlier-asks.js';
+import { answersIn, readPatiently } from './earlier-asks.js';
 import { createDifferenceLog, createEarlierInvocation } from './earlier-invocation.js';
 import type { Step } from './earlier-steps.js';
 import type { Envelope } from './envelope.js';
@@ -440,13 +440,19 @@ export function handleEntry(
               ...(stored && {
                 earlier: {
                   ask: run.asks.get(correlationId),
-                  answers: async () =>
-                    answersIn(await plane.history(historyScope).run(), {
-                      request,
-                      names: awaitedNames(awaited, 'ask'),
-                      isAny: options.where !== undefined,
-                      payloads: internals.payloads,
+                  answers: Effect.map(
+                    readPatiently(() => plane.history(historyScope).run(), {
+                      runId: meta.runId,
+                      logger,
                     }),
+                    (events) =>
+                      answersIn(events, {
+                        request,
+                        names: awaitedNames(awaited, 'ask'),
+                        isAny: options.where !== undefined,
+                        payloads,
+                      }),
+                  ),
                 },
               }),
               enqueue: (around) => {

@@ -126,7 +126,7 @@ type AskInRun = {
    */
   readonly earlier?: {
     readonly ask: Ask | undefined;
-    readonly answers: () => Promise<readonly Envelope[]>;
+    readonly answers: Effect.Effect<readonly Envelope[]>;
   };
   /** Queues what `around` makes of publishing the request, with the invocation's other emits. */
   readonly enqueue: (around: (publish: Effect.Effect<void>) => Effect.Effect<void>) => void;
@@ -182,7 +182,7 @@ export function askInRun({
   const answerOr = (next: Effect.Effect<Envelope>): Effect.Effect<Envelope> => {
     if (!earlier) return next;
     // Looked for once it is waited for: so none gets lost in between.
-    return Effect.flatMap(Effect.promise(earlier.answers), (answers) => {
+    return Effect.flatMap(earlier.answers, (answers) => {
       const first = answers.find(isReply);
       return first ? Effect.succeed(first) : next;
     });

@@ -10,6 +10,7 @@ import type { RunOutcome } from './run-lifecycle.js';
 import { type Recording, type RecordOptions, recordElsewhere } from './run-log.js';
 import type { RunElsewhere } from './runs-elsewhere.js';
 import type { Steerer } from './steering.js';
+import type { StoredEvent } from './stores/agent-network-store.js';
 
 /**
  * The answer that `app.run` and `ctx.run` wait for: the first event `until` of the run they start,
@@ -37,7 +38,7 @@ export type AwaitedRun = {
   /** Resolves with how it ends, wherever that is. */
   readonly outcome: () => Promise<RunOutcome>;
   /** Its answer when it has `ended` in another process, where nobody here could hear it. */
-  readonly storedAnswer: (ended: RunOutcome) => Promise<Envelope | undefined>;
+  readonly storedAnswer: (ended: RunOutcome, signal?: AbortSignal) => Promise<Envelope | undefined>;
   /**
    * The run that has taken the event of an earlier start with the same `idempotencyKey`, once it is
    * known whether this is about such a one.
@@ -89,7 +90,7 @@ export async function answerOf<TUntil extends AwaitedEvents>(
     const earlier = await taker();
     if (earlier) return awaitRecordedAnswer(earlier, until, names, signal);
     const ended = await outcome();
-    return { runId: meta.runId, ended, answered: answer() ?? (await storedAnswer(ended)) };
+    return { runId: meta.runId, ended, answered: answer() ?? (await storedAnswer(ended, signal)) };
   };
   const { runId, answered, ended } = (await taken) ?? (await itsOwn());
   if (!answered) throw new RunEndedError(runId, ended as RunOutcome, names);
@@ -139,7 +140,8 @@ async function awaitAnswerOfTaker(
       signal && { signal },
     );
     const elsewhere = ended && run.elsewhere();
-    answered ??= elsewhere && (await findStoredAnswer(elsewhere, { plane, ended, until, startId }));
+    answered ??=
+      elsewhere && (await findStoredAnswer(elsewhere, { plane, ended, until, startId, signal }));
     return { runId: meta.runId, ended: ended ?? run.outcome(), answered };
   } catch (error) {
     signal?.throwIfAborted();
@@ -195,13 +197,26 @@ export async function findStoredAnswer(
     readonly ended: RunOutcome;
     readonly until: AwaitedEvents;
     readonly startId: string;
+    /** Nobody waits for it any more. */
+    readonly signal?: AbortSignal | undefined;
   },
 ): Promise<Envelope | undefined> {
-  const { plane, ended, until, startId } = of;
+  const { plane, ended, until, startId, signal } = of;
   // What it emitted while it was cancelled answers nobody.
   if (ended.status === 'cancelled') return undefined;
   const names = awaitedNames(until, 'until');
-  const events = await run.read(new Set([startId]), { children: false, since: startId });
+  // Who waits for it would take an error of the store for one of the run: so it is asked again.
+  const events = await new Promise<readonly StoredEvent[]>((resolve, reject) => {
+    const read = () => run.read(new Set([startId]), { children: false, since: startId });
+    const looking = run.look(async (end) => end && resolve(await read()));
+    const giveUp = (): void => {
+      looking.pause();
+      reject(signal?.reason);
+    };
+    if (signal?.aborted) return giveUp();
+    signal?.addEventListener('abort', giveUp, { once: true });
+    looking.resume();
+  });
   const found = events.find(({ name }) => names.has(name));
   return found && readerOf(plane, until)(found);
 }

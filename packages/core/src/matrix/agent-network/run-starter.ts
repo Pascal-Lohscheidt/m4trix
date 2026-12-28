@@ -20,6 +20,7 @@ import type { EventPlane } from './event-plane.js';
 import { logFailure } from './failure-log.js';
 import { assertGivenIds } from './given-ids.js';
 import { isLastWord } from './last-words.js';
+import { createLater } from './later.js';
 import {
   acceptPublish,
   assertOpen,
@@ -416,9 +417,13 @@ export const createRunStarter = (own: {
         answer ??= stored && readStored(stored);
         return answer;
       };
-      const storedAnswer: ClaimedRun['storedAnswer'] = async (ended) => {
+      const storedAnswer: ClaimedRun['storedAnswer'] = async (ended, signal) => {
         const elsewhere = run.elsewhere();
-        return elsewhere && until && findStoredAnswer(elsewhere, { plane, ended, until, startId });
+        return (
+          elsewhere &&
+          until &&
+          findStoredAnswer(elsewhere, { plane, ended, until, startId, signal })
+        );
       };
       const taker: ClaimedRun['taker'] = () => findTaker(plane, run, principalMeta(principal));
 
@@ -551,6 +556,21 @@ export const createRunStarter = (own: {
       runFork(FiberSet.run(running, effect));
     };
 
+    const later = createLater({ firstMs: 1_000, mostMs: 60_000 });
+    yield* Effect.addFinalizer(() => Effect.sync(later.stop));
+    /**
+     * Has `tell` try later to tell the end of a run: the store may be back by then. `false` when the
+     * ledger does not know that this is still to be done.
+     */
+    const tellLater = (runId: string, tell: () => void): boolean => {
+      const { reports } = internalsOf(plane);
+      if (!reports.leave(runId)) return false;
+      later.run(() => {
+        if (reports.takeBack(runId)) tell();
+      });
+      return true;
+    };
+
     /** On its own: what goes on there may take long. */
     const report = (origin: DetachedOrigin, ended: EndedRun): void => {
       const { meta, outcome } = ended;
@@ -559,8 +579,11 @@ export const createRunStarter = (own: {
       const told = Effect.flatMap(
         reportEnd({ network, internals, begin }, origin, ended),
         (isTold) => {
-          if (isTold) return Effect.promise(() => reports.told(meta.runId));
-          if (reports.leave(meta.runId)) return Effect.void;
+          if (isTold) {
+            later.reset();
+            return Effect.promise(() => reports.told(meta.runId));
+          }
+          if (tellLater(meta.runId, () => report(origin, ended))) return Effect.void;
           return Effect.sync(() => warnOfUntold(internals.logger, meta, outcome, origin));
         },
       );
@@ -572,7 +595,8 @@ export const createRunStarter = (own: {
       );
     };
 
-    const tellEnd: RunStarter['tellEnd'] = ({ run: meta, result, data }) => {
+    const tellEnd: RunStarter['tellEnd'] = (owed) => {
+      const { run: meta, result, data } = owed;
       const { origin, start, principalId, until = [] } = data;
       if (!origin) return;
       const outcome = outcomeIn(result);
@@ -593,8 +617,10 @@ export const createRunStarter = (own: {
           outcome,
           answer,
         });
-      // Without it is better than not at all.
-      readAnswer().then(tell, () => tell());
+      readAnswer().then(tell, () => {
+        // Without it is better than not at all.
+        if (!tellLater(meta.runId, () => tellEnd(owed))) tell();
+      });
     };
 
     /** Tells who published `event` that it began no run. One of a run that is over gets no error. */

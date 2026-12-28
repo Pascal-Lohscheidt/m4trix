@@ -34,6 +34,8 @@ export type OwedReports = {
    * when nobody will, as the ledger does not know of it.
    */
   readonly leave: (runId: string) => boolean;
+  /** Who has left it tells it after all. `false` when somebody else does by now. */
+  readonly takeBack: (runId: string) => boolean;
   /** Those that were left, for a plane that begins: it tells them. */
   readonly pickUp: () => readonly OwedReport[];
   /** This process has none of `ownership` any more. */
@@ -92,6 +94,12 @@ export function createOwedReports(): OwedReports {
       const entry = owed.get(runId);
       if (entry) entry.isLeft = true;
       return entry !== undefined;
+    },
+    takeBack: (runId) => {
+      const entry = owed.get(runId);
+      if (!entry?.isLeft) return false;
+      entry.isLeft = false;
+      return true;
     },
     pickUp: () => {
       const left = [...owed.values()].filter(({ isLeft }) => isLeft);

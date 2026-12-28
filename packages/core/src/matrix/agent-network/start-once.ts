@@ -107,8 +107,9 @@ export function joinRun(
       return run && findTaker(home, run, owned);
     },
     answer: () => answer,
-    storedAnswer: async (ended) =>
-      until && findStoredAnswer(run?.elsewhere() ?? stored, { plane: home, ended, until, startId }),
+    storedAnswer: async (ended, signal) =>
+      until &&
+      findStoredAnswer(run?.elsewhere() ?? stored, { plane: home, ended, until, startId, signal }),
     follow: ({ isDuplicate } = { isDuplicate: true }) => {
       const { log } = record({ children: true, fromStore: createHandleReader(home) });
       const { taken } = run?.steerer ?? { taken: Effect.undefined };

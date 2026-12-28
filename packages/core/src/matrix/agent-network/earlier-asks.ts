@@ -1,4 +1,5 @@
-import { Deferred, Exit, Result } from 'effect';
+import { Deferred, Effect, Exit, Result, Schedule } from 'effect';
+import type { NetworkLogger } from '../logger.js';
 import type { Ask, RunAsks } from './asks.js';
 import { isAsk } from './earlier-invocation.js';
 import type { EarlierWork } from './earlier-work.js';
@@ -69,6 +70,28 @@ function failuresIn(
   }
   return failures;
 }
+
+/**
+ * What `read` reads from the store, once that answers: it is asked again and again. Who waits for an
+ * answer would take an error of the store for one of whom it asked.
+ */
+export const readPatiently = <A>(
+  read: () => Promise<A>,
+  { runId, logger }: { runId: string; logger: Pick<Required<NetworkLogger>, 'error'> },
+): Effect.Effect<A> => {
+  let hasFailed = false;
+  return Effect.tryPromise({ try: read, catch: (error) => error }).pipe(
+    Effect.tapError((error) =>
+      Effect.sync(() => {
+        if (hasFailed) return;
+        hasFailed = true;
+        logger.error(`[m4trix] could not read the events of run ${runId}, trying again:`, error);
+      }),
+    ),
+    Effect.retry(Schedule.min([Schedule.exponential('100 millis'), Schedule.spaced('5 seconds')])),
+    Effect.orDie,
+  );
+};
 
 /**
  * The events that may answer `request`, one of an earlier process, among those that the run has by
