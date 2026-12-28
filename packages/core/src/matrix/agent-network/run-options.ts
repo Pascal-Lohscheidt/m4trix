@@ -79,7 +79,11 @@ export type RunEventsOptions = {
 export type RunHandle = {
   readonly runId: string;
   readonly contextId: string;
-  /** Resolves with how the run ended, once it has. Never rejects: a failed run is an outcome. */
+  /**
+   * Resolves with how the run ended, once it has. Never rejects: a failed run is an outcome. When
+   * nobody asks for it, or reads the `events()` up to the last one, the `logger` gets a failure:
+   * ask right after `app.start()`, or in an agent before its logic is done.
+   */
   outcome(): Promise<RunOutcome>;
   /** Stops the run (reason `requested`). `false` when it had already ended. */
   cancel(): Promise<boolean>;

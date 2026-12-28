@@ -23,8 +23,14 @@ export type RunLog = {
    */
   readonly read: (
     accepts?: (envelope: Envelope) => boolean,
-    options?: { readonly children: boolean },
+    options?: ReadOptions,
   ) => AsyncIterable<Envelope>;
+};
+
+type ReadOptions = {
+  readonly children: boolean;
+  /** Called when somebody begins to read; what it returns, when they are through (at least once). */
+  readonly onReader?: () => () => void;
 };
 
 type Entry = { readonly position: number; readonly envelope: Envelope };
@@ -67,8 +73,9 @@ export function createRunLog(runId: string, isTransient: (name: string) => boole
   // No generator: `return()` of one waits until its `next()` has come to an end.
   const read = (
     accepts: (envelope: Envelope) => boolean,
-    children: boolean,
+    { children, onReader }: ReadOptions,
   ): AsyncIterator<Envelope, undefined> => {
+    const onThrough = onReader?.();
     const readers = [own, ...(children ? [others] : [])]
       .flatMap(({ durable, transient }) => [durable, transient])
       .map((lane) => ({ lane, next: 0 }));
@@ -100,6 +107,7 @@ export function createRunLog(runId: string, isTransient: (name: string) => boole
         calls.shift()?.(
           envelope ? { done: false, value: envelope } : { done: true, value: undefined },
         );
+        if (!envelope) onThrough?.();
       }
     };
     return {
@@ -112,6 +120,7 @@ export function createRunLog(runId: string, isTransient: (name: string) => boole
         isGivenUp = true;
         waiting.delete(answer);
         answer();
+        onThrough?.();
         return { done: true, value: undefined };
       },
     };
@@ -119,8 +128,8 @@ export function createRunLog(runId: string, isTransient: (name: string) => boole
 
   return {
     add,
-    read: (accepts = () => true, options) => ({
-      [Symbol.asyncIterator]: () => read(accepts, options?.children ?? false),
+    read: (accepts = () => true, options = { children: false }) => ({
+      [Symbol.asyncIterator]: () => read(accepts, options),
     }),
   };
 }

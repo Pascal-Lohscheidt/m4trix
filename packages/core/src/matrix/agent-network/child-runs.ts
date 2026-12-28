@@ -104,7 +104,7 @@ export function childRunsOf(beginner: Beginner): {
   readonly run: RawRun;
   readonly start: RawStart;
 } {
-  const { place, parent, invocation, openCalls } = beginner;
+  const { internals, place, parent, invocation, openCalls } = beginner;
   const run: RawRun = async (event, options, within = invocation, tool) => {
     // Too late for one, whatever it is like.
     if (parent.run.outcome || within.isStopped()) return openCalls.settle(Effect.never, within);
@@ -135,10 +135,12 @@ export function childRunsOf(beginner: Beginner): {
       const checked = check(beginner, 'ctx.start', event, options, tool);
       const work = Effect.gen(function* () {
         const how = { isAwaited: false, by: tool?.call };
-        const { handle, begun } = yield* beginRun(beginner, checked, how, (child) => ({
-          handle: child.follow(),
-          begun: child.run.awaitBegun,
-        }));
+        const { handle, begun } = yield* beginRun(beginner, checked, how, (child) => {
+          // The agent has time to ask until it is done, unless one is told of its end anyway.
+          if (internals.isListenedTo(RunLifecycleEvent.childEnded)) child.askers.asked();
+          else invocation.onStop(child.askers.hold());
+          return { handle: child.follow(), begun: child.run.awaitBegun };
+        });
         yield* begun;
         return handle;
       });

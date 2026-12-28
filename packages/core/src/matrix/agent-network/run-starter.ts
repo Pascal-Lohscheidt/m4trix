@@ -13,6 +13,7 @@ import { assertPrincipal, type Principal } from '../principal.js';
 import type { NetworkTracer } from '../tracing/network-tracer.js';
 import type { AgentNetwork } from './agent-network.js';
 import type { AgentNetworkEventDef, EventMeta } from './agent-network-event.js';
+import { type Askers, createAskers } from './askers.js';
 import { type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
 import type { ChildRun } from './child-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
@@ -33,6 +34,7 @@ import type { UnboundEvent } from './run-control.js';
 import { NoListenerError, RunEndedError, RunIdInUseError } from './run-errors.js';
 import {
   isReservedEventName,
+  isRunEndEnvelope,
   outcomeError,
   outcomeTraceStatus,
   pickRunLimits,
@@ -110,6 +112,8 @@ export type ClaimedRun = {
   readonly answer: () => Envelope | undefined;
   /** Records its events from now on, for the handle it returns. */
   readonly follow: () => RunHandle;
+  /** Those who may ask how it ends. */
+  readonly askers: Askers;
 };
 
 /**
@@ -319,7 +323,9 @@ export const createRunStarter = (own: {
           if (!isStart && names.has(envelope.name) && !isLastWord(envelope)) answer ??= envelope;
         });
       }
+      const askers = createAskers();
       const outcome = async (): Promise<RunOutcome> => {
+        askers.asked();
         await runPromise(run.awaitConcluded);
         return run.outcome() as RunOutcome;
       };
@@ -369,8 +375,10 @@ export const createRunStarter = (own: {
         yield* run.awaitConcluded;
         const ended = run.outcome() as RunOutcome;
         for (const stopListening of listening) stopListening();
-        if (checked.isUnattended && ended.status === 'failed') {
-          logFailure(internalsOf(plane).logger, meta, ended);
+        if (ended.status === 'failed') {
+          const { logger } = internalsOf(plane);
+          if (checked.isUnattended) logFailure(logger, meta, ended);
+          else askers.failed(() => logFailure(logger, meta, ended, { isUnasked: true }));
         }
         yield* Effect.promise(() =>
           tracer.onRunEnd(meta, outcomeError(ended), { status: outcomeTraceStatus(ended) }),
@@ -391,7 +399,17 @@ export const createRunStarter = (own: {
           { children = false }: RunEventsOptions = {},
         ): AsyncIterable<Envelope> => {
           const names = only && new Set(only.map((def) => def.name));
-          return log.read((envelope) => !names || names.has(envelope.name), { children });
+          const accepts = (envelope: Envelope): boolean => {
+            if (names && !names.has(envelope.name)) return false;
+            if (envelope.meta.runId === runId && isRunEndEnvelope(envelope)) askers.asked();
+            return true;
+          };
+          const onReader = () => {
+            const letGo = askers.hold();
+            // What follows the loop goes on first: it may ask.
+            return () => setTimeout(letGo, 0);
+          };
+          return log.read(accepts, { children, onReader });
         };
         return {
           ...meta,
@@ -417,6 +435,7 @@ export const createRunStarter = (own: {
         outcome,
         answer: () => answer,
         follow,
+        askers,
       };
     };
 

@@ -64,7 +64,7 @@ To tell the client more, say so with `errorMessage`. It gets the `kind`, `name`,
 
 <Snippet file="guides/errors/agent.ts" region="run" title="ask.ts" />
 
-`app.start` does not reject for a run that fails later: `await run.outcome()` tells how it ended. All errors, with their fields, are in the [reference](../api-reference/errors.md).
+`app.start` does not reject for a run that fails later: `await run.outcome()` tells how it ended. When nobody asks, a failure is [logged](observability.md#failures-that-are-logged). All errors, with their fields, are in the [reference](../api-reference/errors.md).
 
 ## Validation
 

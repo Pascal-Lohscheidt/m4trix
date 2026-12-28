@@ -364,7 +364,7 @@ The compiler does not find these. Go through the list once.
 ### Messages and errors
 
 - **Clients no longer get the message of an error that an agent threw,** but `Something went wrong on the server`. The `name` and the `kind` are the same as before. For the old behaviour, pass `errorMessage: ({ message }) => message` to `registerSSEStream`; better, let only the errors through that are [meant for the user](../guides/error-handling-observability.md#what-the-client-sees).
-- **The `logger` gets the errors that no code of yours gets:** that of a run which a request or a `publish` began, and that of an agent the run goes on without. `error` has a third argument for them, with `runId`, `contextId`, `agentId` and `kind`. A logger that you wrote works as it is. See [Failures that are logged](../guides/observability.md#failures-that-are-logged).
+- **The `logger` gets the errors that no code of yours gets:** that of a run which a request or a `publish` began, that of one which `app.start` or `start` began when nobody asks for its `outcome()`, and that of an agent the run goes on without. `error` has a third argument for them, with `runId`, `contextId`, `agentId` and `kind`. A logger that you wrote works as it is. See [Failures that are logged](../guides/observability.md#failures-that-are-logged).
 - **The texts of validation errors are different:** `Missing key` instead of `is missing`. Compare `path`, not `message`.
 - **Errors come as they were thrown,** also those of `onRequest`, so `instanceof` works. Before, they were wrapped into a `FiberFailure` or an `UnknownException`.
 - **The id of an agent** in errors, traces and metrics is its name, not `agent-<uuid>`. Dashboards may need a new filter.

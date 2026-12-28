@@ -282,6 +282,8 @@ describe('an agent that fails after its run has completed is logged', () => {
     const handle = asChild
       ? await app.start(Go.make({ how: '' }), ids)
       : await app.start(Part.make({ how: '' }), { ...ids, until: Answer });
+    // Asked at once: that the run itself fails is not what is logged here.
+    void handle.outcome();
     await over;
     // What follows the end of the logic.
     await new Promise((resolve) => setImmediate(resolve));

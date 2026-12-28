@@ -77,6 +77,8 @@ It rejects, and no run starts, with
 | `outcome()` | How the run [ended](io-adapters.md#run-lifecycle), once it has: `{ status, payload }`, and the original `error` of a failed one. Never rejects |
 | `cancel()` | Stops the run. `false` when it was over already |
 
+A failure that nobody asks about [is logged](../guides/observability.md#failures-that-are-logged).
+
 ### Events
 
 `run.events()` starts with the first event of the run, whenever you call it and as often as you like, and ends after the last one. Reading slowly does not hold up the run.
