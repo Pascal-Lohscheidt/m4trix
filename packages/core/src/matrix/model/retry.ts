@@ -1,3 +1,4 @@
+import { LONGEST_TIMER } from '../duration.js';
 import { describeCause } from '../tool-errors.js';
 import type { ChatModel, ModelCallOptions, ModelPart, ModelRequest } from './chat-model.js';
 import { ModelError } from './model-error.js';
@@ -35,9 +36,6 @@ export type ModelRetry = {
   /** Milliseconds until the next one. */
   readonly delay: number;
 };
-
-/** The longest wait `setTimeout` can do; it fires at once for more. */
-const LONGEST_TIMER = 2 ** 31 - 1;
 
 /**
  * `model`, called again when a call fails for a reason that passes: see `isRetryableError`. Turn

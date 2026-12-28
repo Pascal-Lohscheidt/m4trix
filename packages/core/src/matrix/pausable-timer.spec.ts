@@ -28,6 +28,22 @@ describe('createPausableTimer', () => {
     expect(onOver).toHaveBeenCalledTimes(1);
   });
 
+  test('waits for longer than a timer can', () => {
+    const onOver = vi.fn();
+    const day = 24 * 60 * 60 * 1_000;
+    const timer = createPausableTimer(60 * day, onOver);
+    timer.run(true);
+    vi.advanceTimersByTime(30 * day);
+    timer.run(false);
+    vi.advanceTimersByTime(day);
+    timer.run(true);
+    vi.advanceTimersByTime(30 * day - 1);
+    expect(onOver).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onOver).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   test('is over once, and never after it was stopped', () => {
     const onOver = vi.fn();
     const timer = createPausableTimer(10, onOver);

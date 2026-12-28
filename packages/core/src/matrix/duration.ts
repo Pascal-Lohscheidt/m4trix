@@ -1,5 +1,8 @@
 import * as Duration from 'effect/Duration';
 
+/** The longest a timer can wait, more than three weeks. It is over at once when told to wait longer. */
+export const LONGEST_TIMER = 2 ** 31 - 1;
+
 /**
  * `duration` in milliseconds; `NaN` for what is none. That a number is missing is one of those
  * (`NaN`, `{ seconds: NaN }`): Effect takes it for no time at all.

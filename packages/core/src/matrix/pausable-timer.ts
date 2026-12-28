@@ -1,3 +1,5 @@
+import { LONGEST_TIMER } from './duration.js';
+
 /** A timer that can stand still in between. */
 export type PausableTimer = {
   /** Lets it go on, or stand still. */
@@ -18,16 +20,23 @@ export function createPausableTimer(millis: number, onOver: () => void): Pausabl
     timer = undefined;
     left = Math.max(0, left - (performance.now() - since));
   };
+  const goOn = (): void => {
+    const wait = Math.min(left, LONGEST_TIMER);
+    since = performance.now();
+    timer = setTimeout(() => {
+      left -= wait;
+      if (left > 0) {
+        goOn();
+        return;
+      }
+      isOver = true;
+      onOver();
+    }, wait);
+  };
   return {
     run: (isRunning) => {
       if (!isRunning) pause();
-      else if (timer === undefined && !isOver) {
-        since = performance.now();
-        timer = setTimeout(() => {
-          isOver = true;
-          onOver();
-        }, left);
-      }
+      else if (timer === undefined && !isOver) goOn();
     },
     stop: () => {
       pause();

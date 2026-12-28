@@ -896,6 +896,26 @@ describe('Tool retry', () => {
     await expect(pending).resolves.toEqual({});
   });
 
+  test('a backoff longer than a timer can wait is as long as one can', async () => {
+    vitest.useFakeTimers();
+    let calls = 0;
+    const tool = Tool.of({ name: 'patient', description: 'Fails once' })
+      .input(S.Struct({}))
+      .output(S.Struct({}))
+      .retry({ times: 1, backoff: { base: '30 days' } })
+      .define(() => {
+        calls += 1;
+        if (calls < 2) throw new Error('not yet');
+        return {};
+      });
+
+    const pending = tool.bind({ layers: {} }).execute({});
+    await vitest.advanceTimersByTimeAsync(24 * 24 * 60 * 60 * 1_000);
+    expect(calls).toBe(1);
+    await vitest.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+    await expect(pending).resolves.toEqual({});
+  });
+
   test('an abort during the backoff wait cancels immediately', async () => {
     vitest.useFakeTimers();
     const controller = new AbortController();

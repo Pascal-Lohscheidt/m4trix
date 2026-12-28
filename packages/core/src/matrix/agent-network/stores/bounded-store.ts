@@ -1,13 +1,10 @@
 import type * as Duration from 'effect/Duration';
-import { millisOf } from '../../duration.js';
+import { LONGEST_TIMER, millisOf } from '../../duration.js';
 import type { AgentNetworkStore } from './agent-network-store.js';
 import type { RunLedger } from './run-ledger.js';
 
 /** The default of `storeTimeout`: how long a network waits for one answer of its store. */
 export const DEFAULT_STORE_TIMEOUT: Duration.Input = '10 seconds';
-
-/** The longest a timer can wait, more than three weeks. Whatever is longer never ends. */
-const LONGEST_TIMEOUT = 2 ** 31 - 1;
 
 /**
  * The store of the network did not answer within `storeTimeout`. `history`, `app.history` and folds
@@ -36,7 +33,8 @@ export class StoreTimeoutError extends Error {
  */
 export function boundStore(store: AgentNetworkStore, timeout: Duration.Input): AgentNetworkStore {
   const timeoutMillis = millisOf(timeout, 'AgentNetwork.setup: storeTimeout');
-  if (timeoutMillis > LONGEST_TIMEOUT) return store;
+  // More than a timer can wait, and than anybody does.
+  if (timeoutMillis > LONGEST_TIMER) return store;
 
   const bounded =
     <Args extends unknown[], Answer>(call: string, ask: (...args: Args) => Promise<Answer>) =>
