@@ -23,9 +23,12 @@ Nothing is published then.
 
 | Error | When | Fields |
 |-------|------|--------|
-| `RunEndedError` | `app.run`: the run ended without the event you wait for | `runId`, `outcome`, and as `cause` what the agent threw |
-| `RunIdInUseError` | `app.start`, `app.run`: a run with this `runId` goes on or has just ended | `runId` |
+| `RunEndedError` | `app.run`, and [`run`](agent.md#run) in an agent: the run ended without the event you wait for | `runId`, `outcome`, and as `cause` the error of a failed run |
+| `NoListenerError` | `app.start`, `app.run`, and `run` and `start` in an agent: no agent on the main channel listens to the event. No run was started | `eventName` |
+| `RunIdInUseError` | The same four: a run with this `runId` goes on or has just ended | `runId` |
 | `NetworkStoppedError` | `app.start`, `app.run`: after `app.stop()` | `status` (503) |
+
+When an agent fails with the `RunEndedError` of a run it began, that error is the `cause` of the next one. The last `cause` is what went wrong first.
 
 `app.start` does not reject for a run that fails later. How it ended is in `await run.outcome()`, and for a failed run its `error` is the original one:
 
@@ -43,14 +46,15 @@ Two more you only see in a [tracer](types-advanced.md#networktracer) or a stream
 
 | Error | When | Fields |
 |-------|------|--------|
+| `AskFailedError` | [`ask`](agent.md#ask): an agent failed while it worked on the request | `eventName` of the request, `agent`, and as `cause` what it threw |
 | `AskTimeoutError` | [`ask`](agent.md#ask) got no answer within its `timeout` | `eventName`, `timeout` |
-| `AgentAbortedError` | The run ended while the agent waited in `ask` | `runStatus`: how it ended |
+| `AgentAbortedError` | The run ended while the agent waited in `ask` or `run` | `runStatus`: how it ended |
 | `AgentParamsError` | [`.produce(params)`](agent.md#produceparams-options) got params that do not fit | `issues` |
 | `FoldCompactionError` | `folds.<name>.compact()` got a state that does not fit its schema, or the fold [cannot be compacted](../concepts/context.md#compaction) | `foldName`, `reason` (`invalid-state`, `unsupported`), `cause` |
 
 ### `EmitValidationError`
 
-`emit` throws it, and `ask` rejects with it, for an event that the agent may not emit. The agent fails with it, **even when it catches it**.
+`emit` throws it, and `ask`, `run` and `start` reject with it, for an event that the agent may not emit. The agent fails with it, **even when it catches it**.
 
 | Field | |
 |--------|---|

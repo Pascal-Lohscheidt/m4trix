@@ -80,16 +80,17 @@ A run ends once. The first of these counts:
 
 | What happens | The run ends as |
 | --- | --- |
-| An event of `endsOn`, or the `until` of `app.run` | completed |
+| An event of `endsOn`, or the `until` of `app.run` and `app.start` | completed |
 | An agent calls `complete()` | completed |
-| An agent throws (unless `onAgentError: 'continue'`), or calls `fail(error)` | failed |
+| An agent calls `fail(error)`, or throws. With `onAgentError: 'continue'`, or while it answers an [`ask`](agents.md#ask-another-agent), an agent that throws does not end the run | failed |
 | Nothing happens for `idleTimeout`: no agent is at work, and no event comes | failed, after 60 seconds by default |
 | It takes longer than `maxDuration` | failed, after 10 minutes by default |
 | It has more stored events than `maxEvents`, or a longer chain of agents than `maxDepth` | failed, at 1000 and 100 by default |
-| It uses more than `maxTokens` or `maxCostUsd` | failed, no limit by default |
+| It uses more than `maxTokens` or `maxCostUsd`, together with the [runs begun in it](../guides/sub-agents.md#limits-and-usage) | failed, no limit by default |
 | `run.cancel()`, `app.cancel(runId)`, a stop button, an aborted `signal` | cancelled |
 | Its client leaves, and does not come back within 30 seconds | cancelled |
 | `app.stop()` | cancelled |
+| An agent began it with [`run` or `start`](../guides/sub-agents.md#a-run-of-its-own), and the run of that agent ends first | cancelled |
 
 Then every agent's `signal` aborts, and `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled` is the last event on every channel. What an agent emits after that is dropped.
 
@@ -111,7 +112,7 @@ registerAgent(metrics).subscribe(mainChannel);
 
 ![Fan-out: one user-message on main is delivered to agentA, agentB and agentC; each runs for a different time and publishes its response to client as soon as it is ready.](/docs/visuals/fan-out.gif)
 
-[Patterns](../guides/patterns.md) has them as whole programs, and more.
+[Patterns](../guides/patterns.md) has them as whole programs, and more. When an agent hands out work and waits for it, see [Several agents on one job](../guides/sub-agents.md).
 
 ## What goes wrong
 

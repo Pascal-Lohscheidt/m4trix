@@ -32,6 +32,7 @@ See [Auth + multi-tenant](../guides/auth-multitenant.md).
 
 - **The message of an error reaches the client.** When an agent throws and the run fails, `m4trix:run.failed` has the name and the message of that error (not the stack, and not the cause). Catch errors whose message says too much, such as the address of your database, and throw another one.
 - **Everything on a channel with `proxy.sse()`** goes to the client, with the `meta` of the event: names of agents and the id of the principal, among others.
+- **The result of a [run that an agent began](../guides/sub-agents.md#a-run-of-its-own)** goes there as well, in `m4trix:child.ended`, whichever channel it was published on. To keep it back, name the `events` the client may get in `registerSSEStream`, see [Child runs](../api-reference/io-adapters.md#child-runs).
 - **Secrets do not belong into events.** They are stored and sent. A schema with `S.Redacted` in an event that is stored makes `AgentNetwork.setup` throw.
 
 ## What a model may do

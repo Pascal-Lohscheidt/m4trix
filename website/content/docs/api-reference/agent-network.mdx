@@ -37,7 +37,7 @@ An agent can also end its run with `complete()`. Without any of that a run ends 
 
 | Option | Default | |
 |--------|---------|---|
-| `onAgentError` | `'fail'` | What an agent that throws does to the run. `'continue'` [lets it go on](../guides/error-handling-observability.md#go-on-without-the-agent) |
+| `onAgentError` | `'fail'` | What an agent that throws does to the run. `'continue'` [lets it go on](../guides/error-handling-observability.md#go-on-without-the-agent). An agent at work on an [`ask`](agent.md#ask) never ends the run by throwing |
 | `maxDepth`, `maxEvents` | `100`, `1000` | [Limits of every run](../guides/error-handling-observability.md#run-limits-usage-and-budgets) |
 | `maxTokens`, `maxCostUsd` | off | The same, for what was reported with `reportUsage` |
 | `store` | in memory | Where the [history](stores.md) is kept |
@@ -60,7 +60,7 @@ When the setup function returns, the network checks whether every event gets som
 
 | Code | What is wrong |
 |------|------|
-| `emit-not-accepted` | An agent emits an event, but none of the channels it publishes to [takes it](channel-api.md#events) |
+| `emit-not-accepted` | An agent emits an event, but none of the channels it publishes to [takes it](channel-api.md#events). It is no mistake when an agent on the main channel listens to it: a [child run](agent.md#run) can begin with it |
 | `listen-not-accepted` | An agent listens to an event, but none of the channels it subscribes to takes it |
 | `durable-event-redacted` | The schema of an event has an `S.Redacted`. It would be stored in clear text. Make the event [transient](agent-network-event.md#transient-events), or take the secret out |
 | `fold-checkpoint-shared` | Two different [folds](../concepts/context.md#identity-one-fold-per-name) have the same name and version, and would read each other's checkpoints |
@@ -69,7 +69,7 @@ When the setup function returns, the network checks whether every event gets som
 
 | Code | What looks wrong |
 |------|------|
-| `unconsumed-event` | An agent emits an event that nobody gets: no agent, no client, no fold. For answers to an [`ask`](agent.md#ask), declare it with `{ reply: true }` |
+| `unconsumed-event` | An agent emits an event that nobody gets: no agent, no client, no fold. For answers to an [`ask`](agent.md#ask), and for the `until` of a [child run](agent.md#run), declare it with `{ reply: true }` |
 | `agent-publishes-nowhere` | An agent emits events, but has no channel to publish to |
 | `agent-not-subscribed` | An agent subscribes to nothing, so it is never called |
 | `agent-unreachable` | What an agent listens to is never published on its channels |
@@ -85,10 +85,10 @@ A warning you expect can be turned off with `{ wiring: { ignore: ['unconsumed-ev
 
 ## Concurrency model
 
-- **One at a time in a run.** An agent handles the events of a run one after the other, in the order they were published, over all its channels.
+- **One at a time in a run.** An agent handles the events of a run one after the other, in the order they were published, over all its channels. With [`.parallel(n)`](agent.md#parallellimit) it begins them in that order, and works on up to `n` at once.
 - **Runs do not wait for each other.** A slow model call in one run holds up no other. To limit that, there is [`.concurrency(n)`](agent.md#concurrencylimit).
 - **Emits keep their order.** What an agent emits is published in that order. A durable event is stored before anybody gets it.
-- **A waiting agent handles nothing else.** While it waits in `ask`, the events that come for it in this run have to wait. So it cannot answer itself.
+- **A waiting agent handles nothing else.** While it waits in `ask`, the events that come for it in this run have to wait. So it cannot answer itself. `.parallel(n)` leaves room for `n - 1` more.
 - **Too many events.** Up to `capacity` events (default 16) wait for an agent in a run. When it is full, events from outside have to wait. Agents never do: their events queue up, and `maxEvents` is the limit. A transient event then takes the place of the oldest transient one, or is dropped.
 - **After the end** of a run, events that still wait are dropped.
 

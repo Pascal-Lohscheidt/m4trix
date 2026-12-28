@@ -62,6 +62,41 @@ export const deployer = Agent.of('deployer')
   });
 // #endregion ask
 
+const Research = AgentNetworkEvent.of('research', S.Struct({ topic: S.String }));
+const Findings = AgentNetworkEvent.of('findings', S.Struct({ text: S.String }));
+
+// #region run
+export const writer = Agent.of('writer')
+  .listensTo([Question])
+  .emits([Research, Answer])
+  .logic(async ({ triggerEvent, run, emit }) => {
+    const { text } = await run(Research.make({ topic: triggerEvent.payload.text }), {
+      until: Findings,
+      maxTokens: 200_000,
+    });
+    emit(Answer.make({ text }));
+  });
+// #endregion run
+
+// #region start
+import { ChildRunEnded } from '@m4trix/core';
+
+export const planner = Agent.of('planner')
+  .listensTo([Question])
+  .emits([Research])
+  .logic(async ({ triggerEvent, start }) => {
+    await start(Research.make({ topic: triggerEvent.payload.text }), { until: Findings });
+  });
+
+export const reporter = Agent.of('reporter')
+  .listensTo([ChildRunEnded])
+  .emits([Answer])
+  .logic(async ({ triggerEvent, emit }) => {
+    const { status, result } = triggerEvent.payload;
+    emit(Answer.make({ text: result ? Findings.decode(result).payload.text : status }));
+  });
+// #endregion start
+
 // #region invoke
 const emitted: unknown[] = [];
 

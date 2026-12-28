@@ -49,12 +49,12 @@ One run of this network, recorded from the real runtime, starting with a `user-m
 - **Broadcast, not a work queue.** Every agent subscribed to the channel whose `listensTo` names the event gets it, and so does every reader of the channel (`plane.subscribe`, SSE streams).
 - **Catch-all agents.** An agent without `.listensTo()`, like `auditLog`, receives every event on the channels it subscribes to, except the runtime's `m4trix:*` events.
 - **Once per agent.** An event published to several channels at once reaches each agent once, even when the agent subscribes to more than one of them.
-- **One at a time, in order, per run.** Each agent has one inbox per run, merged across its channels, and handles that run's events one at a time in publish order. Different agents handle the same event concurrently, runs proceed in parallel, and nothing orders one agent's work against another's. See [Concurrency model](../api-reference/agent-network.md#concurrency-model).
+- **One at a time, in order, per run.** Each agent has one inbox per run, merged across its channels, and handles that run's events one at a time in publish order, or up to `n` at once with [`.parallel(n)`](../api-reference/agent.md#parallellimit). Different agents handle the same event concurrently, runs proceed in parallel, and nothing orders one agent's work against another's. See [Concurrency model](../api-reference/agent-network.md#concurrency-model).
 - **Emits keep their order.** Everything one invocation emits is published in the order it called `emit`.
 
 ### Runtime events
 
-- **Every channel gets them.** When a run ends, the runtime publishes `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled` to every channel of the network (and `m4trix:agent.error` under `onAgentError: 'continue'`). They pass any `.events()` declaration and never trigger agents. The `m4trix:` prefix is reserved: `AgentNetworkEvent.of()` rejects it. See [Run Lifecycle](../api-reference/io-adapters.md#run-lifecycle).
+- **Every channel gets them.** When a run ends, the runtime publishes `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled` to every channel of the network. It does the same with `m4trix:agent.error`, when an agent failed and the run goes on, and with `m4trix:child.started` and `m4trix:child.ended`, for [runs that agents begin](../guides/sub-agents.md). They pass any `.events()` declaration and trigger no agent, except `m4trix:child.ended` those that listen to [`ChildRunEnded`](../api-reference/agent.md#start). The `m4trix:` prefix is reserved: `AgentNetworkEvent.of()` rejects it. See [Run Lifecycle](../api-reference/io-adapters.md#run-lifecycle).
 
 ### Proxies
 

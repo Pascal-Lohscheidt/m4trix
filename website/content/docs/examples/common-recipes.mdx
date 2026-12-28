@@ -28,9 +28,13 @@ The router emits a different event for each topic. A new topic is a new event an
 
 ## Ask several agents at once
 
-`Promise.all` over two `ask` calls. The second reviewer looks like the first, and listens to `style-review`. If one of them does not answer, the editor waits: pass a `timeout` to `ask` when that can happen.
+`Promise.all` over two `ask` calls. The second reviewer looks like the first, and listens to `style-review`.
 
 <Snippet file="getting-started/examples/recipes.mts" region="parallel" title="reviews.ts" />
+
+- **If a reviewer fails,** its `ask` rejects, and here the run fails with it. Use `Promise.allSettled` to go on with the review you have.
+- **If one does not answer at all,** the editor waits: pass a `timeout` to `ask` when that can happen.
+- **To ask one agent for many things at once,** give it [`.parallel(n)`](../guides/sub-agents.md#a-pool-and-a-join).
 
 Without somebody who asks, use a [join](../guides/patterns.md#join-multiple-inputs).
 
@@ -58,4 +62,5 @@ For a webhook, or another service that only wants the result. `fromJson` checks 
 
 - [How to …](../getting-started/how-to.md): tools, services, history, streams
 - [Patterns](../guides/patterns.md): the shapes behind these, with recorded runs to step through
+- [Several agents on one job](../guides/sub-agents.md): a pool, runs of their own, work in the background
 - [Error handling](../guides/error-handling-observability.md): what the client sees when an agent throws

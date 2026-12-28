@@ -52,6 +52,8 @@ The handler is called while the network works, so hand the value on and do nothi
 
 `status` of a run is `completed`, `failed` or `cancelled`. `reason` is then what ended it: `terminal-event` or `agent`, the [kind of the error](error-handling-observability.md#what-the-client-sees), or why it was cancelled.
 
+A [run that an agent began](sub-agents.md#a-run-of-its-own) is measured by itself, and its tokens are not in those of the run around it. So nothing is counted twice when you add them up. The `usage` in the event that ends a run is different: it includes the runs begun in it.
+
 Three to watch: the share of runs with `status: failed`, by `reason`; `m4trix.mailbox.depth`, which grows when an agent cannot keep up; and `m4trix.store.append.errors` with `final: true`, which says that an event could not be stored at all.
 
 ## Traces
@@ -60,7 +62,7 @@ Three to watch: the share of runs with `status: failed`, by `reason`; `m4trix.ma
 
 <Snippet file="guides/observability/network.ts" region="tracer" title="network.ts" />
 
-Each run is a trace. Runs with the same `contextId` are one session. Agents, tools and events are recorded without further code. The two adapters above write files, which is right for your own machine; for production there are [adapters for AWS](../tracing/overview.md), or you [write your own](../tracing/custom-stores.md).
+Each run is a trace. A run that an agent began is no trace of its own, but [a part of that one](sub-agents.md#in-a-trace), under the agent. Runs with the same `contextId` are one session. Agents, tools and events are recorded without further code. The two adapters above write files, which is right for your own machine; for production there are [adapters for AWS](../tracing/overview.md), or you [write your own](../tracing/custom-stores.md).
 
 **Traces contain what your agents saw**: payloads, prompts, answers. Treat the store like the data itself.
 
@@ -82,7 +84,7 @@ For a quick look without a tracer, `consoleTracing: true` prints spans to the te
 
 ## Follow one event
 
-An agent without `listensTo` gets every event of the channels it subscribes to. That is enough for an audit log:
+An agent without `listensTo` gets every event of the channels it subscribes to, except those of the runtime (`m4trix:*`). That is enough for an audit log:
 
 <Snippet file="guides/observability/network.ts" region="log-agent" title="audit-log.ts" />
 
@@ -91,6 +93,7 @@ The `meta` of an event says where it came from:
 | Field | |
 |-------|---|
 | `runId`, `contextId` | The run and the conversation |
+| `parentRunId` | The run in which an agent [began this one](sub-agents.md#a-run-of-its-own). Missing for all others |
 | `eventId`, `ts` | A unique id, and the time it was published |
 | `agent` | The name of the agent that emitted it. Missing for an event from outside |
 | `causationId` | The `eventId` of the event the agent was working on |

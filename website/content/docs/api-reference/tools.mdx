@@ -41,6 +41,7 @@ A finished tool can bring the agents that do its work, in `agents`. Every networ
 | `input` | What the model sent, checked and decoded |
 | `layers` | Its dependency layers, by name |
 | `emit(event)`, `ask(request, reply, options?)` | As in an [agent](agent.md#emit) |
+| `run(event, { until })`, `start(event, options?)` | As in an [agent](agent.md#run): begin a run of their own. That of `run` ends with the attempt, also when it times out |
 | `signal` | Aborted when the run ends, or the attempt times out |
 | `principal` | Who the run acts for. **Check rights with it,** and not with anything the model sent |
 | `toolCallId` | The id that the provider gave the call, or a random one |
@@ -87,7 +88,7 @@ Outside of an agent, for a test or a script, `tool.bind({ layers })` makes a too
 
 Options of a call: `toolCallId`, a `signal` for this call alone, and `approved: true`.
 
-`bind` also takes `emit`, `ask`, `signal`, `principal`, `tracing`, `reportUsage` and `complete`. Without them, emits go nowhere and `ask` rejects.
+`bind` also takes `emit`, `ask`, `run`, `start`, `signal`, `principal`, `tracing`, `reportUsage` and `complete`. Without them, emits go nowhere, and `ask`, `run` and `start` reject.
 
 ## Needs approval
 

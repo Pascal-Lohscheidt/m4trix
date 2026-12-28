@@ -53,6 +53,7 @@ Starts a run and gives you a handle, as soon as the event is stored:
 
 | Option | |
 |--------|---|
+| `until` | The event that ends the run, as in [`run`](#run). It counts besides those of [`endsOn`](agent-network.md#endson) |
 | `contextId` | The conversation. Agents see what happened in it before. Default: a new one |
 | `runId` | Default: a new one. Give your own to be able to stop the run from elsewhere |
 | `principal` | Who the run is for: `{ id }` and anything else you want agents to see. The conversation then belongs to them, and nobody else can read it |
@@ -62,6 +63,7 @@ Starts a run and gives you a handle, as soon as the event is stored:
 It rejects, and no run starts, with
 
 - an `InvalidEventError` or a `NonJsonPayloadError` for an event that is not valid,
+- a `NoListenerError` when no agent on the main channel listens to the event,
 - a `RunIdInUseError` for a `runId` that is taken,
 - a `NetworkStoppedError` after `stop()`,
 - an `Error` when `mainChannel` does not [take the event](channel-api.md#events).
@@ -71,7 +73,7 @@ It rejects, and no run starts, with
 | Member | |
 |--------|---|
 | `runId`, `contextId` | |
-| `events(only?)` | The events of the run, to iterate over. `events([Token])` gives you those only, typed |
+| `events(only?, { children }?)` | The events of the run, to iterate over. `events([Token])` gives you those only, typed |
 | `outcome()` | How the run [ended](io-adapters.md#run-lifecycle), once it has: `{ status, payload }`, and the original `error` of a failed one. Never rejects |
 | `cancel()` | Stops the run. `false` when it was over already |
 
@@ -80,6 +82,8 @@ It rejects, and no run starts, with
 `run.events()` starts with the first event of the run, whenever you call it and as often as you like, and ends after the last one. Reading slowly does not hold up the run.
 
 All stored events are there. Of the [transient](agent-network-event.md#transient-events) ones the newest 1000 are kept, so read along if you need each of them.
+
+`run.events({ children: true })` also gives you the events of the [runs that agents began in it](agent.md#run), and in those, at the time they happen. `meta.runId` says which run an event is from, and `meta.parentRunId` where that one was begun. It ends with the run itself.
 
 ## `reply`
 

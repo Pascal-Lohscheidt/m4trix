@@ -28,6 +28,7 @@ All are optional.
 | `auth` | everybody | Who may come in, see [Auth](#auth) |
 | `onRequest` | | Makes the first event yourself, see [below](#onrequest) |
 | `events` | all | Names of events to send, when it should not be all of the channel. How the run ended is always sent |
+| `children` | `false` | Also the events of the [runs that agents begin](#child-runs) in the run, as far as they are published to this channel |
 | `reconnectWindow` | `'30 seconds'` | How long a run goes on without a reader, see [Resuming](#resuming-a-stream-last-event-id). `0` ends it with its stream |
 | `idleTimeout`, `maxDuration`, `maxDepth`, `maxEvents`, `maxTokens`, `maxCostUsd` | those of the app or the network | [Limits](../guides/error-handling-observability.md#run-limits-usage-and-budgets) for the runs of this endpoint |
 | `layers` | | Only for `network.expose` |
@@ -127,7 +128,7 @@ data: {"name":"token","meta":{…},"payload":{"text":"Hi"}}
 ```
 
 - **The payload is encoded with its schema,** as it is stored: a `Date` of an `S.Date` is an ISO string. `Answer.decode(event)` gives you the value again.
-- **`id`** is where the client is in the run. The first frame has nothing else. [Transient](agent-network-event.md#transient-events) events have none, as nobody can go back to them.
+- **`id`** is where the client is in the run. The first frame has nothing else. [Transient](agent-network-event.md#transient-events) events have none, as nobody can go back to them, and those of [child runs](#child-runs) have none either.
 - **`S.Redacted`** in a transient event arrives as `"<redacted>"`. Stored events cannot have one.
 - **What JSON cannot hold** does not break the stream: a `BigInt` becomes a string, a cycle `"[Circular]"`, and it is logged. It only happens with transient events, as others are [refused](agent-network-event.md#in-the-store-and-on-the-wire) before.
 
@@ -155,9 +156,17 @@ A run ends once, and its stream ends with it. The last event says how:
 | `m4trix:run.completed` | `{ reason: 'terminal-event', event }` | An event of [`endsOn`](agent-network.md#endson) was published |
 | | `{ reason: 'agent', agentId }` | An agent called `complete()` |
 | `m4trix:run.failed` | `{ error: { name, message, kind }, agentId? }` | See the kinds below |
-| `m4trix:run.cancelled` | `{ reason }` | `requested`: somebody stopped it. `client-abort`, `stream-closed`: nobody reads it any more. `shutdown`: the app stopped |
+| `m4trix:run.cancelled` | `{ reason }` | `requested`: somebody stopped it. `client-abort`, `stream-closed`: nobody reads it any more. `shutdown`: the app stopped. `parent-ended`: it is a [child run](#child-runs), and the run it was begun in ended, or no longer waits for it |
 
-A fourth one does not end the run: `m4trix:agent.error`, `{ agentId, trigger, error: { name, message } }`. An agent threw, and the network has [`onAgentError: 'continue'`](agent-network.md#setup-options).
+Three more do not end the run:
+
+| Event | Payload | When |
+|-------|---------|------|
+| `m4trix:agent.error` | `{ agentId, trigger, error: { name, message } }` | An agent threw, and the network has [`onAgentError: 'continue'`](agent-network.md#setup-options), or the agent was at work on an [`ask`](agent.md#ask) |
+| `m4trix:child.started` | `{ runId, contextId, event, agent }` | `agent` began a child run with `event`. The ids are those of the child run |
+| `m4trix:child.ended` | The same, and `status`, `result?`, `error?`, `usage?` | The child run is over. `result` is the event it was to run [`until`](agent.md#run), as JSON |
+
+The `kind` of the error in `m4trix:run.failed` says why the run failed:
 
 | `kind` | |
 |--------|---|
@@ -168,7 +177,8 @@ A fourth one does not end the run: `m4trix:agent.error`, `{ agentId, trigger, er
 | `store-error` | An event could not be stored |
 | `run-unavailable`, `stream-error` | Only this stream ended: there is nothing to [resume](#resuming-a-stream-last-event-id) here, or the server could not go on writing it |
 
-- **`usage`** is in all three payloads once an agent has [reported](../guides/error-handling-observability.md#run-limits-usage-and-budgets) some.
+- **`usage`** is in the payloads of the first three once an agent has [reported](../guides/error-handling-observability.md#run-limits-usage-and-budgets) some. It includes the child runs, so to add up several runs, leave out those with a `meta.parentRunId`.
+- **They go to every channel,** and so to the client. With [`events`](#registerssestream-options) you choose: of these six, only how the run ended is then sent in any case.
 - **The message of an agent's error reaches the client as it is,** without stack and cause. See [What the client sees](../guides/error-handling-observability.md#what-the-client-sees).
 - **They are stored** like other events, `run-unavailable` and `stream-error` excepted.
 
@@ -176,7 +186,19 @@ In code, use the names and guards:
 
 <Snippet file="guides/reference/io.ts" region="guards" title="read.ts" />
 
-`isRunLifecycleEnvelope` is true for all four. `outcome()` of a [started run](running-network.md#the-handle) has the same payloads.
+`isRunLifecycleEnvelope` is true for all six. `outcome()` of a [started run](running-network.md#the-handle) has the same payloads.
+
+### Child runs
+
+An agent can begin [a run of its own](agent.md#run). By default the client gets two events of it: `m4trix:child.started` and `m4trix:child.ended`. The second has the `result` in it, also when that was only published on other channels.
+
+With `children: true` it gets the events of the child run too, and those of runs begun in that one:
+
+- **Only what is published to this channel** is sent, as for the run itself.
+- **`meta.parentRunId`** is in all events of a child run. The `m4trix:run.completed` of one comes over the stream as well, and does not end it.
+- **After a reconnect** the stored events of a child run that is still going on are sent again from its beginning. Drop those you have, by `meta.eventId`.
+
+[Several agents on one job](../guides/sub-agents.md#in-a-browser) has a route and a client for it.
 
 ## `cancelHandler`
 
@@ -220,6 +242,7 @@ For a server that has neither `Request` handlers nor Express, read the stream yo
 <Snippet file="guides/reference/io.ts" region="adapter" title="endpoint.ts" />
 
 - **Read it inside the function you pass.** When that returns, nobody reads the run any more, and the `reconnectWindow` begins.
+- **`events.runId`** is the run it is about. With `children: true` the stream has the ends of other runs in it too.
 - **`{ request }` is a `Request`.** Instead of one you can pass `{ req }` as Express has it. `contextId`, `runId` and `lastEventId` can be given too.
 - **`formatSSE(event, { id, logger })`** writes a frame. `toSSEStream(events, signal, { idOf, logger })` makes a `ReadableStream` of a whole stream, `SSE_HEARTBEAT` is the `: ping`, and `sseEventId(event.meta)` the id of an event.
 

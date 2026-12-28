@@ -30,7 +30,9 @@ What happens:
 - **Let the desk think too:** call a model in its logic with [`complete`](../guides/models.md#call-it-in-an-agent).
 - **Put it behind a route:** clients get what is on `client`, that is the chat, and nothing of the `desk`. See [Put it behind a route](../getting-started/run-expected-output.md).
 - **Do not let the user wait forever:** give the question a limit, `ask(request, ReturnDecision, { timeout: '20 seconds' })`. If no answer comes, the tool fails, and the model gets to know.
+- **When the desk throws,** only the tool fails. The model is told what went wrong, the chat goes on, and the client gets an `m4trix:agent.error` as well.
+- **Give the desk a longer task:** with `run` in place of `ask` it works in a [run of its own](../guides/sub-agents.md#a-run-of-its-own), with its own conversation and budget. It then has to listen on `mainChannel`, where such a run begins.
 
 ## Without a chat
 
-Agents that work one after the other, or side by side, need no `ask`: each listens to what the one before it emits. See [Networks](../concepts/networks.md) for a planner and a writer, [Patterns](../guides/patterns.md) for the common shapes, and [Common recipes](common-recipes.md) for a router and a critic.
+Agents that work one after the other, or side by side, need no `ask`: each listens to what the one before it emits. See [Networks](../concepts/networks.md) for a planner and a writer, [Patterns](../guides/patterns.md) for the common shapes, [Several agents on one job](../guides/sub-agents.md) for agents that hand out work, and [Common recipes](common-recipes.md) for a router and a critic.

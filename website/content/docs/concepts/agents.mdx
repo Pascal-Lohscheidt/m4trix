@@ -22,6 +22,7 @@ An agent does nothing until it is [registered in a network](networks.md).
 | `triggerEvent` | The event to handle: `payload`, `name` and [`meta`](events.md#what-the-runtime-adds) |
 | `emit(event)` | Publishes an event. Returns at once |
 | `ask(event, Reply)` | Publishes an event and waits for the reply: [below](#ask-another-agent) |
+| `run(event, { until })`, `start(event)` | Begin a [run of its own](../guides/sub-agents.md#a-run-of-its-own) with an event, and wait for its result or not |
 | `signal` | Aborts when the run ends. Pass it to `fetch` and to your model |
 | `tools` | The [tools](../getting-started/how-to.md#how-to-add-tools-to-an-agent) of `.tools()` |
 | `layers` | The [services](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers) of `.dependsOn()` |
@@ -35,7 +36,7 @@ An agent does nothing until it is [registered in a network](networks.md).
 
 ## How it runs
 
-- **One event at a time, per run.** While the logic is at work on one event, the next of the same run waits, in order. Two runs do not wait for each other.
+- **One event at a time, per run.** While the logic is at work on one event, the next of the same run waits, in order. Two runs do not wait for each other. With [`.parallel(5)`](../guides/sub-agents.md#a-pool-and-a-join) the agent works on up to five events of a run at once.
 - **Different agents run at the same time,** also on the same event.
 - **Emits keep their order.** They are published in the order of the calls.
 - **`.concurrency(5)`** lets at most five invocations of the agent run at once, over all runs of the process. That helps with the rate limit of a provider.
@@ -51,12 +52,15 @@ An agent does nothing until it is [registered in a network](networks.md).
 - **Several possible replies:** `ask(Order.make(order), [Accepted, Refused])` resolves with the event, and `reply.name` says which one it is.
 - **`{ reply: true }`** tells the [check of the wiring](channels.md#setup-time-check) that nobody has to listen to `Found`.
 - **`timeout`** rejects with an `AskTimeoutError`. Without one, the wait ends with the run.
+- **It can fail.** When an agent throws while it works on your request, `ask` rejects with an `AskFailedError`, and `error.cause` is what it threw. Catch it to go on without the answer.
 - **Tools can ask too:** `ask` is in what a tool gets.
 - **A person can answer:** see [Networks](networks.md#answer-an-agent-from-outside).
 
+To ask several agents at once, or to give one a long task, see [Several agents on one job](../guides/sub-agents.md).
+
 ## When it throws
 
-An agent that throws ends the run. The stream ends with `m4trix:run.failed`, and `app.run` rejects. The client only sees the name and message of the error.
+An agent that throws ends the run, unless it was at work on a [question of another agent](#ask-another-agent): then that agent gets the error, and the run goes on. When the run ends, the stream ends with `m4trix:run.failed`, and `app.run` rejects. The client only sees the name and message of the error.
 
 That is the right default for one agent that answers. If the others should go on, set `onAgentError: 'continue'` on the network: the error is published as `m4trix:agent.error`, and the run goes on. Then make sure that something else still ends it.
 
@@ -78,7 +82,8 @@ Agents without parameters are registered as they are. They need no `.produce()`.
 
 ## What goes wrong
 
-- **Asking yourself.** An agent handles one event at a time, so it cannot answer its own question while it waits. The `ask` waits until its timeout, or until the run ends.
+- **Asking yourself.** An agent that handles one event at a time cannot answer its own question while it waits. The `ask` waits until its timeout, or until the run ends.
+- **Asking nobody.** When no agent listens to the event you ask with, the `ask` waits just as long, and nothing tells you why.
 - **Forgetting `signal`.** The run is over, but the call to the model goes on and costs money.
 - **Waiting for `emit`.** It returns nothing. To know what became of an event, use `ask`.
 - **State in a variable.** One agent serves all runs and all users at once. Keep state in events, and read it with a [fold](context.md).
