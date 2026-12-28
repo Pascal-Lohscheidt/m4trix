@@ -69,6 +69,7 @@ export async function replicateOnce(deps: TraceShipperDeps): Promise<ReplicateOn
     if (deps.retention) {
       const cleanup = await removeShippedTraces(deps.root, state, deps.retention);
       removedTraces = cleanup.removed.length;
+      for (const traceId of cleanup.removed) deps.shippedRuns?.delete(traceId);
       failures.push(...cleanup.failures);
     }
   } finally {
@@ -125,8 +126,10 @@ async function shipRuns(deps: TraceShipperDeps, item: StructureRunsShipWorkItem)
   if (!(await payloadRefsReplicated(deps.root, collectPayloadRefs(runs)))) return false;
   if (!(await blobsDirReplicated(deps.root, item.traceId))) return false;
 
-  if (runs.length > 0) {
-    const records = runs.map(withRecordTimeAnnotation);
+  const shipped = deps.shippedRuns?.get(item.traceId);
+  const changed = runs.filter(({ runId, endTime }) => !endTime || shipped?.get(runId) !== endTime);
+  if (changed.length > 0) {
+    const records = changed.map(withRecordTimeAnnotation);
     if (deps.structureDest.upsertRunBatch) {
       await deps.structureDest.upsertRunBatch(records);
     } else {
@@ -135,6 +138,8 @@ async function shipRuns(deps: TraceShipperDeps, item: StructureRunsShipWorkItem)
       }
     }
   }
+  const ended = runs.flatMap(({ runId, endTime }) => (endTime ? [[runId, endTime] as const] : []));
+  deps.shippedRuns?.set(item.traceId, new Map(ended));
   return true;
 }
 
@@ -150,6 +155,8 @@ async function shipTrace(
     item.traceId,
   );
   await deps.structureDest.upsertTrace(withRecordTimeAnnotation(trace));
+  // It is over, and changes no more.
+  if (trace.endTime) deps.shippedRuns?.delete(item.traceId);
   return true;
 }
 

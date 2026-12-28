@@ -1,5 +1,5 @@
 /** The longest a timer can wait, more than three weeks. It is over at once when told to wait longer. */
-const LONGEST_TIMER = 2 ** 31 - 1;
+export const LONGEST_TIMER = 2 ** 31 - 1;
 
 /**
  * What a store answers to `call`, or an error once `millis` are over. What it answers later no

@@ -1,10 +1,11 @@
+import { utimesSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UnsupportedSchemaVersionError } from '../schema.js';
 import { parseTraceShipperCliArgs, TraceShipperCliParseError } from '../trace-shipper-args.js';
-import type { PayloadStoreAdapter, StructureStoreAdapter } from '../types.js';
+import type { PayloadStoreAdapter, StructureStoreAdapter, TraceRun } from '../types.js';
 import { parseDurationMs, parseIntervalMs, runShipperLoop } from './run-loop.js';
 import type { ReplicateOnceResult, TraceShipperDeps } from './types.js';
 
@@ -43,6 +44,35 @@ describe('runShipperLoop', () => {
     await expect(loop).resolves.toBeUndefined();
     expect(ticks).toHaveLength(2);
     expect(uploadedRefs).toEqual(['traces/trace-1/payloads/run-1/late.json']);
+  });
+
+  it('ships a run that has ended once, though its trace goes on', async () => {
+    const { deps } = createDeps(root);
+    const send = vi.mocked(deps.structureDest.upsertRunBatch as SendRuns);
+    const controller = new AbortController();
+    const time = '2026-01-01T00:00:00.000Z';
+    const run = { schemaVersion: 1, traceId: 'trace-1', type: 'chain', name: 'Run' } as const;
+    const runs: TraceRun[] = [
+      { ...run, runId: 'turn', startTime: time, status: 'running' },
+      { ...run, runId: 'call', startTime: time, status: 'success', endTime: time },
+    ];
+    let writes = 0;
+    const writeRuns = (): void => {
+      const path = join(root, 'traces', 'trace-1', 'runs.ndjson');
+      writeFileSync(path, runs.map((it) => JSON.stringify(it)).join('\n'));
+      writes += 1;
+      utimesSync(path, writes, writes);
+    };
+    await mkdir(join(root, 'traces', 'trace-1'), { recursive: true });
+    writeRuns();
+
+    await runShipperLoop(deps, {
+      intervalMs: 1,
+      signal: controller.signal,
+      onTick: () => (writes < 3 ? writeRuns() : controller.abort()),
+    });
+    const sent = send.mock.calls.map(([batch]) => batch.map(({ runId }) => runId));
+    expect(sent).toEqual([['turn', 'call'], ['turn'], ['turn']]);
   });
 
   it('reports a failed tick and keeps polling', async () => {
@@ -91,6 +121,8 @@ describe('runShipperLoop', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 });
+
+type SendRuns = NonNullable<StructureStoreAdapter['upsertRunBatch']>;
 
 function createDeps(root: string): { deps: TraceShipperDeps; uploadedRefs: string[] } {
   const uploadedRefs: string[] = [];

@@ -11,6 +11,7 @@ import { blobsDirReplicated } from './collect-refs.js';
 import { listPending } from './list-pending.js';
 import { replicateOnce } from './replicate-once.js';
 import { emptyShipperState, shipperStatePath } from './shipper-state.js';
+import type { RetentionOptions, ShippedRuns } from './types.js';
 
 describe('trace-shipper', () => {
   let root: string;
@@ -212,6 +213,45 @@ describe('trace-shipper', () => {
     expect(destinations.traces.has('healthy')).toBe(true);
     expect(destinations.traces.has('poisoned')).toBe(false);
     expect(result.pendingStructure).toBe(2);
+  });
+
+  it('ships what has changed of a trace that goes on, and not what has ended before', async () => {
+    const { shippedRuns, pass } = passes(root);
+    const root1 = makeRun();
+    const call = makeRun({ runId: 'call', parentRunId: 'run-1' });
+    const ended = { status: 'success', endTime: '2026-01-01T00:00:01.000Z' } as const;
+
+    expect(await pass([root1, call])).toEqual(['run-1', 'call']);
+    expect(await pass([root1, { ...call, ...ended }])).toEqual(['run-1', 'call']);
+    const other = makeRun({ runId: 'other', parentRunId: 'run-1' });
+    expect(await pass([root1, { ...call, ...ended }, other])).toEqual(['run-1', 'other']);
+    // One that ends once more is another version of it.
+    const later = { ...call, ...ended, endTime: '2026-01-01T00:00:02.000Z' };
+    expect(await pass([root1, later, other])).toEqual(['run-1', 'call', 'other']);
+
+    // Nothing is remembered of a trace that is over: it does not change any more.
+    const all = [root1, call, other].map((run) => ({ ...run, ...ended }));
+    expect(await pass(all, ended)).toEqual(['run-1', 'call', 'other']);
+    expect(shippedRuns.size).toBe(0);
+  });
+
+  it('ships a run again when that has failed', async () => {
+    const options: DestinationOptions = { failRunIds: ['run-1'] };
+    const { shippedRuns, pass } = passes(root, options);
+    const run = makeRun({ status: 'success', endTime: '2026-01-01T00:00:01.000Z' });
+    expect(await pass([run])).toEqual(['run-1']);
+    expect(shippedRuns.size).toBe(0);
+    options.failRunIds = [];
+    expect(await pass([run])).toEqual(['run-1']);
+    expect(await pass([run])).toEqual([]);
+  });
+
+  it('remembers nothing of a trace that it has removed', async () => {
+    const { shippedRuns, pass } = passes(root, {}, { finishedMs: 0, runningMs: 0 });
+    // Its process is gone, so nobody has written an end.
+    await pass([makeRun(), makeRun({ runId: 'call', endTime: '2026-01-01T00:00:01.000Z' })]);
+    await expect(access(join(root, 'traces', 'trace-1'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(shippedRuns.size).toBe(0);
   });
 
   it('removes a finished trace from local disk once it is fully shipped and retention allows', async () => {
@@ -431,6 +471,25 @@ type DestinationOptions = {
   failPayloadsOnce?: string[];
   failRunIds?: string[];
 };
+
+/** Passes of one sidecar over a trace, each with the ids of the runs that it sends. */
+function passes(root: string, options?: DestinationOptions, retention?: RetentionOptions) {
+  const destinations = createDestinations(options);
+  const shippedRuns: ShippedRuns = new Map();
+  let writtenAt = Date.now() / 1_000 - 1_000;
+  const pass = async (runs: TraceRun[], trace?: Partial<Trace>): Promise<string[]> => {
+    await writeStructure(root, 'trace-1', makeTrace(trace), runs);
+    writtenAt += 1;
+    for (const file of ['trace.json', 'runs.ndjson']) {
+      await utimes(join(root, 'traces', 'trace-1', file), writtenAt, writtenAt);
+    }
+    const send = vi.mocked(destinations.structureDest.upsertRunBatch as SendRuns).mockClear();
+    await replicateOnce({ root, ...destinations, shippedRuns, retention });
+    return send.mock.calls.flatMap(([batch]) => batch.map(({ runId }) => runId));
+  };
+  return { shippedRuns, pass };
+}
+type SendRuns = NonNullable<StructureStoreAdapter['upsertRunBatch']>;
 
 function createDestinations(options: DestinationOptions = {}) {
   const failOnce = new Set(options.failPayloadsOnce);

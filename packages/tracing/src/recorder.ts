@@ -4,7 +4,7 @@ import {
   isLangGraphGraphSerialized,
   resolveAgentFromAncestors,
 } from './agent-context.js';
-import { answerInTime } from './answer-in-time.js';
+import { answerInTime, LONGEST_TIMER } from './answer-in-time.js';
 import { addTokens, type CostCalculator } from './cost.js';
 import { toTraceError } from './error-info.js';
 import { DEFAULT_PROJECT_ID } from './labels.js';
@@ -97,10 +97,16 @@ export type TracerOptions = {
    */
   nameRun?: RunNamer;
   /**
-   * Flush on its own once a trace has finished, and retry failed flushes with backoff (1 s up to
-   * 30 s). Defaults to `true`.
+   * Flush on its own: once a trace has finished, every {@link TracerOptions.flushIntervalMs} while
+   * traces go on, and again after a flush that failed, with backoff (1 s up to 30 s). Defaults to
+   * `true`.
    */
   autoFlush?: boolean;
+  /**
+   * How long a run may wait to be written while its trace goes on, in milliseconds. This much is
+   * lost when the process dies. Defaults to 5 000; `Infinity` waits until the trace has finished.
+   */
+  flushIntervalMs?: number;
   /**
    * How long to wait for one answer of the store, in milliseconds. After that the write counts as
    * failed: runs and traces are written again later, a payload is dropped. Defaults to 60 000;
@@ -171,6 +177,12 @@ export type StartRunInput = {
    * runs, attached to `TraceRun.annotation`.
    */
   labels?: TraceLabels | Record<string, LabelValue | null | undefined>;
+  /**
+   * The run with this `runId` goes on here: another process had it, which is gone or has handed it
+   * over. What that one has stored of the trace is kept, and counts. What it has left open is ended
+   * with the trace, as cancelled, with `extra.closeReason = 'process_gone'`.
+   */
+  resumed?: boolean;
 };
 
 /** Options for {@link Tracer.close}. */
@@ -193,6 +205,11 @@ export type EndRunInput = {
   model?: string;
   /** Overrides the {@link TracerOptions.cost} calculator. */
   costUsd?: number;
+  /**
+   * The run is not over: another process has it now, and records how it ends. What was recorded
+   * inside of it here is still written. Nothing else in this input counts then.
+   */
+  goesOnElsewhere?: boolean;
 };
 
 /** A started run. Every method is safe to call more than once and never throws. */
@@ -215,6 +232,10 @@ type RunState = {
   firstTokenAtMs?: number;
   isLangGraphGraph: boolean;
   unvalidatedRecordTimeLabels?: TraceLabels;
+  /** Another process has begun it. */
+  isResumed?: boolean;
+  /** Another process has it now: that one writes its record, and that of the trace if it is the root. */
+  isElsewhere?: boolean;
 };
 
 type RootAttributes = {
@@ -233,6 +254,10 @@ type TraceState = {
   traceLabelTimestamp?: string;
   unvalidatedRecordTimeLabels?: TraceLabels;
   writtenBlobHashes: Set<string>;
+  /** When it went on here, for one that another process has begun. */
+  resumedAtMs?: number;
+  /** All runs that the store had of such a trace when it was read. */
+  earlier?: Map<string, TraceRun>;
 };
 
 const DEFAULT_MAX_BUFFERED_RUNS = 10_000;
@@ -242,8 +267,10 @@ const WARN_INTERVAL_MS = 60_000;
 const TAG_GROUPS_CACHE_TTL_MS = 60_000;
 const DEFAULT_MAX_EVENTS_PER_RUN = 1_000;
 const DEFAULT_STORE_TIMEOUT_MS = 60_000;
+const DEFAULT_FLUSH_INTERVAL_MS = 5_000;
 /** Runs in one write, so that a long backlog is not one that takes longer than the store may. */
 const RUNS_PER_WRITE = 200;
+const TRACES_AT_ONCE = 20;
 const MAX_UNSAMPLED_RUNS = 100_000;
 const LIFTED_METADATA_KEYS = new Set(['projectId', 'sessionId', 'userId', 'traceparent']);
 
@@ -273,6 +300,7 @@ export class TraceRecorder {
   private bufferedRuns = 0;
   private retryDelayMs = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private flushTimer: ReturnType<typeof setTimeout> | undefined;
   private closed = false;
   private closePromise: Promise<void> | undefined;
   private readonly idleWaiters = new Set<() => void>();
@@ -289,6 +317,7 @@ export class TraceRecorder {
   private readonly nameRun: RunNamer | undefined;
   private readonly autoFlush: boolean;
   private readonly storeTimeoutMs: number;
+  private readonly flushIntervalMs: number;
   private readonly defaultLabels: TraceLabels | undefined;
   private readonly counters = {
     droppedTraces: 0,
@@ -317,8 +346,8 @@ export class TraceRecorder {
     this.cost = options.cost;
     this.nameRun = options.nameRun;
     this.autoFlush = options.autoFlush ?? true;
-    const storeTimeoutMs = options.storeTimeoutMs ?? DEFAULT_STORE_TIMEOUT_MS;
-    this.storeTimeoutMs = storeTimeoutMs > 0 ? storeTimeoutMs : DEFAULT_STORE_TIMEOUT_MS;
+    this.storeTimeoutMs = positive(options.storeTimeoutMs, DEFAULT_STORE_TIMEOUT_MS);
+    this.flushIntervalMs = positive(options.flushIntervalMs, DEFAULT_FLUSH_INTERVAL_MS);
 
     const sanitizedDefaults = sanitizeRecordTimeLabels(options.defaultLabels);
     for (const err of sanitizedDefaults.errors) {
@@ -417,8 +446,8 @@ export class TraceRecorder {
     return this.nextFlush;
   }
 
-  /** Flushes after the one going on. If that fails, its retry takes along what has finished. */
-  private flushFinished(): void {
+  /** Flushes after the one going on. If that fails, its retry takes along what is new. */
+  private flushNext(): void {
     if (this.isAutoFlushWaiting) return;
     this.isAutoFlushWaiting = true;
     void this.flushQueue.then(() => {
@@ -446,10 +475,7 @@ export class TraceRecorder {
     }
 
     this.closed = true;
-    if (this.retryTimer) {
-      clearTimeout(this.retryTimer);
-      this.retryTimer = undefined;
-    }
+    this.clearRetry();
 
     const leftoverEnds: Promise<void>[] = [];
     for (const state of this.traces.values()) {
@@ -505,7 +531,10 @@ export class TraceRecorder {
 
   private startRun(runId: string, input: StartRunInput): boolean {
     if (this.closed) return false;
-    if (this.runTraceIds.has(runId)) return true;
+    if (this.runTraceIds.has(runId)) {
+      if (input.resumed) this.takeBack(runId);
+      return true;
+    }
     const unsampledParent = input.parentRunId && this.unsampledRuns.get(input.parentRunId);
     if (unsampledParent) {
       this.markUnsampled(runId, unsampledParent);
@@ -533,6 +562,7 @@ export class TraceRecorder {
 
     const startedAtMs = Date.now();
     const startTime = new Date(startedAtMs).toISOString();
+    if (input.resumed) markResumed(state, startedAtMs);
 
     let runAnnotation: TraceAnnotation | undefined;
     let runUnvalidatedLabels: TraceLabels | undefined;
@@ -628,6 +658,7 @@ export class TraceRecorder {
       ended: false,
       isLangGraphGraph,
       ...(runUnvalidatedLabels ? { unvalidatedRecordTimeLabels: runUnvalidatedLabels } : {}),
+      ...(input.resumed ? { isResumed: true } : {}),
     };
     state.runs.set(runId, runState);
     state.running += 1;
@@ -655,6 +686,17 @@ export class TraceRecorder {
     return true;
   }
 
+  /** A run that went on elsewhere is here again, and still known. */
+  private takeBack(runId: string): void {
+    const located = this.locate(runId);
+    if (!located?.runState.isElsewhere) return;
+    const { traceId, state, runState } = located;
+    Object.assign(runState, { isElsewhere: false, isResumed: true, ended: false });
+    state.running += 1;
+    markResumed(state, Date.now());
+    this.markPending(traceId, runState.run);
+  }
+
   private async endRun(runId: string, result: EndRunInput, closeReason?: string): Promise<void> {
     if (this.unsampledRuns.delete(runId)) return;
     const located = this.locate(runId);
@@ -662,6 +704,12 @@ export class TraceRecorder {
     const { runState, state, traceId } = located;
     runState.ended = true;
     state.running -= 1;
+    if (result.goesOnElsewhere) {
+      runState.isElsewhere = true;
+      this.markPending(traceId, runState.run);
+      this.settle(state);
+      return;
+    }
     const endedAtMs = Date.now();
 
     await runState.started;
@@ -704,22 +752,19 @@ export class TraceRecorder {
       ...(failed ? { error: toTraceError(result.error) } : {}),
       ...(extra ? { extra } : {}),
     });
-    this.notifyIfIdle();
+    this.settle(state);
+  }
 
-    if (this.autoFlush && state.running === 0 && state.rootRunId !== undefined) {
-      this.flushFinished();
-    }
+  /** After the end of a run: writes the trace when that was the last one. */
+  private settle(state: TraceState): void {
+    this.notifyIfIdle();
+    if (this.autoFlush && state.running === 0 && state.rootRunId !== undefined) this.flushNext();
   }
 
   private async flushPending(): Promise<void> {
     await Promise.all([...this.inFlight]);
     await this.validatePendingLabels();
-
-    const runs = [...this.pendingRuns.values()];
-    const traceIds = [...this.dirtyTraceIds];
-    this.pendingRuns.clear();
-    this.dirtyTraceIds.clear();
-    const traces = traceIds.flatMap((traceId) => this.buildTrace(traceId) ?? []);
+    const { runs, traceIds, traces } = await this.takePending();
 
     let written = 0;
     try {
@@ -727,8 +772,15 @@ export class TraceRecorder {
         const part = runs.slice(written, written + RUNS_PER_WRITE);
         await this.inTime('upsertRunBatch', this.traceStore.upsertRunBatch(part));
       }
-      for (const trace of traces) {
-        await this.inTime('upsertTrace', this.traceStore.upsertTrace(trace));
+      for (let index = 0; index < traces.length; index += TRACES_AT_ONCE) {
+        const part = traces.slice(index, index + TRACES_AT_ONCE);
+        // All have to answer, also when one fails: none may land after a newer version of it.
+        const answers = await Promise.allSettled(
+          part.map(async (trace) => {
+            await this.inTime('upsertTrace', this.traceStore.upsertTrace(trace));
+          }),
+        );
+        for (const answer of answers) if (answer.status === 'rejected') throw answer.reason;
       }
     } catch (error) {
       this.requeue(runs.slice(written), traceIds);
@@ -740,11 +792,103 @@ export class TraceRecorder {
 
     // Writing works again: stop backing off, and let finished traces flush right away.
     this.retryDelayMs = 0;
-    if (this.retryTimer) {
-      clearTimeout(this.retryTimer);
-      this.retryTimer = undefined;
-    }
+    this.clearRetry();
     this.releaseFinished(traceIds);
+  }
+
+  /** What a flush has to write. What comes later is for the next one. */
+  private async takePending(): Promise<{ runs: TraceRun[]; traceIds: string[]; traces: Trace[] }> {
+    const read = new Set<string>();
+    for (let next = this.tracesToRead(read); next.length > 0; next = this.tracesToRead(read)) {
+      for (const traceId of next) read.add(traceId);
+      await Promise.all(next.map((traceId) => this.readEarlier(traceId)));
+    }
+    for (const traceId of read) this.joinEarlier(traceId);
+
+    const runs = [...this.pendingRuns.values()].filter(
+      ({ runId }) => !this.locate(runId)?.runState.isElsewhere,
+    );
+    const traceIds = [...this.dirtyTraceIds];
+    this.pendingRuns.clear();
+    this.dirtyTraceIds.clear();
+    this.clearFlushTimer();
+    return {
+      runs,
+      traceIds,
+      traces: traceIds.flatMap((traceId) => this.buildTrace(traceId) ?? []),
+    };
+  }
+
+  /**
+   * Traces that other processes have begun. What the store has of them is read before anything of it
+   * is overwritten, and once more when they are over: the process before may write a little longer.
+   */
+  private tracesToRead(read: ReadonlySet<string>): string[] {
+    return [...this.dirtyTraceIds].filter((traceId) => {
+      const state = this.traces.get(traceId);
+      if (state?.resumedAtMs === undefined || isElsewhere(state)) return false;
+      return !state.earlier || (state.running === 0 && !read.has(traceId));
+    });
+  }
+
+  private async readEarlier(traceId: string): Promise<void> {
+    let runs: readonly TraceRun[] | undefined;
+    try {
+      const record = await this.inTime('getTrace', this.traceStore.getTrace(traceId));
+      runs = record?.runs ?? [];
+    } catch (error) {
+      const message = 'Could not read what another process has recorded of a trace';
+      this.report({ kind: 'flush', message, error, traceId });
+    }
+    const state = this.traces.get(traceId);
+    if (state && (runs || !state.earlier)) {
+      state.earlier = new Map(runs?.map((run) => [run.runId, run]));
+    }
+  }
+
+  /** Completes a trace that goes on here with what other processes have recorded of it. */
+  private joinEarlier(traceId: string): void {
+    const state = this.traces.get(traceId);
+    if (!state?.earlier) return;
+    const { earlier, runs, resumedAtMs = 0 } = state;
+    for (const [runId, runState] of runs) {
+      if (!runState.isResumed) continue;
+      const stored = earlier.get(runId);
+      // The process before may not have come to write the root, but only what it did in it.
+      const begun = runId === state.rootRunId ? earlier.values() : stored ? [stored] : [];
+      for (const { startTime } of begun) {
+        runState.startedAtMs = Math.min(runState.startedAtMs, Date.parse(startTime));
+      }
+      this.update(traceId, runState, takeUp(runState.run, runState.startedAtMs, stored));
+    }
+    if (state.running > 0) return;
+    for (const [runId, run] of earlier) {
+      if (run.status !== 'running' || runs.has(runId)) continue;
+      const closed = closeLeftOpen(run, resumedAtMs);
+      earlier.set(runId, closed);
+      this.pendingRuns.set(runId, closed);
+    }
+  }
+
+  /** Has what is pending written soon, though its trace goes on: a process may die at any time. */
+  private scheduleFlush(): void {
+    if (this.closed || !this.autoFlush || this.flushTimer) return;
+    if (this.flushIntervalMs > LONGEST_TIMER) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = undefined;
+      this.flushNext();
+    }, this.flushIntervalMs);
+    this.flushTimer.unref?.();
+  }
+
+  private clearFlushTimer(): void {
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+  }
+
+  private clearRetry(): void {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
   }
 
   /** Retries a failed flush with exponential backoff, without keeping the process alive. */
@@ -826,19 +970,22 @@ export class TraceRecorder {
   private markPending(traceId: string, run: TraceRun): void {
     this.pendingRuns.set(run.runId, run);
     this.dirtyTraceIds.add(traceId);
+    this.scheduleFlush();
   }
 
   /** Summarizes a trace from its root run, adding up usage and cost across all runs. */
   private buildTrace(traceId: string): Trace | undefined {
     const state = this.traces.get(traceId);
     const root = state?.rootRunId ? state.runs.get(state.rootRunId)?.run : undefined;
-    if (!state || !root) return undefined;
+    if (!state || !root || isElsewhere(state)) return undefined;
+    const runs = [...state.runs.values()].map(({ run }) => run);
+    for (const [runId, run] of state.earlier ?? []) if (!state.runs.has(runId)) runs.push(run);
 
     let tokens: TraceTokens | undefined;
     let costUsd: number | undefined;
     let failed = false;
     let hasTruncatedPayloads = false;
-    for (const { run } of state.runs.values()) {
+    for (const run of runs) {
       if (run.tokens) tokens = addTokens(tokens, run.tokens);
       if (run.costUsd !== undefined) costUsd = (costUsd ?? 0) + run.costUsd;
       if (run.status === 'error') failed = true;
@@ -863,7 +1010,7 @@ export class TraceRecorder {
       ...(root.latencyMs !== undefined ? { latencyMs: root.latencyMs } : {}),
       ...(tokens ? { tokens } : {}),
       ...(costUsd !== undefined ? { costUsd } : {}),
-      runCount: state.runs.size,
+      runCount: runs.length,
       ...(root.tags ? { tags: root.tags } : {}),
       ...(hasTruncatedPayloads ? { hasTruncatedPayloads: true } : {}),
       ...(attributes.remoteParent ? { remoteParent: attributes.remoteParent } : {}),
@@ -1260,6 +1407,45 @@ export class TraceRecorder {
 }
 
 const done = Promise.resolve();
+
+const isElsewhere = ({ rootRunId, runs }: TraceState): boolean =>
+  rootRunId !== undefined && runs.get(rootRunId)?.isElsewhere === true;
+
+/** `state` is that of a trace of which another process has recorded more by now. */
+function markResumed(state: TraceState, nowMs: number): void {
+  state.resumedAtMs ??= nowMs;
+  state.earlier = undefined;
+}
+
+/** `run` with what only the process that has begun it can say, which is in the `stored` one. */
+function takeUp(run: TraceRun, startedAtMs: number, stored: TraceRun | undefined): TraceRun {
+  const { parentRunId, agent, inputRef, truncated } = stored ?? {};
+  return {
+    ...run,
+    startTime: new Date(startedAtMs).toISOString(),
+    ...(run.endTime ? { latencyMs: Date.parse(run.endTime) - startedAtMs } : {}),
+    ...(parentRunId ? { parentRunId } : {}),
+    ...(agent ? { agent } : {}),
+    ...(inputRef && !run.inputRef ? { inputRef } : {}),
+    ...(truncated ? { truncated: { ...truncated, ...run.truncated } } : {}),
+  };
+}
+
+/** Ends a run whose process is gone: all that is known is that this was so at `nowMs`. */
+function closeLeftOpen(run: TraceRun, nowMs: number): TraceRun {
+  const startedAtMs = Date.parse(run.startTime);
+  const endedAtMs = Math.max(startedAtMs, nowMs);
+  return {
+    ...run,
+    status: 'cancelled',
+    endTime: new Date(endedAtMs).toISOString(),
+    latencyMs: endedAtMs - startedAtMs,
+    extra: { ...run.extra, closeReason: 'process_gone' },
+  };
+}
+
+const positive = (value: number | undefined, fallback: number): number =>
+  value !== undefined && value > 0 ? value : fallback;
 
 function readRootAttributes(input: StartRunInput): RootAttributes {
   const metadata = input.metadata ?? {};

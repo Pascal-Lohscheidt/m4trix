@@ -1,6 +1,6 @@
 import { isUnsupportedSchemaVersionError } from '../schema.js';
 import { replicateOnce } from './replicate-once.js';
-import type { ReplicateOnceResult, TraceShipperDeps } from './types.js';
+import type { ReplicateOnceResult, ShippedRuns, TraceShipperDeps } from './types.js';
 
 export type RunLoopOptions = {
   intervalMs: number;
@@ -43,8 +43,9 @@ export async function runShipperLoop(
   deps: TraceShipperDeps,
   options: RunLoopOptions,
 ): Promise<void> {
+  const shippedRuns: ShippedRuns = new Map();
   const tick = async (): Promise<void> => {
-    const result = await replicateOnce(deps);
+    const result = await replicateOnce({ shippedRuns, ...deps });
     options.onTick?.(result);
   };
 

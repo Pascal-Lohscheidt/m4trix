@@ -43,12 +43,20 @@ export type RetentionOptions = {
   runningMs: number;
 };
 
+/** For each trace that goes on: the runs that were shipped with their end, and when that was. */
+export type ShippedRuns = Map<string, ReadonlyMap<string, string>>;
+
 export type TraceShipperDeps = {
   root: string;
   payloadDest: PayloadStoreAdapter;
   structureDest: StructureStoreAdapter;
   /** When set, fully shipped traces are removed from local disk. Omit to keep them. */
   retention?: RetentionOptions;
+  /**
+   * Kept from pass to pass, so that a long trace, which changes every few seconds, is not shipped as
+   * a whole each time. Omit to ship all runs of a trace that has changed.
+   */
+  shippedRuns?: ShippedRuns;
 };
 
 export type ShipFailure = {
