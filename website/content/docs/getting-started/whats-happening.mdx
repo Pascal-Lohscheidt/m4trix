@@ -3,9 +3,9 @@ title: "What Happens in a Run"
 description: "One request from the browser to the agent and back, step by step."
 ---
 
-![One request: the browser POSTs to expose(), which publishes user-request on main; myAgent runs and emits agent-response events on client; they stream through proxy.sse() to the browser, followed by m4trix:run.completed.](/docs/visuals/request-flow.gif)
+![One request: the browser POSTs to expose(), which publishes question on main; answerer runs and emits answer on client; it goes through proxy.sse() to the browser, followed by m4trix:run.completed.](/docs/visuals/request-flow.gif)
 
-This is the [route from the last page](run-expected-output.md#the-route). The picture calls the question `user-request` and the answer `agent-response`, and the answer comes in three pieces.
+This is the [route from the last page](run-expected-output.md#the-route).
 
 1. **A request comes in.** `expose()` asks your `auth` function, if there is one, and checks the body against the schema of the event. A request that fails here gets a 401 or a 400, and no run starts.
 2. **The run starts.** It gets a `runId`, and the event is stored and published on the `main` channel.

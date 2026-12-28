@@ -37,11 +37,11 @@ Now put a model behind it: [First answer](getting-started/hello-world.md).
 
 ## The parts
 
-![An AgentNetwork with three channels: loggerAgent and plannerAgent subscribe to main, plannerAgent publishes to processing, executorAgent takes it from there and publishes to client, which leaves the network through proxy.sse().](/docs/visuals/network-anatomy.png)
+![An AgentNetwork with three channels: logger and planner subscribe to main, planner publishes to plans, writer takes it from there and publishes to client, which leaves the network through proxy.sse().](/docs/visuals/network-anatomy.png)
 
 | Part | What it is |
 | --- | --- |
-| [Event](concepts/events.md) | A message with a name and a schema: `question`, `plan-step`, `answer` |
+| [Event](concepts/events.md) | A message with a name and a schema: `topic`, `outline`, `draft` |
 | [Agent](concepts/agents.md) | A function that runs when an event it listens to arrives, and emits other events |
 | [Channel](concepts/channels.md) | A named stream of events. Agents subscribe to channels and publish to them |
 | [Network](concepts/networks.md) | The wiring: which agent is on which channel |

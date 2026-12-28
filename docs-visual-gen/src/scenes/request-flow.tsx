@@ -20,10 +20,10 @@ import { useSceneTimeline } from '../runtime/timeline';
 import type { SceneProps } from './manifest';
 
 /**
- * getting-started/whats-happening.md: one request through the hello-world network.
+ * getting-started/whats-happening.md: one request to the route of the page before it.
  *
- * POST → expose() → user-request on main → myAgent runs → agent-response chunks on client
- * → proxy.sse() → browser, closed by m4trix:run.completed.
+ * POST → expose() → question on main → answerer runs → answer on client → proxy.sse()
+ * → browser, closed by m4trix:run.completed.
  */
 
 const MAIN_Y = 190;
@@ -31,7 +31,7 @@ const CLIENT_Y = 400;
 const PORT_X = 420;
 const AGENT = { x: 1110, y: 274 };
 const BROWSER_EDGE = 250;
-const CHUNKS = ['You asked:', ' what is', ' m4trix?'];
+const ANSWER = ['You asked: what is m4trix?'];
 
 export function RequestFlow({ meta, theme }: SceneProps) {
   if (meta.output.kind !== 'gif') throw new Error('request-flow renders as a gif');
@@ -47,9 +47,9 @@ export function RequestFlow({ meta, theme }: SceneProps) {
     tokenIn(tl, '#tok-start', 1450);
     tokenTravel(tl, '#tok-start', 1550, { x: 420, duration: 900 });
     tokenOut(tl, '#tok-start', 2400);
-    animateAgentRun(tl, '#agent', 2550, 2150);
+    animateAgentRun(tl, '#agent', 2550, 950);
 
-    // Emitted events stream over client and leave through proxy.sse() into the browser.
+    // What is on client leaves through proxy.sse() into the browser, as it is published.
     const stream = (token: string, start: number, line: string) => {
       tokenIn(tl, token, start, { fromY: -70 });
       tokenTravel(tl, token, start + 320, { x: PORT_X + 30 - AGENT.x, duration: 1100 });
@@ -57,10 +57,8 @@ export function RequestFlow({ meta, theme }: SceneProps) {
       animatePortFlash(tl, '#port-sse', start + 1380);
       revealClientLine(tl, line, start + 1550);
     };
-    for (let i = 0; i < CHUNKS.length; i++) {
-      stream(`#tok-chunk-${i}`, 2900 + i * 520, `#browser-chunk-${i}`);
-    }
-    stream('#tok-done', 4850, '#browser-done');
+    stream('#tok-answer', 3400, '#browser-chunk-0');
+    stream('#tok-done', 4300, '#browser-done');
 
     clearClient(tl, 'browser', 7000);
   }, meta.output);
@@ -89,7 +87,7 @@ export function RequestFlow({ meta, theme }: SceneProps) {
         id="browser"
         box={{ x: 40, y: 140, w: BROWSER_EDGE - 40, h: 310 }}
         prompt="what is m4trix?"
-        chunks={CHUNKS}
+        chunks={ANSWER}
       />
 
       {/* Tokens first so they slide under ports and agents. */}
@@ -100,15 +98,8 @@ export function RequestFlow({ meta, theme }: SceneProps) {
         neutral
         icon={<PaperPlaneTilt size={13} weight="fill" />}
       />
-      <Token id="tok-start" at={{ x: 560, y: MAIN_Y }} label="user-request" />
-      {CHUNKS.map((chunk, i) => (
-        <Token
-          key={chunk}
-          id={`tok-chunk-${i}`}
-          at={{ x: AGENT.x, y: CLIENT_Y }}
-          label="agent-response"
-        />
-      ))}
+      <Token id="tok-start" at={{ x: 560, y: MAIN_Y }} label="question" />
+      <Token id="tok-answer" at={{ x: AGENT.x, y: CLIENT_Y }} label="answer" />
       <Token
         id="tok-done"
         at={{ x: AGENT.x, y: CLIENT_Y }}
@@ -130,7 +121,7 @@ export function RequestFlow({ meta, theme }: SceneProps) {
         icon={<Broadcast size={16} weight="bold" />}
       />
 
-      <Agent id="agent" at={AGENT} name="myAgent" />
+      <Agent id="agent" at={AGENT} name="answerer" />
     </Frame>
   );
 }
