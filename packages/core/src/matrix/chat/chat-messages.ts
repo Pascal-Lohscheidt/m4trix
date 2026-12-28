@@ -19,6 +19,8 @@ function eventsOf(id: string, entry: ConversationEntry): ChatEventLike[] {
   switch (entry.kind) {
     case 'user':
       return [{ name: ChatEventName.userMessage, payload: entry, meta }, ...cutOffOf(entry)];
+    case 'task':
+      return [{ name: ChatEventName.taskFinished, payload: entry, meta }];
     case 'answer':
       return [{ name: ChatEventName.assistantMessage, payload: { ...entry, messageId: id }, meta }];
     case 'step': {
@@ -40,5 +42,7 @@ function eventsOf(id: string, entry: ConversationEntry): ChatEventLike[] {
 }
 
 /** The end of the run that did not get further than this entry. */
-const cutOffOf = ({ cutOff }: Exclude<ConversationEntry, { kind: 'answer' }>): ChatEventLike[] =>
+const cutOffOf = ({
+  cutOff,
+}: Extract<ConversationEntry, { kind: 'user' | 'step' }>): ChatEventLike[] =>
   cutOff ? [{ name: RunEndName[cutOff.status], meta: { runId: cutOff.runId } }] : [];

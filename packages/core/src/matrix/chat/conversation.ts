@@ -19,6 +19,7 @@ import {
   LeftOut,
   RequestedApproval,
   Stopped,
+  TaskFinished,
   ToolFinished,
   UserMessage,
 } from './events.js';
@@ -60,6 +61,7 @@ const StepEntry = S.Struct({
       output: S.Unknown,
       isError: S.optional(S.Boolean),
       refused: S.optional(S.Boolean),
+      background: S.optional(S.Literal(true)),
     }),
   ),
   /** The calls that need a yes, and what was decided about each. */
@@ -83,14 +85,33 @@ const AnswerEntry = S.Struct({
   tokens: S.optional(S.Number),
 });
 
-const Entry = S.Union([UserEntry, StepEntry, AnswerEntry]);
+/** What came of a task that a call had begun in the background: a note of the app for the model. */
+const TaskEntry = S.Struct({
+  kind: S.Literal('task'),
+  runId: S.String,
+  contextId: S.String,
+  toolCallId: S.String,
+  toolName: S.String,
+  output: S.Unknown,
+  isError: S.optional(S.Boolean),
+});
 
-/** One unit of a conversation: a user message, a step with all its results, or an answer. */
+const Entry = S.Union([UserEntry, StepEntry, AnswerEntry, TaskEntry]);
+
+/**
+ * One unit of a conversation: a user message, a step with all its results, an answer, or what came
+ * of a task in the background.
+ */
 export type ConversationEntry = typeof Entry.Type;
 export type ConversationStep = typeof StepEntry.Type;
 /** What folding a `Conversation` gives: its entries, after the summary of what came before them. */
 export type ConversationState = SegmentedState<ConversationEntry, string>;
 type Segments = ReadonlyArray<Segment<ConversationEntry>>;
+
+/** What the model reads of a call that was cut off, once and for all: what it has thought hangs on it. */
+export const INTERRUPTED =
+  'This call was interrupted before its result arrived. It may have taken effect: check before you ' +
+  'call the tool again.';
 
 /** A call as it is stored: under an id of its own, next to the one of the provider. */
 export type StoredToolCall = ModelToolCall & { readonly providerCallId?: string };
@@ -100,9 +121,19 @@ export const toolCallsOf = (message: ModelAssistantMessage): ReadonlyArray<Store
     ? []
     : message.content.filter((part): part is StoredToolCall => part.type === 'tool-call');
 
+/** Whether the model said it: a step or an answer. */
+export const isSaid = (data: ConversationEntry): data is SaidEntry =>
+  data.kind === 'step' || data.kind === 'answer';
+export type SaidEntry = Extract<ConversationEntry, { kind: 'step' | 'answer' }>;
+
 /** The run that works on the turn of the entry: the one of the decision goes on with it. */
 const runOf = (data: ConversationEntry): string =>
   (data.kind === 'step' ? data.decidedIn : undefined) ?? data.runId;
+
+/** Whether a page shows that the agent said or did something there. */
+const isShown = (data: ConversationEntry): boolean =>
+  data.kind === 'answer' ||
+  (data.kind === 'step' && (data.cutOff !== undefined || !isSilent(data.message)));
 
 /**
  * How many steps the run `runId` has made since the user wrote last. A run that a decision started
@@ -131,15 +162,19 @@ function findNewestStep(
   return undefined;
 }
 
+/** The newest step that made the call. */
+const findCall = (segments: Segments, toolCallId: string): ReturnType<typeof findNewestStep> =>
+  findNewestStep(segments, ({ message }) =>
+    toolCallsOf(message).some((call) => call.toolCallId === toolCallId),
+  );
+
 /** `state` with `change` applied to the newest step that made the call; as it was without one. */
 function changeStepOf(
   state: ConversationState,
   toolCallId: string,
   change: (step: ConversationStep, index: number) => ConversationStep,
 ): ConversationState {
-  const found = findNewestStep(state.segments, ({ message }) =>
-    toolCallsOf(message).some((call) => call.toolCallId === toolCallId),
-  );
+  const found = findCall(state.segments, toolCallId);
   if (!found) return state;
   const segments = [...state.segments];
   const segment = segments[found.index] as Segment<ConversationEntry>;
@@ -164,16 +199,19 @@ function cutOffBy(
   let start = segments.length - 1;
   while (start > 0 && segments[start]?.data.kind !== 'user') start -= 1;
   let at = segments.length - 1;
-  // What others have said since is not about its turn.
-  while (at > start && runOf((segments[at] as Segment<ConversationEntry>).data) !== runId) at -= 1;
+  // What others have said since is not about its turn, and a note says nothing about any.
+  const isOfTurn = ({ data }: Segment<ConversationEntry>): boolean =>
+    runOf(data) === runId && data.kind !== 'task';
+  while (at > start && !isOfTurn(segments[at] as Segment<ConversationEntry>)) at -= 1;
   const last = segments[at];
-  if (!last || last.data.kind === 'answer' || last.data.cutOff) return state;
+  if (!last || last.data.kind === 'answer' || last.data.kind === 'task') return state;
+  if (last.data.cutOff) return state;
   const next = [...segments];
   next[at] = { ...last, data: { ...last.data, cutOff: { status, runId } } };
-  const isShown = chatMessages({ segments: next.slice(start) }).some(
+  const isOnPage = chatMessages({ segments: next.slice(start) }).some(
     (shown) => shown.role === 'assistant' && shown.runId === runId && shown.status === status,
   );
-  return isShown ? { ...state, segments: next } : state;
+  return isOnPage ? { ...state, segments: next } : state;
 }
 
 /**
@@ -185,9 +223,7 @@ function wentOn({ segments }: ConversationState, index: number): boolean {
   const [step, ...later] = segments.slice(index).map(({ data }) => data);
   return later.some(
     (data) =>
-      data.kind === 'user' ||
-      (runOf(data) === runOf(step as ConversationStep) &&
-        (data.kind === 'answer' || data.cutOff !== undefined || !isSilent(data.message))),
+      data.kind === 'user' || (runOf(data) === runOf(step as ConversationStep) && isShown(data)),
   );
 }
 
@@ -195,18 +231,12 @@ function wentOn({ segments }: ConversationState, index: number): boolean {
 const wasSeenTo = ({ segments }: ConversationState, index: number): boolean =>
   segments
     .slice(index)
-    .some(({ data }) =>
-      data.kind === 'user'
-        ? data.cutOff !== undefined
-        : data.kind === 'answer' || data.cutOff !== undefined || !isSilent(data.message),
-    );
+    .some(({ data }) => (data.kind === 'user' ? data.cutOff !== undefined : isShown(data)));
 
 /** Whether the run has said anything since the user wrote last. */
 function hasSpoken({ segments }: ConversationState, runId: string): boolean {
   const from = segments.map(({ data }) => data.kind).lastIndexOf('user');
-  return segments
-    .slice(from + 1)
-    .some(({ data }) => runOf(data) === runId && (data.kind !== 'step' || !isSilent(data.message)));
+  return segments.slice(from + 1).some(({ data }) => runOf(data) === runId && isShown(data));
 }
 
 /** Nothing is left to decide about a call that has a result, or once the conversation went on. */
@@ -224,6 +254,18 @@ const isClosed = (
 const isUndecided = ({ approvals }: ConversationStep, id: string): boolean =>
   approvals.some(({ toolCallId, decision }) => toolCallId === id && decision === undefined);
 
+/** `state` with what a call came to, unless it has a result, or the user wrote instead of allowing it. */
+const withResult = (
+  state: ConversationState,
+  result: ConversationStep['results'][number],
+): ConversationState =>
+  changeStepOf(state, result.toolCallId, (step, index) =>
+    step.results.some(({ toolCallId }) => toolCallId === result.toolCallId) ||
+    (isUndecided(step, result.toolCallId) && wentOn(state, index))
+      ? step
+      : { ...step, results: [...step.results, result] },
+  );
+
 type ConversationFold<Name extends string> = SegmentedFold<
   Name,
   'context',
@@ -233,6 +275,7 @@ type ConversationFold<Name extends string> = SegmentedFold<
   | typeof UserMessage.name
   | typeof AssistantStep.name
   | typeof ToolFinished.name
+  | typeof TaskFinished.name
   | typeof AssistantMessage.name
   | typeof ApprovalRequested.name
   | typeof ApprovalDecided.name
@@ -286,14 +329,25 @@ const defineConversation = <const Name extends string>(
         };
       },
     )
-    .on(ToolFinished, (state, { payload }) =>
-      changeStepOf(state, payload.toolCallId, (step, index) =>
-        step.results.some(({ toolCallId }) => toolCallId === payload.toolCallId) ||
-        (isUndecided(step, payload.toolCallId) && wentOn(state, index))
-          ? step
-          : { ...step, results: [...step.results, payload] },
-      ),
-    )
+    .on(ToolFinished, (state, { payload }) => withResult(state, payload))
+    .on(TaskFinished, (state, { meta: { eventId, runId, contextId }, payload }) => {
+      const { toolCallId, toolName } = payload;
+      const begunAt = findCall(state.segments, toolCallId)?.index ?? -1;
+      const isKnown = state.segments
+        .slice(begunAt + 1)
+        .some(({ data }) => data.kind === 'task' && data.toolCallId === toolCallId);
+      if (isKnown) return state;
+      // The turn may have been stopped before the call could say that it had begun it. The page has to
+      // know. The model has read by then that the call was cut off, and reads the note after that.
+      const cutOff = { output: INTERRUPTED, isError: true };
+      const begun = { toolCallId, toolName, ...cutOff, background: true as const };
+      const { segments, ...rest } = withResult(state, begun);
+      const task: Segment<ConversationEntry> = {
+        id: eventId ?? `task:${toolCallId}`,
+        data: { kind: 'task', runId, contextId, ...payload },
+      };
+      return { ...rest, segments: [...segments, task] };
+    })
     .on(ApprovalRequested, (state, { payload }) =>
       payload.calls.reduce(
         (current, call) =>
@@ -332,7 +386,7 @@ const defineConversation = <const Name extends string>(
 
 /**
  * The conversation of a chat, folded from its events: what the user wrote, each step of the model
- * with the results of its tool calls, and the answers. `modelMessages` makes a request of it,
+ * with the results of its tool calls, the answers, and what came of tasks in the background. `modelMessages` makes a request of it,
  * `chatMessages` what a page shows.
  *
  * It is always whole: `LoopAgent` summarizes old turns for the model only. In an agent of your own,

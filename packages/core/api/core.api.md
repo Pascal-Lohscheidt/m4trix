@@ -520,9 +520,10 @@ export const AssistantStep: AgentNetworkEventDef<"chat.assistant-step", S.Struct
         readonly model: S.optional<S.String>;
     }>;
     readonly followUp: S.optional<S.String>;
-    readonly stopped: S.optional<S.Literal<"length">>;
+    readonly stopped: S.optional<S.Literals<readonly ["length", "content-filter"]>>;
     readonly leftOut: S.optional<S.Literals<readonly ["reasoning", "files"]>>;
     readonly tokens: S.optional<S.Number>;
+    readonly unread: S.optional<S.String>;
 }>>;
 
 // @public
@@ -672,6 +673,7 @@ export type ChatToolPart = {
     readonly input: unknown;
     readonly state: 'running' | 'done' | 'failed' | 'awaiting-approval' | 'approved' | 'refused' | 'interrupted';
     readonly output?: unknown;
+    readonly background?: 'running' | 'done' | 'failed';
     readonly approved?: boolean;
     readonly reason?: string;
     readonly messages?: ReadonlyArray<ChatMessage>;
@@ -2210,7 +2212,7 @@ export function outputOf<TOutput>(agent: TypedAgent<TOutput>, message: {
 // @public
 export function outputOf<TOutput>(tool: {
     readonly schema: ToolSchema<unknown, TOutput>;
-}, part: Pick<ChatToolPart, 'toolName' | 'state' | 'output'>): TOutput | undefined;
+}, part: Pick<ChatToolPart, 'toolName' | 'state' | 'background' | 'output'>): TOutput | undefined;
 
 // @public
 export class PositionNotFoundError extends Error {
@@ -3001,6 +3003,7 @@ export type SubAgentOptions<TLayer extends AnyLayer$1 = never, TTools extends Lo
     readonly needsApproval?: (input: {
         readonly task: string;
     }, ctx: ToolApprovalContext<LayersFromDeps<LoopAgentDeps<TLayer, TTools>>>) => boolean | Promise<boolean>;
+    readonly background?: boolean;
 } & RunTimeouts & RunLimitOptions;
 
 // @public
@@ -3015,6 +3018,14 @@ TOutput
 
 // @public
 export type SummaryOf<State extends AnySegmentedState> = Exclude<State['summary'], undefined>;
+
+// @public
+export const TaskFinished: AgentNetworkEventDef<"chat.task-finished", S.Struct<{
+    readonly toolCallId: S.String;
+    readonly toolName: S.String;
+    readonly output: S.Unknown;
+    readonly isError: S.optional<S.Boolean>;
+}>>;
 
 // @public
 export const TextDelta: AgentNetworkEventDef<"chat.text-delta", S.Struct<{
@@ -3142,6 +3153,8 @@ export const ToolFinished: AgentNetworkEventDef<"chat.tool-finished", S.Struct<{
     readonly toolName: S.String;
     readonly output: S.Unknown;
     readonly isError: S.optional<S.Boolean>;
+    readonly refused: S.optional<S.Boolean>;
+    readonly background: S.optional<S.Literal<true>>;
 }>>;
 
 // @public

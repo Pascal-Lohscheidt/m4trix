@@ -401,6 +401,7 @@ export {
   skillsFromDirectory,
   sseEventId,
   subAgentTool,
+  TaskFinished,
   TextDelta,
   TOOL_NAME_PATTERN,
   Tool,

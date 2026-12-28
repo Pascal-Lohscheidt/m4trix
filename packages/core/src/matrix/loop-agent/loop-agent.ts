@@ -6,6 +6,7 @@ import {
   type AnyAgent,
 } from '../agent-network/agent-network.js';
 import type { AgentNetworkEventDef, EnvelopeLike } from '../agent-network/agent-network-event.js';
+import { ChildRunEnded } from '../agent-network/child-run-ended.js';
 import { ModelConversation, taskConversation } from '../chat/conversation.js';
 import { ANSWER_TOOL_NAME } from '../chat/event-names.js';
 import {
@@ -17,6 +18,7 @@ import {
   MessageDiscarded,
   ModelRetried,
   ReasoningDelta,
+  TaskFinished,
   TextDelta,
   ToolFinished,
   ToolStarted,
@@ -30,6 +32,7 @@ import type { AnyToolDefinition } from '../tool.js';
 import { ToolDefinitionError } from '../tool-errors.js';
 import type { ToolSource } from '../tool-source.js';
 import { listedTools } from '../tool-sources/inner-tools.js';
+import { backgroundToolsOf } from './background.js';
 import { untilStopped } from './last-words.js';
 import type { LoopRun } from './loop-run.js';
 import type { LoopAgentDeps, LoopAgentOptions, LoopAgentTools, LoopConfig } from './options.js';
@@ -127,6 +130,8 @@ export function makeLoopAgent(
   const own = listed.filter(isTool);
   /** Tools of sources, as far as they are known: what they emit and bring has to be declared. */
   const behind = listedTools(listed.filter((tool) => !isTool(tool)));
+  // A sub-agent waits for its own: nobody reads what it says after its answer.
+  const background = backgroundToolsOf(role ? [] : listed);
   const config = {
     ...settings,
     name,
@@ -135,6 +140,7 @@ export function makeLoopAgent(
     retry: options.retry ?? {},
     sources: typeof tools === 'function' ? tools : listed.filter((tool) => !isTool(tool)),
     isSubAgent: role !== undefined,
+    background,
     answerTool: output && answerToolFor(name, output),
     // Its functions want the layers of this agent: `dependsOn` makes sure that they are there.
   } as unknown as LoopConfig;
@@ -152,13 +158,13 @@ export function makeLoopAgent(
     ToolFinished,
     AssistantMessage,
     ...(role ? [] : [ApprovalRequested]),
+    ...(background.size > 0 ? [TaskFinished] : []),
     ...emits,
     ...behind.flatMap(({ emitEvents }) => emitEvents),
   ];
+  const heard = [UserMessage, ApprovalDecided, ...(background.size > 0 ? [ChildRunEnded] : [])];
   const agent = Agent.of(name)
-    .listensTo<AgentNetworkEventDef<string, S.Constraint>>(
-      role ? [role.task] : [UserMessage, ApprovalDecided],
-    )
+    .listensTo<AgentNetworkEventDef<string, S.Constraint>>(role ? [role.task] : heard)
     // Who runs a sub-agent waits for it, so nobody else has to listen to what it says.
     .emits(spoken, { reply: role !== undefined })
     .dependsOn(dependsOn)

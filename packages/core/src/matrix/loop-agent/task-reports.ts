@@ -1,0 +1,155 @@
+import { isReport } from '../agent-network/child-ended.js';
+import { ChildRunEnded } from '../agent-network/child-run-ended.js';
+import type { ChildEndedPayload } from '../agent-network/run-lifecycle.js';
+import type { ConversationState } from '../chat/conversation.js';
+import { TaskFinished } from '../chat/events.js';
+import type { BackgroundTool } from './background.js';
+import { contextOf, type LoopEvent, type LoopRun } from './loop-run.js';
+import type { LoopConfig } from './options.js';
+import { lostOutcome } from './tool-results.js';
+import { finishedCall } from './tool-runs.js';
+
+/**
+ * What the runtime tells an agent of its tasks in the background: that one is over, and what the
+ * sub-agent answered. Only the agent gets the answer, so it says in the conversation what came of
+ * the task (`TaskFinished`). The model reads that, and so does every run to come.
+ */
+
+/** A task of the agent that is over. */
+export type EndedTask = {
+  readonly id: string;
+  readonly tool: BackgroundTool;
+  readonly ended: ChildEndedPayload & { readonly toolCallId: string };
+};
+
+/** Somebody has stopped it. They know, so there is nothing that the model has to say about it. */
+export const wasStopped = ({ ended }: EndedTask): boolean => ended.status === 'cancelled';
+
+/** The task that `event` is about; `undefined` for one that the agent began in another way. */
+function taskOf(
+  { name: agent, background }: LoopConfig,
+  event: Pick<LoopEvent, 'name' | 'payload'>,
+): EndedTask | undefined {
+  if (!isReport(event)) return undefined;
+  const ended = event.payload as ChildEndedPayload;
+  const { toolCallId, runId: id } = ended;
+  const tool = background.get(ended.event);
+  if (ended.agent !== agent || toolCallId === undefined || !tool) return undefined;
+  return { id, tool, ended: { ...ended, toolCallId } };
+}
+
+/** Tells what came of tasks, in one run. */
+export type TaskTeller = {
+  /** Says it of the task that the run was begun for; `undefined` when it is none of the agent's. */
+  readonly tellTrigger: () => Promise<EndedTask | undefined>;
+  /** Says it of all that are over by now. Returns those that are news. */
+  readonly tellOthers: (conversation: ConversationState) => Promise<ReadonlyArray<EndedTask>>;
+};
+
+export function taskTeller(config: LoopConfig, run: LoopRun): TaskTeller {
+  const { inbox, history, triggerEvent } = run;
+  let missed: ReadonlyArray<EndedTask> | undefined;
+
+  const waiting = (): EndedTask[] =>
+    inbox.peek([ChildRunEnded]).flatMap((event) => taskOf(config, event) ?? []);
+
+  /**
+   * Those that the conversation knows to be over, and nobody has told of: the run that was begun for
+   * it was stopped before that.
+   */
+  const missedBefore = async (): Promise<EndedTask[]> => {
+    const { events } = await history.context({ names: [ChildRunEnded.name, TaskFinished.name] });
+    const told = new Set(
+      events.flatMap(({ name, payload }) =>
+        name === TaskFinished.name ? [(payload as Told).toolCallId] : [],
+      ),
+    );
+    return events
+      .flatMap((event) => taskOf(config, event) ?? [])
+      .filter(({ ended }) => !told.has(ended.toolCallId));
+  };
+
+  /**
+   * Says what came of `tasks`, all at once and as soon as that is known of all: until then a run that
+   * is stopped has said nothing, and the next one says it. `onKnown` is called right before.
+   */
+  const tell = async (
+    tasks: () => ReadonlyArray<EndedTask>,
+    read: () => Promise<ConversationState>,
+    onKnown = (): void => {},
+  ): Promise<ReadonlyArray<EndedTask>> => {
+    const outcomes = new Map<string, Outcome>();
+    /** More may come while a hook is at work. */
+    const next = () => tasks().filter(({ id }) => !outcomes.has(id));
+    for (let news = next(); news.length > 0; news = next()) {
+      const known = await Promise.all(news.map((task) => outcomeOf(config, run, task, read)));
+      run.signal.throwIfAborted();
+      for (const [index, { id }] of news.entries()) outcomes.set(id, known[index] as Outcome);
+    }
+    const told = tasks();
+    onKnown();
+    for (const { id, tool, ended } of told) {
+      run.emit((outcomes.get(id) as Outcome).event);
+      tool.forget(ended);
+    }
+    const failed = [...outcomes.values()].find(({ failure }) => failure !== undefined);
+    if (failed?.failure) throw failed.failure.error;
+    return told;
+  };
+
+  return {
+    tellTrigger: async () => {
+      const task = taskOf(config, triggerEvent);
+      if (task) await tell(() => [task], run.conversation);
+      return task;
+    },
+    tellOthers: async (conversation) => {
+      if (config.background.size === 0) return [];
+      // Once is enough: nobody else tells of a task while this run is at work.
+      missed ??= await missedBefore();
+      const before = missed;
+      const tasks = () => {
+        const now = waiting();
+        return [...before.filter(({ id }) => !now.some((task) => task.id === id)), ...now];
+      };
+      const told = await tell(
+        tasks,
+        async () => conversation,
+        // Those of others, too: this agent has nothing to do with them.
+        () => void inbox.take([ChildRunEnded] as never),
+      );
+      missed = [];
+      return told;
+    },
+  };
+}
+
+type Told = ReturnType<typeof TaskFinished.make>['payload'];
+
+type Outcome = {
+  readonly event: ReturnType<typeof TaskFinished.make>;
+  /** What a hook threw about it. It fails the run, but the task is over all the same. */
+  readonly failure?: { readonly error: unknown };
+};
+
+/** For an agent without a hook, which is the only one to look at the conversation. */
+const UNREAD: ConversationState = { segments: [] };
+
+async function outcomeOf(
+  config: LoopConfig,
+  run: LoopRun,
+  { tool: { schema, resultOf }, ended }: EndedTask,
+  read: () => Promise<ConversationState>,
+): Promise<Outcome> {
+  const { toolCallId } = ended;
+  const finished = (result: { readonly output: unknown; readonly isError?: boolean }) =>
+    TaskFinished.make({ toolCallId, toolName: schema.name, ...result });
+  try {
+    const { input, result } = resultOf(ended);
+    const ctx = contextOf(run, config.afterTool ? await read() : UNREAD);
+    const call = { toolCallId, tool: { schema }, input };
+    return { event: finished(await finishedCall(config, ctx, call, result)) };
+  } catch (error) {
+    return { event: finished(lostOutcome()), failure: { error } };
+  }
+}

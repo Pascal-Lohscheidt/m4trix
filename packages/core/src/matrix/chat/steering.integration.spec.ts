@@ -15,7 +15,6 @@ import { complete } from '../model/complete.js';
 import { chatEndpoint } from './chat-endpoint.js';
 import type { ChatMessage } from './chat-message.js';
 import { type Chat, createChat } from './create-chat.js';
-import { LoopAgent } from '../loop-agent/loop-agent.js';
 import { AssistantMessage, AssistantStep, TextDelta, UserMessage } from './events.js';
 import { gate } from './support-chat.spec-helper.js';
 import { lines, network as lineTo } from './test-page.spec-helper.js';
@@ -27,7 +26,7 @@ afterEach(async () => {
 
 const saidIn = ({ messages }: ModelRequest): string => messages.at(-1)?.content as string;
 
-const KINDS = ['a LoopAgent', 'an agent written by hand'];
+const KINDS = ['a LoopAgent', 'a LoopAgent next to another agent', 'an agent written by hand'];
 
 /** A chat with an agent that asks its model again as long as the user has written something new. */
 async function open(kind: string) {
@@ -197,7 +196,7 @@ describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
     await two.chat.stop();
     await Promise.all([one.is('ready'), two.is('ready')]);
     // Only a `LoopAgent` keeps what the model has said by then.
-    const said = kind === 'a LoopAgent' ? 're: Second (cancelled)' : '(cancelled)';
+    const said = kind.includes('LoopAgent') ? 're: Second (cancelled)' : '(cancelled)';
     expect(two.shown().slice(-2)).toEqual(['user: Second', `assistant: ${said}`]);
     expect(model.requests).toHaveLength(2);
   });
@@ -217,40 +216,4 @@ describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
     expect(two.shown()).toEqual(whole);
     expect(line.starts()).toHaveLength(2);
   });
-});
-
-test('a LoopAgent answers each message, also next to an agent that is always done at once', async () => {
-  const answers = gate();
-  const model = scriptedModel((request) => ({
-    text: `re: ${saidIn(request)}`,
-    waitFor: answers.opened,
-  }));
-  const titles = Agent.of('titles')
-    .listensTo([UserMessage])
-    .logic(async () => {});
-  const network = AgentNetwork.setup(({ mainChannel, proxy, registerAgent, endsOn }) => {
-    mainChannel.proxy(proxy.sse());
-    registerAgent(LoopAgent.of('assistant', { model }))
-      .subscribe(mainChannel)
-      .publishTo(mainChannel);
-    registerAgent(titles).subscribe(mainChannel);
-    endsOn(AssistantMessage);
-  });
-  const app = await network.start();
-  closers.push(() => app.stop());
-  const { fetch } = lineTo(chatEndpoint(app, { whenBusy: 'steer' }).fetch);
-  const openPage = async () => {
-    const chat = createChat({ url: '/api/chat?chat=42', fetch });
-    closers.unshift(() => chat.close());
-    chat.subscribe(() => {});
-    await vi.waitFor(() => expect(chat.getSnapshot().status).toBe('ready'));
-    return { chat, shown: () => lines(chat.getSnapshot().messages) };
-  };
-  const [one, two] = [await openPage(), await openPage()];
-  await one.chat.send('First');
-  await vi.waitFor(() => expect(one.shown()).toEqual(whole.slice(0, 2)));
-  await two.chat.send('Second');
-  answers.open();
-  await vi.waitFor(() => expect(model.requests).toHaveLength(2));
-  expect((await openPage()).shown()).toEqual(whole);
 });

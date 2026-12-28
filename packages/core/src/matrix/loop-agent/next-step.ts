@@ -15,11 +15,15 @@ type Segments = ConversationState['segments'];
 export type Turn = {
   /** What its requests are made of: the conversation before it, and what came of it so far. */
   readonly conversation: ConversationState;
-  /** The index of the segment that triggered the run: a user message, or a step with approvals. */
+  /**
+   * The index of the segment that triggered the run: a user message, a step with approvals, or what
+   * came of a task.
+   */
   readonly start: number;
   /**
    * The indexes of the user messages that it is about: what the user wrote while the agent was at
-   * work, too. Without those that it has answered by now, and those that a summary took.
+   * work, too. Without those that it has answered by now, and those that a summary took. In a run
+   * that tells what came of a task, that comes first.
    */
   readonly asked: ReadonlyArray<number>;
   /** What other runs added since the turn began. They are at a turn of their own. */
@@ -62,7 +66,9 @@ export function turnOf(state: ConversationState, trigger: Trigger): Turn | undef
   const segments: Segments[number][] = [];
   const others: Segments[number][] = [];
   state.segments.forEach((segment, index) => {
-    const isOwn = index <= start ? own.has(index) : segment.data.runId === trigger.runId;
+    // What came of a task is for whoever goes on with the conversation.
+    const isNote = segment.data.kind === 'task';
+    const isOwn = index <= start ? own.has(index) : isNote || segment.data.runId === trigger.runId;
     (index < first || isOwn ? segments : others).push(segment);
   });
   const conversation = withoutRefused({ ...state, segments });
@@ -79,7 +85,7 @@ function startOf(segments: Segments, trigger: Trigger): number {
       data.kind === 'step' ? data.decidedBy === id : own === id,
     // The run has read another decision since.
     ({ data }: Segments[number]) => data.kind === 'step' && data.decidedIn === runId,
-    // A summary may have taken the start of a long turn with it.
+    // It tells what came of a task. Or a summary has taken the start of a long turn with it.
     ({ data }: Segments[number]) => data.runId === runId,
   ].find((matches) => segments.some(matches));
   return matching ? segments.findIndex(matching) : -1;
@@ -87,10 +93,11 @@ function startOf(segments: Segments, trigger: Trigger): number {
 
 function askedIn(segments: Segments, start: number): number[] {
   const kinds = segments.map(({ data }) => data.kind);
-  const first = Math.max(0, kinds.lastIndexOf('user', start));
+  const isOfTask = kinds[start] === 'task';
+  const first = isOfTask ? start : Math.max(0, kinds.lastIndexOf('user', start));
   let asked: number[] = [];
   segments.slice(first).forEach(({ data }, offset) => {
-    if (data.kind === 'user') asked.push(first + offset);
+    if (data.kind === 'user' || (isOfTask && offset === 0)) asked.push(first + offset);
     else if (data.kind === 'step' && isAnswer(data) && kinds[first + offset + 1] === 'user') {
       asked = [];
     }
@@ -104,7 +111,10 @@ function askedIn(segments: Segments, start: number): number[] {
  */
 export function nextStep(turn: Turn | undefined, maxSteps: number): NextStep {
   if (!turn) return { kind: 'nothing' };
-  const all = turn.conversation.segments.slice(turn.start).map(({ data }) => data);
+  const { segments } = turn.conversation;
+  const all = segments
+    .slice(turn.start)
+    .flatMap(({ data }) => (data.kind === 'task' ? [] : [data]));
   const newest = all[all.length - 1];
   if (newest?.kind === 'answer') return { kind: 'nothing' };
 
@@ -118,6 +128,9 @@ export function nextStep(turn: Turn | undefined, maxSteps: number): NextStep {
     if (step === newest && isAnswer(step)) return { kind: 'nothing' };
   }
 
+  // What came of a task is no reason to go on while the user has a question to answer.
+  if (!newest && isAsking(segments)) return { kind: 'nothing' };
+
   /** What came of what the user wrote last. */
   const own = all.slice(all.map(({ kind }) => kind).lastIndexOf('user') + 1);
   const steps = own.filter((entry): entry is ConversationStep => entry.kind === 'step');
@@ -128,6 +141,19 @@ export function nextStep(turn: Turn | undefined, maxSteps: number): NextStep {
   }
   const { number = 0 } = steps[steps.length - 1] ?? {};
   return { kind: 'call-model', callsLeft: Math.max(1, maxSteps - number) };
+}
+
+/** Whether a call waits for the user to say yes or no, and they have not written since. */
+function isAsking(segments: Segments): boolean {
+  const from = segments.map(({ data }) => data.kind).lastIndexOf('user');
+  return segments
+    .slice(from + 1)
+    .some(
+      ({ data }) =>
+        data.kind === 'step' &&
+        data.cutOff === undefined &&
+        data.approvals.some(({ decision }) => decision === undefined),
+    );
 }
 
 /** The calls of a step that have no result and that nobody refused. */

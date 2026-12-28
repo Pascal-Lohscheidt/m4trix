@@ -40,6 +40,10 @@ export const neverAsked = (): LoopToolResult & { readonly refused: true } => ({
 export const answeredTooLate = (): LoopToolResult =>
   refused('the user wrote again before it was sent. Read that, then give your final answer.');
 
+/** For a task in the background, when a hook failed on what came of it. */
+export const lostOutcome = (): LoopToolResult =>
+  failure('It is over, but what came of it got lost, because of an error in the app.');
+
 export const cutOff = (): LoopToolResult =>
   refused(
     'your answer reached the limit of output tokens, so its input may not be complete. Call the ' +

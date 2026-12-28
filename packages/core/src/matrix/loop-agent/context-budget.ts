@@ -2,6 +2,7 @@ import { approxTokenCount } from '../context/view.js';
 import {
   type ConversationEntry,
   type ConversationState,
+  isSaid,
   toolCallsOf,
 } from '../chat/conversation.js';
 import { withoutThoughts } from '../chat/left-out.js';
@@ -105,6 +106,10 @@ export function withCappedOutputs(state: ConversationState, budget: number): Con
 function cutOutputs(segments: Segments, limitFor: (calls: number) => number): Segments {
   return segments.map((segment) => {
     const { data } = segment;
+    if (data.kind === 'task') {
+      const output = cutOutput(data.output, limitFor(1));
+      return output === data.output ? segment : { ...segment, data: { ...data, output } };
+    }
     if (data.kind !== 'step') return segment;
     const limit = limitFor(toolCallsOf(data.message).length);
     const results = data.results.map(({ output, ...result }) => ({
@@ -196,7 +201,7 @@ function newestHalf(
 /** What the provider counted was a request that nobody sends any more. */
 function withoutCount(segment: Segments[number]): Segments[number] {
   const { data } = segment;
-  if (data.kind === 'user' || data.tokens === undefined) return segment;
+  if (!isSaid(data) || data.tokens === undefined) return segment;
   const { tokens: _, ...uncounted } = data;
   return { ...segment, data: uncounted };
 }

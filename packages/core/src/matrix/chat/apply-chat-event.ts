@@ -161,8 +161,10 @@ const withoutEnd = (messages: Messages): Messages =>
 
 /** One event later, where nobody waits. */
 function inChat(messages: Messages, event: ChatEventLike): Messages {
-  const current =
-    event.name === ChatEventName.userMessage ? messages : placed(messages, event.meta);
+  // Neither goes on with what the user did last.
+  const isNews =
+    event.name === ChatEventName.userMessage || event.name === ChatEventName.taskFinished;
+  const current = isNews ? messages : placed(messages, event.meta);
   const next = applied(current, event);
   return next === current ? messages : next;
 }
@@ -269,6 +271,8 @@ function applied(messages: Messages, event: ChatEventLike): Messages {
       return answered(messages, payload, event.meta, true);
     case ChatEventName.toolFinished:
       return toolFinished(messages, payload);
+    case ChatEventName.taskFinished:
+      return taskFinished(messages, payload);
     case ChatEventName.approvalRequested:
       return approvalRequested(messages, payload);
     case ChatEventName.approvalDecided:
@@ -448,7 +452,7 @@ function shownParts(messageId: string, { content }: ModelAssistantMessage, isEnd
 }
 
 /** The tool that a call is for, and its input: `call_tool` only passes both on. */
-function shownCall({
+export function shownCall({
   toolName,
   input,
   invalidInput,
@@ -458,17 +462,32 @@ function shownCall({
   return { toolName, input: invalidInput ?? input ?? {} };
 }
 
+type Result = {
+  readonly toolCallId: string;
+  readonly output?: unknown;
+  readonly isError?: boolean;
+};
+
 function toolFinished(
   messages: Messages,
-  result: { toolCallId: string; output: unknown; isError?: boolean; refused?: boolean },
+  result: Result & { readonly refused?: boolean; readonly background?: boolean },
 ): Messages {
   return changeCall(messages, result.toolCallId, (call) => {
     if (call.state === 'done' || call.state === 'failed' || wasNeverDecided(call)) return call;
     if (result.refused) return { ...call, state: 'refused' };
+    if (result.background) return { ...call, state: 'done', background: 'running' };
     const finished = { ...call, output: result.output };
     return result.isError ? cutShort(finished, 'failed') : { ...finished, state: 'done' };
   });
 }
+
+/** What came of a task. That the call has begun it may be news, if its turn was stopped right then. */
+const taskFinished = (messages: Messages, { toolCallId, output, isError }: Result): Messages =>
+  changeCall(toolFinished(messages, { toolCallId, background: true }), toolCallId, (call) =>
+    call.background === 'running'
+      ? { ...call, background: isError ? 'failed' : 'done', output }
+      : call,
+  );
 
 function approvalRequested(
   messages: Messages,

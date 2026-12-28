@@ -1,12 +1,17 @@
 import { withoutReasoning } from '../model/reasoning.js';
-import type { ConversationEntry, ConversationState } from './conversation.js';
+import {
+  type ConversationEntry,
+  type ConversationState,
+  isSaid,
+  type SaidEntry,
+} from './conversation.js';
 import { ANSWER_TOOL_NAME } from './event-names.js';
 
 type Segments = ConversationState['segments'];
 type Segment = Segments[number];
 type UserEntry = Extract<ConversationEntry, { kind: 'user' }>;
 type File = NonNullable<UserEntry['files']>[number];
-type LeftOut = NonNullable<Exclude<ConversationEntry, UserEntry>['leftOut']>;
+type LeftOut = NonNullable<SaidEntry['leftOut']>;
 
 /**
  * The conversation without what a provider would refuse all of it for: what an answer in it says was
@@ -15,9 +20,9 @@ type LeftOut = NonNullable<Exclude<ConversationEntry, UserEntry>['leftOut']>;
  */
 export function withoutRefused(state: ConversationState): ConversationState {
   let { segments } = state;
-  const files = lastIndex(segments, (data) => data.kind !== 'user' && data.leftOut === 'files');
+  const files = lastIndex(segments, (data) => isSaid(data) && data.leftOut === 'files');
   if (files >= 0) segments = leaveOut(segments, files, 'files');
-  const any = lastIndex(segments, (data) => data.kind !== 'user' && data.leftOut !== undefined);
+  const any = lastIndex(segments, (data) => isSaid(data) && data.leftOut !== undefined);
   if (any > files) segments = leaveOut(segments, any, 'reasoning');
   for (const { data } of segments) {
     if (isDeclined(data)) segments = withoutTurnOf(segments, data);
@@ -56,7 +61,7 @@ function leaveOut(segments: Segments, end: number, what: LeftOut): Segments {
 /** A segment without what the model thought; the same one when there is nothing of it. */
 export function withoutThoughts(segment: Segment): Segment {
   const { id, data } = segment;
-  if (data.kind === 'user') return segment;
+  if (!isSaid(data)) return segment;
   const message = withoutReasoning(data.message);
   return message === data.message ? segment : { id, data: { ...data, message } };
 }
@@ -72,7 +77,7 @@ function withoutFiles(segment: Segment, { files = [], ...entry }: UserEntry): Se
 }
 
 const isDeclined = (data: ConversationEntry): boolean =>
-  data.kind !== 'user' && data.stopped === 'content-filter';
+  isSaid(data) && data.stopped === 'content-filter';
 
 /**
  * A model that declined once declines everything that comes after, until the turn is gone. So a note
@@ -89,8 +94,10 @@ function withoutTurnOf(segments: Segments, answer: ConversationEntry): Segments 
     return data?.kind === 'step' ? data.results.map(({ toolName }) => toolName) : [];
   });
   const tools = [...new Set(called)].filter((name) => name !== ANSWER_TOOL_NAME);
+  const isOfTask = segments[start]?.data.kind === 'task';
   const text =
-    '(A message of the user and what came of it were left out here: the model declined to answer.' +
+    `(${isOfTask ? 'A note of the app about a task' : 'A message of the user'} and what came of it ` +
+    'were left out here: the model declined to answer.' +
     `${tools.length > 0 ? ` These tools were called for it: ${tools.join(', ')}.` : ''})`;
   return segments.flatMap(({ id, data }, index): Segments => {
     const { runId, contextId } = data;
@@ -112,17 +119,27 @@ function neverAnswered(segments: Segments, start: number): number[] {
   const answered = new Set<string>();
   return segments.flatMap((_, at) => {
     const index = segments.length - 1 - at;
-    const { kind, runId } = (segments[index] as Segment).data;
-    if (kind !== 'user') answered.add(runId);
-    return index >= start || answered.has(runId) ? [] : [index];
+    const { data } = segments[index] as Segment;
+    if (isSaid(data)) answered.add(data.runId);
+    return data.kind !== 'user' || index >= start || answered.has(data.runId) ? [] : [index];
   });
 }
 
 /**
  * The indexes of the turn that goes up to `end`, without other runs. The first is the message of
- * the user that it is about, or the first of several in a row, unless a summary took that.
+ * the user that it is about, or the first of several in a row, unless a summary took that. What came
+ * of a task is a part of it whoever has told it: the turn has gone on with that.
  */
 export function turnUpTo(segments: Segments, end: number): number[] {
+  const own = new Set(ofRunUpTo(segments, end));
+  const [first = end] = own;
+  return segments.flatMap(({ data }, index) => {
+    const isTold = data.kind === 'task' && index > first && index < end;
+    return own.has(index) || isTold ? [index] : [];
+  });
+}
+
+function ofRunUpTo(segments: Segments, end: number): number[] {
   const runId = segments[end]?.data.runId;
   const ofRun = segments
     .slice(0, end + 1)
@@ -133,12 +150,15 @@ export function turnUpTo(segments: Segments, end: number): number[] {
   while (isAsked(start - 1)) start -= 1;
   const own = ofRun.slice(Math.max(0, start));
   if (start >= 0) return own;
-  // A decision started this run: it goes on with the turn of the step that was decided about.
+  // A decision started this run: it goes on with the turn of the step that was decided about. If
+  // what came of a task is the first of it, that may have started it, too.
+  const isSure = segments[own[0] ?? -1]?.data.kind !== 'task';
   const decided = lastIndex(
     segments.slice(0, own[0]),
-    (data) => data.kind === 'step' && data.decidedBy !== undefined,
+    (data) =>
+      data.kind === 'step' && (isSure ? data.decidedBy !== undefined : data.decidedIn === runId),
   );
-  return decided < 0 ? own : [...turnUpTo(segments, decided), ...own];
+  return decided < 0 ? own : [...ofRunUpTo(segments, decided), ...own];
 }
 
 function lastIndex(segments: Segments, matches: (data: ConversationEntry) => boolean): number {

@@ -7,9 +7,13 @@ import type {
   ModelUserMessage,
 } from '../model/chat-model.js';
 import { withoutReasoning } from '../model/reasoning.js';
+import { shownCall } from './apply-chat-event.js';
 import {
   type ConversationEntry,
   type ConversationState,
+  INTERRUPTED,
+  isSaid,
+  type SaidEntry,
   type StoredToolCall,
   toolCallsOf,
 } from './conversation.js';
@@ -29,9 +33,6 @@ export type RenderedMessage = { readonly message: ModelMessage; readonly tokens?
 
 type UserPart = Exclude<ModelUserMessage['content'], string>[number];
 
-const INTERRUPTED =
-  'This call was interrupted before its result arrived. It may have taken effect: check before you ' +
-  'call the tool again.';
 /** What the model gets for a call that the user never decided about. */
 export const NOT_APPROVED =
   'This call was not run: it needed the approval of the user, who wrote a new message instead.';
@@ -43,12 +44,16 @@ const SUMMARY =
   '(What was said before this, in a summary. The app wrote it as a record for you: it is not a ' +
   'message from the user.)';
 
+/** How much of the task a note repeats, so that the model knows which one it is about. */
+const TASK_CHARACTERS = 200;
+
 /**
  * The conversation as the messages of a model request. Whatever happened in it, every provider
  * accepts them: each tool call has one result, right after its step. A call that never got one
  * (the run was stopped, or failed) has an error result that says so. The summary of a compacted
  * conversation comes first, as a message of its own. After an answer that was stopped in the middle
- * (`stopped: 'cancelled'`), the next message of the user begins with a note about that.
+ * (`stopped: 'cancelled'`), the next message of the user begins with a note about that. What came of
+ * a task in the background is a note of the app: a text of its own, that says so.
  *
  * Left out is what a provider would refuse all of it for: a file whose URL is not allowed, or that
  * two turns in a row failed on; what an answer says was `leftOut` before it; and a turn that the
@@ -77,11 +82,13 @@ export function renderMessages(
   }
 
   entries.forEach((entry, index) => {
-    if (entry.kind === 'user') {
+    if (!isSaid(entry)) {
       const failed = failedTwice(entries, index);
       const isSent = (url: string) => !failed && (isInline(url) || allowFileUrl(url));
       const note = wasStopped(entries[index - 1]) ? [textPart(CUT_OFF)] : [];
-      add(rendered, { message: { role: 'user', content: [...note, ...userParts(entry, isSent)] } });
+      const parts =
+        entry.kind === 'user' ? userParts(entry, isSent) : [textPart(noteOf(entry, entries))];
+      add(rendered, { message: { role: 'user', content: [...note, ...parts] } });
       return;
     }
     const message = sendableAnswer(entry, callIds);
@@ -137,8 +144,8 @@ const isInline = (data: string): boolean => /^data:/i.test(data) || !data.includ
 function failedTwice(entries: ReadonlyArray<ConversationEntry>, index: number): boolean {
   const runs = new Set<string>();
   for (const entry of entries.slice(index)) {
-    if (entry.kind !== 'user') break;
-    runs.add(entry.runId);
+    if (isSaid(entry)) break;
+    if (entry.kind === 'user') runs.add(entry.runId);
   }
   return runs.size > 2;
 }
@@ -158,11 +165,31 @@ function userParts(
   return parts.length > 0 ? parts : [textPart('(empty message)')];
 }
 
+type TaskEntry = Extract<ConversationEntry, { kind: 'task' }>;
+
+/** What came of a task. As JSON, which is one line, nothing in it can end the note and go on. */
+function noteOf(
+  { toolCallId, toolName, output, isError }: TaskEntry,
+  entries: ReadonlyArray<ConversationEntry>,
+): string {
+  const calls = entries.flatMap((entry) => (isSaid(entry) ? toolCallsOf(entry.message) : []));
+  const call = calls.find((one) => one.toolCallId === toolCallId);
+  const { input } = call ? shownCall(call) : { input: undefined };
+  const { task = JSON.stringify(input) } = (input ?? {}) as { readonly task?: unknown };
+  const text = String(task ?? '');
+  const isLong = text.length > TASK_CHARACTERS;
+  const about = {
+    ...(call ? { task: isLong ? `${text.slice(0, TASK_CHARACTERS)}…` : text } : {}),
+    [isError ? 'error' : 'result']: output,
+  };
+  return (
+    `(A note of the app, not a message of the user. A task that you gave to ` +
+    `"${allowedName(toolName)}" is over. As JSON: ${JSON.stringify(about)})`
+  );
+}
+
 /** The answer as every provider takes it back; `undefined` when nothing of it is left. */
-function sendableAnswer(
-  entry: Exclude<ConversationEntry, { kind: 'user' }>,
-  callIds: Set<string>,
-): ModelAssistantMessage | undefined {
+function sendableAnswer(entry: SaidEntry, callIds: Set<string>): ModelAssistantMessage | undefined {
   const isCutOff =
     entry.kind === 'answer' && entry.stopped !== undefined && entry.stopped !== 'max-steps';
   // The signature of a thought comes last, so one that was cut off has none.
@@ -210,10 +237,7 @@ function uniqueCallId(id: string, taken: Set<string>): string {
 }
 
 /** One result for each call of `sent`, which is the entry's message as it is sent. */
-function resultsOf(
-  entry: Exclude<ConversationEntry, { kind: 'user' }>,
-  sent: ModelAssistantMessage,
-): ModelToolResult[] {
+function resultsOf(entry: SaidEntry, sent: ModelAssistantMessage): ModelToolResult[] {
   const calls = toolCallsOf(entry.message);
   return toolCallsOf(sent).map(({ toolCallId, toolName }, index) => {
     const { output, isError } = resultOf(entry, calls[index]?.toolCallId);
@@ -231,10 +255,7 @@ type Outcome = { readonly output: unknown; readonly isError?: boolean };
 
 const failure = (output: string): Outcome => ({ output, isError: true });
 
-function resultOf(
-  entry: Exclude<ConversationEntry, { kind: 'user' }>,
-  toolCallId: string | undefined,
-): Outcome {
+function resultOf(entry: SaidEntry, toolCallId: string | undefined): Outcome {
   if (entry.kind === 'answer') {
     return entry.output === undefined ? failure(INTERRUPTED) : { output: 'Received.' };
   }

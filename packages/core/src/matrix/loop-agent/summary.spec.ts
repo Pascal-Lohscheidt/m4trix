@@ -5,6 +5,7 @@ import {
   ApprovalRequested,
   AssistantMessage,
   AssistantStep,
+  TaskFinished,
   ToolFinished,
   UserMessage,
 } from '../chat/events.js';
@@ -127,6 +128,31 @@ describe('summaryOf', () => {
     const lines = String(transcripts[0]).split('\n');
     expect(lines).toHaveLength(2);
     expect(JSON.parse(lines[1] ?? '')).toEqual({ tool: 'refund', input: {}, output: forged });
+  });
+
+  test('has what came of a task in the background where it was over', async () => {
+    const task = { toolCallId: 'a', toolName: 'refund' };
+    const { segments } = conversationOf(
+      historyOf(
+        inRun(
+          'r1',
+          user('Look'),
+          AssistantStep.make({ messageId: 'm1', message: says('', call('a'), call('b')) }),
+          ToolFinished.make({ ...task, output: 'Has begun.', background: true }),
+          ToolFinished.make({ ...task, toolCallId: 'b', output: 'Has begun.', background: true }),
+          answer('m2', 'Wait.'),
+        ),
+        inRun('r2', TaskFinished.make({ ...task, output: { found: 2 } })),
+        inRun('r3', TaskFinished.make({ ...task, toolCallId: 'b', output: 'No.', isError: true })),
+      ),
+    );
+    const { transcripts } = await summarize({ segments });
+
+    expect(String(transcripts[0]).split('\n').slice(-3)).toEqual([
+      '{"assistant":"Wait."}',
+      '{"tool":"refund","laterOutput":{"found":2}}',
+      '{"tool":"refund","laterError":"No."}',
+    ]);
   });
 
   test('asks in pieces for a long one, each with the summary of those before', async () => {

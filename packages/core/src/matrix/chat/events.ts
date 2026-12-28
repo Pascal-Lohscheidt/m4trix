@@ -158,6 +158,26 @@ export const ToolFinished = AgentNetworkEvent.of(
     isError: S.optional(S.Boolean),
     /** It needed an approval, and the user wrote something else before anybody was asked. */
     refused: S.optional(S.Boolean),
+    /**
+     * The call has only begun a task, and the turn goes on without its result: a `TaskFinished`
+     * brings that. `output` says so to the model.
+     */
+    background: S.optional(S.Literal(true)),
+  }),
+);
+
+/**
+ * A task is over that a tool call has begun in the background (see `subAgentTool`), maybe long after
+ * the turn of the call. `output` is what came of it; with `isError` it says what went wrong. The
+ * model reads it as a note of the app. The first one of a call counts.
+ */
+export const TaskFinished = AgentNetworkEvent.of(
+  ChatEventName.taskFinished,
+  S.Struct({
+    toolCallId: S.String,
+    toolName: S.String,
+    output: S.Unknown,
+    isError: S.optional(S.Boolean),
   }),
 );
 

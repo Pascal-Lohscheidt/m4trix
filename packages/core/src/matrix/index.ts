@@ -210,6 +210,7 @@ export {
   MessageDiscarded,
   ModelRetried,
   ReasoningDelta,
+  TaskFinished,
   TextDelta,
   ToolFinished,
   ToolStarted,

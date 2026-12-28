@@ -15,6 +15,7 @@ import {
   ApprovalRequested,
   AssistantMessage,
   AssistantStep,
+  TaskFinished,
   ToolFinished,
   UserMessage,
 } from '../chat/events.js';
@@ -33,6 +34,16 @@ const request = (...ids: string[]) =>
   });
 const decide = (toolCallId: string, approved: boolean) =>
   ApprovalDecided.make({ toolCallId, approved });
+
+const begun = (toolCallId: string) =>
+  ToolFinished.make({
+    toolCallId,
+    toolName: 'research',
+    output: 'It has begun.',
+    background: true,
+  });
+const over = (toolCallId: string) =>
+  TaskFinished.make({ toolCallId, toolName: 'research', output: 'Found.' });
 
 const runs = (...all: Unbound[][]): StoredChatEvent[] =>
   historyOf(...all.map((events, index) => inRun(`r${index + 1}`, ...events)));
@@ -173,6 +184,62 @@ describe('nextStep', () => {
     });
   });
 
+  describe('when a task in the background is over', () => {
+    const turn = [user(), step('m1', 'a'), begun('a')];
+    const report = [over('a')];
+
+    test('has the model say something about it, with all of its steps for that', () => {
+      const own = runs([...turn, answer('m2')], report);
+      expect(nextOf(own, 'e5', 3)).toEqual({ kind: 'call-model', callsLeft: 3 });
+      const looksUp = runs([...turn, answer('m2')], [...report, step('m3', 'b')]);
+      expect(nextOf(looksUp, 'e5', 3)).toMatchObject({ kind: 'run-calls' });
+      const said = runs([...turn, answer('m2')], [...report, answer('m3')]);
+      expect(nextOf(said, 'e5')).toEqual({ kind: 'nothing' });
+      const wrote = runs([...turn, answer('m2')], [...report, answer('m3'), user('And?')]);
+      expect(nextOf(wrote, 'e5')).toMatchObject({ kind: 'call-model' });
+    });
+
+    test('counts the steps of a turn that goes on as before', () => {
+      expect(nextOf(runs([...turn, ...report]), 'e1', 3)).toEqual({
+        kind: 'call-model',
+        callsLeft: 2,
+      });
+      const early = runs([user(), step('m1', 'a', 'b'), begun('a'), over('a')]);
+      expect(nextOf(early, 'e1')).toEqual({ kind: 'run-calls', calls: [{ call: call('b') }] });
+    });
+
+    test('leaves it at that while the user has a question to answer', () => {
+      const asked = [user(), step('m1', 'a', 'b', 'c'), begun('a'), request('b', 'c')];
+      const waits = runs(asked, report);
+      expect(nextOf(waits, 'e5')).toEqual({ kind: 'nothing' });
+      expect(nextOf(runs(asked, [decide('b', true)], report), 'e6')).toEqual({ kind: 'nothing' });
+
+      // Whoever goes on with the turn reads it, and asks again for what is open.
+      const one = runs(asked, report, [decide('b', true)]);
+      expect(nextOf(one, 'e6')).toMatchObject({ kind: 'ask', calls: [{ toolCallId: 'c' }] });
+      const both = [decide('b', false), decide('c', false)];
+      const all = runs(asked, report, both);
+      expect(nextOf(all, 'e7')).toMatchObject({ kind: 'call-model' });
+      const { conversation, others } = turnOf(conversationOf(all), all[6]?.meta as never) ?? {};
+      expect(conversation?.segments.map(({ data }) => data.kind)).toEqual(['user', 'step', 'task']);
+      expect(others).toEqual([]);
+      // Also when that is the run that has told of it.
+      expect(nextOf(runs(asked, [...report, ...both]), 'e5')).toMatchObject({ kind: 'call-model' });
+      expect(nextOf(runs(asked, [...report, user('No')]), 'e5')).toMatchObject({
+        kind: 'call-model',
+      });
+    });
+
+    test('is not kept waiting by a question that nobody can answer any more', () => {
+      const asked = [user(), step('m1', 'a', 'b'), begun('a'), request('b')];
+      const stopped = { name: 'm4trix:run.cancelled', payload: { reason: 'requested' } };
+      const own = runs(asked, [decide('b', true), stopped], report);
+      expect(nextOf(own, 'e7')).toMatchObject({ kind: 'call-model' });
+      const left = runs(asked, [user('Never mind'), answer('m2')], report);
+      expect(nextOf(left, 'e7')).toMatchObject({ kind: 'call-model' });
+    });
+  });
+
   test('leaves two runs of a conversation their own work', () => {
     const history = historyOf(
       inRun('r1', user('One'), step('m1', 'a')),
@@ -287,6 +354,29 @@ describe('turnOf', () => {
     // The next event of the same run begins a turn of its own.
     const next = conversationOf(runs([...turn, answer('m3'), user('Five')]));
     expect(turnIn(next, 'e7', 'r1')).toMatchObject({ start: 5, asked: [5] });
+  });
+
+  test('is about what came of a task that began it, and what the user wrote since', () => {
+    const turn = [user('One'), step('m1', 'a'), begun('a'), answer('m2')];
+    const state = conversationOf(runs(turn, [over('a'), user('Two')]));
+
+    expect(turnIn(state, 'e5', 'r2')).toMatchObject({ start: 3, asked: [3, 4] });
+    // One that comes in the middle is a result like others.
+    const during = conversationOf(runs([user('One'), step('m1', 'a'), begun('a'), over('a')]));
+    expect(turnIn(during, 'e1', 'r1')).toMatchObject({ start: 0, asked: [0] });
+  });
+
+  test('has what came of a task between two decisions where the model has read it', () => {
+    const asked = [user('One'), step('m1', 'a', 'b'), begun('a'), request('b')];
+    const more = [decide('b', true), result('b'), step('m2', 'c'), request('c')];
+    const state = conversationOf(runs(asked, [over('a')], more, [decide('c', true)]));
+
+    expect(turnIn(state, 'e10', 'r4')).toMatchObject({
+      ids: ['e1', 'm1', 'e5', 'm2'],
+      start: 3,
+      asked: [0],
+      others: [],
+    });
   });
 
   test('has what other runs had to leave out, and not what it left out itself', () => {

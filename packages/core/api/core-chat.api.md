@@ -125,6 +125,7 @@ export type ChatToolPart = {
     readonly input: unknown;
     readonly state: 'running' | 'done' | 'failed' | 'awaiting-approval' | 'approved' | 'refused' | 'interrupted';
     readonly output?: unknown;
+    readonly background?: 'running' | 'done' | 'failed';
     readonly approved?: boolean;
     readonly reason?: string;
     readonly messages?: ReadonlyArray<ChatMessage>;

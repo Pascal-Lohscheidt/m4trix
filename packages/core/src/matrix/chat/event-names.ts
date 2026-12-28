@@ -12,6 +12,7 @@ export const ChatEventName = {
   assistantStep: 'chat.assistant-step',
   toolStarted: 'chat.tool-started',
   toolFinished: 'chat.tool-finished',
+  taskFinished: 'chat.task-finished',
   assistantMessage: 'chat.assistant-message',
   approvalRequested: 'chat.approval-requested',
   approvalDecided: 'chat.approval-decided',

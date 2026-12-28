@@ -79,7 +79,7 @@ export function outputOf<TOutput>(
  */
 export function outputOf<TOutput>(
   tool: { readonly schema: ToolSchema<unknown, TOutput> },
-  part: Pick<ChatToolPart, 'toolName' | 'state' | 'output'>,
+  part: Pick<ChatToolPart, 'toolName' | 'state' | 'background' | 'output'>,
 ): TOutput | undefined;
 export function outputOf(
   by: TypedAgent<unknown> | { readonly schema: ToolSchema },

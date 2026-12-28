@@ -35,8 +35,9 @@ export function foldChatEvents(events: ReadonlyArray<ChatEventLike>): ReadonlyAr
   /** All ids that the settled ones have. */
   const known = new Set<string>();
   const isKnown = (id: string | undefined): boolean => id !== undefined && known.has(id);
-  const learn = (...ids: ReadonlyArray<string | undefined>): void => {
-    for (const id of ids) if (id !== undefined) known.add(id);
+  const learn = ({ id, runId, parts }: ChatMessage): void => {
+    const named = (parts as ReadonlyArray<Named>).flatMap((it) => [it.messageId, it.toolCallId]);
+    for (const one of [id, runId, ...named]) if (one !== undefined) known.add(one);
   };
 
   const isRecentCall = (id: string | undefined): boolean =>
@@ -74,14 +75,15 @@ export function foldChatEvents(events: ReadonlyArray<ChatEventLike>): ReadonlyAr
   for (const event of events) {
     if (settled.length > 0 && isAboutSettled(event)) {
       const { length } = settled;
+      const before = new Set(settled);
       const all = applyChatEvent([...settled, ...recent], event);
       settled = all.slice(0, length);
+      // A decision gives a message to another run, and a step may belong before one of the user.
+      settled.filter((message) => !before.has(message)).forEach(learn);
       recent = all.slice(length);
       while (settled.length > 0 && (recent[0]?.role !== 'user' || isWaiting(recent[0]))) {
         recent = [settled.pop() as ChatMessage, ...recent];
       }
-      // A decision gives a message to another run.
-      learn(event.meta?.runId);
       continue;
     }
     recent = applyChatEvent(recent, event);
@@ -90,11 +92,7 @@ export function foldChatEvents(events: ReadonlyArray<ChatEventLike>): ReadonlyAr
     const from = recent.slice(0, next + 1).some(isWaiting) ? 0 : Math.max(0, next);
     for (const message of recent.slice(0, from)) {
       settled.push(message);
-      learn(message.id, message.runId);
-      for (const part of message.parts) {
-        const { messageId, toolCallId } = part as Named;
-        learn(messageId, toolCallId);
-      }
+      learn(message);
     }
     recent = recent.slice(from);
   }

@@ -1,3 +1,4 @@
+import type { EventHistory } from '../agent-network/history.js';
 import type { ConversationEntry, ConversationState } from '../chat/conversation.js';
 import type { SegmentedFoldCompact } from '../context/fold-compaction.js';
 import type { OpenInbox } from '../inbox.js';
@@ -16,9 +17,10 @@ export type Draft = {
   readonly message: Promise<ModelAssistantMessage>;
 };
 
-type LoopEvent = {
+export type LoopEvent = {
   readonly name: string;
   readonly meta: Trigger & { readonly contextId: string };
+  readonly payload: unknown;
 };
 
 /** What the runtime gives an invocation of the loop: its side of `.logic()`. */
@@ -30,6 +32,7 @@ export type LoopRun = {
   readonly conversation: (() => Promise<ConversationState>) & {
     readonly compact: SegmentedFoldCompact<ConversationEntry, string>;
   };
+  readonly history: Pick<EventHistory, 'context'>;
   readonly tools: Pick<AgentToolCollection, 'with'>;
   readonly layers: unknown;
   readonly principal: Principal | undefined;

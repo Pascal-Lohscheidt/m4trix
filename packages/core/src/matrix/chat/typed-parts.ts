@@ -26,11 +26,12 @@ export function inputOf<TInput>(
 /** The result of a tool call on a page, typed (see `outputOf`). */
 export function toolOutputOf<TOutput>(
   tool: { readonly schema: ToolSchema<unknown, TOutput> },
-  part: Pick<ChatToolPart, 'toolName' | 'state' | 'output'>,
+  part: Pick<ChatToolPart, 'toolName' | 'state' | 'background' | 'output'>,
 ): TOutput | undefined {
   const { name, output } = tool.schema;
+  const { toolName, state, background = 'done' } = part;
   // The output of a call that failed says why: for some tools that would pass for a result.
-  if (part.toolName !== name || part.state !== 'done') return undefined;
+  if (toolName !== name || state !== 'done' || background !== 'done') return undefined;
   const decoded = decodeWire(output, part.output);
   return Result.isSuccess(decoded) ? (decoded.success as TOutput) : undefined;
 }

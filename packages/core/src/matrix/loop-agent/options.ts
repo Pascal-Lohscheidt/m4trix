@@ -8,6 +8,7 @@ import type { RetryOptions } from '../model/retry.js';
 import type { Principal } from '../principal.js';
 import type { AnyToolDefinition, ToolDeps, ToolSchema } from '../tool.js';
 import type { ToolSource } from '../tool-source.js';
+import type { BackgroundTools } from './background.js';
 
 export type AnyLayer = DependencyLayerDef<string, unknown, S.Constraint>;
 type MaybePromise<T> = T | Promise<T>;
@@ -208,6 +209,8 @@ export type LoopConfig = Settings<never, S.Constraint> & {
     | ((ctx: LoopAgentContext<never>) => MaybePromise<LoopAgentTools>);
   /** It works on a task of another agent, so there is nobody who could approve a call. */
   readonly isSubAgent: boolean;
+  /** Those whose calls begin a task, and do not wait for it. */
+  readonly background: BackgroundTools;
   /** The tool the model answers with, when `output` is set. */
   readonly answerTool: AnyToolDefinition | undefined;
 };

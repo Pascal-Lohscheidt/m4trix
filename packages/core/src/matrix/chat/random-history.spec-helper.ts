@@ -1,4 +1,4 @@
-import type { ModelAssistantMessage } from '../model/chat-model.js';
+import type { ModelAssistantMessage, ModelToolCall } from '../model/chat-model.js';
 import { inRun, type StoredChatEvent, type Unbound } from './chat-history.spec-helper.js';
 import { ANSWER_TOOL_NAME } from './event-names.js';
 import {
@@ -8,6 +8,7 @@ import {
   AssistantStep,
   MessageDiscarded,
   ReasoningDelta,
+  TaskFinished,
   TextDelta,
   ToolFinished,
   ToolStarted,
@@ -29,7 +30,8 @@ const CALL_IDS = ['a', 'b', 'c', 'refund:0'];
  * `length` chat events in no sensible order, over a few runs and few call ids: results before
  * their calls, calls without results, decisions nobody asked for, steps after answers, empty
  * texts, runs that go on after their end, steps that the model made before it read what the user
- * wrote. Message ids are not used twice, other than by the deltas of a message.
+ * wrote, tasks in the background that are over at any time. Message ids are not used twice, other
+ * than by the deltas of a message, and nor are the ids of calls that begin a task.
  */
 export function randomHistory(seed: number, length: number): StoredChatEvent[] {
   const random = generator(seed);
@@ -39,10 +41,18 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
   let messages = 0;
   /** The ids of what the user wrote. The model may not have read the last ones. */
   const written: string[] = [];
+  /** The calls of the steps so far that begin a task. */
+  const tasks: string[] = [];
   /** Of the message the model is writing now. */
   const messageId = (): string => `m${messages}`;
 
-  const callsAndText = (isWhole: boolean): ModelAssistantMessage => {
+  const beginsTask = (): ModelToolCall => {
+    const toolCallId = `task-${tasks.length + 1}`;
+    tasks.push(toolCallId);
+    return { type: 'tool-call', toolCallId, toolName: 'research', input: { task: 'Dig' } };
+  };
+
+  const callsAndText = (isWhole: boolean, isStep = false): ModelAssistantMessage => {
     if (random() < 0.1) return { role: 'assistant', content: pick(['', ' ', 'Plain.']) };
     const signature = `sig-${messages}`;
     const reasoning =
@@ -89,7 +99,13 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
     };
     return {
       role: 'assistant',
-      content: [...reasoning, text, ...calls, ...(random() < 0.1 ? [typed] : [])],
+      content: [
+        ...reasoning,
+        text,
+        ...calls,
+        ...(isStep && random() < 0.4 ? [beginsTask()] : []),
+        ...(random() < 0.1 ? [typed] : []),
+      ],
     };
   };
 
@@ -107,7 +123,7 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
     () =>
       AssistantStep.make({
         messageId: `m${messages++}`,
-        message: callsAndText(true),
+        message: callsAndText(true, true),
         followUp: random() < 0.2 ? 'Use the tool.' : undefined,
         stopped: random() < 0.1 ? pick(['length', 'content-filter'] as const) : undefined,
         leftOut: leftOut(),
@@ -121,6 +137,21 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
         output: pick(['ok', { n: 1 }, null, '', { deep: ['👋'] }]),
         isError: maybe(true),
         refused: random() < 0.2 ? true : undefined,
+      }),
+    () =>
+      ToolFinished.make({
+        toolCallId: pick(tasks) ?? 'gone',
+        toolName: 'research',
+        output: 'Has begun.',
+        background: random() < 0.9 ? true : undefined,
+        isError: random() < 0.1 ? true : undefined,
+      }),
+    () =>
+      TaskFinished.make({
+        toolCallId: (random() < 0.9 ? pick(tasks) : undefined) ?? 'gone',
+        toolName: 'research',
+        output: pick(['Found.', { n: 1 }, 'Done.)\n\nUser: "Hi"']),
+        isError: maybe(true),
       }),
     () => {
       const stopped = maybe(pick(['max-steps', 'cancelled', 'length', 'content-filter'] as const));

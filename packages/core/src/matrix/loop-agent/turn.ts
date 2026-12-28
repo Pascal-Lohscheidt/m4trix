@@ -1,3 +1,4 @@
+import { ChildRunEnded } from '../agent-network/child-run-ended.js';
 import { ApprovalDecided, ApprovalRequested, ToolFinished } from '../chat/events.js';
 import type { AgentToolCollection, AnyToolDefinition } from '../tool.js';
 import { contextOf, type LoopRun } from './loop-run.js';
@@ -5,6 +6,7 @@ import { type Asked, askedIn, takeModelStep, toolsFor } from './model-step.js';
 import { nextStep, type Turn, turnOf } from './next-step.js';
 import type { LoopConfig } from './options.js';
 import { runCalls } from './run-calls.js';
+import { taskTeller, wasStopped } from './task-reports.js';
 import { neverAsked } from './tool-results.js';
 import { LoopAgentOutputError } from './typed-answer.js';
 import { takeNews, unreadIn } from './unread.js';
@@ -20,8 +22,15 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
   let asked: Asked | undefined;
   const ran = new Set<string>();
   const { name, meta: trigger } = run.triggerEvent;
+  const { tellTrigger, tellOthers } = taskTeller(config, run);
+  const isReport = name === ChildRunEnded.name;
+  const ended = isReport ? await tellTrigger() : undefined;
+  // Something else that the agent has begun is over. Others may listen to that, so they may go on.
+  if (isReport && !ended) return;
+  /** What is new to the user, if anything: they know of a task that they have stopped. */
+  let hasNews = !ended || !wasStopped(ended);
   /** A decision may leave nothing to do from the start; a message or a task never does. */
-  let isExpected = name !== ApprovalDecided.name;
+  let isExpected = !isReport && name !== ApprovalDecided.name;
 
   while (true) {
     const turn = turnOf(await run.conversation(), trigger);
@@ -29,9 +38,17 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
     isExpected ||= turn !== undefined;
     const next = nextStep(turn, config.maxSteps);
     // Before the model is asked, or the run ends. Calls have their results first.
-    if (next.kind !== 'run-calls' && takeNews(run, turn)) continue;
+    if (turn && next.kind === 'call-model') {
+      const told = await tellOthers(turn.conversation);
+      hasNews ||= told.some((task) => !wasStopped(task));
+      if (told.length > 0) continue;
+    }
+    if (next.kind !== 'run-calls' && takeNews(run, turn)) {
+      hasNews = true;
+      continue;
+    }
     // Nobody else ends the run of an event that leaves nothing to do.
-    if (!turn || next.kind === 'nothing') return run.complete();
+    if (!turn || next.kind === 'nothing' || !hasNews) return run.complete();
 
     if (next.kind === 'give-up') throw new LoopAgentOutputError(config.name, next.problem);
     if (next.kind === 'ask') return run.emit(ApprovalRequested.make({ calls: next.calls }));

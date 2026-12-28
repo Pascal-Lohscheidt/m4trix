@@ -6,6 +6,7 @@ import {
   ApprovalRequested,
   AssistantMessage,
   AssistantStep,
+  TaskFinished,
   ToolFinished,
   UserMessage,
 } from '../chat/events.js';
@@ -32,7 +33,11 @@ const answer = (messageId: string, text: string) =>
 
 const outputsOf = ({ segments }: Pick<ConversationState, 'segments'>): unknown[] =>
   segments.flatMap(({ data }) =>
-    data.kind === 'step' ? data.results.map(({ output }) => output) : [],
+    data.kind === 'step'
+      ? data.results.map(({ output }) => output)
+      : data.kind === 'task'
+        ? [data.output]
+        : [],
   );
 const ids = (segments: ConversationState['segments'] = []) => segments.map(({ id }) => id);
 
@@ -137,6 +142,18 @@ describe('withCappedOutputs', () => {
     // An agent of your own may have stored a result without an output.
     const nothing = conversationOf(historyOf(inRun('r1', user('Hi'), ...step('a', undefined))));
     expect(withCappedOutputs(nothing, 100)).toEqual(nothing);
+  });
+
+  test('gives what came of a task in the background as much as one output', () => {
+    const over = (toolCallId: string, output: unknown) =>
+      inRun(toolCallId, TaskFinished.make({ toolCallId, toolName: 'refund', output }));
+    const conversation = conversationOf(
+      historyOf(over('a', 'x'.repeat(500)), over('b', { found: 2 })),
+    );
+    expect(outputsOf(withCappedOutputs(conversation, 100))).toEqual([
+      `${'x'.repeat(100)}\n[The first 100 of 500 characters. The rest was left out.]`,
+      { found: 2 },
+    ]);
   });
 
   test('gives all outputs of a step half of it, and cuts JSON as text', () => {

@@ -30,6 +30,9 @@ export type StrictModel = ScriptedModel & {
  *   in Anthropic's documentation). Any older ones may be missing, but none in between.
  * - `needs` (Claude with `thinking: { type: 'enabled' }`, such as Haiku 4.5): the results of tool
  *   calls may only come after what it thought before it called them.
+ *
+ * No provider knows what a user has written. This does: a note of the app about a task has to be a
+ * text of its own that says so (`misleadingNotes`).
  */
 export function strictModel(
   script: ModelScript,
@@ -46,6 +49,7 @@ export function strictModel(
       const { valid, lost } = checkThoughts(request);
       const broken = [
         ...brokenRules(messages),
+        ...misleadingNotes(messages),
         ...(thoughts === 'checks' && lost > 0
           ? [`${lost} thinking blocks are bound to a different conversation`]
           : []),
@@ -64,6 +68,34 @@ export function strictModel(
       yield* model.stream(request, options);
     },
   };
+}
+
+/** The one form of a note about a task, all in one line: what came of the task is JSON. */
+const NOTE =
+  /^\(A note of the app, not a message of the user\. A task that you gave to "[\w-]+" is over\. As JSON: (\{.*\})\)$/;
+
+/** What came of the tasks that the notes in a request are about, in their order. */
+export const notesIn = (messages: ReadonlyArray<ModelMessage>): ReadonlyArray<TaskNote> =>
+  messages.flatMap(({ role, content }) => {
+    if (role !== 'user') return [];
+    const texts = typeof content === 'string' ? [content] : content.map(textIn);
+    return texts.flatMap((text) => {
+      const [, json] = NOTE.exec(text) ?? [];
+      return json === undefined ? [] : [JSON.parse(json) as TaskNote];
+    });
+  });
+type TaskNote = { readonly task?: string; readonly result?: unknown; readonly error?: unknown };
+
+const textIn = (part: { readonly type: string; readonly text?: string }): string => part.text ?? '';
+
+/** Texts that have something of a note in them, but are not one: the model takes them for others. */
+function misleadingNotes(messages: ReadonlyArray<ModelMessage>): string[] {
+  return messages.flatMap(({ role, content }, index) => {
+    if (role !== 'user') return [];
+    const texts = typeof content === 'string' ? [content] : content.map(textIn);
+    const isMisleading = texts.some((text) => text.includes('note of the app') && !NOTE.test(text));
+    return isMisleading ? [`message ${index} (user): a note that may pass for the user`] : [];
+  });
 }
 
 type Signed = { readonly signature: number } | undefined;

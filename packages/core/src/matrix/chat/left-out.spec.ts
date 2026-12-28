@@ -60,6 +60,7 @@ const textsOf = (state: ConversationState | undefined) =>
     if (data.kind === 'user') {
       return [data.text, ...(data.files ?? []).map(({ filename }) => `<${filename}>`)].join(' ');
     }
+    if (data.kind === 'task') return `<task ${data.toolCallId}>`;
     const { content } = data.message;
     if (typeof content === 'string') return content;
     return content

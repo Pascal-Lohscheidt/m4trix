@@ -99,7 +99,7 @@ export type ChatToolPart = {
   readonly input: unknown;
   /**
    * - `running`: no result yet.
-   * - `done`: `output` is the result.
+   * - `done`: `output` is the result, unless the call has only begun a task: see `background`.
    * - `failed`: `output` says why, as the model is told.
    * - `awaiting-approval`: show `input` and `reason`, answer with an `ApprovalDecided`.
    * - `approved`: allowed, but it only runs once all others of its step are decided.
@@ -115,6 +115,16 @@ export type ChatToolPart = {
     | 'refused'
     | 'interrupted';
   readonly output?: unknown;
+  /**
+   * The call has begun a task in the background, and the turn went on without it (see
+   * `subAgentTool`). The `state` is `done` from then on; how the task goes is here:
+   *
+   * - `running`: there is no `output` yet. After a reload this can also be a task that nobody works
+   *   on any more, because the process ended with it.
+   * - `done`: `output` is the result.
+   * - `failed`: `output` says why, as the model is told. Also when it was stopped.
+   */
+  readonly background?: 'running' | 'done' | 'failed';
   /** What the user decided. It stays once the call has run. */
   readonly approved?: boolean;
   /** Why it needs an approval; once refused, the reason the user gave. */

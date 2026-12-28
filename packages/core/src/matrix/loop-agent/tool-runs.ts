@@ -3,8 +3,9 @@ import type { ConversationStep } from '../chat/conversation.js';
 import { inputOf } from '../chat/typed-parts.js';
 import { decodeWire } from '../json-codec.js';
 import type { BoundTool, ToolSchema } from '../tool.js';
-import { describeCause } from '../tool-errors.js';
+import { describeCause, type ToolModelResult } from '../tool-errors.js';
 import { cannotAsk, innerCallsOf, type RunInnerTool } from '../tool-sources/inner-tools.js';
+import { beginnerOf } from './background.js';
 import type { LoopAgentContext, LoopConfig, LoopToolCall, LoopToolResult } from './options.js';
 import { changedResult, nobodyToAsk, refused, resultOf } from './tool-results.js';
 
@@ -58,14 +59,29 @@ export async function planRun(
   return { kind: 'ask', approval };
 }
 
-/** Runs a call that may run. Gives the result as the model gets it. */
+/** What a call came to. With `background` it has only begun a task: the result of that comes later. */
+type CallResult = LoopToolResult & { readonly background?: true };
+
+/**
+ * Runs a call that may run. Gives the result as the model gets it. `codeSignal` is for a call from
+ * code: it ends with that, and the code gets the result of a task, not that it has begun.
+ */
 export async function runTool(
   config: LoopConfig,
   ctx: LoopAgentContext<never>,
   run: ToolRun,
-  signal?: AbortSignal,
-): Promise<LoopToolResult> {
+  codeSignal?: AbortSignal,
+): Promise<CallResult> {
   const { toolCallId, tool, input } = run;
+  // Whoever has to approve it did, or the tool said that nobody has to.
+  const options = { toolCallId, signal: codeSignal, approved: true };
+  const beginner = codeSignal ? undefined : beginnerOf(tool, config.background, ctx.contextId);
+  if (beginner) {
+    const begun = await beginner.executeForModel(input, options);
+    return begun.ok
+      ? { output: begun.output, background: true }
+      : finishedCall(config, ctx, run, begun);
+  }
   /** What hooks threw about calls from code. It fails the run, also when the code caught it. */
   const failures: unknown[] = [];
   const runFromCode: RunInnerTool = async (innerTool, innerInput, options) => {
@@ -81,14 +97,26 @@ export async function runTool(
     return result.output;
   };
   const running = innerCallsOf(tool)?.runWith(runFromCode) ?? tool;
-  // Whoever has to approve it did, or the tool said that nobody has to.
-  const result = await running.executeForModel(input, { toolCallId, signal, approved: true });
+  const result = await running.executeForModel(input, options);
   if (failures.length > 0) throw failures[0];
+  return finishedCall(config, ctx, run, result);
+}
 
+/** A call that hooks are asked about. */
+type HookedCall = Omit<ToolRun, 'tool'> & { readonly tool: Pick<BoundTool, 'schema'> };
+
+/** What a tool returned, as the model gets it. */
+export async function finishedCall(
+  config: LoopConfig,
+  ctx: LoopAgentContext<never>,
+  call: HookedCall,
+  result: ToolModelResult<unknown>,
+): Promise<LoopToolResult> {
+  const { tool } = call;
   const stored = resultOf(tool.schema, result);
   const outputOf = ({ schema }: { readonly schema: ToolSchema }) =>
     result.ok && schema.name === tool.schema.name ? (result.output as never) : undefined;
-  const changed = await config.afterTool?.({ ...hookCall(run), outputOf }, stored, ctx);
+  const changed = await config.afterTool?.({ ...hookCall(call), outputOf }, stored, ctx);
   return changed ? changedResult(changed) : stored;
 }
 
@@ -107,7 +135,7 @@ async function runUnasked(
 const isValid = ({ input: schema }: ToolSchema, input: unknown): boolean =>
   Result.isSuccess(decodeWire(schema, input));
 
-const hookCall = ({ toolCallId, tool, input }: ToolRun): LoopToolCall => ({
+const hookCall = ({ toolCallId, tool, input }: HookedCall): LoopToolCall => ({
   toolCallId,
   toolName: tool.schema.name,
   input,
