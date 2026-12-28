@@ -52,6 +52,7 @@ export async function RunPlayer({
       channels: event.channels,
       by: event.by,
       line: event.line,
+      child: event.child !== undefined,
       caption: run.walkthrough[i],
       payloadHtml: await highlight(JSON.stringify(event.payload, null, 2) ?? 'undefined', 'json'),
     })),

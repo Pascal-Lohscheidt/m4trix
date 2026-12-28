@@ -67,7 +67,14 @@ export interface DocsRunEvent {
   line: number | null;
   /**
    * Set on a reply: the agent that published the request with `ask` and receives this
-   * event as its answer (matched by `meta.correlationId`, not by subscription).
+   * event as its answer (matched by `meta.correlationId`, not by subscription). On
+   * `m4trix:child.ended` the agent whose `run` waited for it, on `m4trix:agent.error` the one whose
+   * `ask` fails with it.
    */
   replyTo?: string;
+  /**
+   * Set on an event of a run that an agent began in this one (`run`, `start`): 1 for the first of
+   * these runs, 2 for the second.
+   */
+  child?: number;
 }

@@ -1244,6 +1244,19 @@
   .docs-run-dot[data-state="current"]::before {
     background: var(--accent);
   }
+  /* Steps of a child run: a line under them, joined over the gaps. */
+  .docs-run-dot[data-child]::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 4px;
+    height: 1px;
+    background: var(--text-3);
+  }
+  .docs-run-dot[data-child] + .docs-run-dot[data-child]::after {
+    left: -5px;
+  }
   .docs-run-count {
     font-family: var(--font-jetbrains-mono), ui-monospace, monospace;
     font-size: 12px;

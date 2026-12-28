@@ -540,7 +540,7 @@ export function layoutRun(run: DocsRun): RunLayout {
         enter: rest.map((p) => path('enter', [p])),
         branches: rest.map(() => []),
         rest,
-        agents: [],
+        agents: [...event.deliveredTo, ...(event.replyTo ? [event.replyTo] : [])],
         ports: lanes.flatMap((c) =>
           ports.filter((p) => p.channel === c && p.id !== 'expose').map((p) => p.id),
         ),

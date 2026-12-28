@@ -24,6 +24,8 @@ export interface PlayerStep {
   by: string | null;
   /** Line in the snippet file that published the event. */
   line: number | null;
+  /** The event is one of a run begun in this one. */
+  child: boolean;
   /** `walkthrough[i]`: Markdown with backticked names. */
   caption: string;
   /** Highlighted JSON of the payload. */
@@ -466,9 +468,10 @@ export function RunPlayerClient({
                   type="button"
                   className="docs-run-dot"
                   data-state={i < view.step ? 'past' : i === view.step ? 'current' : undefined}
+                  data-child={s.child || undefined}
                   aria-current={i === view.step ? 'step' : undefined}
-                  aria-label={`Step ${i + 1}: ${s.name}`}
-                  title={`${i + 1}. ${s.name}`}
+                  aria-label={`Step ${i + 1}: ${s.name}${s.child ? ', in a child run' : ''}`}
+                  title={`${i + 1}. ${s.name}${s.child ? ' (child run)' : ''}`}
                   onClick={() => {
                     setMode('paused');
                     go(i, true);

@@ -115,7 +115,10 @@ export interface DocsRun {
     payload: unknown;
     deliveredTo: string[]; // agents invoked with this event, in invocation order
     line: number | null; // 1-based line in the snippet file that creates it (emit call or scenario)
-    replyTo?: string; // set on a reply to an `ask`: the waiting agent that receives it
+    // Set on a reply: the agent that receives it, waiting in `ask` (also on the
+    // `m4trix:agent.error` its `ask` fails with) or in `run` (on `m4trix:child.ended`).
+    replyTo?: string;
+    child?: number; // set on an event of a run begun in this one: 1 for the first such run
   }>;
   end: { name: string }; // e.g. 'm4trix:run.completed'
   /** One Markdown sentence per event, names in backticks. Generated, not hand-written. */
@@ -125,6 +128,11 @@ export interface DocsRun {
 
 `events` includes the run's own `m4trix:*` lifecycle events only if they are published on a
 channel; `end` always carries how the run ended.
+
+Runs that an agent begins in the run (`run`, `start`) are recorded with it, in the one list, in
+the order their events were published. Ids the runtime makes up are replaced in payloads
+(`child-run-1`, `child-context-1`, `event-4`). In the player, a line under the steps of a child
+run shows where it begins and ends.
 
 ## Shared visuals (`docs-visual-gen/src/lib`)
 

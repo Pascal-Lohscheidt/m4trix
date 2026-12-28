@@ -24,7 +24,11 @@
  * `AgentNetwork.dependsOn(...).setup` both go through) to add its own `networkTracer` and `logger`
  * setup options, exactly as if the snippet had passed them, then restores it. The tracer sees every
  * event with its `meta.agent`, but not whether it was published with `ask`, so the recorder also
- * wraps the `ask` the runtime hands each registered agent's `invoke`.
+ * wraps the `ask` the runtime hands each registered agent's `invoke`, and the `run` and `start`
+ * that begin other runs.
+ *
+ * Runs begun in the run are recorded with it: one list of events in the order they were published,
+ * with `child` on those of such a run.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -48,7 +52,11 @@ const RUNS = join(WEBSITE, 'content/runs');
 const BIOME = join(WEBSITE, '../node_modules/.bin/biome');
 const CHECK = process.argv.includes('--check');
 const RUN_TIMEOUT = '10 seconds';
+const RUN_ID = 'docs-run';
 const RUN_COMPLETED = 'm4trix:run.completed';
+const AGENT_ERROR = 'm4trix:agent.error';
+const CHILD_STARTED = 'm4trix:child.started';
+const CHILD_ENDED = 'm4trix:child.ended';
 const RESERVED_PREFIX = 'm4trix:';
 
 /* ─── One module graph ───────────────────────────────────────────────── */
@@ -68,6 +76,7 @@ const core = require(coreFile) as typeof CoreModule;
 
 type RawEvent = {
   eventId: string;
+  runId: string;
   name: string;
   channels: string[];
   /** Agent name (`meta.agent`); `null` for the scenario and the runtime. */
@@ -81,15 +90,25 @@ type RawEvent = {
   deliveries: string[];
 };
 
-/** An `ask` whose request is not published yet. */
-type PendingAsk = { agent: string; cause: string | undefined; name: string };
+/** A call of `ask`, `run` or `start` by `agent`, while it handles the event `cause`. */
+type Call = {
+  how: 'ask' | 'run' | 'start';
+  agent: string;
+  cause: string | undefined;
+  /** Name of the event it is called with. */
+  name: string;
+  /** What it published: the request of an `ask`, the `m4trix:child.started` of the others. */
+  event?: RawEvent;
+};
 
 type Recorder = {
   tracer: NetworkTracer;
   logger: NetworkLogger;
   messages: string[];
   events: RawEvent[];
-  pending: PendingAsk[];
+  calls: Call[];
+  /** Asks that rejected because `by` failed, in that order. */
+  failedAsks: Array<{ call: Call; by: string }>;
 };
 
 function createRecorder(): Recorder {
@@ -98,7 +117,8 @@ function createRecorder(): Recorder {
     logger: undefined as unknown as NetworkLogger,
     messages: [],
     events: [],
-    pending: [],
+    calls: [],
+    failedAsks: [],
   };
   const byEventId = new Map<string, RawEvent>();
   const log = (message: string, data?: unknown) => {
@@ -117,6 +137,7 @@ function createRecorder(): Recorder {
       }
       const event: RawEvent = {
         eventId,
+        runId: meta.runId,
         name,
         channels: [channel],
         by: meta.agent ?? null,
@@ -126,12 +147,18 @@ function createRecorder(): Recorder {
         payload,
         deliveries: [],
       };
-      const asked = recorder.pending.findIndex(
-        (ask) => ask.agent === meta.agent && ask.cause === meta.causationId && ask.name === name,
+      const begun = name === CHILD_STARTED ? (payload as { agent: string; event: string }) : null;
+      const call = recorder.calls.find(
+        (it) =>
+          !it.event &&
+          (it.how === 'ask') === !begun &&
+          it.agent === (begun ? begun.agent : meta.agent) &&
+          it.cause === meta.causationId &&
+          it.name === (begun ? begun.event : name),
       );
-      if (asked >= 0) {
-        event.awaits = true;
-        recorder.pending.splice(asked, 1);
+      if (call) {
+        call.event = event;
+        event.awaits = call.how === 'ask';
       }
       recorder.events.push(event);
       byEventId.set(eventId, event);
@@ -146,22 +173,39 @@ function createRecorder(): Recorder {
   return recorder;
 }
 
-/** Wraps the `ask` the runtime hands `agent`, so the recorder knows which events wait for a reply. */
-function noteAsks(agent: AnyAgent, recorder: Recorder): () => void {
+/**
+ * Wraps the `ask`, `run` and `start` the runtime hands `agent`, so the recorder knows which events
+ * wait for a reply, and who waits for the end of a run.
+ */
+function noteCalls(agent: AnyAgent, recorder: Recorder): () => void {
   const target = agent as Omit<AnyAgent, 'invoke'> & { invoke?: AnyAgent['invoke'] };
   const own = Object.hasOwn(target, 'invoke');
   const previous = agent.invoke;
   const invoke = previous.bind(agent);
   target.invoke = (options?: Record<string, unknown>) => {
-    const ask = options?.ask;
-    if (typeof ask !== 'function') return invoke(options);
-    const cause = (options?.triggerEvent as Envelope | undefined)?.meta.eventId;
+    if (!options) return invoke(options);
+    const cause = (options.triggerEvent as Envelope | undefined)?.meta.eventId;
+    const noted = (how: Call['how']) => {
+      const real = options[how];
+      if (typeof real !== 'function') return real;
+      return async (event: { name: string }, ...rest: unknown[]) => {
+        const call: Call = { how, agent: agent.getId(), cause, name: event.name };
+        recorder.calls.push(call);
+        try {
+          return await real(event, ...rest);
+        } catch (error) {
+          if (error instanceof core.AskFailedError) {
+            recorder.failedAsks.push({ call, by: error.agent });
+          }
+          throw error;
+        }
+      };
+    };
     return invoke({
       ...options,
-      ask: (event: { name: string }, ...rest: unknown[]) => {
-        recorder.pending.push({ agent: agent.getId(), cause, name: event.name });
-        return ask(event, ...rest);
-      },
+      ask: noted('ask'),
+      run: noted('run'),
+      start: noted('start'),
     });
   };
   return () => {
@@ -274,12 +318,15 @@ function lineIn(index: SourceIndex, name: string, pattern: RegExp): number | nul
   return span.from + text.slice(0, match.index).split('\n').length - 1;
 }
 
-/** The line of `emit(<Def>.make(` or `ask(<Def>.make(` (or of a literal event) in the agent's code. */
+/**
+ * The line of `emit(<Def>.make(`, or of `ask`, `run` or `start` (or of a literal event), in the
+ * agent's code.
+ */
 function emitLine(index: SourceIndex, agent: string, event: string): number | null {
   const defs = [...index.eventDefs].filter(([, name]) => name === event).map(([def]) => def);
   const literal = `\\{\\s*name\\s*:\\s*(['"\`])${escapeRegExp(event)}\\1`;
   const made = defs.length > 0 ? `|(?:${defs.map(escapeRegExp).join('|')})\\s*\\.\\s*make\\(` : '';
-  return lineIn(index, agent, new RegExp(`\\b(?:emit|ask)\\(\\s*(?:${literal}${made})`));
+  return lineIn(index, agent, new RegExp(`\\b(?:emit|ask|run|start)\\(\\s*(?:${literal}${made})`));
 }
 
 /* ─── Recording ──────────────────────────────────────────────────────── */
@@ -352,11 +399,11 @@ async function record(snippet: LoadedSnippet, recorder: Recorder): Promise<DocsR
   };
 
   // The run.
-  const restore = registrations.map((reg) => noteAsks(reg.agent, recorder));
+  const restore = registrations.map((reg) => noteCalls(reg.agent, recorder));
   const app = await network.start({ maxDuration: RUN_TIMEOUT });
   let outcome: RunOutcome;
   try {
-    const run = await app.start(scenario.start, { runId: 'docs-run', contextId: snippet.rel });
+    const run = await app.start(scenario.start, { runId: RUN_ID, contextId: snippet.rel });
     outcome = await run.outcome();
   } finally {
     await app.stop();
@@ -371,31 +418,62 @@ async function record(snippet: LoadedSnippet, recorder: Recorder): Promise<DocsR
     throw new Error(`The run ended with ${ended}: ${safeJson(outcome.payload)}`);
   }
 
+  // Runs begun in the run, in the order they began.
+  const children = new Map<string, { n: number; contextId: string }>();
+  for (const event of recorder.events) {
+    if (event.name !== CHILD_STARTED) continue;
+    const { runId, contextId } = event.payload as { runId: string; contextId: string };
+    children.set(runId, { n: children.size + 1, contextId });
+  }
+  /** The call of `run` or `start` whose run a `m4trix:child.ended` is about. */
+  const beginningOf = (ended: Pick<RawEvent, 'causationId'>): Call | undefined =>
+    recorder.calls.find((call) => call.event?.eventId === ended.causationId);
+
   // Events.
   const indexOf = new Map(recorder.events.map((event, i) => [event.eventId, i]));
+  /** Ids the runtime made up, by a name that is the same in every recording. */
+  const ids = new Map([
+    ...recorder.events.map((event, i) => [event.eventId, `event-${i + 1}`] as const),
+    ...[...children].flatMap(([runId, { n, contextId }]) => [
+      [runId, `child-run-${n}`] as const,
+      [contextId, `child-context-${n}`] as const,
+    ]),
+  ]);
+  const stable = (_key: string, value: unknown): unknown => {
+    if (typeof value === 'string') return ids.get(value) ?? value;
+    // The meta of an event in a payload (`result` of `m4trix:child.ended`): the time differs.
+    if (value !== null && typeof value === 'object' && 'eventId' in value) {
+      return { ...value, ts: undefined };
+    }
+    return value;
+  };
   const channelOrder = topology.channels.map((channel) => channel.name);
   /**
    * Who an event is delivered to, from the topology: the runtime enqueues it for every agent
    * subscribed to one of its channels that listens for it (once per agent), in registration
-   * order; runtime `m4trix:*` events go to no agent. Whether an agent gets to *handle* a delivery
+   * order. Runtime `m4trix:*` events go to no agent, but the end of a run begun with `start` to
+   * those that listen to it (`ChildRunEnded`). Whether an agent gets to *handle* a delivery
    * before a terminal event closes the run is timing, so it is not recorded; observed invocations
    * are only checked against this.
    */
-  const recipientsOf = (name: string, eventChannels: readonly string[]): string[] =>
-    name.startsWith('m4trix:')
-      ? []
-      : topology.agents
-          .filter(
-            (agent) =>
-              agent.subscribes.some((channel) => eventChannels.includes(channel)) &&
-              (agent.listensTo === null || agent.listensTo.includes(name)),
-          )
-          .map((agent) => agent.name);
+  const recipientsOf = ({ name, channels, ...event }: RawEvent): string[] => {
+    const isRuntime = name.startsWith(RESERVED_PREFIX);
+    if (isRuntime && !(name === CHILD_ENDED && beginningOf(event)?.how === 'start')) return [];
+    return topology.agents
+      .filter(
+        (agent) =>
+          agent.subscribes.some((channel) => channels.includes(channel)) &&
+          (agent.listensTo === null ? !isRuntime : agent.listensTo.includes(name)),
+      )
+      .map((agent) => agent.name);
+  };
   /**
    * The agent an event answers: the first event after an `ask`'s request that carries the
-   * request's correlation id and comes from another agent is the reply the requester receives.
+   * request's correlation id and comes from another agent is the reply the requester receives. An
+   * agent that fails answers too, and so does the end of a run for the `run` that waits for it.
    */
   const replyTo = new Map<number, string>();
+  const failedAsk = new Map<number, Call>();
   recorder.events.forEach((request, r) => {
     if (!request.awaits || request.by === null || request.correlationId === undefined) return;
     const reply = recorder.events.findIndex(
@@ -407,13 +485,35 @@ async function record(snippet: LoadedSnippet, recorder: Recorder): Promise<DocsR
     );
     if (reply >= 0) replyTo.set(reply, request.by);
   });
+  const failedAsks = [...recorder.failedAsks];
+  recorder.events.forEach((event, i) => {
+    if (event.name === CHILD_ENDED) {
+      const call = beginningOf(event);
+      if (call?.how === 'run') replyTo.set(i, call.agent);
+    }
+    if (event.name === AGENT_ERROR) {
+      const { agentId } = event.payload as { agentId: string };
+      const at = failedAsks.findIndex(
+        ({ call, by }) => by === agentId && call.event?.runId === event.runId,
+      );
+      const [failed] = at >= 0 ? failedAsks.splice(at, 1) : [];
+      if (!failed) return;
+      replyTo.set(i, failed.call.agent);
+      failedAsk.set(i, failed.call);
+    }
+  });
   const events: DocsRunEvent[] = recorder.events.map((raw, i) => {
     let cause = raw.causationId !== undefined ? (indexOf.get(raw.causationId) ?? null) : null;
-    const payload = jsonValue(raw.payload);
+    const request = failedAsk.get(i)?.event;
+    if (request) cause = indexOf.get(request.eventId) ?? null;
+    const payload = jsonValue(raw.payload, stable);
+    const child = children.get(raw.runId)?.n;
     // A terminal event ends the run: the run-end event is its consequence.
     const reason = payload as { reason?: unknown; event?: unknown } | null;
     if (cause === null && core.isRunEndEnvelope(raw) && reason?.reason === 'terminal-event') {
-      const terminal = recorder.events.slice(0, i).findLastIndex((e) => e.name === reason.event);
+      const terminal = recorder.events
+        .slice(0, i)
+        .findLastIndex((e) => e.name === reason.event && e.runId === raw.runId);
       cause = terminal >= 0 ? terminal : null;
     }
     const { by } = raw;
@@ -429,7 +529,7 @@ async function record(snippet: LoadedSnippet, recorder: Recorder): Promise<DocsR
       cause,
       payload,
       deliveredTo: (() => {
-        const recipients = recipientsOf(raw.name, raw.channels);
+        const recipients = recipientsOf(raw);
         const stray = raw.deliveries.filter((name) => !recipients.includes(name));
         if (stray.length > 0) {
           throw new Error(
@@ -440,6 +540,7 @@ async function record(snippet: LoadedSnippet, recorder: Recorder): Promise<DocsR
       })(),
       line,
       ...(replyTo.has(i) ? { replyTo: replyTo.get(i) } : {}),
+      ...(child !== undefined ? { child } : {}),
     };
   });
 
@@ -491,6 +592,11 @@ function walkthrough(
   events: DocsRunEvent[],
   deliveredOn: Array<Map<string, string | undefined>>,
 ): string[] {
+  const childCount = events.filter((event) => event.name === CHILD_STARTED).length;
+  const childRun = (n: number) => (childCount > 1 ? `child run ${n}` : 'the child run');
+  /** Which child run an event of the runtime tells about: they are numbered as they begin. */
+  const childOf = (i: number) =>
+    events.slice(0, i + 1).filter((event) => event.name === CHILD_STARTED).length;
   const agents = new Map(topology.agents.map((agent) => [agent.name, agent]));
   const channels = new Map(topology.channels.map((channel) => [channel.name, channel]));
   const described = new Set<string>();
@@ -505,6 +611,37 @@ function walkthrough(
       const everywhere =
         event.channels.length === topology.channels.length && event.channels.length > 1;
       const where = everywhere ? `on every channel (${on})` : `on ${on}`;
+      const waiting = event.replyTo ? code(event.replyTo) : undefined;
+      if (event.name === CHILD_STARTED) {
+        const { agent, event: start } = event.payload as { agent: string; event: string };
+        const how = events.some(
+          (later) => later.name === CHILD_ENDED && later.cause === i && later.replyTo,
+        )
+          ? 'run'
+          : 'start';
+        return `${code(agent)} calls ${code(how)} with ${code(start)}, and a run of its own begins: the runtime says so with ${code(event.name)} ${where}.`;
+      }
+      if (event.name === CHILD_ENDED) {
+        const { status, result } = event.payload as { status: string; result?: { name: string } };
+        const which = childRun(childOf(event.cause ?? i));
+        let sentence = `The runtime says with ${code(event.name)} ${where} that ${which} is over (${code(status)})`;
+        if (waiting) {
+          sentence += result
+            ? `; ${waiting}, waiting in ${code('run')}, gets the payload of ${code(result.name)}`
+            : `; ${waiting}, waiting in ${code('run')}, gets a ${code('RunEndedError')}`;
+        }
+        if (event.deliveredTo.length > 0) {
+          sentence += `; ${list(event.deliveredTo.map(code))} listens to it (${code('ChildRunEnded')}) and gets it, with ${result ? `${code(result.name)} as its ${code('result')}` : `no ${code('result')}`}`;
+        }
+        return `${sentence}.`;
+      }
+      if (event.name === AGENT_ERROR && waiting) {
+        const { agentId, trigger } = event.payload as { agentId: string; trigger: string };
+        return `${code(agentId)} throws while it handles ${code(trigger)}: ${waiting}, waiting in ${code('ask')}, gets an ${code('AskFailedError')}, the runtime publishes ${code(event.name)} ${where}, and the run goes on.`;
+      }
+      if (event.child !== undefined) {
+        return `The runtime publishes ${code(event.name)} ${where} to close ${childRun(event.child)}.`;
+      }
       const catchAlls = topology.agents
         .filter((a) => a.listensTo === null && a.subscribes.some((c) => event.channels.includes(c)))
         .map((a) => code(a.name));
@@ -521,6 +658,8 @@ function walkthrough(
     let sentence: string;
     if (event.by === null) {
       sentence = `${code(event.name)} is published on ${on} from outside the network`;
+    } else if (event.child !== undefined && previous?.name === CHILD_STARTED) {
+      sentence = `${childCount > 1 ? 'Child' : 'The child'} run${childCount > 1 ? ` ${event.child}` : ''} begins with ${code(event.name)} on ${on}`;
     } else if (previous?.replyTo === event.by) {
       sentence = `With that reply, ${code(event.by)} emits ${code(event.name)} on ${on}`;
     } else if (previous && previous.by === event.by && previous.cause === event.cause) {
@@ -599,7 +738,9 @@ function walkthrough(
     const ends = endsRun
       ? event.deliveredTo.length > 0
         ? `as a terminal event, ends the run, so ${list(event.deliveredTo.map(code))} may not get to handle it before the run closes`
-        : 'as a terminal event, ends the run'
+        : event.child !== undefined
+          ? `the event this run was begun ${code('until')}, ends it`
+          : 'as a terminal event, ends the run'
       : undefined;
     const through =
       proxied.length === 1 && event.channels.length === 1
@@ -632,7 +773,9 @@ function walkthrough(
       }
     }
 
-    return `${[sentence, ...clauses].join('; ')}.`;
+    const text = `${[sentence, ...clauses].join('; ')}.`;
+    if (event.child === undefined || previous?.name === CHILD_STARTED) return text;
+    return `In ${childRun(event.child)}, ${text.replace(/^In response/, 'in response').replace(/^With that/, 'with that')}`;
   });
 }
 
@@ -650,9 +793,9 @@ function safeJson(value: unknown): string {
   }
 }
 
-/** `value` as plain JSON (what the recording stores). */
-function jsonValue(value: unknown): unknown {
-  return value === undefined ? null : JSON.parse(JSON.stringify(value));
+/** `value` as plain JSON (what the recording stores), each part of it as `replace` makes it. */
+function jsonValue(value: unknown, replace: (key: string, value: unknown) => unknown): unknown {
+  return value === undefined ? null : JSON.parse(JSON.stringify(value, replace));
 }
 
 /**
