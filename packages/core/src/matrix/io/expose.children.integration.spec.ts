@@ -234,6 +234,28 @@ describe('streams of a run that begins runs', () => {
     });
   });
 
+  test.each([
+    false,
+    true,
+  ])('nor does a stream of the channel say more of them (children: %s)', async (children) => {
+    const { network, report } = createNetwork();
+    report.open();
+    const app = await network.start();
+    const seen: Seen[] = [];
+    const following = app.expose(registerSSEStream({ children })).createStream({}, reading(seen));
+    await app.run(Go.make({ topic: 'cats' }), { until: Done, contextId: 'chat' });
+    await app.stop();
+    await following;
+
+    expect(labelsOf(seen)).toEqual(
+      WHOLE_TREE.filter((label) => children || label.startsWith('go: ')),
+    );
+    const started = seen.find(({ event }) => event.name === childStarted)?.event.payload;
+    expect('contextId' in (started as object)).toBe(children);
+    // No run is what it is about, so there is none to go on with.
+    expect(seen.every(({ id }) => id === undefined)).toBe(true);
+  });
+
   test('do not mix with those of other runs of the app', async () => {
     const { network, report } = createNetwork();
     const api = await exposeOn('an app', network, { children: true });

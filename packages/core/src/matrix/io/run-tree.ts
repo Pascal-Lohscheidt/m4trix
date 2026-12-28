@@ -16,7 +16,10 @@ const isChildStarted = <E extends { readonly name: string }>(
 /** What a resumed stream sends before it goes on live. */
 export type Replay = {
   readonly events: StoredEvent[];
-  /** Ids of every stored event that was looked at, sent or not. */
+  /**
+   * Ids of every stored event that was looked at, sent or not. Those up to the position are among
+   * them: a store may have an event a while before it says so, and only then the run is told of it.
+   */
   readonly seen: ReadonlySet<string>;
   /** The event the stream resumes after. */
   readonly position: StoredEvent;
@@ -43,7 +46,8 @@ export async function readReplay(input: {
   if (!position) return undefined;
 
   const events: StoredEvent[] = [];
-  const seen = new Set<string>();
+  const upToPosition = stored.slice(0, at + 1);
+  const seen = new Set(upToPosition.flatMap(({ meta: { eventId } }) => eventId ?? []));
   const replay = async (run: ReadonlyArray<StoredEvent>): Promise<void> => {
     for (const event of run) {
       const id = event.meta.eventId;
@@ -58,7 +62,7 @@ export async function readReplay(input: {
   };
   if (children) {
     const goingOn = new Map<string, RunMeta>();
-    for (const event of stored.slice(0, at + 1)) {
+    for (const event of upToPosition) {
       if (isChildStarted(event)) goingOn.set(event.payload.runId, event.payload);
       if (event.name === RunLifecycleEvent.childEnded) {
         goingOn.delete((event.payload as RunMeta).runId);

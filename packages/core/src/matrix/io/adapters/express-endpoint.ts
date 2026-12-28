@@ -188,9 +188,9 @@ export const ExpressEndpoint = {
           try {
             const lastEventId = lastEventIdOf(req);
             const exposeReq = {
-              request: { signal: controller.signal } as Request,
               req,
               res,
+              signal: controller.signal,
               contextId: requestToContextId(req),
               runId: requestToRunId(req),
               ...(lastEventId !== undefined && { lastEventId }),

@@ -47,7 +47,10 @@ export type StartRunOptions = {
   until?: AwaitedEvents;
   /** The conversation the run belongs to: agents read its history. Default: a new one. */
   contextId?: string;
-  /** Default: a fresh id. Rejects with `RunIdInUseError` for the id of another run. */
+  /**
+   * Default: a fresh id. Rejects with `RunIdInUseError` for the id of another run. Like a `contextId`
+   * it has 1 to 255 characters.
+   */
   runId?: string;
   /** Who the run acts for (`ctx.principal`): its events and history are only theirs. */
   principal?: Principal;

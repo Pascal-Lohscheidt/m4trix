@@ -696,7 +696,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           return Effect.succeed(false);
         }
         const run = runs.record(runId);
-        const publishing = publishInto(run, targets, envelope, options);
+        const toRun = publishInto(run, targets, envelope, options);
+        const publishing = subscriberQueues.size > 0 ? internals.runStreams.sending(toRun) : toRun;
         // What its own agents publish counts from their emit on (see `enqueue`).
         return options.waitForRoom ? asWork(run, publishing) : publishing;
       });

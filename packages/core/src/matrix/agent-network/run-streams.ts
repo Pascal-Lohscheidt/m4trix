@@ -14,12 +14,14 @@ export type RunStreams = {
    * wait for it.
    */
   readonly awaitAbandoned: (runId: string, millis: number) => Effect.Effect<void>;
+  /** Publishes an event with `publishing`, so that who reads a channel gets it before the end. */
+  readonly sending: <A, E>(publishing: Effect.Effect<A, E>) => Effect.Effect<A, E>;
   /**
    * Says that the plane's runs are over, so nothing more will be published: for the streams that
    * read a channel, which no run's end ends.
    */
   readonly finish: () => void;
-  /** Succeeds once `finish` was called. */
+  /** Succeeds once `finish` was called and nothing is on its way any more (`sending`). */
   readonly finished: Effect.Effect<void>;
 };
 
@@ -30,6 +32,11 @@ export function createRunStreams(): RunStreams {
   let open = 0;
   const waiting = new Set<Deferred.Deferred<void>>();
   const finished = Deferred.makeUnsafe<void>();
+  let isFinishing = false;
+  let onTheirWay = 0;
+  const endReaders = (): void => {
+    if (isFinishing && onTheirWay === 0) Deferred.doneUnsafe(finished, Exit.void);
+  };
   /** How many streams each run has that has one. */
   const ofRun = new Map<string, number>();
   /** Who waits until a run has none, told whenever their number changes. */
@@ -81,8 +88,21 @@ export function createRunStreams(): RunStreams {
         watch();
         return Effect.sync(stop);
       }),
+    sending: (publishing) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          onTheirWay++;
+        }),
+        () => publishing,
+        () =>
+          Effect.sync(() => {
+            onTheirWay--;
+            endReaders();
+          }),
+      ),
     finish: () => {
-      Deferred.doneUnsafe(finished, Exit.void);
+      isFinishing = true;
+      endReaders();
     },
     finished: Deferred.await(finished),
   };

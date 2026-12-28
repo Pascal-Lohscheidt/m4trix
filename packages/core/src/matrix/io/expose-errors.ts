@@ -25,9 +25,9 @@ export type ExposeValidationErrorBody = {
  * Thrown (by `createStream`) when a request's payload is malformed JSON, is not declared as JSON or
  * does not match the trigger event's schema; when `Event.fromJson` throws in `onRequest`; when
  * `emitStartEvent` is given an event its schema rejects or a reserved `m4trix:` name (issue path
- * `name`); or when the run would go on with the conversation of a child run (path `contextId`).
- * Nothing ran: no run, no agent, no trace. `FetchEndpoint` and `ExpressEndpoint` answer it with a
- * 400 and `toJSON()` as the body; custom proxies can do the same.
+ * `name`); or when an id does not have 1 to 255 characters, or is that of the conversation of a child
+ * run (paths `runId`, `contextId`). Nothing ran: no run, no agent, no trace. `FetchEndpoint` and
+ * `ExpressEndpoint` answer it with a 400 and `toJSON()` as the body; custom proxies can do the same.
  */
 export class ExposeValidationError extends Error {
   readonly _tag = 'ExposeValidationError' as const;
@@ -124,14 +124,8 @@ export function refusalAnswer(
     : { status, text: JSON.stringify(error.toJSON()), isJson: true };
 }
 
-/** @internal What failed a request: why it was refused, also when user code (`onRequest`) let that through. */
+/** @internal What failed a request: why it was refused, if it was, whatever else went wrong. */
 export function requestErrorIn(cause: Cause.Cause<unknown>): unknown {
-  for (const reason of cause.reasons) {
-    const failure = Cause.squash(Cause.fromReasons([reason]));
-    if (isRefusal(failure)) return failure;
-    // What `onRequest` rejects with is the `cause` of an `UnknownError`.
-    const wrapped = (failure as { cause?: unknown } | null)?.cause;
-    if (isRefusal(wrapped)) return wrapped;
-  }
-  return Cause.squash(cause);
+  const failures = cause.reasons.map((reason) => Cause.squash(Cause.fromReasons([reason])));
+  return failures.find(isRefusal) ?? Cause.squash(cause);
 }

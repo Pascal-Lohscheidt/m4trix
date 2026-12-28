@@ -257,6 +257,7 @@ result = step.value;
 | --- | --- |
 | `NextEndpoint.from(api)` | `FetchEndpoint.from(api)`. The same options. It also works in Hono, Bun, Deno and Workers |
 | `NextEndpointOptions`, `NextGetHandler` | `FetchEndpointOptions`, `FetchHandler` |
+| `const stream = await api.createStream(req)` | `await api.createStream(req, async (stream) => { … })`: read it in there |
 
 `network.expose(registerSSEStream({ … }))` and `ExpressEndpoint` stay as they are, unless you pass a `plane`: see the next step.
 
@@ -346,6 +347,8 @@ The compiler does not find these. Go through the list once.
 - **`.concurrency(n)` counts over all requests** of the process. Before, each request had `n` of its own, so the same number now allows less. An agent that starts a run of its own network and waits for it should have no limit, or it can wait for itself.
 - **Runs that you publish to a plane have them too,** with the other limits of the network, and tracers see them begin and end.
 - **A run id is used once.** A request with the `runId` of another run gets a 409, whoever that belongs to. Before, it was a 403 for a run of somebody else.
+- **Ids have 1 to 255 characters.** A request with another `runId` or `contextId` gets a 400, and `app.start` rejects. So check those that your clients make up.
+- **A run begins with one event.** When `onRequest` calls `emitStartEvent` twice with the same `runId`, or without one, the second call throws. Before, both events went into one run. Put the second one in with `publish` of the handle, or give it a `runId` of its own.
 - **An `onRequest` that begins no run answers 204.** Before, the response stayed open. `emitStartEvent` throws once `onRequest` has returned: return the promise of what it waits for.
 - **A `POST` without `content-type: application/json`** gets a 400 that says so, also when no field of the event is required.
 - **`m4trix:run.cancelled` has two more reasons:** `requested` for a stop button, and `shutdown` when the network stops.
@@ -363,7 +366,7 @@ The compiler does not find these. Go through the list once.
 - **Clients no longer get the message of an error that an agent threw,** but `Something went wrong on the server`. The `name` and the `kind` are the same as before. For the old behaviour, pass `errorMessage: ({ message }) => message` to `registerSSEStream`; better, let only the errors through that are [meant for the user](../guides/error-handling-observability.md#what-the-client-sees).
 - **The `logger` gets the errors that no code of yours gets:** that of a run which a request or a `publish` began, and that of an agent the run goes on without. `error` has a third argument for them, with `runId`, `contextId`, `agentId` and `kind`. A logger that you wrote works as it is. See [Failures that are logged](../guides/observability.md#failures-that-are-logged).
 - **The texts of validation errors are different:** `Missing key` instead of `is missing`. Compare `path`, not `message`.
-- **Errors come as they were thrown.** `Effect.runPromise` no longer wraps them into a `FiberFailure`, so `instanceof` works.
+- **Errors come as they were thrown,** also those of `onRequest`, so `instanceof` works. Before, they were wrapped into a `FiberFailure` or an `UnknownException`.
 - **The id of an agent** in errors, traces and metrics is its name, not `agent-<uuid>`. Dashboards may need a new filter.
 - **A negative duration** is an error when the network is set up. Use `0`. So is `NaN`, also as the `timeout` of an `ask`.
 

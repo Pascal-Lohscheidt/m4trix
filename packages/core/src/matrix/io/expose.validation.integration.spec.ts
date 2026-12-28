@@ -361,7 +361,7 @@ describe('inbound payload validation', () => {
       const { api, triggers } = several();
 
       const error = await api
-        .createStream({ request: post(JSON.stringify({ question: 'q', limit: '1' })) })
+        .createStream({ request: post(JSON.stringify({ question: 'q', limit: '1' })) }, collect)
         .catch((e: unknown) => e);
 
       expect(error).toBeInstanceOf(ExposeValidationError);
@@ -375,7 +375,10 @@ describe('inbound payload validation', () => {
       const { api } = several();
 
       const error = await api
-        .createStream({ request: post(JSON.stringify({ name: 'other', payload: { n: 'x' } })) })
+        .createStream(
+          { request: post(JSON.stringify({ name: 'other', payload: { n: 'x' } })) },
+          collect,
+        )
         .catch((e: unknown) => e);
 
       expect((error as ExposeValidationError).issues).toEqual([
@@ -418,7 +421,9 @@ describe('inbound payload validation', () => {
     test('malformed JSON is a 400; nothing runs', async () => {
       const { api, triggers, tracerCalls } = fixture();
 
-      const error = await api.createStream({ request: get('{"question":') }).catch((e) => e);
+      const error = await api
+        .createStream({ request: get('{"question":') }, collect)
+        .catch((e) => e);
 
       expect(error).toBeInstanceOf(ExposeValidationError);
       expect((error as ExposeValidationError).issues).toEqual([
@@ -479,7 +484,7 @@ describe('inbound payload validation', () => {
     test('a GET without ?payload= has the empty payload', async () => {
       const { api } = fixture();
 
-      const error = await api.createStream({ request: get() }).catch((e) => e);
+      const error = await api.createStream({ request: get() }, collect).catch((e) => e);
 
       // `{}` is checked like any body: the trigger needs question and limit.
       expect((error as ExposeValidationError).issues.map((i) => i.path).sort()).toEqual([
@@ -636,7 +641,7 @@ describe('inbound payload validation', () => {
       });
 
       const error = await api
-        .createStream({ request: new Request('http://test/api') })
+        .createStream({ request: new Request('http://test/api') }, collect)
         .catch((e: unknown) => e);
 
       expect(error).toBeInstanceOf(ExposeValidationError);
@@ -665,7 +670,9 @@ describe('inbound payload validation', () => {
       const onRequest = vi.fn();
       const { api } = fixture({ onRequest });
 
-      const error = await api.createStream({ request: post('{') }).catch((e: unknown) => e);
+      const error = await api
+        .createStream({ request: post('{') }, collect)
+        .catch((e: unknown) => e);
 
       expect(error).toBeInstanceOf(ExposeValidationError);
       expect(onRequest).not.toHaveBeenCalled();
@@ -676,7 +683,7 @@ describe('inbound payload validation', () => {
     const { api } = fixture();
 
     const error = await api
-      .createStream({ request: post(JSON.stringify({ question: 'q' })) })
+      .createStream({ request: post(JSON.stringify({ question: 'q' })) }, collect)
       .catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(ExposeValidationError);

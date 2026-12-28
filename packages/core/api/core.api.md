@@ -1256,6 +1256,7 @@ export type ExposeRequest = {
     res?: unknown;
     contextId?: string;
     runId?: string;
+    signal?: AbortSignal;
     lastEventId?: string;
 };
 
@@ -2843,10 +2844,7 @@ export type StoredEvent<Name extends string = string, Payload = unknown> = {
 export type StoredEventOf<E extends EventDef$8> = E extends AgentNetworkEventDef<infer Name, infer Payload> ? StoredEvent<Name, JsonOf<Payload['Encoded']>> : never;
 
 // @public
-export type StreamFactory = {
-    (req: ExposeRequest): Promise<ExposedStream>;
-    <T>(req: ExposeRequest, consumer: (stream: ExposedStream) => Promise<T>): Promise<T>;
-};
+export type StreamFactory = <T>(req: ExposeRequest, consumer: (stream: ExposedStream) => Promise<T>) => Promise<T>;
 
 // @public
 export type SubAgentOptions<TLayer extends AnyLayer$1 = never, TTools extends LoopAgentTools = [], TOutput extends S.Constraint = never> = LoopAgentOptions<TLayer, TTools, TOutput> & {

@@ -2,7 +2,6 @@ import { Effect, Exit, Result, type Schema as S, Scope } from 'effect';
 import type { AgentNetwork } from '../agent-network/agent-network.js';
 import type { AgentNetworkEventDef, EventMeta } from '../agent-network/agent-network-event.js';
 import { type ConfiguredChannel, channelAcceptsEvent } from '../agent-network/channel.js';
-import { isChildContext } from '../agent-network/child-context.js';
 import type { Envelope, EventPlane } from '../agent-network/event-plane.js';
 import {
   createEventPlane,
@@ -63,7 +62,7 @@ import {
   type SseProxyHandle,
 } from './proxy-consumer.js';
 import { openChannel } from './read-channel.js';
-import { assertAskedFor, assertReadAsJson, extractPayload, ofChildRun } from './request-payload.js';
+import { assertAskedFor, assertReadAsJson, extractPayload, idIssues } from './request-payload.js';
 import { isEndOf, readReplay } from './run-tree.js';
 import type {
   AuthContext,
@@ -140,6 +139,14 @@ export async function readStartEvent(
   if (triggerEvents.length > 0) await assertReadAsJson(req);
   return startEventFromPayload(triggerEvents, payload);
 }
+
+/** Runs code of the app: what it throws or rejects with is what this fails with, as it is. */
+const runOwn = <A>(own: () => Promise<A>): Effect.Effect<A, unknown> =>
+  Effect.tryPromise({ try: own, catch: (error) => error });
+
+/** Aborted once the client of a request is gone. */
+const signalOf = ({ signal, request }: ExposeRequest): AbortSignal | undefined =>
+  signal ?? request?.signal;
 
 /** Has `onRequest` begin the runs of a request, which it can until it returns. */
 async function letBegin(
@@ -240,7 +247,7 @@ function createExposedStream(input: {
   live?: AsyncIterable<Envelope>;
   /** Makes the wire form of a live event, when the client takes it. */
   toWire?: (envelope: Envelope) => Envelope;
-  signal?: AbortSignal | null;
+  signal?: AbortSignal;
   runId?: string;
   replay?: readonly Envelope[];
   seen?: ReadonlySet<string>;
@@ -255,9 +262,11 @@ function createExposedStream(input: {
   const told = (envelope: Envelope): Envelope => tellClient(envelope, { errorMessage, children });
 
   return {
-    // A position is one in the run itself (see `sseEventId`).
-    idOf: (e) => (runId === undefined || e.meta.runId === runId ? input.idOf(e) : undefined),
-    ...(runId !== undefined && { runId }),
+    // A position is one in the run itself (see `sseEventId`): what reads a channel has none.
+    ...(runId !== undefined && {
+      runId,
+      idOf: (e: Envelope) => (e.meta.runId === runId ? input.idOf(e) : undefined),
+    }),
     ...(startId !== undefined && { startId }),
     errorMessage,
     async *[Symbol.asyncIterator](): AsyncIterableIterator<Envelope> {
@@ -403,7 +412,7 @@ export function createInteractiveStream<
 
   const createStream = async (
     req: ExposeRequest,
-    consumer?: (stream: ExposedStream) => Promise<unknown>,
+    consumer: (stream: ExposedStream) => Promise<unknown>,
   ): Promise<unknown> => {
     const position = req.lastEventId || lastEventIdOf(req.request);
     const readStart = once(async () => {
@@ -427,7 +436,7 @@ export function createInteractiveStream<
     const startEvent = startsRuns && !onRequest ? await readStart() : undefined;
     // What the start event was made of has been read.
     const payload = startEvent ? {} : await extractPayload(req);
-    const signal = req.request?.signal;
+    const signal = signalOf(req);
     /** Of a run whose start event names none. */
     const ids = {
       runId: req.runId ?? crypto.randomUUID(),
@@ -442,13 +451,18 @@ export function createInteractiveStream<
 
       const streaming = Effect.gen(function* () {
         const scope = yield* Effect.scope;
-        const consume = (stream: ExposedStream) =>
-          consumer ? Effect.tryPromise(() => consumer(stream)) : Effect.succeed(stream);
         let ofRun: Effect.Success<ReturnType<typeof streamOf>> | undefined;
         /** The runs go on for as long as `onRequest` does: it may have more for them. */
         const letGo: Array<() => void> = [];
         /** Begins a run, or throws; `at`: the place of the event's payload in the request. */
         const start = (event: UnboundEvent, meta: typeof ids, at: string): void => {
+          if (runs.some((run) => run.meta.runId === meta.runId)) {
+            throw new Error(
+              `emitStartEvent: this request has begun run "${meta.runId}" already, and a run begins ` +
+                'with one event. Give the second a runId of its own, or publish it into the run, with ' +
+                'publish(event, { meta: { runId, contextId } }) of what expose() returned',
+            );
+          }
           const run = starter.claim(checkStart(starter, event, meta, principal, at));
           runs.push(run);
           letGo.push(run.run.hold());
@@ -462,7 +476,7 @@ export function createInteractiveStream<
         };
         if (startEvent) start(startEvent, ids, startEvent.at);
         if (onRequest) {
-          yield* Effect.tryPromise(() =>
+          yield* runOwn(() =>
             letBegin(onRequest, {
               setRunId: (runId) => {
                 ids.runId = runId;
@@ -477,7 +491,7 @@ export function createInteractiveStream<
               payload,
             }),
           );
-          if (runs.length === 0) return yield* consume(NOTHING);
+          if (runs.length === 0) return yield* runOwn(() => consumer(NOTHING));
         }
         for (const release of letGo) release();
 
@@ -491,7 +505,9 @@ export function createInteractiveStream<
             live: yield* openChannel(plane, channel, {
               accepts: (envelope) =>
                 // The request's namespace: it only sees events of its own principal.
-                envelope.meta.principalId === principal?.id && isWanted(envelope),
+                envelope.meta.principalId === principal?.id &&
+                (children || envelope.meta.parentRunId === undefined) &&
+                isWanted(envelope),
               signal,
             }),
           }),
@@ -502,7 +518,7 @@ export function createInteractiveStream<
           children,
           startId: run && sseEventId(run.event.meta),
         });
-        return yield* consume(stream);
+        return yield* runOwn(() => consumer(stream));
       });
 
       /**
@@ -543,7 +559,8 @@ export function createInteractiveStream<
     at: string,
   ) => {
     const { limits, timeouts, tracer } = settings;
-    if (isChildContext(meta.contextId)) throw new ExposeValidationError([ofChildRun('contextId')]);
+    const issues = idIssues(meta);
+    if (issues.length > 0) throw new ExposeValidationError(issues);
     try {
       return starter.check({
         caller: 'expose',
@@ -568,7 +585,7 @@ export function createInteractiveStream<
     position: string,
     req: ExposeRequest,
     principal: Principal | undefined,
-    consumer?: (stream: ExposedStream) => Promise<unknown>,
+    consumer: (stream: ExposedStream) => Promise<unknown>,
   ): Promise<unknown> => {
     const target = parseSseEventId(position);
     if (!target) throw new ExposeRunNotFoundError();
@@ -626,13 +643,13 @@ export function createInteractiveStream<
         // The run goes on here: its live events follow, in their wire form like the replay.
         ...ofRun,
         seen: stored.seen,
-        signal: req.request?.signal,
+        signal: signalOf(req),
         runId,
         idOf: idOfOn(running?.plane ?? app?.plane),
         errorMessage,
         children,
       });
-      return consumer ? yield* Effect.tryPromise(() => consumer(stream)) : stream;
+      return yield* runOwn(() => consumer(stream));
     });
     return runRequest(program);
   };

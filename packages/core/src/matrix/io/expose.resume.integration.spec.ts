@@ -14,7 +14,7 @@ import { ExpressEndpoint, type ExpressRequest } from './adapters/express-endpoin
 import { FetchEndpoint } from './adapters/fetch-endpoint.js';
 import { ExposeRunNotFoundError, type ExposeRunNotFoundErrorBody } from './expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from './proxy-consumer.js';
-import type { AuthResult, ExposedStream, ExposeRequest } from './types.js';
+import type { AuthResult, ExposedStream, ExposeRequest, StreamFactory } from './types.js';
 
 /**
  * `setImmediate` is among them for Effect: its scheduler runs fibers on it, so that they run as the
@@ -482,6 +482,42 @@ describe('SSE resume (Last-Event-ID)', () => {
       ]);
     });
 
+    test('an event comes once to who comes back at it before its write has settled', async () => {
+      const [written, settled] = [gate(), gate()];
+      const inner = createInMemoryNetworkStore();
+      const store: AgentNetworkStore = {
+        ...inner,
+        append: async (key, event) => {
+          const result = await inner.append(key, event);
+          if (event.name !== 'progress' || (event.payload as { step: number }).step !== 2) {
+            return result;
+          }
+          written.open();
+          await settled.wait;
+          return result;
+        },
+      };
+      const { network, release } = resumeNetwork({ store });
+      const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
+      const first = reader();
+      const all = api.createStream({ request: post(), contextId: 'c' }, first.consume);
+      await written.wait;
+      const step2 = reader(() => true);
+      await api.createStream(resumeRequest(first.seen[0]?.id ?? ''), step2.consume);
+      expect(step2.seen).toMatchObject([{ payload: { step: 2 } }]);
+
+      const last = reader();
+      const resumed = api.createStream(resumeRequest(step2.seen[0]?.id ?? ''), last.consume);
+      settled.open();
+      release.open();
+      expect((await resumed).map(({ name }) => name)).toEqual([
+        'delta',
+        'answer',
+        RunLifecycleEvent.completed,
+      ]);
+      await all;
+    });
+
     test('the default reconnect window is 30 seconds', () => {
       expect(DEFAULT_RECONNECT_WINDOW).toBe('30 seconds');
       expectTypeOf<typeof DEFAULT_RECONNECT_WINDOW>().toEqualTypeOf<'30 seconds'>();
@@ -749,7 +785,9 @@ describe('SSE resume (Last-Event-ID)', () => {
         'a/b/c/d',
         '%E0%A4%A/r/x',
       ]) {
-        const error = await api.createStream(resumeRequest(id)).catch((e: unknown) => e);
+        const error = await api
+          .createStream(resumeRequest(id), reader().consume)
+          .catch((e: unknown) => e);
         expect(error).toBeInstanceOf(ExposeRunNotFoundError);
         expect((error as ExposeRunNotFoundError).status).toBe(404);
         expect((error as ExposeRunNotFoundError).toJSON()).toEqual({ error: 'run_not_found' });
@@ -778,7 +816,7 @@ describe('SSE resume (Last-Event-ID)', () => {
         throw failure;
       });
 
-      await expect(resumed).rejects.toMatchObject({ cause: failure });
+      await expect(resumed).rejects.toBe(failure);
     });
 
     test('a run with stored events but neither live here nor ended ends with run.failed (run-unavailable)', async () => {
@@ -818,9 +856,8 @@ describe('SSE resume (Last-Event-ID)', () => {
     const first = reader();
     await api.createStream({ request: post() }, first.consume);
 
-    // Without a consumer the stream itself is returned.
-    const stream = await api.createStream(resumeRequest(first.startId() ?? ''));
-    expect((await reader().consume(stream)).at(-1)).toMatchObject({
+    const seen = await api.createStream(resumeRequest(first.startId() ?? ''), reader().consume);
+    expect(seen.at(-1)).toMatchObject({
       name: RunLifecycleEvent.completed,
       payload: { reason: 'terminal-event' },
     });
@@ -905,6 +942,8 @@ describe('SSE resume (Last-Event-ID)', () => {
       ((envelope: Envelope) => string | undefined) | undefined
     >();
     expectTypeOf<ExposedStream['startId']>().toEqualTypeOf<string | undefined>();
+    // It lasts for as long as it is read, so who reads it has to be there.
+    expectTypeOf<Parameters<StreamFactory>['length']>().toEqualTypeOf<2>();
     expectTypeOf<ExposeRunNotFoundErrorBody>().toEqualTypeOf<{ readonly error: 'run_not_found' }>();
     expectTypeOf<SseProxyConsumerOptions['reconnectWindow']>().toEqualTypeOf<
       import('effect/Duration').Input | undefined

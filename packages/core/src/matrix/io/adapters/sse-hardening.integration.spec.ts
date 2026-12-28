@@ -276,6 +276,60 @@ describe('SSE adapters hardening', () => {
     });
   });
 
+  describe('FetchEndpoint on a server that aborts no signal', () => {
+    /** start -> an agent that is silent until its signal aborts. */
+    const silentNetwork = (logger: NetworkLogger) => {
+      const [begun, aborted] = [vi.fn(), vi.fn()];
+      const network = AgentNetwork.setup(
+        ({ mainChannel, createChannel, proxy, registerAgent }) => {
+          registerAgent(
+            Agent.of('silent')
+              .listensTo([start])
+              .emits([answer])
+              .logic(async ({ signal }) => {
+                begun();
+                await new Promise((_resolve, reject) => {
+                  signal.addEventListener('abort', () => {
+                    aborted();
+                    reject(signal.reason);
+                  });
+                });
+              }),
+          )
+            .subscribe(mainChannel)
+            .publishTo(createChannel('client').proxy(proxy.sse()));
+        },
+        { logger },
+      );
+      const api = network.expose(registerSSEStream({ triggerEvents: [start], reconnectWindow: 0 }));
+      return { api, begun, aborted, network };
+    };
+
+    test.each([
+      Infinity,
+      5,
+    ])('a client that leaves ends its run at once, and is no failure (heartbeat: %s)', async (heartbeat) => {
+      const logger = recordingLogger();
+      const { api, begun, aborted, network } = silentNetwork(logger);
+      const response = await FetchEndpoint.from(api, { heartbeat }).handler()(
+        new Request('http://test/api', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        }),
+      );
+      const reading = response.body?.getReader();
+      await reading?.read();
+      await vi.waitFor(() => expect(begun).toHaveBeenCalledTimes(1));
+      await reading?.cancel();
+
+      await vi.waitFor(() => expect(aborted).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(network.getRunRegistry().size()).toBe(0));
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+  });
+
   describe('ExpressEndpoint', () => {
     test('sends X-Accel-Buffering: no', async () => {
       const { api, release } = slowNetwork();

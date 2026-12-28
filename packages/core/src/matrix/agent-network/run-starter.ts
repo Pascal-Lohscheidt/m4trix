@@ -18,6 +18,7 @@ import type { ChildRun } from './child-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import { logFailure } from './failure-log.js';
+import { assertGivenIds } from './given-ids.js';
 import {
   acceptPublish,
   assertOpen,
@@ -233,6 +234,7 @@ export const createRunStarter = (own: {
       begunBy?.within?.throwIfAborted();
       // That of a run it is begun in was checked when that was started.
       if (principal !== undefined && !begunBy) assertPrincipal(principal, caller);
+      assertGivenIds(options, caller);
       if (until !== undefined) awaitedNames(until, caller);
       const limits = pickRunLimits(options, caller);
       const isAwaiting = until !== undefined || network.getTerminalEvents().length > 0;

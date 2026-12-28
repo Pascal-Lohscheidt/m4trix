@@ -66,7 +66,7 @@ It rejects, and no run starts, with
 - a `NoListenerError` when no agent on the main channel listens to the event,
 - a `RunIdInUseError` for a `runId` that is taken,
 - a `NetworkStoppedError` after `stop()`,
-- an `Error` when `mainChannel` does not [take the event](channel-api.md#events).
+- an `Error` when `mainChannel` does not [take the event](channel-api.md#events), or an id is empty or longer than 255 characters.
 
 ### The handle
 

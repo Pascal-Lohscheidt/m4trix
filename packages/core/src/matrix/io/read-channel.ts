@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Queue, type Scope } from 'effect';
+import { Cause, Effect, Exit, Option, Queue, type Scope } from 'effect';
 import type { ChannelName } from '../agent-network/channel.js';
 import {
   type Envelope,
@@ -27,8 +27,10 @@ export const openChannel = (
     const { open, finished } = runStreams(plane);
     const close = open();
     yield* Effect.addFinalizer(() => Effect.sync(close));
-    // `take` goes first: what is still in the queue is taken, also after the end.
-    const next = Effect.raceFirst(Queue.take(events), Effect.as(finished, undefined));
+    // What is still in the queue is taken, also after the end: that may come before a `take` that
+    // waited is told of the last one.
+    const last = Effect.map(Queue.poll(events), Option.getOrUndefined);
+    const next = Effect.raceFirst(Queue.take(events), Effect.andThen(finished, last));
     return {
       async *[Symbol.asyncIterator]() {
         while (!signal?.aborted) {

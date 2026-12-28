@@ -7,13 +7,13 @@ import {
   channelHasProxy,
   type ProxyDirection,
 } from '../agent-network/channel.js';
-import { isChildContext } from '../agent-network/child-context.js';
 import {
   acceptPublish,
   acceptWire,
   type Envelope,
   type EventPlane,
 } from '../agent-network/event-plane.js';
+import { assertGivenIds } from '../agent-network/given-ids.js';
 import { publishOutside, type RunSettings } from '../agent-network/plane-internals.js';
 import {
   type ActingPrincipal,
@@ -34,7 +34,7 @@ import type { NetworkTracer } from '../tracing/network-tracer.js';
 import { acceptJson, InvalidEventError } from '../validation.js';
 import type { ClientFailure } from './client-errors.js';
 import { openChannel } from './read-channel.js';
-import { ofChildRun } from './request-payload.js';
+import { idIssues } from './request-payload.js';
 import type {
   AuthContext,
   AuthResult,
@@ -484,8 +484,11 @@ async function publishAsPrincipal(input: {
     if (running) return publishIntoRun(running, channel, event, meta, { accept });
   }
   if (!plane) return false;
-  if (isFromOutside && isChildContext(contextId ?? '')) {
-    throw new InvalidEventError(event.name, [ofChildRun('meta.contextId')]);
+  if (isFromOutside) {
+    const issues = idIssues({ runId, contextId }, 'meta.');
+    if (issues.length > 0) throw new InvalidEventError(event.name, issues);
+  } else {
+    assertGivenIds({ runId, contextId }, 'proxy.publish');
   }
 
   const accepted = accept(plane, {

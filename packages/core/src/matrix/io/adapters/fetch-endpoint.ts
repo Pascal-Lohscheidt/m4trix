@@ -101,17 +101,34 @@ export const FetchEndpoint = {
       handler(): FetchHandler {
         const exposed = handle.prepare((api) => api);
         return async (request: Request) => {
-          const req = {
-            request,
-            contextId: requestToContextId(request),
-            runId: requestToRunId(request),
-          };
+          const client = new AbortController();
+          /** The client is gone: the server aborts the signal of the request, or cancels the body. */
+          const leave = (): void => client.abort();
+          if (request.signal?.aborted) leave();
+          else request.signal?.addEventListener('abort', leave, { once: true });
 
           try {
+            const req = {
+              request,
+              signal: client.signal,
+              contextId: requestToContextId(request),
+              runId: requestToRunId(request),
+            };
             const api = await exposed();
             const logger = handle.logger();
             const encoder = new TextEncoder();
             const { readable, writable } = new TransformStream<Uint8Array>();
+            const writer = writable.getWriter();
+            writer.closed.catch(leave);
+            /** Fails once nobody reads the body any more, before `closed` does. */
+            const write = async (text: string): Promise<void> => {
+              try {
+                await writer.write(encoder.encode(text));
+              } catch (error) {
+                leave();
+                throw error;
+              }
+            };
 
             // Signal that the consumer callback has been entered (auth passed, stream ready)
             let consumerStarted!: (stream: ExposedStream) => void;
@@ -122,12 +139,11 @@ export const FetchEndpoint = {
             const streamDone = api.createStream(req, async (stream) => {
               consumerStarted(stream);
               if (stream.isEmpty) return;
-              const writer = writable.getWriter();
               try {
-                await pipeSSE(stream, (text) => writer.write(encoder.encode(text)), {
+                await pipeSSE(stream, write, {
                   heartbeatMs,
                   logger,
-                  signal: request.signal,
+                  signal: client.signal,
                   meta: { runId: req.runId, contextId: req.contextId },
                 });
               } finally {

@@ -2,11 +2,12 @@ import { EventEmitter } from 'node:events';
 import { Schema as S } from 'effect';
 import { describe, expect, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
-import { AgentNetwork } from '../agent-network/agent-network.js';
+import { AgentNetwork, type AgentNetworkSetupOptions } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent, type EventMeta } from '../agent-network/agent-network-event.js';
 import type { Envelope } from '../agent-network/event-plane.js';
 import { NetworkStoppedError } from '../agent-network/run-errors.js';
 import { RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
+import { noopNetworkTracer } from '../tracing/network-tracer.js';
 import { InvalidEventError } from '../validation.js';
 import { ExpressEndpoint } from './adapters/express-endpoint.js';
 import { FetchEndpoint } from './adapters/fetch-endpoint.js';
@@ -22,7 +23,7 @@ const Answered = AgentNetworkEvent.of('answered', S.Struct({ text: S.String }));
 const at = new Date('2026-01-01T00:00:00.000Z');
 
 /** `asked` -> asks for permission, then answers; the answer ends the run. */
-function askingNetwork() {
+function askingNetwork(options: AgentNetworkSetupOptions = {}) {
   const nudges: number[] = [];
   const network = AgentNetwork.setup(
     ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
@@ -47,6 +48,7 @@ function askingNetwork() {
       ).subscribe(mainChannel);
       endsOn(Answered);
     },
+    options,
   );
   return { network, nudges };
 }
@@ -219,6 +221,23 @@ describe('app.expose()', () => {
     await app.stop();
   });
 
+  test('a stream of the channel has no ids: who comes back reads on, whatever ran last', async () => {
+    const { network } = askingNetwork();
+    const app = await network.start();
+    const read = FetchEndpoint.from(app.expose(registerSSEStream())).handler();
+    const reading = (await read(new Request('http://test/api'))).text();
+    for (const text of ['first', 'second']) {
+      const run = await app.start(Asked.make({ text }));
+      for await (const _request of run.events([Wanted])) break;
+    }
+    await app.stop();
+
+    const text = await reading;
+    expect(text.match(/^event: request$/gm)).toHaveLength(2);
+    // With one, a browser would come back for the run it is from, and only get the rest of that.
+    expect(text).not.toMatch(/^id:/m);
+  });
+
   test('stop() lets a slow client read its run to the end', async () => {
     const { network } = askingNetwork();
     const app = await network.start();
@@ -294,6 +313,25 @@ describe('app.expose()', () => {
     await reader.done;
   });
 
+  test('a reader of the channel gets the last events, however long they are on their way', async () => {
+    const networkTracer = {
+      ...noopNetworkTracer,
+      onEventPublish: () => new Promise<void>((resolve) => setTimeout(resolve, 20)),
+    };
+    const { network } = askingNetwork({ networkTracer });
+    const app = await network.start();
+    const reading = app.expose(registerSSEStream()).createStream({}, async (stream) => {
+      const seen: Envelope[] = [];
+      for await (const event of stream) seen.push(event);
+      return names(seen);
+    });
+    const run = await app.start(Asked.make({ text: '' }));
+    for await (const _request of run.events([Wanted])) break;
+    await app.stop();
+
+    expect(await reading).toEqual(['request', RunLifecycleEvent.cancelled]);
+  });
+
   test('subscribeOutbound ends when its signal aborts, without an event to come first', async () => {
     const { network } = askingNetwork();
     const app = await network.start();
@@ -328,7 +366,7 @@ describe('app.expose()', () => {
     const api = app.expose(registerSSEStream({ triggerEvents: [Asked] }));
     await app.stop();
 
-    await expect(api.createStream(post(''))).rejects.toThrow(NetworkStoppedError);
+    await expect(api.createStream(post(''), async () => {})).rejects.toThrow(NetworkStoppedError);
 
     const url = `http://test/?payload=${encodeURIComponent('{"text":""}')}`;
     const response = await FetchEndpoint.from(api).handler()(new Request(url));
@@ -411,7 +449,7 @@ describe('app.expose()', () => {
       }),
     );
 
-    await expect(api.createStream({})).rejects.toThrow(NetworkStoppedError);
+    await expect(api.createStream({}, async () => {})).rejects.toThrow(NetworkStoppedError);
     const stored = await network
       .getStore()
       .readRun({ namespace: 'anonymous', contextId: 'c' }, 'r');

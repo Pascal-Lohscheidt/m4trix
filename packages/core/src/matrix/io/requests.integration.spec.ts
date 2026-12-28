@@ -6,9 +6,14 @@ import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { type NetworkTracer, noopNetworkTracer } from '../tracing/network-tracer.js';
-import { ExpressEndpoint, type ExpressResponse } from './adapters/express-endpoint.js';
+import { InvalidEventError } from '../validation.js';
+import {
+  ExpressEndpoint,
+  type ExpressEndpointOptions,
+  type ExpressResponse,
+} from './adapters/express-endpoint.js';
 import { FetchEndpoint } from './adapters/fetch-endpoint.js';
-import { ExposeAuthError } from './expose-errors.js';
+import { ExposeAuthError, ExposeValidationError } from './expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from './proxy-consumer.js';
 import type { ExposedAPI, OnRequestContext } from './types.js';
 
@@ -82,6 +87,7 @@ type Reply = { readonly status: number; readonly body: string };
 async function viaExpress(
   api: Parameters<typeof ExpressEndpoint.from>[0],
   { body, headers = JSON_TYPE }: { body?: unknown; headers?: Record<string, string> },
+  options?: ExpressEndpointOptions,
 ): Promise<Reply & { readonly failed: readonly unknown[] }> {
   let status = 200;
   let text = '';
@@ -103,7 +109,7 @@ async function viaExpress(
     once: () => {},
   };
   const req = { on: () => {}, method: 'POST', headers, body };
-  await ExpressEndpoint.from(api).handler()(req, res, (error) => void failed.push(error));
+  await ExpressEndpoint.from(api, options).handler()(req, res, (error) => void failed.push(error));
   return { status, body: text, failed };
 }
 
@@ -158,7 +164,7 @@ describe.each(hosts)('a request on %s', (host) => {
         onRequest: ({ emitStartEvent }) => emitStartEvent({ event: Broken.fromJson({ text: '' }) }),
       });
       await expect(viaFetch(api, post('{}'))).rejects.toMatchObject({
-        cause: { cause: { reasons: [{ defect: { message: 'a bug in a check' } }] } },
+        cause: { reasons: [{ defect: { message: 'a bug in a check' } }] },
       });
       expect(append).not.toHaveBeenCalled();
     });
@@ -168,11 +174,9 @@ describe.each(hosts)('a request on %s', (host) => {
         onRequest: ({ emitStartEvent }) =>
           emitStartEvent({ event: Ask.make({ text: 7 as unknown as string }) }),
       });
-      await expect(viaFetch(api, post('{}'))).rejects.toMatchObject({
-        cause: { _tag: 'InvalidEventError' },
-      });
+      await expect(viaFetch(api, post('{}'))).rejects.toBeInstanceOf(InvalidEventError);
       const express = await viaExpress(api, { body: {} });
-      expect(express).toMatchObject({ body: '', failed: [{ cause: { eventName: 'ask' } }] });
+      expect(express).toMatchObject({ body: '', failed: [{ eventName: 'ask' }] });
     });
   });
 
@@ -224,13 +228,10 @@ describe.each(hosts)('a request on %s', (host) => {
       expect(await viaExpress(api, { body: {} })).toEqual({ status: 204, body: '', failed: [] });
 
       // An endpoint of one's own is told, and gets a stream that is over.
-      for (const stream of [
-        await api.createStream({ request: post('{}') }, async (given) => given),
-        await api.createStream({ request: post('{}') }),
-      ]) {
+      await api.createStream({ request: post('{}') }, async (stream) => {
         expect(stream.isEmpty).toBe(true);
         for await (const _event of stream) expect.unreachable();
-      }
+      });
       expect(hooks).toEqual([]);
       expect(append).not.toHaveBeenCalled();
     });
@@ -264,6 +265,65 @@ describe.each(hosts)('a request on %s', (host) => {
         /onRequest has returned/,
       );
     });
+  });
+
+  describe('that code of the server fails', () => {
+    class DatabaseError extends Error {
+      readonly status = 503;
+    }
+    const down = new DatabaseError('the database is down');
+
+    test('fails with what onRequest threw, as it was', async () => {
+      const { api } = await exposed(host, {
+        onRequest: async () => {
+          throw down;
+        },
+      });
+      await expect(FetchEndpoint.from(api).handler()(post('{}'))).rejects.toBe(down);
+      const { failed } = await viaExpress(api, { body: {} });
+      expect(failed).toHaveLength(1);
+      expect(failed[0]).toBe(down);
+    });
+
+    test('fails with what the reader of its stream threw, as it was', async () => {
+      const { api } = await exposed(host, { triggerEvents: [Ask] });
+      const reading = api.createStream({ request: post('{"text":""}') }, async () => {
+        throw down;
+      });
+      await expect(reading).rejects.toBe(down);
+    });
+
+    test('fails when it is to begin one run twice, and does not blame the client', async () => {
+      const { api, append } = await exposed(host, {
+        onRequest: ({ emitStartEvent }) => {
+          emitStartEvent({ event: Ask.make({ text: 'first' }) });
+          emitStartEvent({ event: Ask.make({ text: 'second' }) });
+        },
+      });
+      await expect(FetchEndpoint.from(api).handler()(post('{}'))).rejects.toThrow(
+        /emitStartEvent: this request has begun run ".+" already/,
+      );
+      const stored = append.mock.calls.map(
+        ([, event]) => (event.payload as { text?: string }).text,
+      );
+      expect(stored).not.toContain('second');
+    });
+  });
+
+  test('is refused where its ids are read, as it is by auth', async () => {
+    const { api } = await exposed(host, { triggerEvents: [Ask] });
+    for (const [error, status] of [
+      [new ExposeAuthError('no session'), 401],
+      [new ExposeValidationError([{ path: 'chat', message: 'Expected a chat' }]), 400],
+    ] as const) {
+      const requestToContextId = (): string => {
+        throw error;
+      };
+      const handler = FetchEndpoint.from(api, { requestToContextId }).handler();
+      expect((await handler(post('{"text":""}'))).status).toBe(status);
+      const express = await viaExpress(api, { body: { text: '' } }, { requestToContextId });
+      expect(express).toMatchObject({ status, failed: [] });
+    }
   });
 
   describe('with a body that is not declared as JSON', () => {
@@ -426,9 +486,9 @@ test('a start event that no channel takes is a mistake of the server', async () 
       onRequest: ({ emitStartEvent }) => emitStartEvent({ event: Nudge.make({}) }),
     }),
   );
-  await expect(viaFetch(api, post('{}'))).rejects.toMatchObject({
-    cause: { message: expect.stringContaining('the main channel does not accept "nudge"') },
-  });
+  await expect(viaFetch(api, post('{}'))).rejects.toThrow(
+    'the main channel does not accept "nudge"',
+  );
 });
 
 test('ExposeAuthError has a tag like the other errors of a request', () => {

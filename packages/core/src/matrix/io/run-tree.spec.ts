@@ -52,6 +52,8 @@ describe('readReplay', () => {
     const replay = await read('r4', false);
     expect(replay?.ids).toEqual(['r5', 'r6', 'r7']);
     expect(replay?.position).toBe(runs.r?.[3]);
+    // Those up to the position too: one of them may only now be told of.
+    expect([...(replay?.seen ?? [])].sort()).toEqual(['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7']);
     expect(replay?.asked).toEqual(['r']);
   });
 
@@ -59,7 +61,7 @@ describe('readReplay', () => {
     const replay = await read('r4', true);
     expect(replay?.ids).toEqual(['o1', 'o2', 'n1', 'o3', 'r5', 'r6', 'l1', undefined, 'r7']);
     expect(replay?.asked).toEqual(['r', 'open', 'nested', 'later']);
-    expect([...(replay?.seen ?? [])]).toEqual(replay?.ids.filter((id) => id !== undefined));
+    expect(replay?.ids.every((id) => id === undefined || replay.seen.has(id))).toBe(true);
   });
 
   test('of a position the run does not have is none', async () => {

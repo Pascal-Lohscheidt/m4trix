@@ -24,6 +24,11 @@ export type ExposeRequest = {
   /** Set by adapters via requestToRunId. Unique per run. */
   runId?: string;
   /**
+   * Aborted once the client is gone, which ends its stream. Adapters set it; without it that of
+   * `request` counts.
+   */
+  signal?: AbortSignal;
+  /**
    * The SSE id a reconnecting client resumes after (`Last-Event-ID`). Adapters set it; without
    * it `expose()` reads the `Last-Event-ID` header or `?lastEventId=` of `request`. A request
    * with one resumes its run instead of starting one (see `ExposedStream.idOf`).
@@ -82,8 +87,8 @@ export type OnRequestContext<T = unknown> = {
    * one the network's agents listen to or emit); an invalid one throws `ExposeValidationError` (a
    * 400), so let it propagate out of `onRequest`. A `runId` that a run has or had throws
    * `RunIdInUseError` (a 409). The stream is about the first run a request begins; any other one it
-   * begins ends with it. Throws once `onRequest` has returned (or its promise is settled): a
-   * request that has begun no run until then is answered with a 204.
+   * begins, with a `runId` of its own, ends with it. Throws once `onRequest` has returned (or its
+   * promise is settled): a request that has begun no run until then is answered with a 204.
    */
   emitStartEvent: (opts: { contextId?: string; runId?: string; event: UnboundEvent }) => void;
   /** The raw request context */
@@ -116,9 +121,9 @@ export type ExposedStream = AsyncIterable<Envelope> & {
    */
   readonly idOf?: (envelope: Envelope) => string | undefined;
   /**
-   * The resume position before the stream's first event (its run's start event), for a stream
-   * that started a run. Adapters send it first (`id:` without data), so a reconnect before any
-   * event resumes the run instead of starting another.
+   * The position of the event that began the run, for a stream that started one. Adapters send it
+   * first (`id:` without data). A client that comes back with no more than that goes on with its run,
+   * instead of starting another, and gets what came after that event, which it has sent itself.
    */
   readonly startId?: string;
   /**
@@ -133,19 +138,22 @@ export type ExposedStream = AsyncIterable<Envelope> & {
   readonly errorMessage?: (failure: ClientFailure) => string;
 };
 
-/** Factory that creates a stream for a given request. Runs the network in scope. */
-export type StreamFactory = {
-  (req: ExposeRequest): Promise<ExposedStream>;
-  <T>(req: ExposeRequest, consumer: (stream: ExposedStream) => Promise<T>): Promise<T>;
-};
+/**
+ * Begins the run a request asks for, or goes on with one, and calls `consumer` with its stream, which
+ * lasts for as long as that takes. Resolves with what `consumer` does, once the runs of the request
+ * are over; one whose stream was not read to its end waits for the client first (`reconnectWindow`).
+ * Rejects with why a request was refused, or with what `consumer` threw.
+ */
+export type StreamFactory = <T>(
+  req: ExposeRequest,
+  consumer: (stream: ExposedStream) => Promise<T>,
+) => Promise<T>;
 
 /** What the adapters (`FetchEndpoint`, `ExpressEndpoint`) need of an exposed network. */
 export type ExposedAPI = {
   protocol: 'sse';
   /** The network's logger; adapters log stream failures to it unless given their own. */
   logger?: NetworkLogger;
-  /** Create a stream for this request. Adapter calls this when handling a request.
-   * When consumer is provided, runs the consumer with the stream (scope stays open during consumption). */
   createStream: StreamFactory;
   /**
    * Runs the endpoint's `auth` for a request that opens no stream (a stop request): resolves with

@@ -1,5 +1,4 @@
 import type { Schema as S } from 'effect';
-import { isChildContext } from '../agent-network/child-context.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
 import type { DependencyLayerDef } from '../dependency-layer.js';
@@ -18,6 +17,7 @@ import {
   ExposeValidationError,
 } from '../io/expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from '../io/proxy-consumer.js';
+import { idIssues } from '../io/request-payload.js';
 import type { AuthContext, SentEvent } from '../io/types.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import { ChatEventName, RunEndName } from './event-names.js';
@@ -172,7 +172,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     }
     const contextId = chatId(request);
     // What a sub-agent does is not a chat, though it has a conversation.
-    if (!contextId || isChildContext(contextId)) {
+    if (!contextId || idIssues({ contextId }).length > 0) {
       throw new ExposeValidationError([{ path: 'chat', message: 'Expected the id of a chat' }]);
     }
     const about = { chat: { contextId, principal }, runId: inQuery(request, 'run') };
