@@ -73,19 +73,24 @@ export const traced = AgentNetwork.setup(setup, {
 });
 // #endregion tracer
 
-/** Your model call. */
-declare function llm(prompt: string): Promise<string>;
+/** Your model, e.g. `aiSdkModel(…)`. */
+declare const model: ChatModel;
 
 // #region span
+import { type ChatModel, complete } from '@m4trix/core';
+
 export const assistant = Agent.of('assistant')
   .listensTo([Question])
   .emits([Answer])
-  .logic(async ({ triggerEvent, emit, tracing }) => {
-    const prompt = triggerEvent.payload.text;
-    const span = tracing.startRun('llm', 'my-model', { prompt });
+  .logic(async ({ triggerEvent, emit, tracing, reportUsage, signal }) => {
+    const request = {
+      messages: [{ role: 'user' as const, content: triggerEvent.payload.text }],
+    };
+    const span = tracing.startRun('llm', model.id, request);
     try {
-      const text = await llm(prompt);
-      await span.end({ text });
+      const { text, message, usage } = await complete(model, request, { signal });
+      reportUsage(usage); // before the span ends, so that the span has it
+      await span.end({ message });
       emit(Answer.make({ text }));
     } catch (error) {
       await span.end(undefined, error as Error);

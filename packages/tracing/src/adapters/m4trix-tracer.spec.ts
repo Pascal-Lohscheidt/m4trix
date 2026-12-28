@@ -1,5 +1,16 @@
 import { AIMessage } from '@langchain/core/messages';
-import { Agent, AgentNetwork, AgentNetworkEvent, registerSSEStream } from '@m4trix/core';
+import {
+  Agent,
+  AgentNetwork,
+  AgentNetworkEvent,
+  LoopAgent,
+  type NetworkUsageEvent,
+  registerSSEStream,
+  Tool,
+  type UsageReport,
+  UserMessage,
+} from '@m4trix/core';
+import { scriptedModel } from '@m4trix/core/testing';
 import { Schema as S } from 'effect';
 import { describe, expect, it } from 'vitest';
 import {
@@ -18,6 +29,17 @@ const trigger = (runId: string) => ({
   meta: { runId, contextId: 'ctx-1' },
   payload: { message: 'hello' },
 });
+
+/** The run's usage so far, which the tracer has no use for. */
+const runUsage = {
+  inputTokens: 0,
+  outputTokens: 0,
+  totalTokens: 0,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  costUsd: 0,
+  byModel: {},
+};
 
 function setup(options: TracerOptions = {}) {
   const store = recordingTraceStore();
@@ -132,16 +154,6 @@ describe('toM4trixTracer', () => {
   it('records reported usage as an llm run under the reporting invocation', async () => {
     const { tracer, structure } = setup();
     const network = toM4trixTracer(tracer);
-    const runUsage = {
-      inputTokens: 0,
-      outputTokens: 0,
-      totalTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      costUsd: 0,
-      byModel: {},
-    };
-
     await network.onRunStart({ runId: 'run-1', contextId: 'ctx-1' });
     const scope = await network.onAgentInvokeStart({
       agentId: 'planner',
@@ -201,6 +213,178 @@ describe('toM4trixTracer', () => {
     expect(structure.trace('run-1')).toMatchObject({
       tokens: { input: 23, output: 5, cached: 4, cacheCreation: 2 },
       costUsd: 0.25,
+    });
+  });
+
+  describe('usage reported while a model call is traced', () => {
+    /** An agent at work, whose usage reports go to the tracer as core passes them on. */
+    async function invocation() {
+      const { tracer, structure } = setup();
+      const network = toM4trixTracer(tracer);
+      await network.onRunStart({ runId: 'run-1', contextId: 'ctx-1' });
+      const scope = await network.onAgentInvokeStart({
+        agentId: 'planner',
+        trigger: trigger('run-1'),
+      });
+      return {
+        scope,
+        report: (usage: UsageReport, tool?: NetworkUsageEvent['tool']) => {
+          void network.onUsage?.({
+            runId: 'run-1',
+            contextId: 'ctx-1',
+            agentId: 'planner',
+            ...(tool && { tool }),
+            usage,
+            runUsage,
+            scope,
+          });
+        },
+        /** Ends everything; the model calls the trace has, and what it adds up. */
+        end: async () => {
+          await network.onAgentInvokeEnd(scope);
+          await network.onRunEnd({ runId: 'run-1', contextId: 'ctx-1' });
+          const record = await structure.getTrace('run-1');
+          return {
+            calls: record?.runs.filter(({ type }) => type === 'llm') ?? [],
+            trace: structure.trace('run-1'),
+          };
+        },
+      };
+    }
+
+    it('is that of the call, and counted once', async () => {
+      const { scope, report, end } = await invocation();
+
+      const call = scope.startRun('llm', 'small', { prompt: 'Hi' });
+      report({
+        inputTokens: 1000,
+        outputTokens: 100,
+        cacheReadTokens: 400,
+        costUsd: 0.01,
+        model: 'gpt-x',
+      });
+      await call.end({ text: 'Hello' });
+
+      const { calls, trace } = await end();
+      expect(calls).toEqual([
+        expect.objectContaining({
+          runId: call.runId,
+          name: 'small',
+          model: 'gpt-x',
+          tokens: { input: 1000, output: 100, cached: 400 },
+          costUsd: 0.01,
+        }),
+      ]);
+      expect(trace).toMatchObject({ tokens: { input: 1000, output: 100 }, costUsd: 0.01 });
+    });
+
+    it('is not added to the same numbers in the output of the call', async () => {
+      const { scope, report, end } = await invocation();
+
+      const call = scope.startRun('llm', 'small');
+      report({ inputTokens: 12, outputTokens: 3, costUsd: 0.5 });
+      await call.end(
+        new AIMessage({
+          content: 'hi',
+          usage_metadata: {
+            input_tokens: 12,
+            output_tokens: 3,
+            total_tokens: 15,
+            output_token_details: { reasoning: 2 },
+          },
+          response_metadata: { model_name: 'gpt-4o' },
+        }),
+      );
+
+      const { calls, trace } = await end();
+      expect(calls).toEqual([
+        expect.objectContaining({
+          runId: call.runId,
+          model: 'gpt-4o',
+          tokens: { input: 12, output: 3, reasoning: 2 },
+          costUsd: 0.5,
+        }),
+      ]);
+      expect(trace?.tokens).toEqual({ input: 12, output: 3, reasoning: 2 });
+    });
+
+    it('is a call of its own when the output of the traced one has other numbers', async () => {
+      const { scope, report, end } = await invocation();
+
+      const call = scope.startRun('llm', 'large');
+      report({ inputTokens: 50, model: 'embedder' });
+      await call.end({ usage: { prompt_tokens: 900, completion_tokens: 90 } });
+
+      const { calls, trace } = await end();
+      expect(calls.map(({ name, tokens }) => [name, tokens])).toEqual([
+        ['large', { input: 900, output: 90 }],
+        ['embedder', { input: 50, output: 0 }],
+      ]);
+      expect(trace?.tokens).toEqual({ input: 950, output: 90 });
+    });
+
+    it('goes to the right one of several calls at once', async () => {
+      const { scope, report, end } = await invocation();
+
+      const slow = scope.startRun('llm', 'slow');
+      const quick = scope.startRun('llm', 'quick');
+      report({ inputTokens: 1, model: 'quick' });
+      await quick.end({ text: '…' });
+      report({ inputTokens: 2, model: 'slow' });
+      await slow.end({ text: '…' });
+
+      const { calls } = await end();
+      expect(calls.map(({ name, tokens }) => [name, tokens?.input])).toEqual([
+        ['slow', 2],
+        ['quick', 1],
+      ]);
+    });
+
+    it('goes to a call that goes on after another one was ended twice', async () => {
+      const { scope, report, end } = await invocation();
+
+      const long = scope.startRun('llm', 'long');
+      const short = scope.startRun('llm', 'short');
+      await short.end({ text: '…' });
+      await short.end({ text: '…' });
+      report({ inputTokens: 4 });
+      await long.end({ text: '…' });
+
+      const { calls } = await end();
+      expect(calls.map(({ name, tokens }) => [name, tokens?.input])).toEqual([
+        ['long', 4],
+        ['short', undefined],
+      ]);
+    });
+
+    it('is not lost with a call that never ends', async () => {
+      const { scope, report, end } = await invocation();
+
+      const call = scope.startRun('llm', 'small');
+      report({ inputTokens: 7, model: 'gpt-x' });
+
+      const { calls, trace } = await end();
+      expect(calls).toEqual([
+        expect.objectContaining({ runId: call.runId }),
+        expect.objectContaining({ name: 'gpt-x', tokens: { input: 7, output: 0 } }),
+      ]);
+      expect(trace?.tokens).toEqual({ input: 7, output: 0 });
+    });
+
+    it('stays apart when a tool reports it, or when the call is over', async () => {
+      const { scope, report, end } = await invocation();
+
+      const call = scope.startRun('llm', 'small');
+      report({ inputTokens: 3 }, { name: 'embed', toolCallId: 'call-1' });
+      await call.end({ text: 'Hello' });
+      report({ inputTokens: 5, model: 'gpt-x' });
+
+      const { calls } = await end();
+      expect(calls.map(({ name, tokens }) => [name, tokens?.input])).toEqual([
+        ['small', undefined],
+        ['embed', 3],
+        ['gpt-x', 5],
+      ]);
     });
   });
 
@@ -537,6 +721,32 @@ describe('toM4trixTracer in an agent network', () => {
         [...branch, 'agent-network', 'researcher'],
       ].map((names) => names.join(' > ')),
     );
+  });
+
+  it('counts what the model calls of a loop agent used once, on their spans', async () => {
+    const { tracer, structure } = setup();
+    const usage = { model: 'gpt-x', inputTokens: 1000, outputTokens: 100, costUsd: 0.01 };
+    const model = scriptedModel([
+      { toolCalls: [{ toolCallId: 'c1', toolName: 'now', input: {} }], usage },
+      { text: 'It is noon.', usage },
+    ]);
+    const now = Tool.of({ name: 'now', description: 'The time' }).define(() => '12:00');
+    const support = LoopAgent.of('support', { model, tools: [now] });
+    const app = await LoopAgent.network(support, {
+      networkTracer: toM4trixTracer(tracer),
+    }).start();
+    const run = await app.start(UserMessage.make({ text: 'What time is it?' }));
+    const { payload } = await run.outcome();
+    await app.stop();
+
+    const trace = structure.trace(run.runId);
+    expect(trace).toMatchObject({ tokens: { input: 2000, output: 200 }, costUsd: 0.02 });
+    expect(payload.usage).toMatchObject({ inputTokens: 2000, outputTokens: 200, costUsd: 0.02 });
+    const runs = (await structure.getTrace(run.runId))?.runs ?? [];
+    expect(runs.filter(({ type }) => type === 'llm').map(({ model }) => model)).toEqual([
+      'gpt-x',
+      'gpt-x',
+    ]);
   });
 
   it('records a request whose client stopped reading as a cancelled trace', async () => {

@@ -4,10 +4,10 @@ import type {
   NetworkUsageEvent,
   RunSpan,
   RunTraceScope,
-  TraceRunType,
+  UsageReport,
 } from '@m4trix/core';
-import { readLlmOutput } from '../llm-output.js';
-import type { EndRunInput } from '../recorder.js';
+import { type LlmCallDetails, readLlmOutput } from '../llm-output.js';
+import type { EndRunInput, RunHandle } from '../recorder.js';
 import type { Tracer } from '../tracer.js';
 import type { LabelValue, TraceLabels, TraceTokens } from '../types.js';
 
@@ -21,14 +21,57 @@ export type M4trixTracerOptions = {
   labels?: TraceLabels | Record<string, LabelValue | null | undefined>;
 };
 
+/** The model calls an invocation has a span for, while they go on. */
+type OpenCalls = {
+  count: number;
+  /** Usage reported meanwhile, until the span takes it that it belongs to. */
+  readonly reports: NetworkUsageEvent[];
+};
+
 /**
  * Adapts a {@link Tracer} to core's `NetworkTracer`. A network run becomes a trace whose session is
  * the run's context id; agent invocations nest under it, and published events are recorded on it.
  * A run begun in another one (`ctx.run`, `ctx.start`) nests under the invocation that began it, so
  * one trace shows all of them and what they cost together.
+ *
+ * Usage an agent reports before it ends the `llm` span of the call is recorded on that span. All
+ * other usage is a finished `llm` run of its own.
  */
 export function toM4trixTracer(tracer: Tracer, options: M4trixTracerOptions = {}): NetworkTracer {
   const captureEvents = options.captureEvents ?? true;
+  const openCalls = new WeakMap<RunTraceScope, OpenCalls>();
+
+  /** Records what no span took. */
+  const recordReports = async ({ reports }: OpenCalls): Promise<void> => {
+    await Promise.all(reports.splice(0).map((report) => recordUsage(tracer, report)));
+  };
+
+  /** Adds an `llm` span to those `open` in its invocation: it takes the usage that is its own. */
+  const trackCall = (span: RunHandle, open: OpenCalls): RunSpan => {
+    open.count++;
+    let isOpen = true;
+    return {
+      runId: span.runId,
+      end: async (output, error) => {
+        if (!isOpen) return;
+        isOpen = false;
+        // LLM spans usually end with the model's message, which carries usage and the model.
+        const details = readLlmOutput(output);
+        const own = open.reports.findIndex(({ usage }) => isUsageOf(usage, details));
+        const [report] = own < 0 ? [] : open.reports.splice(own, 1);
+        open.count--;
+        await Promise.all([
+          span.end({
+            output,
+            ...(error ? { error } : {}),
+            ...(report ? withUsage(report.usage, details) : details),
+          }),
+          // No call is left that it could be the usage of.
+          ...(open.count === 0 ? [recordReports(open)] : []),
+        ]);
+      },
+    };
+  };
 
   return {
     onRunStart: async ({ runId, contextId, parent }) => {
@@ -65,24 +108,34 @@ export function toM4trixTracer(tracer: Tracer, options: M4trixTracerOptions = {}
       const scope: RunTraceScope = {
         runId: agentRun.runId,
         contextId: trigger.meta.contextId,
-        startRun: (type, name, input) => startSpan(tracer, agentRun.runId, type, name, input),
+        startRun: (type, name, input) => {
+          const span = tracer.startRun({ type, name, input, parentRunId: agentRun.runId });
+          return type === 'llm' ? trackCall(span, calls) : spanOf(span);
+        },
         flush: () => tracer.flush(),
       };
+      const calls: OpenCalls = { count: 0, reports: [] };
+      openCalls.set(scope, calls);
       return scope;
     },
     onAgentInvokeEnd: async (scope, error, endOptions) => {
+      const calls = openCalls.get(scope);
+      if (calls) await recordReports(calls);
       await tracer.endRun(scope.runId, endResult(error, endOptions));
       await tracer.flush();
     },
-    onUsage: (event) => recordUsage(tracer, event),
+    onUsage: async (event) => {
+      const calls = event.scope && openCalls.get(event.scope);
+      if (calls && calls.count > 0 && !event.tool) calls.reports.push(event);
+      else await recordUsage(tracer, event);
+    },
     flush: () => tracer.flush(),
   };
 }
 
 /**
  * Records a `reportUsage()` call as a finished `llm` run under the reporting invocation (or the
- * network run), so its tokens and cost count toward the trace's totals. Report usage either this
- * way or through traced LLM spans, not both, or the trace counts it twice.
+ * network run), so its tokens and cost count toward the trace's totals.
  */
 async function recordUsage(tracer: Tracer, event: NetworkUsageEvent): Promise<void> {
   const { usage, tool } = event;
@@ -97,15 +150,29 @@ async function recordUsage(tracer: Tracer, event: NetworkUsageEvent): Promise<vo
       ...(tool ? { tool: tool.name, toolCallId: tool.toolCallId } : {}),
     },
   });
-  await run.end({
-    ...(usage.inputTokens !== undefined || usage.outputTokens !== undefined
-      ? { tokens: usageTokens(usage) }
-      : {}),
-    ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
-  });
+  await run.end(withUsage(usage));
 }
 
-function usageTokens(usage: NetworkUsageEvent['usage']): TraceTokens {
+/** `details` of a call, completed with the usage reported for it. */
+function withUsage(usage: UsageReport, details: LlmCallDetails = {}): EndRunInput {
+  const tokens = usageTokens(usage);
+  return {
+    ...details,
+    ...(tokens ? { tokens: { ...details.tokens, ...tokens } } : {}),
+    ...(usage.model ? { model: usage.model } : {}),
+    ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
+  };
+}
+
+/** Whether `usage` can be that of a call with `details`: its output may say that it used other numbers. */
+function isUsageOf(usage: UsageReport, { tokens }: LlmCallDetails): boolean {
+  const reported = usageTokens(usage);
+  if (!tokens || !reported) return true;
+  return tokens.input === reported.input && tokens.output === reported.output;
+}
+
+function usageTokens(usage: UsageReport): TraceTokens | undefined {
+  if (usage.inputTokens === undefined && usage.outputTokens === undefined) return undefined;
   return {
     input: usage.inputTokens ?? 0,
     output: usage.outputTokens ?? 0,
@@ -120,22 +187,7 @@ function endResult(error: Error | undefined, options?: NetworkTraceEndOptions): 
   return error ? { error } : {};
 }
 
-function startSpan(
-  tracer: Tracer,
-  parentRunId: string,
-  type: TraceRunType,
-  name: string,
-  input: unknown,
-): RunSpan {
-  const run = tracer.startRun({ type, name, input, parentRunId });
-  return {
-    runId: run.runId,
-    end: (output, error) =>
-      run.end({
-        output,
-        ...(error ? { error } : {}),
-        // LLM spans usually end with the model's message, which carries usage and the model.
-        ...(type === 'llm' ? readLlmOutput(output) : {}),
-      }),
-  };
-}
+const spanOf = (span: RunHandle): RunSpan => ({
+  runId: span.runId,
+  end: (output, error) => span.end({ output, ...(error ? { error } : {}) }),
+});

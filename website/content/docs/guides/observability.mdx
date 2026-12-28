@@ -70,9 +70,9 @@ Each run is a trace. Runs with the same `contextId` are one session. Agents, too
 
 <Snippet file="guides/observability/network.ts" region="span" title="assistant.ts" />
 
-`model.complete()` and the [loop agent](loop-agent.md) do this for you.
+The [loop agent](loop-agent.md) does this for you.
 
-Report the usage of a call once: with `reportUsage`, or in the span. The tracer adds up both.
+**Report the usage before you end the span.** The trace then has the tokens and the cost on that span, counted once. What you report after it is an entry of its own. Only what you report counts towards the [budget](error-handling-observability.md#run-limits-usage-and-budgets) of the run.
 
 ### Another tracer
 
