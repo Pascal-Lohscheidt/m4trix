@@ -284,6 +284,12 @@ export type TrackedRun = {
   readonly takeAnswer: (event: Envelope) => boolean;
   /** Something is left to do in the run until what it returns is called, once. */
   readonly hold: () => () => void;
+  /**
+   * Somebody waits for the answer to `steerer` in the run (`Steerer.answeredBy`), until what it
+   * returns is called. Nothing else that steers is let in before that, so its answer is not taken for
+   * that one, unless nothing goes on in the run any more.
+   */
+  readonly awaitAnswer: (steerer: Steerer) => () => void;
   /** Ends the run when nothing is left to do in it, or it takes too long (see `superviseRun`). */
   readonly supervise: (timeouts: RunTimeouts) => Effect.Effect<void>;
 };

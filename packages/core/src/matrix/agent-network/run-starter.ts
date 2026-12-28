@@ -30,6 +30,7 @@ import {
   RunEndedError,
   RunIdInUseError,
 } from './run-errors.js';
+import { createRunHandle, outcomeOf } from './run-handle.js';
 import {
   isReservedEventName,
   outcomeError,
@@ -39,7 +40,6 @@ import {
   type RunLimitOptions,
   type RunOutcome,
 } from './run-lifecycle.js';
-import { createRunHandle, outcomeOf } from './run-handle.js';
 import { recordRun } from './run-log.js';
 import type { RunHandle, RunTimeouts, StartRunOptions } from './run-options.js';
 import type { RunRefusal } from './run-records.js';
@@ -200,30 +200,35 @@ export async function answerOf<TUntil extends AwaitedEvents>(
 
 /** What the run that takes the event answers, or how it ends without. `undefined`: none takes it. */
 async function awaitAnswerOfTaker(
-  { event, onMove, taken }: Steerer,
+  steerer: Steerer,
   until: AwaitedEvents,
   names: ReadonlySet<string>,
   signal: AbortSignal | undefined,
 ) {
   const isAnswered = Deferred.makeUnsafe<void>();
   let answered: Envelope | undefined;
-  let stopListening = (): void => {};
-  onMove(({ plane, run }) => {
+  let stop = (): void => {};
+  steerer.answeredBy = names;
+  steerer.onMove(({ plane, run }) => {
     internalsOf(plane).expectEvents(until);
+    const stopWaiting = run.awaitAnswer(steerer);
     let isOn = false;
-    const stop = run.listen((envelope) => {
+    const stopListening = run.listen((envelope) => {
       if (isOn && names.has(envelope.name) && !isLastWord(envelope)) {
         answered ??= envelope;
         Deferred.doneUnsafe(isAnswered, Exit.void);
       }
-      isOn ||= envelope.meta.eventId === event.meta.eventId;
+      isOn ||= envelope.meta.eventId === steerer.event.meta.eventId;
     });
     return (isStored) => {
-      if (isStored) stopListening = stop;
-      else stop();
+      stop = () => {
+        stopListening();
+        stopWaiting();
+      };
+      if (!isStored) stop();
     };
   });
-  const taker = await Effect.runPromise(taken);
+  const taker = await Effect.runPromise(steerer.taken);
   if (!taker) return undefined;
   const { run, meta } = taker;
   run.askers.asked();
@@ -236,7 +241,7 @@ async function awaitAnswerOfTaker(
     signal?.throwIfAborted();
     throw error;
   } finally {
-    stopListening();
+    stop();
   }
   return { runId: meta.runId, ended: run.outcome() as RunOutcome, answered };
 }

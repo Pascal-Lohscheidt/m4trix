@@ -20,6 +20,10 @@ export type BusyPolicy = 'queue' | 'reject' | 'interrupt' | 'steer' | 'parallel'
  *   that run ends first, a run starts with it, in its turn. So the event is handled in any case, and
  *   it is stored where it is read. Waits as with `'queue'` until then. `app.start` resolves once it
  *   is known which run has the event, with the handle of that run.
+ *
+ *   An agent that has nothing to do gets it at once, unless others are at work in a run that ends with
+ *   an answer (`endsOn`, `until`): that would cut the agent off, so the event waits until they are
+ *   done. `ctx.complete()` does cut it off, as nobody can tell that it will be called.
  * - `'parallel'`: it starts at once, next to the others. Their events then alternate in one
  *   history.
  *

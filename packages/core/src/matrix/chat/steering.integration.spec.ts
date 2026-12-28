@@ -8,6 +8,7 @@ import { scriptedModel } from '../../testing/scripted-model.js';
 import { Agent } from '../agent.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
+import { LoopAgent } from '../loop-agent/loop-agent.js';
 import type { ModelMessage, ModelRequest } from '../model/chat-model.js';
 import { complete } from '../model/complete.js';
 import { chatEndpoint } from './chat-endpoint.js';
@@ -204,4 +205,40 @@ describe("a chat with whenBusy: 'steer'", () => {
     expect(two.shown()).toEqual(whole);
     expect(line.starts()).toHaveLength(2);
   });
+});
+
+test('a LoopAgent answers each message, also next to an agent that is always done at once', async () => {
+  const answers = gate();
+  const model = scriptedModel((request) => ({
+    text: `re: ${saidIn(request)}`,
+    waitFor: answers.opened,
+  }));
+  const titles = Agent.of('titles')
+    .listensTo([UserMessage])
+    .logic(async () => {});
+  const network = AgentNetwork.setup(({ mainChannel, proxy, registerAgent, endsOn }) => {
+    mainChannel.proxy(proxy.sse());
+    registerAgent(LoopAgent.of('assistant', { model }))
+      .subscribe(mainChannel)
+      .publishTo(mainChannel);
+    registerAgent(titles).subscribe(mainChannel);
+    endsOn(AssistantMessage);
+  });
+  const app = await network.start();
+  closers.push(() => app.stop());
+  const { fetch } = lineTo(chatEndpoint(app, { whenBusy: 'steer' }).fetch);
+  const openPage = async () => {
+    const chat = createChat({ url: '/api/chat?chat=42', fetch });
+    closers.unshift(() => chat.close());
+    chat.subscribe(() => {});
+    await vi.waitFor(() => expect(chat.getSnapshot().status).toBe('ready'));
+    return { chat, shown: () => lines(chat.getSnapshot().messages) };
+  };
+  const [one, two] = [await openPage(), await openPage()];
+  await one.chat.send('First');
+  await vi.waitFor(() => expect(one.shown()).toEqual(whole.slice(0, 2)));
+  await two.chat.send('Second');
+  answers.open();
+  await vi.waitFor(() => expect(model.requests).toHaveLength(2));
+  expect((await openPage()).shown()).toEqual(whole);
 });

@@ -58,7 +58,7 @@ import {
   markLastWord,
   openLastWords,
 } from './last-words.js';
-import { closeMailboxes, createMailboxes, type MailboxEntry } from './mailboxes.js';
+import { closeMailboxes, createMailboxes, ensureOutbox, type MailboxEntry } from './mailboxes.js';
 import {
   type BeginRun,
   internalsOf,
@@ -521,6 +521,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       const run = runs.find(meta.runId);
       return run?.until?.has(name) === true && meta.eventId !== run.start?.id;
     };
+
+    /** Names of the events that complete the run: those of the network, and its own. */
+    const endingsOf = ({ until = new Set() }: RunRecord): readonly string[] => [
+      ...new Set([...until, ...terminalEvents.map(({ name }) => name)]),
+    ];
 
     /** Completes the envelope's run when it is a terminal event (`endsOn`, or its own `until`). */
     const completeOnTerminal = (envelope: Envelope): Effect.Effect<void> => {
@@ -1413,13 +1418,20 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           beginWork(run);
           return () => endWork(run);
         },
+        awaitAnswer: (steerer) => {
+          run.awaiting.add(steerer);
+          return () => {
+            if (!run.awaiting.delete(steerer)) return;
+            // Not at once: who calls it may be told of an event right now, before others are.
+            queueMicrotask(() => internals.steering.offer(run));
+          };
+        },
         supervise: (timeouts) =>
           superviseRun({
             run,
             timeouts,
-            awaited: [
-              ...new Set([...(run.until ?? []), ...terminalEvents.map(({ name }) => name)]),
-            ],
+            awaited: endingsOf(run),
+            onQuiet: () => internals.steering.offer(run),
             end: (outcome, options) => endAndWait(meta, run, outcome, options),
           }),
       };
@@ -1531,7 +1543,15 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         stamp: (envelope) => stampEnvelope(envelope, Date.now()),
         publish: (targets, envelope, options) =>
           inPublishSpan(publishTo(targets, envelope, { waitForRoom: false, ...options }), envelope),
+        isOpen: (run) => {
+          const [agent] = agents;
+          if (shutDown || run.outcome || !agent) return false;
+          // Without one when no agent listens to the event the run began with.
+          Effect.runSync(ensureOutbox(run, agent, logger));
+          return true;
+        },
         enqueue: (run, effect) => internals.enqueue(run, effect),
+        endsOn: endingsOf,
         isSpent: (run) => exceededBudget(run) !== undefined,
       }),
       offerTo: (runId) => {

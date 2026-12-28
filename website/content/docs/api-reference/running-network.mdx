@@ -124,12 +124,14 @@ You can set it for all runs in the [setup options](agent-network.md#setup-option
 
 <Snippet file="guides/reference/running.ts" region="steer" title="chat.ts" />
 
-- **Who gets it.** An agent that listens to the event and has nothing to do gets it at once. One that is at work takes it from its [`inbox`](agent.md#inbox), or gets it as its next event.
+- **Who gets it.** An agent that is at work takes it from its [`inbox`](agent.md#inbox), whenever it looks there. Otherwise an agent that listens to it gets it as its next event, once it has nothing to do.
+- **No answer cuts it off.** An event of `endsOn` or `until` ends the run for all agents. While others are at work in such a run, one that has nothing to do does not get the event yet. It gets it when they are done, or in a new run when the run has ended. An agent that leads others and should hear of it at once needs a run without such an event: that ends when all is done.
 - **When it starts a run.** When no run goes on, or when that ends or uses up its budget before an agent has the event. The run begins in its turn, with the options you gave: `runId`, `until`, limits and timeouts. A run that goes on already keeps its own.
 - **`app.start`** resolves when a run has the event, with the handle of that run. This can take as long as the agent works. `events()` begins with your event.
-- **`app.run`** gives you the first `until` event that comes after yours. The run goes on.
+- **`app.run`** gives you the first `until` event that comes after yours. The run goes on. Your event waits there until the others are done, as above, so you do not get the answer to something else.
 - **While it waits,** it is like a run that waits: `m4trix:run.queued` says so, with the id of the event as `meta.causationId`. It is not in the history yet, and you stop it with its own `runId`. Later, stop the run that has it.
 - **Order.** Events that steer are read in the order they came. When an `'interrupt'` comes after them, they are stopped with the run.
+- **`complete()` ends the run at once,** also for an agent that has just got the event. Nobody can tell that an agent will call it, so end runs with `endsOn` when messages steer them.
 
 It works across the requests of one `AgentNetwork` object, also without an app. For a run that an agent begins, `'steer'` is the same as `'queue'`.
 

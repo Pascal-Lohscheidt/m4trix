@@ -26,6 +26,7 @@ function runOn(plane = newPlane(), runId = 'r', principalId?: string): RunningRu
     writing: () => undefined,
     takeAnswer: () => false,
     hold: () => () => {},
+    awaitAnswer: () => () => {},
     supervise: () => Effect.void,
   };
   return {

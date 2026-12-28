@@ -95,7 +95,8 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    * ```
    *
    * With `whenBusy: 'steer'` it is the first one after the event in the run that has it, which goes on
-   * then.
+   * then. Unless an agent that is at work takes the event, it waits there until nothing else goes on:
+   * so this is not the answer to something else.
    *
    * Rejects with `RunEndedError` when the run ends without one, and like `start`. In an agent, use
    * `ctx.run`: `app.run` in the conversation of the agent's own run would wait for that run, and that

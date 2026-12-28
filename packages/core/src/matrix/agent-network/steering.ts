@@ -7,10 +7,10 @@ import type { AcceptedPublish } from './event-payloads.js';
 import { storeKeyOf } from './history.js';
 import { hasTime } from './mailboxes.js';
 import { internalsOf } from './plane-internals.js';
+import { isReservedEventName } from './reserved-events.js';
 import type { RunPlaces } from './run-places.js';
 import type { RunRecord } from './run-records.js';
 import type { RunningRun, RunRegistry } from './run-registry.js';
-import { isReservedEventName } from './reserved-events.js';
 
 /**
  * Steering: an event for the run that goes on in a conversation (`whenBusy: 'steer'`), whose agents
@@ -20,6 +20,11 @@ import { isReservedEventName } from './reserved-events.js';
  * and when that comes, it begins one. Until then it is outside the log, and is published in the run
  * that goes on as soon as an agent there has time for it, or takes it (`ctx.inbox`). The one or the
  * other: while it is on its way into a run it has no turn, and it is on its way into one at a time.
+ *
+ * That an agent has time does not mean that it gets to handle the event: another one may be about to
+ * give the answer that ends the run. So where an answer is waited for, an event only goes to those
+ * that have time when nothing else is going on in the run. An agent that is at work may take it at
+ * any time.
  */
 
 /** An event that steers, for as long as nobody handles it. */
@@ -28,6 +33,8 @@ export type Steerer = {
   readonly event: Envelope;
   /** Where it is published. */
   readonly channels: readonly ChannelName[];
+  /** Names of the events that answer it, when somebody waits for that: the first one after it does. */
+  answeredBy: ReadonlySet<string> | undefined;
   /** Nobody has it: it is not on its way into a run, nor about to begin one. */
   readonly isFree: () => boolean;
   /** It is on its way into a run, or into the run `runId`, which may still refuse it. */
@@ -76,6 +83,7 @@ export function createSteerer(own: {
   return {
     event,
     channels,
+    answeredBy: undefined,
     isFree: () => !moving && !Deferred.isDoneUnsafe(taken) && !isBeginning(),
     isMoving: (runId) =>
       moving !== undefined && (runId === undefined || moving.into.meta.runId === runId),
@@ -162,11 +170,16 @@ export function createPlaneSteering(own: {
     envelope: Envelope,
     options: { readonly onStored: () => void; readonly takenBy: AttachedAgent | undefined },
   ) => Effect.Effect<boolean>;
+  /** Whether anything can still be published in the run. From then on `enqueue` takes it. */
+  readonly isOpen: (run: RunRecord) => boolean;
   readonly enqueue: (run: RunRecord, effect: Effect.Effect<void>) => boolean;
+  /** Names of the events that end the run. */
+  readonly endsOn: (run: RunRecord) => readonly string[];
   /** The run has used up its budget: no agent begins anything in it, and it is about to end. */
   readonly isSpent: (run: RunRecord) => boolean;
 }): PlaneSteering {
-  const { agents, registry, places, accept, stamp, publish, enqueue, isSpent } = own;
+  const { agents, registry, places, accept, stamp, publish, isOpen, enqueue, endsOn, isSpent } =
+    own;
   /** The agents of a run that are about to get an event, and how many. They have no time for more. */
   const reserved = new WeakMap<RunRecord, Map<AttachedAgent, number>>();
   const reserve = (run: RunRecord, agent: AttachedAgent, delta: number): void => {
@@ -197,6 +210,21 @@ export function createPlaneSteering(own: {
     return waiting.slice(0, end < 0 ? undefined : end).filter((steerer) => steerer.isFree());
   };
 
+  /** Whether the runtime publishes events of this name, or one of the agents. */
+  const mayCome = (name: string): boolean =>
+    isReservedEventName(name) || [...agents].some(({ emitDefs }) => emitDefs.has(name));
+
+  /**
+   * True while something goes on in the run, besides the `own` steps of the event, of which an answer
+   * may come: one that ends the run before an agent that has time is done with the event, or that
+   * somebody takes for the answer to something else. An event nobody listens to is only to be kept.
+   */
+  const isTooEarly = (run: RunRecord, steerer: Steerer, own = 0): boolean => {
+    if (run.pending <= own || listenersOf(steerer).length === 0) return false;
+    const awaited = [steerer, ...run.awaiting].flatMap(({ answeredBy }) => [...(answeredBy ?? [])]);
+    return [...endsOn(run), ...awaited].some(mayCome);
+  };
+
   /** `event` as one of the run; `undefined` when the plane does not take it. */
   const asEventOf = ({ meta, parent }: RunningRun, event: Envelope): Envelope | undefined => {
     const { parentRunId: _, ...own } = event.meta;
@@ -210,6 +238,7 @@ export function createPlaneSteering(own: {
     return Result.isSuccess(accepted) ? stamp(accepted.success) : undefined;
   };
 
+  /** `takenBy`: the agent of the run that has it already. */
   const move = (
     steerer: Steerer,
     run: RunRecord,
@@ -235,6 +264,8 @@ export function createPlaneSteering(own: {
           // Nobody would get it there. What an agent has taken after it goes back as well, as when
           // the run had ended by then: it would come first otherwise.
           if (!takenBy && isSpent(run)) for (const giveBack of [...queue]) giveBack();
+          // Something else has begun since. The run goes on, and who has taken what came after it too.
+          if (!takenBy && isTooEarly(run, steerer, 1)) drop();
           if (!queue.delete(drop)) return Effect.void;
           run.unstored.delete(drop);
           const stored = (): void => {
@@ -256,13 +287,20 @@ export function createPlaneSteering(own: {
   const offer = (run: RunRecord): void => {
     // Before the event it begins with, an agent only seems to have time.
     if (!places().areSteered() || !run.start?.isDelivered) return;
+    let isHeldBack = false;
     for (const steerer of waitingFor(run)) {
       const listeners = listenersOf(steerer);
       const free = listeners.filter((agent) =>
         hasTime(agent, run, reserved.get(run)?.get(agent) ?? 0),
       );
       // One that nobody listens to is only to be kept: there is nothing to wait for.
-      if (free.length === 0 && listeners.length > 0) continue;
+      if (listeners.length > 0) {
+        if (free.length === 0) continue;
+        // And with it all that came after it, which would come first otherwise.
+        isHeldBack ||= isTooEarly(run, steerer);
+        if (isHeldBack) continue;
+      }
+      if (!isOpen(run)) return;
       const moving = move(steerer, run);
       if (!moving) continue;
       for (const agent of free) reserve(run, agent, 1);

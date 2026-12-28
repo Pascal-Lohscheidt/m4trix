@@ -15,6 +15,8 @@ type Supervision = {
   readonly timeouts: RunTimeouts;
   /** Names of the events that end it. */
   readonly awaited: readonly string[];
+  /** Called whenever nothing is going on in it any more: something may have waited for that. */
+  readonly onQuiet: () => void;
   /** Ends it; with `ifQuiet` only if nothing is going on in it at that very moment. */
   readonly end: (
     outcome: RunOutcome,
@@ -28,7 +30,8 @@ type Supervision = {
  * events from outside. One that waits for an event to end it has failed then, any other is
  * complete. Completes once the run has ended, however it ended.
  */
-export const superviseRun = ({ run, timeouts, awaited, end }: Supervision): Effect.Effect<void> => {
+export const superviseRun = (supervision: Supervision): Effect.Effect<void> => {
+  const { run, timeouts, awaited, onQuiet, end } = supervision;
   const isAwaiting = awaited.length > 0;
   const idleMillis = Duration.toMillis(
     timeouts.idleTimeout ?? (isAwaiting ? DEFAULT_RUN_IDLE_TIMEOUT : 0),
@@ -42,6 +45,8 @@ export const superviseRun = ({ run, timeouts, awaited, end }: Supervision): Effe
         // Who waited for the last thing to be done goes on first, and may begin another.
         yield* Effect.yieldNow;
       }
+      onQuiet();
+      if (run.quiet) continue;
       if (idleMillis > 0) {
         const stirred = Deferred.makeUnsafe<void>();
         run.stirred = stirred;

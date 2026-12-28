@@ -32,8 +32,8 @@ export type AgentInbox<TEvent> = {
    * for an event to come.
    *
    * The agent has handled what it takes: it does not get that again. An event that steers is stored
-   * where it is taken, in order with what the agent emits. When the run ends before that, a new run
-   * starts with it.
+   * where it is taken, in order with what the agent emits, and `ctx.history` has it from then on.
+   * When the run ends before that, a new run starts with it.
    *
    * Leave what others `ask` this agent where it is. The answer to a question is what the agent emits
    * while it handles that as its event, so nothing would answer one it takes.

@@ -127,15 +127,6 @@ export function createMailboxes(options: MailboxesOptions): OfferToMailbox {
     return loop();
   };
 
-  /** Creates the run's outbox and its drain fiber in the agents' scope on first use. */
-  const ensureOutbox = (run: RunRecord, agent: AttachedAgent): Effect.Effect<void> =>
-    Effect.suspend(() => {
-      if (run.outbox) return Effect.void;
-      const outbox = Effect.runSync(Queue.unbounded<Effect.Effect<void>>());
-      run.outbox = outbox;
-      return forkForAgent(agent, drainOutbox(outbox, logger));
-    });
-
   /** To be called when `entry` has to wait for an agent that is busy with as many as it may be. */
   const watchForStuck = (
     { agentId, parallel }: AttachedAgent,
@@ -202,7 +193,7 @@ export function createMailboxes(options: MailboxesOptions): OfferToMailbox {
           return Effect.void;
         }
         mailbox.workers++;
-        return ensureOutbox(run, agent).pipe(
+        return ensureOutbox(run, agent, logger).pipe(
           Effect.andThen(forkForAgent(agent, drainMailbox(agent, run, mailbox))),
         );
       }),
@@ -210,6 +201,19 @@ export function createMailboxes(options: MailboxesOptions): OfferToMailbox {
 
   return offer;
 }
+
+/** Creates the run's outbox and its drain fiber on first use. `agent`: any one, they share a scope. */
+export const ensureOutbox = (
+  run: RunRecord,
+  agent: AttachedAgent,
+  logger: Required<NetworkLogger>,
+): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    if (run.outbox) return Effect.void;
+    const outbox = Effect.runSync(Queue.unbounded<Effect.Effect<void>>());
+    run.outbox = outbox;
+    return forkForAgent(agent, drainOutbox(outbox, logger));
+  });
 
 /**
  * Whether the agent has less to do in the run than it may do at once, with `more` events on their

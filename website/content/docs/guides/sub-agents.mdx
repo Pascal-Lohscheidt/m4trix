@@ -112,7 +112,7 @@ In this turn: I have started the build of 2.1.
 Later: Done: shop:2.1
 ```
 
-- **When the build is over,** a new run starts in the chat with `ChildRunEnded`. If the user is just talking to an agent there, the event goes into that run instead. One that is at work gets it afterwards, or takes it from its [`inbox`](../api-reference/agent.md#inbox).
+- **When the build is over,** a new run starts in the chat with `ChildRunEnded`. If the user is just talking to an agent there, the event [goes into that run](../api-reference/running-network.md#steer-a-run) instead, or starts the next one when the answer ends that run. An agent at work can take it from its [`inbox`](../api-reference/agent.md#inbox).
 - **It is told however it ends:** also when it failed, took too long or was cancelled. `status` says which.
 - **Give it a `maxDuration`.** Without one, the one of the app holds, 10 minutes by default.
 - **It needs `network.start()`.** With `network.expose()`, everything ends with the request, and `start` rejects.

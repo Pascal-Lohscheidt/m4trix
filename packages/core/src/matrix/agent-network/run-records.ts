@@ -128,6 +128,8 @@ export type RunRecord = {
   neverBegan: boolean;
   /** The events that complete the run, on top of the network's `endsOn` (see `RunClaim`). */
   until: ReadonlySet<string> | undefined;
+  /** The events that have steered the run and whose answer somebody waits for. */
+  readonly awaiting: Set<Steerer>;
   /** The asks its agents and tools made (see `failAsk`). */
   readonly asks: RunAsks;
   /** Takes the run out of the network's registry; unset while it is not in it. */
@@ -276,6 +278,7 @@ const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
   queuedAs: undefined,
   neverBegan: false,
   until: undefined,
+  awaiting: new Set(),
   asks: new Map(),
   unregister: undefined,
   parent: undefined,

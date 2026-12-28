@@ -124,7 +124,11 @@ export type AgentRunControls = {
    * `signal`.
    */
   signal: AbortSignal;
-  /** Ends the run as completed, after this invocation's earlier emits are published. */
+  /**
+   * Ends the run as completed, after this invocation's earlier emits are published. Agents that are
+   * still at work in it are stopped, also with an event that was sent into the run just before
+   * (`whenBusy: 'steer'`). With `endsOn` such an event waits for the end of the run instead.
+   */
   complete: () => void;
   /** Ends the run as failed with `error`, whatever the network's `onAgentError` policy. */
   fail: (error: unknown) => void;

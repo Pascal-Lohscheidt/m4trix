@@ -1,8 +1,8 @@
 import { Effect } from 'effect';
 import { describe, expect, test } from 'vitest';
 import { AgentNetwork } from './agent-network.js';
-import type { Envelope } from './envelope.js';
 import { createAskers } from './askers.js';
+import type { Envelope } from './envelope.js';
 import { createEventPlane } from './event-plane.js';
 import type { TrackedRun } from './plane-internals.js';
 import { ConversationBusyError, RunIdInUseError } from './run-errors.js';
@@ -93,6 +93,7 @@ function createPlaces(wrap: (ledger: ProcessRunLedger) => Partial<ProcessRunLedg
       writing: () => undefined,
       takeAnswer: () => false,
       hold: () => () => {},
+      awaitAnswer: () => () => {},
       supervise: () => Effect.void,
     };
     const leave = registry.add({

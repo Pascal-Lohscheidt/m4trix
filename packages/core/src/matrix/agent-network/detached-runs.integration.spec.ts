@@ -175,6 +175,35 @@ describe('a detached run', () => {
     await run.cancel();
   });
 
+  test.each([
+    'endsOn',
+    'until',
+  ])('it waits while the answer to somebody else is on its way that ends the run (%s)', async (how) => {
+    const isInNetwork = how === 'endsOn';
+    const shop = await open(isInNetwork ? { endsOn: [Ordered, Said, Rang] } : {});
+    const { app, doors, log } = shop;
+    await app.start(order('a'), { contextId });
+    await shop.buildOf('a');
+    await vi.waitFor(() => expect(log()).toContain('run.completed'));
+    const until = isInNetwork ? undefined : [Said, Rang];
+    const talk = await app.start(say('hi'), { contextId, until });
+    await vi.waitFor(() => expect(shop.atWork).toContain('hi'));
+
+    doors.open('a');
+    const key = storeKeyOf({ contextId });
+    await vi.waitFor(() => expect(shop.network.getRunPlaces().waitingIn(key)).toHaveLength(1));
+    expect(log()).not.toContain('child.ended');
+    shop.release('hi');
+    expect(await talk.outcome()).toMatchObject({ payload: { event: 'said' } });
+    // It was the bell that had nothing to do, whose words would have ended the run.
+    await vi.waitFor(() =>
+      expect(log().slice(4)).toEqual([
+        ...['say hi', 'said hi', 'run.completed'],
+        ...['child.ended', 'rang completed a', 'run.completed'],
+      ]),
+    );
+  });
+
   test('an agent at work gets it when it is done, or takes it', async () => {
     const doors = createDoors();
     const heard: string[] = [];

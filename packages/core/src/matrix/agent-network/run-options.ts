@@ -199,11 +199,11 @@ export type RunFn<TEvent = never> = <const TUntil extends AwaitedEvents>(
  * "I started the build", and speak up when it is done.
  *
  * - Its end is told to the conversation it was started from: `ChildRunEnded`, with `detached: true`,
- *   goes to the run that goes on there. An agent at work gets it when it is done, or takes it before
- *   (`ctx.inbox`). When no run goes on, it begins one. If that run is cancelled before an agent has
- *   it, nobody is told again: it is in the conversation then (`app.history`). Without an agent that
- *   listens to it, nothing is stored there, and a failure is logged unless somebody has asked for
- *   the `outcome()`.
+ *   goes to the run that goes on there, like an event with `whenBusy: 'steer'`: an agent at work gets
+ *   it when it is done, or takes it before (`ctx.inbox`). When no run goes on, or that ends first, it
+ *   begins one. If that run is cancelled before an agent has it, nobody is told again: it is in the
+ *   conversation then (`app.history`). Without an agent that listens to it, nothing is stored there,
+ *   and a failure is logged unless somebody has asked for the `outcome()`.
  * - The run it is started in does not wait for it, and does not end it. `app.stop()` does, and so do
  *   `app.cancel(runId)`, `cancel()` of its handle, and a `signal` you give it.
  * - It has the limits and timeouts of the app, or its own, and what it uses counts for itself. It is

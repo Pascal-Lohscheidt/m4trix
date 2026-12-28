@@ -66,7 +66,7 @@ A function, usually async, that is called once for each event. It returns nothin
 | `history` | The stored events of the run and the conversation, see [History](stores.md#read-the-history) |
 | `principal` | Who the run acts for: what [`auth`](io-adapters.md#auth) returned. `undefined` when nobody is logged in |
 | `signal` | An `AbortSignal`, aborted when the run ends. Pass it to `fetch` and to model calls. After a stop, the agent may [finish](../guides/error-handling-observability.md#finish-after-a-stop) |
-| `complete()` | Ends the run as completed, after what was emitted so far |
+| `complete()` | Ends the run as completed, after what this agent has emitted. Others that are at work are stopped |
 | `fail(error)` | Ends the run as failed, whatever `onAgentError` says |
 | `reportUsage(usage)` | Adds tokens and cost to the run, see [Usage](types-advanced.md#usage) |
 | `tracing` | Adds [spans](../guides/observability.md#your-own-spans) to the trace |
@@ -203,7 +203,7 @@ The child run goes on when the agent is done, until this run ends. This run is n
 
 With `detached: true`, the run goes on when this one is over. Take it for work that is longer than a turn. The guide has [an example](../guides/sub-agents.md#work-that-outlives-the-run).
 
-- **When it ends,** `ChildRunEnded` goes to the conversation it was begun in, however it ended. An agent that listens to it gets it in the run that goes on there, as an event that [steers](running-network.md#steer-a-run). When none goes on, it starts one. When that run is stopped before the agent has the event, nobody is told again, but it is in the history.
+- **When it ends,** `ChildRunEnded` goes to the conversation it was begun in, however it ended. An agent that listens to it gets it in the run that goes on there, as an event that [steers](running-network.md#steer-a-run). When none goes on, or that is over first, it starts one. When that run is stopped before the agent has the event, nobody is told again, but it is in the history.
 - **When no agent listens to `ChildRunEnded`,** nothing is stored in the conversation. A failure is then [logged](../guides/observability.md#failures-that-are-logged), unless you ask for the `outcome()`.
 - **Limits.** It has the limits and timeouts of the app, or those you give it. What it uses does not count for this run. It is one of the `maxRuns` of this run.
 - **Circles end.** Its events count on from the depth of this run, up to `maxDepth`. The run that is told of the end does not: an agent may begin the next job whenever one is over, for as long as you want.
@@ -225,7 +225,7 @@ What waits for the agent while it is at work: the events of the run that came si
 | `inbox.take([Question])` | Takes only the events of these definitions |
 | `inbox.has(only?)` | Whether `take` would give something. It takes nothing |
 
-- **What you take, you have handled.** The agent does not get it again. Other agents that listen to it do.
+- **What you take, you have handled.** The agent does not get it again. Other agents that listen to it do. From then on it is in the [history](stores.md#read-the-history).
 - **What you leave** is its next event.
 - **When the run is over or stopped,** `take` gives `[]`. If it ends just after you took an event that steers, and before the store has that event, a new run starts with it.
 - **Do not take what others [`ask`](#ask).** The answer is what an agent emits while it handles the question as its event.
