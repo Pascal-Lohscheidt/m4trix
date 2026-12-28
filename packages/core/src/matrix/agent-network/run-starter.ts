@@ -331,6 +331,7 @@ export const createRunStarter = (own: {
       const parent = child && {
         runId: child.parent.meta.runId,
         agentId: child.agentId,
+        ...(child.tool && { tool: child.tool }),
         scope: child.scope,
       };
       const delivered = Deferred.makeUnsafe<boolean, unknown>();
@@ -355,7 +356,9 @@ export const createRunStarter = (own: {
 
       const carryOut = Effect.gen(function* () {
         yield* Effect.forkChild(run.supervise(checked.timeouts));
-        yield* Effect.promise(() => tracer.onRunStart(parent ? { ...meta, parent } : meta));
+        yield* Effect.promise(() =>
+          tracer.onRunStart({ ...meta, event: event.name, ...(parent && { parent }) }),
+        );
         // Cancelled before it began (a slow `onRunStart`): nothing may follow a run's end.
         if (run.outcome()) yield* Deferred.succeed(delivered, false);
         // On its own: a slow transport may take the event after the run is over.

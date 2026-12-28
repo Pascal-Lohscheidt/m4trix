@@ -2,8 +2,8 @@ import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   consoleNetworkTracer,
   guardNetworkTracer,
-  type NetworkTraceEndOptions,
   type NetworkRunStart,
+  type NetworkTraceEndOptions,
   type NetworkTracer,
   type NetworkTraceStatus,
   noopNetworkTracer,
@@ -16,6 +16,7 @@ const trigger = {
   meta: { runId: 'run-1', contextId: 'ctx-1' },
   payload: { text: 'hi' },
 };
+const start: NetworkRunStart = { ...trigger.meta, event: trigger.name };
 
 describe('noopNetworkTracer', () => {
   it('returns a usable RunTraceScope from onAgentInvokeStart', async () => {
@@ -66,7 +67,7 @@ describe('guardNetworkTracer', () => {
     const onError = vi.fn();
     const guarded = guardNetworkTracer(failing(mode), onError);
 
-    await expect(guarded.onRunStart(trigger.meta)).resolves.toBeUndefined();
+    await expect(guarded.onRunStart(start)).resolves.toBeUndefined();
     await expect(
       guarded.onEventPublish({ channel: 'main', name: 'message', meta: trigger.meta, payload: 1 }),
     ).resolves.toBeUndefined();
@@ -209,20 +210,21 @@ describe('guardNetworkTracer', () => {
       throw new Error('handler broke');
     });
 
-    await expect(guarded.onRunStart(trigger.meta)).resolves.toBeUndefined();
+    await expect(guarded.onRunStart(start)).resolves.toBeUndefined();
   });
 
   it('passes results through untouched when the tracer works', async () => {
     const onRunStart = vi.fn(async () => {});
     const guarded = guardNetworkTracer({ ...noopNetworkTracer, onRunStart });
 
-    await guarded.onRunStart(trigger.meta);
+    await guarded.onRunStart(start);
 
-    expect(onRunStart).toHaveBeenCalledWith(trigger.meta);
+    expect(onRunStart).toHaveBeenCalledWith(start);
   });
 
-  it('hands over which invocation began a run, with the scope the tracer gave it', async () => {
-    const own = noopRunTraceScope();
+  it('hands over what began a run, with the scope and the span the tracer made', async () => {
+    const ownSpan = { runId: 'span-1', end: async () => {} };
+    const own = { ...noopRunTraceScope(), startRun: () => ownSpan };
     const starts: NetworkRunStart[] = [];
     const guarded = guardNetworkTracer(
       {
@@ -235,16 +237,23 @@ describe('guardNetworkTracer', () => {
       },
       () => {},
     );
-    const child = { runId: 'run-2', contextId: 'ctx-2' };
+    const child = { runId: 'run-2', contextId: 'ctx-2', event: 'research' };
+    const call = { name: 'search', toolCallId: 'call-1' };
     const scope = await guarded.onAgentInvokeStart({ agentId: 'agent-1', trigger });
-    await guarded.onRunStart({ ...child, parent: { runId: 'run-1', agentId: 'agent-1', scope } });
-    // One it knows nothing of: it never made one for this invocation.
+    const tool = { ...call, span: scope.startRun('tool', 'search') };
+    await guarded.onRunStart({
+      ...child,
+      parent: { runId: 'run-1', agentId: 'agent-1', tool, scope },
+    });
+    // It knows nothing of these: it never made any for this invocation.
     const fallback = await guarded.onAgentInvokeStart({ agentId: 'broken', trigger });
     const parent = { runId: 'run-1', agentId: 'broken' };
-    await guarded.onRunStart({ ...child, parent: { ...parent, scope: fallback } });
+    const unknown = { ...call, span: fallback.startRun('tool', 'search') };
+    await guarded.onRunStart({ ...child, parent: { ...parent, tool: unknown, scope: fallback } });
 
     expect(starts[0]?.parent?.scope).toBe(own);
-    expect(starts[1]).toEqual({ ...child, parent });
+    expect(starts[0]?.parent?.tool?.span).toBe(ownSpan);
+    expect(starts[1]).toEqual({ ...child, parent: { ...parent, tool: call } });
   });
 
   it('does not wrap a tracer twice', () => {
@@ -285,16 +294,20 @@ describe('trace end status', () => {
     }
   });
 
-  it('logs which run began another one', async () => {
+  it('logs the event of a run, and what began it in another one', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
-      await consoleNetworkTracer.onRunStart(trigger.meta);
       const parent = { runId: 'run-0', agentId: 'agent-1' };
-      await consoleNetworkTracer.onRunStart({ ...trigger.meta, parent });
+      const tool = { name: 'search', toolCallId: 'call-1' };
+      await consoleNetworkTracer.onRunStart(start);
+      await consoleNetworkTracer.onRunStart({ ...start, parent });
+      await consoleNetworkTracer.onRunStart({ ...start, parent: { ...parent, tool } });
 
+      const line = '[trace] run.start runId=run-1 contextId=ctx-1 event=message';
       expect(log.mock.calls).toEqual([
-        ['[trace] run.start runId=run-1 contextId=ctx-1'],
-        ['[trace] run.start runId=run-1 contextId=ctx-1 parentRunId=run-0 agentId=agent-1'],
+        [line],
+        [`${line} parentRunId=run-0 agentId=agent-1`],
+        [`${line} parentRunId=run-0 agentId=agent-1 tool=search`],
       ]);
     } finally {
       log.mockRestore();

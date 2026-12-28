@@ -412,6 +412,7 @@ export {
   type ToolSourceContext,
   ToolStarted,
   ToolTimeoutError,
+  type TracedToolCall,
   type TraceRunType,
   toAiSdkTools,
   toAnthropicTools,

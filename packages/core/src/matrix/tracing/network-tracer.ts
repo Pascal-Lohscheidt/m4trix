@@ -31,6 +31,14 @@ export type NetworkTraceStatus = 'ok' | 'error' | 'cancelled';
  */
 export type NetworkTraceEndOptions = { status: NetworkTraceStatus };
 
+/** The call of a tool that reported usage or began a run. */
+export type TracedToolCall = {
+  name: string;
+  toolCallId: string;
+  /** The span that `startRun` of the invocation's trace scope returned for the call. */
+  span?: RunSpan;
+};
+
 /** Passed to `onUsage` for every `reportUsage()` call of an agent or tool. */
 export type NetworkUsageEvent = {
   runId: string;
@@ -38,7 +46,7 @@ export type NetworkUsageEvent = {
   /** The agent whose invocation reported it (directly or through a tool). */
   agentId: string;
   /** Set when a tool reported it. */
-  tool?: { name: string; toolCallId: string };
+  tool?: TracedToolCall;
   /** The report, without fields that were invalid. */
   usage: UsageReport;
   /** The run's usage so far, this report and those of the runs begun in it included. */
@@ -51,12 +59,16 @@ export type NetworkUsageEvent = {
 export type NetworkRunStart = {
   runId: string;
   contextId: string;
+  /** The name of the event that the run begins with. */
+  event: string;
   /** Set for a run begun in another one (`ctx.run`, `ctx.start`): record it as a part of that. */
   parent?: {
     /** The run it was begun in. */
     runId: string;
     /** The agent that began it, itself or with one of its tools. */
     agentId: string;
+    /** Set when a tool of the agent began it: the run is a part of this call. */
+    tool?: TracedToolCall;
     /** The trace scope `onAgentInvokeStart` returned for the invocation that began it. */
     scope?: RunTraceScope;
   };
@@ -135,11 +147,12 @@ export const noopNetworkTracer: NetworkTracer = {
 };
 
 export const consoleNetworkTracer: NetworkTracer = {
-  onRunStart: async ({ runId, contextId, parent }) => {
+  onRunStart: async ({ runId, contextId, event, parent }) => {
     // eslint-disable-next-line no-console
     console.log(
-      `[trace] run.start runId=${runId} contextId=${contextId}` +
-        (parent ? ` parentRunId=${parent.runId} agentId=${parent.agentId}` : ''),
+      `[trace] run.start runId=${runId} contextId=${contextId} event=${event}` +
+        (parent ? ` parentRunId=${parent.runId} agentId=${parent.agentId}` : '') +
+        (parent?.tool ? ` tool=${parent.tool.name}` : ''),
     );
   },
   onRunEnd: async ({ runId, contextId }, error, options) => {
@@ -183,6 +196,8 @@ export const consoleNetworkTracer: NetworkTracer = {
 const GUARDED = Symbol.for('m4trix/GuardedNetworkTracer');
 /** The scope each guarded scope wraps, so the tracer gets its own scope back at invoke end. */
 const originalScopes = new WeakMap<RunTraceScope, RunTraceScope>();
+/** The span each guarded span wraps. Those the tracer never made are not in here. */
+const originalSpans = new WeakMap<RunSpan, RunSpan>();
 /** Stand-in scopes handed out when `onAgentInvokeStart` failed; the tracer never saw them. */
 const fallbackScopes = new WeakSet<RunTraceScope>();
 
@@ -234,10 +249,12 @@ export function guardNetworkTracer(
     const startRun: RunTraceScope['startRun'] = (type, name, input) => {
       try {
         const span = scope.startRun(type, name, input);
-        return {
+        const guardedSpan: RunSpan = {
           runId: span.runId,
           end: (output, error) => attempt('span.end', () => span.end(output, error), nothing),
         };
+        originalSpans.set(guardedSpan, span);
+        return guardedSpan;
       } catch (error) {
         report(error, 'scope.startRun');
         return { runId: crypto.randomUUID(), end: async () => {} };
@@ -261,14 +278,27 @@ export function guardNetworkTracer(
   const ownScope = (scope: RunTraceScope | undefined): RunTraceScope | undefined =>
     scope && !fallbackScopes.has(scope) ? (originalScopes.get(scope) ?? scope) : undefined;
 
+  /** `tool` with the tracer's own span, if it made one for the call. */
+  const ownCall = ({ span, ...call }: TracedToolCall): TracedToolCall => {
+    const original = span && originalSpans.get(span);
+    return { ...call, ...(original && { span: original }) };
+  };
+
   const guarded: NetworkTracer & { [GUARDED]: true } = {
     [GUARDED]: true,
     onRunStart: (run) => {
       let start = run;
       if (run.parent) {
-        const { scope, ...parent } = run.parent;
+        const { scope, tool, ...parent } = run.parent;
         const original = ownScope(scope);
-        start = { ...run, parent: { ...parent, ...(original && { scope: original }) } };
+        start = {
+          ...run,
+          parent: {
+            ...parent,
+            ...(tool && { tool: ownCall(tool) }),
+            ...(original && { scope: original }),
+          },
+        };
       }
       return attempt('onRunStart', () => tracer.onRunStart(start), nothing);
     },
@@ -292,15 +322,15 @@ export function guardNetworkTracer(
         nothing,
       );
     },
-    onUsage: async ({ scope, ...event }) => {
+    onUsage: async ({ scope, tool, ...event }) => {
       if (!tracer.onUsage) return;
       const original = ownScope(scope);
-      await attempt(
-        'onUsage',
-        () =>
-          tracer.onUsage?.({ ...event, ...(original && { scope: original }) }) ?? Promise.resolve(),
-        nothing,
-      );
+      const report: NetworkUsageEvent = {
+        ...event,
+        ...(tool && { tool: ownCall(tool) }),
+        ...(original && { scope: original }),
+      };
+      await attempt('onUsage', () => tracer.onUsage?.(report) ?? Promise.resolve(), nothing);
     },
     flush: () => attempt('flush', () => tracer.flush(), nothing),
   };

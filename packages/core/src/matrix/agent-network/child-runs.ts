@@ -2,7 +2,7 @@ import { Deferred, Effect, Exit } from 'effect';
 import * as Duration from 'effect/Duration';
 import type { CallScope } from '../call-scope.js';
 import type { Principal } from '../principal.js';
-import type { RunTraceScope } from '../tracing/network-tracer.js';
+import type { RunTraceScope, TracedToolCall } from '../tracing/network-tracer.js';
 import type { CallingTool, RawRun, RawStart } from '../validation.js';
 import type { EventMeta } from './agent-network-event.js';
 import type { AttachedAgent } from './attached-agent.js';
@@ -39,6 +39,8 @@ export type ChildRun = {
   /** The agent that began it, and the trace scope of its invocation. */
   readonly agentId: string;
   readonly scope: RunTraceScope;
+  /** The call that it was begun by, if one of that agent's tools did. */
+  readonly tool: TracedToolCall | undefined;
   /** Where that agent publishes: agents that came with its tools do the same. */
   readonly publishesTo: readonly ConfiguredChannel[];
   /** The channels of the agents that a tool began it for; none for any other run. */
@@ -110,7 +112,8 @@ export function childRunsOf(beginner: Beginner): {
     const cut = new AbortController();
     const checked = check(beginner, 'ctx.run', event, options, tool, cut.signal);
     const work = Effect.gen(function* () {
-      const child = yield* beginRun(beginner, checked, { isAwaited: true }, (begun) => begun);
+      const how = { isAwaited: true, by: tool?.call };
+      const child = yield* beginRun(beginner, checked, how, (begun) => begun);
       const endWait = (within.placed ?? place)?.wait();
       const answer = yield* Effect.exit(
         Effect.tryPromise({
@@ -131,12 +134,11 @@ export function childRunsOf(beginner: Beginner): {
       if (parent.run.outcome) return openCalls.settle(Effect.never, invocation);
       const checked = check(beginner, 'ctx.start', event, options, tool);
       const work = Effect.gen(function* () {
-        const { handle, begun } = yield* beginRun(
-          beginner,
-          checked,
-          { isAwaited: false },
-          (child) => ({ handle: child.follow(), begun: child.begun }),
-        );
+        const how = { isAwaited: false, by: tool?.call };
+        const { handle, begun } = yield* beginRun(beginner, checked, how, (child) => ({
+          handle: child.follow(),
+          begun: child.begun,
+        }));
         yield* Effect.promise(begun);
         return handle;
       });
@@ -193,7 +195,8 @@ function check(
     event,
     options: {
       ...withThoseOf(parent.run, options, caller),
-      contextId: options?.contextId ?? newChildContext(parent.meta.contextId, tool?.toolCallId),
+      contextId:
+        options?.contextId ?? newChildContext(parent.meta.contextId, tool?.call.toolCallId),
       principal,
     },
     to: internals.tasksOf(tool?.agents ?? [], event.name),
@@ -210,6 +213,13 @@ function* andThoseAbove(first: RunInTree): Generator<RunInTree> {
   for (let run: RunInTree | undefined = first; run; run = run.run.parent) yield run;
 }
 
+type HowBegun = {
+  /** By `ctx.run`, which waits for its answer. */
+  readonly isAwaited: boolean;
+  /** The call of the tool that begins it; none when the agent itself does. */
+  readonly by: TracedToolCall | undefined;
+};
+
 /**
  * Begins a run in the parent's, in order with the invocation's emits, and succeeds with what `use`
  * makes of it before anything happened in it. Fails, beginning nothing, when its id is in use or
@@ -219,7 +229,7 @@ function* andThoseAbove(first: RunInTree): Generator<RunInTree> {
 function beginRun<A>(
   beginner: Beginner,
   checked: CheckedRun,
-  how: { readonly isAwaited: boolean },
+  how: HowBegun,
   use: (claimed: ClaimedRun) => A,
 ): Effect.Effect<A, unknown> {
   const { internals, attached, parent } = beginner;
@@ -260,7 +270,7 @@ function beginRun<A>(
 function linkOf(
   { internals, attached, parent, emitMeta, scope }: Beginner,
   { meta, event, to }: CheckedRun,
-  { isAwaited }: { readonly isAwaited: boolean },
+  { isAwaited, by }: HowBegun,
   claimed: () => ClaimedRun,
 ) {
   const { starter, agentId } = attached;
@@ -337,6 +347,7 @@ function linkOf(
     parent,
     agentId,
     scope,
+    tool: by,
     publishesTo: channelsOf(attached, parent.run),
     tasks: to,
     introduced: Deferred.await(introduced),

@@ -1,4 +1,5 @@
 import type { NetworkLogger } from './logger.js';
+import type { TracedToolCall } from './tracing/network-tracer.js';
 
 /**
  * What one model call (or any other metered step) used, as reported with `reportUsage()`.
@@ -39,7 +40,7 @@ export type RunUsage = UsageTotals & {
 /** Where a usage report came from, beyond the reporting agent. */
 export type UsageSource = {
   /** Set when a tool reported it. */
-  readonly tool?: { readonly name: string; readonly toolCallId: string };
+  readonly tool?: TracedToolCall;
 };
 
 /** Records a usage report; `source` attributes it to a tool. */

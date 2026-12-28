@@ -1898,9 +1898,11 @@ export type NetworkMetricName = NetworkMetric['name'];
 export type NetworkRunStart = {
     runId: string;
     contextId: string;
+    event: string;
     parent?: {
         runId: string;
         agentId: string;
+        tool?: TracedToolCall;
         scope?: RunTraceScope;
     };
 };
@@ -1972,10 +1974,7 @@ export type NetworkUsageEvent = {
     runId: string;
     contextId: string;
     agentId: string;
-    tool?: {
-        name: string;
-        toolCallId: string;
-    };
+    tool?: TracedToolCall;
     usage: UsageReport;
     runUsage: RunUsage;
     scope?: RunTraceScope;
@@ -3118,6 +3117,13 @@ export function toSSEStream(source: AsyncIterable<Envelope>, signal?: AbortSigna
 // @public
 export function toToolModelError(error: unknown): ToolModelError | undefined;
 
+// @public
+export type TracedToolCall = {
+    name: string;
+    toolCallId: string;
+    span?: RunSpan;
+};
+
 // @public (undocumented)
 export type TraceRunType = 'chain' | 'llm' | 'tool' | 'agent';
 
@@ -3156,10 +3162,7 @@ export type UsageReporter = (usage: UsageReport, source?: UsageSource) => void;
 
 // @public
 export type UsageSource = {
-    readonly tool?: {
-        readonly name: string;
-        readonly toolCallId: string;
-    };
+    readonly tool?: TracedToolCall;
 };
 
 // @public

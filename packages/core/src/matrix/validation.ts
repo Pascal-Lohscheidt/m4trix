@@ -13,6 +13,7 @@ import type {
 } from './agent-network/run-options.js';
 import type { CallScope } from './call-scope.js';
 import { decodeWire, jsonCodecOf } from './json-codec.js';
+import type { TracedToolCall } from './tracing/network-tracer.js';
 import { formatIssueList, toValidationIssues, type ValidationIssue } from './validation-issue.js';
 
 export { toValidationIssues, type ValidationIssue };
@@ -341,7 +342,7 @@ export const guardAsk = <TRequest>(ask: RawAsk, options: EmitGuardOptions): AskF
 
 /** @internal The tool call that a run is begun in. */
 export type CallingTool = {
-  readonly toolCallId: string;
+  readonly call: TracedToolCall;
   /** The agents that the tool brings: they get what it begins runs with. */
   readonly agents: ReadonlyArray<AnyAgent> | undefined;
 };

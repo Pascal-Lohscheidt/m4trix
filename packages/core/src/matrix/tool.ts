@@ -1048,8 +1048,10 @@ export class Tool<
           input: unknown,
           callOptions: ToolExecuteOptions | undefined,
           placed: PlacedCall | undefined,
+          span: RunSpan | undefined,
         ): Promise<TOutput> => {
           const toolCallId = callOptions?.toolCallId ?? crypto.randomUUID();
+          const traced = { name: state.name, toolCallId, ...(span && { span }) };
           const linked = linkAbortSignals([signal, callOptions?.signal]);
           let output: TOutput;
           try {
@@ -1068,7 +1070,7 @@ export class Tool<
               linked.signal.throwIfAborted();
               if (isRefused) throw new ToolApprovalError(state.name);
             }
-            const calling = { toolCallId, agents: this.agents };
+            const calling = { call: traced, agents: this.agents };
             const runOnce = async (attemptSignal: AbortSignal) => {
               const attempt = createCallScope(attemptSignal, placed);
               try {
@@ -1082,8 +1084,7 @@ export class Tool<
                   toolCallId,
                   signal: attemptSignal,
                   complete,
-                  reportUsage: (usage) =>
-                    options.reportUsage?.(usage, { tool: { name: state.name, toolCallId } }),
+                  reportUsage: (usage) => options.reportUsage?.(usage, { tool: traced }),
                   principal: options.principal,
                 });
               } finally {
@@ -1133,7 +1134,7 @@ export class Tool<
           const span = startToolSpan(options.tracing, state.name, input);
           try {
             const placed = beginCallWith(options.run);
-            const call = executeUntraced(input, callOptions, placed);
+            const call = executeUntraced(input, callOptions, placed, span);
             const output = await (placed
               ? settleInPlace(placed, call, [signal, callOptions?.signal])
               : call);

@@ -480,6 +480,7 @@ export {
   noopRunTraceScope,
   type RunSpan,
   type RunTraceScope,
+  type TracedToolCall,
   type TraceRunType,
 } from './tracing/network-tracer.js';
 export type {
