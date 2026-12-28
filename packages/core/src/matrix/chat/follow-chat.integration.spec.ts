@@ -423,6 +423,32 @@ describe.each([true, false])('send while a run goes on, with follow: %s', (follo
     }
   });
 
+  test.each([
+    'queue',
+    'steer',
+    'interrupt',
+    'reject',
+  ] as const)('%s: two pages send at the same moment, and nothing is lost or there twice', async (busy) => {
+    const { openPage, answer } = await onCue({ whenBusy: busy });
+    const pages = [openPage({ follow }), openPage({ follow })] as const;
+    await Promise.all(pages.map((page) => page.is('ready')));
+    answer('A');
+    answer('B');
+    const [a, b] = await Promise.allSettled([pages[0].chat.send('A'), pages[1].chat.send('B')]);
+    const taken = [a?.status === 'fulfilled' && 'user: A', b?.status === 'fulfilled' && 'user: B'];
+    // One of the two is refused at most.
+    expect(taken.filter(Boolean)).toHaveLength(busy === 'reject' ? 1 : 2);
+    await Promise.all(pages.map((page) => page.is('ready')));
+    if (!follow) show('visible');
+    const later = openPage();
+    await later.is('ready');
+    const said = later.shown().filter((it) => it.startsWith('user'));
+    expect(said.sort()).toEqual(taken.filter(Boolean));
+    for (const { snapshot } of pages) {
+      await vi.waitFor(() => expect(snapshot().messages).toEqual(later.snapshot().messages));
+    }
+  });
+
   test('several wait in the order they were sent, whatever gets lost', async () => {
     const { one, answer, line, openPage } = await twoPages();
     line.next('POST', answerLost);

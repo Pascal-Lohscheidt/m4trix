@@ -179,6 +179,20 @@ describe('chat.stop({ toolCallId })', () => {
     expect(taskIn(await loaded(), 'cats')).toEqual(stopped('cats'));
   });
 
+  test('another page that follows the chat shows it, too', async () => {
+    const { chat, untilStatus, openPage } = await open([begins('cats', 'dogs'), 'Wait.']);
+    const other = openPage({ follow: true });
+    await chat.send('Cats? Dogs?');
+    await untilStatus('ready');
+    await vi.waitFor(() => expect(taskIn(other.chat, 'cats')).toEqual(['running', undefined]));
+
+    await chat.stop({ toolCallId: idIn(chat, 'cats') });
+    await vi.waitFor(() => expect(taskIn(other.chat, 'cats')).toEqual(stopped('cats')));
+    expect(taskIn(other.chat, 'dogs')).toEqual(['running', undefined]);
+    await other.untilStatus('ready');
+    expect(other.history.some(({ error }) => error)).toBe(false);
+  });
+
   test('the page does not forget it when the server has yet to hear of it', async () => {
     const { chat, untilStatus, line, app, loaded } = await open([begins('cats'), 'Wait.']);
     await chat.send('Cats?');
