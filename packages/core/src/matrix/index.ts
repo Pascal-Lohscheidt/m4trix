@@ -261,6 +261,33 @@ export type {
   NetworkMetricName,
   RunMetricStatus,
 } from './metrics.js';
+export { type AiSdkModelOptions, type AiSdkStreamText, aiSdkModel } from './model/ai-sdk-model.js';
+export type { AiSdkStreamResult } from './model/ai-sdk-versions.js';
+export type {
+  ChatModel,
+  ModelAssistantMessage,
+  ModelCallOptions,
+  ModelFile,
+  ModelFinish,
+  ModelFinishReason,
+  ModelMessage,
+  ModelPart,
+  ModelReasoning,
+  ModelReasoningDelta,
+  ModelRequest,
+  ModelText,
+  ModelTextDelta,
+  ModelToolCall,
+  ModelToolChoice,
+  ModelToolMessage,
+  ModelToolResult,
+  ModelUserMessage,
+  ProviderData,
+} from './model/chat-model.js';
+export { type CompleteOptions, complete, type ModelCompletion } from './model/complete.js';
+export { ModelError } from './model/model-error.js';
+export { isRetryableError } from './model/provider-errors.js';
+export { type ModelRetry, type RetryOptions, withFallback, withRetry } from './model/retry.js';
 export type { Principal } from './principal.js';
 export {
   Done,

@@ -299,6 +299,30 @@ export type AiSdkHelpers<TSchema> = {
 };
 
 // @public
+export function aiSdkModel<TStreamText extends AiSdkStreamText>(options: AiSdkModelOptions<TStreamText>): ChatModel;
+
+// @public (undocumented)
+export type AiSdkModelOptions<TStreamText extends AiSdkStreamText> = {
+    readonly model: Parameters<TStreamText>[0] extends {
+        model: infer TModel;
+    } ? TModel : never;
+    readonly streamText: TStreamText;
+} & AiSdkHelpers<unknown> & Partial<Omit<Parameters<TStreamText>[0], NotASetting>>;
+
+// @public
+export type AiSdkStreamResult = {
+    readonly stream?: AsyncIterable<{
+        readonly type: string;
+    }>;
+    readonly fullStream?: AsyncIterable<{
+        readonly type: string;
+    }>;
+};
+
+// @public
+export type AiSdkStreamText = (options: never) => AiSdkStreamResult;
+
+// @public
 export type AiSdkTool<TSchema, TOutput = unknown> = {
     description: string;
     inputSchema: TSchema;
@@ -392,6 +416,23 @@ export type ChannelName = string & Brand.Brand<'ChannelName'>;
 
 // @public (undocumented)
 export const ChannelName: Brand.Constructor<ChannelName>;
+
+// @public
+export type ChatModel = {
+    readonly id: string;
+    stream(request: ModelRequest, options?: ModelCallOptions): AsyncIterable<ModelPart>;
+};
+
+// @public
+export function complete(model: ChatModel, request: ModelRequest, options?: CompleteOptions): Promise<ModelCompletion>;
+
+// @public (undocumented)
+export type CompleteOptions = {
+    readonly signal?: AbortSignal;
+    readonly onText?: (delta: string) => void;
+    readonly onPart?: (part: ModelPart) => void;
+    readonly onRestart?: (error: unknown) => void;
+};
 
 // @public
 export class ConfiguredChannel {
@@ -1047,6 +1088,9 @@ export function isFoldCheckpointEvent<E extends {
 export const isReservedEventName: (name: string) => boolean;
 
 // @public
+export function isRetryableError(error: unknown): boolean;
+
+// @public
 export function isRunEndEnvelope(envelope: {
     name: string;
 }): envelope is RunEndEnvelope;
@@ -1079,6 +1123,153 @@ export const LayerName: Brand.Constructor<LayerName>;
 export type LayersFromDeps<T extends DependencyLayerDef<string, unknown, S.Constraint>> = [
 T
 ] extends [never] ? Record<string, never> : UnionToIntersection<DependenciesToLayers<T>>;
+
+// @public (undocumented)
+export type ModelAssistantMessage = {
+    readonly role: 'assistant';
+    readonly content: string | ReadonlyArray<ModelText | ModelReasoning | ModelToolCall>;
+    readonly model?: string;
+};
+
+// @public (undocumented)
+export type ModelCallOptions = {
+    readonly signal?: AbortSignal;
+    readonly onRestart?: (error: unknown) => void;
+};
+
+// @public
+export type ModelCompletion = {
+    readonly message: ModelAssistantMessage;
+    readonly text: string;
+    readonly toolCalls: ReadonlyArray<ModelToolCall>;
+    readonly finishReason: ModelFinishReason;
+    readonly usage: UsageReport;
+};
+
+// @public
+export class ModelError extends Error {
+    constructor(message: string, options: {
+        cause?: unknown;
+        isRetryable: boolean;
+        errors?: ReadonlyArray<unknown>;
+    });
+    // (undocumented)
+    readonly cause?: unknown;
+    readonly errors?: ReadonlyArray<unknown>;
+    readonly isRetryable: boolean;
+    // (undocumented)
+    readonly _tag: "ModelError";
+}
+
+// @public
+export type ModelFile = {
+    readonly type: 'file';
+    readonly data: string;
+    readonly mediaType: string;
+    readonly filename?: string;
+    readonly providerData?: ProviderData;
+};
+
+// @public
+export type ModelFinish = {
+    readonly type: 'finish';
+    readonly finishReason: ModelFinishReason;
+    readonly usage?: UsageReport;
+};
+
+// @public
+export type ModelFinishReason = 'stop' | 'tool-calls' | 'length' | 'content-filter' | 'other';
+
+// @public
+export type ModelMessage = ModelUserMessage | ModelAssistantMessage | ModelToolMessage;
+
+// @public
+export type ModelPart = ModelTextDelta | ModelReasoningDelta | ModelToolCall | ModelFinish;
+
+// @public
+export type ModelReasoning = {
+    readonly type: 'reasoning';
+    readonly text: string;
+    readonly providerData?: ProviderData;
+};
+
+// @public
+export type ModelReasoningDelta = {
+    readonly type: 'reasoning-delta';
+    readonly text: string;
+    readonly id?: string;
+    readonly providerData?: ProviderData;
+};
+
+// @public
+export type ModelRequest = {
+    readonly system?: string;
+    readonly messages: ReadonlyArray<ModelMessage>;
+    readonly tools?: ReadonlyArray<ToolJsonSchema>;
+    readonly toolChoice?: ModelToolChoice;
+    readonly maxOutputTokens?: number;
+    readonly temperature?: number;
+    readonly providerOptions?: ProviderData;
+};
+
+// @public (undocumented)
+export type ModelRetry = {
+    readonly error: unknown;
+    readonly attempt: number;
+    readonly delay: number;
+};
+
+// @public (undocumented)
+export type ModelText = {
+    readonly type: 'text';
+    readonly text: string;
+    readonly providerData?: ProviderData;
+};
+
+// @public (undocumented)
+export type ModelTextDelta = {
+    readonly type: 'text-delta';
+    readonly text: string;
+    readonly id?: string;
+    readonly providerData?: ProviderData;
+};
+
+// @public
+export type ModelToolCall = {
+    readonly type: 'tool-call';
+    readonly toolCallId: string;
+    readonly toolName: string;
+    readonly input?: unknown;
+    readonly invalidInput?: string;
+    readonly providerData?: ProviderData;
+};
+
+// @public
+export type ModelToolChoice = 'auto' | 'none' | 'required' | {
+    readonly toolName: string;
+};
+
+// @public
+export type ModelToolMessage = {
+    readonly role: 'tool';
+    readonly content: ReadonlyArray<ModelToolResult>;
+};
+
+// @public (undocumented)
+export type ModelToolResult = {
+    readonly type: 'tool-result';
+    readonly toolCallId: string;
+    readonly toolName: string;
+    readonly output: unknown;
+    readonly isError?: boolean;
+    readonly providerData?: ProviderData;
+};
+
+// @public (undocumented)
+export type ModelUserMessage = {
+    readonly role: 'user';
+    readonly content: string | ReadonlyArray<ModelText | ModelFile>;
+};
 
 // @public
 export type NetworkLogger = {
@@ -1289,6 +1480,11 @@ export type Principal = {
 export const principalNamespace: (principalId: string | undefined) => string;
 
 // @public
+export type ProviderData = {
+    readonly [provider: string]: unknown;
+};
+
+// @public
 const Proxy_2: {
     sse(): ProxyDef;
     custom(kind: string, config?: unknown, direction?: ProxyDirection): ProxyDef;
@@ -1388,6 +1584,15 @@ export class ReservedEventNameError extends Error {
 
 // @public
 export type ResolvedRunLimits = Required<RunLimitOptions>;
+
+// @public (undocumented)
+export type RetryOptions = {
+    readonly attempts?: number;
+    readonly delay?: number;
+    readonly maxDelay?: number;
+    readonly retryable?: (error: unknown) => boolean;
+    readonly onRetry?: (retry: ModelRetry) => void;
+};
 
 // @public (undocumented)
 export type RunCancelledEnvelope = {
@@ -2106,6 +2311,12 @@ export type WiringIssue<TCode extends WiringErrorCode | WiringWarningCode = Wiri
 
 // @public
 export type WiringWarningCode = 'unconsumed-event' | 'agent-publishes-nowhere' | 'agent-not-subscribed' | 'agent-unreachable' | 'terminal-event-not-emitted' | 'fold-event-unpublished' | 'fold-name-shared' | 'event-schema-mismatch' | 'event-not-storable';
+
+// @public
+export function withFallback(model: ChatModel, ...others: ReadonlyArray<ChatModel>): ChatModel;
+
+// @public
+export function withRetry(model: ChatModel, options?: RetryOptions): ChatModel;
 
 // (No @packageDocumentation comment for this package)
 

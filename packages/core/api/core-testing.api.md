@@ -20,6 +20,33 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
 // @public
 export function runTransportContract(test: TransportContractTestApi, createTransport: CreateTransport): void;
 
+// @public (undocumented)
+export type ScriptedModel = ChatModel & {
+    readonly requests: ReadonlyArray<ModelRequest>;
+};
+
+// @public
+export function scriptedModel(turns: ReadonlyArray<ScriptedTurn>): ScriptedModel;
+
+// @public (undocumented)
+export type ScriptedToolCall = {
+    readonly toolName: string;
+    readonly input?: unknown;
+    readonly invalidInput?: string;
+    readonly toolCallId?: string;
+};
+
+// @public
+export type ScriptedTurn = string | {
+    readonly reasoning?: string;
+    readonly text?: string | ReadonlyArray<string>;
+    readonly waitFor?: Promise<unknown>;
+    readonly toolCalls?: ReadonlyArray<ScriptedToolCall>;
+    readonly error?: unknown;
+    readonly finishReason?: ModelFinishReason;
+    readonly usage?: UsageReport;
+};
+
 // @public
 export type StoreContractTestApi = {
     readonly describe: (name: string, body: () => void) => void;

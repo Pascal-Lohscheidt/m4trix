@@ -53,6 +53,7 @@ export const DOCS_TABS: DocsTab[] = [
         group: 'Guides',
         pages: [
           'guides/patterns',
+          'guides/models',
           'guides/streaming',
           'guides/auth-multitenant',
           'guides/error-handling-observability',

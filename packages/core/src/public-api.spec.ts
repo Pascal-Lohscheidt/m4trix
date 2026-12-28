@@ -59,6 +59,7 @@ const expectedValues = [
   'ExposeValidationError',
   'ExpressEndpoint',
   'LayerName',
+  'ModelError',
   'NetworkStoreError',
   'NetworkWiringError',
   'NextEndpoint',
@@ -78,6 +79,8 @@ const expectedValues = [
   'ToolInputError',
   'ToolOutputError',
   'ToolTimeoutError',
+  'aiSdkModel',
+  'complete',
   'consoleNetworkLogger',
   'consoleNetworkTracer',
   'createInMemoryNetworkStore',
@@ -85,6 +88,7 @@ const expectedValues = [
   'defineProxyKind',
   'isRunEndEnvelope',
   'isRunLifecycleEnvelope',
+  'isRetryableError',
   'FoldCompactionError',
   'foldCheckpointEventName',
   'isFoldCheckpointEvent',
@@ -96,6 +100,8 @@ const expectedValues = [
   'toAiSdkTools',
   'toAnthropicTools',
   'toOpenAITools',
+  'withFallback',
+  'withRetry',
 ];
 
 /** Names that are internal (or removed) and must not be part of the public surface. */
@@ -141,11 +147,15 @@ const hiddenValues = [
   'mergeDependencyLayers',
   'outcomeError',
   'outcomeTraceStatus',
+  'partsOf',
   'pickRunLimits',
+  'quietSettings',
+  'readParts',
   'resolveChannelsForProxyKind',
   'resolveFoldCacheOptions',
   'resolveFoldOptions',
   'resolveRunLimits',
+  'retryAfterMs',
   'runEndEnvelope',
   'runUnavailableEnvelope',
   'serializeAgentError',
@@ -156,6 +166,8 @@ const hiddenValues = [
   'toToolArray',
   'traceEndStatus',
   'tracerFailureLogger',
+  'untilAborted',
+  'usageOf',
   'withRunUsage',
 ];
 
@@ -173,8 +185,12 @@ describe('public API', () => {
     expect(Object.keys(matrix).sort()).toEqual(Object.keys(root).sort());
   });
 
-  test('./testing exports the contract suites only', () => {
-    expect(Object.keys(testing).sort()).toEqual(['runStoreContract', 'runTransportContract']);
+  test('./testing exports the contract suites and the scripted model only', () => {
+    expect(Object.keys(testing).sort()).toEqual([
+      'runStoreContract',
+      'runTransportContract',
+      'scriptedModel',
+    ]);
   });
 
   test('Proxy offers sse and custom; Kafka and Socket.IO are not built in', () => {

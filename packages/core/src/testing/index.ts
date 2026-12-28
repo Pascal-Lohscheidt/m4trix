@@ -12,3 +12,9 @@ export {
   runTransportContract,
   type TransportContractTestApi,
 } from '../matrix/agent-network/transport-contract.js';
+export {
+  type ScriptedModel,
+  type ScriptedToolCall,
+  type ScriptedTurn,
+  scriptedModel,
+} from './scripted-model.js';

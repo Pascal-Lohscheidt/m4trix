@@ -11,9 +11,13 @@
     "types": ["node"],
     "baseUrl": ".",
     "paths": {
+      "@ai-sdk/anthropic": ["./ai-sdk-providers.ts"],
+      "@ai-sdk/openai": ["./ai-sdk-providers.ts"],
       "@m4trix/core/matrix": ["../../../packages/core/src/matrix/index.ts"],
+      "@m4trix/core/testing": ["../../../packages/core/src/testing/index.ts"],
+      "ai": ["../../../packages/core/node_modules/ai"],
       "effect": ["../../../packages/core/node_modules/effect"]
     }
   },
-  "include": ["**/*.ts"]
+  "include": ["**/*.ts", "**/*.mts"]
 }

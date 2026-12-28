@@ -1,0 +1,178 @@
+import { describe, expect, expectTypeOf, test } from 'vitest';
+import type { ChatModel, ModelPart, ModelRequest } from '../matrix/model/chat-model.js';
+import { complete } from '../matrix/model/complete.js';
+import { withFallback, withRetry } from '../matrix/model/retry.js';
+import { scriptedModel } from './scripted-model.js';
+
+const request: ModelRequest = { messages: [{ role: 'user', content: 'Hi' }] };
+
+const collect = async (parts: AsyncIterable<ModelPart>): Promise<ModelPart[]> => {
+  const all: ModelPart[] = [];
+  for await (const part of parts) all.push(part);
+  return all;
+};
+
+describe('scriptedModel', () => {
+  test('answers with one turn after the other', async () => {
+    const model = scriptedModel(['Hello', 'Bye']);
+    expectTypeOf(model).toMatchTypeOf<ChatModel>();
+
+    expect(await complete(model, request)).toEqual({
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Hello' }],
+        model: 'scripted',
+      },
+      text: 'Hello',
+      toolCalls: [],
+      finishReason: 'stop',
+      usage: { model: 'scripted' },
+    });
+    expect((await complete(model, request)).text).toBe('Bye');
+  });
+
+  test('streams reasoning, text in pieces, and tool calls', async () => {
+    const model = scriptedModel([
+      {
+        reasoning: 'Hm.',
+        text: ['Let me ', 'look.'],
+        toolCalls: [{ toolName: 'search', input: { q: 'm4trix' } }, { toolName: 'now' }],
+        usage: { inputTokens: 10, outputTokens: 2 },
+      },
+    ]);
+
+    expect(await collect(model.stream(request))).toStrictEqual([
+      { type: 'reasoning-delta', text: 'Hm.' },
+      { type: 'text-delta', text: 'Let me ' },
+      { type: 'text-delta', text: 'look.' },
+      { type: 'tool-call', toolCallId: 'call-1', toolName: 'search', input: { q: 'm4trix' } },
+      { type: 'tool-call', toolCallId: 'call-2', toolName: 'now', input: {} },
+      {
+        type: 'finish',
+        finishReason: 'tool-calls',
+        usage: { inputTokens: 10, outputTokens: 2 },
+      },
+    ]);
+  });
+
+  test('numbers tool calls across turns, or uses the id of the script', async () => {
+    const call = { toolName: 'now' };
+    const model = scriptedModel([
+      { toolCalls: [call] },
+      { toolCalls: [{ ...call, toolCallId: 'mine' }, call] },
+    ]);
+    const ids = async () =>
+      (await complete(model, request)).toolCalls.map(({ toolCallId }) => toolCallId);
+    expect([...(await ids()), ...(await ids())]).toEqual(['call-1', 'mine', 'call-2']);
+  });
+
+  test('can write broken tool input and stop for any reason', async () => {
+    const model = scriptedModel([
+      { toolCalls: [{ toolName: 'search', invalidInput: '{"q": "m4' }], finishReason: 'length' },
+    ]);
+    const { toolCalls, finishReason } = await complete(model, request);
+    expect(toolCalls).toStrictEqual([
+      { type: 'tool-call', toolCallId: 'call-1', toolName: 'search', invalidInput: '{"q": "m4' },
+    ]);
+    expect(finishReason).toBe('length');
+  });
+
+  test('keeps the requests as they were when they came', async () => {
+    const model = scriptedModel(['a', 'b']);
+    const messages: ModelRequest['messages'][number][] = [{ role: 'user', content: 'Hi' }];
+    await complete(model, { system: 'Be brief.', messages });
+    messages.push({ role: 'user', content: 'More' });
+    await complete(model, { messages });
+
+    expect(model.requests).toEqual([
+      { system: 'Be brief.', messages: [{ role: 'user', content: 'Hi' }] },
+      {
+        messages: [
+          { role: 'user', content: 'Hi' },
+          { role: 'user', content: 'More' },
+        ],
+      },
+    ]);
+  });
+
+  test('uses up no turn before it is read', async () => {
+    const model = scriptedModel(['a']);
+    model.stream(request);
+    expect(model.requests).toEqual([]);
+    expect((await complete(model, request)).text).toBe('a');
+  });
+
+  test('fails with an error of the script, after what it said until then', async () => {
+    const busy = Object.assign(new Error('Overloaded'), { status: 529 });
+    const model = scriptedModel([{ error: busy }, { text: 'Hel', error: busy }, 'Hello']);
+
+    const seen: string[] = [];
+    const { text } = await complete(withRetry(model, { delay: 0 }), request, {
+      onText: (delta) => seen.push(delta),
+      onRestart: () => seen.push('(again)'),
+    });
+    expect(text).toBe('Hello');
+    expect(seen).toEqual(['Hel', '(again)', 'Hello']);
+  });
+
+  test('has another name when it is copied with one', async () => {
+    const main = scriptedModel([{ error: new Error('down') }]);
+    const backup = { ...scriptedModel(['Hello']), id: 'backup' };
+    const { message, usage } = await complete(withFallback(main, backup), request);
+    expect([message.model, usage.model]).toEqual(['backup', 'backup']);
+  });
+
+  test('says what was asked when the script is over', async () => {
+    const model = scriptedModel(['a']);
+    await complete(model, request);
+    await expect(complete(model, request)).rejects.toThrow(
+      'scriptedModel has 1 turn, but was called 2 times. Last message: {"role":"user","content":"Hi"}',
+    );
+    await expect(complete(scriptedModel([]), { messages: [] })).rejects.toThrow(
+      'scriptedModel has 0 turns, but was called 1 time. There were no messages.',
+    );
+  });
+
+  test('waits in the middle of a turn, and stops when it is told to', async () => {
+    let release = (): void => {};
+    const waitFor = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const model = scriptedModel([
+      { text: 'Hel', waitFor, toolCalls: [{ toolName: 'now' }] },
+      { text: 'Hel', waitFor: new Promise(() => {}) },
+    ]);
+
+    const types: string[] = [];
+    for await (const part of model.stream(request)) {
+      types.push(part.type);
+      release();
+    }
+    expect(types).toEqual(['text-delta', 'tool-call', 'finish']);
+
+    const controller = new AbortController();
+    const reason = new Error('stopped by the user');
+    await expect(
+      complete(model, request, {
+        signal: controller.signal,
+        onText: () => controller.abort(reason),
+      }),
+    ).rejects.toBe(reason);
+  });
+
+  test('ends by itself on abort, without help of complete', async () => {
+    const reason = new Error('stopped by the user');
+    const controller = new AbortController();
+    const model = scriptedModel([{ waitFor: new Promise(() => {}) }, 'a']);
+    setTimeout(() => controller.abort(reason), 1);
+
+    await expect(collect(model.stream(request, { signal: controller.signal }))).rejects.toBe(
+      reason,
+    );
+    // A signal that has aborted uses up no turn.
+    await expect(collect(model.stream(request, { signal: controller.signal }))).rejects.toBe(
+      reason,
+    );
+    expect(model.requests).toHaveLength(1);
+  });
+});

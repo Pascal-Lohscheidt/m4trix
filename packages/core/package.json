@@ -87,6 +87,7 @@
     "@types/node": "^20.0.0",
     "@vitest/coverage-v8": "^4.0.0",
     "ai": "^5.0.28",
+    "ai-v6": "npm:ai@^6.0.354",
     "effect": "^4.2.2",
     "esbuild": "^0.28.0",
     "tsup": "^8.0.0",

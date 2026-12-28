@@ -1,0 +1,88 @@
+---
+title: "Models: Calling, Streaming, Retry, Fallback"
+description: "Call a language model from an agent, stream its text to the client, retry failed calls, fall back to another model, and test it all without one."
+sidebarTitle: "Models: Calling, Streaming, Retry, Fallback"
+---
+
+A `ChatModel` is a language model behind one function. Agents call it with `complete()` and never see an SDK, so you can change the provider, put a retry around it, or replace it with a script in a test.
+
+## Create a model
+
+`aiSdkModel` makes one from the [AI SDK](https://ai-sdk.dev), version 5, 6 or 7. m4trix does not depend on the SDK, so you pass it the two functions it needs:
+
+<Snippet file="guides/models/agent.ts" region="model" title="model.ts" />
+
+- **Settings are defaults.** Next to the two functions goes any setting of `streamText`, such as `temperature`, `headers` or `providerOptions`. What a request sets itself comes first.
+- **Retries of the SDK are off,** and so is its console output. Errors reach you as the provider made them; [`withRetry`](#retry-and-fallback) does the retrying.
+- **Tools that run at the provider** (its web search, for example) are not supported.
+
+## Call it in an agent
+
+The agent gets the model as a [dependency layer](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers), calls it, and emits its text piece by piece:
+
+<Snippet file="guides/models/agent.ts" region="agent" title="assistant.ts" />
+
+The network streams both events to the client:
+
+<Snippet file="guides/models/agent.ts" region="route" title="app/api/chat/route.ts" />
+
+In the browser, append the `answer-delta` texts, start again from an empty text when `attempt` goes up, and show the text of `answer` once it is there. Deltas are [transient](../api-reference/agent-network-event.md#transient-events): a client that reconnects may have missed some, and `answer` makes up for it.
+
+`complete()` rejects with the provider's error, and with `signal.reason` when the run is stopped. The request to the provider ends then too.
+
+## What comes back
+
+| Field | What it is |
+| --- | --- |
+| `message` | The answer as a message: append it to the next request, or store it |
+| `text` | All of its text |
+| `toolCalls` | The tools the model wants to run |
+| `finishReason` | `stop`, `tool-calls`, `length` (cut off at `maxOutputTokens`), `content-filter` or `other` |
+| `usage` | Tokens and the model's id, ready for `reportUsage()` |
+
+To continue a conversation, send the messages so far again:
+
+<Snippet file="guides/models/conversation.ts" region="conversation" />
+
+Messages are plain JSON. Some providers need more back than the text, such as the signature of a model's reasoning; it is in the `providerData` of the message's parts. Store messages whole and leave it as it is.
+
+For tools, pass `tools: tools.toJsonSchemas()` and look at `toolCalls`:
+
+- **Answer every call** with a `tool-result` in one `tool` message right after the assistant's. Providers refuse a conversation with an open call.
+- **Check `invalidInput` first.** It is set, and `input` is not, when the model wrote something that is not JSON. Answer such a call with `isError: true` and say so; the model then tries again.
+- **`input` is not validated yet.** `executeForModel()` of a tool does that.
+
+## Retry and fallback
+
+`withRetry` calls a model again when a call failed for a reason that passes. `withFallback` asks the next model when one fails, whatever the reason:
+
+<Snippet file="guides/models/agent.ts" region="fallback" title="model.ts" />
+
+| Retried | Not retried |
+| --- | --- |
+| Status 408, 409, 429 and 5xx | Other 4xx: a bad request, a wrong key |
+| Network errors and timeouts | An aborted `signal` |
+| An overload the provider reports in the middle of a stream | Errors of your own code |
+| An answer that breaks off | |
+
+- **Waiting.** One second before the first retry, then twice as long each time, with up to half of it taken away at random. When the provider sends `retry-after`, that counts instead. If it asks for more than `maxDelay` (one minute), the error is thrown at once, so a fallback gets its turn.
+- **Your own rule.** `withRetry(model, { retryable: (error) => isRetryableError(error) || … })`.
+- **Who answered** is in `message.model` and `usage.model`. When no model answers, a `ModelError` has all errors in `errors`.
+
+### When an answer breaks off
+
+A connection can fail after half of the text is on the screen. The retry starts the answer from the beginning, so whoever has the first half must drop it. That is what `onRestart` is for: the agent above counts `attempt` up, and the client starts over.
+
+**Without `onRestart` such a call fails** with the error that broke it. You never get the first half of one answer and then another one. A call without `onText` has shown nothing to anybody, and is retried either way.
+
+## Test without a model
+
+`scriptedModel` answers with the turns you give it, one per call, and keeps the requests it got:
+
+<Snippet file="guides/models/agent-test.mts" region="test" title="assistant.test.ts" twoslash={false} />
+
+A turn is a text, or an object with `text`, `reasoning`, `toolCalls`, an `error` to fail with, or a promise to `waitFor`, for example to stop a run while the model is speaking.
+
+## Other SDKs
+
+Without the AI SDK, write the `ChatModel` yourself: an `id`, and a `stream(request, { signal })` that yields `text-delta`, `reasoning-delta` and `tool-call` parts and ends with a `finish`. Let errors through with their HTTP `status` and `headers`, as `openai` and `@anthropic-ai/sdk` throw them, turn off the SDK's own retries (`maxRetries: 0`), and `withRetry` knows what to do.
