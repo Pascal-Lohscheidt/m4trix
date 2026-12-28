@@ -210,8 +210,9 @@ export type RunErrorKind =
   | 'stream-error';
 
 /**
- * Client-safe error description: never carries a stack trace or the original error object. For
- * `kind: 'limit-exceeded'` it names the exceeded `limit` and its configured `max`; for
+ * Description of an error: never carries a stack trace or the original error object. A client gets
+ * another `message` for one the runtime did not write (see `errorMessage` of `registerSSEStream`).
+ * For `kind: 'limit-exceeded'` it names the exceeded `limit` and its configured `max`; for
  * `kind: 'invalid-emit'` the refused `event` (never its payload).
  */
 export type SerializedRunError =

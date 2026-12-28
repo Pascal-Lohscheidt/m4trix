@@ -758,6 +758,14 @@ export type ChildStartedPayload = {
     agent: string;
 };
 
+// @public
+export type ClientFailure = {
+    readonly kind: RunErrorKind;
+    readonly name: string;
+    readonly message: string;
+    readonly agentId?: string;
+};
+
 // @public (undocumented)
 export type CloseRun = {
     readonly event?: StoredEvent;
@@ -1214,6 +1222,7 @@ export type ExposedStream = AsyncIterable<Envelope> & {
     readonly idOf?: (envelope: Envelope) => string | undefined;
     readonly startId?: string;
     readonly isEmpty?: true;
+    readonly errorMessage?: (failure: ClientFailure) => string;
 };
 
 // @public
@@ -2752,6 +2761,7 @@ export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unk
     networkTracer?: NetworkTracer;
     layers?: [TDeps] extends [never] ? Record<string, never> : LayerInstancesFromDeps<TDeps>;
     reconnectWindow?: Duration.Input;
+    errorMessage?: (failure: ClientFailure) => string;
 } & RunTimeouts & RunLimitOptions;
 
 // @public

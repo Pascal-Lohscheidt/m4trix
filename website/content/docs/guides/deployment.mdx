@@ -84,4 +84,4 @@ A run that sleeps and goes on after a restart does not exist.
 
 ## Keys
 
-Agents run on your server, so keys of model providers belong in its environment variables, and nothing of them reaches the client. Two things do: the events of the channels you expose, and the message of an error that ends a run. See [What the client sees](error-handling-observability.md#what-the-client-sees).
+Agents run on your server, so keys of model providers belong in its environment variables, and nothing of them reaches the client. The events of the channels you expose do. The message of an error that ends a run does not, unless you say so. See [What the client sees](error-handling-observability.md#what-the-client-sees).

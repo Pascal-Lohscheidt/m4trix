@@ -44,6 +44,7 @@ import {
   tracerFailureLogger,
 } from '../tracing/network-tracer.js';
 import { acceptJson, InvalidEventError, type ValidationIssue } from '../validation.js';
+import { type ClientFailure, safeErrorMessage, tellClient } from './client-errors.js';
 import {
   ExposeAuthError,
   ExposeRunNotFoundError,
@@ -225,19 +226,21 @@ function createExposedStream(input: {
   seen?: ReadonlySet<string>;
   idOf: (envelope: Envelope) => string | undefined;
   startId?: string;
+  errorMessage: (failure: ClientFailure) => string;
 }): ExposedStream {
   const { live, toWire = (envelope) => envelope, signal, runId, replay = [], seen } = input;
-  const { startId } = input;
+  const { startId, errorMessage } = input;
 
   return {
     // A position is one in the run itself (see `sseEventId`).
     idOf: (e) => (runId === undefined || e.meta.runId === runId ? input.idOf(e) : undefined),
     ...(runId !== undefined && { runId }),
     ...(startId !== undefined && { startId }),
+    errorMessage,
     async *[Symbol.asyncIterator](): AsyncIterableIterator<Envelope> {
       for (const envelope of replay) {
         if (signal?.aborted) return;
-        yield envelope;
+        yield tellClient(envelope, errorMessage);
         if (runId !== undefined && isEndOf(runId, envelope)) return;
       }
       if (!live || signal?.aborted) return;
@@ -251,7 +254,8 @@ function createExposedStream(input: {
           const next = await events.next();
           if (next.done || signal?.aborted) return;
           const { eventId } = next.value.meta;
-          if (eventId === undefined || !seen?.has(eventId)) yield toWire(next.value);
+          if (eventId !== undefined && seen?.has(eventId)) continue;
+          yield tellClient(toWire(next.value), errorMessage);
         }
       } catch (error) {
         // Too slow a reader has got what it gets; the plane has reported it.
@@ -298,6 +302,7 @@ export function createInteractiveStream<
       options.networkTracer &&
       guardNetworkTracer(options.networkTracer, tracerFailureLogger(logger)),
   };
+  const errorMessage = safeErrorMessage(options.errorMessage, logger);
   const layers = options.layers as Record<string, unknown> | undefined;
   // An app has its layers.
   if (!app) assertLayersProvided(network.getDependencyLayers(), layers);
@@ -460,6 +465,7 @@ export function createInteractiveStream<
           signal,
           runId: run?.meta.runId,
           idOf: idOfOn(plane),
+          errorMessage,
           startId: run && sseEventId(run.event.meta),
         });
         return yield* consume(stream);
@@ -585,6 +591,7 @@ export function createInteractiveStream<
         signal: req.request?.signal,
         runId,
         idOf: idOfOn(running?.plane ?? app?.plane),
+        errorMessage,
       });
       return consumer ? yield* Effect.tryPromise(() => consumer(stream)) : stream;
     });

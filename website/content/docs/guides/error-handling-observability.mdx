@@ -38,11 +38,13 @@ An error then becomes an event, `m4trix:agent.error`, and the run goes on. Think
 
 <Snippet file="guides/errors/agent.ts" region="client" title="chat.ts" />
 
-**The client gets the `name` and the `message` of the error, as your agent threw it.** Stack trace and `cause` stay on the server. A database error can say more in its message than a user should read. Catch such errors and throw one of your own, with the original as its `cause`:
+**The client does not get the message of an error that an agent threw.** It could say more than a user should read, such as the address of a database. In its place stands `Something went wrong on the server`. The `name` of the error, its `kind` and the `agentId` come as they are, and so do the messages that m4trix writes itself, about limits and timeouts.
 
-```ts
-throw new Error('The orders cannot be read right now', { cause: error });
-```
+The full message stays on the server: in your logs and traces, in the store, and in the `outcome()` of a run.
+
+To tell the client more, say so with `errorMessage`. It gets the `kind`, `name`, `message` and `agentId` of every failure and returns the message for the client:
+
+<Snippet file="guides/errors/agent.ts" region="error-message" title="chat.ts" />
 
 `error.kind` says why the run failed:
 

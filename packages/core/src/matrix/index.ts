@@ -309,6 +309,7 @@ export {
 export {
   type AuthResult,
   type BoundProxyPublisher,
+  type ClientFailure,
   type CustomProxyConsumer,
   defineProxyKind,
   ExposeAuthError,

@@ -88,6 +88,9 @@ function recordingTracer(options: { invokeEndDelayMs?: number } = {}): {
   return { tracer, calls };
 }
 
+/** What a client is told of an error (see `client-errors.integration.spec.ts`). */
+const SOMETHING_WRONG = 'Something went wrong on the server';
+
 const requestAgent = Agent.of('request-agent')
   .listensTo([requestEvent])
   .emits([answerEvent, progressEvent]);
@@ -258,7 +261,7 @@ describe('expose run lifecycle', () => {
       expect(events[0]).toMatchObject({
         name: RunLifecycleEvent.failed,
         payload: {
-          error: { name: 'TypeError', message: 'upstream exploded', kind: 'agent-error' },
+          error: { name: 'TypeError', message: SOMETHING_WRONG, kind: 'agent-error' },
           agentId: expect.any(String),
         },
       });
@@ -289,7 +292,7 @@ describe('expose run lifecycle', () => {
         expect.objectContaining({
           name: RunLifecycleEvent.failed,
           payload: expect.objectContaining({
-            error: { name: 'Error', message: 'quota exceeded', kind: 'agent-error' },
+            error: { name: 'Error', message: SOMETHING_WRONG, kind: 'agent-error' },
           }),
         }),
       ]);
@@ -334,7 +337,7 @@ describe('expose run lifecycle', () => {
         RunLifecycleEvent.completed,
       ]);
       expect(events[0]).toMatchObject({
-        payload: { trigger: 'request', error: { name: 'Error', message: 'flaky' } },
+        payload: { trigger: 'request', error: { name: 'Error', message: SOMETHING_WRONG } },
       });
       expect(JSON.stringify(events[0])).not.toContain('stack');
       expect(calls.find((c) => c.hook === 'onRunEnd')).toMatchObject({

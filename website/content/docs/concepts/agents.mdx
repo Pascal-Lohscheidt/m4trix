@@ -60,7 +60,7 @@ To ask several agents at once, or to give one a long task, see [Several agents o
 
 ## When it throws
 
-An agent that throws ends the run, unless it was at work on a [question of another agent](#ask-another-agent): then that agent gets the error, and the run goes on. When the run ends, the stream ends with `m4trix:run.failed`, and `app.run` rejects. The client only sees the name and message of the error.
+An agent that throws ends the run, unless it was at work on a [question of another agent](#ask-another-agent): then that agent gets the error, and the run goes on. When the run ends, the stream ends with `m4trix:run.failed`, and `app.run` rejects. The client only gets [the name of the error](../guides/error-handling-observability.md#what-the-client-sees) and a general message.
 
 That is the right default for one agent that answers. If the others should go on, set `onAgentError: 'continue'` on the network: the error is published as `m4trix:agent.error`, and the run goes on. If it has an [`endsOn`](networks.md#how-a-run-ends), make sure that this event still comes.
 

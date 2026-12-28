@@ -94,3 +94,20 @@ export function onEvent(event: { name: string; payload: unknown }) {
   }
 }
 // #endregion client
+
+// #region error-message
+import { registerSSEStream } from '@m4trix/core';
+
+/** An error whose message is meant for the user. */
+export class UserError extends Error {
+  override name = 'UserError';
+}
+
+const api = app.expose(
+  registerSSEStream({
+    triggerEvents: [Question],
+    errorMessage: ({ name, message }) => (name === 'UserError' ? message : 'That did not work.'),
+  }),
+);
+// #endregion error-message
+console.log(api);

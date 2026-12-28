@@ -247,7 +247,11 @@ describe('SSE adapters hardening', () => {
         name: RunLifecycleEvent.failed,
         meta: { runId: 'run', contextId: 'ctx' },
         payload: {
-          error: { name: 'StreamError', message: 'The event stream failed', kind: 'stream-error' },
+          error: {
+            name: 'StreamError',
+            message: 'Something went wrong on the server',
+            kind: 'stream-error',
+          },
         },
       });
       expect(logger.error).toHaveBeenCalledWith(

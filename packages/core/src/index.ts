@@ -59,6 +59,7 @@ export {
   type ChatTextPart,
   type ChatToolPart,
   type ChatUserMessage,
+  type ClientFailure,
   type CloseRun,
   type CodeSandbox,
   type CodeSandboxOptions,

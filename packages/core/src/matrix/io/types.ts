@@ -2,6 +2,7 @@ import type { Envelope, EventPlane, RunMeta } from '../agent-network/event-plane
 import type { UnboundEvent } from '../agent-network/run-control.js';
 import type { NetworkLogger } from '../logger.js';
 import type { Principal } from '../principal.js';
+import type { ClientFailure } from './client-errors.js';
 
 export type { EventPlane, RunMeta, UnboundEvent };
 
@@ -99,6 +100,11 @@ export type ExposedStream = AsyncIterable<Envelope> & {
    * which also tells an `EventSource` not to come back.
    */
   readonly isEmpty?: true;
+  /**
+   * The message its client gets for a failure (`errorMessage` of `registerSSEStream`). Its events
+   * have it; use it for a failure you report yourself, such as one of the stream.
+   */
+  readonly errorMessage?: (failure: ClientFailure) => string;
 };
 
 /** Factory that creates a stream for a given request. Runs the network in scope. */

@@ -358,6 +358,7 @@ The compiler does not find these. Go through the list once.
 
 ### Messages and errors
 
+- **Clients no longer get the message of an error that an agent threw,** but `Something went wrong on the server`. The `name` and the `kind` are the same as before. For the old behaviour, pass `errorMessage: ({ message }) => message` to `registerSSEStream`; better, let only the errors through that are [meant for the user](../guides/error-handling-observability.md#what-the-client-sees).
 - **The texts of validation errors are different:** `Missing key` instead of `is missing`. Compare `path`, not `message`.
 - **Errors come as they were thrown.** `Effect.runPromise` no longer wraps them into a `FiberFailure`, so `instanceof` works.
 - **The id of an agent** in errors, traces and metrics is its name, not `agent-<uuid>`. Dashboards may need a new filter.

@@ -2,6 +2,7 @@ import * as Duration from 'effect/Duration';
 import type { Envelope } from '../../agent-network/event-plane.js';
 import { isRunEndEnvelope, streamFailedEnvelope } from '../../agent-network/run-lifecycle.js';
 import type { NetworkLogger } from '../../logger.js';
+import { tellClient } from '../client-errors.js';
 import { formatSSE, SSE_HEARTBEAT } from '../protocols/sse.js';
 import type { ExposedStream } from '../types.js';
 
@@ -75,7 +76,8 @@ export async function pipeSSE(
     if (signal?.aborted) return;
     logger.error('[m4trix] SSE stream failed after the response started:', error);
     if (!ended) {
-      await send(formatSSE(streamFailedEnvelope(meta), { logger })).catch(() => {});
+      const failed = tellClient(streamFailedEnvelope(meta), stream.errorMessage);
+      await send(formatSSE(failed, { logger })).catch(() => {});
     }
   } finally {
     if (heartbeat !== undefined) clearInterval(heartbeat);

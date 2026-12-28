@@ -31,6 +31,7 @@ All are optional.
 | `children` | `false` | Also the events of the [runs that agents begin](#child-runs) in the run, as far as they are published to this channel |
 | `reconnectWindow` | `'30 seconds'` | How long a run goes on without a reader, see [Resuming](#resuming-a-stream-last-event-id). `0` ends it with its stream |
 | `idleTimeout`, `maxDuration`, `maxDepth`, `maxEvents`, `maxRuns`, `maxTokens`, `maxCostUsd` | those of the app or the network | [Limits](../guides/error-handling-observability.md#run-limits-usage-and-budgets) for the runs of this endpoint |
+| `errorMessage` | a general sentence for errors of agents, of the store and of the stream | What the client reads as `error.message`: `({ kind, name, message, agentId }) => string`. See [What the client sees](../guides/error-handling-observability.md#what-the-client-sees) |
 | `layers` | | Only for `network.expose` |
 | `networkTracer`, `tracingLayer` | those of the network | [Traces](../guides/observability.md#traces), for `network.expose`. With an app, set them on the network |
 
@@ -183,7 +184,7 @@ The `kind` of the error in `m4trix:run.failed` says why the run failed:
 
 - **`usage`** is in the payloads of the first three once an agent has [reported](../guides/error-handling-observability.md#run-limits-usage-and-budgets) some. It includes the child runs, so to add up several runs, leave out those with a `meta.parentRunId`.
 - **They go to every channel,** and so to the client. With [`events`](#registerssestream-options) you choose: of these six, only how the run ended is then sent in any case.
-- **The message of an agent's error reaches the client as it is,** without stack and cause. See [What the client sees](../guides/error-handling-observability.md#what-the-client-sees).
+- **The message of an error of an agent, the store or the stream** does not reach the client, but a general one does. `errorMessage` can change that. See [What the client sees](../guides/error-handling-observability.md#what-the-client-sees).
 - **They are stored** like other events, `run-unavailable` and `stream-error` excepted.
 
 In code, use the names and guards:
@@ -262,7 +263,7 @@ The function gets:
 | Field | |
 |--------|---|
 | `options` | What you passed to `register`. `channel` can be left out when only one channel has the mark |
-| `subscribeOutbound(handler, signal?)` | Calls `handler` with each event of the channel, in its [JSON form](#wire-format) and one at a time. Ends when the app stops or `signal` aborts, and rejects when `handler` throws. It holds up no run: when 1000 events wait for it, it gets those and then rejects with a `SlowReaderError`. Only on `app.expose` |
+| `subscribeOutbound(handler, signal?)` | Calls `handler` with each event of the channel, in its [JSON form](#wire-format) and one at a time. Ends when the app stops or `signal` aborts, and rejects when `handler` throws. Errors have their full message here, as this is code of yours. It holds up no run: when 1000 events wait for it, it gets those and then rejects with a `SlowReaderError`. Only on `app.expose` |
 | `publishInbound(event, target?, { principal })` | Publishes an event that came in over your wire, as JSON. `target` is `'main'` or the name of a channel |
 | `publish`, `withMeta` | As [above](#the-handle), for events you made in code |
 | `createInteractiveStream(options)` | A whole handle, with the options of [`registerSSEStream`](#registerssestream-options). Return it, or spread it into your own |

@@ -30,6 +30,7 @@ import type { DependencyLayerDef, LayerInstancesFromDeps } from '../dependency-l
 import { ChannelName, type ChannelName as ChannelNameType } from '../identifiers/channel-name.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import type { NetworkTracer } from '../tracing/network-tracer.js';
+import type { ClientFailure } from './client-errors.js';
 import { openChannel } from './read-channel.js';
 import type {
   AuthResult,
@@ -81,6 +82,16 @@ export type SseProxyConsumerOptions<
    * and its agents abort. `0` cancels the run as soon as its stream closes.
    */
   reconnectWindow?: Duration.Input;
+  /**
+   * The message a client gets for a failure (in `m4trix:run.failed`, `m4trix:agent.error` and
+   * `m4trix:child.ended`), live and when it resumes a stream. By default that is a general sentence
+   * for the errors of agents, of the store and of the stream, whose messages may say anything, and
+   * the message itself for what the runtime writes (timeouts, limits, refused emits). The `kind` and
+   * `name` always come as they are.
+   *
+   * The store, `outcome()`, `run.events()`, logs and traces have the message in full.
+   */
+  errorMessage?: (failure: ClientFailure) => string;
 } & RunTimeouts &
   RunLimitOptions;
 
@@ -120,7 +131,7 @@ export type ProxyExposeContext<
   ) => Promise<boolean>;
   /**
    * Calls `handler` with every event published to the proxy's channel, in its JSON form, until
-   * the app stops or `signal` aborts. Needs an app (`app.expose`). Whatever `handler` takes, it
+   * the app stops or `signal` aborts. It is code of yours: errors have their message in full. Needs an app (`app.expose`). Whatever `handler` takes, it
    * holds back no run: once 1000 events wait for it, it gets those, and then the call rejects with
    * `SlowReaderError`.
    */

@@ -11,6 +11,7 @@ export {
   type FetchHandler,
 } from './adapters/fetch-endpoint.js';
 export type { ExposedAPISource } from './adapters/handle-source.js';
+export type { ClientFailure } from './client-errors.js';
 export { sseEventId } from './expose.js';
 export {
   ExposeAuthError,
