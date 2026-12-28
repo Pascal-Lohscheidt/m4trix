@@ -31,6 +31,7 @@ import {
   type ChatScope,
   chatStreams,
   goingOn,
+  goingOnElsewhere,
   idsOf,
   isOfRunItself,
   lineOf,
@@ -288,11 +289,11 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     const waiting = inLine.filter(({ meta }) => !begun.has(meta.eventId));
     const shown = waiting.filter(({ name }) => names.includes(name));
     const newest = events[events.length - 1];
-    const lastEventId = positionIn(
-      events,
-      waiting,
-      goingOnIn(running.plane, chat.contextId, chat.principal?.id),
+    const here = goingOnIn(running.plane, chat.contextId, chat.principal?.id).map(
+      ({ runId }) => runId,
     );
+    const elsewhere = await goingOnElsewhere(running, chat, events, here);
+    const lastEventId = positionIn(events, waiting, [...here, ...elsewhere]);
     const body: StoredChat = {
       messages: foldChatEvents([...events, ...shown.map((start) => asWaiting(running, start))]),
       after: (newest && sseEventId(newest.meta)) ?? beginningId(chat.contextId),
@@ -396,17 +397,16 @@ async function tasksOf(
 
 /**
  * Where a page has to go on that has the `events` and those that wait: in the run that goes on, or
- * at the beginning of the one that has its turn next. Of several that go on, in the one that has
- * spoken last. Of one that is not `here` somebody else may know, but only if it was the very last.
+ * at the beginning of the one that has its turn next. Of several that are `known` to go on, in the one
+ * that has spoken last. The very last one to speak may do so without that: whoever follows it is told.
  */
 function positionIn(
   events: ReadonlyArray<StoredEvent>,
   [next]: ReadonlyArray<Envelope>,
-  here: ReturnType<typeof goingOnIn>,
+  known: ReadonlyArray<string>,
 ): string | undefined {
   const own = events.filter(isOfRunItself).reverse();
-  const isHere = (id: string): boolean => here.some(({ runId }) => runId === id);
-  const open = goingOn(events).filter((id) => id === own[0]?.meta.runId || isHere(id));
+  const open = goingOn(events).filter((id) => id === own[0]?.meta.runId || known.includes(id));
   const last = own.find(({ meta }) => open.includes(meta.runId));
   if (last) return sseEventId(last.meta);
   const { runId, contextId, eventId } = next?.meta ?? {};

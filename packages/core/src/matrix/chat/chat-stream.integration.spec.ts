@@ -178,6 +178,28 @@ describe('the stream of a chat', () => {
     expect(words.filter(({ payload }) => 'event' in (payload as object))).toHaveLength(2);
   });
 
+  test('says of a message only that it waits when no other server has answered it', async () => {
+    const store = createInMemoryNetworkStore({ durable: true });
+    const { script, answer } = answersOnCue();
+    const server = () => serve(script, { store, name: 'support' });
+    const [one, other] = [await server(), await server()];
+    await one.send(userMessage('First'), 'r1');
+    await one.send(userMessage('Second'), 'r2');
+    for (const [run, text] of [
+      ['r3', 'Third'],
+      ['r2', 'Second'],
+      ['r4', 'Fourth'],
+    ] as const) {
+      await other.send(userMessage(text), run);
+    }
+    answer('First');
+    answer('Second');
+    await vi.waitFor(() => expect(other.model.requests).toHaveLength(1), { timeout: 5_000 });
+    // The server that still has it finds that out only when its turn has come.
+    const page = await other.follow();
+    await vi.waitFor(() => expect(page.runs()).toEqual({ running: ['r3'], waiting: ['r4'] }));
+  });
+
   test('has a decision that waits, until that is taken back', async () => {
     const { opened, open } = gate();
     const store = onEachWrite(createInMemoryNetworkStore(), async ({ name, meta }, goOn) => {
@@ -345,10 +367,12 @@ describe('the stream of a chat', () => {
       const { load, follow } = await serve(['One.'], { store: shared, name: 'support' });
       const { after } = await load();
       const page = await follow({ lastEventId: after });
-      await page.says(RUNS, 'm4trix:run.failed');
+      // The store knows of it, whoever has it: it is not lost.
+      await page.says(RUNS);
+      expect(page.runs()).toEqual({ running: ['r1'], waiting: [] });
       await vi.advanceTimersByTimeAsync(60_000);
-      await page.says(RUNS, 'm4trix:run.failed', RECOVERED, RUNS, ...turn.slice(1));
-      expect(page.events()[3]?.payload).toEqual({ running: ['r1'], waiting: [] });
+      await page.says(RUNS, RECOVERED, RUNS, ...turn.slice(1));
+      expect(page.events()[2]?.payload).toEqual({ running: ['r1'], waiting: [] });
       // Whoever comes later hears that it was taken, but it does not go on any more.
       const late = await follow({ lastEventId: after });
       await late.says(RUNS, RECOVERED, 'chat.assistant-message', COMPLETED);

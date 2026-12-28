@@ -2121,6 +2121,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           return [{ runId: meta.runId, isEnding: run.outcome() !== undefined }];
         }),
       whereTo: (runId) => network.getRunRegistry().whereTo(runId),
+      isOpen: network.getRunPlaces(store).isOpen,
       takerOf: (run, startId) => network.getRunPlaces(store).takerOf(run, startId),
       runInfo: (runId) => {
         const run = runs.find(runId);

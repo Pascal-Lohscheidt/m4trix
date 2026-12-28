@@ -223,6 +223,8 @@ export type PlaneInternals = {
   /** See `RunRegistry`. */
   readonly whereTo: RunRegistry['whereTo'];
   /** See `RunPlaces`. */
+  readonly isOpen: RunPlaces['isOpen'];
+  /** See `RunPlaces`. */
   readonly takerOf: RunPlaces['takerOf'];
   /**
    * Called when the plane's agents stop: its runs go on nowhere any more. Their unstored emits
@@ -543,6 +545,9 @@ export const goingOnIn = (
   plane: EventPlane,
   ...conversation: Parameters<PlaneInternals['goingOnIn']>
 ): ReturnType<PlaneInternals['goingOnIn']> => internalsOf(plane).goingOnIn(...conversation);
+
+/** @internal What tells whether a run goes on, in whichever process (see `RunPlaces.isOpen`). */
+export const isOpenIn = (plane: EventPlane): PlaneInternals['isOpen'] => internalsOf(plane).isOpen;
 
 /**
  * @internal The run that has the event with which `run` was to begin, in whichever process that is, if

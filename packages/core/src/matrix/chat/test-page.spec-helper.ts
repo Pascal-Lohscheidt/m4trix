@@ -1,5 +1,5 @@
 import type { ModelScript } from '../../testing/scripted-model.js';
-import type { RunningNetwork } from '../agent-network/running-network.js';
+import type { NetworkStartOptions, RunningNetwork } from '../agent-network/running-network.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { type ChatEndpointOptions, chatEndpoint } from './chat-endpoint.js';
 import type { ChatMessage } from './chat-message.js';
@@ -235,9 +235,10 @@ export function testPages(afterEach: (fn: () => Promise<void>) => void) {
     tools?: Parameters<typeof supportChat>[2],
     name?: string,
     store?: AgentNetworkStore,
+    start?: NetworkStartOptions,
   ) => {
     const support = supportChat(script, store, tools, name);
-    const app = await support.network.start();
+    const app = await support.network.start(start);
     apps.push(app);
     const line = network(chatEndpoint(app, options).fetch);
 

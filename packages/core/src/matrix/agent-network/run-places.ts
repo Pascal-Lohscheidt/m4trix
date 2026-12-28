@@ -309,6 +309,12 @@ export type RunPlaces = {
     options?: { readonly isOver?: boolean },
   ) => Promise<RunElsewhere | undefined> | undefined;
   /**
+   * Whether the ledger says that the run goes on, in whichever process, also when nobody has it as
+   * its process has just died. `undefined` for one that it does not know. Not there when no other
+   * process has the store.
+   */
+  readonly isOpen: ((run: RunMeta & Conversation) => Promise<boolean | undefined>) | undefined;
+  /**
    * The run that has taken the event which the run `run` was to begin with, if another process says
    * so. `undefined` at once when no other process has the store. Without `startId`, the id of that
    * event, one is only found when its id or `idempotencyKey` came from who started it.
@@ -1334,6 +1340,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       ? createReadersElsewhere({ ledger, leaseMs, beatMs: askAgainMs })
       : undefined,
     reach: (run, app, how) => (ledger.durable ? reach(run, app, how) : undefined),
+    isOpen: ledger.durable ? async (run) => (await recordOf(run))?.open : undefined,
     takerOf: (run, startId) => (ledger.durable ? takerOf(run, startId) : undefined),
     inspect: async () => ({
       open: (await Promise.all([...ownerships].map(({ count }) => count()))).reduce(

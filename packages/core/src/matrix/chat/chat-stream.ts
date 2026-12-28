@@ -2,7 +2,7 @@ import { isReport } from '../agent-network/child-ended.js';
 import type { Envelope } from '../agent-network/envelope.js';
 import { parseSseEventId } from '../agent-network/event-position.js';
 import { storeKeyOf } from '../agent-network/history.js';
-import { goingOnIn, waitingIn, wireEnvelope } from '../agent-network/plane-internals.js';
+import { goingOnIn, isOpenIn, waitingIn, wireEnvelope } from '../agent-network/plane-internals.js';
 import { runUnavailableEnvelope } from '../agent-network/run-lifecycle.js';
 import type { Conversation } from '../agent-network/run-registry.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
@@ -56,12 +56,32 @@ export function goingOn(events: ReadonlyArray<StoredEvent>): string[] {
   return [...runs];
 }
 
+/** So many of the newest events of a chat name every run that goes on in it: the others are over. */
+const NEWEST = 100;
+
+/**
+ * The runs that go on in the chat on other servers, when `events` are its newest ones and those `here`
+ * go on on this one. Also one whose server has just died: somebody ends it, or carries it on.
+ */
+export async function goingOnElsewhere(
+  { plane }: Pick<App, 'plane'>,
+  chat: ChatScope,
+  events: ReadonlyArray<StoredEvent>,
+  here: ReadonlyArray<string>,
+): Promise<string[]> {
+  const isOpen = isOpenIn(plane);
+  if (!isOpen) return [];
+  const unknown = goingOn(events.slice(-NEWEST)).filter((runId) => !here.includes(runId));
+  const answers = await Promise.all(unknown.map((runId) => isOpen({ ...idsOf(chat), runId })));
+  return unknown.filter((_, at) => answers[at]);
+}
+
 /**
  * `createConversationStream` of a handle for pages that show a chat. On top of the events of its runs,
  * its streams say
  *
  * - first of all which runs go on in the chat, and which wait (`m4trix:chat.runs`), and that again when
- *   this process goes on with one that another process has left behind,
+ *   a process goes on with one that another process has left behind,
  * - what those wait with (the `event` in the payload of `m4trix:run.queued`): it is in no history yet,
  * - that nobody knows how the run goes on that the page has seen last (`run-unavailable`).
  */
@@ -76,28 +96,45 @@ export function chatStreams(
 ): StreamFactory {
   const { app, chatOf, shows } = options;
 
-  /** The run that `position` is in, when it has not ended, and is not among those `here`. */
-  const lostAt = async (chat: ChatScope, position: string, here: ReturnType<typeof goingOnIn>) => {
+  /** The run that `position` is in, when it has not ended, and nobody knows of it. */
+  const lostAt = async (chat: ChatScope, position: string, known: ReadonlyArray<string>) => {
     const { runId } = parseSseEventId(position) ?? {};
-    if (runId === undefined || here.some((it) => it.runId === runId)) return undefined;
+    if (runId === undefined || known.includes(runId)) return undefined;
     const events = await app.history({ ...chat, runId }).run();
-    return goingOn(events).includes(runId) ? (events[0] as StoredEvent).meta : undefined;
+    if (!goingOn(events).includes(runId)) return undefined;
+    // It ends, or has ended a moment ago: that is among the events of the stream.
+    const isKnown = (await isOpenIn(app.plane)?.({ ...idsOf(chat), runId })) !== undefined;
+    return isKnown ? undefined : (events[0] as StoredEvent).meta;
   };
 
   async function* tell(stream: ExposedStream, chat: ChatScope): AsyncIterableIterator<Envelope> {
-    const runsHere = () => goingOnIn(app.plane, chat.contextId, chat.principal?.id);
-    const sayRuns = (): Envelope => {
-      const runs: ChatRuns = {
-        running: runsHere().flatMap(({ runId, isEnding }) => (isEnding ? [] : [runId])),
-        waiting: lineOf(app, chat).map(({ meta }) => meta.runId),
+    /** What the page is told of the runs of the chat, and all that somebody has: also one that ends. */
+    const readRuns = async () => {
+      const own = goingOnIn(app.plane, chat.contextId, chat.principal?.id);
+      const inLine = lineOf(app, chat).map(({ meta }) => meta.runId);
+      const here = own.map(({ runId }) => runId);
+      const isOpen = isOpenIn(app.plane);
+      const newest = isOpen ? await app.history(chat).context({ limit: NEWEST }) : { events: [] };
+      const [elsewhere, answers] = await Promise.all([
+        goingOnElsewhere(app, chat, newest.events, here),
+        Promise.all(inLine.map((runId) => isOpen?.({ ...idsOf(chat), runId }))),
+      ]);
+      // Another server may have had one that waits here. This one finds that out when its turn comes.
+      const waiting = inLine.filter((_, at) => answers[at] === undefined);
+      const running = own.flatMap(({ runId, isEnding }) => (isEnding ? [] : [runId]));
+      const payload: ChatRuns = { running: [...running, ...elsewhere], waiting };
+      const said: Envelope = {
+        name: CHAT_RUNS,
+        meta: { contextId: chat.contextId, runId: '' },
+        payload,
       };
-      return { name: CHAT_RUNS, meta: { contextId: chat.contextId, runId: '' }, payload: runs };
+      return { said, known: [...here, ...elsewhere] };
     };
     // The stream follows by now: whatever changes from here on is among its events.
-    const here = runsHere();
-    yield sayRuns();
+    const { said, known } = await readRuns();
+    yield said;
     // It has none only when its page has left before, and then nobody reads this.
-    const lost = await lostAt(chat, stream.startId as string, here);
+    const lost = await lostAt(chat, stream.startId as string, known);
     if (lost) yield runUnavailableEnvelope(lost);
 
     const told = new Set<string>();
@@ -109,9 +146,10 @@ export function chatStreams(
           : undefined;
       if (!start || !shows(start.name)) {
         yield event;
-        // The page may have been told that nobody has it.
-        if (name === RUN_RECOVERED && runsHere().some(({ runId }) => runId === meta.runId)) {
-          yield sayRuns();
+        if (name === RUN_RECOVERED) {
+          // The page may have been told that nobody has it.
+          const { said, known } = await readRuns();
+          if (known.includes(meta.runId)) yield said;
         }
         continue;
       }

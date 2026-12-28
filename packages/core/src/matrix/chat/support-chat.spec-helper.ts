@@ -71,7 +71,8 @@ export function supportChat(
   const model = scriptedModel(script);
   const network = LoopAgent.network(LoopAgent.of('support', { model, tools: [refund, ...more] }), {
     store,
-    ...(name !== undefined && { name }),
+    // A process gives a sign of life every 100 ms, when several have the store.
+    ...(name !== undefined && { name, lease: '500 millis' }),
     logger: { debug() {}, info() {}, warn() {}, error() {} },
   });
   return { network, model, refunded, store };
