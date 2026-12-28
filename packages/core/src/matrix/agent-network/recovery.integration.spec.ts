@@ -130,6 +130,27 @@ describe('a run whose process is killed', () => {
     expect(await servers.log()).toEqual(['go', 'draft', 'done', 'run.completed']);
   });
 
+  it.each([
+    ['before another one has it', 10, []],
+    ['while another one carries it on', 40, ['editor']],
+  ])('is gone with its conversation when that is deleted %s', async (_, seconds, did) => {
+    const servers = deployment();
+    const first = await servers.start(chain('a', until('editor').work));
+    const b = until('editor');
+    const second = await servers.start(chain('b', b.work));
+    await first.app.start(Go.make({}), { contextId, runId: 'r' });
+    await vi.waitFor(async () => expect(await servers.log()).toContain('draft'));
+    await vi.advanceTimersByTimeAsync(SECOND); // the clerk is done
+    first.kill();
+    await vi.advanceTimersByTimeAsync(seconds * SECOND);
+    expect(b.did).toEqual(did);
+    await soon(second.app.deleteConversation({ contextId }));
+    await vi.advanceTimersByTimeAsync(60 * SECOND);
+    expect(b.did).toEqual(did);
+    expect([await servers.log(), await servers.record('r')]).toEqual([[], undefined]);
+    expect(second.error).not.toHaveBeenCalled();
+  });
+
   it('is taken over by an app that starts later, and by one alone', async () => {
     const servers = deployment();
     const first = await servers.start(chain('a', until('editor').work));

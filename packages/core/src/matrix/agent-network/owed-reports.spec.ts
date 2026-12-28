@@ -123,6 +123,20 @@ describe('the end of a detached run that is still to be told', () => {
     expect(reports.pickUp()).toEqual([]);
   });
 
+  it('is told by who has left it after all, unless somebody else does by now', async () => {
+    const { ownership, reports, build } = await create();
+    await reports.owe(ownership, build, result);
+    expect(reports.takeBack(runId)).toBe(false); // it was not left
+    reports.leave(runId);
+    expect(reports.takeBack(runId)).toBe(true);
+    expect(reports.pickUp()).toEqual([]);
+
+    reports.leave(runId);
+    expect(reports.pickUp()).toHaveLength(1);
+    expect(reports.takeBack(runId)).toBe(false);
+    expect(reports.takeBack('another-run')).toBe(false);
+  });
+
   it('is nothing to pick up once its ownership has let go of all', async () => {
     const { ownership, reports, build } = await create();
     await reports.owe(ownership, build, result);

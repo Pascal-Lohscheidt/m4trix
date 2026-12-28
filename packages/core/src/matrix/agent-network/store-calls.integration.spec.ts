@@ -106,6 +106,10 @@ describe('a run with three events asks its store four times', () => {
         expect(await callsOfOneRun(store, contextId)).toEqual(withRuns);
         expect(statements).toBe(expected);
       }
+      // An agent for each event: that the first two are done is a statement each.
+      statements = 0;
+      expect(await callsOfThreeAgents(store)).toHaveLength(6);
+      expect(statements).toBe(8);
     });
   });
 });

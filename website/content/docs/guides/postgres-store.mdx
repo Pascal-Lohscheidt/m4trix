@@ -143,11 +143,11 @@ The store also keeps a record of every run: which process has it, and whether it
 
 Instances find each other by the `name` of the network. Two networks with one name would end each other's runs. And when you change the name, the new instances do not see the runs that still go on under the old one: let those end first.
 
-An instance that has a run says every 2 seconds that it is there. When it was silent for 30 seconds, the others take it for gone. Change that with [`lease`](../api-reference/agent-network.md#setup-options). Every instance that you have started with `network.start()` also asks every 2 seconds whether there are runs to take over. That is one statement.
+An instance that has a run says every 2 seconds that it is there. When it was silent for 30 seconds, the others take it for gone. Change that with [`lease`](../api-reference/agent-network.md#setup-options). Every instance that you have started with `network.start()` also asks every 2 seconds whether there are runs to take over. That takes two small statements.
 
 **A run stays in the process that started it.** Another one cannot stop it, answer its `ask` or show it live. See [Scaling out](deployment.md#scaling-out).
 
-A run of three events takes six statements, two of them for this record. The interface is `RunLedger`, see [A record of runs](../api-reference/stores.md#a-record-of-runs).
+A run of three events takes six statements, two of them for this record. There is one more each time an agent is done with an event and the run goes on, and one for each [`once`](crash-recovery.md#use-once). The interface is `RunLedger`, see [A record of runs](../api-reference/stores.md#a-record-of-runs).
 
 ## Tests
 
