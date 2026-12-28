@@ -1,11 +1,12 @@
 import type * as Duration from 'effect/Duration';
 import type { NetworkLogger } from '../../logger.js';
 import { refusalAnswer } from '../expose-errors.js';
-import type { ExposedAPI, ExposedStream, ExposeRequest, StreamFactory } from '../types.js';
+import type { ExposedAPI, ExposedStream, ExposeRequest } from '../types.js';
 import { CANCELLED_BODY, cancelCapable, cancelRequestedRun } from './cancel-request.js';
 import { conversationStreamsOf, followedBy } from './conversation-request.js';
 import { type ExposedAPISource, handleOf } from './handle-source.js';
 import { heartbeatMillis, pipeSSE } from './sse-writer.js';
+import { type StreamSource, startWithoutStream } from './start-request.js';
 
 /** A route as every web-standard server takes one. */
 export type FetchHandler = (request: Request) => Promise<Response>;
@@ -76,6 +77,11 @@ export const FetchEndpoint = {
     /**
      * Streams a run as SSE: a new one, or the one a reconnecting client resumes. A 204 when
      * `onRequest` began none.
+     *
+     * A request that begins a run and accepts JSON but no event stream (`Accept: application/json`)
+     * is answered as soon as the run has begun: a 202 with an `AcceptedRun`, `{ runId, contextId,
+     * lastEventId }`. Its events are on the stream of the conversation (`conversationHandler()`).
+     * This needs an app: on a handle of `network.expose` it is a 406.
      */
     handler(): FetchHandler;
     /**
@@ -112,12 +118,12 @@ export const FetchEndpoint = {
     const heartbeatMs = heartbeatMillis(options.heartbeat);
     const handle = handleOf(source, 'FetchEndpoint', options.logger);
 
-    /** A route that answers with the stream which `streamsOf` a handle makes for `what` is asked. */
+    /** A route that answers with the stream which `sourceOf` a handle makes for `what` is asked. */
     const streamRoute = (
-      streamsOf: (api: ExposedAPI) => StreamFactory,
+      sourceOf: (api: ExposedAPI) => StreamSource,
       what: (request: Request) => Pick<ExposeRequest, 'contextId' | 'runId'>,
     ): FetchHandler => {
-      const streams = handle.prepare(streamsOf);
+      const prepared = handle.prepare(sourceOf);
       return async (request) => {
         const client = new AbortController();
         /** The client is gone: the server aborts the signal of the request, or cancels the body. */
@@ -127,7 +133,10 @@ export const FetchEndpoint = {
 
         try {
           const req = { request, signal: client.signal, ...what(request) };
-          const createStream = await streams();
+          const source = await prepared();
+          const begun = await startWithoutStream(source, req);
+          if (begun?.status === 202) return Response.json(begun.run, { status: 202 });
+          if (begun) return new Response(null, { status: begun.status });
           const logger = handle.logger();
           const encoder = new TextEncoder();
           const { readable, writable } = new TransformStream<Uint8Array>();
@@ -149,7 +158,7 @@ export const FetchEndpoint = {
             consumerStarted = resolve;
           });
 
-          const streamDone = createStream(req, async (stream) => {
+          const streamDone = source.createStream(req, async (stream) => {
             consumerStarted(stream);
             if (stream.isEmpty) return;
             try {
@@ -185,7 +194,7 @@ export const FetchEndpoint = {
     return {
       handler: () =>
         streamRoute(
-          (api) => api.createStream.bind(api),
+          (api) => api,
           (request) => ({
             contextId: requestToContextId(request),
             runId: requestToRunId(request),
@@ -195,7 +204,7 @@ export const FetchEndpoint = {
       conversationHandler() {
         const contextIdOf = followedBy(options.requestToContextId, 'FetchEndpoint');
         return streamRoute(
-          (api) => conversationStreamsOf(api, 'FetchEndpoint'),
+          (api) => ({ createStream: conversationStreamsOf(api, 'FetchEndpoint') }),
           (request) => ({ contextId: contextIdOf(request) }),
         );
       },

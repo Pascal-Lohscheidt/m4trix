@@ -4,6 +4,7 @@
  * README).
  */
 export {
+  type AcceptedRun,
   type ActingPrincipal,
   Agent,
   AgentAbortedError,
@@ -160,6 +161,8 @@ export {
   type ExposedAPI,
   type ExposedAPISource,
   type ExposedStream,
+  ExposeNotAcceptableError,
+  type ExposeNotAcceptableErrorBody,
   type ExposeRequest,
   ExposeRunNotFoundError,
   type ExposeRunNotFoundErrorBody,

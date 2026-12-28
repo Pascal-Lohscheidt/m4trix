@@ -155,12 +155,31 @@ export type StreamFactory = <T>(
   consumer: (stream: ExposedStream) => Promise<T>,
 ) => Promise<T>;
 
+/** A run that a request has begun without a stream of its own, and where to go on with it. */
+export type AcceptedRun = {
+  readonly runId: string;
+  readonly contextId: string;
+  /**
+   * The position of the event that began it: what comes after that in the run and in its
+   * conversation is what follows from it (`Last-Event-ID`).
+   */
+  readonly lastEventId: string;
+};
+
 /** What the adapters (`FetchEndpoint`, `ExpressEndpoint`) need of an exposed network. */
 export type ExposedAPI = {
   protocol: 'sse';
   /** The network's logger; adapters log stream failures to it unless given their own. */
   logger?: NetworkLogger;
   createStream: StreamFactory;
+  /**
+   * Begins the run a request asks for, for a client that wants no stream: resolves once the run has
+   * begun, with `undefined` when `onRequest` began none, and rejects like `createStream`. The run
+   * goes on without the request, for as long as somebody reads it or its conversation
+   * (`reconnectWindow`). That needs an app: without one it rejects with `ExposeNotAcceptableError`.
+   * Absent on a handle whose requests begin no run.
+   */
+  startRun?: (req: ExposeRequest) => Promise<AcceptedRun | undefined>;
   /**
    * Creates a stream of the conversation `req.contextId`, across its runs, for the
    * `conversationHandler()` of an adapter: what comes after `req.lastEventId`, or from now on, until

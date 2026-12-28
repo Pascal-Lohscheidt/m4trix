@@ -19,6 +19,8 @@ export {
   type ExposeConversationNotFoundErrorBody,
   ExposeCrossOriginError,
   type ExposeCrossOriginErrorBody,
+  ExposeNotAcceptableError,
+  type ExposeNotAcceptableErrorBody,
   ExposeRunNotFoundError,
   type ExposeRunNotFoundErrorBody,
   ExposeValidationError,
@@ -43,6 +45,7 @@ export {
   type SseProxyHandle,
 } from './proxy-consumer.js';
 export type {
+  AcceptedRun,
   AuthContext,
   AuthResult,
   EventPlane,

@@ -103,6 +103,24 @@ function headerOf(req: ExposeRequest, name: string): string | undefined {
   return (Array.isArray(value) ? value[0] : value) ?? undefined;
 }
 
+/** The media types that a request accepts, in lower case. One with `q=0` is not. */
+const acceptedBy = (req: ExposeRequest): string[] =>
+  (headerOf(req, 'accept') ?? '').split(',').flatMap((range) => {
+    const [type = '', ...parameters] = range.split(';').map((part) => part.trim().toLowerCase());
+    const isRefused = parameters.some((parameter) => /^q=0(\.0*)?$/.test(parameter));
+    return isRefused ? [] : [type];
+  });
+
+/**
+ * @internal Whether the client of a request takes JSON and no event stream. One that says nothing, or
+ * that it takes anything, gets a stream.
+ */
+export function acceptsOnlyJson(req: ExposeRequest): boolean {
+  const accepted = acceptedBy(req);
+  const takes = (...types: string[]): boolean => types.some((type) => accepted.includes(type));
+  return takes('application/json', 'application/*') && !takes('text/event-stream', 'text/*', '*/*');
+}
+
 /**
  * @internal Throws `ExposeCrossOriginError` for a request of a page on another origin that its
  * browser did not ask the server about first (the preflight of CORS), though it may have the cookies

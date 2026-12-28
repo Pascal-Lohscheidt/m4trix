@@ -15,6 +15,13 @@ import { Scope } from 'effect';
 import { Tracer } from 'effect';
 
 // @public
+export type AcceptedRun = {
+    readonly runId: string;
+    readonly contextId: string;
+    readonly lastEventId: string;
+};
+
+// @public
 export type ActingPrincipal = {
     principal?: Principal;
 };
@@ -1252,6 +1259,7 @@ export type ExposedAPI = {
     protocol: 'sse';
     logger?: NetworkLogger;
     createStream: StreamFactory;
+    startRun?: (req: ExposeRequest) => Promise<AcceptedRun | undefined>;
     createConversationStream?: StreamFactory;
     authorize?: (req: ExposeRequest) => Promise<Principal | undefined>;
     cancel?: (runId: string, options?: {
@@ -1270,6 +1278,22 @@ export type ExposedStream = AsyncIterable<Envelope> & {
     readonly contextId?: string;
     readonly isEmpty?: true;
     readonly errorMessage?: (failure: ClientFailure) => string;
+};
+
+// @public
+export class ExposeNotAcceptableError extends Error {
+    constructor();
+    // (undocumented)
+    readonly status: 406;
+    // (undocumented)
+    readonly _tag: "ExposeNotAcceptableError";
+    toJSON(): ExposeNotAcceptableErrorBody;
+}
+
+// @public
+export type ExposeNotAcceptableErrorBody = {
+    readonly error: 'not_acceptable';
+    readonly message: string;
 };
 
 // @public

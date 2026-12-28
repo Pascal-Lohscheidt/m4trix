@@ -55,8 +55,8 @@ export type { ActingPrincipal, ReplyTarget, UnboundEvent } from './agent-network
 export {
   NetworkStoppedError,
   NoListenerError,
-  RunEndedError,
   PositionNotFoundError,
+  RunEndedError,
   RunIdInUseError,
   SlowReaderError,
 } from './agent-network/run-errors.js';
@@ -313,6 +313,7 @@ export {
   type LayersFromDeps,
 } from './dependency-layer.js';
 export {
+  type AcceptedRun,
   type AuthContext,
   type AuthResult,
   type BoundProxyPublisher,
@@ -327,6 +328,8 @@ export {
   type ExposedAPI,
   type ExposedAPISource,
   type ExposedStream,
+  ExposeNotAcceptableError,
+  type ExposeNotAcceptableErrorBody,
   type ExposeRequest,
   ExposeRunNotFoundError,
   type ExposeRunNotFoundErrorBody,

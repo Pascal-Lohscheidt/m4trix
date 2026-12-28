@@ -126,6 +126,35 @@ export class ExposeCrossOriginError extends Error {
   }
 }
 
+/** JSON body of a 406 response for a request that begins a run and accepts no stream. */
+export type ExposeNotAcceptableErrorBody = {
+  readonly error: 'not_acceptable';
+  readonly message: string;
+};
+
+/**
+ * Thrown (by `startRun`) for a request that begins a run and accepts only JSON, on a handle of
+ * `network.expose`: there a run is over with the request that began it. Nothing ran.
+ * `FetchEndpoint` and `ExpressEndpoint` answer it with a 406.
+ */
+export class ExposeNotAcceptableError extends Error {
+  readonly _tag = 'ExposeNotAcceptableError' as const;
+  readonly status = 406 as const;
+
+  constructor() {
+    super(
+      'A run without a stream of its own needs an app: network.start(), then app.expose(...). ' +
+        'Or accept a stream: accept: text/event-stream',
+    );
+    this.name = 'ExposeNotAcceptableError';
+  }
+
+  /** The response body: `{ error: 'not_acceptable', message }`. */
+  toJSON(): ExposeNotAcceptableErrorBody {
+    return { error: 'not_acceptable', message: this.message };
+  }
+}
+
 /** Why a request was refused: the errors with an HTTP status, which adapters answer it with. */
 const REFUSALS = [
   ExposeAuthError,
@@ -134,6 +163,7 @@ const REFUSALS = [
   ExposeConversationNotFoundError,
   PositionNotFoundError,
   ExposeCrossOriginError,
+  ExposeNotAcceptableError,
   RunIdInUseError,
   NetworkStoppedError,
 ] as const;

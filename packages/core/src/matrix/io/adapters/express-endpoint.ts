@@ -1,11 +1,12 @@
 import type * as Duration from 'effect/Duration';
 import type { NetworkLogger } from '../../logger.js';
 import { refusalAnswer } from '../expose-errors.js';
-import type { ExposedAPI, ExposeRequest, StreamFactory } from '../types.js';
+import type { ExposedAPI, ExposeRequest } from '../types.js';
 import { CANCELLED_BODY, cancelCapable, cancelRequestedRun } from './cancel-request.js';
 import { conversationStreamsOf, followedBy } from './conversation-request.js';
 import { type ExposedAPISource, handleOf } from './handle-source.js';
 import { heartbeatMillis, pipeSSE } from './sse-writer.js';
+import { type StreamSource, startWithoutStream } from './start-request.js';
 
 /** Minimal Express-like request (compatible with express.Request) */
 export type ExpressRequest = {
@@ -104,6 +105,11 @@ export const ExpressEndpoint = {
     /**
      * Streams a run as SSE: a new one, or the one a reconnecting client resumes. A 204 when
      * `onRequest` began none.
+     *
+     * A request that begins a run and accepts JSON but no event stream (`Accept: application/json`)
+     * is answered as soon as the run has begun: a 202 with an `AcceptedRun`, `{ runId, contextId,
+     * lastEventId }`. Its events are on the stream of the conversation (`conversationHandler()`).
+     * This needs an app: on a handle of `network.expose` it is a 406.
      */
     handler(): ExpressHandler;
     /**
@@ -167,12 +173,12 @@ export const ExpressEndpoint = {
       }
     };
 
-    /** A route that answers with the stream which `streamsOf` a handle makes for `what` is asked. */
+    /** A route that answers with the stream which `sourceOf` a handle makes for `what` is asked. */
     const streamRoute = (
-      streamsOf: (api: ExposedAPI) => StreamFactory,
+      sourceOf: (api: ExposedAPI) => StreamSource,
       what: (req: ExpressRequest) => Pick<ExposeRequest, 'contextId' | 'runId'>,
     ): ExpressHandler => {
-      const streams = handle.prepare(streamsOf);
+      const prepared = handle.prepare(sourceOf);
       return async (req, res, next) => {
         const controller = new AbortController();
         let streaming = false;
@@ -213,13 +219,20 @@ export const ExpressEndpoint = {
             ...what(req),
             ...(lastEventId !== undefined && { lastEventId }),
           };
-          const createStream = await streams();
-          await createStream(exposeReq, async (stream) => {
-            if (stream.isEmpty) {
-              ended = true;
-              res.status(204).end();
-              return;
-            }
+          const nothing = (): void => {
+            ended = true;
+            res.status(204).end();
+          };
+          const source = await prepared();
+          const begun = await startWithoutStream(source, exposeReq);
+          if (begun?.status === 202) {
+            ended = true;
+            sendJson(res, 202, JSON.stringify(begun.run));
+            return;
+          }
+          if (begun) return nothing();
+          await source.createStream(exposeReq, async (stream) => {
+            if (stream.isEmpty) return nothing();
             // Set SSE headers only after auth has passed
             res.setHeader('Content-Type', 'text/event-stream');
             res.setHeader('Cache-Control', 'no-cache');
@@ -254,14 +267,14 @@ export const ExpressEndpoint = {
     return {
       handler: () =>
         streamRoute(
-          (api) => api.createStream.bind(api),
+          (api) => api,
           (req) => ({ contextId: requestToContextId(req), runId: requestToRunId(req) }),
         ),
 
       conversationHandler() {
         const contextIdOf = followedBy(options.requestToContextId, 'ExpressEndpoint');
         return streamRoute(
-          (api) => conversationStreamsOf(api, 'ExpressEndpoint'),
+          (api) => ({ createStream: conversationStreamsOf(api, 'ExpressEndpoint') }),
           (req) => ({ contextId: contextIdOf(req) }),
         );
       },

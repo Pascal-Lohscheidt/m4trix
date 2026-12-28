@@ -21,6 +21,7 @@ import {
   DEFAULT_RECONNECT_WINDOW,
   isRunEndEnvelope,
   isRunLifecycleEnvelope,
+  outcomeError,
   pickRunLimits,
   ReservedEventNameError,
   runEndEnvelope,
@@ -50,6 +51,7 @@ import { type ClientFailure, safeErrorMessage, tellClient } from './client-error
 import { conversationStreams, toEnvelope } from './conversation-stream.js';
 import {
   ExposeAuthError,
+  ExposeNotAcceptableError,
   ExposeRunNotFoundError,
   ExposeValidationError,
   requestErrorIn,
@@ -74,6 +76,7 @@ import {
 } from './request-payload.js';
 import { isEndOf, readReplay } from './run-tree.js';
 import type {
+  AcceptedRun,
   AuthContext,
   ExposedStream,
   ExposeRequest,
@@ -385,11 +388,16 @@ export function createInteractiveStream<
     (envelope: Envelope): string | undefined =>
       plane && isTransientEvent(plane, envelope.name) ? undefined : sseEventId(envelope.meta);
 
-  const createStream = async (
+  /**
+   * Answers a request with `answer`, which gets the stream of the run it has begun, or goes on with,
+   * and the first one if it has begun some. `isAlone`: the run is to go on without the request.
+   */
+  const answerRequest = async (
     req: ExposeRequest,
-    consumer: (stream: ExposedStream) => Promise<unknown>,
+    { isAlone }: { readonly isAlone: boolean },
+    answer: (stream: ExposedStream, run?: ClaimedRun) => Promise<unknown>,
   ): Promise<unknown> => {
-    const position = positionOf(req);
+    const position = isAlone ? undefined : positionOf(req);
     const readStart = once(async () => {
       if (onRequest) {
         throw new Error(
@@ -404,7 +412,8 @@ export function createInteractiveStream<
       startsRuns && !position ? beginsWith(readStart) : beginsNothing,
     );
     // A reconnect resumes its run: nothing is validated, published or started.
-    if (position) return resumeStream(position, req, principal, consumer);
+    if (position) return resumeStream(position, req, principal, answer);
+    if (isAlone && !app) throw new ExposeNotAcceptableError();
     // Validated before anything runs: a refused request starts no run, agent or trace.
     if (app) assertOpen(app.plane);
     if (onRequest) assertAskedFor(req);
@@ -466,7 +475,7 @@ export function createInteractiveStream<
               payload,
             }),
           );
-          if (runs.length === 0) return yield* runOwn(() => consumer(NOTHING));
+          if (runs.length === 0) return yield* runOwn(() => answer(NOTHING));
         }
         for (const release of letGo) release();
 
@@ -493,7 +502,7 @@ export function createInteractiveStream<
           children,
           startId: run && sseEventId(run.event.meta),
         });
-        return yield* runOwn(() => consumer(stream));
+        return yield* runOwn(() => answer(stream, run));
       });
 
       /**
@@ -522,6 +531,30 @@ export function createInteractiveStream<
     // An app has its own.
     const runnable = tracingLayer && !app ? Effect.provide(program, tracingLayer) : program;
     return runRequest(runnable);
+  };
+
+  const createStream = (
+    req: ExposeRequest,
+    consumer: (stream: ExposedStream) => Promise<unknown>,
+  ): Promise<unknown> => answerRequest(req, { isAlone: false }, (stream) => consumer(stream));
+
+  const startRun = (req: ExposeRequest): Promise<AcceptedRun | undefined> =>
+    new Promise((resolve, reject) => {
+      answerRequest(req, { isAlone: true }, async ({ startId }, run) => {
+        if (run) await assertBegun(run);
+        resolve(run && { ...run.meta, lastEventId: startId as string });
+      }).catch(reject);
+    });
+
+  /** Throws why the run ended, if that was before the event it begins with was stored. */
+  const assertBegun = async ({ meta, event, run }: ClaimedRun): Promise<void> => {
+    const outcome = run.outcome();
+    if (!outcome) return;
+    const { principalId } = event.meta;
+    const key = storeKeyOf({ contextId: meta.contextId, principalId });
+    const stored = await store.readRun(key, meta.runId);
+    const hasBegun = stored.some(({ meta: { eventId } }) => eventId === event.meta.eventId);
+    if (!hasBegun) throw outcomeError(outcome);
   };
 
   /** Checks what a request is to start a run with. A wrong event is a 400. */
@@ -642,6 +675,7 @@ export function createInteractiveStream<
     cancel: (runId, cancelOptions) => cancelRunningRun(anyNetwork, runId, cancelOptions),
     reply: (to, event, replyOptions) => replyToRun(anyNetwork, to, event, replyOptions),
     createStream: createStream as StreamFactory,
+    ...(startsRuns && { startRun }),
     createConversationStream: conversationStreams({
       network: anyNetwork,
       plane: app?.plane,
