@@ -292,6 +292,26 @@ describe('chat messages', () => {
     );
   });
 
+  test('have an answer before the message that another agent has asked meanwhile', () => {
+    const { payload } = answer('m1', 'This.');
+    const first = AssistantMessage.make({ ...payload, unread: 'e2' });
+    const messages = shows([user('What?'), user('And?'), first, answer('m2', 'That.')]);
+
+    expect(messages.map(({ id, role }) => [id, role])).toEqual([
+      ['e1', 'user'],
+      ['e1:reply', 'assistant'],
+      ['e2', 'user'],
+      ['e2:reply', 'assistant'],
+    ]);
+    expect(messages.map(({ parts }) => parts)).toMatchObject([
+      ...[[{ text: 'What?' }], [{ text: 'This.' }], [{ text: 'And?' }], [{ text: 'That.' }]],
+    ]);
+    expect(messages.filter(({ role }) => role === 'assistant')).toMatchObject([
+      { status: 'done' },
+      { status: 'done' },
+    ]);
+  });
+
   test('stay as they are when the model says nothing', () => {
     const silent = step('m2', says(' '));
     const working = [user('Hi'), step('m1', says('One.', call('a')))];
@@ -381,6 +401,20 @@ describe('chat messages', () => {
       expect(done[1]).toMatchObject({ status: 'done' });
       expect(callsIn(done).a?.state).toBe('done');
       expect(callsIn(done).b?.state).toBe('refused');
+    });
+
+    test('go on in the same entry, also when the run that decided was writing something', () => {
+      const messages = shows(
+        [user('Refund it'), step('m1', says('', call('a'))), asks('a')],
+        [delta('m2', 'Do'), decides('a', true), finished('a', 1), answer('m2', 'Done.')],
+      );
+
+      expect(messages).toHaveLength(2);
+      expect(messages[1]).toMatchObject({
+        runId: 'r2',
+        status: 'done',
+        parts: [{ toolCallId: 'a', state: 'done' }, { text: 'Done.' }],
+      });
     });
 
     test('wait once allowed, as long as another one of their step is open', () => {

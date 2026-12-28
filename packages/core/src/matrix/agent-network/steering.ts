@@ -1,4 +1,5 @@
 import { Deferred, Effect, Exit, Fiber, Result } from 'effect';
+import type { Wants } from '../inbox.js';
 import type { EventMeta } from './agent-network-event.js';
 import { type AttachedAgent, hears } from './attached-agent.js';
 import type { ChannelName } from './channel.js';
@@ -159,18 +160,10 @@ export type PlaneSteering = {
    * it. To be called whenever that may have changed: it does nothing where nobody steers.
    */
   readonly offer: (run: RunRecord) => void;
-  /** What waits that `agent` listens to and `wants`, by its name: in the order it came. */
-  readonly waiting: (
-    agent: AttachedAgent,
-    run: RunRecord,
-    wants: (name: string) => boolean,
-  ) => readonly Envelope[];
+  /** What waits that `agent` listens to and `wants`: in the order it came. */
+  readonly waiting: (agent: AttachedAgent, run: RunRecord, wants: Wants) => readonly Envelope[];
   /** Takes it. */
-  readonly take: (
-    agent: AttachedAgent,
-    run: RunRecord,
-    wants: (name: string) => boolean,
-  ) => readonly TakenEvent[];
+  readonly take: (agent: AttachedAgent, run: RunRecord, wants: Wants) => readonly TakenEvent[];
 };
 
 export function createPlaneSteering(own: {
@@ -211,14 +204,10 @@ export function createPlaneSteering(own: {
    * one before it is in its mailbox: once that is empty, the agent may end the run.
    */
   const arriving = new WeakMap<RunRecord, Set<Arriving>>();
-  const arrivingFor = (
-    agent: AttachedAgent,
-    run: RunRecord,
-    wants: (name: string) => boolean,
-  ): Arriving[] =>
+  const arrivingFor = (agent: AttachedAgent, run: RunRecord, wants: Wants): Arriving[] =>
     [...(arriving.get(run) ?? [])].filter(
       ({ envelope, listeners }) =>
-        wants(envelope.name) && listeners.includes(agent) && !agent.delivered.has(envelope),
+        wants(envelope) && listeners.includes(agent) && !agent.delivered.has(envelope),
     );
 
   /** For each run what gives back the events that are in its queue, the first one first. */
@@ -368,14 +357,10 @@ export function createPlaneSteering(own: {
     }
   };
 
-  const forAgent = (
-    agent: AttachedAgent,
-    run: RunRecord,
-    wants: (name: string) => boolean,
-  ): readonly Steerer[] =>
+  const forAgent = (agent: AttachedAgent, run: RunRecord, wants: Wants): readonly Steerer[] =>
     places().areSteered()
       ? waitingFor(run).filter(
-          (steerer) => wants(steerer.event.name) && listenersOf(steerer).includes(agent),
+          (steerer) => wants(steerer.event) && listenersOf(steerer).includes(agent),
         )
       : [];
 

@@ -22,7 +22,7 @@ import type { Turn } from './next-step.js';
 import type { LoopAgentContext, LoopConfig } from './options.js';
 import { answeredTooLate } from './tool-results.js';
 import { ANSWER_INSTRUCTION, ANSWER_REMINDER, readAnswer } from './typed-answer.js';
-import { takeNews, unreadIn } from './unread.js';
+import { firstUnread, hasNews, takeNews } from './unread.js';
 
 /** For a conversation with tool calls when there are no tools now: some providers insist on one. */
 const NO_TOOL: ToolJsonSchema = {
@@ -211,7 +211,7 @@ async function storeAnswer(
   const isLast = callsLeft === 1 || isDeclined || (isCutOff && answer.wasCutOff);
   if (!isLast && (calls.length > 0 || (config.answerTool && !isCutOff))) {
     const isTold = config.answerTool && (calls.length === 0 || callsLeft === 2);
-    const [unread] = unreadIn(run, turn);
+    const unread = firstUnread(run, turn);
     const more = {
       ...(isTold ? { followUp: ANSWER_REMINDER } : {}),
       ...(isCutOff ? { stopped: finishReason } : {}),
@@ -236,14 +236,15 @@ function endTurn(
   turn: Turn,
   answer: ReturnType<typeof AssistantMessage.make>['payload'],
 ): boolean {
-  const [unread] = unreadIn(run, turn);
-  if (unread === undefined) {
-    run.emit(AssistantMessage.make(answer));
+  const unread = firstUnread(run, turn);
+  const place = unread === undefined ? {} : { unread };
+  if (!hasNews(run, turn)) {
+    run.emit(AssistantMessage.make({ ...answer, ...place }));
     return true;
   }
   const { text: _, output, stopped, ...said } = answer;
   const isWhole = stopped !== 'length' && stopped !== 'content-filter';
-  run.emit(AssistantStep.make({ ...said, unread, ...(isWhole ? {} : { stopped }) }));
+  run.emit(AssistantStep.make({ ...said, ...place, ...(isWhole ? {} : { stopped }) }));
   // A typed answer is a call, and that needs a result.
   for (const { toolCallId, toolName } of output === undefined ? [] : toolCallsOf(said.message)) {
     run.emit(ToolFinished.make({ toolCallId, toolName, ...answeredTooLate() }));

@@ -136,6 +136,18 @@ describe('an agent that is invoked without a network', () => {
     expect(inbox.peek()).toEqual([result(1)]);
   });
 
+  test('leaves the questions of other agents in the list, as a network does', async () => {
+    const question = { ...message('?'), meta: { ...meta, eventId: 'q', correlationId: 'q' } };
+    // What came of a question is none.
+    const caused = { ...message('b'), meta: { ...meta, eventId: 'e', correlationId: 'q' } };
+    const waiting = [question, message('a'), caused];
+    const inbox = inboxFrom(waiting);
+    expect(inbox.peek([Message])).toEqual([question, message('a'), caused]);
+    expect(inbox.take([Message])).toEqual([message('a'), caused]);
+    expect([inbox.has(), inbox.has([Message]), inbox.take()]).toEqual([false, false, []]);
+    expect(waiting).toEqual([question]);
+  });
+
   test('takes from an inbox of your own', async () => {
     const asked: unknown[] = [];
     const agent = Agent.of('taker')

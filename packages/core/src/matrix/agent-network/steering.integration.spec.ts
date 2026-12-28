@@ -793,6 +793,50 @@ describe('ctx.inbox', () => {
     await talk.expectNothingLeft();
   });
 
+  test('has no question of another agent: each comes as an event of its own', async () => {
+    const { gate, reach, open: letGo } = createGates();
+    const handled: string[] = [];
+    const seen: unknown[] = [];
+    const answers: string[] = [];
+    const asker = Agent.of('asker')
+      .listensTo([Say])
+      .emits([Note])
+      .logic(async ({ ask }) => {
+        const asked = ['1', '2', '3'].map((text) => ask(note(text), Answer));
+        answers.push(...(await Promise.all(asked)).map(({ text }) => text));
+      });
+    const answerer = Agent.of('answerer')
+      .listensTo([Note])
+      .emits([Answer])
+      .logic(async ({ triggerEvent, inbox, emit }) => {
+        const { text } = triggerEvent.payload;
+        handled.push(text);
+        if (text === '1') {
+          await gate('asked');
+          seen.push(inbox.has(), inbox.has([Note]), inbox.take(), inbox.take([Note]));
+          await gate('steered');
+          seen.push(inbox.has());
+        }
+        const all = [triggerEvent, ...inbox.take()].map(textOf);
+        emit(Answer.make({ text: all.join('+') }));
+      });
+    const talk = await open(only(asker, answerer));
+    const run = await talk.app.start(say('go'), { contextId });
+    await reach('asked');
+    await vi.waitFor(() => expect(talk.log()).toEqual(['say go', 'note 1', 'note 2', 'note 3']));
+    letGo('asked');
+    await reach('steered');
+    const steering = talk.app.start(note('4'), steer());
+    await talk.inLine(1);
+    letGo('steered');
+    await steering;
+    expect(await run.outcome()).toMatchObject(settled);
+    expect(seen).toEqual([false, false, [], [], true]);
+    expect(handled).toEqual(['1', '2', '3']);
+    expect(answers).toEqual(['1+4', '2', '3']);
+    await talk.expectNothingLeft();
+  });
+
   test('is empty after a stop, and what waits begins a run', async () => {
     const { gate, reach, open: letGo } = createGates();
     const taken: string[] = [];

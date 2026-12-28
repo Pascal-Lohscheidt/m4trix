@@ -109,6 +109,8 @@ export type RunRecord = {
    * not stored (see `handleEntry`): called for those left in the outbox when it is dropped.
    */
   readonly unstored: Set<(stored: boolean) => void>;
+  /** By agent id: done once such an emit of it is settled. What it reads waits for those. */
+  readonly storing: Map<string, Set<Promise<void>>>;
   /**
    * Told about every event of the run, in order: a durable one once it is stored (see
    * `TrackedRun.listen`).
@@ -289,6 +291,7 @@ const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
   writes: Promise.resolve(),
   writing: undefined,
   unstored: new Set(),
+  storing: new Map(),
   listeners: new Set(),
   treeListeners: new Set(),
   start: undefined,

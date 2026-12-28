@@ -29,15 +29,16 @@ const CALL_IDS = ['a', 'b', 'c', 'refund:0'];
 /**
  * `length` chat events in no sensible order, over a few runs and few call ids: results before
  * their calls, calls without results, decisions nobody asked for, steps after answers, empty
- * texts, runs that go on after their end, steps that the model made before it read what the user
- * wrote, tasks in the background that are over at any time. Message ids are not used twice, other
- * than by the deltas of a message, and nor are the ids of calls that begin a task.
+ * texts, runs that go on after their end, steps and answers that the model gave before it read what
+ * the user wrote, tasks in the background that are over at any time. Message ids are not used twice,
+ * other than by the deltas of a message, and nor are the ids of calls that begin a task.
  */
 export function randomHistory(seed: number, length: number): StoredChatEvent[] {
   const random = generator(seed);
   const pick = <T>(items: ReadonlyArray<T>): T => items[Math.floor(random() * items.length)] as T;
   const maybe = <T>(value: T): T | undefined => (random() < 0.5 ? value : undefined);
   const leftOut = () => pick([undefined, undefined, undefined, 'reasoning', 'files'] as const);
+  const unread = () => (random() < 0.3 ? pick([...written.slice(-2), 'gone']) : undefined);
   let messages = 0;
   /** The ids of what the user wrote. The model may not have read the last ones. */
   const written: string[] = [];
@@ -127,7 +128,7 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
         followUp: random() < 0.2 ? 'Use the tool.' : undefined,
         stopped: random() < 0.1 ? pick(['length', 'content-filter'] as const) : undefined,
         leftOut: leftOut(),
-        unread: random() < 0.3 ? pick([...written.slice(-2), 'gone']) : undefined,
+        unread: unread(),
       }),
     () => ToolStarted.make({ toolCallId: pick(CALL_IDS), toolName: 'refund' }),
     () =>
@@ -162,6 +163,7 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
         output: random() < 0.2 ? { total: 1 } : undefined,
         stopped,
         leftOut: leftOut(),
+        unread: unread(),
       });
     },
     () =>

@@ -9,7 +9,7 @@ import { runCalls } from './run-calls.js';
 import { taskTeller, wasStopped } from './task-reports.js';
 import { neverAsked } from './tool-results.js';
 import { LoopAgentOutputError } from './typed-answer.js';
-import { takeNews, unreadIn } from './unread.js';
+import { firstUnread, takeNews } from './unread.js';
 
 /**
  * Does what the conversation says comes next, until the turn has ended. It remembers nothing
@@ -82,7 +82,8 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
 /** Whether the user has written since the model was asked last. */
 const hasUnread = (run: LoopRun, turn: Turn): boolean => {
   const { segments } = turn.conversation;
-  return segments[segments.length - 1]?.data.kind === 'user' || unreadIn(run, turn).length > 0;
+  const isNewest = segments[segments.length - 1]?.data.kind === 'user';
+  return isNewest || firstUnread(run, turn) !== undefined;
 };
 
 const lostTurn = (agent: string): string =>

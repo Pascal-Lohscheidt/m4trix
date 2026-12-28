@@ -497,6 +497,7 @@ export const AssistantMessage: AgentNetworkEventDef<"chat.assistant-message", S.
     readonly stopped: S.optional<S.Literals<readonly ["max-steps", "cancelled", "length", "content-filter"]>>;
     readonly leftOut: S.optional<S.Literals<readonly ["reasoning", "files"]>>;
     readonly tokens: S.optional<S.Number>;
+    readonly unread: S.optional<S.String>;
 }>>;
 
 // @public

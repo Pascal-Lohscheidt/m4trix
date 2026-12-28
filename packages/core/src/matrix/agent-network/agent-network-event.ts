@@ -18,7 +18,10 @@ export const EventMetaSchema = S.Struct({
   contextId: S.String,
   /** Unique id of this event. */
   eventId: S.optional(S.String),
-  /** Shared by a request and its replies (`ask`); emits inherit their trigger's. */
+  /**
+   * Shared by a request and its replies (`ask`): the `eventId` of the request. Emits inherit their
+   * trigger's.
+   */
   correlationId: S.optional(S.String),
   /**
    * `eventId` of the event whose handling emitted this one, or that this one answers
@@ -51,6 +54,16 @@ export const EventMetaSchema = S.Struct({
 });
 
 export type EventMeta = S.Schema.Type<typeof EventMetaSchema>;
+
+/**
+ * @internal Whether the event is the request of an `ask`, whose answer is what comes of it. That has
+ * the same correlation, but ids of its own.
+ */
+export const isQuestion = ({
+  eventId,
+  correlationId,
+}: Pick<EventMeta, 'eventId' | 'correlationId'>): boolean =>
+  correlationId !== undefined && correlationId === eventId;
 
 /** Envelope-like shape for events (avoids circular dep with event-plane) */
 export type EnvelopeLike = { name: string; meta: EventMeta; payload: unknown };

@@ -66,8 +66,8 @@ export function foldChatEvents(events: ReadonlyArray<ChatEventLike>): ReadonlyAr
     if (mayBeEarlier && isKnown(meta?.runId)) return true;
     const { messageId, toolCallId, unread, calls = [] } = (payload ?? {}) as Named;
     const callIds = [toolCallId, ...calls.map((call) => call.toolCallId)];
-    // A step goes before the message that it has not read.
-    if (unread !== undefined && recent[0]?.id === unread) return true;
+    // What the model says goes before the message that it has not read.
+    if (unread !== undefined && (recent[0]?.id === unread || isKnown(unread))) return true;
     // The newest call with an id is meant, and models use them again.
     return isKnown(messageId) || callIds.some((id) => isKnown(id) && !isRecentCall(id));
   };

@@ -190,8 +190,10 @@ describe('a conversation that is over budget', () => {
     expect(model.requests[2]?.messages).toMatchObject([
       {
         role: 'user',
-        content: [{ text: expect.stringContaining('They said hello.') }, { text: 'Bye' }],
+        content: [{ text: expect.stringContaining('They said hello.') }, { text: 'Hi again' }],
       },
+      { role: 'assistant' },
+      { role: 'user', content: 'Bye' },
     ]);
   });
 

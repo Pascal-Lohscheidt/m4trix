@@ -3,6 +3,7 @@ import {
   type AgentNetworkEventDef,
   defineEvent,
   type EventMeta,
+  isQuestion,
 } from '../agent-network/agent-network-event.js';
 import { type Segment, SegmentedFold, type SegmentedState } from '../context/segmented-fold.js';
 import type { ModelAssistantMessage, ModelToolCall } from '../model/chat-model.js';
@@ -37,13 +38,19 @@ const UserEntry = S.Struct({
   contextId: S.String,
   text: S.String,
   files: S.optional(S.Array(ChatFile)),
+  /** Another agent has asked it (`ask`), and waits for the answer to this one alone. */
+  asked: S.optional(S.Literal(true)),
   cutOff,
 });
+
+/** The event that it was said for: the message, the decision or the end of a task. */
+const causationId = S.optional(S.String);
 
 const StepEntry = S.Struct({
   kind: S.Literal('step'),
   runId: S.String,
   contextId: S.String,
+  causationId,
   /**
    * Which step it is since the user wrote last, from 1. A summary may have replaced those before it.
    */
@@ -77,6 +84,7 @@ const AnswerEntry = S.Struct({
   kind: S.Literal('answer'),
   runId: S.String,
   contextId: S.String,
+  causationId,
   message: AssistantContent,
   text: S.String,
   output: S.optional(S.Unknown),
@@ -266,6 +274,29 @@ const withResult = (
       : { ...step, results: [...step.results, result] },
   );
 
+/**
+ * `state` with an entry for what the model has said, which `make` gets to be behind `before`. The
+ * message `unread`, which it had not read for that, comes after it, unless somebody has seen to that.
+ */
+function withSaid(
+  state: ConversationState,
+  { messageId, unread }: { readonly messageId: string; readonly unread?: string },
+  make: (before: Segments) => SaidEntry,
+): ConversationState {
+  const { segments } = state;
+  const at = segments.findIndex(({ id }) => id === unread);
+  const before = at < 0 || wasSeenTo(state, at) ? segments : segments.slice(0, at);
+  const said = { id: messageId, data: make(before) };
+  return { ...state, segments: [...before, said, ...segments.slice(before.length)] };
+}
+
+/** In which run it was said, and for which event of that. */
+const saidIn = ({ runId, contextId, causationId }: EventMeta) => ({
+  runId,
+  contextId,
+  ...(causationId === undefined ? {} : { causationId }),
+});
+
 type ConversationFold<Name extends string> = SegmentedFold<
   Name,
   'context',
@@ -302,32 +333,23 @@ const defineConversation = <const Name extends string>(
   })
     .open(opening as typeof UserMessage, ({ meta, payload }) => ({
       id: idOf(meta),
-      data: { kind: 'user', runId: meta.runId, contextId: meta.contextId, ...payload },
-    }))
-    .on(
-      AssistantStep,
-      (state, { meta: { runId, contextId }, payload: { messageId, unread, ...step } }) => {
-        // What the model had not read for it comes after it, unless somebody has seen to that.
-        const at = state.segments.findIndex(({ id }) => id === unread);
-        const before =
-          at < 0 || wasSeenTo(state, at) ? state.segments : state.segments.slice(0, at);
-        const segment: Segment<ConversationEntry> = {
-          id: messageId,
-          data: {
-            kind: 'step',
-            runId,
-            contextId,
-            number: stepsSoFar(before, runId) + 1,
-            ...step,
-            results: [],
-            approvals: [],
-          },
-        };
-        return {
-          ...state,
-          segments: [...before, segment, ...state.segments.slice(before.length)],
-        };
+      data: {
+        kind: 'user',
+        runId: meta.runId,
+        contextId: meta.contextId,
+        ...payload,
+        ...(isQuestion(meta) ? { asked: true as const } : {}),
       },
+    }))
+    .on(AssistantStep, (state, { meta, payload: { messageId, unread, ...step } }) =>
+      withSaid(state, { messageId, unread }, (before) => ({
+        kind: 'step',
+        ...saidIn(meta),
+        number: stepsSoFar(before, meta.runId) + 1,
+        ...step,
+        results: [],
+        approvals: [],
+      })),
     )
     .on(ToolFinished, (state, { payload }) => withResult(state, payload))
     .on(TaskFinished, (state, { meta: { eventId, runId, contextId }, payload }) => {
@@ -377,10 +399,13 @@ const defineConversation = <const Name extends string>(
             },
       ),
     )
-    .open(AssistantMessage, ({ meta, payload: { messageId, ...answer } }) => ({
-      id: messageId,
-      data: { kind: 'answer', runId: meta.runId, contextId: meta.contextId, ...answer },
-    }))
+    .on(AssistantMessage, (state, { meta, payload: { messageId, unread, ...answer } }) =>
+      withSaid(state, { messageId, unread }, () => ({
+        kind: 'answer',
+        ...saidIn(meta),
+        ...answer,
+      })),
+    )
     .on(RunFailed, (state, { meta }) => cutOffBy(state, meta.runId, 'failed'))
     .on(RunCancelled, (state, { meta }) => cutOffBy(state, meta.runId, 'cancelled'));
 

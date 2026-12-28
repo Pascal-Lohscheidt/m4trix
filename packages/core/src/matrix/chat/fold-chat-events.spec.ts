@@ -4,6 +4,7 @@ import { childContextPrefix } from '../agent-network/child-context.js';
 import { applyChatEvent, type ChatEventLike } from './apply-chat-event.js';
 import { call, historyOf, inChild, inDetached, inRun, says } from './chat-history.spec-helper.js';
 import type { ChatMessage } from './chat-message.js';
+import { RUN_QUEUED } from './event-names.js';
 import {
   ApprovalDecided,
   ApprovalRequested,
@@ -13,7 +14,6 @@ import {
   ToolFinished,
   UserMessage,
 } from './events.js';
-import { RUN_QUEUED } from './event-names.js';
 import { foldChatEvents } from './fold-chat-events.js';
 import { generator, randomHistory } from './random-history.spec-helper.js';
 
@@ -163,6 +163,17 @@ describe('foldChatEvents', () => {
       }
     }
     expect(waited).toBeGreaterThan(500);
+  });
+
+  test('has what the model says before the first message that it has not read, of many', () => {
+    const texts = Array.from({ length: 40 }, (_, at) => UserMessage.make({ text: `Part ${at}` }));
+    const written = historyOf(inRun('r1', ...texts));
+    for (const { meta } of written) {
+      const message = says('So far.');
+      const step = AssistantStep.make({ messageId: 'm', message, unread: meta.eventId });
+      const events = [...written, ...inRun('r1', step)];
+      expect(foldChatEvents(events)).toEqual(oneByOne(events));
+    }
   });
 
   test('gives nothing for nothing', () => {

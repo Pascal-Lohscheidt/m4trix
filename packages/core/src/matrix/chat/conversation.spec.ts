@@ -1,5 +1,13 @@
 import { describe, expect, test } from 'vitest';
-import { call, conversationOf, historyOf, inRun, says } from './chat-history.spec-helper.js';
+import {
+  asks,
+  call,
+  conversationOf,
+  historyOf,
+  inRun,
+  saidFor,
+  says,
+} from './chat-history.spec-helper.js';
 import { Conversation, stepsSoFar, toolCallsOf } from './conversation.js';
 import {
   ApprovalDecided,
@@ -134,6 +142,43 @@ describe('Conversation', () => {
     ]);
     expect(stepOf(conversationOf(history), 'm2')).not.toHaveProperty('unread');
     expect(stepOf(conversationOf(history), 'm2').results).toHaveLength(1);
+  });
+
+  test('has an answer before the message that the model had not read for it, too', () => {
+    const unread = (messageId: string, id: string) => ({
+      ...answer(messageId, 'Done.'),
+      payload: { ...answer(messageId, 'Done.').payload, unread: id },
+    });
+    const history = historyOf(
+      inRun('r1', user('One'), user('Two'), user('Three'), unread('m1', 'e2'), unread('m2', 'e3')),
+      // Somebody has seen to it by now, and nobody knows this one.
+      inRun('r1', unread('m3', 'e2'), unread('m4', 'e9')),
+    );
+    const { segments } = conversationOf(history);
+
+    expect(segments.map(({ id }) => id)).toEqual(['e1', 'm1', 'e2', 'm2', 'e3', 'm3', 'm4']);
+    expect(segments[1]?.data).not.toHaveProperty('unread');
+  });
+
+  test('knows what another agent has asked, and for which event something was said', () => {
+    // What comes of a question has its correlation, too.
+    const caused = asks('r1', 'q', user('And?')).map(({ meta, ...event }) => ({
+      ...event,
+      meta: { ...meta, eventId: 'e2' },
+    }));
+    const { segments } = conversationOf([
+      ...asks('r1', 'q', user('What?')),
+      ...caused,
+      ...saidFor('r1', 'q', step('m1', 'a')),
+      ...saidFor('r1', 'e2', answer('m2', 'This.')),
+      ...inRun('r1', answer('m3', 'By hand.')),
+    ]);
+
+    expect(segments.filter(({ data }) => 'asked' in data).map(({ id }) => id)).toEqual(['q']);
+    expect(segments[0]?.data).toMatchObject({ text: 'What?', asked: true });
+    expect(
+      segments.map(({ data }) => ('causationId' in data ? data.causationId : undefined)),
+    ).toEqual([undefined, undefined, 'q', 'e2', undefined]);
   });
 
   test('does not count the steps of a turn that goes on at the same time', () => {

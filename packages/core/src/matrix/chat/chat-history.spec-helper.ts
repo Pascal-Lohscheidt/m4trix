@@ -12,6 +12,24 @@ export type StoredChatEvent = Unbound & { readonly meta: EventMeta };
 export const inRun = (runId: string, ...events: Unbound[]): StoredChatEvent[] =>
   events.map((event) => ({ ...event, meta: { runId, contextId: 'chat' } }));
 
+/** A message that another agent of the run asks with `ask`: its request has one id for both. */
+export const asks = (runId: string, id: string, message: Unbound): StoredChatEvent[] =>
+  inRun(runId, message).map(({ meta, ...event }) => ({
+    ...event,
+    meta: { ...meta, eventId: id, correlationId: id },
+  }));
+
+/** What an agent says in the run while it handles the event `causationId`. */
+export const saidFor = (
+  runId: string,
+  causationId: string,
+  ...events: Unbound[]
+): StoredChatEvent[] =>
+  inRun(runId, ...events).map(({ meta, ...event }) => ({
+    ...event,
+    meta: { ...meta, causationId },
+  }));
+
 /** The events of a run begun by a call, `run/call`: it has a conversation of its own. */
 export const inChild = (runId: string, call: string, ...events: Unbound[]): StoredChatEvent[] => {
   const [parentRunId, toolCallId] = call.split('/');

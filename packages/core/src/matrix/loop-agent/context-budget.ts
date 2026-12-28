@@ -1,4 +1,3 @@
-import { approxTokenCount } from '../context/view.js';
 import {
   type ConversationEntry,
   type ConversationState,
@@ -7,6 +6,7 @@ import {
 } from '../chat/conversation.js';
 import { withoutThoughts } from '../chat/left-out.js';
 import type { RenderedMessage } from '../chat/model-messages.js';
+import { approxTokenCount } from '../context/view.js';
 import type { ModelMessage } from '../model/chat-model.js';
 import type { Turn } from './next-step.js';
 
@@ -86,8 +86,15 @@ function messageSize(message: ModelMessage): Size {
 }
 
 function entrySize(entry: ConversationEntry): Size {
-  if (entry.kind !== 'user' || !entry.files) return { text: approxTokenCount(entry), files: 0 };
-  return { text: approxTokenCount(entry.text), files: entry.files.length };
+  const files = entry.kind === 'user' ? (entry.files?.length ?? 0) : 0;
+  return { text: approxTokenCount(readOf(entry)), files };
+}
+
+/** What the model reads of an entry, but for files. In which run it was said is not in a request. */
+function readOf(entry: ConversationEntry): unknown {
+  if (entry.kind === 'user') return entry.text;
+  if (entry.kind === 'task') return [entry.toolName, entry.output];
+  return entry.kind === 'answer' ? entry.message : [entry.message, entry.results, entry.followUp];
 }
 
 /**

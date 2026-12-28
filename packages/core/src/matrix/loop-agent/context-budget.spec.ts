@@ -233,6 +233,14 @@ describe('shrink', () => {
     expect(ids(dense?.segments)).toEqual(['e1', 's5', 's6']);
   });
 
+  test('counts what the model reads of a conversation, not where that was said', () => {
+    const { segments } = conversationOf(historyOf(inRun('r1', user('Hi'), ...many(6, 1_000))));
+    const elsewhere = { contextId: 'x'.repeat(4_000) };
+    const moved = segments.map((one) => ({ ...one, data: { ...one.data, ...elsewhere } }));
+
+    expect(shrink(turnIn({ segments: moved }), 10_000, room(4_000))?.older).toEqual([]);
+  });
+
   describe('the message that the turn is about', () => {
     const long = user('x'.repeat(8_000));
 
@@ -283,7 +291,8 @@ describe('shrink', () => {
       const answered = keptOf(said, ...more);
       expect(ids(answered)).toEqual(['e9', 's5']);
       // What it thought for its answer came after something that is gone now.
-      expect(stepsWith(keptOf(said, user('And?')))).toEqual({ thoughts: [], counts: [] });
+      const behind = keptOf(...many(1, 1_000, 4), said, user('And?'));
+      expect(stepsWith(behind)).toEqual({ thoughts: [], counts: [] });
     });
 
     test('is all there is when nothing else is left to take away', () => {

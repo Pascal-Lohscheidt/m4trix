@@ -530,9 +530,11 @@ function approvalDecided(
       ...(approved || reason === undefined ? {} : { reason }),
     };
   };
-  // The turn goes on in the run of the decision, unless that has an entry of its own already. Its
-  // first event tells which one, if this does not.
-  const isAtWork = repliesIn(messages).some(({ runId }) => runId && runId === meta?.runId);
+  // The turn goes on in the run of the decision, unless that has an entry of its own already: one
+  // that lasts. Its first event tells which one, if this does not.
+  const isAtWork = repliesIn(messages).some(
+    ({ runId, parts }) => runId && runId === meta?.runId && !parts.every(isStreaming),
+  );
   return changeCall(messages, toolCallId, decided, ({ runId, ...entry }) => ({
     ...entry,
     ...placeOf(isAtWork ? { ...meta, runId } : meta),

@@ -1,5 +1,6 @@
 import type { EventMeta } from '../agent-network/agent-network-event.js';
 import {
+  type ConversationEntry,
   type ConversationState,
   type ConversationStep,
   idOf,
@@ -28,7 +29,10 @@ export type Turn = {
    * that tells what came of a task, that comes first.
    */
   readonly asked: ReadonlyArray<number>;
-  /** What other runs added since the turn began. They are at a turn of their own. */
+  /**
+   * What was added since the turn began and belongs to other ones: those of other runs, and in this
+   * run those of the questions that other agents have asked meanwhile.
+   */
   readonly others: Segments;
 };
 
@@ -59,10 +63,10 @@ export type NextStep =
 const MAX_INVALID_ANSWERS = 3;
 
 /**
- * The turn of the run that `trigger` started; `undefined` when there is nothing to do for it, such
- * as after a decision about a call that is not open. What other runs of the same conversation do
- * at the same time is not part of it: no run touches the calls of another one, and what a provider
- * refused of theirs says nothing about this turn.
+ * The turn that `trigger` started; `undefined` when there is nothing to do for it, such as after a
+ * decision about a call that is not open. What other runs of the same conversation do at the same
+ * time is not part of it: no run touches the calls of another one, and what a provider refused of
+ * theirs says nothing about this turn.
  */
 export function turnOf(state: ConversationState, trigger: Trigger): Turn | undefined {
   const start = startOf(state.segments, trigger);
@@ -72,14 +76,22 @@ export function turnOf(state: ConversationState, trigger: Trigger): Turn | undef
   const segments: Segments[number][] = [];
   const others: Segments[number][] = [];
   state.segments.forEach((segment, index) => {
-    // What came of a task is for whoever goes on with the conversation.
-    const isNote = segment.data.kind === 'task';
-    const isOwn = index <= start ? own.has(index) : isNote || segment.data.runId === trigger.runId;
+    const isOwn = index <= start ? own.has(index) : isOfTurn(segment.data, trigger);
     (index < first || isOwn ? segments : others).push(segment);
   });
   const conversation = withoutRefused({ ...state, segments });
   const at = startOf(conversation.segments, trigger);
   return { trigger, conversation, start: at, asked: askedIn(conversation.segments, at), others };
+}
+
+/** Whether what was added since `trigger` belongs to its turn. */
+function isOfTurn(data: ConversationEntry, { eventId, runId }: Trigger): boolean {
+  // What came of a task is for whoever goes on with the conversation.
+  if (data.kind === 'task') return true;
+  if (data.runId !== runId) return false;
+  // Whoever asks the agent something waits for the answer to that alone.
+  if (data.kind === 'user') return !data.asked;
+  return data.causationId === undefined || data.causationId === eventId;
 }
 
 /** The index of the segment that `trigger` made or decided; -1 without one. */

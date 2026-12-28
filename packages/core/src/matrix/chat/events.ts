@@ -196,6 +196,11 @@ export const AssistantMessage = AgentNetworkEvent.of(
     stopped: S.optional(Stopped),
     leftOut: S.optional(LeftOut),
     tokens,
+    /**
+     * The same as in an `AssistantStep`. This one gets an answer of its own: another agent has asked
+     * it (`ask`) while the model was at work.
+     */
+    unread: S.optional(S.String),
   }),
 );
 

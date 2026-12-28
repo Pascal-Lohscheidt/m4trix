@@ -71,7 +71,7 @@ The network knows it by the definition in `.listensTo` or `.emits` of an agent. 
 | `ts` | When it was published, in milliseconds since 1970 |
 | `agent` | The name of the agent that emitted it. Missing for events from outside |
 | `causationId` | The `eventId` of the event that led to this one |
-| `correlationId` | Shared by a request of [`ask`](agent.md#ask) and its answers |
+| `correlationId` | Shared by a request of [`ask`](agent.md#ask) and its answers: the `eventId` of the request |
 | `depth` | Steps from the event that started the run, which has `0`. See [`maxDepth`](../guides/error-handling-observability.md#run-limits-usage-and-budgets) |
 | `parentRunId` | The run in which an agent [began this one](agent.md#run). Missing for all others |
 | `principalId` | Who the run belongs to. Missing when nobody was logged in |

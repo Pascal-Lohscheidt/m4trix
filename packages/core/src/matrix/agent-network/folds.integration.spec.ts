@@ -632,6 +632,45 @@ describe('folds in a network', () => {
       expect(counts.sort()).toEqual([1, 1]);
     });
 
+    test('a read includes what the agent emitted for the event before, too', async () => {
+      const seen: Lines[] = [];
+      const network = AgentNetwork.setup(
+        ({ mainChannel, registerAgent, endsOn }) => {
+          const model = Agent.of('model')
+            .listensTo([UserPrompt])
+            .emits([Step, Done])
+            .folds([Steps])
+            .logic(async ({ triggerEvent, inbox, folds, emit }) => {
+              if (triggerEvent.payload.text === 'a') {
+                await vi.waitFor(() => expect(inbox.has()).toBe(true));
+                return emit(Step.make({ n: 1 }));
+              }
+              seen.push(await folds.steps());
+              emit(Done.make({}));
+            });
+          registerAgent(model).subscribe(mainChannel).publishTo(mainChannel);
+          endsOn(Done);
+        },
+        { logger: quietLogger(), store: slowStore() },
+      );
+
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const { plane } = yield* network.startScoped();
+          for (const text of ['a', 'b']) {
+            yield* plane.publish(ChannelName('main'), {
+              name: 'user-prompt',
+              meta: meta('run-1'),
+              payload: { text },
+            });
+          }
+          yield* plane.awaitRunEnd('run-1');
+        }).pipe(Effect.scoped),
+      );
+
+      expect(seen).toEqual([['user: a', 'user: b', 'step 1']]);
+    });
+
     test("a read waits for the reader's own emits only, and transient emits never hold it", async () => {
       let release!: () => void;
       const held = new Promise<void>((resolve) => {

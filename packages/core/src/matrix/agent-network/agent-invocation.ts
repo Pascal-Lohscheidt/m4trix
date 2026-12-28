@@ -1,7 +1,7 @@
 import { Cause, Clock, Deferred, Effect, Exit } from 'effect';
 import { type CallScope, createCallScope } from '../call-scope.js';
 import { createFoldReader } from '../context/fold-reader.js';
-import { type OpenInbox, wantsOnly } from '../inbox.js';
+import { type OpenInbox, takesOnly, type Wants, wantsOnly } from '../inbox.js';
 import type { Principal } from '../principal.js';
 import { inSpan } from '../spans.js';
 import type { NetworkTraceStatus } from '../tracing/network-tracer.js';
@@ -62,9 +62,11 @@ export function handleEntry(
   const enqueue = (effect: Effect.Effect<void>): void => {
     internals.enqueue(run, effect);
   };
-  // The invocation's durable emits, and the events it took, that are neither stored nor dropped yet:
-  // what it reads waits for them (read-your-writes), each read for the ones emitted before it.
-  const unstored = new Set<Promise<void>>();
+  // The agent's durable emits in the run, and the events it took, that are neither stored nor dropped
+  // yet: what it reads waits for them (read-your-writes), each read for the ones emitted before it.
+  // Also for those of its last invocation, which may have returned before they were stored.
+  const unstored = run.storing.get(agentId) ?? new Set<Promise<void>>();
+  run.storing.set(agentId, unstored);
   // Set once one of its emits was dropped instead of stored: no later read can include it.
   let lostEmit = false;
   // Emits that reach the outbox after the run ended are dropped on purpose, but for last words.
@@ -113,8 +115,8 @@ export function handleEntry(
     return queued;
   };
   /**
-   * Read-your-writes: resolves once the emits the invocation issued so far are settled. Rejects
-   * with `AgentAbortedError` when one of its emits was dropped instead of stored; that only
+   * Read-your-writes: resolves once the emits the agent issued so far are settled. Rejects with
+   * `AgentAbortedError` when one of this invocation was dropped instead of stored; that only
    * happens once the run has ended (or the network stopped), so the read could not include it.
    */
   const awaitOwnEmits = async (): Promise<void> => {
@@ -232,18 +234,17 @@ export function handleEntry(
   });
   /** `ctx.inbox` of an invocation, until that `isOver`. What is stored already comes first. */
   const inboxOf = (isOver: () => boolean): OpenInbox<Envelope> => {
-    const peek = (only?: ReadonlyArray<{ readonly name: string }>): Envelope[] => {
+    const waiting = (wants: Wants): Envelope[] => {
       if (run.outcome || isOver()) return [];
-      const wants = wantsOnly(only);
       const steering = internals.steering.waiting(attached, run, wants);
       return [...waitingInMailbox(attached, run, wants), ...steering].map(triggerOf);
     };
     return {
-      peek,
-      has: (only) => peek(only).length > 0,
+      peek: (only) => waiting(wantsOnly(only)),
+      has: (only) => waiting(takesOnly(only)).length > 0,
       take: (only?: ReadonlyArray<{ readonly name: string }>): Envelope[] => {
         if (run.outcome || isOver()) return [];
-        const wants = wantsOnly(only);
+        const wants = takesOnly(only);
         const taken = takeFromMailbox(attached, run, wants);
         for (const { envelope, publish, drop } of internals.steering.take(attached, run, wants)) {
           if (enqueueEmit(envelope.name, (settle) => publish(() => settle(true)))) {
@@ -308,8 +309,9 @@ export function handleEntry(
           const correlationId = crypto.randomUUID();
           const request: Envelope = {
             name: userEvent.name,
-            // An `eventId` up front: the transport tells the request from its replies by it.
-            meta: { ...emitMeta, correlationId, eventId: crypto.randomUUID() },
+            // An `eventId` up front: the transport tells the request from its replies by it. The same
+            // for both, so that it is known to be a question wherever it is read (`isQuestion`).
+            meta: { ...emitMeta, correlationId, eventId: correlationId },
             payload: userEvent.payload,
           };
           internals.payloads.prepareEmit(request, attached);

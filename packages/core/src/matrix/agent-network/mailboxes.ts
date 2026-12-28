@@ -1,4 +1,5 @@
 import { Cause, Deferred, Effect, Exit, Queue } from 'effect';
+import type { Wants } from '../inbox.js';
 import type { NetworkLogger } from '../logger.js';
 import type { NetworkMetricHandler } from '../metrics.js';
 import { type AttachedAgent, forkForAgent } from './attached-agent.js';
@@ -222,25 +223,17 @@ export const ensureOutbox = (
 export const hasTime = (agent: AttachedAgent, run: RunRecord, more: number): boolean =>
   (run.mailboxes.get(agent.agentId)?.workers ?? 0) + more < agent.parallel;
 
-/** The events in its mailbox that the agent `wants`, by their name. */
-export const waitingInMailbox = (
-  agent: AttachedAgent,
-  run: RunRecord,
-  wants: (name: string) => boolean,
-): Envelope[] =>
+/** The events in its mailbox that the agent `wants`. */
+export const waitingInMailbox = (agent: AttachedAgent, run: RunRecord, wants: Wants): Envelope[] =>
   (run.mailboxes.get(agent.agentId)?.entries ?? []).flatMap(({ envelope }) =>
-    wants(envelope.name) ? [envelope] : [],
+    wants(envelope) ? [envelope] : [],
   );
 
-/** Takes the events of its mailbox that the agent `wants`, by their name: it handles them now. */
-export function takeFromMailbox(
-  agent: AttachedAgent,
-  run: RunRecord,
-  wants: (name: string) => boolean,
-): Envelope[] {
+/** Takes the events of its mailbox that the agent `wants`: it handles them now. */
+export function takeFromMailbox(agent: AttachedAgent, run: RunRecord, wants: Wants): Envelope[] {
   const mailbox = run.mailboxes.get(agent.agentId);
   if (!mailbox) return [];
-  const taken = mailbox.entries.filter(({ envelope }) => wants(envelope.name));
+  const taken = mailbox.entries.filter(({ envelope }) => wants(envelope));
   if (taken.length === 0) return [];
   const left = mailbox.entries.filter((entry) => !taken.includes(entry));
   mailbox.entries.splice(0, mailbox.entries.length, ...left);

@@ -230,7 +230,7 @@ What waits for the agent while it is at work: the events of the run that came si
 - **What you take, you have handled.** The agent does not get it again. Other agents that listen to it do. From then on it is in the [history](stores.md#read-the-history).
 - **What you leave** is its next event.
 - **When the run is over or stopped,** `take` gives `[]`. If it ends just after you took an event that steers, and before the store has that event, a new run starts with it.
-- **Do not take what others [`ask`](#ask).** The answer is what an agent emits while it handles the question as its event.
+- **What others [`ask`](#ask) the agent is not in there.** Such a question is its next event, as the answer is what the agent emits while it handles that.
 - **Tools have no `inbox`.** Only the logic of the agent does.
 
 ## Dependency layers

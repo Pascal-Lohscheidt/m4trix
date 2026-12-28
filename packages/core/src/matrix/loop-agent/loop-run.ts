@@ -1,3 +1,4 @@
+import type { EventMeta } from '../agent-network/agent-network-event.js';
 import type { EventHistory } from '../agent-network/history.js';
 import type { ConversationEntry, ConversationState } from '../chat/conversation.js';
 import type { SegmentedFoldCompact } from '../context/fold-compaction.js';
@@ -7,7 +8,6 @@ import type { Principal } from '../principal.js';
 import type { AgentToolCollection } from '../tool.js';
 import type { RunTraceScope } from '../tracing/network-tracer.js';
 import type { ReportDetails, UsageReport } from '../usage.js';
-import type { Trigger } from './next-step.js';
 import type { LoopAgentContext } from './options.js';
 
 /** A message of the model that is not in the conversation yet, as far as there is one. */
@@ -19,7 +19,7 @@ export type Draft = {
 
 export type LoopEvent = {
   readonly name: string;
-  readonly meta: Trigger & { readonly contextId: string };
+  readonly meta: Pick<EventMeta, 'eventId' | 'runId' | 'contextId' | 'correlationId'>;
   readonly payload: unknown;
 };
 

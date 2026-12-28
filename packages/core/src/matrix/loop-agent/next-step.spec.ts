@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'vitest';
 import {
+  asks,
   call,
   conversationOf,
   historyOf,
   inRun,
   type StoredChatEvent,
+  saidFor,
   says,
   type Unbound,
 } from '../chat/chat-history.spec-helper.js';
@@ -368,6 +370,25 @@ describe('turnOf', () => {
     // The next event of the same run begins a turn of its own.
     const next = conversationOf(runs([...turn, answer('m3'), user('Five')]));
     expect(turnIn(next, 'e7', 'r1')).toMatchObject({ start: 5, asked: [5] });
+  });
+
+  test('leaves what other agents ask meanwhile to turns of their own', () => {
+    const questions = ['q1', 'q2', 'q3'].flatMap((id) => asks('r1', id, user(`${id}?`)));
+    const all = conversationOf([
+      ...questions,
+      ...saidFor('r1', 'q1', step('m1', 'a'), result('a')),
+      ...inRun('r1', user('Be brief')),
+    ]);
+    const first = turnIn(all, 'q1', 'r1');
+    expect(first).toMatchObject({ ids: ['q1', 'm1', 'r1'], asked: [0, 2], others: ['q2', 'q3'] });
+
+    // An answer to another one says nothing about this, wherever it is.
+    const state = conversationOf([...questions, ...saidFor('r1', 'q1', answer('m1'))]);
+    const second = turnOf(state, { eventId: 'q2', runId: 'r1' });
+    expect(ids(second?.conversation.segments)).toEqual(['q1', 'q2']);
+    expect(second).toMatchObject({ start: 1, asked: [1] });
+    expect(ids(second?.others)).toEqual(['q3', 'm1']);
+    expect(nextStep(second, 50)).toEqual({ kind: 'call-model', callsLeft: 50 });
   });
 
   test('is about what came of a task that began it, and what the user wrote since', () => {
