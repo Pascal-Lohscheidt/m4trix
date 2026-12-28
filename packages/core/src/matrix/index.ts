@@ -40,7 +40,7 @@ export type {
   RunMeta,
 } from './agent-network/event-plane.js';
 export { createInMemoryTransport, type EventTransport } from './agent-network/event-transport.js';
-export type { EventHistory, HistoryScope } from './agent-network/history.js';
+export type { EventHistory, HistoryScope, StoredEventOf } from './agent-network/history.js';
 export {
   type AskFn,
   type AskHandler,

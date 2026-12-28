@@ -1,4 +1,4 @@
-import type { EnvelopeLike } from '../agent-network-event.js';
+import type { EventMeta } from '../agent-network-event.js';
 import type { RunGuard, RunLedger } from './run-ledger.js';
 
 /**
@@ -10,7 +10,10 @@ import type { RunGuard, RunLedger } from './run-ledger.js';
  * decode it with the event's schema. Keep `channels`: resumed SSE streams (`Last-Event-ID`) replay
  * only the events of their own channel.
  */
-export type StoredEvent = EnvelopeLike & {
+export type StoredEvent<Name extends string = string, Payload = unknown> = {
+  name: Name;
+  meta: EventMeta;
+  payload: Payload;
   /** The channels the event was published to; absent on events stored before it existed. */
   readonly channels?: ReadonlyArray<string>;
 };
@@ -58,8 +61,8 @@ export type ReadContextOptions = {
  * A page of a context's events, oldest first. Cursors are opaque positions in the context's log:
  * they stay valid while newer events are appended.
  */
-export type EventPage = {
-  readonly events: readonly StoredEvent[];
+export type EventPage<TEvent = StoredEvent> = {
+  readonly events: readonly TEvent[];
   /**
    * Pass it as `before` to read the page of older events. Absent once no older events (with one
    * of `names`, when given) remain, and on pages read with `after`.

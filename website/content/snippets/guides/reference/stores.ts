@@ -13,15 +13,14 @@ const assistant = Agent.of('assistant')
   .emits([Answer])
   .logic(async ({ history, emit }) => {
     const run = await history.run(); // the events of this run so far
-    const last = await history.latest([Answer.name]); // the newest answer: { event, cursor }
+    const last = await history.latest(Answer); // the newest answer: { event, cursor }
     const { events } = await history.context({
-      names: [Question.name, Answer.name],
+      events: [Question, Answer],
       limit: 20,
     }); // the newest 20 of the conversation, the oldest of them first
 
-    const questions = events.filter((event) => event.name === Question.name);
-    const texts = questions.map((event) => Question.decode(event).payload.text);
-    emit(Answer.make({ text: `${run.length} ${last?.event.name} ${texts.join()}` }));
+    const texts = events.map((event) => `${event.name}: ${event.payload.text}`);
+    emit(Answer.make({ text: `${run.length} ${last?.event.payload.text} ${texts.join()}` }));
   });
 // #endregion read
 export { assistant };

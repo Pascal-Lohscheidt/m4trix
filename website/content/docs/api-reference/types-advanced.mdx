@@ -16,6 +16,7 @@ TypeScript infers the types of an agent from its events, layers and folds. You o
 | `EventEnvelope<typeof Answer>` | A whole event with `name`, `meta` and `payload`, as an agent gets it in `triggerEvent` |
 | `EmitPayload<typeof Answer>` | An event without `meta`, as `Answer.make` returns it and `emit` takes it |
 | `Envelope` | An event you know nothing about: its `payload` is `unknown`. `Answer.is(event)` and `Answer.decode(event)` make a typed one of it |
+| `StoredEventOf<typeof Answer>` | An event as [`history`](stores.md#read-the-history) returns it, with its payload as JSON |
 | `EventMeta`, `Principal` | The `meta` of an event, and who a run is for |
 | `LayersFromDeps<typeof Db>` | `layers`, with one entry per [layer](agent.md#dependency-layers). For several: `LayersFromDeps<typeof Db \| typeof Mailer>` |
 | `FoldReadStateOf<typeof Conversation>` | The state of a [fold](../concepts/context.md) as an agent gets it |

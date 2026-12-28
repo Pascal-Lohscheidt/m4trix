@@ -14,7 +14,7 @@ Agents get `history`. Outside a run, `app.history({ contextId, principal })` has
 | Method | Returns |
 |--------|---------|
 | `run()` | All events of this run so far, the one that triggered the agent included |
-| `latest(names)` | The newest event with one of these names, as `{ event, cursor }`, or `undefined` |
+| `latest(events)` | The newest event of one definition, or of a list of them, as `{ event, cursor }`, or `undefined` |
 | `context(options?)` | A page of the conversation, over all its runs, the oldest event first |
 
 `context` takes:
@@ -22,12 +22,13 @@ Agents get `history`. Outside a run, `app.history({ contextId, principal })` has
 | Option | |
 |--------|---|
 | `limit` | How many events. The newest ones, or with `after` the oldest ones. Default: all |
-| `names` | Only events with these names |
+| `events` | Only events of these definitions |
 | `before` | A `cursor`: only what came before that page |
 | `after` | A `head`, or the `cursor` of `latest`: only what came after it. Not together with `before` |
 
-- **Names are strings,** so write `Answer.name`.
-- **Events are in their JSON form.** `Answer.decode(event)` gives you a typed one. `Answer.is(event)` is `false` when the schema turns text into something else, such as an `S.Date`. See [In the store and on the wire](agent-network-event.md#in-the-store-and-on-the-wire).
+- **Name the events you want,** and they are typed: `event.name` tells them apart, `event.payload` has the fields of the schema. Without definitions a payload is `unknown`.
+- **Events are in their JSON form.** An `S.Date` is a `string` here, and `Answer.is(event)` is `false` for it. `Answer.decode(event)` gives you the event as agents get it, and checks it: do that when old events may have been stored with another schema.
+- **Names work too,** when you have no definition: `latest(['answer'])` and `context({ names: ['answer'] })`. See [In the store and on the wire](agent-network-event.md#in-the-store-and-on-the-wire).
 - **They are read-only.** Those of the store in memory are frozen.
 - **It has events of the network too:** how each run [ended](io-adapters.md#run-lifecycle), and the checkpoints of [folds](../concepts/context.md#compaction). `isRunLifecycleEnvelope` and `isFoldCheckpointEvent` tell them apart.
 - **Only the conversation of this user.** The same `contextId` of another [principal](../guides/auth-multitenant.md) is another conversation.

@@ -35,9 +35,7 @@ const executor = Agent.of('executor')
   .emits([Done])
   .logic(async ({ triggerEvent, history, emit }) => {
     const { id, approved } = triggerEvent.payload;
-    const { events } = await history.context({
-      names: [ApprovalRequested.name, ApprovalGiven.name],
-    });
+    const { events } = await history.context({ events: [ApprovalRequested, ApprovalGiven] });
     const request = events.filter(ApprovalRequested.is).find((event) => event.payload.id === id);
     const answer = events.filter(ApprovalGiven.is).find((event) => event.payload.id === id);
 

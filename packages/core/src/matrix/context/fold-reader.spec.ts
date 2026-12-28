@@ -5,6 +5,7 @@ import { AgentNetworkEvent, S } from '../agent-network/agent-network-event.js';
 import { createEventHistory, type EventHistory } from '../agent-network/history.js';
 import type {
   AgentNetworkStore,
+  ReadContextOptions,
   StoredEvent,
 } from '../agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
@@ -498,8 +499,9 @@ describe('createFoldReader with a cache: context scope', () => {
       // Every read hands out new objects (e.g. a store that deserializes).
       const fresh: EventHistory = {
         ...history(),
-        context: async (options) => structuredClone(await history().context(options)),
-        latest: async (names) => structuredClone(await history().latest(names)),
+        context: async (options?: ReadContextOptions) =>
+          structuredClone(await history().context(options)),
+        latest: async (names: readonly string[]) => structuredClone(await history().latest(names)),
       };
       const onSkip = vi.fn();
 
@@ -726,7 +728,7 @@ describe('createFoldReader with a cache: context scope', () => {
       // The first read stalls inside its store read, after taking its page.
       const history: EventHistory = {
         ...base,
-        context: async (options) => {
+        context: async (options?: ReadContextOptions) => {
           const page = await base.context(options);
           if (calls++ === 0) await held.opened;
           return page;
@@ -761,7 +763,7 @@ describe('createFoldReader with a cache: context scope', () => {
       let failNext = false;
       const history: EventHistory = {
         ...base,
-        context: async (options) => {
+        context: async (options?: ReadContextOptions) => {
           if (failNext) {
             failNext = false;
             throw new Error('store down');

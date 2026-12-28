@@ -35,7 +35,7 @@ export const clerk = Agent.of('clerk')
   .emits([ApprovalRequested, RefundDone])
   .dependsOn(Orders)
   .logic(async ({ triggerEvent, layers, history, ask, emit }) => {
-    if (await history.latest([RefundDone.name])) {
+    if (await history.latest(RefundDone)) {
       emit(RefundDone.make({ text: 'One refund per conversation' }));
       return;
     }

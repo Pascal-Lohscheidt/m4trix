@@ -318,6 +318,7 @@ export {
   type SseProxyHandle,
   type StateViewOptions,
   type StoredEvent,
+  type StoredEventOf,
   type StreamFactory,
   type SummaryOf,
   skills,

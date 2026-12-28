@@ -160,9 +160,9 @@ A test passes something small:
 
 - **The event that triggered the agent is already in it.** Do not add it a second time.
 - **`history.run()`** has the events of this run only.
-- **`names`** and **`limit`** are applied by the store. For the page before, pass `before: page.cursor`.
+- **`events`** and **`limit`** are applied by the store. For the page before, pass `before: page.cursor`.
 - **Transient events are never in it,** and neither is anything of another user (see [Auth](../guides/auth-multitenant.md)).
-- **Payloads are as stored,** that is as JSON. If the schema has a date, `Message.is` does not match: read the event with `Message.decode(event)`.
+- **Payloads are as stored,** that is as JSON, and typed like that: a date is a `string`. `Message.decode(event)` makes a `Date` of it again.
 
 For state that is made of many events, use a [fold](../concepts/context.md): it is cached, and decodes for you. For a chat with a model, there is one ready: [`Conversation`](../guides/loop-agent.md#an-agent-of-your-own).
 

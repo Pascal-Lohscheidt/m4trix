@@ -16,7 +16,6 @@ import type {
   AgentNetworkStore,
   AgentNetworkStoreKey,
   EventPage,
-  ReadContextOptions,
   StoredEvent,
 } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
@@ -407,9 +406,6 @@ describe('network store', () => {
 
     test('types', () => {
       expectTypeOf<EventHistory['run']>().toEqualTypeOf<() => Promise<readonly StoredEvent[]>>();
-      expectTypeOf<EventHistory['context']>().toEqualTypeOf<
-        (options?: ReadContextOptions) => Promise<EventPage>
-      >();
       Agent.of('request-listener')
         .listensTo([requestEvent])
         .logic(async (ctx) => {

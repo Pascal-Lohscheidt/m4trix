@@ -1,3 +1,6 @@
+import type { Schema as S } from 'effect';
+import { isEventDefinition } from '../context/context-fold.js';
+import type { AgentNetworkEventDef } from './agent-network-event.js';
 import {
   type AgentNetworkStore,
   type AgentNetworkStoreKey,
@@ -6,6 +9,55 @@ import {
   type ReadContextOptions,
   type StoredEvent,
 } from './stores/agent-network-store.js';
+
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
+
+/** The keys of `T` that hold methods: only an instance of something has any, plain data none. */
+type MethodKeys<T> = {
+  [K in keyof T]-?: unknown extends T[K]
+    ? never
+    : T[K] extends (...args: never) => unknown
+      ? K
+      : never;
+}[keyof T];
+
+/**
+ * `T` once JSON has kept it. A schema's `Encoded` does not say: that of `S.Date` is a `Date`. What
+ * the codec writes in a form of its own (an `Option`, a `Map`) is `unknown`: `Event.decode` reads it.
+ */
+type JsonOf<T> = unknown extends T
+  ? unknown
+  : T extends string | number | boolean | null | undefined
+    ? T
+    : T extends Date | URL | bigint | Uint8Array
+      ? string
+      : T extends ReadonlyArray<unknown>
+        ? { readonly [K in keyof T]: JsonOfItem<T[K]> }
+        : T extends object
+          ? [MethodKeys<T>] extends [never]
+            ? { readonly [K in keyof T]: JsonOf<T[K]> }
+            : unknown
+          : unknown;
+
+/** An item cannot be left out as a property can: JSON has `null` for one that is undefined. */
+type JsonOfItem<T> = T extends undefined ? null : JsonOf<T>;
+
+/**
+ * An event of the definition `E` as the store keeps it, which is what `history` returns: a
+ * `StoredEvent` whose payload is typed in its JSON form (`string` for `S.Date`). `Event.decode(event)`
+ * makes the event your agents receive of it, and checks it: one stored before its schema changed
+ * may look different, and `NaN` or `Infinity` in a number field is text. A union of definitions
+ * gives a union, told apart by `name`.
+ */
+export type StoredEventOf<E extends EventDef> =
+  E extends AgentNetworkEventDef<infer Name, infer Payload>
+    ? StoredEvent<Name, JsonOf<Payload['Encoded']>>
+    : never;
+
+type ReadEventsOptions<E extends EventDef> = Omit<ReadContextOptions, 'names'> & {
+  /** Only events of these definitions: what `names` does, with the events typed. */
+  readonly events: ReadonlyArray<E>;
+};
 
 /** What a history reads: one run of a context, in the namespace of the run's principal. */
 export type HistoryScope = {
@@ -21,7 +73,8 @@ export type HistoryScope = {
  * principal's events under the same `contextId` are not visible. Events are as the store keeps
  * them (`StoredEvent`): read-only, their payloads encoded with their event's schema (a `Date`
  * under `S.Date` is an ISO string); decode one with its event's schema (`Event.decode(event)`)
- * when the schema transforms. Context folds decode for you.
+ * when the schema transforms. Context folds decode for you. Ask with the events' definitions, and
+ * the events you get are typed by them (see `StoredEventOf`).
  */
 export type EventHistory = {
   /** The durable events of the current run so far, in publish order, its trigger included. */
@@ -33,18 +86,31 @@ export type EventHistory = {
    *
    * With `after` (a page's `head` or a `latest` cursor) it reads forward instead: the events
    * appended after that cursor, the oldest `limit` of them. Keep each page's `head` and read
-   * `after` it next time to see only new events. `names` keeps only events with one of these
-   * names; cursors still page the whole context, so filtered reads chain without gaps. `after`
-   * and `before` together are an error. A page read `after` a cursor of a history that is gone
-   * (the context was deleted or expired since) has `reset: true` and starts at the current
-   * history's first event: drop whatever you derived from the old pages.
+   * `after` it next time to see only new events. `events` keeps only those of these definitions,
+   * `names` only those with one of these names; cursors still page the whole context, so filtered
+   * reads chain without gaps. `after` and `before` together are an error, and so are `events` and
+   * `names`. A page read `after` a cursor of a history that is gone (the context was deleted or
+   * expired since) has `reset: true` and starts at the current history's first event: drop
+   * whatever you derived from the old pages.
+   *
+   * ```ts
+   * const { events } = await history.context({ events: [Question, Answer], limit: 20 });
+   * ```
    */
+  context<E extends EventDef>(options: ReadEventsOptions<E>): Promise<EventPage<StoredEventOf<E>>>;
   context(options?: ReadContextOptions): Promise<EventPage>;
   /**
-   * The context's newest durable event with one of `names` (e.g. the latest checkpoint), and a
-   * cursor at it: pass it as `after` to read only the events that followed. `undefined` when
-   * there is none.
+   * The context's newest durable event of a definition, or of one of several (or with one of
+   * `names`), and a cursor at it: pass it as `after` to read only the events that followed.
+   * `undefined` when there is none.
+   *
+   * ```ts
+   * const checkpoint = await history.latest(Checkpoint);
+   * ```
    */
+  latest<E extends EventDef>(
+    events: E | ReadonlyArray<E>,
+  ): Promise<{ readonly event: StoredEventOf<E>; readonly cursor: string } | undefined>;
   latest(
     names: readonly string[],
   ): Promise<{ readonly event: StoredEvent; readonly cursor: string } | undefined>;
@@ -59,10 +125,38 @@ export const storeKeyOf = (scope: {
   contextId: scope.contextId,
 });
 
-function assertNames(names: unknown, method: string): void {
+/** What `context` may be asked, before it is checked. */
+type ContextRead = ReadContextOptions & { readonly events?: ReadonlyArray<EventDef> };
+
+function assertNames(names: unknown, method: string): asserts names is readonly string[] {
   if (!Array.isArray(names) || !names.every((name) => typeof name === 'string')) {
-    throw new Error(`${method}: names must be an array of event names`);
+    throw new Error(`${method}: names must be an array of event names, or pass the events`);
   }
+}
+
+/** The options for the store, checked: it knows names only, so definitions become theirs. */
+function contextOptions(options: ContextRead | undefined): ReadContextOptions | undefined {
+  assertReadContextOptions(options);
+  if (options?.events === undefined) return options;
+  const { events, ...others } = options;
+  if (others.names !== undefined) {
+    throw new Error('history.context: pass events or names, not both');
+  }
+  if (!Array.isArray(events) || !events.every(isEventDefinition)) {
+    throw new Error('history.context: events must be an array of events (AgentNetworkEvent.of)');
+  }
+  return { ...others, names: events.map((event) => event.name) };
+}
+
+/** The names `latest` looks for: of one definition, of a list of them, or names as they are. */
+function latestNames(events: unknown): readonly string[] {
+  const names = isEventDefinition(events)
+    ? [events.name]
+    : Array.isArray(events)
+      ? events.map((event) => (isEventDefinition(event) ? event.name : event))
+      : events;
+  assertNames(names, 'history.latest');
+  return names;
 }
 
 function assertReadContextOptions(options: ReadContextOptions | undefined): void {
@@ -89,18 +183,18 @@ export function createEventHistory(store: AgentNetworkStore, scope: HistoryScope
   const key = storeKeyOf(scope);
   return {
     run: () => store.readRun(key, scope.runId),
-    context: async (options) => {
-      assertReadContextOptions(options);
+    context: async (read?: ContextRead) => {
+      const options = contextOptions(read);
       // No name matches an empty list; stores never see one.
       if (options?.names?.length === 0) return { events: [] };
       return store.readContext(key, options);
     },
-    latest: async (names) => {
-      assertNames(names, 'history.latest');
+    latest: async (events: unknown) => {
+      const names = latestNames(events);
       if (names.length === 0) return undefined;
       if (store.readLatest) return store.readLatest(key, names);
-      const { events, head } = await store.readContext(key, { names, limit: 1 });
-      const [event] = events;
+      const { events: newest, head } = await store.readContext(key, { names, limit: 1 });
+      const [event] = newest;
       if (event === undefined) return undefined;
       if (head === undefined) {
         throw new Error('history.latest: the store returned a non-empty page without a head');
@@ -113,12 +207,12 @@ export function createEventHistory(store: AgentNetworkStore, scope: HistoryScope
 /** @internal History of an invocation outside a network: always empty. */
 export const emptyEventHistory: EventHistory = {
   run: async () => [],
-  context: async (options) => {
-    assertReadContextOptions(options);
+  context: async (read?: ContextRead) => {
+    contextOptions(read);
     return { events: [] };
   },
-  latest: async (names) => {
-    assertNames(names, 'history.latest');
+  latest: async (events: unknown) => {
+    latestNames(events);
     return undefined;
   },
 };

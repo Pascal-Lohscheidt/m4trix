@@ -11,8 +11,8 @@ const assistant = Agent.of('assistant')
   .logic(async ({ triggerEvent, history, emit }) => {
     if (triggerEvent.payload.role !== 'user') return;
     // The newest 50 events of the conversation, oldest first, the user's message included.
-    const { events } = await history.context({ limit: 50, names: ['message'] });
-    const messages = events.filter(Message.is).map(({ payload }) => ({
+    const { events } = await history.context({ limit: 50, events: [Message] });
+    const messages = events.map(({ payload }) => ({
       role: payload.role,
       content: payload.text,
     }));
