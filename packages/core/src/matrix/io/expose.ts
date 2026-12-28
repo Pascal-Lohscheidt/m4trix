@@ -268,10 +268,10 @@ function parseSseEventId(id: string): ResumePosition | undefined {
 }
 
 /**
- * The resume position a reconnect carries: the `Last-Event-ID` header (`EventSource` sends it), or
- * the `lastEventId` query parameter (for polyfills that cannot set headers).
+ * @internal The resume position a reconnect carries: the `Last-Event-ID` header (`EventSource`
+ * sends it), or the `lastEventId` query parameter (for polyfills that cannot set headers).
  */
-function lastEventIdOf(request: Request | undefined): string | undefined {
+export function lastEventIdOf(request: Request | undefined): string | undefined {
   const header = request?.headers?.get?.('last-event-id');
   if (header) return header;
   if (typeof request?.url !== 'string') return undefined;

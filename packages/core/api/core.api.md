@@ -556,6 +556,33 @@ export type ChatAssistantMessage = {
 };
 
 // @public
+export type ChatAuthResult = {
+    allowed: true;
+    principal: Principal;
+} | {
+    allowed: false;
+    status?: number;
+    message?: string;
+};
+
+// @public
+export type ChatEndpoint = {
+    readonly GET: FetchHandler;
+    readonly POST: FetchHandler;
+    readonly DELETE: FetchHandler;
+    readonly fetch: FetchHandler;
+};
+
+// @public
+export function chatEndpoint<TDeps extends LayerDef = never>(app: RunningNetwork<TDeps> | (() => RunningNetwork<TDeps> | Promise<RunningNetwork<TDeps>>), options?: ChatEndpointOptions): ChatEndpoint;
+
+// @public
+export type ChatEndpointOptions = Omit<SseProxyConsumerOptions, 'auth' | 'triggerEvents' | 'onRequest' | 'layers'> & Omit<FetchEndpointOptions, 'requestToContextId' | 'requestToRunId'> & {
+    auth?: (request: Request) => ChatAuthResult | Promise<ChatAuthResult>;
+    chatId?: (request: Request) => string | null | undefined;
+};
+
+// @public
 export type ChatEventLike = {
     readonly name: string;
     readonly payload?: unknown;
@@ -1838,7 +1865,7 @@ export type NetworkRunStart = {
 };
 
 // @public
-export type NetworkStartOptions<TDeps extends LayerDef = never> = ([TDeps] extends [never] ? {
+export type NetworkStartOptions<TDeps extends LayerDef$1 = never> = ([TDeps] extends [never] ? {
     layers?: Record<string, never>;
 } : {
     layers: LayerInstancesFromDeps<TDeps>;
@@ -2394,7 +2421,7 @@ export type RunMeta = {
 export type RunMetricStatus = 'completed' | 'failed' | 'cancelled';
 
 // @public
-export type RunningNetwork<TDeps extends LayerDef = never> = {
+export type RunningNetwork<TDeps extends LayerDef$1 = never> = {
     start(event: UnboundEvent, options?: StartRunOptions): Promise<RunHandle>;
     run<const TUntil extends AwaitedEvents>(event: UnboundEvent, options: RunUntilOptions<TUntil>): Promise<AwaitedResult<TUntil>>;
     reply(to: ReplyTarget, event: UnboundEvent, options?: ActingPrincipal): Promise<boolean>;
@@ -2716,6 +2743,12 @@ export type StartRunOptions = {
 export type StateViewOptions<State> = {
     readonly measure: (state: State) => number;
     readonly strategies?: ReadonlyArray<(state: State, context: ContextStrategyBudget<State>) => State>;
+};
+
+// @public
+export type StoredChat = {
+    readonly messages: ReadonlyArray<ChatMessage>;
+    readonly lastEventId?: string;
 };
 
 // @public

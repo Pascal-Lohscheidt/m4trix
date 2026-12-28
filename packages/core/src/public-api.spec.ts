@@ -96,6 +96,7 @@ const expectedValues = [
   'ToolStarted',
   'UserMessage',
   'applyChatEvent',
+  'chatEndpoint',
   'chatMessages',
   'inputOf',
   'modelMessages',

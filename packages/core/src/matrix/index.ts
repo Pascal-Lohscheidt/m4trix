@@ -168,6 +168,12 @@ export {
   type WiringWarningCode,
 } from './agent-network/wiring.js';
 export { applyChatEvent, type ChatEventLike } from './chat/apply-chat-event.js';
+export {
+  type ChatAuthResult,
+  type ChatEndpoint,
+  type ChatEndpointOptions,
+  chatEndpoint,
+} from './chat/chat-endpoint.js';
 export type {
   ChatAssistantMessage,
   ChatFilePart,
@@ -198,6 +204,7 @@ export {
   UserMessage,
 } from './chat/events.js';
 export { type ModelMessagesOptions, modelMessages } from './chat/model-messages.js';
+export type { StoredChat } from './chat/stored-chat.js';
 export { inputOf } from './chat/typed-parts.js';
 export { consoleTracer, consoleTracerLayer } from './console-tracer.js';
 export {

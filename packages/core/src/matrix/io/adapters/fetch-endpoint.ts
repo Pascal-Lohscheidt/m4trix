@@ -33,8 +33,8 @@ const SSE_HEADERS = {
   'X-Accel-Buffering': 'no',
 } as const;
 
-/** The response for a request `expose()` refused; rethrows any other error. */
-function refusal(e: unknown): Response {
+/** @internal The response for a request `expose()` refused; rethrows any other error. */
+export function refusal(e: unknown): Response {
   if (e instanceof ExposeAuthError) {
     return new Response(e.message, { status: e.status });
   }

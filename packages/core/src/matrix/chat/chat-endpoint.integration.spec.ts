@@ -1,0 +1,488 @@
+// @vitest-environment node
+import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
+import type { ScriptedTurn } from '../../testing/scripted-model.js';
+import { scriptedModel } from '../../testing/scripted-model.js';
+import type { RunningNetwork } from '../agent-network/running-network.js';
+import { DependencyLayer } from '../dependency-layer.js';
+import type { FetchHandler } from '../io/adapters/fetch-endpoint.js';
+import { LoopAgent } from '../loop-agent/loop-agent.js';
+import type { Principal } from '../principal.js';
+import { type ChatEndpoint, type ChatEndpointOptions, chatEndpoint } from './chat-endpoint.js';
+import type { ChatToolPart } from './chat-message.js';
+import { approvalDecided, type ChatStartEvent, userMessage } from './page-events.js';
+import { sseParser } from './sse-parser.js';
+import type { StoredChat } from './stored-chat.js';
+import { gate, refunds, supportChat } from './support-chat.spec-helper.js';
+
+const api = 'http://test/api/chat';
+const running: RunningNetwork[] = [];
+afterEach(async () => {
+  await Promise.all(running.splice(0).map((app) => app.stop()));
+});
+
+/** An endpoint for the script, and a page that asks it as `user`. */
+async function serve(turns: ScriptedTurn[], options: ChatEndpointOptions = {}) {
+  const support = supportChat(turns);
+  const app = await support.network.start();
+  running.push(app);
+  const endpoint = chatEndpoint(app, options);
+  return { ...support, app, endpoint, ...asking(endpoint) };
+}
+
+type Asking = { chat?: string; run?: string; user?: string; lastEventId?: string };
+
+function asking(endpoint: ChatEndpoint) {
+  const ask = (
+    method: string,
+    { chat = '42', run, user, lastEventId }: Asking = {},
+    body?: unknown,
+  ): Promise<Response> => {
+    const url = new URL(api);
+    if (chat) url.searchParams.set('chat', chat);
+    if (run) url.searchParams.set('run', run);
+    return endpoint.fetch(
+      new Request(url, {
+        method,
+        headers: {
+          ...(user && { 'x-user': user }),
+          ...(lastEventId && { 'last-event-id': lastEventId }),
+          ...(body !== undefined && { 'content-type': 'application/json' }),
+        },
+        ...(body !== undefined && { body: JSON.stringify(body) }),
+      }),
+    );
+  };
+  return {
+    ask,
+    load: async (about?: Asking) => (await (await ask('GET', about)).json()) as StoredChat,
+    send: (event: ChatStartEvent, about?: Asking) => ask('POST', about, event),
+  };
+}
+
+const auth: ChatEndpointOptions['auth'] = (request) => {
+  const user = request.headers.get('x-user');
+  return user ? { allowed: true, principal: { id: user } } : { allowed: false };
+};
+
+type Seen = { name: string; payload: Record<string, unknown>; meta: { runId: string } };
+
+/** The events of a stream, up to its end or the first `until`. */
+async function eventsOf(response: Response, until?: string) {
+  expect(response.headers.get('content-type')).toBe('text/event-stream');
+  const seen: Seen[] = [];
+  let lastEventId = '';
+  const parse = sseParser();
+  const decoder = new TextDecoder();
+  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+    for (const { id = '', data } of parse(decoder.decode(chunk, { stream: true }))) {
+      lastEventId = id;
+      if (data) seen.push(JSON.parse(data));
+    }
+    if (seen.some(({ name }) => name === until)) break;
+  }
+  return { seen, names: seen.map(({ name }) => name), lastEventId };
+}
+
+const texts = ({ messages }: StoredChat) =>
+  messages.map(({ role, parts }) => [
+    role,
+    parts.map((part) => (part.type === 'text' ? part.text : part.type)).join(),
+  ]);
+
+describe('chatEndpoint', () => {
+  test('streams the run that a message starts, and gives the chat back as JSON', async () => {
+    const { ask, send, load } = await serve(['Hello.', 'Bye.']);
+    expect(await load()).toEqual({ messages: [] });
+
+    const { names } = await eventsOf(await send(userMessage('Hi')));
+    expect(names).toEqual([
+      'chat.user-message',
+      'chat.text-delta',
+      'chat.assistant-message',
+      'm4trix:run.completed',
+    ]);
+
+    await eventsOf(await send(userMessage('Go')));
+    const loaded = await ask('GET');
+    expect(loaded.headers.get('cache-control')).toBe('no-store');
+    expect(loaded.headers.get('content-type')).toContain('application/json');
+    const chat = (await loaded.json()) as StoredChat;
+    expect(chat).not.toHaveProperty('lastEventId');
+    expect(texts(chat)).toEqual([
+      ['user', 'Hi'],
+      ['assistant', 'Hello.'],
+      ['user', 'Go'],
+      ['assistant', 'Bye.'],
+    ]);
+  });
+
+  test('keeps the chats apart by their id', async () => {
+    const { send, load } = await serve(['One.', 'Two.']);
+    await eventsOf(await send(userMessage('1'), { chat: 'a/b' }));
+    await eventsOf(await send(userMessage('2'), { chat: 'a' }));
+    expect(texts(await load({ chat: 'a/b' }))).toEqual([
+      ['user', '1'],
+      ['assistant', 'One.'],
+    ]);
+    expect(texts(await load({ chat: 'a' }))).toEqual([
+      ['user', '2'],
+      ['assistant', 'Two.'],
+    ]);
+  });
+
+  test('takes a decision, which starts a run as well', async () => {
+    const { send, load, refunded } = await serve([{ toolCalls: [refunds(10)] }, 'Done.']);
+    await eventsOf(await send(userMessage('Refund me')));
+    const asked = (await load()).messages[1]?.parts[0] as ChatToolPart;
+    expect(asked).toMatchObject({ state: 'awaiting-approval', input: { amount: 10 } });
+
+    await eventsOf(await send(approvalDecided(asked.toolCallId, true)));
+    expect(refunded).toEqual([10]);
+    expect(texts(await load())[1]).toEqual(['assistant', 'tool-call,Done.']);
+  });
+
+  describe('while a run is going on', () => {
+    const half = () => {
+      const { opened, open } = gate();
+      return { open, turn: { text: 'Hello.', waitFor: opened } };
+    };
+
+    test('the chat says from where to go on', async () => {
+      const { open, turn } = half();
+      const { send, load } = await serve([turn]);
+      const first = await send(userMessage('Hi'), { run: 'run-1' });
+      await eventsOf(first, 'chat.text-delta');
+
+      const { messages, lastEventId } = await load();
+      expect(texts({ messages })).toEqual([['user', 'Hi']]);
+      expect(lastEventId).toMatch(/^42\/run-1\//);
+
+      const again = eventsOf(await send(userMessage('ignored'), { lastEventId }));
+      open();
+      expect((await again).names).toEqual(['chat.assistant-message', 'm4trix:run.completed']);
+      expect(await load()).not.toHaveProperty('lastEventId');
+    });
+
+    test('DELETE stops it: the one that is named, or what goes on in the chat', async () => {
+      const { ask, send } = await serve([half().turn, half().turn]);
+      for (const about of [{ run: 'run-1' }, {}]) {
+        const stream = eventsOf(await send(userMessage('Hi'), { run: about.run }));
+        await vi.waitFor(async () => {
+          const response = await ask('DELETE', about);
+          expect(response.status).toBe(200);
+          expect(await response.json()).toEqual({ cancelled: true });
+        });
+        expect((await stream).seen.pop()).toMatchObject({
+          name: 'm4trix:run.cancelled',
+          payload: { reason: 'requested' },
+        });
+      }
+    });
+
+    test('DELETE finds nothing else to stop', async () => {
+      const { open, turn } = half();
+      const { ask, send } = await serve([turn]);
+      const stream = eventsOf(await send(userMessage('Hi'), { run: 'run-1' }));
+      for (const about of [{ run: 'run-2' }, { chat: '43' }, { chat: '43', run: 'run-1' }]) {
+        const response = await ask('DELETE', about);
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ error: 'run_not_found' });
+      }
+      open();
+      expect((await stream).names).toContain('m4trix:run.completed');
+      expect((await ask('DELETE')).status).toBe(404);
+    });
+  });
+
+  test('a run id is taken once, also after a restart', async () => {
+    const first = await serve(['Hello.']);
+    const about = { run: 'run-1' };
+    await eventsOf(await first.send(userMessage('Hi'), about));
+
+    const { network } = supportChat(['Again.'], first.store);
+    const app = await network.start();
+    running.push(app);
+    for (const { send } of [first, asking(chatEndpoint(app))]) {
+      const response = await send(userMessage('Hi'), about);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: 'run_id_in_use' });
+    }
+    expect((await first.load()).messages).toHaveLength(2);
+  });
+
+  test('a server that began the run before it was restarted says that it cannot go on', async () => {
+    const before = await serve([{ text: 'Hel', waitFor: new Promise(() => {}) }]);
+    const { lastEventId } = await eventsOf(await before.send(userMessage('Hi')), 'chat.text-delta');
+    const app = await supportChat([], before.store).network.start();
+    running.push(app);
+    const after = asking(chatEndpoint(app));
+    const { seen } = await eventsOf(await after.send(userMessage(''), { lastEventId }));
+    expect(seen).toMatchObject([{ payload: { error: { kind: 'run-unavailable' } } }]);
+  });
+
+  describe('what it refuses', () => {
+    test('a request without a chat', async () => {
+      const { ask, send } = await serve([]);
+      for (const response of [
+        await ask('GET', { chat: '' }),
+        await send(userMessage('Hi'), { chat: '' }),
+        await ask('DELETE', { chat: '' }),
+      ]) {
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({
+          error: 'invalid_request',
+          issues: [{ path: 'chat', message: 'Expected the id of a chat' }],
+        });
+      }
+    });
+
+    test.each([
+      ['no event of a chat', { name: 'other', payload: {} }, 'name'],
+      ['the end of a run', { name: 'm4trix:run.completed', payload: {} }, 'name'],
+      ['an answer of the agent', { name: 'chat.assistant-message', payload: {} }, 'name'],
+      ['a message without a text', { name: 'chat.user-message', payload: {} }, 'payload.text'],
+    ])('%s', async (_what, event, path) => {
+      const { send, load } = await serve([]);
+      const response = await send(event);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ issues: [{ path }] });
+      expect(await load()).toEqual({ messages: [] });
+    });
+
+    test('a method it does not have', async () => {
+      const { ask } = await serve([]);
+      for (const method of ['PUT', 'PATCH', 'constructor']) {
+        const response = await ask(method);
+        expect(response.status).toBe(405);
+        expect(response.headers.get('allow')).toBe('GET, POST, DELETE');
+      }
+    });
+
+    test('anything once the app was stopped', async () => {
+      const { app, send } = await serve([]);
+      await app.stop();
+      const response = await send(userMessage('Hi'));
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'network_stopped' });
+    });
+  });
+
+  describe('auth', () => {
+    test('without a login, nothing: it is asked before the app is started', async () => {
+      const start = vi.fn();
+      const { ask, send } = asking(chatEndpoint(start, { auth }));
+      for (const response of [
+        await ask('GET'),
+        await ask('GET', { chat: '' }),
+        await send(userMessage('Hi')),
+        await send(userMessage('Hi'), { lastEventId: '42/run-1/1' }),
+        await ask('DELETE'),
+      ]) {
+        expect(response.status).toBe(401);
+        expect(await response.text()).toBe('Unauthorized');
+      }
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    test('answers what it says, and is asked once per request', async () => {
+      const denied = vi.fn(() => ({ allowed: false, status: 402, message: 'No credit' }) as const);
+      const { ask } = asking(chatEndpoint(vi.fn(), { auth: denied }));
+      const response = await ask('GET');
+      expect([response.status, await response.text()]).toEqual([402, 'No credit']);
+
+      const asked = vi.fn(auth);
+      const { send } = await serve(['Hello.'], { auth: asked });
+      await eventsOf(await send(userMessage('Hi'), { user: 'ada' }));
+      expect(asked).toHaveBeenCalledTimes(1);
+    });
+
+    test('nobody reads, continues, stops or decides in the chat of somebody else', async () => {
+      const { opened, open } = gate();
+      const { ask, send, load, refunded } = await serve(
+        [{ toolCalls: [refunds(10)] }, 'Nothing to do.', { text: 'Sure.', waitFor: opened }, 'Hi.'],
+        { auth },
+      );
+      const ada = { user: 'ada', run: 'run-1' };
+      const bob = { user: 'bob' };
+      await eventsOf(await send(userMessage('Refund me'), { user: 'ada' }));
+      const { toolCallId } = (await load(ada)).messages[1]?.parts[0] as ChatToolPart;
+
+      expect(await load(bob)).toEqual({ messages: [] });
+
+      // Decides in a chat of their own, where there is nothing to decide.
+      await eventsOf(await send(approvalDecided(toolCallId, true), bob));
+      expect(refunded).toEqual([]);
+      expect((await load(ada)).messages[1]).toMatchObject({ status: 'awaiting-approval' });
+
+      await eventsOf(await send(userMessage('Never mind'), { user: 'ada' }));
+      const stream = eventsOf(await send(userMessage('Hello?'), ada));
+      const { lastEventId } = await load(ada);
+      expect(lastEventId).toBeDefined();
+
+      const resumed = await send(userMessage('Hi'), { ...bob, lastEventId });
+      expect(resumed.status).toBe(404);
+      expect((await ask('DELETE', { ...bob, run: 'run-1' })).status).toBe(404);
+      expect((await ask('DELETE', bob)).status).toBe(404);
+
+      open();
+      expect((await stream).names).toContain('m4trix:run.completed');
+    });
+
+    test('a position in another chat is not found, even in one of the same user', async () => {
+      const { endpoint, send, load } = await serve(['Hello.'], { auth });
+      const { lastEventId } = await eventsOf(await send(userMessage('Hi'), { user: 'ada' }));
+      const other = { user: 'ada', chat: '43' };
+      expect((await send(userMessage('Hi'), { ...other, lastEventId })).status).toBe(404);
+      const url = `${api}?chat=43&lastEventId=${encodeURIComponent(lastEventId)}`;
+      const request = new Request(url, { method: 'POST', headers: { 'x-user': 'ada' } });
+      expect((await endpoint.fetch(request)).status).toBe(404);
+      expect(await load(other)).toEqual({ messages: [] });
+    });
+
+    test('may read what is sent, and let only some decide', async () => {
+      const { load, send, refunded } = await serve([{ toolCalls: [refunds(10)] }], {
+        auth: async (request) => {
+          const event = request.method === 'POST' ? await request.clone().json() : undefined;
+          const isManager = request.headers.get('x-user') === 'manager';
+          return event?.name === 'chat.approval-decided' && !isManager
+            ? { allowed: false, status: 403, message: 'Ask a manager' }
+            : { allowed: true, principal: { id: 'shop' } };
+        },
+      });
+      await eventsOf(await send(userMessage('Refund me')));
+      const { messages } = await load();
+      const { toolCallId } = messages[1]?.parts[0] as ChatToolPart;
+      const refused = await send(approvalDecided(toolCallId, true));
+      expect([refused.status, await refused.text()]).toEqual([403, 'Ask a manager']);
+      expect(refunded).toEqual([]);
+      await (await send(approvalDecided(toolCallId, true), { user: 'manager' })).text();
+      expect(refunded).toEqual([10]);
+    });
+
+    test('has to say who it is: nobody shares the chats of everybody by accident', async () => {
+      const forgotten = (() => ({ allowed: true })) as unknown as ChatEndpointOptions['auth'];
+      const { ask } = await serve([], { auth: forgotten });
+      await expect(ask('GET')).rejects.toThrow('chatEndpoint auth: a principal needs');
+      // @ts-expect-error no principal
+      const options: ChatEndpointOptions = { auth: () => ({ allowed: true }) };
+      expect(options).toBeDefined();
+    });
+  });
+
+  describe('the app', () => {
+    test('is started once, by the first request', async () => {
+      const { network } = supportChat(['Hello.']);
+      const start = vi.fn(async () => {
+        const app = await network.start();
+        running.push(app);
+        return app;
+      });
+      const { ask, load } = asking(chatEndpoint(start));
+      expect(start).not.toHaveBeenCalled();
+      await Promise.all([ask('GET'), ask('GET'), ask('DELETE')]);
+      expect(await load()).toEqual({ messages: [] });
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    test('is started again by the next request when that failed', async () => {
+      const { network } = supportChat([]);
+      let tries = 0;
+      const { ask } = asking(
+        chatEndpoint(() => {
+          tries += 1;
+          if (tries === 1) throw new Error('The database is not up yet');
+          return network.start().then((app) => {
+            running.push(app);
+            return app;
+          });
+        }),
+      );
+      await expect(ask('GET')).rejects.toThrow('The database is not up yet');
+      expect((await ask('GET')).status).toBe(200);
+      expect(tries).toBe(2);
+    });
+
+    test('may have layers, and the routes are those of a Next.js file', async () => {
+      const Shop = DependencyLayer.of({ name: 'Shop' }).define<{ greeting: string }>();
+      const greeter = LoopAgent.of('greeter', {
+        model: scriptedModel(['Hello.']),
+        dependsOn: [Shop],
+        system: ({ layers }) => layers.Shop.greeting,
+      });
+      const network = LoopAgent.network(greeter);
+      const { GET, POST, DELETE } = chatEndpoint(async () => {
+        const app = await network.start({ layers: { Shop: Shop.make({ greeting: 'Hi' }) } });
+        running.push(app as unknown as RunningNetwork);
+        return app;
+      });
+      expectTypeOf({ GET, POST, DELETE }).toEqualTypeOf<
+        Record<'GET' | 'POST' | 'DELETE', FetchHandler>
+      >();
+      const response = await POST(
+        new Request(`${api}?chat=1`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(userMessage('Hi')),
+        }),
+      );
+      expect((await eventsOf(response)).names).toContain('chat.assistant-message');
+      expect((await GET(new Request(`${api}?chat=1`))).status).toBe(200);
+      expect((await DELETE(new Request(`${api}?chat=1`, { method: 'DELETE' }))).status).toBe(404);
+    });
+  });
+
+  describe('options', () => {
+    test('the chat id may come from somewhere else', async () => {
+      const chatId = vi.fn((request: Request) => new URL(request.url).pathname.split('/')[3]);
+      const { endpoint } = await serve(['Hello.'], { chatId });
+      const url = 'http://test/api/chat/7';
+      const headers = { 'content-type': 'application/json' };
+      const body = JSON.stringify(userMessage('Hi'));
+      const { seen } = await eventsOf(
+        await endpoint.POST(new Request(url, { method: 'POST', headers, body })),
+      );
+      expect(seen[0]?.meta).toMatchObject({ contextId: '7' });
+      expect(chatId).toHaveBeenCalledTimes(1);
+      expect((await endpoint.GET(new Request('http://test/api/chat'))).status).toBe(400);
+    });
+
+    test('those of a run and its stream go through', async () => {
+      const never = { text: 'Hel', waitFor: new Promise(() => {}) };
+      const { send } = await serve([never], { maxDuration: '20 millis', heartbeat: '5 millis' });
+      const response = await send(userMessage('Hi'));
+      const text = await response.text();
+      expect(text).toContain(': ping');
+      expect(text).toContain('"kind":"max-duration"');
+    });
+
+    test('events that are not streamed are not in the chat either', async () => {
+      const events = ['chat.user-message', 'chat.assistant-message'];
+      const { send, load } = await serve([{ toolCalls: [refunds(10)] }], { events });
+      expect((await eventsOf(await send(userMessage('Hi')))).names).toEqual([
+        'chat.user-message',
+        'm4trix:run.completed',
+      ]);
+      expect(texts(await load())).toEqual([['user', 'Hi']]);
+    });
+
+    test('its principal is that of the run', async () => {
+      const seen: Array<Principal | undefined> = [];
+      const agent = LoopAgent.of('support', {
+        model: scriptedModel(['Hello.']),
+        system: ({ principal }) => {
+          seen.push(principal);
+          return 'Help.';
+        },
+      });
+      const app = await LoopAgent.network(agent).start();
+      running.push(app);
+      const { send } = asking(
+        chatEndpoint(app, {
+          auth: async () => ({ allowed: true, principal: { id: 'ada', role: 'admin' } }),
+        }),
+      );
+      await eventsOf(await send(userMessage('Hi')));
+      expect(seen).toEqual([{ id: 'ada', role: 'admin' }]);
+    });
+  });
+});

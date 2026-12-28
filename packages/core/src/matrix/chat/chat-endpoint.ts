@@ -1,0 +1,247 @@
+import type { Schema as S } from 'effect';
+import type { RunningNetwork } from '../agent-network/running-network.js';
+import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
+import type { DependencyLayerDef } from '../dependency-layer.js';
+import { CANCELLED_BODY } from '../io/adapters/cancel-request.js';
+import {
+  FetchEndpoint,
+  type FetchEndpointOptions,
+  type FetchHandler,
+  refusal,
+} from '../io/adapters/fetch-endpoint.js';
+import {
+  ExposeAuthError,
+  ExposeRunNotFoundError,
+  ExposeValidationError,
+  lastEventIdOf,
+  sseEventId,
+} from '../io/expose.js';
+import { registerSSEStream, type SseProxyConsumerOptions } from '../io/proxy-consumer.js';
+import { assertPrincipal, type Principal } from '../principal.js';
+import { applyChatEvent } from './apply-chat-event.js';
+import type { ChatMessage } from './chat-message.js';
+import { ChatEventName, RunEndName } from './event-names.js';
+import { ApprovalDecided, UserMessage } from './events.js';
+import { isRunEnd } from './page-events.js';
+import type { StoredChat } from './stored-chat.js';
+
+type LayerDef = DependencyLayerDef<string, unknown, S.Constraint>;
+
+/** Whose chats a request is about, or that it is denied (default status 401). */
+export type ChatAuthResult =
+  | { allowed: true; principal: Principal }
+  | { allowed: false; status?: number; message?: string };
+
+/**
+ * Options of `chatEndpoint`: what a stream and its runs can be given (see `registerSSEStream` and
+ * `FetchEndpoint`), and who may do what in which chat.
+ */
+export type ChatEndpointOptions = Omit<
+  SseProxyConsumerOptions,
+  // What starts a run is the chat's business, and layers are the app's.
+  'auth' | 'triggerEvents' | 'onRequest' | 'layers'
+> &
+  Omit<FetchEndpointOptions, 'requestToContextId' | 'requestToRunId'> & {
+    /**
+     * Who a request is from. Asked first, once for every request. The chats are those of the
+     * principal it returns: under the same chat id, another one has another chat, and nobody can
+     * read, continue, stop or decide in a chat of somebody else.
+     *
+     * Without `auth` all chats are everybody's: whoever knows the id of one can do all of that.
+     */
+    auth?: (request: Request) => ChatAuthResult | Promise<ChatAuthResult>;
+    /**
+     * The chat a request is about (the `contextId` of its runs), e.g. from the path. Default: `chat`
+     * in the query. A request without one is refused with a 400.
+     */
+    chatId?: (request: Request) => string | null | undefined;
+  };
+
+/** The routes of a chat: what a Next.js route file exports, or `fetch` for every other server. */
+export type ChatEndpoint = {
+  /** The chat, as JSON: a `StoredChat`. */
+  readonly GET: FetchHandler;
+  /**
+   * Starts a run with a `UserMessage` or an `ApprovalDecided`, or with `Last-Event-ID` goes on with
+   * one, and streams it as SSE.
+   */
+  readonly POST: FetchHandler;
+  /** Stops the runs of the chat that are going on, or the one `run` names in the query. */
+  readonly DELETE: FetchHandler;
+  /** All three, by the method of the request. */
+  readonly fetch: FetchHandler;
+};
+
+/** What a request is about, once it is allowed. */
+type ChatRequest = {
+  /** The chat, and whose it is. */
+  readonly chat: { readonly contextId: string; readonly principal: Principal | undefined };
+  /** The id a page has chosen for its run, so that it can stop it, or send it again if lost. */
+  readonly runId: string | undefined;
+};
+
+/**
+ * A chat over HTTP, for the agent of a `LoopAgent`, or any that speaks the chat events. `createChat`
+ * of `@m4trix/core/chat` is the other side of it.
+ *
+ * ```ts
+ * // app/api/chat/route.ts
+ * export const { GET, POST, DELETE } = chatEndpoint(
+ *   () => LoopAgent.network(support, { store }).start(),
+ *   {
+ *     auth: async (request) => {
+ *       const user = await userOf(request);
+ *       return user ? { allowed: true, principal: { id: user.id } } : { allowed: false };
+ *     },
+ *   },
+ * );
+ * ```
+ *
+ * `app` is a started network, or a function that starts it: that is called by the first request
+ * that is allowed, and again by the next one when it failed.
+ *
+ * It answers 401 (or what `auth` says), 400 for a request it does not understand, 404 when there
+ * is no run to go on with or to stop, and 409 for the id of a run that has begun already. Any other
+ * error goes to your server, which answers it with a 500. How large a message may be, files
+ * included, is up to your server too.
+ */
+export function chatEndpoint<TDeps extends LayerDef = never>(
+  app: RunningNetwork<TDeps> | (() => RunningNetwork<TDeps> | Promise<RunningNetwork<TDeps>>),
+  options: ChatEndpointOptions = {},
+): ChatEndpoint {
+  const { auth, chatId = chatInQuery, heartbeat, logger, ...stream } = options;
+  const { events: only } = stream;
+  const names = [
+    ...Object.values(ChatEventName).filter((name) => !only?.length || only.includes(name)),
+    ...Object.values(RunEndName),
+  ];
+  /** The requests that were allowed: `auth` is asked once, though the stream asks as well. */
+  const allowed = new WeakMap<Request, ChatRequest>();
+
+  const open = async () => {
+    const running = typeof app === 'function' ? await app() : app;
+    const api = running.expose(
+      registerSSEStream<TDeps>({
+        ...stream,
+        triggerEvents: [UserMessage, ApprovalDecided],
+        auth: ({ request }) => ({
+          allowed: true,
+          principal: allowed.get(request as Request)?.chat.principal,
+        }),
+      } as SseProxyConsumerOptions<TDeps>),
+    );
+    const streamRun = FetchEndpoint.from(api, {
+      heartbeat,
+      logger,
+      requestToContextId: (request) => (allowed.get(request) as ChatRequest).chat.contextId,
+      requestToRunId: (request) => allowed.get(request)?.runId ?? crypto.randomUUID(),
+    }).handler();
+    return { running, streamRun };
+  };
+  let opened: ReturnType<typeof open> | undefined;
+  const once = (): ReturnType<typeof open> => {
+    opened ??= open().catch((error: unknown) => {
+      opened = undefined;
+      throw error;
+    });
+    return opened;
+  };
+
+  const allow = async (request: Request): Promise<ChatRequest> => {
+    let principal: Principal | undefined;
+    if (auth) {
+      const result = await auth(request);
+      if (!result.allowed) {
+        throw new ExposeAuthError(result.message ?? 'Unauthorized', result.status ?? 401);
+      }
+      assertPrincipal(result.principal, 'chatEndpoint auth');
+      principal = result.principal;
+    }
+    const contextId = chatId(request);
+    if (!contextId) {
+      throw new ExposeValidationError([{ path: 'chat', message: 'Expected the id of a chat' }]);
+    }
+    const about = { chat: { contextId, principal }, runId: inQuery(request, 'run') };
+    allowed.set(request, about);
+    return about;
+  };
+
+  type Answer = (
+    about: ChatRequest,
+    app: Awaited<ReturnType<typeof open>>,
+    request: Request,
+  ) => Promise<Response>;
+  const route =
+    (answer: Answer): FetchHandler =>
+    async (request) => {
+      try {
+        return await answer(await allow(request), await once(), request);
+      } catch (error) {
+        return refusal(error);
+      }
+    };
+
+  const GET = route(async ({ chat }, { running }) => {
+    const { events } = await running.history(chat).context({ names });
+    const last = events.filter(isOfRunItself).pop();
+    const lastEventId =
+      last && goingOn(events).includes(last.meta.runId) ? sseEventId(last.meta) : undefined;
+    const body: StoredChat = {
+      messages: events.reduce<ReadonlyArray<ChatMessage>>(applyChatEvent, []),
+      ...(lastEventId !== undefined && { lastEventId }),
+    };
+    return Response.json(body, { headers: { 'Cache-Control': 'no-store' } });
+  });
+
+  const POST = route(async ({ chat, runId }, { running, streamRun }, request) => {
+    const position = lastEventIdOf(request);
+    if (position !== undefined) {
+      // `auth` was asked about this chat, so it is the only one the request may read.
+      if (!position.startsWith(`${encodeURIComponent(chat.contextId)}/`)) {
+        throw new ExposeRunNotFoundError();
+      }
+    } else if (runId !== undefined) {
+      const events = await running.history({ ...chat, runId }).run();
+      if (events.length > 0) return Response.json({ error: 'run_id_in_use' }, { status: 409 });
+    }
+    return streamRun(request);
+  });
+
+  const DELETE = route(async ({ chat, runId }, { running }) => {
+    const { events } = await running.history(chat).context({ names });
+    const stopped = await Promise.all(
+      goingOn(events)
+        .filter((id) => runId === undefined || runId === id)
+        .map((id) => running.cancel(id, chat)),
+    );
+    if (!stopped.includes(true)) throw new ExposeRunNotFoundError();
+    return Response.json(CANCELLED_BODY);
+  });
+
+  const routes = new Map(Object.entries({ GET, POST, DELETE }));
+  const refuseMethod: FetchHandler = async () =>
+    new Response(null, { status: 405, headers: { Allow: [...routes.keys()].join(', ') } });
+
+  return {
+    GET,
+    POST,
+    DELETE,
+    fetch: (request) => (routes.get(request.method) ?? refuseMethod)(request),
+  };
+}
+
+const inQuery = (request: Request, name: string): string | undefined =>
+  new URL(request.url).searchParams.get(name) || undefined;
+
+const chatInQuery = (request: Request): string | undefined => inQuery(request, 'chat');
+
+/** Not of a run begun in another one, which the other one ends. */
+const isOfRunItself = ({ meta }: StoredEvent): boolean => meta.parentRunId === undefined;
+
+/** The runs whose end is not among `events`: they go on, or their server is gone. */
+function goingOn(events: ReadonlyArray<StoredEvent>): string[] {
+  const own = events.filter(isOfRunItself);
+  const runs = new Set(own.map(({ meta }) => meta.runId));
+  for (const { meta } of own.filter(isRunEnd)) runs.delete(meta.runId);
+  return [...runs];
+}
