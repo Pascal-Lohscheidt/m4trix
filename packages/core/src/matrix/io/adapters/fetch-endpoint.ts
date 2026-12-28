@@ -47,6 +47,18 @@ export function refusal(e: unknown): Response {
 }
 
 /**
+ * Settles like `writing`, or rejects once `signal` aborts: a body that nobody reads any more may take
+ * nothing, and not say so.
+ */
+const unlessAborted = (writing: Promise<void>, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const giveUp = (): void => reject(signal.reason);
+    if (signal.aborted) giveUp();
+    signal.addEventListener('abort', giveUp, { once: true });
+    writing.then(resolve, reject).finally(() => signal.removeEventListener('abort', giveUp));
+  });
+
+/**
  * Makes a route of an exposed network that streams its events as SSE: a function from a `Request`
  * to a `Response`, for Next.js (App Router), Hono, Bun, Deno, Cloudflare Workers and every other
  * server that takes one. Use it for both GET and POST; POST with a JSON body is recommended for
@@ -145,7 +157,7 @@ export const FetchEndpoint = {
           /** Fails once nobody reads the body any more, before `closed` does. */
           const write = async (text: string): Promise<void> => {
             try {
-              await writer.write(encoder.encode(text));
+              await unlessAborted(writer.write(encoder.encode(text)), client.signal);
             } catch (error) {
               leave();
               throw error;
@@ -169,8 +181,8 @@ export const FetchEndpoint = {
                 meta: req,
               });
             } finally {
-              // Closing fails once the client cancelled the response: nothing left to close.
-              await writer.close().catch(() => {});
+              // Closing fails once the client is gone: nothing left to close.
+              await unlessAborted(writer.close(), client.signal).catch(() => {});
             }
           });
 

@@ -276,7 +276,7 @@ describe('SSE adapters hardening', () => {
     });
   });
 
-  describe('FetchEndpoint on a server that aborts no signal', () => {
+  describe('FetchEndpoint on a server that only says in one way that its client has left', () => {
     /** start -> an agent that is silent until its signal aborts. */
     const silentNetwork = (logger: NetworkLogger) => {
       const [begun, aborted] = [vi.fn(), vi.fn()];
@@ -308,7 +308,7 @@ describe('SSE adapters hardening', () => {
     test.each([
       Infinity,
       5,
-    ])('a client that leaves ends its run at once, and is no failure (heartbeat: %s)', async (heartbeat) => {
+    ])('cancels the body: ends the run at once, and is no failure (heartbeat: %s)', async (heartbeat) => {
       const logger = recordingLogger();
       const { api, begun, aborted, network } = silentNetwork(logger);
       const response = await FetchEndpoint.from(api, { heartbeat }).handler()(
@@ -327,6 +327,34 @@ describe('SSE adapters hardening', () => {
       await vi.waitFor(() => expect(network.getRunRegistry().size()).toBe(0));
       expect(logger.error).not.toHaveBeenCalled();
       expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['has read nothing', false],
+      ['has read its first bytes', true],
+    ])('aborts the signal, and reads no more of the body: the same, when the client %s', async (_, reads) => {
+      const cleared = vi.spyOn(globalThis, 'clearInterval');
+      const logger = recordingLogger();
+      const { api, begun, aborted, network } = silentNetwork(logger);
+      const client = new AbortController();
+      const request = new Request('http://test/api', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+        signal: client.signal,
+      });
+      const response = await FetchEndpoint.from(api, { heartbeat: 1_000 }).handler()(request);
+      if (reads) await response.body?.getReader().read();
+      await vi.waitFor(() => expect(begun).toHaveBeenCalledTimes(1));
+      cleared.mockClear();
+      client.abort();
+
+      await vi.waitFor(() => expect(aborted).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(network.getRunRegistry().size()).toBe(0));
+      // Nothing beats on for nobody.
+      expect(cleared).toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+      cleared.mockRestore();
     });
   });
 
