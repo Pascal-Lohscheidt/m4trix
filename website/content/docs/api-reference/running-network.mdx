@@ -88,7 +88,7 @@ A failure that nobody asks about [is logged](../guides/observability.md#failures
 
 All stored events are there. Of the [transient](agent-network-event.md#transient-events) ones the newest 1000 are kept, so read along if you need each of them.
 
-`run.events({ children: true })` also gives you the events of the [runs that agents began in it](agent.md#run), and in those, at the time they happen. `meta.runId` says which run an event is from, and `meta.parentRunId` where that one was begun. It ends with the run itself.
+`run.events({ children: true })` also gives you the events of the [runs that agents began in it](agent.md#run), and in those, at the time they happen. `meta.runId` says which run an event is from, and `meta.parentRunId` where that one was begun. It ends with the run itself. Those of a [detached run](agent.md#detached-runs) are not there: [follow the conversation](#follow-a-conversation) for them.
 
 ## When the conversation is busy
 
@@ -99,6 +99,7 @@ All stored events are there. Of the [transient](agent-network-event.md#transient
 | `'queue'` (default) | Waits. Runs begin in the order they came, each when the end of the one before is stored. Up to 100 may wait in a conversation. One more is refused, as with `'reject'` |
 | `'reject'` | Is refused with a [`ConversationBusyError`](errors.md#runs), a request with a [409](io-adapters.md#request-validation) |
 | `'interrupt'` | Cancels the run that goes on, and all that wait, with the reason `interrupted`. It begins when the old run is over. That takes as long as the agents of that one need to [stop](../guides/error-handling-observability.md#finish-after-a-stop), 5 seconds at most. What they emit until then is in the history that the new run reads. A `'parallel'` run that comes after it is not cancelled, and the new run waits for that one, too |
+| `'steer'` | Does not begin. Its event [goes into the run that goes on](#steer-a-run) |
 | `'parallel'` | Begins at once, next to the others. Their events alternate in the history. So take it when agents do not need to know what the other run does |
 
 You can set it for all runs in the [setup options](agent-network.md#setup-options), for a route in [`registerSSEStream`](io-adapters.md#registerssestream-options) or [`chatEndpoint`](chat.md#chatendpoint), and for one run in `app.start` and `app.run`, or in [`run`](agent.md#run) and [`start`](agent.md#start) of an agent. The one closest to the run counts. It can be a function that looks at the event the run begins with. That has to answer at once, and when it throws, the run is refused with its error:
@@ -116,6 +117,23 @@ You can set it for all runs in the [setup options](agent-network.md#setup-option
 
 - A run without a `contextId`. It has a conversation of its own.
 - A run that an agent begins in the conversation of its own run. For that, take [`run`](agent.md#run) of the agent. `app.run` would wait for the run it is called in, and that one for it, until the `maxDuration`.
+
+### Steer a run
+
+`whenBusy: 'steer'` is for a message to an agent that is at work:
+
+<Snippet file="guides/reference/running.ts" region="steer" title="chat.ts" />
+
+- **Who gets it.** An agent that listens to the event and has nothing to do gets it at once. One that is at work takes it from its [`inbox`](agent.md#inbox), or gets it as its next event.
+- **When it starts a run.** When no run goes on, or when that ends or uses up its budget before an agent has the event. The run begins in its turn, with the options you gave: `runId`, `until`, limits and timeouts. A run that goes on already keeps its own.
+- **`app.start`** resolves when a run has the event, with the handle of that run. This can take as long as the agent works. `events()` begins with your event.
+- **`app.run`** gives you the first `until` event that comes after yours. The run goes on.
+- **While it waits,** it is like a run that waits: `m4trix:run.queued` says so, with the id of the event as `meta.causationId`. It is not in the history yet, and you stop it with its own `runId`. Later, stop the run that has it.
+- **Order.** Events that steer are read in the order they came. When an `'interrupt'` comes after them, they are stopped with the run.
+
+It works across the requests of one `AgentNetwork` object, also without an app. For a run that an agent begins, `'steer'` is the same as `'queue'`.
+
+### With several servers
 
 Only the runs of one `AgentNetwork` object take turns, not those of another one with the same store. So set your network up once, and with several servers send the requests of a conversation [to the same one](../guides/deployment.md#scaling-out).
 
@@ -153,7 +171,7 @@ For a stop button there is a [ready handler](io-adapters.md#cancelhandler).
 |--------|---|
 | `after` | Where to begin: after this event. It is the `meta` of a stored event, its [SSE id](io-adapters.md#wire-format), or the `head` of a [page of the history](stores.md#pages). `{ contextId }` alone is the place before the first event. Without `after`: from now on |
 | `events` | Only the events of these definitions, typed |
-| `children` | `true`: also the events of the [runs that agents begin](agent.md#run) in it, as for [`run.events`](#events) |
+| `children` | `true`: also the events of the [runs that agents begin](agent.md#run) in it, as for [`run.events`](#events), and of [detached ones](agent.md#detached-runs) |
 
 - **Each stored event comes once,** in the order of the store, also when several runs go on at the same time. Of the [transient](agent-network-event.md#transient-events) ones you get those that are published while you read.
 - **It goes on between runs.** It ends when you stop reading, for example with `break`, or when the app stops.
@@ -178,6 +196,7 @@ Starts no more runs, waits for those that are going on, and frees everything:
 <Snippet file="guides/reference/running.ts" region="stop" title="server.ts" />
 
 - **`drain`** is how long to wait for the runs that go on. By default not at all: they are cancelled, with the reason `shutdown`. Agents then have up to 5 seconds to [finish](../guides/error-handling-observability.md#finish-after-a-stop).
+- **[Detached runs](agent.md#detached-runs)** are runs like all others. One that ends during `drain` is still told to a run that goes on in its conversation. Otherwise nobody is told, and a warning in the log says so.
 - **After the runs** it waits up to 5 seconds more until their traces are written and their streams are sent.
 - **A second call** returns the same promise. With a shorter `drain` it ends the first one sooner.
 

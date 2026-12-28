@@ -109,9 +109,10 @@ export type RunHandle = {
   cancel(): Promise<boolean>;
   /**
    * The run's events, from its start event to its run-end event (`m4trix:run.*`), after which the
-   * iteration ends. Of a run that has taken the event (`'steer'`), from that event on. It starts from the beginning whenever and as often as it is called: durable
-   * events are all there, of the transient ones (token deltas) the newest 1000. Reading slowly, or
-   * not at all, never holds back the run. Payloads are values, as agents get them.
+   * iteration ends. Of a run that has taken the event (`'steer'`), from that event on. It starts from
+   * the beginning whenever and as often as it is called: durable events are all there, of the
+   * transient ones (token deltas) the newest 1000. Reading slowly, or not at all, never holds back
+   * the run. Payloads are values, as agents get them.
    */
   events(options?: RunEventsOptions): AsyncIterable<Envelope>;
   /** Only the events of these definitions, typed: `for await (const e of run.events([Token]))`. */

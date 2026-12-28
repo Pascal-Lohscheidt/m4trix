@@ -84,10 +84,26 @@ The runs of a conversation share one history. So only one of them goes on at a t
 | --- | --- |
 | `'queue'` (default) | waits for its turn |
 | `'interrupt'` | stops the other one, and begins when that is over |
+| `'steer'` | gives its event to the other one, for [an agent that is at work](#talk-to-an-agent-at-work) |
 | `'reject'` | is refused with a `ConversationBusyError` |
 | `'parallel'` | begins at once, next to the other one |
 
 Set it for the whole network, for a route, or for one run. Take `'parallel'` when runs share a `contextId` but have nothing to do with each other. Runs without a `contextId` never wait. What a client sees of a run that waits, and what counts for sub-agents, is in the [reference](../api-reference/running-network.md#when-the-conversation-is-busy).
+
+### Talk to an agent at work
+
+A user may have something to add while an agent works on the first message. Let the agent look into its `inbox` between two steps:
+
+<Snippet file="concepts/steering.mts" region="agent" title="shopper.ts" />
+
+Then send the second message with `whenBusy: 'steer'`. It goes into the run of the first one:
+
+<Snippet file="concepts/steering.mts" region="run" title="app.ts" twoslash={false} />
+
+- **Each message is handled once.** An agent that does not look gets it as its next event. When the run ends before that, a new run starts with it.
+- **It is in the history from where it was read.** While it waits, agents do not see it there.
+
+A [`LoopAgent`](../guides/loop-agent.md) does not look into its inbox: its run ends with the answer, and the message starts the next one. The rest is in the reference: [steer a run](../api-reference/running-network.md#steer-a-run), [`inbox`](../api-reference/agent.md#inbox).
 
 ## How a run ends
 
@@ -108,9 +124,9 @@ A run ends once. The first of these counts:
 | Its client leaves, and does not come back within 30 seconds | cancelled |
 | Another run is started in its conversation, with [`whenBusy: 'interrupt'`](#one-run-at-a-time) | cancelled |
 | `app.stop()` | cancelled |
-| An agent began it with [`run` or `start`](../guides/sub-agents.md#a-run-of-its-own), and the run of that agent ends first | cancelled |
+| An agent began it with [`run` or `start`](../guides/sub-agents.md#a-run-of-its-own), and the run of that agent ends first. A [detached](../guides/sub-agents.md#work-that-outlives-the-run) one goes on | cancelled |
 
-**Nothing is left to do** once every event is delivered, no agent is at work or waits for an `ask`, and the runs that its agents began are over. A run that has no `endsOn` and no `until` is then complete at once. If it should stay open for events from outside, such as a second message from a client, give it an `idleTimeout`: it is complete when none came for that long.
+**Nothing is left to do** once every event is delivered, no agent is at work or waits for an `ask`, and the runs that its agents began are over, but for detached ones. A run that has no `endsOn` and no `until` is then complete at once. If it should stay open for events from outside, such as a second message from a client, give it an `idleTimeout`: it is complete when none came for that long.
 
 However a run ends, every agent's `signal` aborts, and `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled` is the last event on every channel. After a cancel, an agent still has a moment to [finish](../guides/error-handling-observability.md#finish-after-a-stop): what it emits then comes before that last event. Otherwise, what an agent emits after the end is dropped.
 

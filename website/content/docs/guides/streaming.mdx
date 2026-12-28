@@ -134,7 +134,7 @@ When you need that, let each page open one stream for the whole chat, and send t
 <Snippet file="guides/streaming/conversation-client.ts" region="send" title="chat.ts" />
 
 - **`accept: application/json`** says that the page wants no stream for this run. The answer is a 202, as soon as the run has begun. Without this header the page gets the events twice: from the run, and from the chat.
-- **A question that comes while an answer is written** [waits for its turn](../concepts/networks.md#one-run-at-a-time). The 202 comes at once, and the stream says `m4trix:run.queued`. To stop the old answer instead, set `whenBusy: 'interrupt'` in `registerSSEStream`.
+- **A question that comes while an answer is written** [waits for its turn](../concepts/networks.md#one-run-at-a-time). The 202 comes at once, and the stream says `m4trix:run.queued`. To stop the old answer instead, set `whenBusy: 'interrupt'` in `registerSSEStream`. To give the question to the agent that writes it, set [`'steer'`](../concepts/networks.md#talk-to-an-agent-at-work).
 - **`meta.runId`** of an event says which run it is from. `m4trix:run.completed` ends that run, but not the stream.
 - **Call `follow` when the page opens,** before the user can send something.
 

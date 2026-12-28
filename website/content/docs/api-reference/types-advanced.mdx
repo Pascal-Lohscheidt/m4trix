@@ -49,7 +49,7 @@ The `networkTracer` of a network is told what happens. [`@m4trix/tracing`](../gu
 
 | Hook | Called |
 |------|--------|
-| `onRunStart({ runId, contextId, event, parent? })` | Before the first event of a run is published: `event` is its name. The run waits for it, so be quick. `parent` is there for a run that an [agent began](agent.md#run): the `runId` it was begun in, the `agentId`, and the `scope` that `onAgentInvokeStart` returned for that agent. When a tool began it, there is `tool` as well |
+| `onRunStart({ runId, contextId, event, parent?, detachedFrom? })` | Before the first event of a run is published: `event` is its name. The run waits for it, so be quick. `parent` is there for a run that an [agent began](agent.md#run): the `runId` it was begun in, the `agentId`, and the `scope` that `onAgentInvokeStart` returned for that agent. When a tool began it, there is `tool` as well. A [detached run](agent.md#detached-runs) has `detachedFrom` instead: `runId`, `contextId`, `agentId` and maybe `tool`. Give it a trace of its own |
 | `onEventPublish({ channel, name, meta, payload })` | For each channel an event goes to |
 | `onAgentInvokeStart({ agentId, channel, trigger })` | An agent begins to work on an event. Returns the scope that the agent gets as `tracing` |
 | `onAgentInvokeEnd(scope, error?, { status })` | It is done |
@@ -109,7 +109,7 @@ Names of options and results that you rarely write yourself. Your editor shows t
 | Explained in | Types |
 |--------------|-------|
 | [Events](agent-network-event.md) | `AgentNetworkEventDef`, `AgentNetworkEventOptions`, `EventMetaSchema`, `EnvelopeLike`, `UnboundEvent`, `ValidationIssue` |
-| [Agents](agent.md) | `AgentBuilder`, `AgentBinding`, `AgentRunControls`, `AnyAgent`, `EmitsOptions`, `EmitViolation`, `AskFn`, `AskHandler`, `AskOptions`, `RunFn`, `RunHandler`, `ChildRunUntilOptions`, `StartFn`, `StartHandler`, `ChildRunOptions`, `AwaitedEvents`, `AwaitedResult`, `UsageReporter`, `UsageSource`, `UsageTotals` |
+| [Agents](agent.md) | `AgentBuilder`, `AgentBinding`, `AgentInbox`, `AgentRunControls`, `AnyAgent`, `EmitsOptions`, `EmitViolation`, `AskFn`, `AskHandler`, `AskOptions`, `RunFn`, `RunHandler`, `ChildRunUntilOptions`, `StartFn`, `StartHandler`, `ChildRunOptions`, `AwaitedEvents`, `AwaitedResult`, `UsageReporter`, `UsageSource`, `UsageTotals` |
 | [Layers](agent.md#dependency-layers) | `DependencyLayerDef`, `DependencyLayerValue`, `DependencyLayerInstance`, `DependencyLayerInstanceTypeId`, `isDependencyLayerInstance`, `LayerInstancesFromDeps`, `LayerName` |
 | [Tools](tools.md) | `ToolDefinition`, `AnyToolDefinition`, `ToolExecutionContext`, `ToolExecuteOptions`, `ToolBindOptions`, `ToolRunControls`, `ToolEmitFn`, `ToolDeps`, `ToolRetryOptions`, `RetryOptions`, `ToolApprovalContext`, `BoundTool`, `CallableTool`, `ToolSchema`, `ToolModelResult`, `ToolModelError`, `ToolModelErrorKind`, `ToolJsonSchema`, `ToolParametersJsonSchema`, `JsonSchemaToolOptions`, `AnthropicTool`, `OpenAIFunctionTool`, `AiSdkTool`, `AiSdkToolCallOptions`, `AiSdkHelpers` |
 | [Tool sources](../guides/tool-sources.md) | `ToolSourceContext`, `McpToolsOptions`, `McpClient`, `McpCallOptions`, `McpRequestOptions`, `SkillFiles`, `SkillSummary`, `SkillsDirectoryOptions`, `SkillsDirectoryEntry`, `ToolSearchOptions`, `CodeToolOptions`, `CodeSandbox`, `CodeSandboxOptions` |

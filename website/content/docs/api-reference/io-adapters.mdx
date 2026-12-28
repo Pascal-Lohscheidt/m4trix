@@ -254,9 +254,9 @@ Four more do not end the run:
 
 | Event | Payload | When |
 |-------|---------|------|
-| `m4trix:run.queued` | `{ position }` | The run [waits for its turn](running-network.md#when-the-conversation-is-busy). `position` is 1 for the one that is next. It comes again when that changes. Once the run begins, its first event comes |
+| `m4trix:run.queued` | `{ position }` | The run [waits for its turn](running-network.md#when-the-conversation-is-busy). `position` is 1 for the one that is next. It comes again when that changes. Once the run begins, its first event comes. `meta.causationId` is the id of the event that waits. One that [steers](running-network.md#steer-a-run) may come in another run |
 | `m4trix:agent.error` | `{ agentId, trigger, error: { name, message } }` | An agent threw, and the network has [`onAgentError: 'continue'`](agent-network.md#setup-options), or the agent was at work on an [`ask`](agent.md#ask). `trigger` is the name of the event it was handling, `meta.causationId` its id |
-| `m4trix:child.started` | `{ runId, contextId, event, agent }` | `agent` began a child run with `event`. The ids are those of the child run, and the `contextId` is only there with `children: true` |
+| `m4trix:child.started` | `{ runId, contextId, event, agent, detached?, toolCallId? }` | `agent` began a child run with `event`. The ids are those of the child run, and the `contextId` is only there with `children: true`. `detached` is `true` for a [detached run](agent.md#detached-runs), and `toolCallId` is the call that began it |
 | `m4trix:child.ended` | The same, and `status`, `result?`, `error?`, `usage?` | The child run is over. `result` says which event it ended with, of those it was to run [`until`](agent.md#run): `{ name, meta: { eventId } }`, without the payload |
 
 The `kind` of the error in `m4trix:run.failed` says why the run failed:
@@ -283,7 +283,7 @@ In code, use the names and guards:
 
 ### Child runs
 
-An agent can begin [a run of its own](agent.md#run). By default the client gets two events of it: `m4trix:child.started` and `m4trix:child.ended`. The second says which event was the result, but not what is in it. The client gets that event itself when it is on its channel, and `children` is `true`.
+An agent can begin [a run of its own](agent.md#run). By default the client gets two events of it: `m4trix:child.started` and `m4trix:child.ended`. The second says which event was the result, but not what is in it. The client gets that event itself when it is on its channel, and `children` is `true`. Events of a [detached run](agent.md#detached-runs) are only in the stream of the [conversation](#conversationhandler), as they come after the end of the run that began it. They have no `meta.parentRunId`.
 
 With `children: true` it gets the events of the child run too, and those of runs begun in that one:
 

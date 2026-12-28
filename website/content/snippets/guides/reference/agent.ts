@@ -16,6 +16,7 @@ interface Database {
   find(text: string): Promise<string>;
 }
 declare const database: Database;
+declare function askModel(questions: string[], signal: AbortSignal): Promise<string>;
 
 // #region first
 import { Agent } from '@m4trix/core';
@@ -77,6 +78,21 @@ export const writer = Agent.of('writer')
     emit(Answer.make({ text }));
   });
 // #endregion run
+
+// #region inbox
+export const chatter = Agent.of('chatter')
+  .listensTo([Question])
+  .emits([Answer])
+  .logic(async ({ triggerEvent, inbox, emit, signal }) => {
+    const questions = [triggerEvent.payload.text];
+    for (;;) {
+      const text = await askModel(questions, signal);
+      // Nothing came while the model was at work, so this is the answer.
+      if (!inbox.has()) return emit(Answer.make({ text }));
+      for (const { payload } of inbox.take()) questions.push(payload.text);
+    }
+  });
+// #endregion inbox
 
 // #region start
 import { ChildRunEnded } from '@m4trix/core';

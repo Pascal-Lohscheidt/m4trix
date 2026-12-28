@@ -70,6 +70,15 @@ await app.start(Question.make({ text: 'Hi' }), { contextId, principal, whenBusy:
 // #endregion busy
 console.log(chat);
 
+// #region steer
+const taker = await app.start(Question.make({ text: 'Shorter, please' }), {
+  contextId,
+  principal,
+  whenBusy: 'steer',
+});
+console.log(taker.runId); // of the run that has the question now
+// #endregion steer
+
 // #region reply
 await app.reply(request.meta, Approved.make({ by: 'Kim' }), { principal });
 // #endregion reply

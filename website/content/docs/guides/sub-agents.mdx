@@ -13,6 +13,7 @@ An agent can hand out work to other agents. There are a few ways to do that. The
 | A long task of which you only need the result | [A child run](#a-run-of-its-own) | `run` |
 | Tasks that a model hands out as it sees fit | [A sub-agent as a tool](#as-a-tool-of-a-model) | `subAgentTool` |
 | A long task, and something else to do meanwhile | [A run in the background](#work-in-the-background) | `start`, `ChildRunEnded` |
+| A task that takes longer than the answer to the user | [A detached run](#work-that-outlives-the-run) | `start` with `detached: true`, `ChildRunEnded` |
 
 Fixed steps in a row, or several agents that react to the same event, need none of this. You only [wire them](patterns.md).
 
@@ -94,11 +95,34 @@ Take `ask` for a question and its answer, and `run` for a task with many steps.
 - **Only the agent that listens gets the whole result.** In a stream, and in the stored events, `result` only says which event it was.
 - **The run has to go on until then.** When it ends, its child runs are cancelled. In a chat that is the end of the turn. That is why `released` ends the run here, and not `notes`. While the build goes on, the run does not count as idle.
 
-For work that should go on after the answer, do not begin it in the run: call [`app.start`](../api-reference/running-network.md#start) from your own code.
+For work that should go on after the answer, see the next section.
+
+## Work that outlives the run
+
+A build takes ten minutes. The user should not wait for it: the assistant says that it has begun, and the turn is over. With `detached: true` the build goes on, and its end is told in the same chat:
+
+<Snippet file="guides/sub-agents/detached.mts" region="agents" title="agents.ts" />
+
+Follow the conversation, not only the run, to see both replies. In a browser, take [one stream for the whole chat](streaming.md#one-stream-for-a-whole-chat).
+
+<Snippet file="guides/sub-agents/detached.mts" region="run" title="run.ts" twoslash={false} />
+
+```text
+In this turn: I have started the build of 2.1.
+Later: Done: shop:2.1
+```
+
+- **When the build is over,** a new run starts in the chat with `ChildRunEnded`. If the user is just talking to an agent there, the event goes into that run instead. One that is at work gets it afterwards, or takes it from its [`inbox`](../api-reference/agent.md#inbox).
+- **It is told however it ends:** also when it failed, took too long or was cancelled. `status` says which.
+- **Give it a `maxDuration`.** Without one, the one of the app holds, 10 minutes by default.
+- **It needs `network.start()`.** With `network.expose()`, everything ends with the request, and `start` rejects.
+- **It goes on in this process only.** When the app stops, the build is cancelled.
+
+All rules are in the reference: [Detached runs](../api-reference/agent.md#detached-runs).
 
 ## Limits and usage
 
-A child run is still part of the run it was begun in:
+A child run is still part of the run it was begun in. This does not hold for a detached one, but for `maxRuns` and `maxDepth`:
 
 | | |
 |---|---|
@@ -158,6 +182,8 @@ chat                      38,400 tokens, $0.04
 
 [Metrics](observability.md#metrics) are different: they count each run alone.
 
+A [detached run](#work-that-outlives-the-run) has a trace of its own, because it goes on when the other one is written. Its metadata says what began it: `detachedFromRunId`, `detachedFromContextId`, `agentId`, and `toolCallId` for a tool.
+
 ## What goes wrong
 
 | What happens | What you see |
@@ -170,7 +196,9 @@ chat                      38,400 tokens, $0.04
 | This run is cancelled, fails or goes over its budget | Its child runs end first, with `m4trix:run.cancelled` and the reason `parent-ended`. `signal` aborts in all of their agents |
 | Agents begin runs in a circle | At `maxDepth`, 100 unless you set it, the innermost run fails, and with it every run above whose agent does not catch that. The message of the outermost `RunEndedError` names the limit, and the last `cause` is the `RunLimitExceededError` |
 | An agent returns without waiting for `run` | The child run is cancelled at once. For work that goes on, use `start` |
-| The run completes while a run begun with `start` is going on | That one is cancelled, with the reason `parent-ended`. In a chat this happens at the end of the turn |
+| The run completes while a run begun with `start` is going on | That one is cancelled, with the reason `parent-ended`. In a chat this happens at the end of the turn. If it should go on, [detach](#work-that-outlives-the-run) it |
+| An agent begins a detached run whenever one is over | It goes on for ever, one run after the other. Let the agent decide when it is enough |
+| A detached run is over, and nothing happens in the chat | No agent listens to `ChildRunEnded`, or the app has stopped: then there is a warning in the log |
 | An agent asks another one, which asks it something in return | A warning after ten seconds: the first agent waits for itself, until `maxDuration`. Give it `.parallel(2)`, or let another agent answer |
 | An agent with `.concurrency(1)` waits for `handle.outcome()` of a run that needs the same agent | A warning after ten seconds. Nothing goes on until `maxDuration`. Wait with `run` instead: the agent gives up its place meanwhile. It is the same, but without a warning, when the run you wait for has to wait in its conversation for one that needs the agent |
 | An agent with `.concurrency(1)` asks another one, and that one runs an event that the first one handles | The same warning: the first agent waits for itself, until `maxDuration`. Use `run` instead of `ask` in it, or a higher number |
