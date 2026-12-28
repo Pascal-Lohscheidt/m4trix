@@ -22,6 +22,7 @@ function runOn(plane = newPlane(), runId = 'r', principalId?: string): RunningRu
     askers: createAskers(),
     awaitEnd: Effect.never,
     awaitConcluded: Effect.never,
+    awaitSettled: Effect.void,
     cancel: () => Effect.succeed(false),
     listen: () => () => {},
     writing: () => undefined,

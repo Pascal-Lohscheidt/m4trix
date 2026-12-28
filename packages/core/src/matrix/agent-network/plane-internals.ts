@@ -266,6 +266,11 @@ export type TrackedRun = {
    */
   readonly awaitConcluded: Effect.Effect<void>;
   /**
+   * Waits until other processes know, too, that the run is over: when the store has not taken its end
+   * yet, that is tried again. Not for longer than the `lease`: then others end it.
+   */
+  readonly awaitSettled: Effect.Effect<void>;
+  /**
    * Cancels the run. Succeeds with `true` once it is over (`awaitConcluded`), with `false` at once
    * when it had already ended.
    */

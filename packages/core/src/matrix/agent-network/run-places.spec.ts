@@ -52,9 +52,11 @@ function createPlaces(wrap: (ledger: RunLedger) => Partial<RunLedger> = () => ({
   const registry = createRunRegistry();
   const places = createRunPlaces({
     ledger: { ...ledger, ...wrap(ledger) },
+    leaseMs: 30_000,
     store: createInMemoryNetworkStore(),
-    logger: { error: () => {} },
+    logger: { error: () => {}, warn: () => {} },
     registry,
+    channels: () => ['main'],
     group: () => 'network',
   });
 
@@ -88,6 +90,7 @@ function createPlaces(wrap: (ledger: RunLedger) => Partial<RunLedger> = () => ({
       ended: () => over.opened,
       onWaiting: (position) => void positions.push(position),
       steerer: undefined,
+      onLost: () => {},
       ...options,
     });
     const tracked: TrackedRun = {
@@ -100,6 +103,7 @@ function createPlaces(wrap: (ledger: RunLedger) => Partial<RunLedger> = () => ({
       askers: createAskers(),
       awaitEnd: Effect.never,
       awaitConcluded: Effect.never,
+      awaitSettled: Effect.void,
       cancel: (reason) =>
         Effect.sync(() => {
           if (isOver || cancelled.length > 0) return false;

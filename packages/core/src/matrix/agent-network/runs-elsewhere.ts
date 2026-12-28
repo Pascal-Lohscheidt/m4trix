@@ -43,6 +43,8 @@ function endOf(record: RunRecord | undefined): RunOutcome | undefined {
 
 export function createRunElsewhere(options: {
   readonly ledger: RunLedger;
+  /** Ends the run if nobody works on it any more: then nobody else would. `true`: it may be over. */
+  readonly endAbandoned: (record: RunRecord) => Promise<boolean>;
   readonly store: AgentNetworkStore;
   readonly run: RunMeta & { readonly principalId?: string | undefined };
   /** How long it waits before it looks again. */
@@ -51,13 +53,19 @@ export function createRunElsewhere(options: {
   /** Whether the app is stopped: then it holds up nobody who wants to exit. */
   readonly isStopped: () => boolean;
 }): RunElsewhere {
-  const { ledger, store, run, everyMillis, logger, isStopped } = options;
+  const { ledger, endAbandoned, store, run, everyMillis, logger, isStopped } = options;
   const { runId } = run;
   const keyOf = (contextId: string) =>
     storeKeyOf({
       contextId,
       ...(run.principalId !== undefined && { principalId: run.principalId }),
     });
+
+  const findEnd = async (): Promise<RunOutcome | undefined> => {
+    const find = () => ledger.get(keyOf(run.contextId), runId);
+    const record = await find();
+    return endOf(record && (await endAbandoned(record)) ? await find() : record);
+  };
 
   const look: RunElsewhere['look'] = (onLook) => {
     let isWanted = false;
@@ -70,7 +78,7 @@ export function createRunElsewhere(options: {
       timer = undefined;
       isLooking = true;
       try {
-        const end = endOf(await ledger.get(keyOf(run.contextId), runId));
+        const end = await findEnd();
         await onLook(end);
         isOver = end !== undefined;
         hasFailed = false;

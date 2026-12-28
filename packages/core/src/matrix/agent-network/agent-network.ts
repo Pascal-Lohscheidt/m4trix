@@ -13,6 +13,7 @@ import {
   type LayersIn,
   layersIn,
 } from '../dependency-layer.js';
+import { someMillisOf } from '../duration.js';
 import { expose } from '../io/expose.js';
 import type {
   InteractiveProxyHandle,
@@ -135,6 +136,17 @@ export type AgentNetworkSetupOptions = {
    */
   name?: string;
   /**
+   * How long a process may be silent, in a store that several processes share, until the others take
+   * it for gone: more than 0, default `'30 seconds'`. While it has a run it says every 2 seconds that
+   * it is there (every fifth of the lease, if that is less). Once it was silent for longer, because it
+   * crashed, was paused or did not reach the store, its runs are not its own any more: they end with
+   * `m4trix:run.failed`, kind `interrupted`, as soon as somebody asks for them or for their
+   * conversation, and what it still does in them is dropped. A shorter lease finds a dead process
+   * sooner. It must be longer than your process ever stands still. Nothing happens without a store
+   * that several processes share.
+   */
+  lease?: Duration.Input;
+  /**
    * How long the network waits for one answer of the store: more than 0, default `'10 seconds'`,
    * `Infinity` for as long as it takes. A read that takes longer rejects with a `StoreTimeoutError`.
    * A write counts as failed: it is tried three times, then the run fails with kind `store-error`.
@@ -236,6 +248,16 @@ function pickName(
     );
   }
   return name;
+}
+
+/** The `lease` in milliseconds; throws for none that ends some day. */
+function pickLease(lease: Duration.Input = '30 seconds'): number {
+  const millis = someMillisOf(lease, 'AgentNetwork.setup: lease');
+  if (Number.isFinite(millis)) return millis;
+  throw new Error(
+    "AgentNetwork.setup: lease must end some day, such as '30 seconds': without that nobody would " +
+      'ever go on in a conversation whose process is gone',
+  );
 }
 
 function resolveSetupTracing(options?: AgentNetworkSetupOptions): {
@@ -369,6 +391,8 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
   /** How the ledger knows it: made up with the first run when it was given none. */
   private _name: string | undefined;
   private readonly _whenBusy: WhenBusy;
+  /** The `lease`, in milliseconds. */
+  private readonly _leaseMs: number;
 
   constructor(
     options?: AgentNetworkSetupOptions,
@@ -377,6 +401,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     this._store = options?.store ?? createInMemoryNetworkStore();
     this._boundedStore = boundStore(this._store, options?.storeTimeout ?? DEFAULT_STORE_TIMEOUT);
     this._name = pickName(options, this._store.runs);
+    this._leaseMs = pickLease(options?.lease);
     const tracing = resolveSetupTracing(options);
     this._networkTracer = tracing.networkTracer;
     this._tracingLayer = tracing.tracingLayer;
@@ -551,6 +576,11 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     return this._boundedStore;
   }
 
+  /** @internal The `lease`, in milliseconds. */
+  getLeaseMillis(): number {
+    return this._leaseMs;
+  }
+
   /** Options of the wiring check configured at setup time (`wiring`). */
   getWiringOptions(): NetworkWiringOptions {
     return this._wiring;
@@ -576,9 +606,11 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     if (!places) {
       places = createRunPlaces({
         ledger: bounded.runs ?? createProcessRunLedger(bounded),
+        leaseMs: this._leaseMs,
         store: bounded,
         logger: this._logger,
         registry: this._runRegistry,
+        channels: () => [...this.channels.keys()],
         group: () => {
           // Without a name it is a network of its own, whoever else has the store.
           this._name ??= crypto.randomUUID();

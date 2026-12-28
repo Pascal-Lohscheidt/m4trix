@@ -198,7 +198,10 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
   readonly plane: EventPlane;
 };
 
-/** How long `stop()` waits for traces and streams of runs that are over. */
+/**
+ * How long `stop()` waits for traces and streams of runs that are over, and then for the store to
+ * learn of the end of those that it does not know of yet.
+ */
 const STOP_GRACE = Duration.seconds(5);
 
 /**
@@ -226,6 +229,7 @@ export function startNetwork<TDeps extends LayerDef>(
       yield* Effect.context<never>(),
       tracingLayer ? yield* Layer.buildWithScope(tracingLayer, scope) : Context.empty(),
     );
+    const ownership = anyNetwork.getRunPlaces().createOwnership();
     const plane = yield* createEventPlane({
       network: anyNetwork,
       capacity: options?.capacity,
@@ -233,7 +237,7 @@ export function startNetwork<TDeps extends LayerDef>(
       networkTracer,
       limits,
       isApp: true,
-      ownership: anyNetwork.getRunPlaces().createOwnership(),
+      ownership,
     });
     const starter = yield* startAgents(anyNetwork, plane, { networkTracer, layers, timeouts }).pipe(
       Scope.provide(scope),
@@ -297,6 +301,7 @@ export function startNetwork<TDeps extends LayerDef>(
       }
       yield* Scope.close(scope, Exit.void);
       yield* plane.shutdown;
+      yield* Effect.promise(ownership.stop).pipe(Effect.timeoutOption(STOP_GRACE));
     });
     let stopping: Promise<void> | undefined;
     const stop: RunningNetwork['stop'] = async ({ drain = 0 } = {}) => {

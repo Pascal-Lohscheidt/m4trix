@@ -6,6 +6,7 @@ import { AgentNetwork, type AgentNetworkSetupOptions } from '../../agent-network
 import { AgentNetworkEvent } from '../../agent-network/agent-network-event.js';
 import type { RunningNetwork } from '../../agent-network/running-network.js';
 import type { AgentNetworkStore } from '../../agent-network/stores/agent-network-store.js';
+import { connectionTo } from '../../agent-network/stores/connection.spec-helper.js';
 import { onEachWrite } from '../../agent-network/stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from '../../agent-network/stores/inmemory-network-store.js';
 import { chatEndpoint } from '../../chat/chat-endpoint.js';
@@ -187,6 +188,58 @@ describe('waitUntil', () => {
 
     letGo();
     expect(await response.text()).toContain('m4trix:run.completed');
+    await Promise.all(host.works);
+  });
+
+  test('is done only when a shared store knows how the run ended, after a failure too', async () => {
+    const host = createHost();
+    const inner = createInMemoryNetworkStore({ durable: true });
+    let isDown = false;
+    let tries = 0;
+    const store = connectionTo(inner, async (call, goOn) => {
+      if (call !== 'runs.close') return goOn();
+      tries++;
+      if (isDown) throw new Error('no connection');
+      return goOn();
+    });
+    const { network, letGo } = createNetwork({
+      store,
+      name: 'support',
+      lease: '1 second',
+      logger: { warn: vi.fn(), error: vi.fn() },
+    });
+    const handler = FetchEndpoint.from(network.expose(exposing()), { ...ids, ...host }).handler();
+    const answer = await handler(post());
+    isDown = true;
+    letGo();
+    expect(await answer.text()).toContain('m4trix:run.completed');
+    // It was tried as often as any event, and once more.
+    await vi.waitFor(() => expect(tries).toBeGreaterThan(4));
+    expect(host.isDone()).toBe(false);
+
+    isDown = false;
+    await Promise.all(host.works);
+    const { events } = await inner.readContext({ namespace: 'anonymous', contextId: 'c' });
+    expect(events.map(({ name }) => name)).toEqual(['ask', 'answer', 'm4trix:run.completed']);
+  });
+
+  test('is done after the lease at the latest: others end the run then', async () => {
+    const host = createHost();
+    const inner = createInMemoryNetworkStore({ durable: true });
+    const store = connectionTo(inner, async (call, goOn) => {
+      if (call === 'runs.close') throw new Error('no connection');
+      return goOn();
+    });
+    const { network, letGo } = createNetwork({
+      store,
+      name: 'support',
+      lease: '200 millis',
+      logger: { warn: vi.fn(), error: vi.fn() },
+    });
+    const handler = FetchEndpoint.from(network.expose(exposing()), { ...ids, ...host }).handler();
+    const answer = await handler(post());
+    letGo();
+    expect(await answer.text()).toContain('m4trix:run.completed');
     await Promise.all(host.works);
   });
 

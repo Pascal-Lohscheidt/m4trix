@@ -591,7 +591,17 @@ export function createInteractiveStream<
           Effect.forEach(runs, cancel, atOnce),
         );
       });
-      return yield* Effect.scoped(streaming).pipe(Effect.ensuring(endRuns));
+      /** What the store has to know of them is the work of this request, if that is all there is. */
+      const settleRuns = Effect.suspend(() =>
+        Effect.forEach(req.waitUntil ? runs : [], ({ run }) => run.awaitSettled, {
+          concurrency: 'unbounded',
+          discard: true,
+        }),
+      );
+      return yield* Effect.scoped(streaming).pipe(
+        Effect.ensuring(endRuns),
+        Effect.ensuring(settleRuns),
+      );
     });
 
     // An app has its own.

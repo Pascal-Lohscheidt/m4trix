@@ -361,11 +361,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
 
     /** Frees the place of a run whose run-end event will not be stored. */
     const leavePlace = (place: RunPlace): Effect.Effect<void> =>
-      Effect.tryPromise({ try: () => place.abandon(), catch: (error) => error }).pipe(
-        Effect.catch((error) =>
-          Effect.sync(() => logger.error('[m4trix] could not close a run:', error)),
-        ),
-      );
+      Effect.promise(() => place.abandon());
 
     /** Releases an ended run's state; remembers its outcome for late events. */
     const retireRun = (runId: string, run: RunRecord): Effect.Effect<void> =>
@@ -840,7 +836,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             if (isRefused(error)) return endRefused(error);
             leaveUnstored(envelope, error);
             onStored();
-            return leavePlace(place);
+            // Who waits for the event that ends the run does not wait for that.
+            return Effect.asVoid(Effect.forkDetach(leavePlace(place)));
           },
         });
       });
@@ -1480,10 +1477,14 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     const elsewhereOf = ({ runId, contextId }: RunMeta, { owner }: RunRecord): RunElsewhere =>
       network
         .getRunPlaces(store)
-        .elsewhere({ runId, contextId, ...metaOfPrincipal(owner?.principalId) }, () => shutDown);
+        .elsewhere(
+          { runId, contextId, ...metaOfPrincipal(owner?.principalId) },
+          { ownership: options.ownership, isStopped: () => shutDown },
+        );
 
     const trackRun = (meta: RunMeta, run: RunRecord): TrackedRun => {
       const awaitConcluded = Deferred.await(run.concluded);
+      const { place } = run;
       return {
         outcome: () => run.outcome,
         elsewhere: () => (run.isLost ? elsewhereOf(meta, run) : undefined),
@@ -1493,6 +1494,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         neverBegan: () => run.neverBegan,
         awaitEnd: Deferred.await(run.ended),
         awaitConcluded,
+        awaitSettled: Effect.promise(async () => place?.settled()).pipe(
+          Effect.timeoutOption(network.getLeaseMillis()),
+          Effect.asVoid,
+        ),
         cancel: (reason) =>
           Effect.flatMap(startEnding(meta, run, cancelled(reason)), (ending) =>
             ending ? Effect.as(awaitConcluded, true) : Effect.succeed(false),
@@ -1767,6 +1772,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           ended: () => Effect.runPromise(Deferred.await(run.ended)),
           onWaiting: (position) => tellWaiting(meta, run, start, position),
           steerer: run.steerer,
+          onLost: () => Effect.runFork(leaveRun(meta, run)),
         });
         register(meta.runId, run);
         return trackRun(meta, run);

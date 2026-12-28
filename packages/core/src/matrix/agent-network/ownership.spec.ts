@@ -1,0 +1,390 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FAKED } from './fake-clock.spec-helper.js';
+import { createOwnership, type NewRun } from './ownership.js';
+import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
+import type { RunLedger, RunRef } from './stores/run-ledger.js';
+
+const SECOND = 1_000;
+const key = { namespace: 'anonymous', contextId: 'c' };
+
+const newRun = (runId: string): NewRun => ({
+  key: { ...key, contextId: `context of ${runId}` },
+  runId,
+  slot: 'exclusive',
+  data: { start: { eventId: runId, name: 'go' } },
+});
+
+/** An ownership over a ledger in memory, whose members may be replaced. */
+function create({
+  durable = true,
+  leaseMs = 30 * SECOND,
+  wrap = () => ({}),
+}: {
+  readonly durable?: boolean;
+  readonly leaseMs?: number;
+  readonly wrap?: (ledger: RunLedger) => Partial<RunLedger>;
+} = {}) {
+  let ahead = 0;
+  const clock = { currentTimeMillisUnsafe: () => Date.now() + ahead };
+  const inner = createInMemoryNetworkStore({ durable, clock }).runs as RunLedger;
+  const heartbeat = vi.fn(inner.heartbeat);
+  const owned = vi.fn(inner.owned);
+  const release = vi.fn(inner.release);
+  const ledger: RunLedger = { ...inner, heartbeat, owned, release, ...wrap(inner) };
+  const logger = { error: vi.fn() };
+  const ownership = createOwnership({ ledger, group: () => 'network', leaseMs, logger });
+  const lost: string[] = [];
+  return {
+    inner,
+    ledger,
+    logger,
+    ownership,
+    heartbeat,
+    owned,
+    release,
+    lost,
+    open: async (runId: string): Promise<RunRef> =>
+      (await ownership.open(newRun(runId), () => void lost.push(runId))).run,
+    /** Somebody else takes over all there is, as if this process had been silent for a minute. */
+    takeOver: () => {
+      ahead += 60 * SECOND;
+      return inner.claim({ owner: 'other', leaseMs: 3_600 * SECOND, group: 'network', limit: 10 });
+    },
+  };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: [...FAKED] });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('the sign of life of a process', () => {
+  it('is given every two seconds while it has an open run, however many', async () => {
+    const { ownership, open, heartbeat } = create();
+    expect(vi.getTimerCount()).toBe(0);
+    const first = await open('a');
+    await vi.advanceTimersByTimeAsync(700);
+    const second = await open('b');
+    expect(heartbeat).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(10 * SECOND);
+    expect(heartbeat).toHaveBeenCalledTimes(5);
+    expect(heartbeat).toHaveBeenCalledWith({
+      owner: expect.any(String),
+      leaseMs: 30 * SECOND,
+    });
+
+    await ownership.close(first);
+    await vi.advanceTimersByTimeAsync(4 * SECOND);
+    expect(heartbeat.mock.calls.length).toBeGreaterThanOrEqual(7);
+    await ownership.close(second);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('comes in time for a short lease', async () => {
+    const { open, heartbeat } = create({ leaseMs: SECOND });
+    await open('a');
+    await vi.advanceTimersByTimeAsync(SECOND);
+    expect(heartbeat).toHaveBeenCalledTimes(5);
+  });
+
+  it('is nothing that a store of one process has to know', async () => {
+    const { ownership, open, heartbeat } = create({ durable: false });
+    const run = await open('a');
+    expect(vi.getTimerCount()).toBe(0);
+    expect(heartbeat).not.toHaveBeenCalled();
+    await ownership.close(run);
+  });
+
+  it('is tried again when it fails, which is logged once until one works', async () => {
+    let isDown = true;
+    const { open, logger } = create({
+      wrap: ({ heartbeat }) => ({
+        heartbeat: async (beat) => {
+          if (isDown) throw new Error('no connection');
+          return heartbeat(beat);
+        },
+      }),
+    });
+    await open('a');
+    await vi.advanceTimersByTimeAsync(10 * SECOND);
+    expect(logger.error.mock.calls).toEqual([
+      [
+        '[m4trix] the store did not take the sign of life of this process, trying again. After ' +
+          '30000ms without one, other processes take over its runs:',
+        expect.objectContaining({ message: 'no connection' }),
+      ],
+    ]);
+    isDown = false;
+    await vi.advanceTimersByTimeAsync(4 * SECOND);
+    isDown = true;
+    await vi.advanceTimersByTimeAsync(4 * SECOND);
+    expect(logger.error).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not wait for one that hangs for longer than a third of the lease', async () => {
+    const heartbeat = vi.fn<RunLedger['heartbeat']>(() => new Promise(() => {}));
+    const { open } = create({ wrap: () => ({ heartbeat }) });
+    await open('a');
+    await vi.advanceTimersByTimeAsync(11 * SECOND);
+    expect(heartbeat).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    expect(heartbeat).toHaveBeenCalledTimes(2);
+  });
+
+  it('goes on when the clock is set back', async () => {
+    const { open, heartbeat } = create();
+    await open('a');
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    vi.setSystemTime(Date.now() - 3_600 * SECOND);
+    await vi.advanceTimersByTimeAsync(4 * SECOND);
+    expect(heartbeat).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('a process that was silent for longer than its lease', () => {
+  it('learns which runs it has lost, and asks only then', async () => {
+    const { open, takeOver, owned, lost } = create();
+    await open('a');
+    await vi.advanceTimersByTimeAsync(10 * SECOND);
+    expect(owned).not.toHaveBeenCalled();
+
+    await takeOver();
+    await open('b');
+    await vi.advanceTimersByTimeAsync(4 * SECOND);
+    expect(lost).toEqual(['a']);
+    expect(owned).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps those that nobody has taken', async () => {
+    const { open, ownership, lost, owned } = create();
+    const run = await open('a');
+    vi.setSystemTime(Date.now() + 120 * SECOND);
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    expect(owned).toHaveBeenCalledTimes(1);
+    expect(lost).toEqual([]);
+    await ownership.close(run);
+  });
+
+  it('asks again when it got no answer', async () => {
+    let calls = 0;
+    const { open, takeOver, lost } = create({
+      wrap: ({ owned }) => ({
+        owned: async (owner) => {
+          if (++calls === 1) throw new Error('no connection');
+          return owned(owner);
+        },
+      }),
+    });
+    await open('a');
+    await takeOver();
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    expect(lost).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    expect(lost).toEqual(['a']);
+  });
+
+  it('does not take a run for lost that is closed or opened meanwhile', async () => {
+    const answers: Array<() => void> = [];
+    /** The store does what it is asked at once, and says so when the test wants it to. */
+    const late = async <A>(done: Promise<A>): Promise<A> => {
+      const answer = await done;
+      await new Promise<void>((resolve) => void answers.push(resolve));
+      return answer;
+    };
+    const { open, ownership, takeOver, lost } = create({
+      wrap: ({ owned, close }) => ({
+        owned: (owner) => late(owned(owner)),
+        close: (run, end) => late(close(run, end)),
+      }),
+    });
+    await open('gone');
+    await takeOver();
+    const closed = ownership.close(await open('closing'));
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    await open('later');
+    expect(answers).toHaveLength(2);
+    for (const answer of answers) answer();
+    await closed;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lost).toEqual(['gone']);
+  });
+});
+
+describe('something the store has to be told of a run that is over', () => {
+  it('is told again until it is taken', async () => {
+    const { ownership, open } = create();
+    const run = await open('a');
+    let calls = 0;
+    const end = async (): Promise<void> => {
+      if (++calls < 3) throw new Error('no connection');
+      await ownership.close(run);
+    };
+    await ownership.settle(run, end);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    expect(calls).toBe(2);
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    expect(calls).toBe(3);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await ownership.count()).toBe(0);
+  });
+
+  it('does not matter any more once somebody else has it', async () => {
+    const { ownership, open, takeOver } = create();
+    const run = await open('a');
+    await takeOver();
+    const end = vi.fn(() => ownership.close(run));
+    await ownership.settle(run, end);
+    await vi.advanceTimersByTimeAsync(10 * SECOND);
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not keep others waiting that the store would take', async () => {
+    const { ownership, open } = create();
+    const [bad, good] = [await open('bad'), await open('good')];
+    let isDown = true;
+    const fail = async (): Promise<void> => {
+      throw new Error('no');
+    };
+    await ownership.settle(bad, fail);
+    await ownership.settle(good, async () => {
+      if (isDown) return fail();
+      await ownership.close(good);
+    });
+    isDown = false;
+    await vi.advanceTimersByTimeAsync(6 * SECOND);
+    expect(await ownership.count()).toBe(1);
+  });
+
+  it('can be asked for at once', async () => {
+    const { ownership, open } = create();
+    const run = await open('a');
+    expect(await ownership.settleNow(run)).toBe(false);
+    let isDown = true;
+    await ownership.settle(run, async () => {
+      if (isDown) throw new Error('no connection');
+      await ownership.close(run);
+    });
+    expect(await ownership.settleNow(run)).toBe(false);
+    isDown = false;
+    expect(await Promise.all([ownership.settleNow(run), ownership.settleNow(run)])).toEqual([
+      true,
+      true,
+    ]);
+    expect(await ownership.settleNow(run)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('is tried once when nobody else is there to take the run', async () => {
+    const { ownership, open, logger } = create({ durable: false });
+    const end = vi.fn(async () => {
+      throw new Error('no');
+    });
+    await ownership.settle(await open('a'), end);
+    await vi.advanceTimersByTimeAsync(60 * SECOND);
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledWith(
+      '[m4trix] could not close run a:',
+      expect.objectContaining({ message: 'no' }),
+    );
+  });
+});
+
+describe('a stopped app', () => {
+  it('has nothing to say to the store when nothing of it is left', async () => {
+    const { ownership, open, release } = create();
+    await ownership.close(await open('a'));
+    await ownership.stop();
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('tries a last time, and leaves the rest to others at once', async () => {
+    const { ownership, open, inner } = create();
+    const [first, second] = [await open('a'), await open('b')];
+    let isDown = true;
+    await ownership.settle(first, async () => {
+      if (isDown) throw new Error('no connection');
+      await ownership.close(first);
+    });
+    isDown = false;
+    await ownership.stop();
+    expect(vi.getTimerCount()).toBe(0);
+
+    expect(await inner.get(first.key, 'a')).toMatchObject({ open: false });
+    expect(await inner.get(second.key, 'b')).toMatchObject({ open: true, abandoned: true });
+  });
+
+  it('gives each its last chance, whatever becomes of the others', async () => {
+    const { ownership, open, inner } = create();
+    const [bad, good] = [await open('bad'), await open('good')];
+    let isDown = true;
+    const fail = async (): Promise<void> => {
+      throw new Error('no');
+    };
+    await ownership.settle(bad, fail);
+    await ownership.settle(good, () => (isDown ? fail() : ownership.close(good)));
+    isDown = false;
+    await ownership.stop();
+    expect(await inner.get(good.key, 'good')).toMatchObject({ open: false });
+    expect(await ownership.claim(10)).toEqual([]);
+  });
+
+  it('does not fail when the store does', async () => {
+    const { ownership, open, logger } = create({
+      wrap: () => ({
+        release: async () => {
+          throw new Error('no connection');
+        },
+      }),
+    });
+    await open('a');
+    await ownership.stop();
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('a run of this process that nobody here knows of', () => {
+  it('is one whose opening was given up', async () => {
+    const { ownership, open, ledger, inner } = create();
+    const known = await open('known');
+    const { owner } = (await inner.get(known.key, 'known')) as { owner: string };
+    const stray = await ledger.open({ ...newRun('stray'), owner, leaseMs: 1, group: 'network' });
+    const other = await ledger.open({
+      ...newRun('x'),
+      owner: 'other',
+      leaseMs: 1,
+      group: 'network',
+    });
+
+    expect(ownership.isStray(stray.run)).toBe(true);
+    expect(ownership.isStray(other.run)).toBe(false);
+    expect(ownership.isStray((await inner.get(known.key, 'known')) as never)).toBe(false);
+    expect((await ownership.strays()).map(({ runId }) => runId)).toEqual(['stray']);
+  });
+
+  it('is not one that is being opened, until that is given up', async () => {
+    let isFirst = true;
+    const { ownership, inner } = create({
+      wrap: ({ open }) => ({
+        open: async (run) => {
+          const answer = await open(run);
+          if (isFirst) throw new Error('the answer was lost');
+          return answer;
+        },
+      }),
+    });
+    await expect(ownership.open(newRun('a'), () => {})).rejects.toThrow('the answer was lost');
+    const record = await inner.get(newRun('a').key, 'a');
+    expect(ownership.isStray(record as never)).toBe(false);
+    expect(await ownership.strays()).toEqual([]);
+    isFirst = false;
+
+    ownership.forget(newRun('a'));
+    expect(ownership.isStray(record as never)).toBe(true);
+  });
+});

@@ -154,6 +154,8 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     // (undocumented)
     getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
     getFoldCacheOptions(): FoldCacheOptions;
+    // @internal
+    getLeaseMillis(): number;
     getLogger(): Required<NetworkLogger>;
     // (undocumented)
     getMainChannel(): ConfiguredChannel | undefined;
@@ -248,6 +250,7 @@ export type AgentNetworkSetupOptions = {
     onAgentError?: AgentErrorPolicy;
     store?: AgentNetworkStore;
     name?: string;
+    lease?: Duration.Input;
     storeTimeout?: Duration.Input;
     logger?: NetworkLogger;
     transport?: EventTransport;

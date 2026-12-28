@@ -153,23 +153,12 @@ describe('when the store fails', () => {
     await talk.expectNothingLeft();
   });
 
-  test('at the end of a run, and its place cannot be given back either: that is logged', async () => {
+  test('at the end of a run, and its place cannot be given back either: who comes next tries again', async () => {
     const error = vi.fn();
-    const talk = createTalk({
-      setup: { logger: { warn: () => {}, error } },
-      beforeAppend: ({ name }) => {
-        if (name === RunLifecycleEvent.completed) throw down;
-      },
-    });
-    const places = talk.network.getRunPlaces();
+    const talk = createTalk({ setup: { logger: { warn: () => {}, error } } });
     const stuck = new Error('the ledger is down');
-    vi.spyOn(talk.network, 'getRunPlaces').mockReturnValue({
-      ...places,
-      claim: (request) => ({
-        ...places.claim(request),
-        abandon: () => Promise.reject(stuck),
-      }),
-    });
+    const { runs } = talk.store as Required<typeof talk.store>;
+    const close = vi.spyOn(runs, 'close').mockRejectedValue(stuck);
     const app = await talk.network.start();
     apps.push(app);
     const run = await app.start(say('1'), { contextId, runId: 'r1' });
@@ -177,9 +166,14 @@ describe('when the store fails', () => {
     expect(await run.outcome()).toMatchObject({ status: 'completed' });
     await vi.waitFor(() => expect(error).toHaveBeenCalledTimes(2));
     expect(error.mock.calls).toEqual([
-      ['[m4trix] could not store m4trix:run.completed of run r1:', down],
-      ['[m4trix] could not close a run:', stuck],
+      ['[m4trix] could not store m4trix:run.completed of run r1:', stuck],
+      ['[m4trix] could not close run r1:', stuck],
     ]);
+
+    close.mockRestore();
+    const next = await app.start(say('2'), { contextId, whenBusy: 'reject' });
+    expect(await next.outcome()).toMatchObject({ status: 'completed' });
+    await talk.expectNothingLeft();
   });
 
   test('at what the runtime says in the middle of a run: that is logged, and the run goes on', async () => {

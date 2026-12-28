@@ -1,9 +1,10 @@
 import { Effect } from 'effect';
 import type { NetworkLogger } from '../logger.js';
+import { createAbandonedRuns, interruptedEnd } from './abandoned-runs.js';
 import { isReport } from './child-ended.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { storeKeyOf } from './history.js';
-import { createOwnership, type Ownership } from './ownership.js';
+import { beatOf, createOwnership, type Ownership } from './ownership.js';
 import { type RunData, resultOf } from './run-data.js';
 import { ConversationBusyError, RunIdInUseError } from './run-errors.js';
 import type { RunInTree } from './run-records.js';
@@ -15,6 +16,7 @@ import type {
   AgentNetworkStoreKey,
   StoredEvent,
 } from './stores/agent-network-store.js';
+import { lateAnswerTo } from './stores/bounded-store.js';
 import {
   type OpenRunResult,
   RunFencedError,
@@ -58,14 +60,15 @@ export type PlaceRequest = {
   readonly onWaiting: (position: number) => void;
   /** For an event that steers. While that is on its way into another run, it is not its turn. */
   readonly steerer: Steerer | undefined;
+  /** Told when it turns out that another process has the run. */
+  readonly onLost: () => void;
 };
 
 /** What the ledger says when it is asked for a place, or who knows the answer without it. */
-export type PlaceAnswer = {
-  readonly status: OpenRunResult['status'];
-  /** That has the place. */
-  readonly run: { readonly runId: string };
-};
+export type PlaceAnswer =
+  | OpenRunResult
+  /** The run of this process that has the place. */
+  | { readonly status: 'busy'; readonly run: RunMeta };
 
 /**
  * The place of a run in its conversation: it is asked for before the run begins, and given back when
@@ -112,10 +115,13 @@ export type RunPlace = {
   readonly close: (end: StoredEvent) => Promise<void>;
   readonly passOn: () => void;
   /**
-   * Gives the place back without an event, whether the run has it or waits for it: when its end could
-   * not be stored, or nobody is left to end it.
+   * Gives the place back, whether the run has it or waits for it: when its end could not be stored, or
+   * nobody is left to end it. What other processes have to know of its end is tried again until the
+   * store takes it. Resolves after the first time, and never rejects.
    */
   readonly abandon: () => Promise<void>;
+  /** Resolves once the ledger has the end of the run, if others have to know of it. */
+  readonly settled: () => Promise<void>;
   /**
    * Whether the conversation of the run was deleted, and the run with it: for one that the ledger
    * refuses to write to. If not, another process has it.
@@ -151,7 +157,10 @@ export type RunPlaces = {
   /**
    * A run that is not in this process, or not any more, as an app knows it until that `isStopped`.
    */
-  readonly elsewhere: (run: RunMeta & Conversation, isStopped: () => boolean) => RunElsewhere;
+  readonly elsewhere: (
+    run: RunMeta & Conversation,
+    app: { readonly ownership?: Ownership | undefined; readonly isStopped: () => boolean },
+  ) => RunElsewhere;
   /** For tests: how many runs are open, and how many are in line. */
   readonly inspect: () => Promise<{ readonly open: number; readonly inLine: number }>;
 };
@@ -178,32 +187,33 @@ type Line = { readonly id: string; readonly entries: Entry[] };
 
 const idOf = (key: AgentNetworkStoreKey): string => JSON.stringify([key.namespace, key.contextId]);
 
-/** How long the ledger believes in this process without a sign of life. */
-const LEASE_MS = 30_000;
-
-/** How often a run asks whether one in another process is over: nobody tells it. */
-const ASK_AGAIN_MS = 2_000;
-
 type RunPlacesOptions = {
   readonly ledger: RunLedger;
+  /** How long the ledger believes in this process without a sign of life. */
+  readonly leaseMs: number;
   /** What has the events of the runs. */
   readonly store: AgentNetworkStore;
-  readonly logger: Pick<Required<NetworkLogger>, 'error'>;
+  readonly logger: Pick<Required<NetworkLogger>, 'error' | 'warn'>;
   /** What finds the runs of the network in this process. */
   readonly registry: RunRegistry;
+  /** All channels of the network. */
+  readonly channels: () => readonly string[];
   /** What tells the runs of the network from others in the ledger. Asked with the first run. */
   readonly group: () => string;
 };
 
 export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
-  const { ledger, store, registry, group, logger } = options;
+  const { ledger, leaseMs, store, registry, group, channels, logger } = options;
+  /** How often a run asks whether one in another process is over: nobody tells it. */
+  const askAgainMs = beatOf(leaseMs);
   const ownerships = new Set<Ownership>();
   const newOwnership = (): Ownership => {
-    const ownership = createOwnership({ ledger, group, leaseMs: LEASE_MS });
+    const ownership = createOwnership({ ledger, group, leaseMs, logger });
     ownerships.add(ownership);
     return ownership;
   };
   const ownershipOfNetwork = newOwnership();
+  const abandoned = createAbandonedRuns({ ownerships, channels, logger });
   const lines = new Map<string, Line>();
   const entries = new WeakMap<RunPlace, Entry>();
   /** The last turn that was given to somebody. */
@@ -401,6 +411,23 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     for (const { run } of before) Effect.runFork(run.cancel('interrupted'));
   };
 
+  /** Asks for the place with `ask`, and again when what is in its way is nobody's run any more. */
+  const askFor = async (
+    { request: { ownership = ownershipOfNetwork } }: Place,
+    ask: () => Promise<PlaceAnswer>,
+  ): Promise<PlaceAnswer> => {
+    let last: string | undefined;
+    for (;;) {
+      const answer = await ask();
+      const { status, run } = answer;
+      if (status !== 'busy' || !('open' in run && abandoned.has(run))) return answer;
+      // Somebody else may have ended it meanwhile: then the next answer says so.
+      const isEnded = await abandoned.end(run, ownership);
+      if (!isEnded && last === run.runId) return answer;
+      last = run.runId;
+    }
+  };
+
   /** Resolves with `true` once the run in line has its place, with `false` when it is over before. */
   const awaitTurn = async (entry: Entry, ask: () => Promise<PlaceAnswer>): Promise<boolean> => {
     const { place } = entry;
@@ -431,7 +458,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       }
       let inTheWay: string | undefined;
       if ((mayGoIn || (isFirst() && !leader)) && !steerer?.isMoving()) {
-        const { status, run } = await ask();
+        const { status, run } = await askFor(place, ask);
         if (status === 'opened') return true;
         if (status === 'duplicate') throw new RunIdInUseError(meta.runId);
         if (isOver()) return false;
@@ -445,7 +472,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       // It is said to wait when that one is: it may have its place in a moment, and this one with it.
       if (!leader || leader.isWaiting()) startWaiting(entry);
       const isElsewhere = inTheWay !== undefined && !isHere(inTheWay, place);
-      const timer = isElsewhere ? setTimeout(() => entry.wake(), ASK_AGAIN_MS) : undefined;
+      const timer = isElsewhere ? setTimeout(() => entry.wake(), askAgainMs) : undefined;
       await changed;
       clearTimeout(timer);
     }
@@ -472,6 +499,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     let isOpen = false;
     let isAbandoned = false;
     let isPending = true;
+    /** The event that ends it, as soon as there is one: no other one may be stored then. */
+    let endedWith: StoredEvent | undefined;
     let since: number | undefined;
     /** The event it starts with, until it takes its place. */
     let notTaken: Envelope | undefined = event;
@@ -483,16 +512,42 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       if (ref || !isUnanswered) return ref;
       const record = await ledger.get(key, runId);
       const isThis = (record?.data as RunData | undefined)?.start.eventId === data.start.eventId;
-      return isThis ? { key, runId, epoch: 1 } : undefined;
+      return ref ?? (isThis ? { key, runId, epoch: 1 } : undefined);
     };
 
     /** Closes the run where it may be open. It never was, when the ledger does not know it. */
-    const closeWith = async (end?: { readonly event: StoredEvent }): Promise<void> => {
+    const closeWith = async (event?: StoredEvent): Promise<void> => {
       if (!isOpen && !isUnanswered) return;
       ref = await findOpened();
-      if (ref) await ownership.close(ref, end && { ...end, result: resultOf(end.event) });
+      if (ref) await ownership.close(ref, event && { event, result: resultOf(event) });
+      else ownership.forget({ key, runId });
       isOpen = false;
       isUnanswered = false;
+    };
+
+    /** Closes it now, or as soon as the store takes that. */
+    const settle = (): Promise<void> => {
+      if (!isOpen && !isUnanswered) return Promise.resolve();
+      if (ledger.durable) {
+        endedWith ??= interruptedEnd(
+          { ...meta, principalId, parentRunId: parent?.meta.runId },
+          channels(),
+        );
+      }
+      // Without others that have to know, what counts is that the place is free.
+      return ownership.settle({ key, runId }, () =>
+        closeWith(ledger.durable ? endedWith : undefined),
+      );
+    };
+
+    /** The ledger says after all that it opened the run, when nobody waited for that any more. */
+    const learnLate = ({ status, run }: OpenRunResult): void => {
+      if (status !== 'opened' || ref) return;
+      ref = run;
+      if (isUnanswered) return;
+      // It is over here, and everybody was told that it never began.
+      isOpen = true;
+      void settle();
     };
 
     const place: Place = {
@@ -517,7 +572,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         try {
           if (!entry) {
             if (place.request.isOver()) return false;
-            const { status } = await ask();
+            const { status } = await askFor(place, ask);
             if (status === 'opened') return true;
             if (status === 'duplicate') throw new RunIdInUseError(runId);
             // Somebody else begins runs in the conversation that was made for this one.
@@ -539,26 +594,36 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         if (parent && above && !parentRef) throw new RunFencedError(parent.meta.runId);
         isUnanswered = true;
         try {
-          const answer = await ownership.open({
-            key,
-            runId,
-            ...(start && { start }),
-            slot: isCovered(place) ? 'shared' : slot,
-            ...(parentRef && { parent: parentRef }),
-            data,
-          });
+          const answer = await ownership.open(
+            {
+              key,
+              runId,
+              ...(start && { start }),
+              slot: isCovered(place) ? 'shared' : slot,
+              ...(parentRef && { parent: parentRef }),
+              data,
+            },
+            request.onLost,
+          );
           isUnanswered = false;
           isOpen = answer.status === 'opened';
           if (isOpen) ref = answer.run;
           return answer;
         } catch (error) {
+          lateAnswerTo(error)?.then(
+            (answer) => learnLate(answer as OpenRunResult),
+            () => {},
+          );
           // It had the place for a moment.
           goOnWith(key);
           throw error;
         }
       },
 
-      close: (end) => closeWith({ event: end }),
+      close: (end) => {
+        endedWith ??= end;
+        return closeWith(end);
+      },
       passOn: () => goOnWith(key),
 
       abandon: async () => {
@@ -567,14 +632,16 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         // One that was over before it asked for its place has nobody to leave the line for it.
         if (entry && notTaken) leave(entry);
         entry?.wake();
-        await closeWith();
+        await settle();
         goOnWith(key);
       },
 
+      settled: () => ownership.settled({ key, runId }),
       isDeleted: async () => (await ledger.get(key, runId)) === undefined,
       lose: () => {
         isOpen = false;
         isUnanswered = false;
+        ownership.forget({ key, runId });
         goOnWith(key);
       },
     };
@@ -600,9 +667,28 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         .flatMap(({ place }) => place.request.steerer ?? []);
     },
     areSteered: () => steerers > 0,
-    createOwnership: newOwnership,
-    elsewhere: (run, isStopped) =>
-      createRunElsewhere({ ledger, store, run, everyMillis: ASK_AGAIN_MS, logger, isStopped }),
+    createOwnership: () => {
+      const ownership = newOwnership();
+      return {
+        ...ownership,
+        stop: async () => {
+          await ownership.stop();
+          // What is left is for whoever finds it.
+          ownerships.delete(ownership);
+        },
+      };
+    },
+    elsewhere: (run, { ownership = ownershipOfNetwork, isStopped }) =>
+      createRunElsewhere({
+        ledger,
+        endAbandoned: async (record) =>
+          abandoned.has(record) && (await abandoned.end(record, ownership)),
+        store,
+        run,
+        everyMillis: askAgainMs,
+        logger,
+        isStopped,
+      }),
     inspect: async () => ({
       open: (await Promise.all([...ownerships].map(({ count }) => count()))).reduce(
         (sum, count) => sum + count,

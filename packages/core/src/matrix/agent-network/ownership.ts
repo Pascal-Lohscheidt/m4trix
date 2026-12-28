@@ -1,15 +1,54 @@
-import type { CloseRun, OpenRun, OpenRunResult, RunLedger, RunRef } from './stores/run-ledger.js';
+import { letGoOfTimer } from '../duration.js';
+import type { NetworkLogger } from '../logger.js';
+import {
+  type CloseRun,
+  isFencedError,
+  type OpenRun,
+  type OpenRunResult,
+  type RunLedger,
+  type RunRecord,
+  type RunRef,
+} from './stores/run-ledger.js';
 
 /** A run to open; whose it is, the ledger is told here. */
 export type NewRun = Omit<OpenRun, 'owner' | 'leaseMs' | 'group'>;
 
+type RunId = Pick<RunRef, 'key' | 'runId'>;
+
 /**
  * Those runs in the ledger that are of one started app, or of all requests that a network serves
  * without one: they belong together, and to nobody else, for as long as this process is there.
+ *
+ * With a durable ledger it says so again and again while it has a run (the heartbeat), and finds out
+ * what it has lost when it was silent for too long.
  */
 export type Ownership = {
-  readonly open: (run: NewRun) => Promise<OpenRunResult>;
+  /** `onLost` is called when another process has the run: this one was silent for too long. */
+  readonly open: (run: NewRun, onLost: () => void) => Promise<OpenRunResult>;
   readonly close: (run: RunRef, end?: CloseRun) => Promise<void>;
+  /** Knows nothing of the run any more, whatever the ledger has of it. */
+  readonly forget: (run: RunId) => void;
+  /**
+   * Has `end` close a run that is over: now, and again and again if that fails, until it works or
+   * the run is somebody else's. Resolves after the first time, whatever came of it.
+   */
+  readonly settle: (run: RunId, end: () => Promise<void>) => Promise<void>;
+  /** Whether a run is over here, and the ledger could not be told yet (see `settle`). */
+  readonly isOver: (run: RunId) => boolean;
+  /** Tries to tell it at once: `true` when that is done now. */
+  readonly settleNow: (run: RunId) => Promise<boolean>;
+  /** Resolves once nothing is left to do for the run, which may be never when the store is down. */
+  readonly settled: (run: RunId) => Promise<void>;
+  /** Takes over runs whose process is gone. They are to be settled. */
+  readonly claim: (limit: number) => Promise<readonly RunRecord[]>;
+  /**
+   * Whether an open run is of this process and nobody here knows of it: it was told of a run that it
+   * asked for too late, or never.
+   */
+  readonly isStray: (record: RunRecord) => boolean;
+  readonly strays: () => Promise<readonly RunRecord[]>;
+  /** Tries a last time what is still to do, and leaves the rest to other processes. */
+  readonly stop: () => Promise<void>;
   /** For tests: how many runs the ledger has of it. */
   readonly count: () => Promise<number>;
 };
@@ -18,19 +57,247 @@ type OwnershipOptions = {
   readonly ledger: RunLedger;
   /** The network, for the ledger. */
   readonly group: () => string;
+  /** How long the ledger believes in this process without a sign of life. */
   readonly leaseMs: number;
+  readonly logger: Pick<Required<NetworkLogger>, 'error'>;
 };
 
-export function createOwnership({ ledger, group, leaseMs }: OwnershipOptions): Ownership {
+/** What this process has to do with a run. */
+type Entry = {
+  /** How the ledger knows it, once it has said so. */
+  ref: RunRef | undefined;
+  onLost: () => void;
+  /** It is being closed: that the ledger has it no more says nothing then. */
+  isClosing: boolean;
+  /** What closes it, for one that is over here already. */
+  end: (() => Promise<void>) | undefined;
+  ending: Promise<boolean> | undefined;
+  hasFailed: boolean;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  /** Those who wait until nothing is left to do. */
+  readonly onGone: Array<() => void>;
+};
+
+/** How often this process looks at what it has with others, in milliseconds. */
+export const beatOf = (leaseMs: number): number => Math.min(2_000, leaseMs / 5);
+
+const idOf = ({ key, runId }: RunId): string => JSON.stringify([key.namespace, runId]);
+
+export function createOwnership(options: OwnershipOptions): Ownership {
+  const { ledger, group, leaseMs, logger } = options;
+  const every = beatOf(leaseMs);
   // Not before the first run: some hosts have no random values while they load a module.
   let id: string | undefined;
   const owner = (): string => {
     id ??= crypto.randomUUID();
     return id;
   };
+  const entries = new Map<string, Entry>();
+  let isStopped = false;
+
+  const entryOf = (run: RunId): Entry => {
+    const runId = idOf(run);
+    let entry = entries.get(runId);
+    if (!entry) {
+      entry = {
+        ref: undefined,
+        onLost: () => {},
+        isClosing: false,
+        end: undefined,
+        ending: undefined,
+        hasFailed: false,
+        timer: undefined,
+        onGone: [],
+      };
+      entries.set(runId, entry);
+    }
+    return entry;
+  };
+
+  const drop = (runId: string, entry: Entry | undefined = entries.get(runId)): void => {
+    if (!entry || entries.get(runId) !== entry) return;
+    entries.delete(runId);
+    clearTimeout(entry.timer);
+    for (const tell of entry.onGone) tell();
+  };
+  const forget = (run: RunId): void => drop(idOf(run));
+
+  /* ─── The heartbeat ─── */
+
+  /** When the last one was sent, and whether it is unanswered. */
+  let beatAt = Number.NEGATIVE_INFINITY;
+  let unanswered = 0;
+  let hasBeatFailed = false;
+  /** How often the lease had ended, as far as this process has done something about it. */
+  let lapses = 0;
+
+  /** Finds out which runs belong to another process by now. */
+  const findLost = async (): Promise<void> => {
+    const held = [...entries.values()].filter(({ ref }) => ref !== undefined);
+    const left = new Set(
+      (await ledger.owned(owner())).map((run) => JSON.stringify([idOf(run), run.epoch])),
+    );
+    for (const entry of held) {
+      const ref = entry.ref as RunRef;
+      const isHeld = entries.get(idOf(ref)) === entry && !entry.isClosing && !entry.end;
+      if (!isHeld || left.has(JSON.stringify([idOf(ref), ref.epoch]))) continue;
+      forget(ref);
+      entry.onLost();
+    }
+  };
+
+  /** Tries what is still to do for runs that are over, until something fails. */
+  const settleAll = async (): Promise<void> => {
+    for (const [runId, entry] of [...entries].filter(([, { end }]) => end)) {
+      if (await endNow(runId, entry)) continue;
+      // So that it is not always the same one that the others have to wait for.
+      if (entries.delete(runId)) entries.set(runId, entry);
+      return;
+    }
+  };
+
+  const beat = async (): Promise<void> => {
+    const now = Date.now();
+    const since = now - beatAt;
+    // Every run has its timer, and one heartbeat is enough for all. A clock may be set back.
+    if (since >= 0 && since < (unanswered > 0 ? leaseMs / 3 : every * 0.75)) return;
+    beatAt = now;
+    unanswered++;
+    try {
+      const answer = await ledger.heartbeat({ owner: owner(), leaseMs });
+      if (answer.lapses > lapses) {
+        await findLost();
+        lapses = answer.lapses;
+      }
+      hasBeatFailed = false;
+    } catch (error) {
+      if (!hasBeatFailed) {
+        logger.error(
+          '[m4trix] the store did not take the sign of life of this process, trying again. After ' +
+            `${leaseMs}ms without one, other processes take over its runs:`,
+          error,
+        );
+      }
+      hasBeatFailed = true;
+      return;
+    } finally {
+      unanswered--;
+    }
+    await settleAll();
+  };
+
+  /**
+   * Beats for as long as the run is there. Each run has a timer of its own, as on some hosts a timer
+   * lives no longer than the request that has set it. None keeps a process from its end.
+   */
+  const beatFor = (run: RunId, entry: Entry): void => {
+    if (!ledger.durable || isStopped || entry.timer !== undefined) return;
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined;
+      beatFor(run, entry);
+      beat();
+    }, every);
+    letGoOfTimer(entry.timer);
+  };
+
+  /* ─── Runs that are over ─── */
+
+  /** `true` when nothing is left to do for the run. */
+  const endNow = (runId: string, entry: Entry): Promise<boolean> => {
+    entry.ending ??= (async () => {
+      try {
+        await entry.end?.();
+      } catch (error) {
+        if (!isFencedError(error)) {
+          if (!entry.hasFailed) {
+            const { 1: name } = JSON.parse(runId);
+            logger.error(`[m4trix] could not close run ${name}:`, error);
+          }
+          entry.hasFailed = true;
+          return false;
+        }
+      } finally {
+        entry.ending = undefined;
+      }
+      drop(runId, entry);
+      return true;
+    })();
+    return entry.ending;
+  };
+
+  const strays = async (): Promise<readonly RunRecord[]> =>
+    id === undefined ? [] : (await ledger.owned(id)).filter(isStray);
+  const isStray = (record: RunRecord): boolean => record.owner === id && !entries.has(idOf(record));
+
   return {
-    open: (run) => ledger.open({ ...run, owner: owner(), leaseMs, group: group() }),
-    close: async (run, end) => void (await ledger.close(run, end)),
+    open: async (run, onLost) => {
+      const entry = entryOf(run);
+      const answer = await ledger.open({ ...run, owner: owner(), leaseMs, group: group() });
+      if (answer.status === 'opened') {
+        entry.ref = answer.run;
+        entry.onLost = onLost;
+        beatFor(run, entry);
+      } else if (!entry.ref && !entry.end) {
+        forget(run);
+      }
+      return answer;
+    },
+
+    close: async (run, end) => {
+      const entry = entries.get(idOf(run));
+      if (entry) entry.isClosing = true;
+      try {
+        await ledger.close(run, end);
+      } catch (error) {
+        if (isFencedError(error)) forget(run);
+        throw error;
+      }
+      forget(run);
+    },
+
+    forget,
+
+    settle: async (run, end) => {
+      const entry = entryOf(run);
+      entry.end = end;
+      if (!(await endNow(idOf(run), entry))) beatFor(run, entry);
+    },
+    isOver: (run) => entries.get(idOf(run))?.end !== undefined,
+    settleNow: async (run) => {
+      const entry = entries.get(idOf(run));
+      return entry?.end ? endNow(idOf(run), entry) : false;
+    },
+
+    settled: (run) => {
+      const entry = entries.get(idOf(run));
+      // Without others that have to know, nothing is tried again.
+      if (!entry || !ledger.durable) return Promise.resolve();
+      return new Promise((resolve) => void entry.onGone.push(resolve));
+    },
+
+    claim: async (limit) =>
+      isStopped ? [] : ledger.claim({ owner: owner(), leaseMs, group: group(), limit }),
+    isStray,
+    strays,
+
+    stop: async () => {
+      isStopped = true;
+      for (const { timer } of entries.values()) clearTimeout(timer);
+      await Promise.all(
+        [...entries].filter(([, { end }]) => end).map(([runId, entry]) => endNow(runId, entry)),
+      );
+      if (entries.size === 0) return;
+      try {
+        await ledger.release(owner());
+      } catch (error) {
+        logger.error(
+          '[m4trix] could not leave the runs of this process to others. They take them over after ' +
+            `${leaseMs}ms:`,
+          error,
+        );
+      }
+    },
+
     count: async () => (id === undefined ? 0 : (await ledger.owned(id)).length),
   };
 }
