@@ -20,7 +20,6 @@ const pkg = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) a
   peerDependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
   exports: Record<string, unknown>;
-  typesVersions?: unknown;
 };
 
 const builtins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
@@ -108,9 +107,8 @@ describe('package.json', () => {
       './testing': entry('dist/testing'),
       './package.json': './package.json',
     });
-    // For TypeScript that does not read `exports` (moduleResolution "node").
-    expect(pkg.typesVersions).toEqual({
-      '*': { chat: ['./dist/chat/index.d.ts'], testing: ['./dist/testing/index.d.ts'] },
-    });
+    // It helped TypeScript with moduleResolution "node" find ./chat and ./testing. That cannot find
+    // the types of effect 4, so it gave types full of `any`: an error at the import is better.
+    expect(pkg).not.toHaveProperty('typesVersions');
   });
 });

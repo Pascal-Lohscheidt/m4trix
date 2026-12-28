@@ -33,8 +33,24 @@ npm install ai @ai-sdk/anthropic
 | --- | --- |
 | Node.js | 20 or newer. A CommonJS project (`require`) needs 20.19 or 22.12: Effect 4 has ES modules only |
 | Other runtimes | Bun, Deno, Cloudflare Workers, Vercel Edge: core uses nothing of Node ([Deployment](../guides/deployment.md#edge--serverless)) |
-| TypeScript | 5.7 or newer. In `tsconfig.json`, `strict`, and `moduleResolution` set to `bundler` or `nodenext`: with the old `node` the types of Effect are not found |
+| TypeScript | 5.7 or newer, with the [settings below](#typescript-settings) |
 | Effect | 4.2.2 or newer. Coming from `effect@3`? See the [migration guide](../project/changelog-migrations.md) |
+
+### TypeScript settings
+
+```json title="tsconfig.json"
+{
+  "compilerOptions": {
+    "strict": true,
+    "module": "esnext",
+    "moduleResolution": "bundler"
+  }
+}
+```
+
+That is for code that a bundler, `tsx` or Bun runs. When Node.js runs what `tsc` writes, use `"module": "nodenext"` instead of both lines.
+
+**Do not use `"moduleResolution": "node"`** (or `"node10"`), which TypeScript 5 also takes when you only set `"module": "commonjs"`. It cannot find the types of Effect 4, and with `skipLibCheck` TypeScript does not say so: the payloads of your events are `any`, and mistakes in them compile.
 
 ## What to import
 

@@ -38,16 +38,6 @@
     },
     "./package.json": "./package.json"
   },
-  "typesVersions": {
-    "*": {
-      "chat": [
-        "./dist/chat/index.d.ts"
-      ],
-      "testing": [
-        "./dist/testing/index.d.ts"
-      ]
-    }
-  },
   "files": [
     "dist",
     "CHANGELOG.md"

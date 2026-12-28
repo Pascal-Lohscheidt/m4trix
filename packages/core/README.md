@@ -116,7 +116,7 @@ The response is a stream of server-sent events. Add `auth` before anyone else ca
 ## What it needs
 
 - **Node.js 20** or newer. A CommonJS project (`require`) needs 20.19 or 22.12. Core uses nothing of Node itself, so it also runs on Vercel Edge, Cloudflare Workers, Deno and Bun.
-- **TypeScript 5.7** or newer, with `strict`, and `moduleResolution` set to `bundler` or `nodenext`.
+- **TypeScript 5.7** or newer, with `"strict": true` and `"moduleResolution": "bundler"` (or `"nodenext"`, `"node16"`) in `tsconfig.json`. The old `"node"` cannot find the types of Effect 4, and with `skipLibCheck` it does not say so: the payloads of your events are `any`.
 - **`effect` 4.2.2** or newer, the only peer dependency: your code and m4trix share one copy. You need not know it to use m4trix.
 
 | Import | What |
