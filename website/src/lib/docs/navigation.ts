@@ -95,6 +95,7 @@ export const DOCS_TABS: DocsTab[] = [
         group: 'Project',
         pages: [
           'project/versioning-stability',
+          'project/whats-new',
           'project/changelog',
           'project/changelog-migrations',
           'project/security',
