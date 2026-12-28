@@ -35,6 +35,7 @@ const FAKED: NonNullable<Parameters<typeof vi.useFakeTimers>[0]>['toFake'] = [
 
 const start = AgentNetworkEvent.of('start', S.Struct({}));
 const progress = AgentNetworkEvent.of('progress', S.Struct({ step: S.Number }));
+const feed = defineProxyKind('feed');
 
 const main = ChannelName('main');
 const cancelled = { name: RunLifecycleEvent.cancelled, payload: { reason: 'requested' } };
@@ -63,7 +64,7 @@ function workingNetwork(options: AgentNetworkSetupOptions & { steps?: number } =
         }),
     )
       .subscribe(mainChannel)
-      .publishTo(createChannel('client').proxy(proxy.sse()));
+      .publishTo(createChannel('client').proxy(proxy.sse(), feed.onChannel()));
   }, setup);
   return { network, signals };
 }
@@ -245,7 +246,7 @@ describe('cancel(runId)', () => {
 
   test('a run waiting for a concurrency permit is cancelled without ever invoking its agent', async () => {
     const invoked: string[] = [];
-    const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
+    const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent, proxy }) => {
       registerAgent(
         Agent.of('capped')
           .listensTo([start])
@@ -255,7 +256,7 @@ describe('cancel(runId)', () => {
             await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
           }),
       ).subscribe(mainChannel);
-      createChannel('client');
+      createChannel('client').proxy(proxy.sse());
     });
     const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
     const readers = [reader(), reader()] as const;
@@ -592,8 +593,6 @@ describe('cancel(runId)', () => {
   }, 20_000);
 
   describe('custom proxies', () => {
-    const feed = defineProxyKind('feed');
-
     test('the stream a custom proxy wraps can cancel; a handle built by hand need not', async () => {
       const { network } = workingNetwork();
       const wrapped = network.expose(

@@ -615,8 +615,9 @@ describe('.concurrency(n) across the planes of a network', () => {
   }
 
   const networkOf = (agent: ReturnType<typeof cappedAgent>['agent']) =>
-    AgentNetwork.setup(({ mainChannel, createChannel, registerAgent, endsOn }) => {
-      registerAgent(agent).subscribe(mainChannel).publishTo(createChannel('client'));
+    AgentNetwork.setup(({ mainChannel, createChannel, registerAgent, endsOn, proxy }) => {
+      const client = createChannel('client').proxy(proxy.sse());
+      registerAgent(agent).subscribe(mainChannel).publishTo(client);
       endsOn(done);
     });
 

@@ -125,7 +125,8 @@ function createWorld(random: Random, { failures }: { readonly failures: number }
       await finished();
     });
   const network = AgentNetwork.setup(
-    ({ mainChannel, registerAgent }) => {
+    ({ mainChannel, registerAgent, proxy }) => {
+      mainChannel.proxy(proxy.sse());
       registerAgent(worker).subscribe(mainChannel).publishTo(mainChannel);
     },
     {

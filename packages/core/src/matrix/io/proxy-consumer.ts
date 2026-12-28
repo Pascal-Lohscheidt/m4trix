@@ -56,8 +56,7 @@ export type SseProxyConsumerOptions<
   TEvents extends TriggerEvents = TriggerEvents,
 > = {
   /**
-   * Whose events to stream. Default: the channel with `proxy.sse()`, of which there has to be one
-   * only; without any, the channel `client`, else the first.
+   * Whose events to stream: a channel with `.proxy(proxy.sse())`. Default: the only one that has it.
    */
   channel?: ChannelNameType | string;
   /**
@@ -272,6 +271,18 @@ export type BoundProxyPublisher = {
   publish(event: UnboundEvent | Envelope, target?: PublishTarget): Promise<boolean>;
 };
 
+/**
+ * Streams runs to clients as server-sent events. Goes into `network.expose(…)`, or into
+ * `app.expose(…)` of a started network, and what that returns into `FetchEndpoint.from` or
+ * `ExpressEndpoint.from`, which make a route of it.
+ *
+ * ```ts
+ * const api = network.expose(
+ *   registerSSEStream({ channel: 'client', auth, triggerEvents: [Question] }),
+ * );
+ * export const POST = FetchEndpoint.from(api).handler();
+ * ```
+ */
 export function registerSSEStream<
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
   const TEvents extends TriggerEvents = TriggerEvents,
@@ -339,11 +350,14 @@ export function resolveChannelsForProxyKind(
     );
   }
 
-  const client = channels.get('client' as ChannelNameType);
-  if (client) return [client.name];
-  const first = channels.values().next().value;
-  return first ? [first.name] : [];
+  // Never one that did not say so: clients would read what the agents tell each other.
+  throw new Error(`expose: no channel declares Proxy kind "${kind}"; ${howToDeclare(kind)}`);
 }
+
+const howToDeclare = (kind: string): string =>
+  kind === 'sse'
+    ? 'add .proxy(proxy.sse()) to the one that clients may read'
+    : `add .proxy(defineProxyKind("${kind}").onChannel()) to the one it is for`;
 
 function assertChannelHasProxyKind(
   network: AgentNetwork,
@@ -355,7 +369,9 @@ function assertChannelHasProxyKind(
     throw new Error(`expose: channel "${name}" does not exist`);
   }
   if (!channelHasProxy(channel, kind)) {
-    throw new Error(`expose: channel "${name}" does not declare Proxy kind "${kind}"`);
+    throw new Error(
+      `expose: channel "${name}" does not declare Proxy kind "${kind}"; ${howToDeclare(kind)}`,
+    );
   }
 }
 

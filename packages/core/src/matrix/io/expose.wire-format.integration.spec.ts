@@ -9,11 +9,11 @@ import { Agent } from '../agent.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import type { Envelope } from '../agent-network/event-plane.js';
+import { RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { ContextFold } from '../context/context-fold.js';
-import { RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
-import { FetchEndpoint } from './adapters/fetch-endpoint.js';
 import { InvalidEventError } from '../validation.js';
+import { FetchEndpoint } from './adapters/fetch-endpoint.js';
 import { defineProxyKind, registerSSEStream } from './proxy-consumer.js';
 import type { ExposedStream } from './types.js';
 
@@ -258,8 +258,8 @@ describe('inbound: server code publishes values, what arrives over a wire is the
       .initial((): ReadonlyArray<unknown> => [])
       .on(event, (all, { payload }) => [...all, payload]);
     const network = AgentNetwork.setup(
-      ({ mainChannel, registerAgent, endsOn }) => {
-        mainChannel.proxy(Inbound.onChannel());
+      ({ mainChannel, registerAgent, endsOn, proxy }) => {
+        mainChannel.proxy(Inbound.onChannel(), proxy.sse());
         registerAgent(
           Agent.of('event-listener')
             .listensTo([event])

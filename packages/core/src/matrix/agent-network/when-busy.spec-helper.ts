@@ -88,7 +88,8 @@ export function createTalk({
   /** The ids of the runs the tracer was told of. */
   const traced = { begun: [] as string[], ended: [] as string[] };
   const network = AgentNetwork.setup(
-    ({ mainChannel, registerAgent, endsOn: endOn }) => {
+    ({ mainChannel, registerAgent, endsOn: endOn, proxy }) => {
+      mainChannel.proxy(proxy.sse());
       for (const event of endsOn) endOn(event);
       for (const agent of [...(hasSpeaker ? [speaker] : []), ...agents]) {
         registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);

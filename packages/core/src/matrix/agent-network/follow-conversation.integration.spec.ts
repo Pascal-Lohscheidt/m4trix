@@ -44,7 +44,8 @@ async function start(
   store: AgentNetworkStore = createInMemoryNetworkStore(),
 ) {
   const network = AgentNetwork.setup(
-    ({ mainChannel, registerAgent }) => {
+    ({ mainChannel, registerAgent, proxy }) => {
+      mainChannel.proxy(proxy.sse());
       registerAgent(
         Agent.of('doer')
           .listensTo([Do])

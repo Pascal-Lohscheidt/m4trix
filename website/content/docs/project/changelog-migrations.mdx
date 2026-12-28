@@ -261,6 +261,8 @@ result = step.value;
 
 `network.expose(registerSSEStream({ … }))` and `ExpressEndpoint` stay as they are, unless you pass a `plane`: see the next step.
 
+**The channel needs a proxy.** `expose` throws when no channel has `.proxy(proxy.sse())`. Before, it streamed the channel `client`, or else `main`, also to clients that were never meant to read it.
+
 ### A network that keeps running
 
 `network.run()` and the `Scope` around it become `network.start()`:

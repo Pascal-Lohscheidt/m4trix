@@ -73,12 +73,30 @@ describe('proxy consumer', () => {
     );
   });
 
-  test('zero matching proxy channels falls back to client channel', () => {
+  test('no channel can be read from outside unless it says so', () => {
     const network = AgentNetwork.setup(({ createChannel }) => {
       createChannel('client');
     });
 
-    expect(resolveChannelsForProxyKind(network, 'sse')).toEqual(['client']);
+    expect(() => network.expose(registerSSEStream())).toThrow(
+      'expose: no channel declares Proxy kind "sse"; add .proxy(proxy.sse()) to the one that clients may read',
+    );
+    expect(() => network.expose(registerSSEStream({ channel: 'main' }))).toThrow(
+      'expose: channel "main" does not declare Proxy kind "sse"; add .proxy(proxy.sse()) to the one that clients may read',
+    );
+    expect(() => resolveChannelsForProxyKind(network, 'queue')).toThrow(
+      'expose: no channel declares Proxy kind "queue"; add .proxy(defineProxyKind("queue").onChannel()) to the one it is for',
+    );
+  });
+
+  test('expose says what it takes when it gets the bare options', () => {
+    const network = AgentNetwork.setup(({ createChannel, proxy }) => {
+      createChannel('client').proxy(proxy.sse());
+    });
+
+    expect(() => network.expose({ channel: 'client' } as never)).toThrow(
+      'expose takes what registerSSEStream({ … }) returns, or the register(…) of a proxy kind',
+    );
   });
 
   test('custom proxy kind matches only the declared custom kind', () => {

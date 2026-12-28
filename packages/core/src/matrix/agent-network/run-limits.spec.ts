@@ -17,8 +17,8 @@ import {
   type RunLimitName,
   type RunLimitOptions,
 } from './run-lifecycle.js';
-import type { NetworkStartOptions } from './running-network.js';
 import type { StartRunOptions } from './run-options.js';
+import type { NetworkStartOptions } from './running-network.js';
 
 const start = AgentNetworkEvent.of('start', S.Struct({}));
 const note = AgentNetworkEvent.of('note', S.Struct({ from: S.String }));
@@ -496,7 +496,9 @@ describe('run limits', () => {
       ]) {
         expect(() => AgentNetwork.setup(() => {}, options)).toThrow(/must be/);
       }
-      const network = AgentNetwork.setup(() => {});
+      const network = AgentNetwork.setup(({ mainChannel, proxy }) => {
+        mainChannel.proxy(proxy.sse());
+      });
       expect(() => network.expose(registerSSEStream({ maxEvents: 0.5 }))).toThrow(/maxEvents/);
     });
   });
