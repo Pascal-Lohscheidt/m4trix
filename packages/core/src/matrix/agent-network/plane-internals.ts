@@ -7,6 +7,7 @@ import type { NetworkMetricHandler } from '../metrics.js';
 import type { Principal } from '../principal.js';
 import type { NetworkTracer, RunTraceScope } from '../tracing/network-tracer.js';
 import type { ReportDetails, UsageReport } from '../usage.js';
+import type { FoundBy } from './abandoned-runs.js';
 import type { AnyAgent } from './agent-network.js';
 import type { Askers } from './askers.js';
 import type { AttachedAgent } from './attached-agent.js';
@@ -115,10 +116,10 @@ export type PlaneInternals = {
     settings: RunSettings,
   ) => Effect.Effect<boolean, ConversationBusyError>;
   /**
-   * From now on an event from outside that names a run nobody has claimed begins it with `begin`;
+   * From now on an event from outside that names a run nobody has claimed begins it with `starter`;
    * without one it is only published.
    */
-  readonly beginRunsWith: (begin: BeginRun | undefined) => void;
+  readonly beginRunsWith: (starter: RunBeginner | undefined) => void;
   /** Carries the plane's channel events and replies (see `EventTransport`). */
   readonly transport: EventTransport;
   readonly stats: () => EventPlaneStats;
@@ -137,6 +138,8 @@ export type PlaneInternals = {
    * before this process did.
    */
   readonly hasLedger: boolean;
+  /** Whether the store still has the run, which it had. */
+  readonly isStored: (run: RunMeta & Conversation) => Promise<boolean>;
   /** A run that is not in this process, as the store has it. */
   readonly elsewhere: (
     run: RunMeta & Conversation & { readonly takenId?: string | undefined },
@@ -226,6 +229,8 @@ export type RunSettings = {
   readonly isAlone?: boolean;
   /** Its id was made for it, so no other run has it. */
   readonly isIdMade?: boolean;
+  /** As the ledger keeps it (see `ledgerKeyOf`). When there is such a run, the event has been taken. */
+  readonly idempotencyKey?: string;
   /** For one that begins with the end of a run that an agent began. */
   readonly begun?: BegunRun;
 };
@@ -241,6 +246,9 @@ export type BeginRun = (
   publish: Effect.Effect<boolean>,
   settings: RunSettings,
 ) => Effect.Effect<boolean, ConversationBusyError>;
+
+/** @internal What begins the runs of a plane. */
+export type RunBeginner = FoundBy & { readonly begin: BeginRun };
 
 /** @internal What a plane knows about a run (see `inspectRun`). */
 export type RunInfo = {

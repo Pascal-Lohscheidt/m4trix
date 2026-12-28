@@ -48,6 +48,11 @@ export type BegunRun = {
   readonly trace: Pick<NetworkRunStart, 'parent' | 'detachedFrom'>;
   /** Of a detached one. */
   readonly origin?: DetachedOrigin;
+  /**
+   * For the report of a detached one: rejects with `ConversationDeletedError` when there is no
+   * conversation to report to any more. Called before the store is told of the report.
+   */
+  readonly assertWanted?: () => Promise<void>;
   readonly onConcluded?: () => void;
   readonly onDelivered?: () => void;
 };

@@ -28,6 +28,14 @@ export function abandonedEnd(
   return { name, meta: stamped, payload, channels };
 }
 
+/** The plane whose run, or whose reader, has found one that nobody works on. */
+export type FoundBy = {
+  /** Its agents are there until `work` is done, unless the app stops. */
+  readonly stayFor: (work: Promise<unknown>) => void;
+  /** Called for each run that was taken over, once the ledger has its end. */
+  readonly onEnded: (run: RunRecord) => void;
+};
+
 /** How many trees of runs are taken over at once. */
 const AT_ONCE = 10;
 
@@ -41,7 +49,11 @@ export type AbandonedRuns = {
    * `false` when none was ended: somebody works on it, or another process was faster, or the store
    * failed.
    */
-  readonly end: (record: RunRecord, ownership: Ownership) => Promise<boolean>;
+  readonly end: (
+    record: RunRecord,
+    ownership: Ownership,
+    foundBy: FoundBy | undefined,
+  ) => Promise<boolean>;
   /** Whether nobody works on it, as far as this process can say. */
   readonly has: (record: RunRecord) => boolean;
 };
@@ -56,7 +68,11 @@ export function createAbandonedRuns(options: {
   const ownerOf = (record: RunRecord): Ownership | undefined =>
     [...ownerships].find((ownership) => ownership.isStray(record) || ownership.isOver(record));
 
-  const endAll = async (records: readonly RunRecord[], ownership: Ownership): Promise<void> => {
+  const endAll = async (
+    records: readonly RunRecord[],
+    ownership: Ownership,
+    onEnded: FoundBy['onEnded'] = () => {},
+  ): Promise<void> => {
     const ids = new Set(records.map(({ runId }) => runId));
     for (const { runId, parentRunId, data } of records) {
       // Those begun in another one go with it.
@@ -75,15 +91,23 @@ export function createAbandonedRuns(options: {
       // There was no run when another one has its event.
       const isRun = takerIdOf(record.data) === undefined;
       const end = isRun ? { event, result: resultOf(event) } : undefined;
-      await ownership.settle(record, () => ownership.close(record, end));
+      await ownership.settle(record, async () => {
+        await ownership.close(record, end);
+        if (isRun) onEnded(record);
+      });
     }
   };
 
-  const endNow = async (record: RunRecord, ownership: Ownership): Promise<boolean> => {
+  const endNow = async (
+    record: RunRecord,
+    ownership: Ownership,
+    foundBy: FoundBy | undefined,
+  ): Promise<boolean> => {
     const owner = ownerOf(record);
     if (owner?.isOver(record)) return owner.settleNow(record);
     const records = owner ? await owner.strays() : await ownership.claim(AT_ONCE);
-    await endAll(records, owner ?? ownership);
+    // What became of a run of its own this process has said already.
+    await endAll(records, owner ?? ownership, owner ? undefined : foundBy?.onEnded);
     return records.length > 0;
   };
 
@@ -91,8 +115,9 @@ export function createAbandonedRuns(options: {
   let hasFailed = false;
   return {
     has: (record) => record.open && (record.abandoned || ownerOf(record) !== undefined),
-    end: (record, ownership) => {
-      ending ??= endNow(record, ownership)
+    end: (record, ownership, foundBy) => {
+      if (ending) return ending;
+      ending = endNow(record, ownership, foundBy)
         .then(
           (hasEnded) => {
             hasFailed = false;
@@ -109,6 +134,7 @@ export function createAbandonedRuns(options: {
         .finally(() => {
           ending = undefined;
         });
+      foundBy?.stayFor(ending);
       return ending;
     },
   };

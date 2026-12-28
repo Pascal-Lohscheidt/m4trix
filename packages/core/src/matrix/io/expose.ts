@@ -686,6 +686,8 @@ export function createInteractiveStream<
       return yield* Effect.scoped(streaming).pipe(
         Effect.ensuring(endRuns),
         Effect.ensuring(settleRuns),
+        // It may have found runs of a process that is gone, and tells of their end.
+        Effect.ensuring(app ? Effect.void : starter.awaitIdle),
       );
     });
 

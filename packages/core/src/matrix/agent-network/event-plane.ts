@@ -31,6 +31,7 @@ import {
   type UsageReport,
 } from '../usage.js';
 import type { InvalidEventError } from '../validation.js';
+import type { FoundBy } from './abandoned-runs.js';
 import { handleEntry } from './agent-invocation.js';
 import type { AgentNetwork } from './agent-network.js';
 import type { AgentNetworkEventDef, EventMeta } from './agent-network-event.js';
@@ -61,9 +62,9 @@ import {
 import { closeMailboxes, createMailboxes, ensureOutbox, type MailboxEntry } from './mailboxes.js';
 import type { Ownership } from './ownership.js';
 import {
-  type BeginRun,
   internalsOf,
   type PlaneInternals,
+  type RunBeginner,
   type RunSettings,
   setPlaneInternals,
   type TrackedRun,
@@ -72,6 +73,7 @@ import { type AskTimeoutError, awaitReplyWithin } from './replies.js';
 import { runDataOf } from './run-data.js';
 import {
   ConversationBusyError,
+  ConversationDeletedError,
   DuplicateRunError,
   type EarlierRun,
   NetworkStoppedError,
@@ -326,7 +328,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     /** See `closeToNewRuns`. */
     let closedToNewRuns = false;
     /** See `beginRunsWith`. */
-    let beginRun: BeginRun | undefined;
+    let starter: RunBeginner | undefined;
 
     /** Puts a run into the network's registry once its owner and conversation are known. */
     const register = (runId: string, run: RunRecord, idempotencyKey?: string): void => {
@@ -639,9 +641,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
 
     /** True for a write that the store refused, as the run is not this process's any more. */
     const isRefused = ({ cause }: NetworkStoreError): boolean => isFencedError(cause);
-    /** For an event that steers: another run has it already, so this one must not. */
-    const isKnownBefore = ({ cause }: NetworkStoreError): boolean => isNameTaken(cause);
-    const isFinal = (error: NetworkStoreError): boolean => isRefused(error) || isKnownBefore(error);
+    /** For an event that steers: another run has it already, or no run is to have it any more. */
+    const isUnwanted = ({ cause }: NetworkStoreError): boolean => isOver(cause);
+    const isFinal = (error: NetworkStoreError): boolean => isRefused(error) || isUnwanted(error);
 
     /**
      * Has `write` tell the store of an event, and tries that again when it fails
@@ -955,6 +957,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         const goingOn = place.busyWith();
         // It goes to a run that has its time to drain, or to none: no other one begins.
         if (!goingOn && closedToNewRuns && place.isReport) throw new NetworkStoppedError();
+        if (!goingOn) await run.begunAs?.assertWanted?.();
         const answer = goingOn ? { status: 'busy' as const, run: goingOn } : await askStore();
         if (answer.status === 'busy') {
           run.waiting ??= Deferred.makeUnsafe();
@@ -1013,6 +1016,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       }
       if (error instanceof NetworkStoppedError) {
         return endRun({ runId, contextId }, cancelled('shutdown'));
+      }
+      if (error instanceof ConversationDeletedError) {
+        return endRun({ runId, contextId }, cancelled('deleted'));
       }
       if (error instanceof DuplicateRunError) return becomeEarlier(runId, run, error.earlier);
       const cause =
@@ -1166,11 +1172,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           );
           return Effect.succeed(false);
         }
-        if (!beginRun) return publishTo(requested, published, outside);
+        if (!starter) return publishTo(requested, published, outside);
         const targets = acceptingChannels(requested, published);
         if (targets.length === 0 && requested.length > 0) return Effect.succeed(false);
         const envelope = stampEnvelope(published, now);
-        return beginRun(envelope, targets, publishTo(targets, envelope, outside), settings);
+        return starter.begin(envelope, targets, publishTo(targets, envelope, outside), settings);
       });
 
     /** Publishes `envelope` in `run`, unless that is over. */
@@ -1285,7 +1291,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           Effect.matchEffect({
             onSuccess: () => deliver,
             onFailure: (error) => {
-              if (isKnownBefore(error)) return Effect.succeed(false);
+              if (isUnwanted(error)) return Effect.succeed(false);
               if (isRefused(error)) return Effect.as(leaveRun(envelope.meta, run), false);
               return Effect.map(endRun(envelope.meta, storeErrorOutcome(error)), (hasFailed) => {
                 if (!hasFailed) logUnstored(envelope, error);
@@ -1383,7 +1389,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       const active = [...runs.active()];
       for (const run of active) dropUnstored(run);
       // Where agents run, who started them still ends their runs.
-      if (!beginRun) releaseRuns();
+      if (!starter) releaseRuns();
       const queues = [...subscriberQueues];
       const outboxes = active.flatMap((run) => (run.outbox ? [run.outbox] : []));
       return Effect.all(
@@ -1513,10 +1519,15 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       return Effect.suspend(() => endAndWait(meta, runs.record(meta.runId), outcome));
     }
 
+    /** What it does when one of its runs finds one whose process is gone. */
+    const foundBy: FoundBy = {
+      stayFor: (work) => starter?.stayFor(work),
+      onEnded: (record) => starter?.onEnded(record),
+    };
     const elsewhereOf: PlaneInternals['elsewhere'] = (run) =>
-      network
-        .getRunPlaces(store)
-        .elsewhere(run, { ownership: options.ownership, isStopped: () => shutDown });
+      network.getRunPlaces(store).elsewhere(run, {
+        ...{ ownership: options.ownership, plane: foundBy, isStopped: () => shutDown },
+      });
 
     const trackRun = (meta: RunMeta, run: RunRecord): TrackedRun => {
       const awaitConcluded = Deferred.await(run.concluded);
@@ -1778,13 +1789,14 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         run.until = until;
         if (claim.policy === 'steer') {
           const here = ownedMeta(meta);
-          /** Why it can neither steer nor begin a run any more, as another run has it. */
-          let refusal: DuplicateRunError | RunIdInUseError | undefined;
+          /** Why it can neither steer nor begin a run any more. */
+          let refusal: OverError | undefined;
           const storeIn: Steerer['storeIn'] = async (taker, stored) => {
             try {
+              await begun?.assertWanted?.();
               await taker.takeFrom(run.place as RunPlace, stored);
             } catch (error) {
-              if (isNameTaken(error)) refusal = error;
+              if (isOver(error)) refusal = error;
               throw error;
             }
           };
@@ -1823,8 +1835,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             limits: run.limits,
             timeouts,
             begunBy: begun?.trace.parent,
+            origin: begun?.origin,
           }),
           ownership: options.ownership,
+          plane: foundBy,
           policy: claim.policy,
           isAlone: claim.isAlone,
           isIdGiven: claim.isIdGiven,
@@ -1841,8 +1855,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         return trackRun(meta, run);
       },
       publishOutside: publish,
-      beginRunsWith: (begin) => {
-        beginRun = begin;
+      beginRunsWith: (beginner) => {
+        starter = beginner;
       },
       transport,
       logger,
@@ -1867,6 +1881,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       },
       reportSkip: createSkipReporter(logger, metric),
       hasLedger: store.runs !== undefined,
+      isStored: async ({ runId, ...conversation }) => {
+        const key = storeKeyOf(conversation);
+        if (store.runs) return (await store.runs.get(key, runId)) !== undefined;
+        return (await store.readRun(key, runId)).length > 0;
+      },
       elsewhere: elsewhereOf,
       findStarted: (...start) => network.getRunPlaces(store).findStarted(...start),
       forgetUnbegun: (runId) => {
@@ -1913,6 +1932,11 @@ const metaOfPrincipal = (principalId: string | undefined): { readonly principalI
   principalId === undefined ? {} : { principalId };
 
 /** Why there is no such run: another one has its `idempotencyKey` or its id. */
+/** Why nothing becomes of an event that has steered no run, and has begun none. */
+type OverError = DuplicateRunError | RunIdInUseError | ConversationDeletedError;
+const isOver = (error: unknown): error is OverError =>
+  isNameTaken(error) || error instanceof ConversationDeletedError;
+
 const isNameTaken = (error: unknown): error is DuplicateRunError | RunIdInUseError =>
   error instanceof DuplicateRunError || error instanceof RunIdInUseError;
 
@@ -2013,7 +2037,7 @@ export const startAgents = (
       internals.attach(attached);
       yield* Effect.addFinalizer(() => Effect.sync(() => internals.detach(attached)));
     }
-    internals.beginRunsWith(starter.begin);
+    internals.beginRunsWith(starter);
     yield* Effect.addFinalizer(() => Effect.sync(() => internals.beginRunsWith(undefined)));
     // Stopping the agents drops the runs' outboxes: emits still queued will not be stored.
     yield* Effect.addFinalizer(() => Effect.sync(internals.releaseRuns));

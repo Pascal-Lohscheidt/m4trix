@@ -7,6 +7,7 @@ import { endedPayload } from './child-ended.js';
 import type { Beginner, BegunRun, Link } from './child-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { BeginRun, PlaneInternals } from './plane-internals.js';
+import { ConversationDeletedError } from './run-errors.js';
 import { type ChildStartedPayload, RunLifecycleEvent, type RunOutcome } from './run-lifecycle.js';
 import type { CheckedRun } from './run-starter.js';
 
@@ -95,6 +96,16 @@ const describe = (
   ...(tool && { toolCallId: tool.toolCallId }),
 });
 
+/** A detached run that is over. */
+export type EndedRun = {
+  readonly meta: RunMeta;
+  /** The name of the event it began with. */
+  readonly event: string;
+  readonly principal: Principal | undefined;
+  readonly outcome: RunOutcome;
+  readonly answer: Envelope | undefined;
+};
+
 /**
  * Tells the conversation a detached run was begun in that it is over, when an agent listens to that.
  * Succeeds once one has it, or none ever will.
@@ -106,14 +117,7 @@ export function reportEnd(
     readonly begin: BeginRun;
   },
   origin: DetachedOrigin,
-  ended: {
-    readonly meta: RunMeta;
-    /** The name of the event it began with. */
-    readonly event: string;
-    readonly principal: Principal | undefined;
-    readonly outcome: RunOutcome;
-    readonly answer: Envelope | undefined;
-  },
+  ended: EndedRun,
 ): Effect.Effect<void> {
   const { network, internals, begin } = own;
   const { meta, principal, outcome, answer } = ended;
@@ -124,35 +128,48 @@ export function reportEnd(
   const tasks = named(origin.tasks);
   const channels = [...known.values(), ...tasks];
   const about = describe(meta, ended.event, origin);
+  // Made of what it is about, so that there is one report, whoever tells it.
+  const id = `ended:${meta.runId}`;
   const report: Envelope = {
     name: RunLifecycleEvent.childEnded,
     meta: {
       runId: crypto.randomUUID(),
       contextId: origin.contextId,
       ...(principal && { principalId: principal.id }),
-      // Made of what it is about, so that there is one, whoever tells it.
-      eventId: `ended:${meta.runId}`,
+      eventId: id,
       causationId: origin.startedId,
       // An agent that begins the next run whenever one is over gets no deeper.
       depth: origin.depth,
     },
     payload: endedPayload(about, outcome, answer, internals.payloads),
   };
+  /** The conversation was deleted: nothing is missing there. */
+  let isGone = false;
   const begun: BegunRun = {
     publishesTo: named(origin.publishesTo),
     tasks,
     introduced: Effect.void,
     trace: {},
+    assertWanted: async () => {
+      const { runId, contextId } = origin;
+      const begunIn = { runId, contextId, principalId: principal?.id };
+      // If the store does not say, it will when it is to keep the report.
+      isGone = !(await internals.isStored(begunIn).catch(() => true));
+      if (isGone) throw new ConversationDeletedError(contextId);
+    },
   };
   return begin(
     report,
     namesOf(channels),
     internals.publishFromRun(channels, report, () => {}),
-    { ...(principal && { principal }), whenBusy: 'steer', isIdMade: true, begun },
+    {
+      ...(principal && { principal }),
+      ...{ whenBusy: 'steer', isIdMade: true, idempotencyKey: id, begun },
+    },
   ).pipe(
     Effect.orDie,
     Effect.flatMap((isTold) =>
-      isTold
+      isTold || isGone
         ? Effect.void
         : Effect.sync(() =>
             internals.logger.warn(

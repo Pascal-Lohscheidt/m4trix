@@ -54,6 +54,19 @@ export class DuplicateRunError extends Error {
 }
 
 /**
+ * @internal What happened in a conversation was to be told there, and that was deleted meanwhile. It
+ * must not come back by this.
+ */
+export class ConversationDeletedError extends Error {
+  readonly _tag = 'ConversationDeletedError' as const;
+
+  constructor(readonly contextId: string) {
+    super(`The conversation ${JSON.stringify(contextId)} was deleted`);
+    this.name = 'ConversationDeletedError';
+  }
+}
+
+/**
  * A run was to start in a conversation in which another one is going on, and `whenBusy` says that it
  * must not (`'reject'`), or too many wait there already. Or it would have waited for ever: for a run
  * that itself waits for one it was begun in. The message says which. Nothing was started.

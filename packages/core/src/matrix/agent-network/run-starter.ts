@@ -8,7 +8,7 @@ import type { Askers } from './askers.js';
 import { type ChannelName, type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
 import { isReport } from './child-ended.js';
 import type { BegunRun } from './child-runs.js';
-import { reportEnd } from './detached-runs.js';
+import { type DetachedOrigin, type EndedRun, reportEnd } from './detached-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import { logFailure } from './failure-log.js';
@@ -20,14 +20,22 @@ import {
   type BeginRun,
   claimRun,
   internalsOf,
+  type RunBeginner,
   type TrackedRun,
 } from './plane-internals.js';
 import { type AwaitedEvents, awaitedNames } from './replies.js';
 import { type AwaitedRun, findStoredAnswer, findTaker } from './run-answers.js';
 import type { UnboundEvent } from './run-control.js';
-import { ConversationBusyError, NoListenerError, RunIdInUseError } from './run-errors.js';
+import type { RunData } from './run-data.js';
+import {
+  ConversationBusyError,
+  DuplicateRunError,
+  NoListenerError,
+  RunIdInUseError,
+} from './run-errors.js';
 import { createHandleReader, createRunHandle, handledRun, outcomeOf } from './run-handle.js';
 import {
+  abandonedOutcome,
   isReservedEventName,
   outcomeError,
   outcomeTraceStatus,
@@ -136,7 +144,7 @@ export type ClaimedRun = AwaitedRun & {
  * Starts the runs of a plane, all of them: those of the app, of requests, of events published from
  * outside, and those its agents begin. Each is checked, claimed and carried out in the same way.
  */
-export type RunStarter = {
+export type RunStarter = RunBeginner & {
   /** Throws for anything it cannot start a run with. */
   readonly check: (request: StartRequest) => CheckedRun;
   /**
@@ -145,8 +153,6 @@ export type RunStarter = {
    * from here on; whether it gets there is known later (`TrackedRun.accepted`).
    */
   readonly claim: (checked: CheckedRun, begun?: BegunRun) => ClaimedRun;
-  /** Begins a run with an event from outside. */
-  readonly begin: BeginRun;
   /** Runs `effect` until it is done or the agents of the plane are stopped. */
   readonly fork: (effect: Effect.Effect<void>) => void;
   /** Succeeds once nothing it was given to run is going on. */
@@ -414,13 +420,10 @@ export const createRunStarter = (own: {
         for (const stopListening of listening) stopListening();
         const { origin } = begun ?? {};
         // One that was refused is no run, and of one that was lost the process that has it tells.
-        if (origin && !isLost && Exit.isSuccess(yield* Effect.exit(run.accepted))) {
-          // On its own: what goes on there may take long.
-          fork(
-            reportEnd({ network, internals: internalsOf(plane), begin }, origin, {
-              ...{ meta, principal, event: event.name, outcome: ended, answer },
-            }),
-          );
+        const isRun = !isLost && Exit.isSuccess(yield* Effect.exit(run.accepted));
+        const isDeleted = ended.status === 'cancelled' && ended.payload.reason === 'deleted';
+        if (origin && isRun && !isDeleted) {
+          report(origin, { meta, principal, event: event.name, outcome: ended, answer });
         }
         if (run.neverBegan()) return;
         yield* traceStart;
@@ -474,12 +477,30 @@ export const createRunStarter = (own: {
       runFork(FiberSet.run(running, effect));
     };
 
+    /** On its own: what goes on there may take long. */
+    const report = (origin: DetachedOrigin, ended: EndedRun): void =>
+      fork(reportEnd({ network, internals: internalsOf(plane), begin }, origin, ended));
+
+    const onEnded: RunStarter['onEnded'] = ({ key, runId, data }) => {
+      const { origin, start, principalId } = data as RunData;
+      if (!origin) return;
+      report(origin, {
+        meta: { runId, contextId: key.contextId },
+        event: start.name,
+        // All that the record says of them.
+        principal: principalId === undefined ? undefined : { id: principalId },
+        outcome: abandonedOutcome(),
+        answer: undefined,
+      });
+    };
+
     /** Tells who published `event` that it began no run. One of a run that is over gets no error. */
     const refuse = (
       { name, meta }: Envelope,
       refusal: RunRefusal,
     ): Effect.Effect<boolean, ConversationBusyError> => {
       if (refusal instanceof ConversationBusyError) return Effect.fail(refusal);
+      if (refusal instanceof DuplicateRunError) return Effect.succeed(true);
       internalsOf(plane).logger.warn(`[m4trix] refused ${name}: ${refusal.message}`, {
         event: name,
         runId: meta.runId,
@@ -507,6 +528,7 @@ export const createRunStarter = (own: {
               : policyFor(settings.whenBusy ?? network.getWhenBusy(), event, 'publish'),
             isAlone: settings.isAlone ?? false,
             isIdGiven: !settings.isIdMade,
+            idempotencyKey: settings.idempotencyKey,
             stops: [],
             tracer: settings.tracer ?? own.tracer,
             isUnattended: true,
@@ -514,7 +536,7 @@ export const createRunStarter = (own: {
           const { run, carryOut, delivered } = claim(checked, settings.begun);
           fork(carryOut);
           return Effect.matchEffect(run.accepted, {
-            onSuccess: () => Effect.orDie(delivered),
+            onSuccess: () => Effect.map(Effect.orDie(delivered), (it) => it || run.isDuplicate()),
             onFailure: (refusal) => refuse(event, refusal),
           });
         } catch (error) {
@@ -527,6 +549,8 @@ export const createRunStarter = (own: {
       check,
       claim,
       begin,
+      stayFor: (work) => fork(Effect.promise(() => work)),
+      onEnded,
       fork,
       awaitIdle: FiberSet.awaitEmpty(running),
     };

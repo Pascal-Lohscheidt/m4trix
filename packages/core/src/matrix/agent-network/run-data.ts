@@ -1,4 +1,5 @@
 import * as Duration from 'effect/Duration';
+import type { DetachedOrigin } from './detached-runs.js';
 import type { Envelope } from './envelope.js';
 import {
   isRunEndEnvelope,
@@ -36,6 +37,8 @@ export type RunData = {
     readonly causationId?: string;
     readonly tool?: { readonly name: string; readonly toolCallId: string };
   };
+  /** For a detached run: where it was begun. Whoever ends it reports that there. */
+  readonly origin?: DetachedOrigin;
   /**
    * The run that has taken the start event (`whenBusy: 'steer'`). There is no other run then: the
    * record is only there for who sends the event again, and is closed at once.
@@ -63,12 +66,13 @@ type RunFacts = {
         readonly tool?: { readonly name: string; readonly toolCallId: string } | undefined;
       }
     | undefined;
+  readonly origin?: DetachedOrigin | undefined;
 };
 
 const limitOf = (value: number): Limit => (Number.isFinite(value) ? value : null);
 
 export function runDataOf(run: RunFacts): RunData {
-  const { event, principalId, until, limits, timeouts, begunBy } = run;
+  const { event, principalId, until, limits, timeouts, begunBy, origin } = run;
   const { eventId, causationId } = event.meta;
   const { idleTimeout, maxDuration } = timeouts;
   return {
@@ -96,6 +100,7 @@ export function runDataOf(run: RunFacts): RunData {
         }),
       },
     }),
+    ...(origin && { origin }),
   };
 }
 

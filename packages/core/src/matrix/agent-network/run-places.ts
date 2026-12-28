@@ -1,6 +1,6 @@
 import { Effect } from 'effect';
 import type { NetworkLogger } from '../logger.js';
-import { abandonedEnd, createAbandonedRuns } from './abandoned-runs.js';
+import { abandonedEnd, createAbandonedRuns, type FoundBy } from './abandoned-runs.js';
 import { isReport } from './child-ended.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { storeKeyOf } from './history.js';
@@ -46,6 +46,8 @@ export type PlaceRequest = {
   readonly data: RunData;
   /** Whose it is in the ledger. Default: that of the network, for all that have none of their own. */
   readonly ownership?: Ownership | undefined;
+  /** The plane of the run. */
+  readonly plane?: FoundBy | undefined;
   readonly policy: BusyPolicy;
   /** Its conversation was made for it, so nobody else is there. */
   readonly isAlone: boolean;
@@ -183,7 +185,11 @@ export type RunPlaces = {
    */
   readonly elsewhere: (
     run: RunMeta & Conversation & { readonly takenId?: string | undefined },
-    app: { readonly ownership?: Ownership | undefined; readonly isStopped: () => boolean },
+    app: {
+      readonly ownership?: Ownership | undefined;
+      readonly plane?: FoundBy | undefined;
+      readonly isStopped: () => boolean;
+    },
   ) => RunElsewhere;
   /** For tests: how many runs are open, and how many are in line. */
   readonly inspect: () => Promise<{ readonly open: number; readonly inLine: number }>;
@@ -461,7 +467,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
 
   /** Asks for the place with `ask`, and again when what is in its way is nobody's run any more. */
   const askFor = async (
-    { request: { ownership = ownershipOfNetwork } }: Place,
+    { request: { ownership = ownershipOfNetwork, plane } }: Place,
     ask: () => Promise<PlaceAnswer>,
   ): Promise<PlaceAnswer> => {
     let last: string | undefined;
@@ -470,7 +476,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       const { status, run } = answer;
       if (status !== 'busy' || !('open' in run && abandoned.has(run))) return answer;
       // Somebody else may have ended it meanwhile: then the next answer says so.
-      const isEnded = await abandoned.end(run, ownership);
+      const isEnded = await abandoned.end(run, ownership, plane);
       if (!isEnded && last === run.runId) return answer;
       last = run.runId;
     }
@@ -825,11 +831,11 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         },
       };
     },
-    elsewhere: (run, { ownership = ownershipOfNetwork, isStopped }) =>
+    elsewhere: (run, { ownership = ownershipOfNetwork, plane, isStopped }) =>
       createRunElsewhere({
         ledger,
         endAbandoned: async (record) =>
-          abandoned.has(record) && (await abandoned.end(record, ownership)),
+          abandoned.has(record) && (await abandoned.end(record, ownership, plane)),
         store,
         run,
         everyMillis: askAgainMs,
