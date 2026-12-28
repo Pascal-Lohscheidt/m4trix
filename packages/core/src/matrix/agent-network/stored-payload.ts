@@ -217,6 +217,20 @@ export function storedJsonOf(value: unknown): Result.Result<unknown, NotJsonComp
   return notJsonAsFailure(() => toStoredJson(value));
 }
 
+/**
+ * @internal The JSON copy of `value` when that is plain data. A failure too for what JSON holds as
+ * something else, such as a `Date`: who reads it back would not get what was given.
+ */
+export function plainJsonOf(value: unknown): Result.Result<unknown, NotJsonCompatibleError> {
+  return Result.flatMap(
+    notJsonAsFailure(() => copyToJson(value)),
+    ({ json, converted: [first] }) =>
+      first
+        ? Result.fail(new NotJsonCompatibleError(first.path, first.what))
+        : Result.succeed(json),
+  );
+}
+
 /** True when the value at path `inner` is the one at `outer` or part of it. */
 const within = (inner: string, outer: string): boolean =>
   outer === '' || inner === outer || inner.startsWith(`${outer}.`) || inner.startsWith(`${outer}[`);

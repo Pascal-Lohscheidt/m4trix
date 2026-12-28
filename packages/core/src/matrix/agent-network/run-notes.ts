@@ -1,6 +1,7 @@
 import { Effect, Schedule } from 'effect';
 import type * as Duration from 'effect/Duration';
 import type { NetworkLogger } from '../logger.js';
+import type { OnceNote } from '../once.js';
 import { type RunUsage, snapshotUsage } from '../usage.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { NetworkStoreError, serializeError } from './run-lifecycle.js';
@@ -53,6 +54,17 @@ const BEGUN = 'begun';
 const begunId = ({ agentId, trigger }: Handling): string =>
   JSON.stringify([BEGUN, agentId, trigger.meta.eventId]);
 
+/**
+ * What came of a step of `ctx.once`. It is written as soon as its function has returned, before the
+ * agent gets the result.
+ *
+ * - The process dies right before it: the function runs again, with the same `idempotencyKey`.
+ * - Right after it: nothing is lost.
+ */
+const ONCE = 'once';
+const onceId = ({ agentId, trigger }: Handling, id: string): string =>
+  JSON.stringify([ONCE, agentId, trigger.meta.eventId, id]);
+
 /** What an earlier process has noted of a run. */
 export type EarlierNotes = {
   readonly handled: ReadonlyArray<
@@ -60,6 +72,8 @@ export type EarlierNotes = {
   >;
   /** What agents with `.afterCrash('fail')` have begun. */
   readonly begun: ReadonlyArray<{ readonly agentId: string; readonly eventId: string }>;
+  /** What came of the steps of `ctx.once`, by their ids. */
+  readonly once: ReadonlyMap<string, OnceNote>;
 };
 
 /** Reads the notes of a run. Of those that another version wrote, it leaves out what it does not know. */
@@ -68,13 +82,15 @@ export function readNotes(
 ): EarlierNotes {
   const handled: Array<EarlierNotes['handled'][number]> = [];
   const begun: Array<EarlierNotes['begun'][number]> = [];
+  const once = new Map<string, OnceNote>();
   for (const { id, value } of notes) {
-    const [kind, agentId, eventId] = partsOf(id);
+    const [kind, agentId, eventId, step] = partsOf(id);
     if (agentId === undefined || eventId === undefined) continue;
     if (kind === HANDLED) handled.push({ ...(value as HandledNote), agentId, eventId });
     if (kind === BEGUN) begun.push({ agentId, eventId });
+    if (kind === ONCE && step !== undefined) once.set(step, value as OnceNote);
   }
-  return { handled, begun };
+  return { handled, begun, once };
 }
 
 const partsOf = (id: string): readonly string[] => {
@@ -118,6 +134,16 @@ export type RunNotes = {
   readonly handledSoon: (run: RunRecord, handling: Handling, result: Handled) => void;
   /** Notes that the agent is about to begin. When that cannot be stored, the run is over by then. */
   readonly begun: (run: RunRecord, handling: Handling) => Effect.Effect<void>;
+  /**
+   * Notes what came of the step `id` of `ctx.once`, and succeeds with what is noted for it: that of
+   * another process, if one was faster. When it cannot be stored, the run is over by then.
+   */
+  readonly once: (
+    run: RunRecord,
+    handling: Handling,
+    id: string,
+    note: OnceNote,
+  ) => Effect.Effect<OnceNote>;
 };
 
 export function createRunNotes(options: {
@@ -174,23 +200,38 @@ export function createRunNotes(options: {
       Effect.asVoid,
     );
 
-  const begun: RunNotes['begun'] = (run, handling) =>
-    write(run, begunId(handling), {}).pipe(
+  /** The same for a note without which the run must not go on. `what`: for the error. */
+  const writeOrFail = <A>(
+    run: RunRecord,
+    { trigger }: Handling,
+    id: string,
+    value: A,
+    what: string,
+  ): Effect.Effect<A> =>
+    (write(run, id, value) as Effect.Effect<A, unknown>).pipe(
       Effect.catch((error) =>
         Effect.suspend((): Effect.Effect<unknown> => {
           if (run.outcome) return Effect.void;
-          const { agentId, trigger } = handling;
           const { runId, contextId } = trigger.meta;
           if (isFencedError(error)) return leaveRun({ runId, contextId }, run);
-          const what = `a note that agent "${agentId}" begins with "${trigger.name}"`;
           return failRun({ runId, contextId }, new NetworkStoreError(trigger.name, error, what));
-        }),
+        }).pipe(Effect.as(value)),
       ),
-      Effect.asVoid,
     );
+
+  const begun: RunNotes['begun'] = (run, handling) => {
+    const what = `a note that agent "${handling.agentId}" begins with "${handling.trigger.name}"`;
+    return Effect.asVoid(writeOrFail(run, handling, begunId(handling), {}, what));
+  };
+
+  const once: RunNotes['once'] = (run, handling, id, note) => {
+    const what = `the result of ctx.once(${JSON.stringify(note.key)}) of agent "${handling.agentId}"`;
+    return writeOrFail(run, handling, onceId(handling, id), note, what);
+  };
 
   return {
     begun,
+    once,
     areKept: (run) => ledger?.durable === true && run.place?.ref() !== undefined,
     handled,
     handledSoon: (run, handling, result) => {

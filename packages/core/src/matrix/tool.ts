@@ -21,6 +21,7 @@ import { linkOf } from './invocation-link.js';
 import type { ItemArgs, ItemsIn } from './item-args.js';
 import { decodeWire, jsonCodecOf } from './json-codec.js';
 import type { ModelMessage } from './model/chat-model.js';
+import { createOnce, type OnceFn } from './once.js';
 import { createPausableTimer } from './pausable-timer.js';
 import type { Principal } from './principal.js';
 import {
@@ -108,6 +109,12 @@ export type ToolExecutionContext<TInput, TLayers, TEmits extends EventDef = neve
    * is over, until the calling agent's run ends.
    */
   readonly start: StartFn<EmitPayload<TEmits>>;
+  /**
+   * Takes a step that must not be taken twice, such as a payment, and stores its result (see
+   * `OnceFn`). Its keys are those of this call. When the tool is tried again (`.retry`), a step that
+   * had worked gives its result.
+   */
+  readonly once: OnceFn;
   readonly toolCallId: string;
   /**
    * The calling agent's signal: aborted when its run ends. Never aborts for unbound use. After a
@@ -217,6 +224,9 @@ type AnyToolEmitFn = ToolEmitFn<unknown>;
 const outsideNetwork = (what: string) => async (): Promise<never> => {
   throw new Error(`${what} is only available to a tool of an agent running in a network`);
 };
+
+/** What a call has in place of a run and an event when there are none. */
+const noRun = () => ({ runId: crypto.randomUUID(), eventId: crypto.randomUUID() });
 
 type BindableTool = {
   bind(options: ToolBindOptions<AnyLayers, EventDef>): BoundTool;
@@ -1038,6 +1048,7 @@ export class Tool<
           ((): void => {
             // no-op – there is no run to end outside an agent invoke
           });
+        const link = linkOf(options.emit);
         const isApprovalNeeded = async (
           input: TInput,
           toolCallId: string,
@@ -1059,10 +1070,9 @@ export class Tool<
           span: RunSpan | undefined,
         ): Promise<TOutput> => {
           const toolCallId =
-            callOptions?.toolCallId ??
-            linkOf(options.emit)?.callIdOf(state.name) ??
-            crypto.randomUUID();
+            callOptions?.toolCallId ?? link?.callIdOf(state.name) ?? crypto.randomUUID();
           const traced = { name: state.name, toolCallId, ...(span && { span }) };
+          const once = link?.once ?? createOnce({ ...noRun(), agentId: options.agentId });
           const linked = linkAbortSignals([signal, callOptions?.signal]);
           let output: TOutput;
           try {
@@ -1094,6 +1104,7 @@ export class Tool<
                   ask,
                   run: guardRun(rawRun, guard, attempt, calling),
                   start: guardStart(rawStart, guard, calling),
+                  once: once.within({ signal: attemptSignal, tool: traced }),
                   toolCallId,
                   // Who has it knows when the run is cancelled.
                   get signal() {

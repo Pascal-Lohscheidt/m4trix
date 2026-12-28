@@ -18,6 +18,8 @@ import {
 } from './context/fold-reader.js';
 import type { DependencyLayerDef, LayersFromDeps } from './dependency-layer.js';
 import { type AgentInbox, inboxFrom } from './inbox.js';
+import { linkOf } from './invocation-link.js';
+import { createOnce, type OnceFn } from './once.js';
 import type { Principal } from './principal.js';
 import { AgentToolCollection, type AnyToolDefinition } from './tool.js';
 import { noopRunTraceScope, type RunTraceScope } from './tracing/network-tracer.js';
@@ -100,6 +102,8 @@ export type AgentContext<
    * it. The logic then begins at its top again (see `AgentBuilder.afterCrash`).
    */
   attempt: number;
+  /** Takes a step that must not be taken twice, such as a payment, and stores its result (see `OnceFn`). */
+  once: OnceFn;
   tracing: RunTraceScope;
 } & AgentRunControls;
 
@@ -388,10 +392,15 @@ export class Agent<
       'meta' in triggerEvent &&
       triggerEvent.meta &&
       typeof triggerEvent.meta === 'object'
-        ? (triggerEvent.meta as { runId?: string; contextId?: string })
+        ? (triggerEvent.meta as { runId?: string; contextId?: string; eventId?: string })
         : undefined;
 
-    const { runId = crypto.randomUUID(), contextId = crypto.randomUUID() } = triggerMeta ?? {};
+    const {
+      runId = crypto.randomUUID(),
+      contextId = crypto.randomUUID(),
+      eventId = crypto.randomUUID(),
+    } = triggerMeta ?? {};
+    const once = linkOf(emit)?.once ?? createOnce({ runId, agentId, eventId });
     const tracingScope = tracing ?? noopRunTraceScope({ runId, contextId });
     const invocation = createCallScope(signal);
     const inbox = options?.inbox ?? [];
@@ -428,6 +437,7 @@ export class Agent<
         inbox: Array.isArray(inbox) ? inboxFrom(inbox) : inbox,
         principal,
         attempt: options?.attempt ?? 1,
+        once: once.within({ signal }),
         tracing: tracingScope,
         // Who has it knows when the run is cancelled.
         get signal() {

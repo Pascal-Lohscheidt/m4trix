@@ -3,6 +3,7 @@ import { type CallScope, createCallScope } from '../call-scope.js';
 import { createFoldReader } from '../context/fold-reader.js';
 import { type OpenInbox, takesOnly, type Wants, wantsOnly } from '../inbox.js';
 import { linkedTo } from '../invocation-link.js';
+import { createOnce, type Once } from '../once.js';
 import type { Principal } from '../principal.js';
 import { inSpan } from '../spans.js';
 import type { NetworkTraceStatus, TracedToolCall } from '../tracing/network-tracer.js';
@@ -259,12 +260,32 @@ export function handleEntry(
   let usage: RunUsage | undefined;
   /** How often each tool was called without an id. */
   const unnamedCalls = new Map<string, number>();
-  const link = {
-    callIdOf: (toolName: string): string => {
-      const n = (unnamedCalls.get(toolName) ?? 0) + 1;
-      unnamedCalls.set(toolName, n);
-      return `${meta.eventId}:${agentId}:${toolName}:${n}`;
-    },
+  const callIdOf = (toolName: string): string => {
+    const n = (unnamedCalls.get(toolName) ?? 0) + 1;
+    unnamedCalls.set(toolName, n);
+    return `${meta.eventId}:${agentId}:${toolName}:${n}`;
+  };
+  /** The steps of `ctx.once`. `tooLate`: what a call comes to when the run is over. */
+  const onceOf = (tooLate: () => Promise<never>): Once => {
+    const steps = createOnce({
+      runId: meta.runId,
+      agentId,
+      eventId,
+      find: (id) => resumed?.work.notes.once.get(id),
+      keep: async (id, note) => {
+        // What an agent does after its run was cancelled, to leave all in order, is of no use later.
+        if (!isNoted || run.outcome) return note;
+        const kept = await Effect.runPromise(internals.notes.once(run, handling, id, note));
+        // The store has failed, or another process has the run by now.
+        return run.outcome && !run.lastWords ? tooLate() : kept;
+      },
+    });
+    return {
+      within: (call) => {
+        const once = steps.within(call);
+        return (key, fn) => (run.outcome && !takesLastWords(run) ? tooLate() : once(key, fn));
+      },
+    };
   };
   // The run's principal as it was claimed (e.g. from `auth`), else just its id.
   const principal: Principal | undefined =
@@ -353,8 +374,12 @@ export function handleEntry(
       signal: AbortSignal,
       invocation: CallScope,
       openCalls: OpenCalls,
-    ): Promise<void> =>
-      agent.invoke({
+    ): Promise<void> => {
+      const link = {
+        callIdOf,
+        once: onceOf(() => openCalls.settle(Effect.never, invocation)),
+      };
+      return agent.invoke({
         triggerEvent: triggerOf(envelope),
         emit: linkedTo((userEvent: { name: string; payload: unknown }, tool?: TracedToolCall) => {
           if (run.outcome && !takesLastWord(userEvent.name, invocation)) {
@@ -482,6 +507,7 @@ export function handleEntry(
           enqueueFailure(error, plane.endRun(meta, agentFailureOutcome(agentId, error)));
         },
       });
+    };
     let invocation: Promise<void> | undefined;
     let openCalls: OpenCalls | undefined;
     let finished: Effect.Effect<void> | undefined;

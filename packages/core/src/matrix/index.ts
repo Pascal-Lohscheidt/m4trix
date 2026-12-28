@@ -2,6 +2,7 @@
  * The public API of `@m4trix/core`. Every export is listed by name: internal helpers stay out, and
  * `api/*.api.md` records the surface (see the README).
  */
+export type { AfterCrash } from './after-crash.js';
 export { Agent, type AgentContext, type AgentRunControls } from './agent.js';
 export type { AgentBuilder, EmitPayload, EmitsOptions, EventEnvelope } from './agent-builder.js';
 export {
@@ -42,6 +43,7 @@ export type {
 } from './agent-network/event-plane.js';
 export { createInMemoryTransport, type EventTransport } from './agent-network/event-transport.js';
 export type { EventHistory, HistoryScope, StoredEventOf } from './agent-network/history.js';
+export type { RecoveryOptions } from './agent-network/recovery.js';
 export {
   AskFailedError,
   type AskFn,
@@ -124,7 +126,6 @@ export type {
   StartHandler,
   StartRunOptions,
 } from './agent-network/run-options.js';
-export type { RecoveryOptions } from './agent-network/recovery.js';
 export type {
   ConversationHistory,
   NetworkStartOptions,
@@ -426,6 +427,7 @@ export { type CompleteOptions, complete, type ModelCompletion } from './model/co
 export { ModelError } from './model/model-error.js';
 export { isRetryableError } from './model/provider-errors.js';
 export { type ModelRetry, type RetryOptions, withFallback, withRetry } from './model/retry.js';
+export type { OnceControls, OnceFn } from './once.js';
 export type { Principal } from './principal.js';
 export {
   AgentToolCollection,
