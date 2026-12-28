@@ -9,6 +9,7 @@ import { MockLanguageModelV2 } from 'ai/test';
 import * as aiNext from 'ai-v6';
 import * as aiNextTest from 'ai-v6/test';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
+import { AgentToolCollection, Tool } from '../tool.js';
 import { aiSdkModel } from './ai-sdk-model.js';
 import type { ChatModel, ModelMessage, ModelPart, ModelRequest } from './chat-model.js';
 import { complete } from './complete.js';
@@ -597,6 +598,21 @@ describe.each(sdks)('aiSdkModel with $name', ({ setup, finish, isNewer }) => {
         }),
       );
       expect(calls[0]?.prompt[1]?.content).toMatchObject([{ type: 'tool-call', input: {} }]);
+    });
+
+    test.each(['{}', '', 'null'])('run a tool without .input(): %s', async (input) => {
+      const clock = Tool.of({ name: 'clock', description: 'The time' }).define(() => 12);
+      const tools = new AgentToolCollection([clock], {}, () => {});
+      const { model, calls } = setup(answering([call('c1', 'clock', input), finish('tool-calls')]));
+
+      const { toolCalls } = await complete(model, { ...request, tools: tools.toJsonSchemas() });
+      expect(plain(calls[0]?.tools)).toMatchObject([
+        { type: 'function', name: 'clock', inputSchema: clock.toJsonSchema().parameters },
+      ]);
+      expect(await tools.toTools()[0]?.executeForModel(toolCalls[0]?.input)).toEqual({
+        ok: true,
+        output: 12,
+      });
     });
 
     test('are not judged here: an unknown tool, or input that does not fit its schema', async () => {

@@ -145,6 +145,12 @@ describe('the signature of a tool', { timeout: 30_000 }, () => {
     expect(checked([odd])).toContain('odd(): Promise<unknown>;');
   });
 
+  test('has nothing to say of a tool that declares neither input nor output', () => {
+    const clock = Tool.of({ name: 'clock', description: '' }).define(() => 12);
+
+    expect(checked([clock], 'tools.clock();')).toContain('clock(): Promise<unknown>;');
+  });
+
   test('can have a name that is no identifier', () => {
     expect(checked([tool({}, 'my-tool'), tool({}, '2nd')], 'tools["my-tool"]();')).toContain(
       '"my-tool"(): Promise<unknown>;\n  "2nd"(): Promise<unknown>;',

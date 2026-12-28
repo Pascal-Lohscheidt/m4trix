@@ -34,7 +34,10 @@ export class ToolInputError extends Error {
   }
 }
 
-/** The tool's own output does not match its output schema: a bug in the tool, not the caller. */
+/**
+ * The tool's own output does not match its output schema or, for a tool without one, JSON cannot
+ * hold it: a bug in the tool, not the caller.
+ */
 export class ToolOutputError extends Error {
   readonly _tag = 'ToolOutputError' as const;
   readonly toolName: string;

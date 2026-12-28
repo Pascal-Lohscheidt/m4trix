@@ -160,12 +160,6 @@ describe('Tool', () => {
     );
   });
 
-  test('define throws when input or output schema is missing', () => {
-    expect(() =>
-      Tool.of({ name: 'badTool', description: 'Incomplete tool' }).define(() => null),
-    ).toThrow(/Tool\.define requires input\(\) and output\(\)/);
-  });
-
   test('throws on duplicate layer names', () => {
     const layer = DependencyLayer.of({
       name: 'Db',
@@ -180,6 +174,119 @@ describe('Tool', () => {
         .dependsOn(layer)
         .define(() => ({ name: 'Ada' })),
     ).toThrow(/Duplicate layer name: Db/);
+  });
+});
+
+describe('Tool without .input() or .output()', () => {
+  const nothing = S.Struct({});
+  type Nothing = typeof nothing.Type;
+  const clock = Tool.of({ name: 'clock', description: 'The time' }).define(({ input }) => {
+    expectTypeOf(input).toEqualTypeOf<Nothing>();
+    return { now: 12, received: input };
+  });
+
+  test('takes no input: its function gets an empty object, whatever a model sends', async () => {
+    const bound = clock.bind({ layers: {} });
+
+    for (const sent of [{}, null, undefined, { query: 'x' }, 'text', []]) {
+      expect(await bound.execute(sent)).toEqual({ now: 12, received: {} });
+    }
+    // The schema agrees with the tool: a loop asks it whether a call can run.
+    expect(S.is(clock.schema.input)({})).toBe(true);
+    expect(await bound.needsApproval(null)).toBe(false);
+  });
+
+  test('its rule for approvals gets that input too', async () => {
+    const rule = vitest.fn((_input: object) => true);
+    const guarded = Tool.of({ name: 'reset', description: 'Resets' })
+      .needsApproval(rule)
+      .define(() => 'done');
+
+    expect(await guarded.bind({ layers: {} }).needsApproval(null)).toBe(true);
+    expect(rule).toHaveBeenCalledWith({}, expect.anything());
+  });
+
+  test('a field of the input that is not there does not compile', () => {
+    Tool.of({ name: 'typo', description: 'Forgot .input()' }).define(({ input }) => {
+      // @ts-expect-error the tool declares no input
+      return input.query;
+    });
+  });
+
+  test('the output is typed as what the function returns', async () => {
+    const Db = DependencyLayer.of({ name: 'Db' }).define<{ find(id: string): Promise<User> }>();
+    type User = { id: string; tags: string[]; seen?: Date };
+    const findUser = Tool.of({ name: 'findUser', description: 'Finds a user' })
+      .input(S.Struct({ id: S.String }))
+      .dependsOn(Db)
+      .define(async ({ input, layers }) => {
+        const user = await layers.Db.find(input.id);
+        return user.tags.length > 0 ? user : { error: `No tags on ${input.id}` };
+      });
+    const log = Tool.of({ name: 'log', description: 'Logs' })
+      .input(S.Struct({ text: S.String }))
+      .define(({ input }) => {
+        expectTypeOf(input).toEqualTypeOf<{ readonly text: string }>();
+      });
+
+    expectTypeOf(findUser).toEqualTypeOf<
+      ToolDefinition<{ readonly id: string }, User | { error: string }, typeof Db>
+    >();
+    expectTypeOf(log).toEqualTypeOf<ToolDefinition<{ readonly text: string }, void>>();
+    expectTypeOf(clock).toEqualTypeOf<
+      ToolDefinition<Nothing, { now: number; received: Nothing }>
+    >();
+
+    const user: User = { id: 'u1', tags: ['a'], seen: new Date(0) };
+    const bound = findUser.bind({ layers: { Db: { find: async () => user } } });
+    // Passed on as it is, not a copy of it.
+    expect(await bound.execute({ id: 'u1' })).toBe(user);
+    expect(await log.bind({ layers: {} }).execute({ text: 'hi' })).toBeUndefined();
+  });
+
+  test('a declared output still says what the function may return', () => {
+    const Order = S.Struct({ status: S.Literals(['open', 'done']) });
+    const status = Tool.of({ name: 'status', description: 'Status' }).output(Order);
+
+    expectTypeOf(status.define(() => ({ status: 'open' }))).toEqualTypeOf<
+      ToolDefinition<Nothing, typeof Order.Type>
+    >();
+    // The function's context types what TypeScript could not infer by itself.
+    status.define(() => new Promise((resolve) => resolve({ status: 'open' })));
+    // @ts-expect-error not one of the literals
+    status.define(() => ({ status: 'closed' }));
+    // @ts-expect-error a field is missing
+    status.define(async () => ({}));
+  });
+
+  test('works in a function that is generic over the output', async () => {
+    const cached = <T>(name: string, output: S.Schema<T>, read: () => T | Promise<T>) => {
+      const tool = Tool.of({ name, description: 'Cached' }).output(output).define(read);
+      const typed: ToolDefinition<Nothing, T> = tool;
+      return typed;
+    };
+    const tool = cached('size', S.Number, () => 3);
+
+    expectTypeOf(tool).toEqualTypeOf<ToolDefinition<Nothing, number>>();
+    expect(await tool.bind({ layers: {} }).execute({})).toBe(3);
+  });
+
+  test.each([
+    ['a Map', () => ({ found: [new Map()] }), 'found[0]', /a Map/],
+    ['a class instance', () => new (class Point {})(), '', /a Point/],
+    ['a bigint', () => ({ cents: 5n }), 'cents', /a bigint/],
+  ])('refuses to return what JSON cannot hold: %s', async (_name, run, path, message) => {
+    const bound = Tool.of({ name: 'odd', description: 'Odd' }).define(run).bind({ layers: {} });
+
+    const error = await bound.execute({}).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ToolOutputError);
+    expect((error as ToolOutputError).issues).toEqual([
+      { path, message: expect.stringMatching(message) },
+    ]);
+    expect(await bound.executeForModel({})).toMatchObject({
+      ok: false,
+      error: { kind: 'invalid_output' },
+    });
   });
 });
 

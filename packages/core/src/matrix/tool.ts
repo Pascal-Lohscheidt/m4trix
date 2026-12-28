@@ -1,9 +1,10 @@
-import { Result, Schema as S } from 'effect';
+import { Result, Schema as S, SchemaGetter } from 'effect';
 import * as Duration from 'effect/Duration';
 import type { EmitPayload, EmitsOptions } from './agent-builder.js';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
 import type { AskFn, AskHandler } from './agent-network/replies.js';
 import type { RunFn, RunHandler, StartFn, StartHandler } from './agent-network/run-options.js';
+import { storedJsonOf } from './agent-network/stored-payload.js';
 import { createCallScope } from './call-scope.js';
 import {
   assertUniqueLayerNames,
@@ -23,6 +24,7 @@ import {
   ToolDefinitionError,
   ToolExecutionError,
   ToolInputError,
+  type ToolIssue,
   type ToolModelResult,
   ToolOutputError,
   ToolTimeoutError,
@@ -136,6 +138,9 @@ type ToolExecuteFn<TInput, TOutput, TLayers, TEmits extends EventDef> = (
   ctx: ToolExecutionContext<TInput, TLayers, TEmits>,
 ) => TOutput | Promise<TOutput>;
 
+/** The output of a tool: the declared one, or what its function returns where none is declared. */
+type OutputOf<TDeclared, TReturned> = unknown extends TDeclared ? TReturned : TDeclared;
+
 /** What a `needsApproval` function may go by, besides the input of the call. */
 export type ToolApprovalContext<TLayers> = Pick<
   ToolExecutionContext<unknown, TLayers>,
@@ -155,7 +160,8 @@ type ConstructorParams<
 > = {
   name: string;
   description: string;
-  inputSchema?: S.Schema<TInput>;
+  inputSchema: S.Schema<TInput>;
+  /** Without it, the output is whatever the function returns, as long as JSON can hold it. */
   outputSchema?: S.Schema<TOutput>;
   layers: ReadonlyArray<TDeps>;
   emits: ReadonlyArray<TEmits>;
@@ -585,6 +591,27 @@ export class AgentToolCollection<
   }
 }
 
+const none = SchemaGetter.transform(() => ({}));
+
+/**
+ * The input of a tool that declares none. Models are told that it takes no fields; whatever they
+ * send for it all the same (nothing, `null`, a field they made up) is read as the empty object.
+ */
+const NoInput = S.Any.check(
+  S.makeFilter(() => true, {
+    toJsonSchema: () => ({ type: 'object', properties: {}, additionalProperties: false }),
+  }),
+).pipe(S.decodeTo(S.Struct({}), { decode: none, encode: none }));
+
+/** Why JSON cannot hold what a tool without a declared output returned; none when it can. */
+function notJson(output: unknown): ReadonlyArray<ToolIssue> {
+  const json = storedJsonOf(output);
+  if (Result.isSuccess(json)) return [];
+  const { path, what } = json.failure;
+  const message = `${what} is not JSON: return plain data, or declare it with .output(schema)`;
+  return [{ path, message }];
+}
+
 export class Tool<
   TInput = unknown,
   TOutput = unknown,
@@ -593,7 +620,7 @@ export class Tool<
 > {
   private _name: string;
   private _description: string;
-  private _inputSchema: S.Schema<TInput> | undefined;
+  private _inputSchema: S.Schema<TInput>;
   private _outputSchema: S.Schema<TOutput> | undefined;
   private _layers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
   private _emits: ReadonlyArray<EventDef>;
@@ -635,11 +662,28 @@ export class Tool<
     };
   }
 
-  static of(options: { name: string; description: string }): Tool<unknown, unknown, never, never> {
+  /**
+   * Starts a tool: `.input(schema)` and `.output(schema)`, then `.define(run)`.
+   *
+   * ```ts
+   * const orderStatus = Tool.of({ name: 'orderStatus', description: 'Status of an order' })
+   *   .input(S.Struct({ id: S.String }))
+   *   .define(({ input }) => db.orders.status(input.id));
+   * ```
+   *
+   * A tool without `.input()` takes none: its function gets an empty object. Without `.output()`
+   * the result is passed on as the function returned it, and typed so; a call fails with
+   * `ToolOutputError` when JSON cannot hold it (a `Map`, an instance of a class).
+   */
+  static of(options: {
+    name: string;
+    description: string;
+  }): Tool<typeof NoInput.Type, unknown, never, never> {
     assertValidToolName(options.name);
-    return new Tool<unknown, unknown, never, never>({
+    return new Tool<typeof NoInput.Type, unknown, never, never>({
       name: options.name,
       description: options.description,
+      inputSchema: NoInput,
       layers: [],
       emits: [],
     });
@@ -678,7 +722,6 @@ export class Tool<
       name: options.name,
       description: options.description,
       inputSchema: inputSchemaOf(jsonSchema.parameters),
-      outputSchema: S.Unknown as unknown as S.Schema<TOutput>,
       layers: [],
       emits: [],
       jsonSchema,
@@ -686,6 +729,7 @@ export class Tool<
     }).define(options.execute);
   }
 
+  /** What the tool takes, an object schema. Models are told about it, and every call is checked. */
   input<ISchema extends S.Constraint>(
     schema: ISchema,
   ): Tool<S.Schema.Type<ISchema>, TOutput, TDeps, TEmits> {
@@ -700,6 +744,7 @@ export class Tool<
     });
   }
 
+  /** What the function returns: checked, and written to JSON as the schema says. */
   output<OSchema extends S.Constraint>(
     schema: OSchema,
   ): Tool<TInput, S.Schema.Type<OSchema>, TDeps, TEmits> {
@@ -811,16 +856,16 @@ export class Tool<
     return new Tool({ ...this.getState(), approvalRule: rule });
   }
 
+  /** What the tool does. Without `.output()` its result has the type that `fn` returns. */
+  define<TReturned = TOutput>(
+    fn: ToolExecuteFn<TInput, OutputOf<TOutput, TReturned>, LayersFromDeps<TDeps>, TEmits>,
+  ): ToolDefinition<TInput, OutputOf<TOutput, TReturned>, TDeps, TEmits>;
   define(
     fn: ToolExecuteFn<TInput, TOutput, LayersFromDeps<TDeps>, TEmits>,
   ): ToolDefinition<TInput, TOutput, TDeps, TEmits> {
     const state = this.getState();
-    const inputSchema = state.inputSchema;
-    const outputSchema = state.outputSchema;
-
-    if (!inputSchema || !outputSchema) {
-      throw new Error('Tool.define requires input() and output() to be called before define()');
-    }
+    const { inputSchema } = state;
+    const outputSchema = state.outputSchema ?? (S.Unknown as unknown as S.Schema<TOutput>);
 
     const schema: ToolSchema<TInput, TOutput> = {
       name: state.name,
@@ -952,6 +997,10 @@ export class Tool<
           const decodedOutput = decodeOutput(output);
           if (Result.isFailure(decodedOutput)) {
             throw new ToolOutputError(state.name, toToolIssues(decodedOutput.failure));
+          }
+          if (!state.outputSchema) {
+            const issues = notJson(output);
+            if (issues.length > 0) throw new ToolOutputError(state.name, issues);
           }
           return decodedOutput.success;
         };

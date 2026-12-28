@@ -274,6 +274,34 @@ describe('tool JSON Schema', () => {
   });
 });
 
+describe('a tool without .input()', () => {
+  const clock = Tool.of({ name: 'clock', description: 'The time' }).define(() => 12);
+  const collection = new AgentToolCollection([clock], {}, () => {});
+  // Also what the strict modes of providers take: no other fields, and all fields required.
+  const parameters = { type: 'object', required: [], properties: {}, additionalProperties: false };
+
+  test('every formatter says that it takes nothing', () => {
+    expect(clock.toJsonSchema()).toEqual({ name: 'clock', description: 'The time', parameters });
+    expect(collection.toOpenAI()).toEqual([
+      { type: 'function', function: { name: 'clock', description: 'The time', parameters } },
+    ]);
+    expect(collection.toAnthropic()).toEqual([
+      { name: 'clock', description: 'The time', input_schema: parameters },
+    ]);
+    const { inputSchema } = collection.toAiSdk({ jsonSchema }).clock as AiSdkTool<
+      AiSchema<unknown>
+    >;
+    expect(asSchema(inputSchema).jsonSchema).toEqual(parameters);
+  });
+
+  test('is the same as one with an empty struct, in front of a model', () => {
+    const empty = Tool.of({ name: 'clock', description: 'The time' })
+      .input(S.Struct({}))
+      .define(() => 12);
+    expect(clock.toJsonSchema()).toEqual(empty.toJsonSchema());
+  });
+});
+
 describe('provider formatters', () => {
   const weather = Tool.of({ name: 'getWeather', description: 'Current weather for a city' })
     .input(S.Struct({ city: S.String.annotate({ description: 'City name' }) }))

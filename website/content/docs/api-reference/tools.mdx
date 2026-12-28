@@ -12,13 +12,13 @@ Give it to an agent with [`.tools()`](agent.md#toolstools), or to a [loop agent]
 
 ## Methods
 
-Each returns a new `Tool`. `.input`, `.output` and `.define` are needed.
+Each returns a new `Tool`. Only `.define` is needed.
 
 | Method | |
 |--------|---|
 | `Tool.of({ name, description })` | The name has 1 to 64 letters, digits, `_` or `-` (`TOOL_NAME_PATTERN`): that is what all providers accept |
-| `.input(schema)` | An `S.Struct`. The model gets it as JSON Schema. `annotate({ description })` on a field tells the model more |
-| `.output(schema)` | What the function returns. Checked as well |
+| `.input(schema)` | An `S.Struct`. The model gets it as JSON Schema. `annotate({ description })` on a field tells the model more. Without it the tool takes nothing, and `input` is an empty object |
+| `.output(schema)` | What the function returns. Checked as well. Without it the output has the type that the function returns, and must be something JSON can hold |
 | `.define(fn)` | The function. Returns the finished tool, so call it last |
 | `.dependsOn(...layers)` | [Layers](agent.md#dependency-layers) it needs. An agent with this tool needs them too |
 | `.emits(events, options?)` | Events it may emit, as for an [agent](agent.md#emitsevents). The agent does not have to repeat them |
@@ -93,7 +93,7 @@ A [loop agent](../guides/loop-agent.md#ask-before-a-tool-runs) asks the user by 
 | `ToolInputError` | The input does not fit | `issues` | `invalid_input` |
 | `ToolExecutionError` | The function threw, in the last attempt | `cause`, `attempts` | `execution_error` |
 | `ToolTimeoutError` | An attempt took too long | `timeoutMs` | `timeout` |
-| `ToolOutputError` | The function returned something else than its output schema says | `issues` | `invalid_output` |
+| `ToolOutputError` | The function returned something else than its output schema says, or, without one, something JSON cannot hold | `issues` | `invalid_output` |
 | `ToolApprovalError` | It needs a yes | | rejects |
 | `EmitValidationError` | It emitted an event it may not | `eventName`, `reason`, `issues` | rejects |
 | The reason of the `signal` | The run ended, or the call was aborted | | rejects |
