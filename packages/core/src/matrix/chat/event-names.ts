@@ -30,6 +30,9 @@ export const RunEndName = {
 /** What a run says that waits for its turn in the conversation. */
 export const RUN_QUEUED = 'm4trix:run.queued' satisfies RunLifecycleEventName;
 
+/** What the stream of a whole chat says first (`ChatRuns`). */
+export const CHAT_RUNS = 'm4trix:chat.runs';
+
 /** The tool a model gives a typed answer with. How the answer is asked for, so nobody is shown it. */
 export const ANSWER_TOOL_NAME = 'm4trix_answer';
 

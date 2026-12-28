@@ -4,8 +4,14 @@ import type { ChatMessage } from './chat-message.js';
 export type StoredChat = {
   readonly messages: ReadonlyArray<ChatMessage>;
   /**
-   * While a run is going on: the position in it up to which `messages` go (`Last-Event-ID`). Where
-   * none is, but some wait for their turn: that at which the next one begins.
+   * The position in the chat up to which `messages` go: a stream of the whole chat goes on after it
+   * (`GET` with `Accept: text/event-stream`, and this as the `Last-Event-ID`).
+   */
+  readonly after: string;
+  /**
+   * While a run is going on: the position in it up to which `messages` go, for a stream of that run
+   * alone (`followRun`). Where none is, but some wait for their turn: that at which the next one
+   * begins.
    */
   readonly lastEventId?: string;
 };

@@ -279,6 +279,63 @@ describe('a message whose run waits', () => {
     });
   });
 
+  describe('and that comes with the word that it waits, as on the stream of a chat', () => {
+    /** That `event` waits, with the event. */
+    const withIt = (event: StoredChatEvent, position = 1): ChatEventLike[] =>
+      lineUp(event, position).map((word) => ({
+        ...word,
+        payload: { position, event: { name: event.name, payload: event.payload } },
+      }));
+    const [two, three] = [...second, ...third] as [StoredChatEvent, StoredChatEvent];
+    const working = applied([...first, ...inRun('r1', delta('m1', 'It'))]);
+
+    test('is there without a word from the one who sent it, and disturbs nobody', () => {
+      const waiting = applied([...withIt(two), ...withIt(three, 2)], working);
+      expect(inShort(waiting)).toEqual(['One', '> It', '?Two', '?Three']);
+      expect(waiting[2]).toEqual({
+        id: 'r2-message',
+        role: 'user',
+        runId: 'r2',
+        contextId: 'chat',
+        parts: [{ type: 'text', text: 'Two' }],
+        isWaiting: true,
+      });
+      const goesOn = applied([...inRun('r1', delta('m1', ' is')), ...withIt(two)], waiting);
+      expect(inShort(goesOn)).toEqual(['One', '> It is', '?Two', '?Three']);
+      const begun = applied([...inRun('r1', answer('m1', 'It is.')), two], goesOn);
+      expect(inShort(begun)).toEqual(['One', '> It is.', 'Two', '?Three']);
+      // Told late, or by a second stream.
+      expect(applied(withIt(two), begun)).toBe(begun);
+      const taken = applied([takenBy('r1', three)], begun);
+      expect(applied(withIt(three), taken)).toBe(taken);
+    });
+
+    test('is the one that the page has shown before the server had it', () => {
+      const shown = applied([user('Three'), user('Two')], working);
+      expect(inShort(applied(withIt(two), shown))).toEqual(['One', 'Three', '?Two']);
+      const both = applied([...withIt(three), user('Two'), ...withIt(two)], working);
+      expect(inShort(both)).toEqual(['One', '> It', '?Three', '?Two']);
+    });
+
+    test('can be a decision: the call is decided, and nobody can decide it again', () => {
+      const [decision] = eventsOf(
+        inRun('r2', ApprovalDecided.make({ toolCallId: 'a', approved: true })),
+      ) as [StoredChatEvent];
+      const asking = applied([
+        ...first,
+        ...inRun('r1', step('m1', says('Look', call('a'))), asks('a'), ends('completed')),
+      ]);
+      const waiting = applied(withIt(decision), asking);
+      expect(inShort(waiting)).toEqual(['One', '> Look,running']);
+      // From then on it is as if nobody had waited.
+      const later = [decision, ...inRun('r2', finished('a'), answer('m2', 'Done'))];
+      expect(applied(later, waiting)).toEqual(applied(later, asking));
+      expect(foldChatEvents([...withIt(decision), ...later])).toEqual(
+        applied([...withIt(decision), ...later]),
+      );
+    });
+  });
+
   test('is told apart by a type that is `true` or nothing', () => {
     expectTypeOf<ChatUserMessage['isWaiting']>().toEqualTypeOf<true | undefined>();
   });

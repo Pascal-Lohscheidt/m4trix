@@ -103,7 +103,7 @@ async function eventsOf(response: Response, until?: string) {
   return { seen, names: seen.map(({ name }) => name), lastEventId };
 }
 
-const texts = ({ messages }: StoredChat) =>
+const texts = ({ messages }: Pick<StoredChat, 'messages'>) =>
   messages.map(({ role, parts }) => [
     role,
     parts.map((part) => (part.type === 'text' ? part.text : part.type)).join(),
@@ -112,7 +112,7 @@ const texts = ({ messages }: StoredChat) =>
 describe('chatEndpoint', () => {
   test('streams the run that a message starts, and gives the chat back as JSON', async () => {
     const { ask, send, load } = await serve(['Hello.', 'Bye.']);
-    expect(await load()).toEqual({ messages: [] });
+    expect(await load()).toEqual({ messages: [], after: '42//' });
 
     const { names } = await eventsOf(await send(userMessage('Hi')));
     expect(names).toEqual([
@@ -386,7 +386,7 @@ describe('chatEndpoint', () => {
       const response = await send(event);
       expect(response.status).toBe(400);
       expect(await response.json()).toMatchObject({ issues: [{ path }] });
-      expect(await load()).toEqual({ messages: [] });
+      expect(await load()).toEqual({ messages: [], after: '42//' });
     });
 
     test('the conversation of a sub-agent, which is no chat', async () => {
@@ -437,7 +437,7 @@ describe('chatEndpoint', () => {
         expect(await response.json()).toMatchObject({ error: 'cross_origin' });
         expect((await post(type, 'same-origin')).status).toBe(400);
       }
-      expect(await load()).toEqual({ messages: [] });
+      expect(await load()).toEqual({ messages: [], after: '42//' });
       // This one is asked about, so whoever gets this far was let in.
       await eventsOf(await post('application/json', 'cross-site'));
       expect((await load()).messages).toHaveLength(2);
@@ -501,7 +501,7 @@ describe('chatEndpoint', () => {
       await eventsOf(await send(userMessage('Refund me'), { user: 'ada' }));
       const { toolCallId } = (await load(ada)).messages[1]?.parts[0] as ChatToolPart;
 
-      expect(await load(bob)).toEqual({ messages: [] });
+      expect(await load(bob)).toEqual({ messages: [], after: '42//' });
 
       // Decides in a chat of their own, where there is nothing to decide.
       await eventsOf(await send(approvalDecided(toolCallId, true), bob));
@@ -530,7 +530,7 @@ describe('chatEndpoint', () => {
       const url = `${api}?chat=43&lastEventId=${encodeURIComponent(lastEventId)}`;
       const request = new Request(url, { method: 'POST', headers: { 'x-user': 'ada' } });
       expect((await endpoint.fetch(request)).status).toBe(404);
-      expect(await load(other)).toEqual({ messages: [] });
+      expect(await load(other)).toEqual({ messages: [], after: '43//' });
     });
 
     test('can ask what is sent, and let only some decide', async () => {
@@ -597,7 +597,7 @@ describe('chatEndpoint', () => {
       });
       expect((await endpoint.fetch(form)).status).toBe(403);
       expect(read).not.toHaveBeenCalled();
-      expect(await load({ user: 'ada' })).toEqual({ messages: [] });
+      expect(await load({ user: 'ada' })).toEqual({ messages: [], after: '42//' });
     });
 
     test('knows the events of a chat by their types', () => {
@@ -637,7 +637,7 @@ describe('chatEndpoint', () => {
       const { ask, load } = asking(chatEndpoint(start));
       expect(start).not.toHaveBeenCalled();
       await Promise.all([ask('GET'), ask('GET'), ask('DELETE')]);
-      expect(await load()).toEqual({ messages: [] });
+      expect(await load()).toEqual({ messages: [], after: '42//' });
       expect(start).toHaveBeenCalledTimes(1);
     });
 

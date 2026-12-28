@@ -13,34 +13,8 @@ import { ApprovalDecided, AssistantMessage } from './events.js';
 import { type FollowedEvent, followRun } from './follow-run.js';
 import { approvalDecided, type ChatStartEvent, userMessage } from './page-events.js';
 import type { StoredChat } from './stored-chat.js';
-import { gate, refunds, supportChat } from './support-chat.spec-helper.js';
+import { answersOnCue, gate, refunds, saidIn, supportChat } from './support-chat.spec-helper.js';
 import { lines, testPages } from './test-page.spec-helper.js';
-
-/** What the user said last. */
-const saidIn = ({ messages }: ModelRequest): string => {
-  const said = messages.filter(({ role }) => role === 'user').pop()?.content;
-  if (typeof said === 'string') return said;
-  // Those that got no answer come in one message.
-  const last = said?.[said.length - 1];
-  return last && 'text' in last ? last.text : '';
-};
-
-/** A model that answers `re: <text>`, and gets to the end of it when the test says so. */
-function answersOnCue() {
-  const gates = new Map<string, ReturnType<typeof gate>>();
-  const gateOf = (text: string) => {
-    const known = gates.get(text) ?? gate();
-    gates.set(text, known);
-    return known;
-  };
-  return {
-    script: (request: ModelRequest) => {
-      const text = saidIn(request);
-      return { text: `re: ${text}`, waitFor: gateOf(text).opened };
-    },
-    answer: (text: string) => gateOf(text).open(),
-  };
-}
 
 const inShort = (messages: ReadonlyArray<ChatMessage>) =>
   lines(messages).map((line, at) => {

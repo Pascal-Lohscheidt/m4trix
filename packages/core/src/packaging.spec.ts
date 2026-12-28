@@ -103,8 +103,8 @@ describe('runtime support (Node 20+, Edge)', () => {
     // can be stopped one by one. 0.4 kB are for sending again what a server that is gone did not
     // begin, and 0.2 kB for a decision when somebody else was first. Think twice before you raise it.
     const code = outputFiles[0]?.contents ?? new Uint8Array();
-    expect(code.length).toBeLessThan(23_600);
-    expect(gzipSync(code).length).toBeLessThan(9_350);
+    expect(code.length).toBeLessThan(23_900);
+    expect(gzipSync(code).length).toBeLessThan(9_450);
   });
 
   test('./chat costs a page that only applies events no more than that function', async () => {
@@ -121,7 +121,7 @@ describe('runtime support (Node 20+, Edge)', () => {
       format: 'esm',
     });
     expect(outputFiles[0]?.text).not.toContain('Last-Event-ID');
-    expect(outputFiles[0]?.contents.length).toBeLessThan(10_200);
+    expect(outputFiles[0]?.contents.length).toBeLessThan(10_450);
   });
 });
 

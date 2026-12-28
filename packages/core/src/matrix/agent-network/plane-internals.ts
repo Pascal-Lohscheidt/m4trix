@@ -156,6 +156,11 @@ export type PlaneInternals = {
   readonly forgetUnbegun: (runId: string) => boolean;
   /** See `waitingIn`. */
   readonly waitingIn: (key: AgentNetworkStoreKey) => readonly Envelope[];
+  /** See `goingOnIn`. */
+  readonly goingOnIn: (
+    contextId: string,
+    principalId: string | undefined,
+  ) => Array<{ readonly runId: string; readonly isEnding: boolean }>;
   /** See `RunRegistry`. */
   readonly whereTo: RunRegistry['whereTo'];
   /**
@@ -434,6 +439,16 @@ export const isRunKnown = (plane: EventPlane, runId: string): boolean =>
  */
 export const waitingIn = (plane: EventPlane, key: AgentNetworkStoreKey): readonly Envelope[] =>
   internalsOf(plane).waitingIn(key);
+
+/**
+ * @internal The runs that go on in a conversation of the network. Neither those that wait, nor those
+ * begun in others. Of this process, on any plane. `isEnding`: nothing comes any more but its end,
+ * which the store may have already.
+ */
+export const goingOnIn = (
+  plane: EventPlane,
+  ...conversation: Parameters<PlaneInternals['goingOnIn']>
+): ReturnType<PlaneInternals['goingOnIn']> => internalsOf(plane).goingOnIn(...conversation);
 
 /** @internal The run that has the event with which the run `runId` was to begin (see `RunRegistry`). */
 export const whereTo = (plane: EventPlane, runId: string): ReturnType<RunRegistry['whereTo']> =>

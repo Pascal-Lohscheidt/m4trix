@@ -184,7 +184,7 @@ describe.each(sharedStores)('a decision in another process, %s', (_, create) => 
     // Somebody else who has the id, in the chat with the same id, and in one that is empty.
     for (const other of [as('bob'), as('ada', 'empty')]) {
       expect((await other.send(approvalDecided(toolCallId, true))).names).toEqual(nothing);
-      expect(await other.load()).toEqual({ messages: [] });
+      expect(await other.load()).toEqual({ messages: [], after: expect.any(String) });
     }
     expect(refunded).toEqual([]);
     expect(await calls()).toMatchObject([{ state: 'awaiting-approval' }]);
@@ -263,6 +263,6 @@ describe('a decision after a long time', () => {
     const { send, load } = await startProcess([]);
     expect((await send(approvalDecided(toolCallId, true))).names).toEqual(nothing);
     expect(refunded).toEqual([]);
-    expect(await load()).toEqual({ messages: [] });
+    expect(await load()).toEqual({ messages: [], after: expect.any(String) });
   });
 });

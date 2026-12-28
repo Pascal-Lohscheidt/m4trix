@@ -1934,6 +1934,12 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         return true;
       },
       waitingIn: (key) => network.getRunPlaces(store).waitingIn(key),
+      goingOnIn: (contextId, principalId) =>
+        [...network.getRunRegistry().all()].flatMap(({ meta, run, place, isChild, ...of }) => {
+          const isInIt = meta.contextId === contextId && of.principalId === principalId;
+          if (!isInIt || isChild || place?.isPending()) return [];
+          return [{ runId: meta.runId, isEnding: run.outcome() !== undefined }];
+        }),
       whereTo: (runId) => network.getRunRegistry().whereTo(runId),
       runInfo: (runId) => {
         const run = runs.find(runId);

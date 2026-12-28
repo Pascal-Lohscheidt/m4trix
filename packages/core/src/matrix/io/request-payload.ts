@@ -135,6 +135,10 @@ export function acceptsOnlyJson(req: ExposeRequest): boolean {
   return takes('application/json', 'application/*') && !takes('text/event-stream', 'text/*', '*/*');
 }
 
+/** @internal Whether the client of a request asks for an event stream by its name. */
+export const acceptsStream = (req: ExposeRequest): boolean =>
+  acceptedBy(req).includes('text/event-stream');
+
 /**
  * @internal Throws `ExposeCrossOriginError` for a request of a page on another origin that its
  * browser did not ask the server about first (the preflight of CORS), though it may have the cookies

@@ -74,7 +74,7 @@ type Answer = {
  */
 export function applyChatEvent(messages: Messages, event: ChatEventLike): Messages {
   if (isOfAnotherChat(messages, event.meta)) return inSubAgent(messages, event);
-  if (event.name === RUN_QUEUED) return queued(messages, event.meta);
+  if (event.name === RUN_QUEUED) return queued(messages, event);
   const { chat, line } = split(messages);
   if (line.length === 0) return inChat(messages, event);
 
@@ -126,10 +126,24 @@ function startedBy(meta: Meta, messages: Messages): ChatUserMessage | undefined 
     .pop();
 }
 
-/** The run of `meta` waits for its turn, and so does the message that it is about to answer. */
-function queued(messages: Messages, meta: Meta): Messages {
+/**
+ * A run waits for its turn, and so does the message that it is about to answer. On the stream of a
+ * chat the word of that has the `event` with it: this may be the first that the page hears of it.
+ */
+function queued(messages: Messages, { payload, meta }: ChatEventLike): Messages {
+  const { event } = (payload ?? {}) as { readonly event?: ChatEventLike };
+  // Without the run: that has not begun, so it has nothing in the chat yet.
+  if (event && event.name !== ChatEventName.userMessage) return applied(messages, event);
   const { chat, line } = split(messages);
   const message = startedBy(meta, messages);
+  if (event && meta?.causationId) {
+    const id = meta.causationId;
+    if (messages.some((other) => other.id === id)) return messages;
+    const parts = partsOf(event);
+    if (message?.runId !== meta.runId && !isShownAs(message, parts)) {
+      return [...messages, { id, role: 'user', ...placeOf(meta), parts, isWaiting: true }];
+    }
+  }
   if (!message || message.isWaiting) return messages;
   const waiting = {
     ...message,

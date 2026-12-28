@@ -4,6 +4,7 @@ import type { AgentNetworkStore } from '../agent-network/stores/agent-network-st
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { LoopAgent } from '../loop-agent/loop-agent.js';
 import type { SubAgentTool } from '../loop-agent/sub-agent-tool.js';
+import type { ModelRequest } from '../model/chat-model.js';
 import { Tool } from '../tool.js';
 
 /** A promise that a test resolves: for a model that waits in the middle of its answer. */
@@ -13,6 +14,32 @@ export function gate() {
     open = resolve;
   });
   return { opened, open };
+}
+
+/** What the user said last. */
+export const saidIn = ({ messages }: ModelRequest): string => {
+  const said = messages.filter(({ role }) => role === 'user').pop()?.content;
+  if (typeof said === 'string') return said;
+  // Those that got no answer come in one message.
+  const last = said?.[said.length - 1];
+  return last && 'text' in last ? last.text : '';
+};
+
+/** A model that answers `re: <text>`, and gets to the end of it when the test says so. */
+export function answersOnCue() {
+  const gates = new Map<string, ReturnType<typeof gate>>();
+  const gateOf = (text: string) => {
+    const known = gates.get(text) ?? gate();
+    gates.set(text, known);
+    return known;
+  };
+  return {
+    script: (request: ModelRequest) => {
+      const text = saidIn(request);
+      return { text: `re: ${text}`, waitFor: gateOf(text).opened };
+    },
+    answer: (text: string) => gateOf(text).open(),
+  };
 }
 
 /** A call of the tool that needs an approval. */

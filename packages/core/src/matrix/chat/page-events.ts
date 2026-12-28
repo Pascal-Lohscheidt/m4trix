@@ -46,6 +46,14 @@ export type RunEndEvent = Omit<ChatEventLike, 'name' | 'payload'> &
     | { readonly name: 'm4trix:run.cancelled'; readonly payload: RunCancelledPayload }
   );
 
+/** The payload of `m4trix:chat.runs`: the runs of a chat at the moment, by their ids. */
+export type ChatRuns = {
+  /** Those that go on. Not those begun in another one. */
+  readonly running: ReadonlyArray<string>;
+  /** Those that wait for their turn. */
+  readonly waiting: ReadonlyArray<string>;
+};
+
 const runEnds: ReadonlyArray<string> = Object.values(RunEndName);
 
 /** Whether `event` is the end of a run, whatever ended it: its `name` says which it was. */

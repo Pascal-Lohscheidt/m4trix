@@ -1,10 +1,8 @@
 import type { Schema as S } from 'effect';
-import { isReport } from '../agent-network/child-ended.js';
 import type { Envelope } from '../agent-network/envelope.js';
-import { idBefore, sseEventId } from '../agent-network/event-position.js';
+import { beginningId, idBefore, sseEventId } from '../agent-network/event-position.js';
 import { LONGEST_ID } from '../agent-network/given-ids.js';
-import { storeKeyOf } from '../agent-network/history.js';
-import { isRunKnown, waitingIn, whereTo } from '../agent-network/plane-internals.js';
+import { goingOnIn, isRunKnown, whereTo } from '../agent-network/plane-internals.js';
 import { type ChildStartedPayload, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
@@ -24,14 +22,20 @@ import {
   ExposeValidationError,
 } from '../io/expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from '../io/proxy-consumer.js';
-import { idIssues, lastEventIdOf } from '../io/request-payload.js';
+import { acceptsStream, idIssues, lastEventIdOf } from '../io/request-payload.js';
 import type { AuthContext, SentEvent } from '../io/types.js';
 import { assertPrincipal, type Principal } from '../principal.js';
-import type { ChatEventLike } from './apply-chat-event.js';
-import { ChatEventName, RUN_QUEUED, RunEndName } from './event-names.js';
+import {
+  asWaiting,
+  type ChatScope,
+  chatStreams,
+  goingOn,
+  isOfRunItself,
+  lineOf,
+} from './chat-stream.js';
+import { ChatEventName, RunEndName } from './event-names.js';
 import { ApprovalDecided, UserMessage } from './events.js';
 import { foldChatEvents } from './fold-chat-events.js';
-import { isRunEnd } from './page-events.js';
 import type { StoredChat } from './stored-chat.js';
 
 type LayerDef = DependencyLayerDef<string, unknown, S.Constraint>;
@@ -95,6 +99,11 @@ export type ChatEndpoint = {
    *
    * Messages that wait for their turn (see `whenBusy`) are at the end, with `isWaiting`: those that
    * wait in this process.
+   *
+   * With `Accept: text/event-stream` it is the stream of the whole chat, across its runs, whoever
+   * begins them: it has the events of all of them, from now on or after the `Last-Event-ID`, until the
+   * page leaves (`createChat` with `follow`). A chat that is followed has a reader (see
+   * `reconnectWindow`).
    */
   readonly GET: FetchHandler;
   /**
@@ -115,7 +124,7 @@ export type ChatEndpoint = {
 /** What a request is about, once it is allowed. */
 type ChatRequest = {
   /** The chat, and whose it is. */
-  readonly chat: { readonly contextId: string; readonly principal: Principal | undefined };
+  readonly chat: ChatScope;
   /** The id a page has chosen for its run, so that it can stop it, or send it again if lost. */
   readonly runId: string | undefined;
 };
@@ -152,7 +161,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
   const { auth, chatId = chatInQuery, idempotencyKey, ...others } = options;
   const { heartbeat, logger, waitUntil, ...stream } = others;
   const { events: only } = stream;
-  const names = [
+  const names: ReadonlyArray<string> = [
     ...Object.values(ChatEventName).filter((name) => !only?.length || only.includes(name)),
     ...Object.values(RunEndName),
   ];
@@ -172,14 +181,27 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
         }),
       } as SseProxyConsumerOptions<TDeps>),
     );
-    const streamRun = FetchEndpoint.from(api, {
-      heartbeat,
-      logger,
-      waitUntil,
-      requestToContextId: (request) => (allowed.get(request) as ChatRequest).chat.contextId,
-      requestToRunId: (request) => allowed.get(request)?.runId ?? crypto.randomUUID(),
-    }).handler();
-    return { running, streamRun };
+    const chatOf = (request: Request) => (allowed.get(request) as ChatRequest).chat;
+    const createConversationStream = chatStreams(api, {
+      app: running,
+      chatOf,
+      shows: (name) => names.includes(name),
+    });
+    const endpoint = FetchEndpoint.from(
+      { ...api, createConversationStream },
+      {
+        heartbeat,
+        logger,
+        waitUntil,
+        requestToContextId: (request) => chatOf(request).contextId,
+        requestToRunId: (request) => allowed.get(request)?.runId ?? crypto.randomUUID(),
+      },
+    );
+    return {
+      running,
+      streamRun: endpoint.handler(),
+      streamChat: endpoint.conversationHandler(),
+    };
   };
   let opened: ReturnType<typeof open> | undefined;
   const once = (): ReturnType<typeof open> => {
@@ -240,7 +262,8 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     return { ETag: `"${shows.join('')}-${id}"`, 'Cache-Control': 'no-store' };
   };
 
-  const GET = route(async ({ chat }, { running }, request) => {
+  const GET = route(async ({ chat }, { running, streamChat }, request) => {
+    if (acceptsStream({ request })) return streamChat(request);
     const history = running.history(chat);
     // Before the store is asked: one that begins meanwhile is found in both then, not in none.
     const inLine = lineOf(running, chat);
@@ -252,17 +275,20 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     const { events } = await history.context({ names });
     const begun = new Set(events.map(({ meta }) => meta.eventId));
     const waiting = inLine.filter(({ meta }) => !begun.has(meta.eventId));
-    const lastEventId = positionIn(events, waiting);
+    const shown = waiting.filter(({ name }) => names.includes(name));
+    const newest = events[events.length - 1];
+    const lastEventId = positionIn(
+      events,
+      waiting,
+      goingOnIn(running.plane, chat.contextId, chat.principal?.id),
+    );
     const body: StoredChat = {
-      messages: foldChatEvents([...events, ...waiting.filter(isShown).flatMap(asWaiting)]),
+      messages: foldChatEvents([...events, ...shown.map((start) => asWaiting(running, start))]),
+      after: (newest && sseEventId(newest.meta)) ?? beginningId(chat.contextId),
       ...(lastEventId !== undefined && { lastEventId }),
     };
-    return Response.json(body, { headers: headersWith(events[events.length - 1], waiting) });
+    return Response.json(body, { headers: headersWith(newest, waiting) });
   });
-
-  /** A message that waits is in the chat like any other, unless the endpoint shows none. */
-  const isShown = ({ name }: Envelope): boolean =>
-    name === ChatEventName.userMessage && names.includes(name);
 
   /** A copy is read: the run reads the request itself. */
   const sentWithPost = (request: Request): AuthContext =>
@@ -297,13 +323,12 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
   /** The runs that wait in the chat or go on, or only the one that `runId` stands for. */
   const turnsOf = async (
     running: RunningNetwork<TDeps>,
-    chat: ChatRequest['chat'],
+    chat: ChatScope,
     runId: string | undefined,
   ): Promise<string[]> => {
     // A page that sent one that steers may not know yet that a run has it.
     const { runId: wanted = runId } = (runId && whereTo(running.plane, runId)) || {};
-    // The agent has yet to hear of a task that is over: nobody else would say so in the chat.
-    const waiting = lineOf(running, chat).filter((event) => !isReport(event));
+    const waiting = lineOf(running, chat);
     const { events } = await running.history(chat).context({ names });
     // Those that wait first, or they would begin when the run before them is over.
     const all = [...waiting.map(({ meta }) => meta.runId), ...goingOn(events)];
@@ -338,16 +363,10 @@ function keyOfDecision({ name, payload }: Sent): string | undefined {
   return key.length <= LONGEST_ID ? key : `${key.slice(0, 120)}~${key.length}~${key.slice(-120)}`;
 }
 
-/** The start events of the runs that wait for their turn in the chat. */
-const lineOf = (
-  { plane }: Pick<RunningNetwork, 'plane'>,
-  { contextId, principal }: ChatRequest['chat'],
-): readonly Envelope[] => waitingIn(plane, storeKeyOf({ contextId, principalId: principal?.id }));
-
 /** The runs that the call of a tool has begun in the background. */
 async function tasksOf(
   running: Pick<RunningNetwork, 'history'>,
-  chat: ChatRequest['chat'],
+  chat: ChatScope,
   toolCallId: string,
 ): Promise<string[]> {
   const { events } = await running
@@ -359,32 +378,21 @@ async function tasksOf(
     .map(({ runId }) => runId);
 }
 
-const asWaiting = (event: Envelope): ChatEventLike[] => [
-  event,
-  { name: RUN_QUEUED, meta: event.meta },
-];
-
 /**
  * Where a page has to go on that has the `events` and those that wait: in the run that goes on, or
- * at the beginning of the one that has its turn next.
+ * at the beginning of the one that has its turn next. Of several that go on, in the one that has
+ * spoken last. Of one that is not `here` somebody else may know, but only if it was the very last.
  */
 function positionIn(
   events: ReadonlyArray<StoredEvent>,
   [next]: ReadonlyArray<Envelope>,
+  here: ReturnType<typeof goingOnIn>,
 ): string | undefined {
-  const last = events.filter(isOfRunItself).pop();
-  if (last && goingOn(events).includes(last.meta.runId)) return sseEventId(last.meta);
+  const own = events.filter(isOfRunItself).reverse();
+  const isHere = (id: string): boolean => here.some(({ runId }) => runId === id);
+  const open = goingOn(events).filter((id) => id === own[0]?.meta.runId || isHere(id));
+  const last = own.find(({ meta }) => open.includes(meta.runId));
+  if (last) return sseEventId(last.meta);
   const { runId, contextId, eventId } = next?.meta ?? {};
   return runId && contextId && eventId ? idBefore({ runId, contextId, eventId }) : undefined;
-}
-
-/** Not of a run begun in another one, which the other one ends. */
-const isOfRunItself = ({ meta }: StoredEvent): boolean => meta.parentRunId === undefined;
-
-/** The runs whose end is not among `events`: they go on, or their server is gone. */
-function goingOn(events: ReadonlyArray<StoredEvent>): string[] {
-  const own = events.filter(isOfRunItself);
-  const runs = new Set(own.map(({ meta }) => meta.runId));
-  for (const { meta } of own.filter(isRunEnd)) runs.delete(meta.runId);
-  return [...runs];
 }
