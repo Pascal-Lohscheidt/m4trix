@@ -927,6 +927,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     const superviseRun = (meta: RunMeta, limits: RunLimits): Effect.Effect<void> =>
       Effect.gen(function* () {
         const run = runs.record(meta.runId);
+        run.maxDuration = limits.maxDuration;
         const idleMillis = Duration.toMillis(limits.idleTimeout);
         const maxMillis = Duration.toMillis(limits.maxDuration);
         run.lastActivity = Math.max(run.lastActivity, yield* Clock.currentTimeMillis);

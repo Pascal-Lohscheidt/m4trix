@@ -84,8 +84,11 @@ export type RunHandle = {
 
 /**
  * Options of `ctx.start()`: those of `app.start()`, but for the principal, which is that of the run
- * it is called in. Limits and timeouts left out are the app's. `maxDepth` counts from the start of
- * the outermost run.
+ * it is called in.
+ *
+ * What holds for that run holds for this one, unless you give it its own: every limit, and
+ * `maxDuration`. Only `idleTimeout` is the app's when left out. `maxDepth` counts from the start of
+ * the outermost run, so it can be lower than that of the run it is called in, not higher.
  */
 export type ChildRunOptions = Omit<StartRunOptions, 'principal'>;
 

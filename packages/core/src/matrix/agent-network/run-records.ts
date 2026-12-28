@@ -1,4 +1,5 @@
 import { Clock, Deferred, Effect, Exit, Queue } from 'effect';
+import type * as Duration from 'effect/Duration';
 import type { Principal } from '../principal.js';
 import type { RunUsage } from '../usage.js';
 import type { RunAsks } from './asks.js';
@@ -37,6 +38,8 @@ export type RunRecord = {
   readonly mailboxes: Map<string, Mailbox>;
   /** The run's limits: the plane's, plus any set for this run (`setRunLimits`). */
   limits: ResolvedRunLimits;
+  /** The run's `maxDuration`, once it is timed (`superviseRun`): runs begun in it have it too. */
+  maxDuration: Duration.Input | undefined;
   /** Durable events published in the run so far, counted against `limits.maxEvents`. */
   durableEvents: number;
   /** Transient events published in the run so far (for metrics). */
@@ -165,6 +168,7 @@ const newRunRecord = (limits: ResolvedRunLimits): RunRecord => ({
   quiet: undefined,
   mailboxes: new Map(),
   limits,
+  maxDuration: undefined,
   durableEvents: 0,
   transientEvents: 0,
   startedAt: undefined,

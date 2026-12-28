@@ -17,6 +17,7 @@ import {
   type ChildEndedPayload,
   type ChildStartedEnvelope,
   type ChildStartedPayload,
+  pickRunLimits,
   RunLifecycleEvent,
   type RunOutcome,
 } from './run-lifecycle.js';
@@ -142,9 +143,29 @@ export function childRunsOf(beginner: Beginner): {
 const abortedBy = ({ run }: RunInTree): AgentAbortedError =>
   new AgentAbortedError(run.outcome?.status ?? 'cancelled');
 
+/**
+ * `options` over what holds for `run`, in which a run is begun with them: its limits and its
+ * `maxDuration`. Its `maxDepth` even over them, as the depth of what the new run does goes on from
+ * its own. Its `idleTimeout` is about what comes into it from outside: the new run has the app's.
+ */
+function withThoseOf(
+  { limits, maxDuration }: RunInTree['run'],
+  options: ChildRunOptions | undefined,
+  caller: string,
+): ChildRunOptions {
+  const own = pickRunLimits(options, caller);
+  return {
+    ...options,
+    ...limits,
+    ...own,
+    maxDepth: Math.min(own.maxDepth ?? limits.maxDepth, limits.maxDepth),
+    maxDuration: options?.maxDuration ?? maxDuration,
+  };
+}
+
 /** Throws for what cannot be begun. Called at once, so the event is taken as it is now. */
 function check(
-  { internals, attached, emitMeta, principal }: Beginner,
+  { internals, attached, parent, emitMeta, principal }: Beginner,
   caller: string,
   event: UnboundEvent,
   options: ChildRunOptions | undefined,
@@ -154,7 +175,7 @@ function check(
   return attached.starter.check({
     caller,
     event,
-    options: { ...options, principal },
+    options: { ...withThoseOf(parent.run, options, caller), principal },
     begunBy: {
       meta: { agent, depth, ...(causationId !== undefined && { causationId }) },
       prepare: (envelope) => internals.payloads.prepareEmit(envelope, attached),

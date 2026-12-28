@@ -654,6 +654,7 @@ describe('a tree of runs', () => {
   const nesting = (
     depth: number,
     leaf: (ctx: { signal: AbortSignal; reportUsage: LeadContext['reportUsage'] }) => Promise<void>,
+    options?: { maxTokens?: number },
   ) =>
     Agent.of('nesting')
       .listensTo([Nested])
@@ -662,7 +663,7 @@ describe('a tree of runs', () => {
         const { level } = ctx.triggerEvent.payload;
         ctx.reportUsage({ inputTokens: 1, costUsd: 0.5, model: `level-${level}` });
         if (level === depth) await leaf(ctx);
-        else await ctx.run(Nested.make({ level: level + 1 }), { until: Report });
+        else await ctx.run(Nested.make({ level: level + 1 }), { ...options, until: Report });
         ctx.emit(Report.make({ text: `level ${level}`, on }));
       });
   const usageOf = (events: readonly Envelope[], runId: string) => {
@@ -700,20 +701,24 @@ describe('a tree of runs', () => {
     expect(ended?.payload).toMatchObject({ usage: { totalTokens: 12 } });
   });
 
-  test('a grandchild that spends what the top may spend ends all of them', async () => {
-    const app = await start([
-      nesting(2, async (ctx) => {
-        ctx.reportUsage({ inputTokens: 100 });
-        await untilAborted(ctx);
-      }),
-    ]);
+  test.each([
+    // None of them may spend more than the top.
+    ['failed', undefined],
+    // They may, but the top may not.
+    ['cancelled', { maxTokens: 1_000 }],
+  ])('a grandchild that spends what the top may spend ends all of them: %s', async (end, options) => {
+    const spending = async (ctx: Parameters<Parameters<typeof nesting>[1]>[0]) => {
+      ctx.reportUsage({ inputTokens: 100 });
+      await untilAborted(ctx);
+    };
+    const app = await start([nesting(2, spending, options)]);
     const run = await app.start(Nested.make({ level: 0 }), { until: Report, maxTokens: 50 });
     const events = await eventsOf(run, { children: true });
     const ends = events.filter(isRunEndEnvelope);
 
     expect(ends.map(({ name }) => name)).toEqual([
-      'm4trix:run.cancelled',
-      'm4trix:run.cancelled',
+      `m4trix:run.${end}`,
+      `m4trix:run.${end}`,
       'm4trix:run.failed',
     ]);
     expect(ends.map(({ meta }) => meta.runId)).toEqual(linesOf(events).reverse());
