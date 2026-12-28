@@ -629,7 +629,7 @@ describe('expose run lifecycle', () => {
               contextId: 'ctx',
               event: requestEvent.fromJson(payload),
             });
-            await new Promise((resolve) => setTimeout(resolve, 10));
+            await vi.waitFor(() => expect(agentSignal).toBeDefined());
             throw new Error('lookup failed');
           },
         }),
