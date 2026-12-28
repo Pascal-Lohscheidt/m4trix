@@ -332,6 +332,35 @@ test('one that interrupts leaves a parallel one alone that came after it, and wa
   expect(await places.inspect()).toEqual(nothingLeft);
 });
 
+test('one that interrupts waits for the answer that one before it still gets from the ledger', async () => {
+  const arrived = gate();
+  const { places, run, stored } = createPlaces((ledger) => ({
+    open: async (input) => {
+      if (input.runId === 'a') await arrived.opened;
+      return ledger.open(input);
+    },
+  }));
+  const a = run('a');
+  const first = a.take();
+  const b = run('b', { policy: 'interrupt' });
+  const second = b.take();
+  const c = run('c');
+  const third = c.take();
+  expect(a.cancelled).toEqual(['interrupted']);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  // The ledger may begin that one yet, which it would not do any more once another one is there.
+  expect(stored).toEqual([]);
+  arrived.open();
+  await first;
+  await a.close();
+  expect(await second).toBe(true);
+  await b.close();
+  expect(await third).toBe(true);
+  await c.close();
+  expect(stored).toEqual(['a go', 'a end', 'b go', 'b end', 'c go', 'c end']);
+  expect(await places.inspect()).toEqual(nothingLeft);
+});
+
 test('one that is interrupted before it was told that it waits is not told any more', async () => {
   const asked = gate();
   const answer = gate();

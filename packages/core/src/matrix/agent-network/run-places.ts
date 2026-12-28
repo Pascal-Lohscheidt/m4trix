@@ -90,7 +90,10 @@ export type RunPlace = {
    * line is too long for it, and no interrupt takes it away before an agent has it.
    */
   readonly isReport: boolean;
-  /** Those that came before have a lower one. Runs of one request have the same. */
+  /**
+   * Those that came before have a lower one. Runs of one request have the same. It says nothing of
+   * runs in other processes: those are waited for, never interrupted.
+   */
   readonly turn: number;
   /** How the ledger knows the run, while it has the place. */
   readonly ref: () => RunRef | undefined;
@@ -191,6 +194,10 @@ type Entry = {
   /** When it was told that it waits. Until then it may still be refused. */
   since: number | undefined;
   position: number | undefined;
+  /** The ledger was asked for its place, and has not answered. */
+  isAsking: boolean;
+  /** Another one has taken its turn: it leaves the line as soon as the ledger has answered. */
+  isInterrupted: boolean;
   /** Has it look again whether it is its turn. */
   wake: () => void;
 };
@@ -323,7 +330,15 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
   /* ─── The lines ─── */
 
   const lineUp = (place: Place, event: Envelope): Entry => {
-    const entry: Entry = { place, event, since: undefined, position: undefined, wake: () => {} };
+    const entry: Entry = {
+      place,
+      event,
+      since: undefined,
+      position: undefined,
+      isAsking: false,
+      isInterrupted: false,
+      wake: () => {},
+    };
     entries.set(place, entry);
     if (place.request.steerer) steerers++;
     const id = idOf(place.key);
@@ -344,7 +359,9 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
   /** Tells those that wait in the line where they stand, if that is news to them. */
   const tellPositions = (line: Line): void => {
     // Those that are over are about to leave it.
-    const inLine = line.entries.filter(({ place }) => !place.request.isOver());
+    const inLine = line.entries.filter(
+      ({ place, isInterrupted }) => !isInterrupted && !place.request.isOver(),
+    );
     const [first] = inLine;
     if (!first) return;
     // The first one is about to begin, unless something is in its way.
@@ -363,15 +380,19 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     lines.get(idOf(key))?.entries[0]?.wake();
   };
 
+  /** Whoever is behind it in the line moves up. */
+  const makeWay = (entry: Entry): void => {
+    const line = lineWith(entry);
+    if (!line) return;
+    line.entries.splice(line.entries.indexOf(entry), 1);
+    if (line.entries.length === 0) lines.delete(line.id);
+    goOnWith(entry.place.key);
+    tellPositions(line);
+  };
+
   const leave = (entry: Entry): void => {
     if (entries.delete(entry.place) && entry.place.request.steerer) steerers--;
-    const line = lineWith(entry);
-    if (line) {
-      line.entries.splice(line.entries.indexOf(entry), 1);
-      if (line.entries.length === 0) lines.delete(line.id);
-      goOnWith(entry.place.key);
-      tellPositions(line);
-    }
+    makeWay(entry);
     wakeThoseWith(entry.place);
   };
 
@@ -410,14 +431,18 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
   const interruptThoseBefore = (entry: Entry): void => {
     const line = lineWith(entry);
     // It is interrupted itself.
-    if (!line) return;
+    if (!line || entry.isInterrupted) return;
     const isSpared = (place: RunPlace): boolean => place.isReport && place.isPending();
     const isBefore = ({ place }: { readonly place?: RunPlace | undefined }): boolean =>
       place !== undefined && place.turn < entry.place.turn && !isSpared(place);
     const before = othersIn(entry.place).filter(isBefore);
-    const left = line.entries.filter((it) => !isBefore(it));
+    for (const other of line.entries.filter(isBefore)) other.isInterrupted = true;
+    // One that asks may get its place yet: it is in the way until that is known.
+    const left = line.entries.filter((it) => it.isAsking || !it.isInterrupted);
     // Its turn comes first all the same.
-    const spared = left.slice(0, left.indexOf(entry)).filter(({ place }) => isSpared(place));
+    const spared = left
+      .slice(0, left.indexOf(entry))
+      .filter(({ place, isAsking }) => !isAsking && isSpared(place));
     const next = left.filter((it) => !spared.includes(it));
     next.splice(next.indexOf(entry) + 1, 0, ...spared);
     line.entries.splice(0, line.entries.length, ...next);
@@ -641,6 +666,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         // What is begun in a run that this process has lost would belong to nobody.
         if (parent && above && !parentRef) throw new RunFencedError(parent.meta.runId);
         isUnanswered = true;
+        const entry = entries.get(place);
+        if (entry) entry.isAsking = true;
         try {
           const answer = await ownership.open(
             {
@@ -666,6 +693,13 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
           // It had the place for a moment.
           goOnWith(key);
           throw error;
+        } finally {
+          if (entry) {
+            entry.isAsking = false;
+            if (entry.isInterrupted) makeWay(entry);
+            // It may have its turn before this one, if that is a report that has to wait.
+            else lineWith(entry)?.entries[1]?.wake();
+          }
         }
       },
 
