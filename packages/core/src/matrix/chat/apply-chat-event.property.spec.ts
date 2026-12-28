@@ -151,6 +151,8 @@ describe('chatMessages and applyChatEvent', () => {
       messages.map(({ id: _, runId, contextId, ...message }, at) =>
         like[at]?.runId === undefined ? message : { ...message, runId, contextId },
       );
+    const withoutWhy = (messages: unknown): string =>
+      JSON.stringify(messages, (key, it) => (key === 'reason' && it === 'large' ? undefined : it));
     let placed = 0;
     for (let seed = 1; seed <= 200; seed++) {
       // Each message begins a run, and so does each decision: one about a call that waits.
@@ -166,18 +168,31 @@ describe('chatMessages and applyChatEvent', () => {
         events = longer;
         all = after;
       }
-      for (const isInStream of [false, true]) {
+      for (const [isInStream, isRight] of [
+        [false, true],
+        [true, true],
+        [true, false],
+      ] as const) {
         const page = events
           .flatMap((event) => {
             if (!isOfUser(event.name)) return [event];
             const { meta: _, ...shownAtOnce } = event;
+            if (event.name === ApprovalDecided.name && !isRight) {
+              // Somebody else was faster, and said something else.
+              const { toolCallId, approved } = event.payload as typeof ApprovalDecided.payload.Type;
+              return [ApprovalDecided.make({ toolCallId, approved: !approved }), event];
+            }
             return isInStream ? [shownAtOnce, event] : [shownAtOnce];
           })
           .reduce<ReadonlyArray<ChatMessage>>(applyChatEvent, []);
         placed += page.filter(({ runId }) => runId !== undefined).length;
-        const [same, expected] = [comparable(page, page), comparable(all, page)];
+        // A no takes away why the call was asked about, and the yes in its place does not know it.
+        const [same, expected] = [page, all].map((it) =>
+          isRight ? comparable(it, page) : JSON.parse(withoutWhy(comparable(it, page))),
+        );
         if (JSON.stringify(same) !== JSON.stringify(expected)) {
-          expect({ seed, isInStream, page: same }).toEqual({ seed, isInStream, page: expected });
+          const which = { seed, isInStream, isRight };
+          expect({ ...which, page: same }).toEqual({ ...which, page: expected });
         }
       }
     }

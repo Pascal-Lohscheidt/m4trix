@@ -15,6 +15,7 @@ sidebarTitle: "Chat Endpoint and Client"
 | `auth(request, { event })` | everybody | Who a request is from: `{ allowed: true, principal }` or `{ allowed: false, status?, message? }`. Asked first, once for every request. The chats are those of the `principal`. **Without `auth`, whoever knows the id of a chat can read it, write in it, stop it and decide in it.** `await event()` is [what is sent](io-adapters.md#what-is-sent): the `UserMessage` or the `ApprovalDecided`, or `undefined` |
 | `chatId(request)` | `chat` in the query | Which chat it is about |
 | `whenBusy` | that of the network | What happens to a message that comes while a run goes on in the chat, from another tab for example. By default it [waits for its turn](running-network.md#when-the-conversation-is-busy). Which value fits which chat is in [A message during a turn](../guides/loop-agent.md#a-message-during-a-turn). With `'steer'`, an agent of your own has to [look into its `inbox`](../concepts/networks.md#talk-to-an-agent-at-work). `'parallel'` is not for chats: a page shows one answer at a time |
+| `idempotencyKey(event)` | for a decision `approval:<toolCallId>`, for a message the header `Idempotency-Key` | What makes two requests [the same one](io-adapters.md#send-a-request-again). So a call is decided once: whoever decides second gets the run of the first decision, whatever they said. When your function returns `undefined`, the default counts |
 | `children` | `false` | Also send what [sub-agents](../guides/loop-agent.md#show-what-a-sub-agent-does) do |
 | `maxDuration`, `idleTimeout`, `maxTokens`, `reconnectWindow`, … | | As for [`registerSSEStream`](io-adapters.md#registerssestream-options) |
 | `heartbeat`, `logger`, `waitUntil` | | As for [`FetchEndpoint`](io-adapters.md#fetchendpoint) |
@@ -57,7 +58,7 @@ Servers that share a store answer the messages of a chat [one after the other](r
 | `getSnapshot()` | `{ messages, status, error? }`, a new object after each change |
 | `subscribe(listener)` | Calls `listener` after each change, until you call what it returns. The first one opens the chat, and when the last one is gone it is closed |
 | `send(text, { files? })` | Sends a message. Resolves when the server has it. **Throws a `ChatError` (`busy`) while a run goes on**, unless you called `stop()` |
-| `decide(toolCallId, approved, reason?)` | Answers a tool call that awaits an approval. Does nothing for any other |
+| `decide(toolCallId, approved, reason?)` | Answers a tool call that awaits an approval. Does nothing for any other. When somebody else was first, the page shows their decision |
 | `stop()` | Stops the run that goes on, also one that another tab has begun. [What the model has said so far stays](../guides/loop-agent.md#when-the-user-stops-a-turn). A message that has not arrived yet is not sent any more. Rejects when the server cannot be reached: the run may go on then |
 | `stop({ toolCallId })` | Stops the task that this call has begun [in the background](../guides/loop-agent.md#sub-agents-in-the-background), and nothing else. The call then has `background: 'failed'`. Does nothing when no task is at work |
 | `reload()` | Loads the chat again, after it `failed` |
@@ -119,7 +120,7 @@ It connects again up to 10 times and for about a minute, waiting from a quarter 
 
 ## `applyChatEvent`
 
-`applyChatEvent(messages, event)` returns the messages one event later. It is pure, so it fits a reducer or a setter of React. Start with the `messages` of a `GET`, or with `[]`. Events that change nothing return the same array. A message whose run waits (`m4trix:run.queued`) gets `isWaiting: true` and stays at the end until its turn. When the run is stopped before that, the message is gone. What you send with `userMessage` or `approvalDecided` you can apply at once, before the server has it.
+`applyChatEvent(messages, event)` returns the messages one event later. It is pure, so it fits a reducer or a setter of React. Start with the `messages` of a `GET`, or with `[]`. Events that change nothing return the same array. A message whose run waits (`m4trix:run.queued`) gets `isWaiting: true` and stays at the end until its turn. When the run is stopped before that, the message is gone. What you send with `userMessage` or `approvalDecided` you can apply at once, before the server has it. When somebody else has decided first, the stream puts their decision in the place of yours.
 
 ## `ChatError`
 

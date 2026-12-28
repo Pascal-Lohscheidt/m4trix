@@ -682,6 +682,26 @@ describe('applyChatEvent', () => {
       expect(told[1]).toMatchObject({ status: 'running', runId: 'r2' });
       expect(callsIn(told).a).toMatchObject({ state: 'done', approved: true });
     });
+
+    test('gives way to the decision that was first', () => {
+      const asked = follow(
+        historyOf(
+          inRun('r1', user('Hi'), step('m1', says('', call('a'), call('b'))), asks('a', 'b')),
+        ),
+      );
+      const [yes, no] = [decides('a', true), decides('a', false, 'mine')];
+      const first = decides('a', false, 'theirs');
+      const stateAfter = (guess: Unbound, ...events: Unbound[]) =>
+        callsIn(follow(streamed('r2', ...events), applyChatEvent(asked, guess))).a;
+
+      expect(stateAfter(yes)).toMatchObject({ state: 'approved', reason: 'large' });
+      expect(stateAfter(yes, first)).toMatchObject({ state: 'refused', reason: 'theirs' });
+      expect(stateAfter(no, first)).toMatchObject({ state: 'refused', reason: 'theirs' });
+      expect(stateAfter(no, yes)).toMatchObject({ state: 'approved', approved: true });
+      expect(stateAfter(no, yes)).not.toHaveProperty('reason');
+      // It is no guess any more, so one that comes later is too late.
+      expect(stateAfter(yes, first, yes)).toMatchObject({ state: 'refused', reason: 'theirs' });
+    });
   });
 
   describe('with the events of runs that tool calls began', () => {

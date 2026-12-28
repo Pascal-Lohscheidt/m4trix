@@ -216,6 +216,9 @@ export const ApprovalRequested = AgentNetworkEvent.of(
 /**
  * Yes or no to one call of an `ApprovalRequested`; starts a turn in the same conversation. The
  * `reason` of a no goes to the model. A decision about a call that is not open does nothing.
+ *
+ * Start it with the idempotency key `approval:<toolCallId>`, as `chatEndpoint` does: a second one about
+ * the same call then begins no run, which could get in the way of the first one's (see `whenBusy`).
  */
 export const ApprovalDecided = AgentNetworkEvent.of(
   ChatEventName.approvalDecided,

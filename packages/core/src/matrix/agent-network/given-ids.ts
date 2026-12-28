@@ -1,7 +1,7 @@
 import { isChildContext } from './child-context.js';
 
 /** Stores have the ids of runs and conversations in an index, and what fits into one is limited. */
-const LONGEST_ID = 255;
+export const LONGEST_ID = 255;
 
 /** What a database does not take in a text, nor a URL: a NUL character, half of a surrogate pair. */
 const NO_TEXT = /[\0\p{Surrogate}]/u;

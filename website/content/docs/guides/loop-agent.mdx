@@ -96,7 +96,7 @@ Each answer is an event, `ApprovalDecided`, that starts a run.
 
 - **Once all are decided,** the allowed calls run with exactly the input that was shown. Until then they have the `state: 'approved'`. For a refused one, the model gets the `reason`.
 - **A new message instead of a decision** refuses what is open. The model is told.
-- **A decision about anything else** (an unknown call, one that was decided before) runs nothing.
+- **The first decision counts.** A second one, from another tab or after a double click, begins nothing: it gets the run of the first one, and both tabs show that. One about an unknown call runs nothing.
 - **It can take days.** The question is in the store, so any server can go on from the answer.
 - **Tools behind [`toolSearch`](tool-sources.md#many-tools-search)** ask like all others. Code that runs with [`codeTool`](tool-sources.md#code-that-calls-tools) cannot wait for a person: there such a call fails.
 

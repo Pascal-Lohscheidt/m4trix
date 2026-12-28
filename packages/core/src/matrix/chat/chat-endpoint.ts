@@ -2,6 +2,7 @@ import type { Schema as S } from 'effect';
 import { isReport } from '../agent-network/child-ended.js';
 import type { Envelope } from '../agent-network/envelope.js';
 import { idBefore, sseEventId } from '../agent-network/event-position.js';
+import { LONGEST_ID } from '../agent-network/given-ids.js';
 import { storeKeyOf } from '../agent-network/history.js';
 import { isRunKnown, waitingIn, whereTo } from '../agent-network/plane-internals.js';
 import { type ChildStartedPayload, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
@@ -38,6 +39,8 @@ type LayerDef = DependencyLayerDef<string, unknown, S.Constraint>;
 /** What starts a run of a chat. */
 const STARTS = [UserMessage, ApprovalDecided] as const;
 
+type Sent = SentEvent<[typeof UserMessage, typeof ApprovalDecided]>;
+
 /** Whose chats a request is about, or that it is denied (default status 401). */
 export type ChatAuthResult =
   | { allowed: true; principal: Principal }
@@ -50,7 +53,7 @@ export type ChatAuthResult =
 export type ChatEndpointOptions = Omit<
   SseProxyConsumerOptions<never, [typeof UserMessage, typeof ApprovalDecided]>,
   // What starts a run is the chat's business, and layers are the app's.
-  'auth' | 'triggerEvents' | 'onRequest' | 'layers'
+  'auth' | 'triggerEvents' | 'onRequest' | 'layers' | 'idempotencyKey'
 > &
   Omit<FetchEndpointOptions, 'requestToContextId' | 'requestToRunId'> & {
     /**
@@ -65,8 +68,18 @@ export type ChatEndpointOptions = Omit<
      */
     auth?: (
       request: Request,
-      context: AuthContext<SentEvent<[typeof UserMessage, typeof ApprovalDecided]>>,
+      context: AuthContext<Sent>,
     ) => ChatAuthResult | Promise<ChatAuthResult>;
+    /**
+     * What makes two requests the same one, as with `registerSSEStream`: the later one begins no run,
+     * but gets the stream of the first one's.
+     *
+     * An `ApprovalDecided` has the key `approval:<toolCallId>` when this returns `undefined`, or is
+     * left out. So each call is decided once: a second decision about it, whatever it says and
+     * wherever it comes from, gets the run of the first one. To decide elsewhere too, e.g. with a
+     * button in a mail, give `app.start` the same key.
+     */
+    idempotencyKey?: (event: Sent) => string | undefined;
     /**
      * The chat a request is about (the `contextId` of its runs), e.g. from the path. Default: `chat`
      * in the query. A request without one is refused with a 400.
@@ -136,7 +149,8 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
   app: RunningNetwork<TDeps> | (() => RunningNetwork<TDeps> | Promise<RunningNetwork<TDeps>>),
   options: ChatEndpointOptions = {},
 ): ChatEndpoint {
-  const { auth, chatId = chatInQuery, heartbeat, logger, waitUntil, ...stream } = options;
+  const { auth, chatId = chatInQuery, idempotencyKey, ...others } = options;
+  const { heartbeat, logger, waitUntil, ...stream } = others;
   const { events: only } = stream;
   const names = [
     ...Object.values(ChatEventName).filter((name) => !only?.length || only.includes(name)),
@@ -151,6 +165,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
       registerSSEStream<TDeps>({
         ...stream,
         triggerEvents: STARTS,
+        idempotencyKey: (event: Sent) => idempotencyKey?.(event) ?? keyOfDecision(event),
         auth: ({ request }) => ({
           allowed: true,
           principal: allowed.get(request as Request)?.chat.principal,
@@ -315,6 +330,13 @@ const inQuery = (request: Request, name: string): string | undefined =>
   new URL(request.url).searchParams.get(name) || undefined;
 
 const chatInQuery = (request: Request): string | undefined => inQuery(request, 'chat');
+
+/** A call is decided once. Of an id that is too long for a key, its two ends name it. */
+function keyOfDecision({ name, payload }: Sent): string | undefined {
+  if (name !== ApprovalDecided.name) return undefined;
+  const key = `approval:${payload.toolCallId}`;
+  return key.length <= LONGEST_ID ? key : `${key.slice(0, 120)}~${key.length}~${key.slice(-120)}`;
+}
 
 /** The start events of the runs that wait for their turn in the chat. */
 const lineOf = (

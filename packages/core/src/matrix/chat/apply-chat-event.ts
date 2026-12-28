@@ -57,7 +57,8 @@ type Answer = {
  *
  * To show at once what the user does, apply the `UserMessage` or the `ApprovalDecided` yourself,
  * without `meta`, before the server has it. The events of its run then tell where it belongs, and a
- * stream that has it as well does not add it again.
+ * stream that has it as well does not add it again. When somebody else has decided before, the
+ * stream says so, and their decision is shown in place of that one.
  *
  * A message whose run has to wait for its turn (`m4trix:run.queued`) is marked with `isWaiting`, and
  * stays at the end of the chat until the run begins. If the run ends before that, it is taken away.
@@ -159,12 +160,16 @@ const withoutEnd = (messages: Messages): Messages =>
     return { ...reply, parts, status: statusOf('running', parts) };
   });
 
+/** What does not go on with what the user did last. A decision looks for its place itself. */
+const NEWS: ReadonlyArray<string> = [
+  ChatEventName.userMessage,
+  ChatEventName.taskFinished,
+  ChatEventName.approvalDecided,
+];
+
 /** One event later, where nobody waits. */
 function inChat(messages: Messages, event: ChatEventLike): Messages {
-  // Neither goes on with what the user did last.
-  const isNews =
-    event.name === ChatEventName.userMessage || event.name === ChatEventName.taskFinished;
-  const current = isNews ? messages : placed(messages, event.meta);
+  const current = NEWS.includes(event.name) ? messages : placed(messages, event.meta);
   const next = applied(current, event);
   return next === current ? messages : next;
 }
@@ -520,14 +525,18 @@ function approvalDecided(
   { toolCallId, approved, reason }: { toolCallId: string; approved: boolean; reason?: string },
   meta: Meta,
 ): Messages {
-  const decided = (call: ChatToolPart): ChatToolPart => {
-    if (call.state !== 'awaiting-approval') return call;
-    const { reason: _, ...asked } = call;
+  const decided = (call: ChatToolPart, { runId }: ChatMessage): ChatToolPart => {
+    const { reason: before, ...asked } = call;
+    // The page showed it before the server had it, so its entry has no run yet.
+    const isGuess = call.approved !== undefined && !runId && meta?.runId !== undefined;
+    const isRight = call.approved === approved && (approved || before === reason);
+    if (call.state !== 'awaiting-approval' && (!isGuess || isRight)) return call;
+    const why = !approved ? reason : call.approved === false ? undefined : before;
     return {
-      ...(approved ? call : asked),
+      ...asked,
       state: approved ? 'running' : 'refused',
       approved,
-      ...(approved || reason === undefined ? {} : { reason }),
+      ...(why === undefined ? {} : { reason: why }),
     };
   };
   // The turn goes on in the run of the decision, unless that has an entry of its own already: one
@@ -566,7 +575,7 @@ function cutOff(messages: Messages, status: 'failed' | 'cancelled', meta: Meta):
 function changeCall(
   messages: Messages,
   toolCallId: string,
-  change: (call: ChatToolPart) => ChatToolPart,
+  change: (call: ChatToolPart, entry: ChatMessage) => ChatToolPart,
   changeEntry: (entry: ChatAssistantMessage) => ChatAssistantMessage = (entry) => entry,
 ): Messages {
   for (let at = messages.length - 1; at >= 0; at--) {
@@ -575,7 +584,7 @@ function changeCall(
     for (let index = message.parts.length - 1; index >= 0; index--) {
       const part = message.parts[index] as Part;
       if (part.type !== 'tool-call' || part.toolCallId !== toolCallId) continue;
-      const changed = change(part);
+      const changed = change(part, message);
       if (changed === part) return messages;
       const all = message.parts.map((other) => (other === part ? changed : other));
       const parts = withWaiting(all, part.messageId);

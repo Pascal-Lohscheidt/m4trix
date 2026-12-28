@@ -90,6 +90,7 @@ export type Chat = {
   /**
    * Answers a tool call that awaits an approval; of several calls, each on its own and in any order.
    * The `reason` of a no goes to the model. Does nothing for a call that awaits none (any more).
+   * When somebody else was first, their decision counts, and the page shows that one instead.
    * The promise is that of `send`, but it waits for a run that is going on.
    */
   readonly decide: (toolCallId: string, approved: boolean, reason?: string) => Promise<void>;
@@ -303,11 +304,18 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     const once = { key: runId, maySendAgain: () => !stops.has(runId) };
     for await (const { events, lastEventId } of follow(target, { ...options, ...how }, once)) {
       if (sending?.state === 'posted') {
-        const [contextId, , eventId] = lastEventId ? partsOf(lastEventId) : [];
+        const [contextId, first = runId, eventId] = lastEventId ? partsOf(lastEventId) : [];
         arrive(sending);
-        const meta = { runId, contextId, eventId };
-        messages = applyChatEvent(messages, { ...sending.event, meta });
-        settle(sending);
+        if (first === runId || !decidedBy(sending)) {
+          const meta = { runId, contextId, eventId };
+          messages = applyChatEvent(messages, { ...sending.event, meta });
+          settle(sending);
+        } else {
+          // Somebody else has decided before, and more may have happened since. This stream begins with
+          // their decision: until that comes, the page shows its own.
+          followed = first;
+          isBehind = true;
+        }
         sending.resolve();
         // What the user has sent is on its way also when the page is left, but only up to here.
         answering = sending.line;
