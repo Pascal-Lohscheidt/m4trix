@@ -1206,6 +1206,22 @@ export class ExposeAuthError extends Error {
 }
 
 // @public
+export class ExposeCrossOriginError extends Error {
+    constructor();
+    // (undocumented)
+    readonly status: 403;
+    // (undocumented)
+    readonly _tag: "ExposeCrossOriginError";
+    toJSON(): ExposeCrossOriginErrorBody;
+}
+
+// @public
+export type ExposeCrossOriginErrorBody = {
+    readonly error: 'cross_origin';
+    readonly message: string;
+};
+
+// @public
 export type ExposedAPI = {
     protocol: 'sse';
     logger?: NetworkLogger;

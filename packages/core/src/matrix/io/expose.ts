@@ -62,7 +62,7 @@ import {
   type SseProxyHandle,
 } from './proxy-consumer.js';
 import { openChannel } from './read-channel.js';
-import { assertReadAsJson, extractPayload, ofChildRun } from './request-payload.js';
+import { assertAskedFor, assertReadAsJson, extractPayload, ofChildRun } from './request-payload.js';
 import { isEndOf, readReplay } from './run-tree.js';
 import type { ExposedStream, ExposeRequest, OnRequestContext, StreamFactory } from './types.js';
 
@@ -394,6 +394,7 @@ export function createInteractiveStream<
     if (position) return resumeStream(position, req, principal, consumer);
     // Validated before anything runs: a refused request starts no run, agent or trace.
     if (app) assertOpen(app.plane);
+    if (startsRuns) assertAskedFor(req);
     const payload = await extractPayload(req);
     if (isPayloadNeeded) await assertReadAsJson(req);
     const startEvent =

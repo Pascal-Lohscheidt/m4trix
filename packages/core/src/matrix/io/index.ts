@@ -15,6 +15,8 @@ export type { ClientFailure } from './client-errors.js';
 export { sseEventId } from './expose.js';
 export {
   ExposeAuthError,
+  ExposeCrossOriginError,
+  type ExposeCrossOriginErrorBody,
   ExposeRunNotFoundError,
   type ExposeRunNotFoundErrorBody,
   ExposeValidationError,

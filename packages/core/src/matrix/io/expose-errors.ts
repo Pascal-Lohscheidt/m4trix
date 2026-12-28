@@ -70,11 +70,41 @@ export class ExposeRunNotFoundError extends Error {
   }
 }
 
+/** JSON body of a 403 response for a request of a page on another origin. */
+export type ExposeCrossOriginErrorBody = {
+  readonly error: 'cross_origin';
+  readonly message: string;
+};
+
+/**
+ * Thrown (by `createStream`) for a request that would begin a run, was sent by a page on another
+ * origin, and is of a kind that browsers send without asking the server first: a GET, or a POST that
+ * is not declared as JSON. Any site could send it with the cookies of a user. Nothing ran.
+ * `FetchEndpoint` and `ExpressEndpoint` answer it with a 403, also as a stop request.
+ */
+export class ExposeCrossOriginError extends Error {
+  readonly _tag = 'ExposeCrossOriginError' as const;
+  readonly status = 403 as const;
+
+  constructor() {
+    super(
+      'A page on another origin has to send this as a POST with content-type: application/json',
+    );
+    this.name = 'ExposeCrossOriginError';
+  }
+
+  /** The response body: `{ error: 'cross_origin', message }`. */
+  toJSON(): ExposeCrossOriginErrorBody {
+    return { error: 'cross_origin', message: this.message };
+  }
+}
+
 /** Why a request was refused: the errors with an HTTP status, which adapters answer it with. */
 const REFUSALS = [
   ExposeAuthError,
   ExposeValidationError,
   ExposeRunNotFoundError,
+  ExposeCrossOriginError,
   RunIdInUseError,
   NetworkStoppedError,
 ] as const;

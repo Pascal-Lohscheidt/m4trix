@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { ExposeValidationError } from './expose-errors.js';
-import { extractPayload, queryParamOf } from './request-payload.js';
+import { extractPayload, isJsonContentType, queryParamOf } from './request-payload.js';
 
 const json = { 'content-type': 'application/json' };
 const url = 'http://test/api?payload=%7B%22n%22%3A1%7D';
@@ -51,4 +51,37 @@ test('queryParamOf reads the query, whichever adapter the request came through',
   expect(queryParamOf({ req: { query: { a: '1' } } }, 'a')).toBe('1');
   expect(queryParamOf({ req: { url: '/?a=1' } }, 'a')).toBe('1');
   expect(queryParamOf({}, 'a')).toBeUndefined();
+});
+
+describe('isJsonContentType', () => {
+  test.each([
+    'application/json',
+    'application/json; charset=utf-8',
+    ' Application/JSON ;x=y',
+    'application/ld+json',
+    'application/vnd.shop.v1+json;profile="text/plain"',
+  ])('%s is JSON', (type) => {
+    expect(isJsonContentType(type)).toBe(true);
+  });
+
+  // The first ones are what a page may send to every site without asking it.
+  test.each([
+    'text/plain; x=json',
+    'text/plain;application/json',
+    'text/plain; charset="application/json"',
+    'multipart/form-data; boundary=application+json',
+    'application/x-www-form-urlencoded; +json',
+    'text/plain, application/json',
+    'text/json',
+    'application/jsonp',
+    'application/json-seq',
+    '+json',
+    '/+json',
+    'json',
+    '',
+    undefined,
+    ['application/json'],
+  ])('%s is none', (type) => {
+    expect(isJsonContentType(type)).toBe(false);
+  });
 });

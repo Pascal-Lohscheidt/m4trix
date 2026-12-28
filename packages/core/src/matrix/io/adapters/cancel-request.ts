@@ -1,5 +1,11 @@
 import { ExposeRunNotFoundError, ExposeValidationError } from '../expose-errors.js';
-import { extractPayload, isJsonContentType, parseJson, queryParamOf } from '../request-payload.js';
+import {
+  assertAskedFor,
+  extractPayload,
+  isJsonContentType,
+  parseJson,
+  queryParamOf,
+} from '../request-payload.js';
 import type { ExposedAPI, ExposeRequest } from '../types.js';
 
 /** What a `cancelHandler()` needs of a handle (see `cancelCapable`). */
@@ -50,8 +56,8 @@ async function sentRunId(req: ExposeRequest): Promise<string | undefined> {
 /**
  * @internal Answers a stop request: cancels the run it names (`requestToRunId`'s, when given, and
  * no other) for the principal `auth` returns, which is asked about that run. Resolves once it is
- * cancelled; rejects with `ExposeAuthError` (401, 403), `ExposeValidationError` (400, no run id) or
- * `ExposeRunNotFoundError` (404).
+ * cancelled; rejects with `ExposeAuthError` (401, 403), `ExposeCrossOriginError` (403),
+ * `ExposeValidationError` (400, no run id) or `ExposeRunNotFoundError` (404).
  */
 export async function cancelRequestedRun(
   { authorize, cancel }: CancelCapable,
@@ -66,6 +72,7 @@ export async function cancelRequestedRun(
       );
   // Who may not ask gets the auth error, whatever is wrong with the request.
   const principal = await authorize({ ...req, runId: named.runId });
+  assertAskedFor(req);
   if (named.error !== undefined) throw named.error;
   if (!named.runId) {
     throw new ExposeValidationError([{ path: 'runId', message: 'Expected the run id to cancel' }]);

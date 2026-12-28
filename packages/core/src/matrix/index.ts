@@ -314,6 +314,8 @@ export {
   type CustomProxyConsumer,
   defineProxyKind,
   ExposeAuthError,
+  ExposeCrossOriginError,
+  type ExposeCrossOriginErrorBody,
   type ExposedAPI,
   type ExposedAPISource,
   type ExposedStream,

@@ -151,6 +151,8 @@ export {
   type EventPlane,
   type EventTransport,
   ExposeAuthError,
+  ExposeCrossOriginError,
+  type ExposeCrossOriginErrorBody,
   type ExposedAPI,
   type ExposedAPISource,
   type ExposedStream,

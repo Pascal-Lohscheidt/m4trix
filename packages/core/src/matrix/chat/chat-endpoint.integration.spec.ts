@@ -355,6 +355,28 @@ describe('chatEndpoint', () => {
       expect(await store.readContext(storeKeyOf({ contextId: chat }))).toMatchObject({ events });
     });
 
+    test('a message from a page on another origin that its browser did not ask about', async () => {
+      const { endpoint, load } = await serve(['Hello.']);
+      const post = (type: string, site: string) =>
+        endpoint.fetch(
+          new Request(`${api}?chat=42`, {
+            method: 'POST',
+            headers: { 'content-type': type, 'sec-fetch-site': site },
+            body: JSON.stringify(userMessage('Refund me')),
+          }),
+        );
+      for (const type of ['text/plain; x=json', 'application/x-www-form-urlencoded']) {
+        const response = await post(type, 'cross-site');
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({ error: 'cross_origin' });
+        expect((await post(type, 'same-origin')).status).toBe(400);
+      }
+      expect(await load()).toEqual({ messages: [] });
+      // This one is asked about, so whoever gets this far was let in.
+      await eventsOf(await post('application/json', 'cross-site'));
+      expect((await load()).messages).toHaveLength(2);
+    });
+
     test('a method it does not have', async () => {
       const { ask } = await serve([]);
       for (const method of ['PUT', 'PATCH', 'constructor']) {

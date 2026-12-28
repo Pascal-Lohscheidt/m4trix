@@ -1,5 +1,5 @@
 import type { ValidationIssue } from '../validation.js';
-import { ExposeValidationError } from './expose-errors.js';
+import { ExposeCrossOriginError, ExposeValidationError } from './expose-errors.js';
 import type { ExposeRequest } from './types.js';
 
 const MALFORMED_JSON: ValidationIssue = { path: '', message: 'Request body is not valid JSON' };
@@ -18,9 +18,15 @@ export const ofChildRun = (path: string): ValidationIssue => ({
   message: 'This is the conversation of a child run: only agents go on with it',
 });
 
-/** @internal */
-export const isJsonContentType = (value: unknown): boolean =>
-  typeof value === 'string' && value.toLowerCase().includes('json');
+/**
+ * @internal Whether a content type is JSON by its media type. Its parameters do not count: a browser
+ * sends `text/plain; x=json` to every site without asking (see `assertAskedFor`).
+ */
+export const isJsonContentType = (value: unknown): boolean => {
+  if (typeof value !== 'string') return false;
+  const [mediaType = ''] = value.split(';', 1);
+  return /^(application\/json|[^\s/]+\/[^\s/]+\+json)$/i.test(mediaType.trim());
+};
 
 /** @internal JSON `text`; empty is `{}`. Malformed JSON is an `ExposeValidationError` (`issue`). */
 export function parseJson(text: string, issue: ValidationIssue = MALFORMED_JSON): unknown {
@@ -64,6 +70,31 @@ function expressParamOf(req: ExpressLikeRequest, name: string): string | undefin
 export function queryParamOf(req: ExposeRequest, name: string): string | undefined {
   const expressReq = req.req as ExpressLikeRequest | undefined;
   return expressReq ? expressParamOf(expressReq, name) : urlParamOf(req.request?.url, name);
+}
+
+/** A header of a request, whichever adapter it came through. */
+function headerOf(req: ExposeRequest, name: string): string | undefined {
+  const { headers } = (req.req ?? {}) as ExpressLikeRequest;
+  const value = headers ? headers[name] : req.request?.headers?.get(name);
+  return (Array.isArray(value) ? value[0] : value) ?? undefined;
+}
+
+/**
+ * @internal Throws `ExposeCrossOriginError` for a request of a page on another origin that its
+ * browser did not ask the server about first (the preflight of CORS), though it may have the cookies
+ * of a user: a GET, and a POST that is not declared as JSON. All others are up to what the server
+ * answers a preflight. The browser says where the page is; who does not say it is no browser.
+ */
+export function assertAskedFor(req: ExposeRequest): void {
+  const site = headerOf(req, 'sec-fetch-site');
+  if (site !== 'cross-site' && site !== 'same-site') return;
+  const method = ((req.req ?? req.request) as { method?: string }).method?.toUpperCase() ?? 'GET';
+  const type = headerOf(req, 'content-type');
+  const isAskedFor =
+    !['GET', 'HEAD', 'OPTIONS'].includes(method) &&
+    // Whatever middleware makes of the method, a form stays one.
+    (type === undefined ? method !== 'POST' : isJsonContentType(type));
+  if (!isAskedFor) throw new ExposeCrossOriginError();
 }
 
 /**

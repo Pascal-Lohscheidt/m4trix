@@ -56,6 +56,7 @@ const expectedValues = [
   'EmitValidationError',
   'EventAggregator',
   'ExposeAuthError',
+  'ExposeCrossOriginError',
   'ExposeRunNotFoundError',
   'ExposeValidationError',
   'ExpressEndpoint',
