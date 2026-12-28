@@ -167,7 +167,7 @@ Three more do not end the run:
 
 | Event | Payload | When |
 |-------|---------|------|
-| `m4trix:agent.error` | `{ agentId, trigger, error: { name, message } }` | An agent threw, and the network has [`onAgentError: 'continue'`](agent-network.md#setup-options), or the agent was at work on an [`ask`](agent.md#ask) |
+| `m4trix:agent.error` | `{ agentId, trigger, error: { name, message } }` | An agent threw, and the network has [`onAgentError: 'continue'`](agent-network.md#setup-options), or the agent was at work on an [`ask`](agent.md#ask). `trigger` is the name of the event it was handling, `meta.causationId` its id |
 | `m4trix:child.started` | `{ runId, contextId, event, agent }` | `agent` began a child run with `event`. The ids are those of the child run, and the `contextId` is only there with `children: true` |
 | `m4trix:child.ended` | The same, and `status`, `result?`, `error?`, `usage?` | The child run is over. `result` says which event it ended with, of those it was to run [`until`](agent.md#run): `{ name, meta: { eventId } }`, without the payload |
 

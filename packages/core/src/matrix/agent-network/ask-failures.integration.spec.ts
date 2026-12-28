@@ -129,6 +129,26 @@ describe('an agent that fails while it handles an ask', () => {
     expect(names).toEqual(['go', 'draft', 'm4trix:agent.error', 'draft', 'text', 'done']);
   });
 
+  test('is reported as caused by the event it failed on, one of several with that name', async () => {
+    const { events } = await eventsOf([
+      editor(async ({ ask }) => {
+        const drafts = [1, 2, 3].map((n) => ask(Draft.make({ n }), Text));
+        await Promise.allSettled(drafts);
+        return 'done';
+      }),
+      writer.parallel(3),
+    ]);
+
+    const failed = events.filter(
+      ({ name, payload }) => name === 'draft' && (payload as { n: number }).n !== 2,
+    );
+    const causes = events
+      .filter(({ name }) => name === 'm4trix:agent.error')
+      .map(({ meta }) => meta.causationId);
+    expect(causes).toHaveLength(2);
+    expect(causes.sort()).toEqual(failed.map(({ meta }) => meta.eventId).sort());
+  });
+
   test('says what was thrown, also when that is no Error', () => {
     const error = new AskFailedError('draft', 'writer', 'out of ideas');
     expect(error.message).toBe('Agent "writer" failed on "draft": out of ideas');

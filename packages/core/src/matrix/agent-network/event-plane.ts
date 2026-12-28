@@ -1002,7 +1002,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           if (asker !== 'told') logFailure(logger, meta, failure, { goesOn: true });
           const envelope: AgentErrorEnvelope = {
             name: RunLifecycleEvent.agentError,
-            meta: ownedMeta(meta),
+            meta: { ...ownedMeta(meta), causationId: trigger.meta.eventId },
             payload: { agentId, trigger: trigger.name, error: serializeError(error) },
           };
           return publishToChannels(allChannels, envelope).pipe(Effect.asVoid);
