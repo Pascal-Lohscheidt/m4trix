@@ -401,12 +401,25 @@ export const createRunStarter = (own: {
       const names = checked.untilNames ?? (until && awaitedNames(until, 'until'));
       if (until) internalsOf(plane).expectEvents(until);
       let onRunStart: Promise<void> | undefined;
-      const traceStart = Effect.promise(() => {
+      const tellStart = Effect.promise(() => {
         onRunStart ??= Promise.resolve(
-          tracer.onRunStart({ ...meta, event: event.name, ...begun?.trace }),
+          tracer.onRunStart({
+            ...meta,
+            event: event.name,
+            ...begun?.trace,
+            ...(resumed && { resumed: true }),
+          }),
         );
         return onRunStart;
       });
+      // The runs of a tree are resumed all at once: a tracer hears of the outer one first.
+      const outer = resumed && begun?.parent?.run.start;
+      const traceStart = outer
+        ? Effect.andThen(
+            Effect.suspend(() => outer.trace),
+            tellStart,
+          )
+        : tellStart;
       const run = claimRun(plane, {
         meta,
         principal,
@@ -459,8 +472,10 @@ export const createRunStarter = (own: {
       const carriedOut = Deferred.makeUnsafe<void>();
       /** Until the start event is delivered. */
       const letGo = run.hold();
+      // A new run tells its tracer when the store has its start event, which this one has already.
+      const publish = resumed ? Effect.andThen(traceStart, checked.publish) : checked.publish;
       /** Publishes the start event; cut short when the plane's agents are stopped. */
-      const deliver = checked.publish.pipe(
+      const deliver = publish.pipe(
         Effect.onExit((exit) =>
           Effect.sync(() => {
             const isCutShort = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
@@ -506,7 +521,10 @@ export const createRunStarter = (own: {
         }
         yield* Effect.promise(() =>
           isLost
-            ? tracer.onRunEnd(meta, new RunLostError(), { status: 'cancelled' })
+            ? tracer.onRunEnd(meta, new RunLostError(), {
+                status: 'cancelled',
+                goesOnElsewhere: true,
+              })
             : tracer.onRunEnd(meta, outcomeError(ended), { status: outcomeTraceStatus(ended) }),
         );
         // A tree of runs is flushed as one, by its outermost.

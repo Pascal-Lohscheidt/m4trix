@@ -6,7 +6,7 @@ import { openPage } from '../io/page.spec-helper.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
 import type { NetworkLogger } from '../logger.js';
 import type { NetworkMetric } from '../metrics.js';
-import { noopNetworkTracer } from '../tracing/network-tracer.js';
+import { type NetworkTraceEndOptions, noopNetworkTracer } from '../tracing/network-tracer.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
@@ -119,7 +119,7 @@ export async function startProcess(
   const error = vi.fn<Required<NetworkLogger>['error']>();
   const warn = vi.fn<Required<NetworkLogger>['warn']>();
   const metrics: NetworkMetric[] = [];
-  const traced: Array<{ runId: string; status?: string; error?: Error | undefined }> = [];
+  const traced: Array<Partial<NetworkTraceEndOptions> & { runId: string; error?: Error }> = [];
   const agentOf = (name: string, event: typeof Go | typeof Dig, logic: Logic) =>
     Agent.of(name)
       .listensTo([event])
@@ -140,7 +140,7 @@ export async function startProcess(
       networkTracer: {
         ...noopNetworkTracer,
         onRunEnd: async ({ runId }, failure, info) =>
-          void traced.push({ runId, status: info?.status, error: failure }),
+          void traced.push({ runId, ...info, ...(failure && { error: failure }) }),
       },
       ...setup,
     },

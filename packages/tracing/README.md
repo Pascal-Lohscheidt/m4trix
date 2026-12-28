@@ -274,6 +274,7 @@ const tracer = Tracer.from(traceStore, {
   }),
   defaultLabels: { source: "eval-suite" }, // seeded onto every root Trace.annotation
   autoFlush: true, // default
+  flushIntervalMs: 5_000, // default: how often a trace that goes on is written
   storeTimeoutMs: 60_000, // default: how long to wait for one answer of the store
 });
 ```
@@ -282,6 +283,12 @@ const tracer = Tracer.from(traceStore, {
   record-time label failures go to `onError` with a `kind` (`payload`, `redact`, `flush`, `dropped`,
   `hook`, `label`, `internal`) and are counted in `tracer.stats()`. The default handler warns at
   most once a minute per kind.
+- **Traces that go on** are written every `flushIntervalMs`, with what is new in them. This much is
+  lost when the process dies. `Infinity` writes a trace only when it has finished.
+- **When another process goes on with a run,** start it there with `startRun({ runId, …, resumed:
+  true })`: what the first one has stored is kept, and counts. What it had not ended is `cancelled`,
+  with `extra.closeReason = "process_gone"`. A process that gives a run away ends it with
+  `{ goesOnElsewhere: true }`. `toM4trixTracer` does both. All processes need the same trace store.
 - **Outages.** A failed flush keeps its records and is retried after 1 s, doubling up to 30 s;
   traces finishing meanwhile join that retry instead of each hitting the store. A store that does
   not answer within `storeTimeoutMs` has failed too.
@@ -958,6 +965,8 @@ Failure handling:
 
 - A failing item (S3/DynamoDB error, malformed file) is logged and retried on the next pass; it
   never blocks other traces, and an interrupted pass never strands a trace.
+- A trace that goes on is shipped again whenever it has changed, which is every 5 seconds with the
+  defaults of the tracer. A run of it that has ended is sent only once.
 - Post-hoc local annotations are not shipped — review edits belong to the hosted store and survive
   re-shipping. Tracer-seeded record-time labels (`extractRecordTimeAnnotation`, `author: "tracer"`,
   deterministic `tracer:label:<group>` history entries) **are** shipped by `replicateOnce` and

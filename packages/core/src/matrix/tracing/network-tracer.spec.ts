@@ -412,6 +412,24 @@ describe('trace end status', () => {
     }
   });
 
+  it('logs that a run goes on in another process, and that one of another process goes on here', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const options = { status: 'cancelled', goesOnElsewhere: true } as const;
+      await consoleNetworkTracer.onRunEnd(trigger.meta, new Error('lost it'), options);
+      await consoleNetworkTracer.onRunStart({ ...start, resumed: true });
+      expect(log.mock.calls).toEqual([
+        [
+          '[trace] run.end runId=run-1 contextId=ctx-1 status=cancelled goesOnElsewhere=true',
+          'lost it',
+        ],
+        ['[trace] run.start runId=run-1 contextId=ctx-1 event=message resumed=true'],
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('logs the event of a run, and what began it in another one', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
@@ -439,7 +457,11 @@ describe('trace end status', () => {
 
   it('types the status option and keeps two-argument tracers assignable', () => {
     expectTypeOf<NetworkTraceStatus>().toEqualTypeOf<'ok' | 'error' | 'cancelled'>();
-    expectTypeOf<NetworkTraceEndOptions>().toEqualTypeOf<{ status: NetworkTraceStatus }>();
+    expectTypeOf<NetworkTraceEndOptions>().toEqualTypeOf<{
+      status: NetworkTraceStatus;
+      goesOnElsewhere?: true;
+    }>();
+    expectTypeOf<NetworkRunStart['resumed']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<Parameters<NetworkTracer['onRunEnd']>>().toEqualTypeOf<
       [meta: { runId: string; contextId: string }, error?: Error, options?: NetworkTraceEndOptions]
     >();

@@ -3,8 +3,12 @@ import {
   Agent,
   AgentNetwork,
   AgentNetworkEvent,
+  type AgentNetworkStore,
+  createInMemoryNetworkStore,
   LoopAgent,
+  type NetworkTracer,
   type NetworkUsageEvent,
+  noopRunTraceScope,
   registerSSEStream,
   Tool,
   type UsageReport,
@@ -547,6 +551,47 @@ describe('toM4trixTracer', () => {
     expect(structure.trace('run-1')).toMatchObject({ status: 'cancelled' });
   });
 
+  it('goes on with the runs that another process had, in their traces', async () => {
+    const { traceStore, structure } = recordingTraceStore();
+    const [there, here] = [1, 2].map(() =>
+      toM4trixTracer(Tracer.from(traceStore, { onError: () => {} })),
+    ) as [NetworkTracer, NetworkTracer];
+    const parent = { runId: 'run-1', agentId: 'planner' };
+    const child = { runId: 'run-2', contextId: 'ctx-2', event: 'research', parent };
+    const detachedFrom = { ...parent, contextId: 'ctx-1' };
+    const detached = { runId: 'run-3', contextId: 'ctx-3', event: 'build', detachedFrom };
+    const invoked = { agentId: 'planner', trigger: trigger('run-1') };
+
+    await there.onRunStart(firstRun);
+    const scope = await there.onAgentInvokeStart(invoked);
+    await there.onRunStart({ ...child, parent: { ...parent, scope } });
+    await there.onRunStart(detached);
+    const lost = new Error('It goes on in another process');
+    await there.onAgentInvokeEnd(scope, lost, { status: 'cancelled' });
+    for (const run of [child, firstRun, detached]) {
+      await there.onRunEnd(run, lost, { status: 'cancelled', goesOnElsewhere: true });
+    }
+    for (const { runId } of [child, firstRun, detached]) {
+      expect(structure.run(runId)).toMatchObject({ status: 'running' });
+    }
+
+    await here.onRunStart({ ...firstRun, resumed: true });
+    // Of the invocation that began it, this process only knows the run.
+    const standIn = { ...parent, scope: noopRunTraceScope(firstRun) };
+    await here.onRunStart({ ...child, resumed: true, parent: standIn });
+    await here.onRunStart({ ...detached, resumed: true });
+    await here.onAgentInvokeEnd(await here.onAgentInvokeStart(invoked));
+    for (const run of [child, firstRun, detached]) await here.onRunEnd(run);
+
+    expect(structure.trace('run-1')).toMatchObject({ status: 'success', runCount: 4 });
+    expect(structure.run('run-2')).toMatchObject({
+      traceId: 'run-1',
+      parentRunId: scope.runId,
+      status: 'success',
+    });
+    expect(structure.trace('run-3')).toMatchObject({ status: 'success', runCount: 1 });
+  });
+
   it('still records errors passed with an explicit error status', async () => {
     const { tracer, structure } = setup();
     const network = toM4trixTracer(tracer);
@@ -874,6 +919,69 @@ describe('toM4trixTracer in an agent network', () => {
     );
   });
 
+  it('records a run that goes on in another process as one trace', async () => {
+    const { traceStore, structure } = recordingTraceStore();
+    const shared = createInMemoryNetworkStore({ durable: true });
+    let isSilent = false;
+    /** A process whose agent calls a model, and then answers once `work` is done. */
+    const start = (store: AgentNetworkStore, work: () => Promise<void> | void) =>
+      AgentNetwork.setup(
+        ({ mainChannel, registerAgent, endsOn }) => {
+          endsOn(response);
+          registerAgent(
+            Agent.of('answerer')
+              .listensTo([request])
+              .emits([response])
+              .logic(async ({ emit, tracing }) => {
+                await tracing.startRun('llm', 'answer').end(
+                  new AIMessage({
+                    content: 'pong',
+                    usage_metadata: { input_tokens: 7, output_tokens: 1, total_tokens: 8 },
+                  }),
+                );
+                await work();
+                emit(response.make({ response: 'pong' }));
+              }),
+          )
+            .subscribe(mainChannel)
+            .publishTo(mainChannel);
+        },
+        {
+          ...{ name: 'support', store, lease: 200, logger: { warn: () => {}, error: () => {} } },
+          networkTracer: toM4trixTracer(Tracer.from(traceStore, { flushIntervalMs: 20 })),
+        },
+      ).start();
+
+    const first = await start(
+      answeredUntil(shared, () => isSilent),
+      () => new Promise(() => {}),
+    );
+    const run = await first.start(request.make({ request: 'ping' }), { contextId: 'chat' });
+    await expectEventually(() =>
+      expect(structure.trace(run.runId)).toMatchObject({
+        status: 'running',
+        tokens: { input: 7, output: 1 },
+      }),
+    );
+    isSilent = true;
+    const second = await start(shared, () => {});
+
+    await expectEventually(
+      () => expect(structure.trace(run.runId)).toMatchObject({ status: 'success' }),
+      10_000,
+    );
+    expect(structure.trace(run.runId)).toMatchObject({
+      runCount: 5,
+      tokens: { input: 14, output: 2 },
+    });
+    const { runs = [] } = (await structure.getTrace(run.runId)) ?? {};
+    expect(runs.map(({ type, status }) => `${type} ${status}`).sort()).toEqual([
+      ...['agent cancelled', 'agent success', 'chain success', 'llm success', 'llm success'],
+    ]);
+    isSilent = false;
+    await Promise.all([first.stop(), second.stop()]);
+  });
+
   it('keeps answering requests when the trace store is down', async () => {
     const { tracer, structure, payloads } = setup();
     structure.unavailable = true;
@@ -882,6 +990,19 @@ describe('toM4trixTracer in an agent network', () => {
     await expect(ask(tracer)).resolves.toMatchObject({ payload: { response: 'pong' } });
   });
 });
+
+/** `target` as a process has it that is cut off from it while `isSilent` says so. */
+function answeredUntil<T extends object>(target: T, isSilent: () => boolean): T {
+  return new Proxy(target, {
+    get: (_, name) => {
+      const member = Reflect.get(target, name);
+      if (typeof member === 'object' && member !== null) return answeredUntil(member, isSilent);
+      if (typeof member !== 'function') return member;
+      return (...args: unknown[]) =>
+        isSilent() ? new Promise(() => {}) : member.apply(target, args);
+    },
+  });
+}
 
 async function expectEventually(assertion: () => void, timeoutMs = 1000): Promise<void> {
   const deadline = Date.now() + timeoutMs;

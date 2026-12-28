@@ -29,7 +29,14 @@ export type NetworkTraceStatus = 'ok' | 'error' | 'cancelled';
  * `AgentAbortedError`) so such tracers keep flagging cancelled runs instead of reporting success;
  * tracers that read `status` should check it first.
  */
-export type NetworkTraceEndOptions = { status: NetworkTraceStatus };
+export type NetworkTraceEndOptions = {
+  status: NetworkTraceStatus;
+  /**
+   * `onRunEnd` only: the run is not over, another process has it now, whose tracer is told how it
+   * ends. For this one it is `cancelled`.
+   */
+  goesOnElsewhere?: true;
+};
 
 /** The call of a tool that reported usage or began a run. */
 export type TracedToolCall = {
@@ -61,6 +68,11 @@ export type NetworkRunStart = {
   contextId: string;
   /** The name of the event that the run begins with. */
   event: string;
+  /**
+   * The run goes on here: the process that had it is gone, or has handed it over. That one may have
+   * recorded a part of its trace already, under the same `runId`.
+   */
+  resumed?: true;
   /** Set for a run begun in another one (`ctx.run`, `ctx.start`): record it as a part of that. */
   parent?: {
     /** The run it was begun in. */
@@ -69,7 +81,10 @@ export type NetworkRunStart = {
     agentId: string;
     /** Set when a tool of the agent began it: the run is a part of this call. */
     tool?: TracedToolCall;
-    /** The trace scope `onAgentInvokeStart` returned for the invocation that began it. */
+    /**
+     * The trace scope `onAgentInvokeStart` returned for the invocation that began it. For a run that
+     * is `resumed` it only has the ids of the run: that invocation was in another process.
+     */
     scope?: RunTraceScope;
   };
   /**
@@ -165,7 +180,7 @@ export const noopNetworkTracer: NetworkTracer = {
 };
 
 export const consoleNetworkTracer: NetworkTracer = {
-  onRunStart: async ({ runId, contextId, event, parent, detachedFrom }) => {
+  onRunStart: async ({ runId, contextId, event, parent, detachedFrom, resumed }) => {
     // eslint-disable-next-line no-console
     console.log(
       `[trace] run.start runId=${runId} contextId=${contextId} event=${event}` +
@@ -173,13 +188,15 @@ export const consoleNetworkTracer: NetworkTracer = {
         (detachedFrom
           ? ` detachedFrom=${detachedFrom.runId} agentId=${detachedFrom.agentId}`
           : '') +
-        ((parent ?? detachedFrom)?.tool ? ` tool=${(parent ?? detachedFrom)?.tool?.name}` : ''),
+        ((parent ?? detachedFrom)?.tool ? ` tool=${(parent ?? detachedFrom)?.tool?.name}` : '') +
+        (resumed ? ' resumed=true' : ''),
     );
   },
   onRunEnd: async ({ runId, contextId }, error, options) => {
     // eslint-disable-next-line no-console
     console.log(
-      `[trace] run.end runId=${runId} contextId=${contextId} status=${traceEndStatus(error, options)}`,
+      `[trace] run.end runId=${runId} contextId=${contextId} status=${traceEndStatus(error, options)}` +
+        (options?.goesOnElsewhere ? ' goesOnElsewhere=true' : ''),
       error ? error.message : '',
     );
   },

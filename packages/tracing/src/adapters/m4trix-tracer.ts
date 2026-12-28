@@ -75,12 +75,12 @@ export function toM4trixTracer(tracer: Tracer, options: M4trixTracerOptions = {}
   };
 
   return {
-    onRunStart: async ({ runId, contextId, event, parent, detachedFrom }) => {
+    onRunStart: async ({ runId, contextId, event, parent, detachedFrom, resumed }) => {
       if (parent) {
         // Session, project and labels are the trace's, which its first run has set.
         const parentRunId = placeOf(parent);
         const metadata = { contextId };
-        tracer.startRun({ runId, type: 'chain', name: event, parentRunId, metadata });
+        tracer.startRun({ runId, type: 'chain', name: event, parentRunId, metadata, resumed });
         return;
       }
       tracer.startRun({
@@ -88,6 +88,7 @@ export function toM4trixTracer(tracer: Tracer, options: M4trixTracerOptions = {}
         type: 'chain',
         name: options.name ?? 'agent-network',
         sessionId: contextId,
+        resumed,
         ...(options.projectId ? { projectId: options.projectId } : {}),
         ...(options.labels ? { labels: options.labels } : {}),
         // It goes on after the trace of the run it was begun in, so the two are linked by ids only.
@@ -208,6 +209,7 @@ function usageTokens(usage: UsageReport): TraceTokens | undefined {
 
 /** A cancelled run is recorded as cancelled even though core passes an error for older tracers. */
 function endResult(error: Error | undefined, options?: NetworkTraceEndOptions): EndRunInput {
+  if (options?.goesOnElsewhere) return { goesOnElsewhere: true };
   if (options?.status === 'cancelled') return { cancelled: true };
   return error ? { error } : {};
 }

@@ -44,7 +44,8 @@ await lgTracer.flush();
 - `cost?: CostCalculator` — helper: `priceTable(...)`
 - `nameRun?: RunNamer` — `(run: RunNameContext) => string | undefined` (see [Agent Context & Run Naming](#agent-context--run-naming))
 - `defaultLabels?: TraceLabels` — record-time curation labels applied to every root trace (`Trace.annotation` only); individual root runs can override or suppress keys with `null`, `''`, or `[]`
-- `autoFlush?: boolean` — default `true`
+- `autoFlush?: boolean` — default `true`: the tracer writes on its own, a trace once it has finished, and one that goes on every `flushIntervalMs`
+- `flushIntervalMs?: number` — default `5_000`: how long something recorded in a trace that goes on may wait to be written. This much is lost when the process dies. `Infinity` waits until the trace has finished
 - `storeTimeoutMs?: number` — default `60_000`: how long to wait for one answer of the store. After that the write counts as failed: runs and traces are written again later, a payload is dropped. `Infinity` waits for as long as it takes
 
 Use `tracer.adapt(toLangGraph)` when you want an explicit LangGraph-oriented callback type (`LangGraphTracer`). You can also import `toLangGraph` from `@m4trix/tracing/adapters/langgraph`.
@@ -60,8 +61,8 @@ Pass what it returns to the network as `networkTracer`, see [Traces](../guides/o
 
 Core methods on `Tracer`:
 
-- `startRun(input: StartRunInput): RunHandle` — start any custom span; returns `{ runId, recorded, end, addEvent, traceparent }`. `StartRunInput` accepts `labels?: TraceLabels | Record<string, LabelValue | null | undefined>` (root runs merge with `defaultLabels` onto `Trace.annotation`; child runs attach to `TraceRun.annotation`; `null`, `''`, or `[]` suppresses a default key)
-- `endRun(runId, result?: EndRunInput)`
+- `startRun(input: StartRunInput): RunHandle` — start any custom span; returns `{ runId, recorded, end, addEvent, traceparent }`. `StartRunInput` accepts `labels?: TraceLabels | Record<string, LabelValue | null | undefined>` (root runs merge with `defaultLabels` onto `Trace.annotation`; child runs attach to `TraceRun.annotation`; `null`, `''`, or `[]` suppresses a default key). `resumed: true` goes on with a run that [another process](concepts.md#when-a-process-dies) has begun
+- `endRun(runId, result?: EndRunInput)` — `{ goesOnElsewhere: true }` leaves the end of the run to another process
 - `addEvent(runId, name, data?)`
 - `childOf(parentRunId)` — returns a `Tracer` whose top-level runs nest under `parentRunId`
 - `traceparent(runId)` / `traceparentFromConfig(config)` — W3C `traceparent` propagation

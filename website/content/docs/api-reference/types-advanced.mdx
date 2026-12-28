@@ -49,12 +49,12 @@ The `networkTracer` of a network is told what happens. [`@m4trix/tracing`](../gu
 
 | Hook | Called |
 |------|--------|
-| `onRunStart({ runId, contextId, event, parent?, detachedFrom? })` | Before the first event of a run is published: `event` is its name. The run waits for it, so be quick. `parent` is there for a run that an [agent began](agent.md#run): the `runId` it was begun in, the `agentId`, and the `scope` that `onAgentInvokeStart` returned for that agent. When a tool began it, there is `tool` as well. A [detached run](agent.md#detached-runs) has `detachedFrom` instead: `runId`, `contextId`, `agentId` and maybe `tool`. Give it a trace of its own |
+| `onRunStart({ runId, contextId, event, parent?, detachedFrom?, resumed? })` | Before the first event of a run is published: `event` is its name. The run waits for it, so be quick. `parent` is there for a run that an [agent began](agent.md#run): the `runId` it was begun in, the `agentId`, and the `scope` that `onAgentInvokeStart` returned for that agent. When a tool began it, there is `tool` as well. A [detached run](agent.md#detached-runs) has `detachedFrom` instead: `runId`, `contextId`, `agentId` and maybe `tool`. Give it a trace of its own. With `resumed: true` the run [goes on here](../guides/crash-recovery.md) after another process had it, whose tracer may have recorded a part of it under the same `runId`. The `scope` of its `parent` then only has the ids of the run |
 | `onEventPublish({ channel, name, meta, payload })` | For each channel an event goes to |
 | `onAgentInvokeStart({ agentId, channel, trigger })` | An agent begins to work on an event. Returns the scope that the agent gets as `tracing` |
 | `onAgentInvokeEnd(scope, error?, { status })` | It is done |
 | `onUsage({ runId, contextId, agentId, tool, usage, runUsage, scope })` | Usage was reported. `runUsage` is the sum so far. The only hook you can leave out |
-| `onRunEnd({ runId, contextId }, error?, { status })` | The run is over |
+| `onRunEnd({ runId, contextId }, error?, { status, goesOnElsewhere? })` | The run is over. With `goesOnElsewhere: true` it is not: another process has it now, whose tracer is told of its end |
 | `flush()` | Write what you still hold. Called when a run is over |
 
 - **`status`** is `ok`, `error` or `cancelled`. A cancelled run has an `error` too, a `RunCancelledError`, so look at `status` first.

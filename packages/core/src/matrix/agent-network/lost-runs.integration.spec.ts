@@ -61,6 +61,7 @@ describe('a run that another process has taken over', () => {
       {
         runId: run.runId,
         status: 'cancelled',
+        goesOnElsewhere: true,
         error: expect.objectContaining({ name: 'RunLostError' }),
       },
     ]);
@@ -239,7 +240,7 @@ describe('a run that another process has taken over', () => {
     expect((await soon(outcome)).status).toBe('completed');
     await soon(events.done);
     expect(events.names()).toEqual(['go', 'step', 'm4trix:run.completed']);
-    expect(traced).toEqual([expect.objectContaining({ status: 'cancelled' })]);
+    expect(traced).toMatchObject([{ status: 'cancelled', goesOnElsewhere: true }]);
   });
 
   it('gets nothing from a write that is tried again when the run is over here', async () => {
@@ -402,12 +403,9 @@ describe('a run whose conversation is deleted while it goes on', () => {
     expect(worker.state.isAborted).toBe(true);
     await soon(vi.waitFor(() => expect(worker.state.isDone).toBe(true)));
     expect(app.plane.getRunOutcome(run.runId)).toEqual(outcome);
-    expect(traced).toEqual([
-      expect.objectContaining({
-        status: 'cancelled',
-        error: expect.objectContaining({ reason: 'deleted' }),
-      }),
-    ]);
+    // It goes on nowhere.
+    const deleted = expect.objectContaining({ reason: 'deleted' });
+    expect(traced).toEqual([{ runId: run.runId, status: 'cancelled', error: deleted }]);
     // It is as if the conversation had never been: nobody makes it again.
     expect(await shared.stored()).toEqual([]);
     expect(await network.getRunPlaces().inspect()).toEqual({ open: 0, inLine: 0 });

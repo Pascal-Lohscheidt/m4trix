@@ -253,7 +253,7 @@ When encountering a record written with a newer `schemaVersion` than the reader 
 
 ## Flushing and Graceful Shutdown
 
-Callback handlers write asynchronously and auto-flush finished traces by default (`autoFlush: true`), retrying transient store outages with exponential backoff. A store that does not answer at all is an outage too, after one minute (`storeTimeoutMs`).
+The tracer writes on its own (`autoFlush: true`): a trace once it has finished, and one that goes on every 5 seconds (`flushIntervalMs`), as far as there is something new in it. When the store fails, it tries again after 1 second, then after 2, up to 30. A store that does not answer at all has failed too, after one minute (`storeTimeoutMs`).
 
 Call `await tracer.flush()` when:
 
@@ -262,6 +262,26 @@ Call `await tracer.flush()` when:
 - you are about to open the trace viewer after a short local run
 
 For long-running servers, call `await tracer.close({ graceMs: 5_000 })` on shutdown. `close` waits up to `graceMs` (default `0`) for open runs to finish, marks remaining open runs as `cancelled` (with `extra.closeReason = 'open_at_close'`), clears retry timers, and performs a final flush.
+
+## When a Process Dies
+
+What was recorded in the last 5 seconds is lost. The rest is in the store, and the trace stays `running` there.
+
+**When another process goes on with the run,** as [agent networks do](../guides/crash-recovery.md), it is one trace from beginning to end, with the tokens and the cost of both. `toM4trixTracer` does this for you. What the first process had not ended, such as a call of a model, is `cancelled` with `extra.closeReason = 'process_gone'`.
+
+All processes have to write to the same trace store. Files on two machines are two stores: then the trace has the numbers of its last part only.
+
+For runs that you record yourself, say in the next process that the run goes on:
+
+```ts
+tracer.startRun({ runId, type: 'chain', name: 'import', resumed: true });
+```
+
+A process that is still there when it gives a run away says so. It then writes no end:
+
+```ts
+await tracer.endRun(runId, { goesOnElsewhere: true });
+```
 
 ## Storage Adapters
 

@@ -2036,6 +2036,7 @@ export type NetworkRunStart = {
     runId: string;
     contextId: string;
     event: string;
+    resumed?: true;
     parent?: {
         runId: string;
         agentId: string;
@@ -2089,6 +2090,7 @@ export class NetworkStoreError extends Error {
 // @public
 export type NetworkTraceEndOptions = {
     status: NetworkTraceStatus;
+    goesOnElsewhere?: true;
 };
 
 // @public
