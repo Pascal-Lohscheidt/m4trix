@@ -12,9 +12,9 @@ A `LoopAgent` is a model that calls your tools until it has an answer. It keeps 
 
 Only `model` is needed. It is a [`ChatModel`](models.md): one of the AI SDK, one with a fallback, or a script in a test.
 
-`LoopAgent.network` puts the agent into a network of its own. To use it next to other agents, register it like any agent in `AgentNetwork.setup`, and call `endsOn` for `AssistantMessage` and for `ApprovalRequested`.
+`LoopAgent.network` puts the agent into a network of its own. To use it next to other agents, register it like any agent in `AgentNetwork.setup`, and call `endsOn` for `AssistantMessage` and for `ApprovalRequested`. Set `maxEvents: Infinity` there as well: a long turn stores more than the 1,000 events a run may have by default, and `maxSteps` limits it already.
 
-**A run is a turn.** A `UserMessage` starts it, and an `AssistantMessage` with the answer ends it. All turns with the same `contextId` are one chat.
+**A run is a turn.** A `UserMessage` starts it, and an `AssistantMessage` with the answer ends it. All turns with the same `contextId` are one chat. Two messages at the same time are two turns, and neither answer knows of the other message. So wait for the end of a turn before you send the next message, or stop the turn first.
 
 ## Tools
 
@@ -53,7 +53,7 @@ When the page loads, get the chat from the store. The same function makes the sa
 
 Without a function, `.needsApproval()` asks every time. A function that throws means yes, ask.
 
-The other calls of the step run first. Then the turn ends with an `ApprovalRequested`, and the page shows the call with `state: 'awaiting-approval'` and its `input`. Answer each call with an `ApprovalDecided`:
+The other calls of the step run first. Then the turn ends with an `ApprovalRequested`, and the page shows the call with `state: 'awaiting-approval'` and its `input`. Answer each call with an `ApprovalDecided`, by the `toolCallId` of that part:
 
 <Snippet file="guides/loop-agent/client.ts" region="decide" title="chat.ts" />
 
@@ -69,12 +69,13 @@ Tools with `needsApproval` are safe in agents you write yourself as well: `execu
 
 ## Long chats
 
-A request may take `contextTokens` (default 100,000). When a chat gets longer, old tool outputs are shortened first; then the older half is replaced by a summary, which goes into the system prompt.
+A request may take `contextTokens` (default 100,000). When a chat gets longer, old tool outputs are shortened first; then the older half is replaced by a summary. The model reads that as the first message of the chat, marked as a record of your app and not as words of the user.
 
 <Snippet file="guides/loop-agent/options.ts" region="context" title="support.ts" />
 
 - **Only the model gets less.** The stored chat, and what the page shows, stay whole.
 - **One tool output** never takes more than a quarter of it. The model is told what is missing.
+- **The message a turn is about** goes out whole, with its files, whatever that takes. A page of a PDF takes 3,000 tokens and more: for questions about documents set `contextTokens` higher, or a long one is gone after the first answer.
 - **`summaryModel`** writes the summaries. By default the model does it itself; a small one is faster.
 - **When no summary can be written,** the old part is left out of the request, and the next step tries again.
 - **`contextTokens: Infinity`** turns all of this off.
@@ -93,9 +94,10 @@ Four functions around the model and the tools. All are optional and may be async
 <Snippet file="guides/loop-agent/options.ts" region="hooks" title="support.ts" />
 
 - **One that throws fails the run.** Nothing passes a guardrail that is down.
-- **`afterModel` comes after the text was streamed.** What it returns replaces the text on the page, but the user may have seen it.
+- **`afterModel` comes after the text was streamed.** What it returns replaces the text on the page, but the user may have seen it. A changed answer loses what the model thought, because that led to the old one.
 - **`beforeTool` is not asked again** about a call that a person has approved.
 - **`beforeTool` and `afterTool` see every tool that runs,** by its own name, also behind `toolSearch` and `codeTool`.
+- **Whoever may read the chat may read tool results,** and the messages of errors that your tools throw. Take out in `afterTool` what is not for them. The [trace](observability.md#traces) has what the tool returned.
 
 Every function gets a context with `principal`, `layers`, `conversation`, `runId`, `contextId` and `signal`.
 
@@ -111,7 +113,11 @@ An answer that does not fit goes back to the model with what is wrong. After thr
 
 ## When something fails
 
-- **A model call** is tried three times, see [Retry and fallback](models.md#retry-and-fallback). Change that with `retry`, or turn it off with `retry: false`. For a fallback, pass `withFallback(a, b)` as the `model`. When the model starts its answer over, the page drops the first half.
+- **A model call** is tried three times, see [Retry and fallback](models.md#retry-and-fallback). Change that with `retry`, or turn it off with `retry: false`. When the model starts its answer over, the page drops the first half.
+- **For a fallback,** pass `withFallback(withRetry(a), withRetry(b))` as the `model`, and `retry: false`. Then each model is tried again before the next one gets its turn.
+- **A provider can refuse a chat that it took before:** Claude when something before its thoughts has changed, OpenAI when an id is too old, another model when there are files it does not take. The agent then asks without what the model thought so far, and if need be without the files of earlier messages. The answer says so in `leftOut` (`'reasoning'` or `'files'`), and the next requests leave out the same.
+- **A model can decline to answer:** `stopped: 'content-filter'`. The page keeps the message. The model gets a note in its place from then on, or it would decline everything that comes after.
+- **An answer that breaks off** at the limit of output tokens has `stopped: 'length'`. Tools it wanted to call are not run, because their input may not be whole, and the model is told.
 - **When the model fails for good,** the run fails with its error, and the stream ends with [`m4trix:run.failed`](../api-reference/io-adapters.md#run-lifecycle). Show the user something then. They can write again, and the chat goes on. When the page is loaded in between, the turn still has the `status: 'running'`.
 - **A call that was interrupted** may have done something. The model is told so, and to check before it calls the tool again.
 - **Usage and traces:** each model call is reported with `reportUsage`, and has a span in the [trace](observability.md#traces) next to those of the tools.

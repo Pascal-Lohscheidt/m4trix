@@ -39,6 +39,7 @@ In the browser, append the `answer-delta` texts, start again from an empty text 
 | `toolCalls` | The tools the model wants to run |
 | `finishReason` | `stop`, `tool-calls`, `length` (cut off at `maxOutputTokens`), `content-filter` or `other` |
 | `usage` | Tokens and the model's id, ready for `reportUsage()` |
+| `leftOut` | `'reasoning'` when the provider took the request only [without earlier reasoning](#keep-what-came-before) |
 
 To continue a conversation, send the messages so far again:
 
@@ -59,6 +60,8 @@ The model then goes on without that reasoning, which costs quality in the middle
 **OpenAI** keeps the answers of its Responses API, and the AI SDK then sends only their ids for what came before. They are kept for 30 days at least. A chat that goes on after that can fail, because an id leads nowhere. When your chats live longer, or when your account keeps nothing, send everything each time:
 
 <Snippet file="guides/models/openai.ts" region="store" title="model.ts" />
+
+**When a provider refuses such a request after all,** [`withRetry`](#retry-and-fallback) sends it once more without the reasoning, and the result has `leftOut: 'reasoning'`. The chat goes on, but the model no longer knows what it thought. With the settings above it rarely comes to that.
 
 ### Tool calls
 
@@ -82,6 +85,7 @@ For tools, pass `tools: tools.toJsonSchemas()` and look at `toolCalls`:
 | An answer that breaks off | |
 
 - **Waiting.** One second before the first retry, then twice as long each time, with up to half of it taken away at random. When the provider sends `retry-after`, that counts instead. If it asks for more than `maxDelay` (one minute), the error is thrown at once, so a fallback gets its turn.
+- **A request that is refused** (400, 404, 413, 422) is sent once more when it has reasoning of earlier answers in it, this time without. See [Keep what came before](#keep-what-came-before).
 - **Your own rule.** `withRetry(model, { retryable: (error) => isRetryableError(error) || … })`.
 - **Who answered** is in `message.model` and `usage.model`. When no model answers, a `ModelError` has all errors in `errors`.
 
