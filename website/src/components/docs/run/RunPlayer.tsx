@@ -41,6 +41,7 @@ export async function RunPlayer({
     const snippet = await readSnippet(run.snippet, region);
     code = {
       title: title ?? path.basename(run.snippet),
+      text: snippet.code,
       html: await highlight(snippet.code, snippet.lang, [sourceLines(snippet.lineMap)]),
       lines: snippet.lineMap,
     };

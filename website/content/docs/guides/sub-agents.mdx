@@ -1,0 +1,172 @@
+---
+title: "Several Agents on One Job"
+description: "A pool, a join, a run of its own, or work in the background: which one fits your job, with code that runs, and what limits, streams and traces do when agents hand work to each other."
+sidebarTitle: "Sub-Agents and Teams"
+---
+
+An agent can hand out work to other agents. There are a few ways to do that. They differ in who waits, who sees what, and whose limits count.
+
+| Your job | Take | In code |
+|----------|------|---------|
+| Steps that build on each other | [One agent](#when-one-agent-is-enough) | A [loop agent](loop-agent.md) with tools |
+| The same step for many things | [A pool](#a-pool-and-a-join) | `.parallel(5)` |
+| Parts for others to do, and one result made of all of them | [A join](#a-pool-and-a-join) | `ask`, `Promise.allSettled` |
+| A long task of which you only need the result | [A child run](#a-run-of-its-own) | `run` |
+| A long task, and something else to do meanwhile | [A run in the background](#work-in-the-background) | `start`, `ChildRunEnded` |
+
+Fixed steps in a row, or several agents that react to the same event, need none of this. You only [wire them](patterns.md).
+
+## When one agent is enough
+
+Start with one. Another agent has to be told what it needs to know, and if it uses a model, you pay for that as well. Add one when
+
+- parts of the work can go on at the same time,
+- a part reads a lot that the rest does not need to know,
+- a part needs another model, other instructions or other tools,
+- a part should have a budget of its own, or may fail without the rest.
+
+## A pool, and a join
+
+An editor gets an outline. It asks for a draft of every section at once, and makes a report of what comes back. For one of the sections the writer fails:
+
+<RunPlayer run="guides/sub-agents/join" region="events,agents,wiring" />
+
+Run it:
+
+<Snippet file="guides/sub-agents/run.mts" region="run" title="run.ts" twoslash={false} />
+
+**The pool** is one line in the writer. An agent handles the events of a run one after the other. With `.parallel(5)` it handles up to five at the same time: five drafts of 200 ms each took 204 ms here, and 1024 ms without it.
+
+- They begin in the order in which they were asked for, and end in any order. `Promise.allSettled` has the results in the order of the titles.
+- `.parallel` counts for each run. **`.concurrency(20)`** limits the agent over all runs together, for example for the rate limit of a provider. You can set both.
+
+**The join** is `ask` and `Promise.allSettled` in the editor.
+
+- **When a part fails, only its `ask` does.** It rejects with an `AskFailedError`: `agent` says who failed, and `cause` is what it threw. The run goes on, with an `m4trix:agent.error` in it.
+- **With `Promise.all`** the first failure is thrown in the editor. If the editor does not catch it, it fails itself, and by default the run with it.
+- **A part can stay silent.** When the writer returns without a `section`, the editor waits until the run is over. Set a limit: `ask(Draft.make({ title }), Section, { timeout: '1 minute' })` rejects with an `AskTimeoutError` after that. The writer is not stopped by it.
+
+When the parts come from agents that nobody asked, because they react to an event of their own, use an [aggregator](patterns.md#join-multiple-inputs).
+
+## A run of its own
+
+An assistant gets a question that takes forty pages to answer. It gives it to a researcher, in a **child run**:
+
+<RunPlayer run="guides/sub-agents/child" region="events,agents,wiring" />
+
+`run` begins a run with your event, waits for the event in `until`, and gives you its payload. Steps 3 to 6 above are the child run.
+
+- **It has a conversation of its own.** The researcher sees nothing of what was said before, so put everything it has to know into `research`. The assistant's conversation keeps that there was a child run and what it ended with, but none of the pages.
+- **It has limits of its own:** 200,000 tokens and five minutes here. For those you leave out it gets the ones of the app, not those of the run it was begun in.
+- **It begins on the main channel,** wherever the assistant publishes to. The researcher has to listen there.
+- **It acts for the same user,** with the same `principal` and the same layers.
+- **It can go on later.** Pass a `contextId`, and pass the same one next time: the researcher then finds in its `history` what it did before.
+- **Tools can do it too.** `run` and `start` are in [what a tool gets](../api-reference/tools.md).
+
+{/* Room for a section here: a child run as a tool that a model calls. */}
+
+### `ask` or `run`
+
+| | `ask` | `run` |
+|---|-------|-------|
+| The work is part of | this run and its conversation | a run and a conversation of its own |
+| Who can do it | Agents on a channel you publish to | Agents on the main channel |
+| Its limits | those of this run | its own, and [those of this run](#limits-and-usage) |
+| It fails | `AskFailedError` | `RunEndedError` |
+| Nobody listens to the event | You wait, until `timeout` or the end of the run | `NoListenerError`, at once |
+
+Take `ask` for a question and its answer, and `run` for a task with many steps.
+
+## Work in the background
+
+`start` begins a child run and does not wait for it. Here the notes are out while the image is still being built, and another agent goes on when it is done:
+
+<RunPlayer run="guides/sub-agents/background" region="events,agents,wiring" />
+
+- **`await start(…)`** resolves as soon as the run has begun, with a handle: `runId`, `contextId`, `events()`, `outcome()` and `cancel()`.
+- **`ChildRunEnded`** is for agents that name it in `.listensTo()`. `status` says how the run ended, `event` and `runId` which one it was, `error` what went wrong, and `result` is the event of `until`. `Built.decode(result)` gives you its payload with types. It only comes for `start`.
+- **The run has to go on until then.** When it ends, its child runs are cancelled. That is why `released` ends it here, and not `notes`. While the build goes on, the run does not count as idle.
+
+For work that should go on after the answer, do not begin it in the run: call [`app.start`](../api-reference/running-network.md#start) from your own code.
+
+## Limits and usage
+
+A child run is still part of the run it was begun in:
+
+| | |
+|---|---|
+| `maxTokens`, `maxCostUsd` | What a child run uses counts for all runs above it too. One that goes over its budget fails, and its child runs are cancelled |
+| `maxDuration` | Each run has its own, but a child run never outlives the run above it |
+| `maxDepth` | Goes on counting in the child run, so agents that begin runs in a circle reach it |
+| `maxEvents` | Counts the events of each run alone |
+| `endsOn` | Holds for child runs as well. If the researcher emitted an `answer`, its run would end there, without `findings` |
+
+`usage` at the end of a run includes its child runs. The run above ends with 38,400 tokens, and all of them are the researcher's.
+
+## Follow all of them
+
+`run.events()` has the events of one run. With `children: true` those of its child runs come as well, at the time they happen:
+
+<Snippet file="guides/sub-agents/follow.mts" region="follow" title="follow.ts" twoslash={false} />
+
+```text
+ question
+ m4trix:child.started
+    research
+    page-read
+    findings
+    m4trix:run.completed
+ m4trix:child.ended
+ answer
+ m4trix:run.completed
+38400 tokens
+```
+
+### In a browser
+
+A stream has the same option. To show the pages while they are read, publish them to the client's channel, and say so in the route:
+
+<Snippet file="guides/sub-agents/stream.ts" region="route" title="route.ts" twoslash={false} />
+
+<Snippet file="guides/sub-agents/client.ts" region="client" title="chat.ts" />
+
+- **Name the `events` for the client.** Without that list it also gets `m4trix:child.ended`, with or without `children`. The result of the child run is in it, here the `findings`, although they were never published to the client's channel.
+- **`meta.parentRunId`** is only in events of a child run. Without the list the client also gets the `m4trix:run.completed` of each child run. Do not close the stream on that one.
+- **After a reconnect,** the stored events of a child run that is still going on come again from its beginning. `meta.eventId` says which ones you had.
+
+## In a trace
+
+With a [tracer](observability.md#traces) a child run is not a trace of its own. It is under the agent that began it, so one trace shows the whole job and what it cost:
+
+```text
+chat                      38,400 tokens, $0.04
+└─ assistant
+   └─ chat                the child run
+      └─ researcher
+         └─ small-model   38,400 tokens, $0.04
+```
+
+[Metrics](observability.md#metrics) are different: they count each run alone.
+
+## What goes wrong
+
+| What happens | What you see |
+|--------------|--------------|
+| A part of a join fails | `ask` rejects with an `AskFailedError`. The run goes on |
+| No agent listens to the event you `ask` with, or the one that does emits no answer | Nothing, until `timeout` or `maxDuration` |
+| No agent on the main channel listens to the event of `run` or `start` | A `NoListenerError`, at once |
+| A child run goes over its budget | The child run fails, and `run` rejects with a `RunEndedError`. This run can [go on](#go-on-without-the-result) |
+| This run is cancelled, fails or goes over its budget | Its child runs end first, with `m4trix:run.cancelled` and the reason `parent-ended`. `signal` aborts in all of their agents |
+| Agents begin runs in a circle | At `maxDepth`, 100 unless you set it, the innermost run fails, and with it every run above whose agent does not catch that. The error of the outermost has the kind `agent-error`. Follow `cause` to the last one: it is the `RunLimitExceededError` |
+| An agent returns without waiting for `run` | The child run is cancelled at once. For work that goes on, use `start` |
+| An agent with `.concurrency(1)` waits for `handle.outcome()` of a run that needs the same agent | Nothing goes on until `maxDuration`. Wait with `run` instead: the agent gives up its place meanwhile |
+
+### Go on without the result
+
+`cause` of a `RunEndedError` is the error that ended the child run, and `outcome` says how it ended:
+
+<Snippet file="guides/sub-agents/budget.ts" region="catch" title="assistant.ts" />
+
+With 38,400 tokens of research and a budget of 20,000, the answer is "That needs more reading than I may do." The tokens are spent all the same: a budget stops the next call, not the one that goes over it.
+
+All options and errors are in the reference: [`run`](../api-reference/agent.md#run), [`start`](../api-reference/agent.md#start), [errors](../api-reference/errors.md).

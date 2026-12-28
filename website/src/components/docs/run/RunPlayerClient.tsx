@@ -15,6 +15,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import type { Point, RunLayout, StepLayout } from '@/lib/docs/runs/layout';
+import { CopyButton } from '../CopyButton';
 import { InlineCode } from './InlineCode';
 import { RunScene, travelTokenId } from './RunScene';
 
@@ -34,6 +35,8 @@ export interface PlayerStep {
 
 export interface PlayerCode {
   title: string;
+  /** The code as it is copied. */
+  text: string;
   /** Highlighted code; every `.line` carries `data-line` = its line in the snippet file. */
   html: string;
   /** Source lines shown, in order. */
@@ -521,6 +524,7 @@ export function RunPlayerClient({
             <div className="docs-code-head">
               <span className="truncate">{code.title}</span>
               <span className="docs-run-line">{lineNote}</span>
+              <CopyButton value={code.text} />
             </div>
             <div
               ref={codeRef}

@@ -54,6 +54,7 @@ export const DOCS_TABS: DocsTab[] = [
         pages: [
           'guides/loop-agent',
           'guides/patterns',
+          'guides/sub-agents',
           'guides/models',
           'guides/tool-sources',
           'guides/streaming',

@@ -1,0 +1,244 @@
+{
+  "version": 1,
+  "id": "guides/sub-agents/child",
+  "snippet": "guides/sub-agents/child.ts",
+  "topology": {
+    "mainChannel": "main",
+    "channels": [
+      {
+        "name": "main",
+        "events": null,
+        "proxies": []
+      },
+      {
+        "name": "client",
+        "events": ["answer"],
+        "proxies": ["sse"]
+      }
+    ],
+    "agents": [
+      {
+        "name": "assistant",
+        "listensTo": ["question"],
+        "emits": ["research", "answer"],
+        "subscribes": ["main"],
+        "publishesTo": ["client"]
+      },
+      {
+        "name": "researcher",
+        "listensTo": ["research"],
+        "emits": ["page-read", "findings"],
+        "subscribes": ["main"],
+        "publishesTo": ["main"]
+      }
+    ],
+    "terminalEvents": ["answer"]
+  },
+  "events": [
+    {
+      "i": 0,
+      "name": "question",
+      "channels": ["main"],
+      "by": null,
+      "cause": null,
+      "payload": {
+        "text": "How long is the Rhine?"
+      },
+      "deliveredTo": ["assistant"],
+      "line": 53
+    },
+    {
+      "i": 1,
+      "name": "m4trix:child.started",
+      "channels": ["main", "client"],
+      "by": null,
+      "cause": 0,
+      "payload": {
+        "runId": "child-run-1",
+        "contextId": "child-context-1",
+        "event": "research",
+        "agent": "assistant"
+      },
+      "deliveredTo": [],
+      "line": null
+    },
+    {
+      "i": 2,
+      "name": "research",
+      "channels": ["main"],
+      "by": "assistant",
+      "cause": 0,
+      "payload": {
+        "task": "How long is the Rhine?"
+      },
+      "deliveredTo": ["researcher"],
+      "line": 18,
+      "child": 1
+    },
+    {
+      "i": 3,
+      "name": "page-read",
+      "channels": ["main"],
+      "by": "researcher",
+      "cause": 2,
+      "payload": {
+        "text": "Forty pages about the Rhine …"
+      },
+      "deliveredTo": [],
+      "line": 31,
+      "child": 1
+    },
+    {
+      "i": 4,
+      "name": "findings",
+      "channels": ["main"],
+      "by": "researcher",
+      "cause": 2,
+      "payload": {
+        "summary": "the Rhine is 1,233 km long."
+      },
+      "deliveredTo": [],
+      "line": 33,
+      "child": 1
+    },
+    {
+      "i": 5,
+      "name": "m4trix:run.completed",
+      "channels": ["main", "client"],
+      "by": null,
+      "cause": 4,
+      "payload": {
+        "reason": "terminal-event",
+        "event": "findings",
+        "usage": {
+          "inputTokens": 38000,
+          "outputTokens": 400,
+          "totalTokens": 38400,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0,
+          "costUsd": 0.04,
+          "byModel": {
+            "small-model": {
+              "inputTokens": 38000,
+              "outputTokens": 400,
+              "totalTokens": 38400,
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "costUsd": 0.04
+            }
+          }
+        }
+      },
+      "deliveredTo": [],
+      "line": null,
+      "child": 1
+    },
+    {
+      "i": 6,
+      "name": "m4trix:child.ended",
+      "channels": ["main", "client"],
+      "by": null,
+      "cause": 1,
+      "payload": {
+        "runId": "child-run-1",
+        "contextId": "child-context-1",
+        "event": "research",
+        "agent": "assistant",
+        "status": "completed",
+        "usage": {
+          "inputTokens": 38000,
+          "outputTokens": 400,
+          "totalTokens": 38400,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0,
+          "costUsd": 0.04,
+          "byModel": {
+            "small-model": {
+              "inputTokens": 38000,
+              "outputTokens": 400,
+              "totalTokens": 38400,
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "costUsd": 0.04
+            }
+          }
+        },
+        "result": {
+          "name": "findings",
+          "meta": {
+            "agent": "researcher",
+            "runId": "child-run-1",
+            "contextId": "child-context-1",
+            "causationId": "event-3",
+            "depth": 2,
+            "eventId": "event-5",
+            "parentRunId": "docs-run"
+          },
+          "payload": {
+            "summary": "the Rhine is 1,233 km long."
+          }
+        }
+      },
+      "deliveredTo": [],
+      "line": null,
+      "replyTo": "assistant"
+    },
+    {
+      "i": 7,
+      "name": "answer",
+      "channels": ["client"],
+      "by": "assistant",
+      "cause": 0,
+      "payload": {
+        "text": "In short: the Rhine is 1,233 km long."
+      },
+      "deliveredTo": [],
+      "line": 23
+    },
+    {
+      "i": 8,
+      "name": "m4trix:run.completed",
+      "channels": ["main", "client"],
+      "by": null,
+      "cause": 7,
+      "payload": {
+        "reason": "terminal-event",
+        "event": "answer",
+        "usage": {
+          "inputTokens": 38000,
+          "outputTokens": 400,
+          "totalTokens": 38400,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0,
+          "costUsd": 0.04,
+          "byModel": {
+            "small-model": {
+              "inputTokens": 38000,
+              "outputTokens": 400,
+              "totalTokens": 38400,
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "costUsd": 0.04
+            }
+          }
+        }
+      },
+      "deliveredTo": [],
+      "line": null
+    }
+  ],
+  "end": {
+    "name": "m4trix:run.completed"
+  },
+  "walkthrough": [
+    "`question` is published on `main` from outside the network; `assistant` picks it up.",
+    "`assistant` calls `run` with `research`, and a run of its own begins: the runtime says so with `m4trix:child.started` on every channel (`main` and `client`).",
+    "The child run begins with `research` on `main`; `researcher` takes it from there.",
+    "In the child run, `researcher` receives it and emits `page-read` on `main`; no agent on `main` listens for it.",
+    "In the child run, `researcher` then emits `findings` on `main`; no agent on `main` listens for it; `findings`, the event this run was begun `until`, ends it.",
+    "The runtime publishes `m4trix:run.completed` on every channel (`main` and `client`) to close the child run.",
+    "The runtime says with `m4trix:child.ended` on every channel (`main` and `client`) that the child run is over (`completed`); `assistant`, waiting in `run`, gets the payload of `findings`.",
+    "With that reply, `assistant` emits `answer` on `client`, a channel that only carries `answer`; no agent subscribes to `client`, so `answer` leaves the network through its `sse` proxy and, as a terminal event, ends the run.",
+    "The runtime then publishes `m4trix:run.completed` on every channel (`main` and `client`) to close the run."
+  ]
+}

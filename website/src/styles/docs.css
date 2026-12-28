@@ -1340,10 +1340,10 @@
   }
   .docs-run-code .docs-code-head {
     height: 34px;
-    padding-right: 0.9rem;
   }
   .docs-run-line {
     flex-shrink: 0;
+    margin-left: auto;
     font-size: 11.5px;
     color: var(--text-4);
   }

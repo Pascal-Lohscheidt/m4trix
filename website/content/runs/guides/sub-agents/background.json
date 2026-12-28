@@ -1,0 +1,195 @@
+{
+  "version": 1,
+  "id": "guides/sub-agents/background",
+  "snippet": "guides/sub-agents/background.ts",
+  "topology": {
+    "mainChannel": "main",
+    "channels": [
+      {
+        "name": "main",
+        "events": null,
+        "proxies": []
+      },
+      {
+        "name": "client",
+        "events": ["notes", "released"],
+        "proxies": ["sse"]
+      }
+    ],
+    "agents": [
+      {
+        "name": "manager",
+        "listensTo": ["release"],
+        "emits": ["build", "notes"],
+        "subscribes": ["main"],
+        "publishesTo": ["client"]
+      },
+      {
+        "name": "builder",
+        "listensTo": ["build"],
+        "emits": ["built"],
+        "subscribes": ["main"],
+        "publishesTo": ["main"]
+      },
+      {
+        "name": "shipper",
+        "listensTo": ["m4trix:child.ended"],
+        "emits": ["released"],
+        "subscribes": ["main"],
+        "publishesTo": ["client"]
+      }
+    ],
+    "terminalEvents": ["released"]
+  },
+  "events": [
+    {
+      "i": 0,
+      "name": "release",
+      "channels": ["main"],
+      "by": null,
+      "cause": null,
+      "payload": {
+        "version": "2.1"
+      },
+      "deliveredTo": ["manager"],
+      "line": 59
+    },
+    {
+      "i": 1,
+      "name": "m4trix:child.started",
+      "channels": ["main", "client"],
+      "by": null,
+      "cause": 0,
+      "payload": {
+        "runId": "child-run-1",
+        "contextId": "child-context-1",
+        "event": "build",
+        "agent": "manager"
+      },
+      "deliveredTo": [],
+      "line": null
+    },
+    {
+      "i": 2,
+      "name": "build",
+      "channels": ["main"],
+      "by": "manager",
+      "cause": 0,
+      "payload": {
+        "version": "2.1"
+      },
+      "deliveredTo": ["builder"],
+      "line": 21,
+      "child": 1
+    },
+    {
+      "i": 3,
+      "name": "notes",
+      "channels": ["client"],
+      "by": "manager",
+      "cause": 0,
+      "payload": {
+        "text": "What is new in 2.1"
+      },
+      "deliveredTo": [],
+      "line": 22
+    },
+    {
+      "i": 4,
+      "name": "built",
+      "channels": ["main"],
+      "by": "builder",
+      "cause": 2,
+      "payload": {
+        "image": "shop:2.1"
+      },
+      "deliveredTo": [],
+      "line": 30,
+      "child": 1
+    },
+    {
+      "i": 5,
+      "name": "m4trix:run.completed",
+      "channels": ["main", "client"],
+      "by": null,
+      "cause": 4,
+      "payload": {
+        "reason": "terminal-event",
+        "event": "built"
+      },
+      "deliveredTo": [],
+      "line": null,
+      "child": 1
+    },
+    {
+      "i": 6,
+      "name": "m4trix:child.ended",
+      "channels": ["main", "client"],
+      "by": null,
+      "cause": 1,
+      "payload": {
+        "runId": "child-run-1",
+        "contextId": "child-context-1",
+        "event": "build",
+        "agent": "manager",
+        "status": "completed",
+        "result": {
+          "name": "built",
+          "meta": {
+            "agent": "builder",
+            "runId": "child-run-1",
+            "contextId": "child-context-1",
+            "causationId": "event-3",
+            "depth": 2,
+            "eventId": "event-5",
+            "parentRunId": "docs-run"
+          },
+          "payload": {
+            "image": "shop:2.1"
+          }
+        }
+      },
+      "deliveredTo": ["shipper"],
+      "line": null
+    },
+    {
+      "i": 7,
+      "name": "released",
+      "channels": ["client"],
+      "by": "shipper",
+      "cause": 6,
+      "payload": {
+        "image": "shop:2.1"
+      },
+      "deliveredTo": [],
+      "line": 39
+    },
+    {
+      "i": 8,
+      "name": "m4trix:run.completed",
+      "channels": ["main", "client"],
+      "by": null,
+      "cause": 7,
+      "payload": {
+        "reason": "terminal-event",
+        "event": "released"
+      },
+      "deliveredTo": [],
+      "line": null
+    }
+  ],
+  "end": {
+    "name": "m4trix:run.completed"
+  },
+  "walkthrough": [
+    "`release` is published on `main` from outside the network; `manager` picks it up.",
+    "`manager` calls `start` with `build`, and a run of its own begins: the runtime says so with `m4trix:child.started` on every channel (`main` and `client`).",
+    "The child run begins with `build` on `main`; `builder` takes it from there.",
+    "`manager` then emits `notes` on `client`, a channel declared for `notes` and `released`; no agent subscribes to `client`, so `notes` leaves the network through its `sse` proxy.",
+    "In the child run, in response to `build`, `builder` emits `built` on `main`; no agent on `main` listens for it; `built`, the event this run was begun `until`, ends it.",
+    "The runtime publishes `m4trix:run.completed` on every channel (`main` and `client`) to close the child run.",
+    "The runtime says with `m4trix:child.ended` on every channel (`main` and `client`) that the child run is over (`completed`); `shipper` listens to it (`ChildRunEnded`) and gets it, with `built` as its `result`.",
+    "`shipper` receives it and emits `released` on `client`; no agent subscribes to `client`, so `released` leaves the network through its `sse` proxy and, as a terminal event, ends the run.",
+    "The runtime then publishes `m4trix:run.completed` on every channel (`main` and `client`) to close the run."
+  ]
+}

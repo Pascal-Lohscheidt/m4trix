@@ -1,0 +1,176 @@
+{
+  "version": 1,
+  "id": "guides/sub-agents/join",
+  "snippet": "guides/sub-agents/join.ts",
+  "topology": {
+    "mainChannel": "main",
+    "channels": [
+      {
+        "name": "main",
+        "events": null,
+        "proxies": []
+      },
+      {
+        "name": "work",
+        "events": ["draft", "section"],
+        "proxies": []
+      },
+      {
+        "name": "client",
+        "events": ["report"],
+        "proxies": ["sse"]
+      }
+    ],
+    "agents": [
+      {
+        "name": "editor",
+        "listensTo": ["outline"],
+        "emits": ["draft", "report"],
+        "subscribes": ["main"],
+        "publishesTo": ["work", "client"]
+      },
+      {
+        "name": "writer",
+        "listensTo": ["draft"],
+        "emits": ["section"],
+        "subscribes": ["work"],
+        "publishesTo": ["work"]
+      }
+    ],
+    "terminalEvents": ["report"]
+  },
+  "events": [
+    {
+      "i": 0,
+      "name": "outline",
+      "channels": ["main"],
+      "by": null,
+      "cause": null,
+      "payload": {
+        "titles": ["History", "Costs", "Outlook"]
+      },
+      "deliveredTo": ["editor"],
+      "line": 57
+    },
+    {
+      "i": 1,
+      "name": "draft",
+      "channels": ["work"],
+      "by": "editor",
+      "cause": 0,
+      "payload": {
+        "title": "History"
+      },
+      "deliveredTo": ["writer"],
+      "line": 33
+    },
+    {
+      "i": 2,
+      "name": "draft",
+      "channels": ["work"],
+      "by": "editor",
+      "cause": 0,
+      "payload": {
+        "title": "Costs"
+      },
+      "deliveredTo": ["writer"],
+      "line": 33
+    },
+    {
+      "i": 3,
+      "name": "draft",
+      "channels": ["work"],
+      "by": "editor",
+      "cause": 0,
+      "payload": {
+        "title": "Outlook"
+      },
+      "deliveredTo": ["writer"],
+      "line": 33
+    },
+    {
+      "i": 4,
+      "name": "section",
+      "channels": ["work"],
+      "by": "writer",
+      "cause": 1,
+      "payload": {
+        "text": "All about History."
+      },
+      "deliveredTo": [],
+      "line": 24,
+      "replyTo": "editor"
+    },
+    {
+      "i": 5,
+      "name": "m4trix:agent.error",
+      "channels": ["main", "work", "client"],
+      "by": null,
+      "cause": 2,
+      "payload": {
+        "agentId": "writer",
+        "trigger": "draft",
+        "error": {
+          "name": "Error",
+          "message": "No numbers to go by"
+        }
+      },
+      "deliveredTo": [],
+      "line": null,
+      "replyTo": "editor"
+    },
+    {
+      "i": 6,
+      "name": "section",
+      "channels": ["work"],
+      "by": "writer",
+      "cause": 3,
+      "payload": {
+        "text": "All about Outlook."
+      },
+      "deliveredTo": [],
+      "line": 24,
+      "replyTo": "editor"
+    },
+    {
+      "i": 7,
+      "name": "report",
+      "channels": ["client"],
+      "by": "editor",
+      "cause": 0,
+      "payload": {
+        "text": "All about History. All about Outlook.",
+        "missing": ["Costs"]
+      },
+      "deliveredTo": [],
+      "line": 37
+    },
+    {
+      "i": 8,
+      "name": "m4trix:run.completed",
+      "channels": ["main", "work", "client"],
+      "by": null,
+      "cause": 7,
+      "payload": {
+        "reason": "terminal-event",
+        "event": "report"
+      },
+      "deliveredTo": [],
+      "line": null
+    }
+  ],
+  "end": {
+    "name": "m4trix:run.completed"
+  },
+  "walkthrough": [
+    "`outline` is published on `main` from outside the network; `editor` picks it up.",
+    "`editor` receives it and emits `draft` on `work`, a channel declared for `draft` and `section`; `writer` takes it from there.",
+    "`editor` then emits `draft` on `work`; `writer` handles it.",
+    "`editor` then emits `draft` on `work`; `writer` picks it up.",
+    "In response to `draft`, `writer` emits `section` on `work`; `editor`, waiting in `ask`, receives it as its reply (same `meta.correlationId`).",
+    "`writer` throws while it handles `draft`: `editor`, waiting in `ask`, gets an `AskFailedError`, the runtime publishes `m4trix:agent.error` on every channel (`main`, `work` and `client`), and the run goes on.",
+    "In response to `draft`, `writer` emits `section` on `work`; `editor`, waiting in `ask`, receives it as its reply (same `meta.correlationId`).",
+    "With that reply, `editor` emits `report` on `client`, a channel that only carries `report`; no agent subscribes to `client`, so `report` leaves the network through its `sse` proxy and, as a terminal event, ends the run.",
+    "The runtime then publishes `m4trix:run.completed` on every channel (`main`, `work` and `client`) to close the run."
+  ]
+}
