@@ -10,7 +10,7 @@ import type { SseProxyHandle } from '../io/proxy-consumer.js';
 import type { ExposedStream, StreamFactory } from '../io/types.js';
 import type { Principal } from '../principal.js';
 import type { ChatEventLike } from './apply-chat-event.js';
-import { CHAT_RUNS, RUN_QUEUED } from './event-names.js';
+import { CHAT_RUNS, RUN_QUEUED, RUN_RECOVERED } from './event-names.js';
 import { type ChatRuns, isRunEnd } from './page-events.js';
 
 /** A chat, and whose it is. */
@@ -56,7 +56,8 @@ export function goingOn(events: ReadonlyArray<StoredEvent>): string[] {
  * `createConversationStream` of a handle for pages that show a chat. On top of the events of its runs,
  * its streams say
  *
- * - first of all which runs go on in the chat, and which wait (`m4trix:chat.runs`),
+ * - first of all which runs go on in the chat, and which wait (`m4trix:chat.runs`), and that again when
+ *   this process goes on with one that another process has left behind,
  * - what those wait with (the `event` in the payload of `m4trix:run.queued`): it is in no history yet,
  * - that nobody knows how the run goes on that the page has seen last (`run-unavailable`).
  */
@@ -80,13 +81,17 @@ export function chatStreams(
   };
 
   async function* tell(stream: ExposedStream, chat: ChatScope): AsyncIterableIterator<Envelope> {
-    // The stream follows by now: whatever changes from here on is among its events.
-    const here = goingOnIn(app.plane, chat.contextId, chat.principal?.id);
-    const runs: ChatRuns = {
-      running: here.filter(({ isEnding }) => !isEnding).map(({ runId }) => runId),
-      waiting: lineOf(app, chat).map(({ meta }) => meta.runId),
+    const runsHere = () => goingOnIn(app.plane, chat.contextId, chat.principal?.id);
+    const sayRuns = (): Envelope => {
+      const runs: ChatRuns = {
+        running: runsHere().flatMap(({ runId, isEnding }) => (isEnding ? [] : [runId])),
+        waiting: lineOf(app, chat).map(({ meta }) => meta.runId),
+      };
+      return { name: CHAT_RUNS, meta: { contextId: chat.contextId, runId: '' }, payload: runs };
     };
-    yield { name: CHAT_RUNS, meta: { contextId: chat.contextId, runId: '' }, payload: runs };
+    // The stream follows by now: whatever changes from here on is among its events.
+    const here = runsHere();
+    yield sayRuns();
     // It has none only when its page has left before, and then nobody reads this.
     const lost = await lostAt(chat, stream.startId as string, here);
     if (lost) yield runUnavailableEnvelope(lost);
@@ -100,6 +105,10 @@ export function chatStreams(
           : undefined;
       if (!start || !shows(start.name)) {
         yield event;
+        // The page may have been told that nobody has it.
+        if (name === RUN_RECOVERED && runsHere().some(({ runId }) => runId === meta.runId)) {
+          yield sayRuns();
+        }
         continue;
       }
       told.add(meta.runId);

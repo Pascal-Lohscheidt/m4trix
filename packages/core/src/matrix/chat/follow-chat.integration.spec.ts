@@ -11,6 +11,14 @@ import { subAgentTool } from '../loop-agent/sub-agent-tool.js';
 import type { ChatEndpointOptions } from './chat-endpoint.js';
 import type { ChatToolPart } from './chat-message.js';
 import type { ChatSnapshot } from './create-chat.js';
+import {
+  completed,
+  cutOff,
+  durable,
+  event,
+  openAnswer,
+  transient,
+} from './sse-server.spec-helper.js';
 import { answersOnCue, gate, refunds } from './support-chat.spec-helper.js';
 import { answerLost, answers, lines, lostOnTheWay, testPages } from './test-page.spec-helper.js';
 
@@ -36,6 +44,8 @@ const show = (state: 'visible' | 'hidden') => {
   visibilityState = state;
   target.dispatchEvent(new Event('visibilitychange'));
 };
+
+const sse = { headers: { 'content-type': 'text/event-stream' } };
 
 const inShort = ({ messages }: ChatSnapshot) =>
   lines(messages).map((line, at) => {
@@ -296,6 +306,31 @@ describe('a page that follows the chat', () => {
     await page.chat.send('Again');
     await page.untilStatus('ready');
     expect(page.shown().slice(-2)).toEqual(['user: Again', 'assistant: re: Again']);
+  });
+
+  test('goes on with a run that a server takes after the page was told that nobody has it', async () => {
+    const { openPage, line } = await onCue();
+    const asked = { messages: [{ id: 'm', role: 'user', parts: [] }], after: '42/run-1/m' };
+    const answer = openAnswer();
+    answer.send(transient(cutOff('run-unavailable')));
+    line.server = async ({ headers }) => {
+      if (!headers.has('last-event-id'))
+        return Response.json({ ...asked, lastEventId: '42/run-1/m' });
+      // It asks a few times before it says so.
+      const isLast = line.asked.length > 4;
+      return isLast ? answer.response : new Response(transient(cutOff('run-unavailable')), sse);
+    };
+    const page = openPage({ follow: true });
+    await page.untilStatus('failed');
+
+    const recovered = event('m4trix:run.recovered', { attempt: 2 }, { contextId: '42' });
+    answer.send(durable(recovered));
+    await vi.waitFor(() => expect(page.chat.getSnapshot().status).toBe('failed'));
+    const runs = { running: ['run-1'], waiting: [] };
+    answer.send(transient(event('m4trix:chat.runs', runs, { runId: '', eventId: undefined })));
+    await page.until(({ status, error }) => status === 'running' && !error);
+    answer.send(durable({ ...completed, meta: { ...completed.meta, contextId: '42' } }));
+    expect(await page.untilStatus('ready')).not.toHaveProperty('error');
   });
 
   test('has the report of a task as soon as the agent has it', async () => {

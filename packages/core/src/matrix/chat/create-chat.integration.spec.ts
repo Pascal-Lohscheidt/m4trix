@@ -748,6 +748,33 @@ describe('createChat', () => {
       await untilStatus('running');
       await untilStatus('failed');
     });
+
+    test('a run that is gone, and that a server has when the user comes back, goes on', async () => {
+      const { openPage, line } = await open([]);
+      let position = '42/run-1/event-1';
+      const says = (event: object): Response =>
+        new Response(
+          `data: ${JSON.stringify({ meta: { runId: 'run-1', contextId: '42' }, ...event })}\n\n`,
+          { headers: { 'content-type': 'text/event-stream' } },
+        );
+      const gone = { error: { name: 'E', message: 'gone', kind: 'run-unavailable' } };
+      line.server = async ({ headers }) => {
+        const from = headers.get('last-event-id');
+        const messages = [{ id: 'm', role: 'user', parts: [] }];
+        if (!from) return Response.json({ messages, after: position, lastEventId: position });
+        return from.endsWith('event-1')
+          ? says({ name: 'm4trix:run.failed', payload: gone })
+          : says({ name: 'm4trix:run.completed', payload: { reason: 'agent', agentId: 'a' } });
+      };
+      const { history, untilStatus } = openPage();
+      await untilStatus('failed');
+      history.length = 0;
+      // Another server has taken it, and says so in the chat.
+      position = '42/run-1/event-2';
+      await looked(line.asked);
+      expect(await untilStatus('ready')).not.toHaveProperty('error');
+      expect(history.map(({ status }) => status)).toEqual(['running', 'ready']);
+    });
   });
 
   test('a run that fails says why, and the user may write again', async () => {

@@ -202,6 +202,8 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
   const going = new Map<string, true | string>();
   /** The runs that have ended for this page: it does not follow one again by itself. */
   const over = new Set<string>();
+  /** That no server had a run any more. With it, how far the page has got in that. */
+  let lost: FollowedEvent | undefined;
   /** The runs that the user has stopped, with how that goes. */
   const stops = new Map<string, Promise<unknown>>();
   /** That the tasks are over which the user has stopped: the chat only says so once its agent does. */
@@ -353,6 +355,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     const isLost = isCutOff(event);
     // The user knows.
     if (isLost && !going.has(runId)) return;
+    if (isLost) lost = event;
     // Nobody knows how a run ended that is lost: that takes back what was being written, no more.
     messages = applyChatEvent(messages, isLost ? { name: RunEndName.completed } : event);
     settleKnown();
@@ -518,6 +521,8 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
       }
       const { after, lastEventId } = loaded as Loaded;
       const runId = lastEventId === undefined ? undefined : partsOf(lastEventId)[1];
+      // More has happened in it since: a server has it again.
+      if (lost && ![after, lastEventId].includes(lost.lastEventId)) over.delete(lost.meta.runId);
       if (runId !== undefined && !going.has(runId) && !(isQuiet && over.has(runId))) {
         going.set(runId, true);
       }

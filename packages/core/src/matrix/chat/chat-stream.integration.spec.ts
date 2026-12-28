@@ -6,6 +6,7 @@ import type { Envelope } from '../agent-network/envelope.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { onEachWrite } from '../agent-network/stores/each-write.spec-helper.js';
+import { breakableConnection } from '../agent-network/stores/connection.spec-helper.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { openPage } from '../io/page.spec-helper.js';
 import type { AcceptedRun } from '../io/types.js';
@@ -19,6 +20,7 @@ import { answersOnCue, gate, refunds, supportChat } from './support-chat.spec-he
 const api = 'http://test/api';
 const RUNS = 'm4trix:chat.runs';
 const QUEUED = 'm4trix:run.queued';
+const RECOVERED = 'm4trix:run.recovered';
 const COMPLETED = 'm4trix:run.completed';
 const CANCELLED = 'm4trix:run.cancelled';
 
@@ -29,9 +31,16 @@ afterEach(async () => {
 
 async function serve(
   script: ModelScript,
-  { store, ...options }: ChatEndpointOptions & { store?: AgentNetworkStore } = {},
+  {
+    store,
+    name,
+    ...options
+  }: ChatEndpointOptions & {
+    store?: AgentNetworkStore;
+    name?: string;
+  } = {},
 ) {
-  const support = supportChat(script, store);
+  const support = supportChat(script, store, [], name);
   const app: RunningNetwork = await support.network.start();
   cleanUps.push(() => app.stop());
   const { fetch } = chatEndpoint(app, options);
@@ -321,6 +330,28 @@ describe('the stream of a chat', () => {
       expect(await load()).not.toHaveProperty('lastEventId');
       const later = await follow({ lastEventId: (await load()).after });
       await later.says(RUNS);
+    });
+
+    test('says that it goes on when this server has taken it', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'Date'] });
+      cleanUps.push(() => vi.useRealTimers());
+      const shared = createInMemoryNetworkStore({ durable: true });
+      const { store, cut } = breakableConnection(shared);
+      const gone = await serve(answersOnCue().script, { store, name: 'support' });
+      await gone.send(userMessage('First'), 'r1');
+      await vi.waitFor(async () => expect((await gone.load()).messages).toHaveLength(1));
+      cut();
+
+      const { load, follow } = await serve(['One.'], { store: shared, name: 'support' });
+      const { after } = await load();
+      const page = await follow({ lastEventId: after });
+      await page.says(RUNS, 'm4trix:run.failed');
+      await vi.advanceTimersByTimeAsync(60_000);
+      await page.says(RUNS, 'm4trix:run.failed', RECOVERED, RUNS, ...turn.slice(1));
+      expect(page.events()[3]?.payload).toEqual({ running: ['r1'], waiting: [] });
+      // Whoever comes later hears that it was taken, but it does not go on any more.
+      const late = await follow({ lastEventId: after });
+      await late.says(RUNS, RECOVERED, 'chat.assistant-message', COMPLETED);
     });
   });
 });
