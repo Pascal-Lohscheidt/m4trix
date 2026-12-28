@@ -2577,7 +2577,10 @@ export interface RunLedger {
         readonly idempotencyKey?: string;
         readonly runId?: string;
     }): Promise<RunRecord | undefined>;
-    get(key: AgentNetworkStoreKey, runId: string): Promise<RunRecord | undefined>;
+    get(key: {
+        readonly namespace: string;
+        readonly contextId?: string;
+    }, runId: string): Promise<RunRecord | undefined>;
     heartbeat(beat: {
         readonly owner: string;
         readonly leaseMs: number;
