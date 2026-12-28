@@ -17,7 +17,7 @@ import type { Envelope } from './envelope.js';
 import { payloadForSpan } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
 import { isAbortOf, logFailure } from './failure-log.js';
-import { storeKeyOf } from './history.js';
+import { type HistoryScope, storeKeyOf } from './history.js';
 import { finishedInTime, finishOf, takesLastWords } from './last-words.js';
 import { type MailboxEntry, type Turn, takeFromMailbox, waitsInMailbox } from './mailboxes.js';
 import { createOpenCalls, type OpenCalls } from './open-calls.js';
@@ -62,8 +62,8 @@ export function handleEntry(
   const enqueue = (effect: Effect.Effect<void>): void => {
     internals.enqueue(run, effect);
   };
-  // The invocation's durable emits that are neither stored nor dropped yet: its fold reads wait
-  // for them (read-your-writes), each read for the ones emitted before it.
+  // The invocation's durable emits, and the events it took, that are neither stored nor dropped yet:
+  // what it reads waits for them (read-your-writes), each read for the ones emitted before it.
   const unstored = new Set<Promise<void>>();
   // Set once one of its emits was dropped instead of stored: no later read can include it.
   let lostEmit = false;
@@ -204,14 +204,16 @@ export function handleEntry(
   // The run's principal as it was claimed (e.g. from `auth`), else just its id.
   const principal: Principal | undefined =
     run.owner?.principal ?? (meta.principalId !== undefined ? { id: meta.principalId } : undefined);
-  const history = plane.history({
+  const historyScope: HistoryScope = {
     runId: meta.runId,
     contextId: meta.contextId,
     ...(meta.principalId !== undefined && { principalId: meta.principalId }),
-  });
-  // `ctx.folds` of the invocation: cached per context (or run) in the plane, read over `history`.
+  };
+  // What was dropped is in no history, so it is no reason to refuse the rest.
+  const history = internals.historyAfter(historyScope, () => Promise.all(unstored));
+  // `ctx.folds` of the invocation: cached per context (or run) in the plane, read over its history.
   const foldReader = createFoldReader({
-    history,
+    history: plane.history(historyScope),
     cache: {
       cache: internals.foldCache,
       scope: { ...storeKeyOf(meta), runId: meta.runId },

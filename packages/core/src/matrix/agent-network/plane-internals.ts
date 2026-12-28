@@ -16,6 +16,7 @@ import type { Envelope, RunMeta } from './envelope.js';
 import type { AcceptedPublish, EventPayloads } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
 import type { EventTransport } from './event-transport.js';
+import type { EventHistory, HistoryScope } from './history.js';
 import type { AwaitedEvents } from './replies.js';
 import { type ConversationBusyError, NetworkStoppedError } from './run-errors.js';
 import type {
@@ -144,6 +145,8 @@ export type PlaneInternals = {
   readonly isClosedToNewRuns: () => boolean;
   /** The streams that send the plane's events right now (see `runStreams`). */
   readonly runStreams: RunStreams;
+  /** `EventPlane.history`, each read of which waits for `beforeRead` first. */
+  readonly historyAfter: (scope: HistoryScope, beforeRead: () => Promise<unknown>) => EventHistory;
   /** Folded state behind `ctx.folds`, shared by the plane's agents (see `FoldCacheOptions`). */
   readonly foldCache: FoldCache<FoldCacheEntry>;
   /** The forms the plane's events take. */

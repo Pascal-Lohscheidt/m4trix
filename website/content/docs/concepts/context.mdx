@@ -24,7 +24,7 @@ An agent names the folds it reads, and gets them as `folds`:
 
 - **Nothing else is stored.** The events are the truth, and the state can always be made from them again.
 - **It is cached.** Each read only folds the events that came since the last one.
-- **It is up to date.** A read includes the event that triggered the agent, and everything the agent has emitted before it. It can also include events that came after the trigger, so a counter may jump: ask for `> 20`, not for `=== 20`.
+- **It is up to date.** A read includes the event that triggered the agent, and everything the agent has emitted or taken from its [`inbox`](../api-reference/agent.md#inbox) before it. It can also include events that came after the trigger, so a counter may jump: ask for `> 20`, not for `=== 20`.
 
 ### Writing one
 

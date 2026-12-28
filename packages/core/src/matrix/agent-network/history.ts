@@ -74,7 +74,8 @@ export type HistoryScope = {
  * them (`StoredEvent`): read-only, their payloads encoded with their event's schema (a `Date`
  * under `S.Date` is an ISO string); decode one with its event's schema (`Event.decode(event)`)
  * when the schema transforms. Context folds decode for you. Ask with the events' definitions, and
- * the events you get are typed by them (see `StoredEventOf`). A read rejects with a
+ * the events you get are typed by them (see `StoredEventOf`). A read of an agent has what that has
+ * emitted before it, and taken from its `inbox`: it waits until that is stored. It rejects with a
  * `StoreTimeoutError` when the store takes longer than the `storeTimeout` of the network.
  */
 export type EventHistory = {
@@ -179,20 +180,29 @@ function assertReadContextOptions(options: ReadContextOptions | undefined): void
   if (options?.names !== undefined) assertNames(options.names, 'history.context');
 }
 
-/** @internal The history of `scope`, read from `store`. */
-export function createEventHistory(store: AgentNetworkStore, scope: HistoryScope): EventHistory {
+/** @internal The history of `scope`, read from `store`. Each read waits for `beforeRead` first. */
+export function createEventHistory(
+  store: AgentNetworkStore,
+  scope: HistoryScope,
+  beforeRead?: () => Promise<unknown>,
+): EventHistory {
   const key = storeKeyOf(scope);
   return {
-    run: () => store.readRun(key, scope.runId),
+    run: async () => {
+      await beforeRead?.();
+      return store.readRun(key, scope.runId);
+    },
     context: async (read?: ContextRead) => {
       const options = contextOptions(read);
       // No name matches an empty list; stores never see one.
       if (options?.names?.length === 0) return { events: [] };
+      await beforeRead?.();
       return store.readContext(key, options);
     },
     latest: async (events: unknown) => {
       const names = latestNames(events);
       if (names.length === 0) return undefined;
+      await beforeRead?.();
       if (store.readLatest) return store.readLatest(key, names);
       const { events: newest, head } = await store.readContext(key, { names, limit: 1 });
       const [event] = newest;

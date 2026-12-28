@@ -1652,6 +1652,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       isTransient: (name) => transientEvents.has(name),
       isKept: (envelope) => !unkept.has(envelope),
       releaseRuns,
+      historyAfter: (scope, beforeRead) => createEventHistory(store, scope, beforeRead),
       closeToNewRuns: () => {
         closedToNewRuns = true;
       },

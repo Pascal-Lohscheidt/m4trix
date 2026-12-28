@@ -1,9 +1,10 @@
 import { Option, Result, Schema as S } from 'effect';
-import { describe, expect, expectTypeOf, it } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { jsonCodecOf } from '../json-codec.js';
 import { AgentNetwork } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
+import { createDoors } from './detached-runs.spec-helper.js';
 import {
   createEventHistory,
   type EventHistory,
@@ -18,6 +19,7 @@ import type {
   StoredEvent,
 } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
+import { createTalk, Said, Say, say } from './when-busy.spec-helper.js';
 
 const scope = { runId: 'run-1', contextId: 'ctx', principalId: 'alice' };
 const aliceKey: AgentNetworkStoreKey = { namespace: 'principal:alice', contextId: 'ctx' };
@@ -461,6 +463,73 @@ describe('createEventHistory', () => {
       latest: async () => ({ event: event('prompt'), cursor: '1' }),
     };
     expect(standIn).toBeTypeOf('object');
+  });
+});
+
+describe('the history an agent reads in a run', () => {
+  const textsOf = (events: readonly StoredEvent[]): string[] =>
+    events.map(({ name, payload }) => `${name} ${(payload as { text?: string }).text}`);
+
+  it('has all that it has emitted, and taken from its inbox, before it reads', async () => {
+    const doors = createDoors();
+    const reads: string[][] = [];
+    const reader = Agent.of('reader')
+      .listensTo([Say])
+      .emits([Said])
+      .logic(async ({ history, inbox, emit }) => {
+        await doors.pass('read');
+        expect(inbox.take()).toHaveLength(1);
+        reads.push(textsOf((await history.context()).events));
+        emit(Said.make({ text: 'a' }));
+        reads.push(textsOf(await history.run()));
+        emit(Said.make({ text: 'b' }));
+        const latest = await history.latest(Said);
+        reads.push(textsOf(latest ? [latest.event] : []));
+      });
+    const talk = createTalk({
+      hasSpeaker: false,
+      agents: [reader],
+      beforeAppend: () => new Promise((resolve) => setTimeout(resolve, 5)),
+    });
+    const app = await talk.network.start();
+    const run = await app.start(say('1'), { contextId: 'c' });
+    await doors.reach('read');
+    const second = app.start(say('2'), { contextId: 'c', whenBusy: 'steer' });
+    await vi.waitFor(() => {
+      const key = { namespace: 'anonymous', contextId: 'c' };
+      expect(talk.network.getRunPlaces().waitingIn(key)).toHaveLength(1);
+    });
+    doors.open('read');
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    expect((await second).runId).toBe(run.runId);
+    expect(reads).toEqual([['say 1', 'say 2'], ['say 1', 'say 2', 'said a'], ['said b']]);
+    await app.stop();
+  });
+
+  it('does not wait for what the store has refused: that is in no history', async () => {
+    const doors = createDoors();
+    let read: string[] | undefined;
+    const reader = Agent.of('reader')
+      .listensTo([Say])
+      .emits([Said])
+      .logic(async ({ history, emit }) => {
+        emit(Said.make({ text: 'a' }));
+        read = textsOf((await history.context({ events: [Say, Said] })).events);
+        void doors.pass('has read');
+      });
+    const talk = createTalk({
+      hasSpeaker: false,
+      agents: [reader],
+      beforeAppend: ({ name }) => {
+        if (name === 'said') throw new Error('store is down');
+      },
+    });
+    const app = await talk.network.start();
+    const run = await app.start(say('1'));
+    expect(await run.outcome()).toMatchObject({ payload: { error: { kind: 'store-error' } } });
+    await doors.reach('has read');
+    expect(read).toEqual(['say 1']);
+    await app.stop();
   });
 });
 

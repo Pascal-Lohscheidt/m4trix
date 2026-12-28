@@ -30,6 +30,7 @@ Agents get `history`. Outside a run, `app.history({ contextId, principal })` has
 - **Events are in their JSON form.** An `S.Date` is a `string` here, and `Answer.is(event)` is `false` for it. `Answer.decode(event)` gives you the event as agents get it, and checks it: do that when old events may have been stored with another schema.
 - **Names work too,** when you have no definition: `latest(['answer'])` and `context({ names: ['answer'] })`. See [In the store and on the wire](agent-network-event.md#in-the-store-and-on-the-wire).
 - **They are read-only.** Those of the store in memory are frozen.
+- **A read is up to date.** It has all that the agent has emitted before, or taken from its [`inbox`](agent.md#inbox): it waits until that is stored.
 - **It has events of the network too:** how each run [ended](io-adapters.md#run-lifecycle), and the checkpoints of [folds](../concepts/context.md#compaction). `isRunLifecycleEnvelope` and `isFoldCheckpointEvent` tell them apart.
 - **Only the conversation of this user.** The same `contextId` of another [principal](../guides/auth-multitenant.md) is another conversation.
 
