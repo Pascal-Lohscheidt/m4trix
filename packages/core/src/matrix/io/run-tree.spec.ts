@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import type { Envelope } from '../agent-network/event-plane.js';
 import { RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
-import { createTreeFilter, isEndOf, readReplay } from './run-tree.js';
+import { isEndOf, readReplay } from './run-tree.js';
 
 const event = (runId: string, eventId: string | undefined, name = 'x', payload: unknown = {}) => ({
   name,
@@ -15,19 +15,6 @@ const begins = (runId: string, eventId: string, child: string) =>
   });
 const saysOver = (runId: string, eventId: string, child: string) =>
   event(runId, eventId, RunLifecycleEvent.childEnded, { runId: child });
-
-describe('createTreeFilter', () => {
-  test('knows a run, and those begun in it once it said so', () => {
-    const isOfTree = createTreeFilter('r');
-    expect(isOfTree(event('other', '1'))).toBe(false);
-    expect(isOfTree(begins('other', '2', 'of-other'))).toBe(false);
-    expect(isOfTree(event('of-other', '3'))).toBe(false);
-    expect(isOfTree(event('r', '4'))).toBe(true);
-    expect(isOfTree(begins('r', '5', 'child'))).toBe(true);
-    expect(isOfTree(begins('child', '6', 'grandchild'))).toBe(true);
-    expect(isOfTree(event('grandchild', '7'))).toBe(true);
-  });
-});
 
 describe('readReplay', () => {
   const runs: Record<string, Envelope[]> = {

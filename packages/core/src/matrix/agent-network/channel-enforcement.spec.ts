@@ -8,6 +8,7 @@ import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js'
 import { AgentNetworkEvent } from './agent-network-event.js';
 import type { ConfiguredChannel } from './channel.js';
 import type { Envelope, EventPlane } from './event-plane.js';
+import type { SlowReaderError } from './run-errors.js';
 import { type RunFailedPayload, RunLifecycleEvent } from './run-lifecycle.js';
 
 const start = AgentNetworkEvent.of('start', S.Struct({}));
@@ -18,7 +19,7 @@ const main = ChannelName('main');
 const client = ChannelName('client');
 const meta = { runId: 'run-1', contextId: 'ctx-1' };
 
-const drain = (queue: Queue.Dequeue<Envelope>) => Queue.clear(queue);
+const drain = (queue: Queue.Dequeue<Envelope, SlowReaderError>) => Queue.clear(queue);
 
 const quietLogger = () => ({ warn: vi.fn<(message: string, data?: unknown) => void>() });
 
@@ -27,8 +28,8 @@ function onPlane<A>(
   network: AgentNetwork,
   body: (ctx: {
     plane: EventPlane;
-    main: Queue.Dequeue<Envelope>;
-    client: Queue.Dequeue<Envelope>;
+    main: Queue.Dequeue<Envelope, SlowReaderError>;
+    client: Queue.Dequeue<Envelope, SlowReaderError>;
   }) => Effect.Effect<A, unknown>,
 ): Promise<A> {
   return Effect.runPromise(

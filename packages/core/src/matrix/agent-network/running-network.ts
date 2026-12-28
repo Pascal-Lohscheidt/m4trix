@@ -61,8 +61,9 @@ export type NetworkStartOptions<TDeps extends LayerDef = never> = ([TDeps] exten
       layers: LayerInstancesFromDeps<TDeps>;
     }) & {
   /**
-   * How many events each agent's mailbox (per run) and each subscriber may have waiting before
-   * publishers wait. Default 16.
+   * How many events each agent's mailbox (per run) may have waiting before who publishes from
+   * outside waits. Default 16. It says nothing about who reads events (`plane.subscribe`, a
+   * stream): readers hold back nobody.
    */
   capacity?: number;
 } & RunTimeoutOptions &

@@ -80,6 +80,7 @@ const expectedValues = [
   'RunUnavailableError',
   'S',
   'SegmentedFold',
+  'SlowReaderError',
   'ApprovalDecided',
   'ApprovalRequested',
   'AssistantMessage',

@@ -697,10 +697,10 @@ describe('expose run lifecycle', () => {
       expect(received).toMatchObject({ name: 'answer', payload: { answer: 'ready' } });
     });
 
-    test('a stream that is not being read holds back only its own run on a shared plane', async () => {
+    test('a stream that is not being read holds back no other run on a shared plane', async () => {
       const network = singleAgentNetwork(
         async ({ triggerEvent, emit }) => {
-          // The stalled run floods its stream well past the subscriber queue's capacity.
+          // The stalled run floods its stream.
           const steps = triggerEvent.payload.request === 'stalled' ? 40 : 1;
           for (let step = 0; step < steps; step++) emit(progressEvent.make({ step }));
           emit(answerEvent.make({ answer: triggerEvent.payload.request }));

@@ -43,6 +43,27 @@ export class NoListenerError extends Error {
   }
 }
 
+/**
+ * Who reads a channel (`plane.subscribe`, a proxy's `subscribeOutbound`, a stream that started no
+ * run) did not keep up: so many events waited for it that it was ended. It got everything up to
+ * there. Nobody else was held up.
+ */
+export class SlowReaderError extends Error {
+  readonly _tag = 'SlowReaderError' as const;
+
+  constructor(
+    /** The channel it read. */
+    readonly channel: string,
+    /** How many events waited for it. */
+    readonly waiting: number,
+  ) {
+    super(
+      `A reader of channel ${JSON.stringify(channel)} was ended: it fell ${waiting} events behind`,
+    );
+    this.name = 'SlowReaderError';
+  }
+}
+
 /** How the run ended, in the words of `RunEndedError`. */
 function describeEnd(outcome: RunOutcome): string {
   switch (outcome.status) {

@@ -9,6 +9,7 @@ import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js'
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { ChannelName } from './channel.js';
 import { createEventPlane, type Envelope } from './event-plane.js';
+import type { SlowReaderError } from './run-errors.js';
 import { RunLifecycleEvent } from './run-lifecycle.js';
 
 const start = AgentNetworkEvent.of('start', S.Struct({}));
@@ -75,7 +76,7 @@ const startEnvelope = (runId: string): Envelope => ({
 });
 
 /** Takes from `queue` until the run-end event. */
-const takeUntilRunEnd = (queue: Queue.Dequeue<Envelope>) =>
+const takeUntilRunEnd = (queue: Queue.Dequeue<Envelope, SlowReaderError>) =>
   Effect.gen(function* () {
     const names: string[] = [];
     while (true) {
@@ -270,7 +271,8 @@ describe('EventTransport', () => {
           },
         );
 
-      expect(names).toEqual(['done', RunLifecycleEvent.completed]);
+      // A stream of a run reads the run itself, whatever becomes of its events on their way.
+      expect(names).toEqual(['reply', 'done', RunLifecycleEvent.completed]);
       expect(error).toHaveBeenCalledWith(
         '[m4trix] failed to publish a queued event:',
         expect.stringContaining('broker is gone'),

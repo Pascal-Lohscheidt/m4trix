@@ -8,7 +8,7 @@ import type { Principal } from '../principal.js';
 import type { NetworkTracer, RunTraceScope } from '../tracing/network-tracer.js';
 import type { UsageReport, UsageSource } from '../usage.js';
 import type { AttachedAgent } from './attached-agent.js';
-import type { ConfiguredChannel } from './channel.js';
+import type { ChannelName, ConfiguredChannel } from './channel.js';
 import type { ChildRun } from './child-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { AcceptedPublish, EventPayloads } from './event-payloads.js';
@@ -97,14 +97,8 @@ export type PlaneInternals = {
   readonly trackRun: (meta: RunMeta) => TrackedRun;
   /** See `inspectRun`. */
   readonly runInfo: (runId: string) => RunInfo | undefined;
-  /** See `isInTree`. */
-  readonly isInTree: (runId: string, rootRunId: string) => boolean;
   /** See `listenToRun`. */
-  readonly listen: (
-    runId: string,
-    listener: (envelope: Envelope) => void,
-    options: ListenOptions,
-  ) => void;
+  readonly listen: (runId: string, listener: RunListener, options: ListenOptions) => () => void;
   /** See `completeRunOn`. */
   readonly completeOn: (runId: string, until: RunUntil) => void;
   /**
@@ -128,6 +122,9 @@ export type PlaneInternals = {
   /** Reports an event a fold read left out, once (see `createSkipReporter`). */
   readonly reportSkip: (skip: FoldSkip) => void;
 };
+
+/** @internal Is told about an event of a run, and the channels it was published to. */
+export type RunListener = (envelope: Envelope, channels: readonly ChannelName[]) => void;
 
 /** @internal Options of `listenToRun`. */
 export type ListenOptions = {
@@ -156,7 +153,7 @@ export type TrackedRun = {
   /**
    * Waits until the ended run is over for everyone but its streams: its invocations settled and
    * its run-end event is stored, or the store took too long (`RUN_END_WRITE_TIMEOUT`). That event
-   * may still be on its way to streams, one of which may belong to a client that stopped reading.
+   * may still be on its way to who reads a channel.
    */
   readonly awaitConcluded: Effect.Effect<void>;
   /**
@@ -241,14 +238,6 @@ export const acceptWire = (plane: EventPlane, envelope: Envelope): AcceptedPubli
 export const inspectRun = (plane: EventPlane, runId: string): RunInfo | undefined =>
   internalsOf(plane).runInfo(runId);
 
-/**
- * @internal True when `runId` is the run `rootRunId` on `plane`, or one begun in it (or in one of
- * those). To be asked while the run goes on, such as when one of its events is published: an ended
- * run is remembered for a while only.
- */
-export const isInTree = (plane: EventPlane, runId: string, rootRunId: string): boolean =>
-  internalsOf(plane).isInTree(runId, rootRunId);
-
 /** @internal The run of `meta` on `plane`, to hold on to while it is streamed (or to cancel it). */
 export const trackRun = (plane: EventPlane, meta: RunMeta): TrackedRun =>
   internalsOf(plane).trackRun(meta);
@@ -277,14 +266,14 @@ export const claimRun = (
  * @internal Tells `listener` about every event of the run `runId` from now on, on any channel, up
  * to its run-end event: in the order they are published, a durable one as soon as it is stored.
  * The listener is called in between, so it must be quick and must not throw. Fold checkpoints are
- * the runtime's own and left out.
+ * the runtime's own and left out. Call what it returns to stop that before the run ends.
  */
 export const listenToRun = (
   plane: EventPlane,
   runId: string,
-  listener: (envelope: Envelope) => void,
+  listener: RunListener,
   options: ListenOptions = {},
-): void => internalsOf(plane).listen(runId, listener, options);
+): (() => void) => internalsOf(plane).listen(runId, listener, options);
 
 /** @internal Lets the first of the events `until` complete the run `runId`, as `endsOn` does. */
 export const completeRunOn = (plane: EventPlane, runId: string, until: RunUntil): void =>

@@ -13,20 +13,6 @@ const isChildStarted = <E extends { readonly name: string }>(
 ): event is E & Pick<ChildStartedEnvelope, 'payload'> =>
   event.name === RunLifecycleEvent.childStarted;
 
-/**
- * Tells the events of the run `runId`, and of all runs begun in it, from those of others. It has to
- * be asked about every event, in the order they were published: a run says that it began another
- * one before that one's first event.
- */
-export function createTreeFilter(runId: string): (event: Envelope) => boolean {
-  const runs = new Set([runId]);
-  return (event) => {
-    if (!runs.has(event.meta.runId)) return false;
-    if (isChildStarted(event)) runs.add(event.payload.runId);
-    return true;
-  };
-}
-
 /** What a resumed stream sends before it goes on live. */
 export type Replay = {
   readonly events: StoredEvent[];

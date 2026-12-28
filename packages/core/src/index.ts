@@ -433,6 +433,7 @@ export {
   type RunningNetwork,
   type RunTimeoutOptions,
   type RunUntilOptions,
+  SlowReaderError,
   type StartFn,
   type StartHandler,
   type StartRunOptions,

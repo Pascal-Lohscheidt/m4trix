@@ -56,6 +56,7 @@ export {
   NoListenerError,
   RunEndedError,
   RunIdInUseError,
+  SlowReaderError,
 } from './agent-network/run-errors.js';
 export {
   AgentAbortedError,

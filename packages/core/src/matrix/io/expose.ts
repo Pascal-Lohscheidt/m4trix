@@ -1,4 +1,4 @@
-import { Cause, Deferred, Effect, Exit, Queue, Result, type Schema as S } from 'effect';
+import { Cause, Deferred, Effect, Exit, Result, type Schema as S, Scope } from 'effect';
 import * as Duration from 'effect/Duration';
 import type { AgentNetwork } from '../agent-network/agent-network.js';
 import type { AgentNetworkEventDef, EventMeta } from '../agent-network/agent-network-event.js';
@@ -15,16 +15,16 @@ import {
   claimRun,
   createEventPlane,
   inspectRun,
-  isInTree,
   isTransientEvent,
   runStreams,
   setRunLimits,
   startAgents,
   trackRun,
+  wireEnvelope,
 } from '../agent-network/event-plane.js';
 import { storeKeyOf } from '../agent-network/history.js';
 import { cancelRunningRuns, replyToRun } from '../agent-network/run-control.js';
-import { NetworkStoppedError } from '../agent-network/run-errors.js';
+import { NetworkStoppedError, SlowReaderError } from '../agent-network/run-errors.js';
 import {
   DEFAULT_RECONNECT_WINDOW,
   DEFAULT_RUN_IDLE_TIMEOUT,
@@ -38,6 +38,7 @@ import {
   runEndEnvelope,
   runUnavailableEnvelope,
 } from '../agent-network/run-lifecycle.js';
+import { recordRun } from '../agent-network/run-log.js';
 import type { AppHost } from '../agent-network/running-network.js';
 import { NonJsonPayloadError } from '../agent-network/stored-payload.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
@@ -59,8 +60,8 @@ import {
   type SseProxyConsumerOptions,
   type SseProxyHandle,
 } from './proxy-consumer.js';
-import { createTreeFilter, isEndOf, readReplay } from './run-tree.js';
-import { takeWireEvent } from './take-event.js';
+import { openChannel } from './read-channel.js';
+import { isEndOf, readReplay } from './run-tree.js';
 import type { ExposedStream, ExposeRequest, StreamFactory } from './types.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
@@ -283,28 +284,23 @@ export function lastEventIdOf(request: Request | undefined): string | undefined 
 }
 
 /**
- * A stream of one run (with `runId`) or of everything on the channel: first `replay`, then what
- * `take` delivers (skipping events whose id is in `seen`, or that `isOfStream` refuses), respecting
- * the AbortSignal. With a `runId` it ends after the run's own run-end lifecycle event. Both yield
- * the wire form (see `wireEnvelope`): `replay` comes from the store, `take` maps live events. Ends
- * when `take` has no more (its app was stopped).
+ * A stream of one run (with `runId`) or of everything on the channel, in their wire form: first
+ * `replay`, then what is `live` (skipping events whose id is in `seen`), until `signal` aborts.
+ * With a `runId` it ends after the run's own run-end lifecycle event.
  */
 function createExposedStream(input: {
-  take?: () => Promise<Envelope | undefined>;
+  live?: AsyncIterable<Envelope>;
+  /** Makes the wire form of a live event, when the client takes it. */
+  toWire?: (envelope: Envelope) => Envelope;
   signal?: AbortSignal | null;
-  eventFilter?: string[];
   runId?: string;
   replay?: readonly Envelope[];
   seen?: ReadonlySet<string>;
-  isOfStream?: (envelope: Envelope) => boolean;
   idOf: (envelope: Envelope) => string | undefined;
   startId?: string;
 }): ExposedStream {
-  const { take, signal, eventFilter, runId, replay = [], seen, isOfStream, startId } = input;
-  const shouldInclude = (e: Envelope): boolean =>
-    !eventFilter?.length || eventFilter.includes(e.name);
-  const isTheEnd = (e: Envelope): boolean => runId !== undefined && isEndOf(runId, e);
-  const aborted = Symbol('aborted');
+  const { live, toWire = (envelope) => envelope, signal, runId, replay = [], seen } = input;
+  const { startId } = input;
 
   return {
     // A position is one in the run itself (see `sseEventId`).
@@ -315,28 +311,27 @@ function createExposedStream(input: {
       for (const envelope of replay) {
         if (signal?.aborted) return;
         yield envelope;
-        if (isTheEnd(envelope)) return;
+        if (runId !== undefined && isEndOf(runId, envelope)) return;
       }
-      if (!take) return;
+      if (!live || signal?.aborted) return;
 
-      const abortPromise = new Promise<typeof aborted>((resolve) => {
-        if (signal?.aborted) resolve(aborted);
-        signal?.addEventListener('abort', () => resolve(aborted), { once: true });
-      });
-
-      while (!signal?.aborted) {
-        const takePromise = take();
-        const next = await Promise.race([takePromise, abortPromise]);
-        // An aborted stream's pending take ends when its subscription shuts down.
-        if (next === aborted || next === undefined) return;
-
-        if (isOfStream && !isOfStream(next)) continue;
-        if (next.meta.eventId !== undefined && seen?.has(next.meta.eventId)) continue;
-        if (isTheEnd(next)) {
-          yield next;
-          return;
+      const events = live[Symbol.asyncIterator]();
+      // Ends a `next()` that is waiting, too.
+      const giveUp = (): void => void events.return?.();
+      signal?.addEventListener('abort', giveUp, { once: true });
+      try {
+        for (;;) {
+          const next = await events.next();
+          if (next.done || signal?.aborted) return;
+          const { eventId } = next.value.meta;
+          if (eventId === undefined || !seen?.has(eventId)) yield toWire(next.value);
         }
-        if (shouldInclude(next)) yield next;
+      } catch (error) {
+        // Too slow a reader has got what it gets; the plane has reported it.
+        if (!(error instanceof SlowReaderError)) throw error;
+      } finally {
+        signal?.removeEventListener('abort', giveUp);
+        giveUp();
       }
     },
   };
@@ -433,17 +428,31 @@ export function createInteractiveStream<
   // Checked once, up front: a bad limit is a setup error, not a failed request.
   const runLimits = pickRunLimits(options, 'registerSSEStream');
   const hasRunLimits = Object.keys(runLimits).length > 0;
-  const eventFilter = options.events;
-  /** True for events a stream of the run `runId` carries, when they are published on `plane`. */
-  const isStreamed = (plane: EventPlane, { meta }: Envelope, runId: string): boolean =>
-    children ? isInTree(plane, meta.runId, runId) : meta.runId === runId;
   const mainChannel = network.getMainChannel();
 
-  if (channels.length === 0) {
-    throw new Error('expose: no channels to subscribe to');
-  }
+  const [channel] = channels;
+  if (!channel) throw new Error('expose: no channels to subscribe to');
+  const isWanted = ({ name }: Pick<Envelope, 'name'>): boolean =>
+    !options.events?.length || options.events.includes(name);
+  /** Records what a stream of the run of `meta` sends, as long as the scope is open. */
+  const recordStream = (plane: EventPlane, meta: EventMeta) =>
+    Effect.acquireRelease(
+      Effect.sync(() =>
+        recordRun(plane, meta, {
+          children,
+          accepts: (envelope, publishedTo) => publishedTo.includes(channel) && isWanted(envelope),
+        }),
+      ),
+      ({ stop }) => Effect.sync(stop),
+    ).pipe(
+      Effect.map(({ log }) => ({
+        // Without `children` it has none of theirs.
+        live: log.read(undefined, { children: true }),
+        toWire: (envelope: Envelope) => wireEnvelope(plane, envelope),
+      })),
+    );
   // Start events go to the main channel (else the first one): it must accept the triggers.
-  const startChannel = mainChannel ?? network.getChannels().get(channels[0] as string);
+  const startChannel = mainChannel ?? network.getChannels().get(channel);
   for (const def of triggerEvents ?? []) {
     if (startChannel && !channelAcceptsEvent(startChannel, def.name)) {
       throw new Error(
@@ -520,11 +529,8 @@ export function createInteractiveStream<
         });
       }
 
-      const firstChannel = channels[0];
-      if (!firstChannel) {
-        throw new Error('expose: no channels to subscribe to');
-      }
-      const targetChannel = mainChannel?.name ?? firstChannel;
+      const targetChannel = mainChannel?.name ?? channel;
+      const scope = yield* Effect.scope;
 
       const setRunId = (id: string): void => {
         runState.runId = id;
@@ -537,6 +543,9 @@ export function createInteractiveStream<
       const limitRun = (runId: string): void => {
         if (hasRunLimits) setRunLimits(plane, runId, runLimits);
       };
+
+      /** The events of the run that the stream will send. */
+      let recorded: Effect.Success<ReturnType<typeof recordStream>> | undefined;
 
       /** From its start event on, the (first) run is the stream's: resumes and cancels find it. */
       const ownRun = (): void => {
@@ -552,6 +561,7 @@ export function createInteractiveStream<
         };
         liveRuns.add(liveRun);
         closeCounted = runStreams(plane).open();
+        recorded = Effect.runSync(Scope.provide(recordStream(plane, withPrincipal(meta)), scope));
       };
 
       /** Makes the request's principal the owner of the run; one of someone else is off-limits. */
@@ -642,16 +652,6 @@ export function createInteractiveStream<
           .catch(() => {});
       };
 
-      // Subscribe to first channel before emitting (so we don't miss agent output). Once this
-      // stream owns a run, other runs' events are not queued for it, so a slow reader only
-      // holds back its own run (and those it has begun, if it streams them) on a shared plane.
-      const dequeue = yield* plane.subscribe(
-        firstChannel,
-        (envelope) =>
-          envelope.meta.principalId === principalId &&
-          (!liveRun || isStreamed(plane, envelope, liveRun.meta.runId)),
-      );
-
       /**
        * Waits while the run goes on and some stream of it (a resumed one) is read; returns once
        * the run ended, or once no stream was read for `reconnectWindow`.
@@ -676,11 +676,8 @@ export function createInteractiveStream<
         });
 
       // Once the stream stops being read (or setup fails), its run, if still going, is cancelled:
-      // at once, or after `reconnectWindow` without a resumed stream. The subscription shuts down
-      // first so a stream nobody reads cannot block the run-end event.
+      // at once, or after `reconnectWindow` without a resumed stream.
       const closeStream = Effect.gen(function* () {
-        // The reading side of a queue only: a `Dequeue` has no `shutdown` of its own.
-        yield* Queue.shutdown(dequeue as Queue.Queue<Envelope>);
         if (!liveRun) return;
         const { run } = liveRun;
         const reason = signal?.aborted ? 'client-abort' : 'stream-closed';
@@ -728,20 +725,20 @@ export function createInteractiveStream<
         const run = liveRun?.meta;
         if (run) {
           yield* Effect.forkScoped(plane.superviseRun(run, { idleTimeout, maxDuration }));
-        } else {
-          closeCounted = runStreams(plane).open();
         }
 
         const stream = createExposedStream({
           // Live events leave in their wire form: what a resumed stream replays from the store.
           // A stream without a run of its own ends with the app.
-          take: () => takeWireEvent(plane, dequeue, !run),
+          ...(recorded ?? {
+            live: yield* openChannel(plane, channel, {
+              accepts: (envelope) =>
+                envelope.meta.principalId === principalId && isWanted(envelope),
+              signal,
+            }),
+          }),
           signal,
-          eventFilter,
           runId: run?.runId,
-          // What came before the stream had its run is still in the queue.
-          isOfStream:
-            run && (children ? createTreeFilter(run.runId) : (e) => e.meta.runId === run.runId),
           idOf: idOfOn(plane),
           startId: run ? runState.startId : undefined,
         });
@@ -804,8 +801,6 @@ export function createInteractiveStream<
     if (!target) throw new ExposeRunNotFoundError();
     const { runId, contextId } = target;
     const principalId = principal?.id;
-    const channel = channels[0];
-    if (!channel) throw new Error('expose: no channels to subscribe to');
     const channelDef = network.getChannels().get(channel);
 
     /** The plane running the run for this principal right now, if any. */
@@ -830,20 +825,18 @@ export function createInteractiveStream<
           isRunLifecycleEnvelope(event) ||
           ((event.meta.depth ?? 0) > 0 &&
             (!channelDef || channelAcceptsEvent(channelDef, event.name)));
-      return onChannel && (!eventFilter?.length || eventFilter.includes(event.name));
+      return onChannel && isWanted(event);
+    };
+    const meta: EventMeta = {
+      runId,
+      contextId,
+      ...(principalId !== undefined && { principalId }),
     };
 
     const program = Effect.gen(function* () {
       const running = findLive();
-      // Subscribed before reading the store, so nothing published in between is missed.
-      const dequeue = running
-        ? yield* running.plane.subscribe(
-            channel,
-            (envelope) =>
-              envelope.meta.principalId === principalId &&
-              isStreamed(running.plane, envelope, runId),
-          )
-        : undefined;
+      // Recorded before reading the store, so nothing published in between is missed.
+      const recorded = running && (yield* recordStream(running.plane, meta));
       const live = running?.live;
       if (live) {
         changeStreams(live, 1);
@@ -870,11 +863,6 @@ export function createInteractiveStream<
       if (isRunEndEnvelope(stored.position)) replay.push(toEnvelope(stored.position));
       const ended = replay.some((event) => isEndOf(runId, event));
 
-      const meta: EventMeta = {
-        runId,
-        contextId,
-        ...(principalId !== undefined && { principalId }),
-      };
       let streamPlane = running?.plane;
       if (!ended && !running) {
         // Not running here and never ended in the store: end the stream (only) with what is known.
@@ -888,11 +876,9 @@ export function createInteractiveStream<
       const stream = createExposedStream({
         replay,
         // The run goes on here: its live events follow, in their wire form like the replay.
-        take:
-          !ended && running && dequeue ? () => takeWireEvent(running.plane, dequeue) : undefined,
+        ...recorded,
         seen: stored.seen,
         signal: req.request?.signal,
-        eventFilter,
         runId,
         idOf: idOfOn(streamPlane),
       });

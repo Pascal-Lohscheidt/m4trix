@@ -1169,7 +1169,7 @@ export type EventPlane = {
     readonly publishAndAwait: (channels: readonly ConfiguredChannel[], envelope: Envelope, match: (reply: Envelope) => boolean, options?: {
         timeout?: Duration.Input;
     }) => Effect.Effect<Envelope, AskTimeoutError | PublishError>;
-    readonly subscribe: (channel: ChannelName, filter?: (envelope: Envelope) => boolean) => Effect.Effect<Queue.Dequeue<Envelope>, never, Scope.Scope>;
+    readonly subscribe: (channel: ChannelName, filter?: (envelope: Envelope) => boolean) => Effect.Effect<Queue.Dequeue<Envelope, SlowReaderError>, never, Scope.Scope>;
     readonly history: (scope: HistoryScope) => EventHistory;
     readonly shutdown: Effect.Effect<void>;
     readonly endRun: (meta: RunMeta, outcome: RunOutcome) => Effect.Effect<boolean>;
@@ -2706,6 +2706,17 @@ export type SkillSummary = {
     readonly name: string;
     readonly description: string;
 };
+
+// @public
+export class SlowReaderError extends Error {
+    constructor(
+    channel: string,
+    waiting: number);
+    readonly channel: string;
+    // (undocumented)
+    readonly _tag: "SlowReaderError";
+    readonly waiting: number;
+}
 
 // @public
 export const SSE_HEARTBEAT = ": ping\n\n";

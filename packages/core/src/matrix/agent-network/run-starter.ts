@@ -14,7 +14,6 @@ import {
   completeRunOn,
   inspectRun,
   internalsOf,
-  isTransientEvent,
   listenToRun,
   setRunLimits,
   type TrackedRun,
@@ -31,9 +30,8 @@ import {
   ReservedEventNameError,
   type RunLimitOptions,
   type RunOutcome,
-  runEndEnvelope,
 } from './run-lifecycle.js';
-import { createRunLog } from './run-log.js';
+import { recordRun } from './run-log.js';
 import type {
   RunEventsOptions,
   RunHandle,
@@ -84,7 +82,7 @@ export type ClaimedRun = {
   readonly outcome: () => Promise<RunOutcome>;
   /** The event it was to run `until`, once that came. */
   readonly answer: () => Envelope | undefined;
-  /** Records its events from now on, for the handle. */
+  /** Records its events from now on, for the handle it returns. */
   readonly follow: () => RunHandle;
 };
 
@@ -265,19 +263,17 @@ export const createRunStarter = (options: {
         agentId: child.agentId,
         scope: child.scope,
       };
-      let onEnd = (_outcome: RunOutcome): void => {};
 
       const carryOut = Effect.gen(function* () {
         yield* Effect.forkChild(plane.superviseRun(meta, checked.timeouts));
         yield* Effect.promise(() => tracer.onRunStart(parent ? { ...meta, parent } : meta));
         // Cancelled before it began (a slow `onRunStart`): nothing may follow a run's end.
         if (!run.outcome()) {
-          // On its own: a slow subscriber may take the event after the run is over.
+          // On its own: a slow transport may take the event after the run is over.
           yield* Effect.forkIn(checked.publish, scope);
         }
         yield* run.awaitConcluded;
         const ended = run.outcome() as RunOutcome;
-        onEnd(ended);
         for (const stopListening of listening) stopListening();
         yield* Effect.promise(() =>
           tracer.onRunEnd(meta, outcomeError(ended), { status: outcomeTraceStatus(ended) }),
@@ -287,20 +283,11 @@ export const createRunStarter = (options: {
       });
 
       const follow = (): RunHandle => {
-        const log = createRunLog(runId, (name) => isTransientEvent(plane, name));
-        listenToRun(plane, runId, log.add, { children: true });
-        // Already there, unless the store took too long to keep it.
-        onEnd = (ended) =>
-          log.add(
-            runEndEnvelope(
-              {
-                ...meta,
-                ...principalMeta(principal),
-                ...(parent && { parentRunId: parent.runId }),
-              },
-              ended,
-            ),
-          );
+        const { log } = recordRun(
+          plane,
+          { ...meta, ...principalMeta(principal), ...(parent && { parentRunId: parent.runId }) },
+          { children: true },
+        );
         const eventsOf = (
           only: ReadonlyArray<EventDef> | undefined,
           { children = false }: RunEventsOptions = {},

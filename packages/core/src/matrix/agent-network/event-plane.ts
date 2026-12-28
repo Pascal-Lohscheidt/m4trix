@@ -65,6 +65,7 @@ import {
   withRunUsage,
 } from './run-lifecycle.js';
 import { recordRunMetrics } from './run-metrics.js';
+import { SlowReaderError } from './run-errors.js';
 import {
   closeOutbox,
   createRunRecords,
@@ -89,11 +90,11 @@ export {
   type EventPlaneStats,
   inspectEventPlane,
   inspectRun,
-  isInTree,
   isTransientEvent,
   type ListenOptions,
   listenToRun,
   type RunInfo,
+  type RunListener,
   runStreams,
   setRunLimits,
   type TrackedRun,
@@ -154,13 +155,14 @@ export type EventPlane = {
     options?: { timeout?: Duration.Input },
   ) => Effect.Effect<Envelope, AskTimeoutError | PublishError>;
   /**
-   * Subscribes to the events published to `channel` from now on. With a `filter`, only events
-   * it accepts are queued, so a slow reader only holds back publishers of events it wants.
+   * Subscribes to the events published to `channel` from now on; with a `filter`, to those it
+   * accepts. A slow reader holds back nobody: once 1000 events wait for it, it gets no more, and
+   * after those it fails with `SlowReaderError`.
    */
   readonly subscribe: (
     channel: ChannelName,
     filter?: (envelope: Envelope) => boolean,
-  ) => Effect.Effect<Queue.Dequeue<Envelope>, never, Scope.Scope>;
+  ) => Effect.Effect<Queue.Dequeue<Envelope, SlowReaderError>, never, Scope.Scope>;
   /**
    * The durable history of a run and its context in the plane's store, as agents read it
    * (`ctx.history`), in the namespace of `scope.principalId`: stored events, read-only, their
@@ -200,8 +202,11 @@ export type EventPlane = {
 
 /* ─── Create EventPlane ─── */
 
-/** Default bound of every subscriber queue and per-(agent, run) mailbox. */
+/** Default bound of every per-(agent, run) mailbox. */
 const DEFAULT_CAPACITY = 16;
+
+/** How many events may wait for a reader of a channel (`subscribe`) before it is ended. */
+const EVENTS_WAITING = 1_000;
 
 /** Default `timeout` of `publishAndAwait`: who waits from outside is in no run that could end. */
 const DEFAULT_REPLY_TIMEOUT = '30 seconds';
@@ -224,7 +229,7 @@ const RUN_END_WRITE_TIMEOUT = Duration.seconds(5);
 
 type CreateEventPlaneOptions = {
   network: AgentNetwork;
-  /** Bound of each subscriber queue and each per-(agent, run) mailbox. Default 16. */
+  /** Bound of each per-(agent, run) mailbox. Default 16. */
   capacity?: number;
   /** Where durable events are written before delivery. Defaults to a fresh in-memory store. */
   store?: AgentNetworkStore;
@@ -241,7 +246,7 @@ type CreateEventPlaneOptions = {
 /**
  * Creates an EventPlane from an AgentNetwork. Agents started on it (`startAgents`) get one
  * bounded mailbox per run, merged across the channels they subscribe to: a full mailbox only
- * holds back publishers of that run. Other subscribers get a bounded queue each.
+ * holds back publishers of that run. Who else reads its events holds back nobody.
  */
 export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effect<EventPlane> =>
   Effect.sync(() => {
@@ -263,7 +268,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     const agents = new Set<AttachedAgent>();
     const transientEvents = new Set<string>();
     /** Queues of `subscribe`, shut down with the plane. */
-    const subscriberQueues = new Set<Queue.Queue<Envelope>>();
+    const subscriberQueues = new Set<Queue.Queue<Envelope, SlowReaderError>>();
     const payloads = createEventPayloads(network, (name) => transientEvents.has(name));
 
     /* ─── Runs ─── */
@@ -406,28 +411,31 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     /* ─── Subscribers ─── */
 
     /**
-     * Queues the events published to `channel` (that `filter` accepts) in a bounded queue, through
-     * the transport. A full queue holds back publishers (in-memory transport).
+     * Queues the events published to `channel` (that `filter` accepts), through the transport,
+     * which never waits for it: a reader that lets the queue run full is ended.
      */
-    const subscribe = (
-      channel: ChannelName,
-      filter?: (envelope: Envelope) => boolean,
-    ): Effect.Effect<Queue.Dequeue<Envelope>, never, Scope.Scope> =>
+    const subscribe: EventPlane['subscribe'] = (channel, filter) =>
       Effect.gen(function* () {
         if (!channels.has(channel)) throw new Error(`Channel not found: ${channel}`);
         const queue = yield* Effect.acquireRelease(
-          Queue.bounded<Envelope>(capacity).pipe(
+          Queue.dropping<Envelope, SlowReaderError>(EVENTS_WAITING).pipe(
             Effect.tap((q) => Effect.sync(() => subscriberQueues.add(q))),
           ),
           (q) =>
             Effect.sync(() => subscriberQueues.delete(q)).pipe(Effect.andThen(Queue.shutdown(q))),
         );
-        // Released before the queue shuts down, so nothing is offered to a closed queue.
+        let isEnded = false;
         yield* transport.subscribe(channel, (envelope) =>
-          // A queue shut down meanwhile (by its reader, or with the plane) takes nothing more.
-          Effect.suspend(() =>
-            filter && !filter(envelope) ? Effect.void : Queue.offer(queue, envelope),
-          ).pipe(
+          Effect.sync(() => {
+            if (isEnded || (filter && !filter(envelope))) return;
+            // A queue shut down meanwhile (by its reader, or with the plane) takes nothing either.
+            if (Queue.offerUnsafe(queue, envelope) || !Queue.isFullUnsafe(queue)) return;
+            isEnded = true;
+            const error = new SlowReaderError(channel, EVENTS_WAITING);
+            logger.warn(`[m4trix] ${error.message}`, { channel });
+            // After what waits for it.
+            Queue.failCauseUnsafe(queue, Cause.fail(error));
+          }).pipe(
             Effect.catchCause((cause) =>
               Effect.sync(() => {
                 logger.error(
@@ -506,11 +514,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     };
 
     /** Tells who listens to the run, or to one it was begun in, about its event (`listenToRun`). */
-    const tellListeners = (envelope: Envelope): void => {
+    const tellListeners = (envelope: Envelope, targets: readonly ChannelName[]): void => {
       const own = runs.record(envelope.meta.runId);
-      for (const listener of own.listeners) listener(envelope);
+      for (const listener of own.listeners) listener(envelope, targets);
       for (let run: RunRecord | undefined = own; run; run = run.parent?.run) {
-        for (const listener of run.treeListeners) listener(envelope);
+        for (const listener of run.treeListeners) listener(envelope, targets);
       }
     };
 
@@ -706,7 +714,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           Effect.as(true),
         );
         const tell = Effect.sync(() => {
-          if (!checkpoint) tellListeners(envelope);
+          if (!checkpoint) tellListeners(envelope, targets);
         });
         // Transient events are streamed and traced, never stored (so never in history).
         if (transientEvents.has(envelope.name)) return Effect.andThen(tell, deliver);
@@ -1064,14 +1072,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       logger,
       metric,
       isTransient: (name) => transientEvents.has(name),
-      isInTree: (runId, rootRunId) => {
-        let id: string | undefined = runId;
-        while (id !== undefined && id !== rootRunId) id = runs.find(id)?.parent?.meta.runId;
-        return id !== undefined;
-      },
       listen: (runId, listener, { children }) => {
         const { listeners, treeListeners } = runs.record(runId);
-        (children ? treeListeners : listeners).add(listener);
+        const told = children ? treeListeners : listeners;
+        told.add(listener);
+        return () => told.delete(listener);
       },
       completeOn: (runId, until) => {
         runs.record(runId).until = until;

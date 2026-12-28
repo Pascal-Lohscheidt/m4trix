@@ -68,6 +68,36 @@ describe('the log of a run', () => {
     expect(rest.at(-1)).toEqual(end);
   });
 
+  test('a reader that is given up ends at once, also while it waits', async () => {
+    const log = createRunLog('r', isTransient);
+    log.add(event('a', 1));
+    const reader = log.read(all)[Symbol.asyncIterator]();
+    await reader.next();
+    const waiting = [reader.next(), reader.next()];
+
+    expect(await reader.return?.()).toEqual({ done: true, value: undefined });
+    expect(await Promise.all(waiting)).toEqual([
+      { done: true, value: undefined },
+      { done: true, value: undefined },
+    ]);
+    log.add(event('b', 2));
+    expect(await reader.next()).toEqual({ done: true, value: undefined });
+  });
+
+  test('answers calls of next() in their order', async () => {
+    const log = createRunLog('r', isTransient);
+    const reader = log.read(all)[Symbol.asyncIterator]();
+    const waiting = [reader.next(), reader.next(), reader.next()];
+    for (const next of [event('a', 1), event('b', 2), end, event('late', 3)]) log.add(next);
+
+    expect((await Promise.all(waiting)).map(({ value }) => value)).toEqual([
+      event('a', 1),
+      event('b', 2),
+      end,
+    ]);
+    expect(await reader.next()).toEqual({ done: true, value: undefined });
+  });
+
   describe('with the runs begun in it', () => {
     const ofChild = (name: string, n = 0): Envelope => ({
       ...event(name, n),

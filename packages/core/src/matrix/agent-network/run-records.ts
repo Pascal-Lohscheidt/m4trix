@@ -4,8 +4,9 @@ import type { Principal } from '../principal.js';
 import type { RunUsage } from '../usage.js';
 import type { RunAsks } from './asks.js';
 import type { ChildRun } from './child-runs.js';
-import type { Envelope, RunMeta } from './envelope.js';
+import type { RunMeta } from './envelope.js';
 import type { Mailbox } from './mailboxes.js';
+import type { RunListener } from './plane-internals.js';
 import type { ResolvedRunLimits, RunOutcome } from './run-lifecycle.js';
 
 /**
@@ -77,9 +78,9 @@ export type RunRecord = {
    */
   readonly unstored: Set<(stored: boolean) => void>;
   /** Told about every event of the run, in order: a durable one once it is stored (`listen`). */
-  readonly listeners: Set<(envelope: Envelope) => void>;
+  readonly listeners: Set<RunListener>;
   /** Told about those of the runs begun in it as well, and in those. */
-  readonly treeListeners: Set<(envelope: Envelope) => void>;
+  readonly treeListeners: Set<RunListener>;
   /** The events that complete the run, on top of the network's `endsOn` (see `completeOn`). */
   until: RunUntil | undefined;
   /** The asks its agents and tools made (see `failAsk`). */

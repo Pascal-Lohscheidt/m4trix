@@ -11,6 +11,7 @@ import { AgentNetworkEvent } from './agent-network-event.js';
 import { EventAggregator } from './event-aggregator.js';
 import type { Envelope } from './event-plane.js';
 import type { EventHistory } from './history.js';
+import type { SlowReaderError } from './run-errors.js';
 import { isRunEndEnvelope, type RunFailedEnvelope, RunLifecycleEvent } from './run-lifecycle.js';
 import type {
   AgentNetworkStore,
@@ -830,7 +831,9 @@ function runEndTracer(): {
 }
 
 /** Takes envelopes until a run-end event; returns them all. */
-function takeUntilRunEnd(queue: Queue.Dequeue<Envelope>): Effect.Effect<Envelope[]> {
+function takeUntilRunEnd(
+  queue: Queue.Dequeue<Envelope, SlowReaderError>,
+): Effect.Effect<Envelope[], SlowReaderError> {
   return Effect.gen(function* () {
     const out: Envelope[] = [];
     while (true) {
