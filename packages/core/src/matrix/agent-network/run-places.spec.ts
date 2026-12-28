@@ -519,9 +519,9 @@ test('a run begun in another one may wait behind one that is about to be gone', 
   expect(await places.inspect()).toEqual(nothingLeft);
 });
 
-test('one that is interrupted, and takes its time to end, interrupts nobody any more', async () => {
+test('one that is interrupted while it waits interrupts nobody any more', async () => {
   vi.useFakeTimers({ toFake: [...FAKED] });
-  const [asked, stopped] = [gate(), gate()];
+  const asked = gate();
   const { ledger, run } = createPlaces((ledger) => ({
     open: async (input) => {
       if (input.runId === 'b') await asked.opened;
@@ -532,15 +532,16 @@ test('one that is interrupted, and takes its time to end, interrupts nobody any 
   const key = { namespace: 'anonymous', contextId };
   const other = { key, runId: 'other', owner: 'other', leaseMs: 60_000, group: 'network' };
   await ledger.open({ ...other, slot: 'exclusive', data: { start: { eventId: 'o', name: 'go' } } });
-  const b = run('b', { policy: 'interrupt', untilCancelled: stopped.opened });
+  const b = run('b', { policy: 'interrupt' });
   const interrupted = b.take();
   const c = run('c', { policy: 'interrupt' });
   const taking = c.take();
   expect(b.cancelled).toEqual(['interrupted']);
   asked.open();
   await vi.advanceTimersByTimeAsync(10_000);
-  expect(c.cancelled).toEqual([]);
-  stopped.open();
+  expect([b.cancelled, c.cancelled]).toEqual([['interrupted'], []]);
+  // It has not had its turn, and somebody stops it.
+  b.end();
   expect(await interrupted).toBe(false);
   c.end();
   expect(await taking).toBe(false);
