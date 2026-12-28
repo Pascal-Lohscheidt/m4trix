@@ -236,7 +236,7 @@ export type AgentNetworkSetupOptions = {
 
 // @public
 export interface AgentNetworkStore {
-    append(key: AgentNetworkStoreKey, event: StoredEvent): Promise<void>;
+    append(key: AgentNetworkStoreKey, event: StoredEvent, guard?: RunGuard): Promise<void>;
     deleteContext?(key: AgentNetworkStoreKey): Promise<void>;
     readContext(key: AgentNetworkStoreKey, options?: ReadContextOptions): Promise<EventPage>;
     readLatest?(key: AgentNetworkStoreKey, names: readonly string[]): Promise<{
@@ -244,6 +244,7 @@ export interface AgentNetworkStore {
         readonly cursor: string;
     } | undefined>;
     readRun(key: AgentNetworkStoreKey, runId: string): Promise<readonly StoredEvent[]>;
+    readonly runs?: RunLedger;
 }
 
 // @public
@@ -426,6 +427,13 @@ export type ChatModel = {
     stream(request: ModelRequest, options?: ModelCallOptions): AsyncIterable<ModelPart>;
 };
 
+// @public (undocumented)
+export type CloseRun = {
+    readonly event?: StoredEvent;
+    readonly result?: unknown;
+    readonly acknowledge?: readonly string[];
+};
+
 // @public
 export function complete(model: ChatModel, request: ModelRequest, options?: CompleteOptions): Promise<ModelCompletion>;
 
@@ -559,6 +567,9 @@ export const createInMemoryNetworkStore: (options?: InMemoryNetworkStoreOptions)
 // @public
 export const createInMemoryTransport: () => EventTransport;
 
+// @public
+export function createPostgresStore(options: PostgresStoreOptions): PostgresStore;
+
 // @public (undocumented)
 export type CustomProxyConsumer<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TOptions extends {
     channel?: ChannelName | string;
@@ -587,6 +598,9 @@ export const DEFAULT_IN_MEMORY_STORE_MAX_CONTEXTS = 1000;
 
 // @public
 export const DEFAULT_IN_MEMORY_STORE_TTL = "30 minutes";
+
+// @public
+export const DEFAULT_POSTGRES_SCHEMA = "m4trix";
 
 // @public
 export const DEFAULT_RECONNECT_WINDOW = "30 seconds";
@@ -1056,6 +1070,7 @@ export type HistoryScope = {
 export type InMemoryNetworkStoreOptions = {
     ttl?: Duration.Input;
     maxContexts?: number;
+    durable?: boolean;
     clock?: Pick<Clock.Clock, 'currentTimeMillisUnsafe'>;
 };
 
@@ -1473,6 +1488,57 @@ export type OpenAIFunctionTool = {
     };
 };
 
+// @public (undocumented)
+export type OpenRun = {
+    readonly key: AgentNetworkStoreKey;
+    readonly runId: string;
+    readonly start: StoredEvent;
+    readonly owner: string;
+    readonly leaseMs: number;
+    readonly group: string;
+    readonly slot: RunSlot;
+    readonly idempotencyKey?: string;
+    readonly parent?: RunRef;
+    readonly data: unknown;
+};
+
+// @public
+export type OpenRunResult = {
+    readonly status: 'opened' | 'duplicate' | 'busy';
+    readonly run: RunRecord;
+};
+
+// @public
+export type PostgresQuery = (text: string, params: Array<string | null>) => Promise<{
+    readonly rows: ReadonlyArray<unknown>;
+}>;
+
+// @public
+export interface PostgresStore extends AgentNetworkStore {
+    // (undocumented)
+    deleteContext: NonNullable<AgentNetworkStore['deleteContext']>;
+    purge(options: {
+        readonly olderThan: PostgresStoreAge;
+    }): Promise<number>;
+    // (undocumented)
+    readLatest: NonNullable<AgentNetworkStore['readLatest']>;
+    // (undocumented)
+    readonly runs: RunLedger;
+    setup(): Promise<void>;
+}
+
+// @public
+export type PostgresStoreAge = number | `${number} ${AgeUnit | `${AgeUnit}s`}`;
+
+// @public (undocumented)
+export type PostgresStoreOptions = {
+    readonly query: PostgresQuery;
+    readonly schema?: string;
+};
+
+// @public
+export function postgresStoreSchema(schema?: string): string;
+
 // @public
 export type Principal = {
     readonly id: string;
@@ -1659,6 +1725,53 @@ export type RunFailedPayload = {
 } & RunEndUsage;
 
 // @public
+export class RunFencedError extends Error {
+    constructor(
+    runId: string);
+    readonly runId: string;
+    readonly _tag: "RunFencedError";
+}
+
+// @public
+export type RunGuard = {
+    readonly runId: string;
+    readonly epoch?: number;
+};
+
+// @public
+export interface RunLedger {
+    claim(options: {
+        readonly owner: string;
+        readonly leaseMs: number;
+        readonly group: string;
+        readonly limit: number;
+    }): Promise<readonly RunRecord[]>;
+    close(run: RunRef, end?: CloseRun): Promise<readonly RunMessage[]>;
+    readonly durable: boolean;
+    get(key: AgentNetworkStoreKey, runId: string): Promise<RunRecord | undefined>;
+    heartbeat(beat: {
+        readonly owner: string;
+        readonly leaseMs: number;
+        readonly acknowledge?: readonly RunMessageRef[];
+    }): Promise<{
+        readonly lapses: number;
+        readonly messages: readonly RunMessage[];
+    }>;
+    note(run: RunRef, id: string, value: unknown): Promise<unknown>;
+    notes(run: RunRef): Promise<ReadonlyArray<{
+        readonly id: string;
+        readonly value: unknown;
+    }>>;
+    open(run: OpenRun): Promise<OpenRunResult>;
+    owned(owner: string): Promise<readonly RunRecord[]>;
+    release(owner: string): Promise<void>;
+    send(key: AgentNetworkStoreKey, runId: string, message: {
+        readonly id: string;
+        readonly body: unknown;
+    }): Promise<boolean>;
+}
+
+// @public
 export type RunLifecycleEnvelope = RunEndEnvelope | AgentErrorEnvelope;
 
 // @public
@@ -1701,6 +1814,16 @@ export type RunLimits = {
 };
 
 // @public
+export type RunMessage = {
+    readonly run: RunRef;
+    readonly id: string;
+    readonly body: unknown;
+};
+
+// @public
+export type RunMessageRef = Pick<RunMessage, 'run' | 'id'>;
+
+// @public
 export type RunMeta = {
     runId: string;
     contextId: string;
@@ -1721,6 +1844,30 @@ export type RunOutcome = {
     status: 'cancelled';
     payload: RunCancelledPayload;
 };
+
+// @public
+export type RunRecord = RunRef & {
+    readonly open: boolean;
+    readonly group: string;
+    readonly owner: string;
+    readonly abandoned: boolean;
+    readonly crashes: number;
+    readonly rootRunId: string;
+    readonly parentRunId?: string;
+    readonly idempotencyKey?: string;
+    readonly data: unknown;
+    readonly result?: unknown;
+};
+
+// @public
+export type RunRef = {
+    readonly key: AgentNetworkStoreKey;
+    readonly runId: string;
+    readonly epoch: number;
+};
+
+// @public
+export type RunSlot = 'exclusive' | 'shared' | 'none';
 
 // @public (undocumented)
 export type RunSpan = {

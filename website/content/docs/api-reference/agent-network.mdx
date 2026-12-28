@@ -251,15 +251,15 @@ const network = AgentNetwork.setup(setup, {
 });
 ```
 
-Both are the defaults; `Infinity` disables either. Expiry is lazy (on read, or when another context is written), so the store runs no timers. Pass `clock` (anything with `unsafeCurrentTimeMillis()`, such as an Effect `Clock`) to control time in tests. Use a persistent store when history must survive restarts or be shared across instances.
+Both are the defaults; `Infinity` disables either. Expiry is lazy (on read, or when another context is written), so the store runs no timers. Pass `clock` (anything with `currentTimeMillisUnsafe()`, such as an Effect `Clock`) to control time in tests. Use a persistent store when history must survive restarts or be shared across instances: the [Postgres store](../guides/postgres-store.md), or an adapter of your own.
 
 ### Writing a store adapter
 
-A store implements `AgentNetworkStore`:
+For Postgres there is a [ready-made store](../guides/postgres-store.md). Any other store implements `AgentNetworkStore`:
 
 ```ts
 interface AgentNetworkStore {
-  append(key: AgentNetworkStoreKey, event: StoredEvent): Promise<void>;
+  append(key: AgentNetworkStoreKey, event: StoredEvent, guard?: RunGuard): Promise<void>;
   readRun(key: AgentNetworkStoreKey, runId: string): Promise<readonly StoredEvent[]>;
   readContext(key: AgentNetworkStoreKey, options?: ReadContextOptions): Promise<EventPage>;
   readLatest?(
@@ -267,6 +267,7 @@ interface AgentNetworkStore {
     names: readonly string[],
   ): Promise<{ readonly event: StoredEvent; readonly cursor: string } | undefined>;
   deleteContext?(key: AgentNetworkStoreKey): Promise<void>;
+  readonly runs?: RunLedger;
 }
 type AgentNetworkStoreKey = { readonly namespace: string; readonly contextId: string };
 type ReadContextOptions = {
@@ -281,9 +282,12 @@ type EventPage = {
   readonly head?: string;
   readonly reset?: true;
 };
+type RunGuard = { readonly runId: string; readonly epoch?: number };
 ```
 
 - **`append`** resolves once the event is durable and rejects on failure (the runtime retries). The runtime never has two appends of one run in flight, so appending in call order keeps each run in order.
+- **Once per `eventId`.** When the context already has an event with this `meta.eventId`, `append` resolves without storing it again, and the event keeps its first place. A write can arrive although it failed for the caller (a timeout, a lost connection), and the retry must not double the event. A unique index on (context, event id) does it. The same id in another context is another event.
+- **`guard`** is only passed to stores with `runs`, see [A record of runs](#a-record-of-runs). A store without `runs` can ignore it.
 - **`readRun`** returns one run's events in append order.
 - **`readContext`** returns the newest `limit` events (before the `before` cursor) in append order, with a `cursor` for the older page while older events remain. With `after` it reads forward instead: the oldest `limit` events after that cursor, without a `cursor`. Reject `after` together with `before`. Every non-empty page has a `head`, a cursor at its newest event that works as `after`.
 - **Cursors** are opaque strings of your choosing that stand for a position in the context's log (e.g. a sequence number) and must stay valid while newer events are appended. They are persisted: a [fold checkpoint](../concepts/context.md#compaction) keeps the cursor of the read it was computed from, so keep their format stable across versions and restarts of your store.
@@ -291,7 +295,7 @@ type EventPage = {
 - **`reset`.** An `after` cursor that does not belong to the context's current history (the context was deleted, expired or evicted since, also when it has started over) must not be read as a position in the new one. Return the current history from its start, as if read without `after`, with `reset: true`. Make cursors identify the history they belong to, e.g. a generation id plus a sequence number. The same for an `after` cursor your store does not recognise at all (another store's, e.g. in a migrated history): a `reset` page, not an error. Folds rely on this to never add new events onto state derived from a deleted history, and to stay readable when a checkpoint carries a foreign cursor (it is then ignored). A store whose pages do not follow its cursors makes a fold read fail after 100 rebases instead of looping.
 - **`names`** keeps only events with one of these names, in backward and forward reads alike. `cursor` and `head` stay positions in the whole log: `cursor` points before the page's oldest matching event and is absent once no older matching event remains; `head` points at the page's newest event. The runtime never passes an empty list.
 - **`readLatest`** (optional) returns the newest event with one of `names` and a cursor at it that works as `after`; `undefined` when there is none. Implement it when your backend can look it up cheaply (e.g. an index on the event name); without it, `history.latest` reads `readContext({ names, limit: 1 })` and uses its `head`.
-- **`deleteContext`** (optional) removes one context of one namespace, e.g. when a user clears a chat. Call it yourself through `network.getStore()`.
+- **`deleteContext`** (optional) removes one context of one namespace, e.g. when a user clears a chat. Call it yourself through `network.getStore()`. With `runs` it also deletes the records of the context's runs, open ones included.
 - **Keys.** Scope every read and write by both `namespace` and `contextId`. Encode them unambiguously when you build one backend key (`JSON.stringify([namespace, contextId])`, or two columns): `principal:a` + `b:c` must not collide with `principal:a:b` + `c`.
 - **JSON in, the same JSON out.** Events are JSON-compatible (`name`, `meta`, `payload`, and `channels`) and arrive deep-frozen: store them as JSON and return them unchanged. Do not revive values (e.g. ISO strings into `Date`s): folds decode payloads with the event's schema, which expects the encoded form. Key order may change (e.g. Postgres `jsonb`). The in-memory store keeps the frozen objects as they are.
 - **Do not add fields in place.** `append` gets a frozen object: adding a field to it (a sequence number, a timestamp) throws in strict mode. Copy it first (`{ ...event, seq }`), or keep such data next to the event.
@@ -309,9 +313,35 @@ import { createRedisNetworkStore } from './redis-network-store';
 runStoreContract({ describe, it, expect }, () => createRedisNetworkStore(redis));
 ```
 
-It covers append and read order, JSON payloads returned exactly as appended, keeping `channels`, run vs context reads, paging cursors, `head` and forward reads with `after` (including chained heads while events are appended), `names` filters, `reset` for stale and unknown `after` cursors, namespace and context isolation, `readLatest` and `deleteContext` (when implemented), concurrent appends to different contexts, and positions that only grow while runs of one context append concurrently. Every case uses fresh keys, so one database may serve all cases. `names`, `after`, `head` and `reset` are required behavior of `readContext`, not optional extras: context folds read through them.
+It covers append and read order, appending once per `eventId`, JSON payloads returned exactly as appended, keeping `channels`, run vs context reads, paging cursors, `head` and forward reads with `after` (including chained heads while events are appended), `names` filters, `reset` for stale and unknown `after` cursors, namespace and context isolation, `readLatest` and `deleteContext` (when implemented), concurrent appends to different contexts, positions that only grow while runs of one context append concurrently, and with `runs` the whole [record of runs](#a-record-of-runs). Every case uses fresh keys, so one database may serve all cases. `names`, `after`, `head` and `reset` are required behavior of `readContext`, not optional extras: context folds read through them.
 
 For a small, complete adapter, see `examples/m4trix-code/src/file-store.ts`: one JSON lines file, cursors that stay valid across restarts (`jsonl:<n>`), fresh objects on every read, and a torn last line dropped on open. It passes the contract and keeps a terminal session across restarts, compactions included.
+
+### A record of runs
+
+`runs` is optional. A store that several processes share can use it to keep a record of runs (`RunLedger`), so that these processes can act as one: a request sent twice starts one run, a conversation has one run at a time wherever it runs, a message reaches a run on another machine, and another process carries on when one dies. Networks do not use it yet; the in-memory store and the [Postgres store](../guides/postgres-store.md) have it.
+
+| Method | What it does |
+|--------|--------------|
+| `open(run)` | Starts a run and appends its first event, or answers `duplicate` (same idempotency key or run id) or `busy` (another run holds the conversation) and does nothing |
+| `get(key, runId)` | The record of a run, open or closed |
+| `close(run, { event, result })` | Appends the run-end event and ends the record; answers with the messages nobody took |
+| `note(run, id, value)`, `notes(run)` | Keeps small facts about an open run; the first value for an id stays |
+| `send(key, runId, message)` | Leaves a message for the process that runs it; `false` when the run has ended |
+| `heartbeat({ owner, leaseMs, acknowledge })` | The sign of life of a process: renews its lease and answers with the messages for its runs |
+| `claim({ owner, leaseMs, group, limit })` | Takes over runs whose process fell silent or gave up its lease |
+| `owned(owner)` | The open runs of a process |
+| `release(owner)` | Gives up the lease, so others can take over at once, e.g. on a deploy |
+
+What a store has to guarantee:
+
+- **Every method is one atomic step.** Together with its event: `open` and `close` store the event and the record at once, or neither.
+- **One writer.** Every claim raises the run's `epoch`. After that, everything the former owner still writes is refused with `RunFencedError`, and nothing of it is stored: `append` with its `guard`, `close`, `note`, and `open` of a child run. A process that was only paused does not know that it lost the run, so the store has to check, in the same step as the write.
+- **Every call may come twice.** A caller whose call timed out sends it again. It must do nothing twice and answer as it would have the first time. The exception is `claim`: `owned` tells what a process got.
+- **The store's clock decides** when a lease is over, not the clocks of the processes.
+- **Set `durable: false`** if the store ends with its process. Then nobody can take over a run, and a lease only ends with `release`. To let several networks in one test process share runs like processes on one database do, use `createInMemoryNetworkStore({ durable: true })`.
+
+The comments on `RunLedger` and its types describe every method in full, with the reason for each rule. `runStoreContract` checks all of it, races included.
 
 ## Event transport
 

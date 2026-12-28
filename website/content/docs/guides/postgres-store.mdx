@@ -1,0 +1,148 @@
+---
+title: "Postgres Store"
+---
+
+By default a network keeps its history in memory: it is gone after a restart, and every instance has its own. `createPostgresStore` keeps it in Postgres (13 or later) instead. Conversations survive restarts and deploys, and every instance reads the same history.
+
+Core brings no database driver. You pass a function that runs one SQL statement with your own driver, and you open and close its connections.
+
+## Set up with `pg`
+
+```ts
+import { AgentNetwork, createPostgresStore } from '@m4trix/core';
+import { Pool } from 'pg';
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+pool.on('error', console.error); // pg reports lost idle connections here; without a listener they end the process
+
+const store = createPostgresStore({ query: (text, params) => pool.query(text, params) });
+await store.setup(); // creates the tables, once
+
+const network = AgentNetwork.setup(setup, { store });
+```
+
+## Set up with postgres.js
+
+```ts
+import { AgentNetwork, createPostgresStore } from '@m4trix/core';
+import postgres from 'postgres';
+
+const sql = postgres(process.env.DATABASE_URL!);
+
+const store = createPostgresStore({
+  query: async (text, params) => ({ rows: await sql.unsafe(text, params) }),
+});
+await store.setup();
+
+const network = AgentNetwork.setup(setup, { store });
+```
+
+`sql.unsafe` is the name postgres.js gives to a statement passed as text. The store never puts values into the text: they always go through `params`.
+
+## Any other driver
+
+`query(text, params)` has to run one statement with `$1`, `$2`, … as its parameters and resolve with `{ rows }`, the rows as objects.
+
+- Every parameter is a string or `null`, and every column that comes back is text, so the type settings of your driver make no difference.
+- Every statement stands on its own. The store needs no session and opens no transaction, so a pool shared with the rest of your application works.
+- Reject when a statement fails. The network then tries to store the event again; an event that had arrived after all is not stored twice.
+- Keep the isolation level at `READ COMMITTED`, the default of Postgres. With a stricter one nothing gets lost, but statements that meet fail with a serialization error.
+
+## Tables and migrations
+
+`store.setup()` creates the tables, and upgrades them after an update of `@m4trix/core`. It does nothing on tables that are up to date, and several processes may call it at the same time, so calling it at every start is fine. An old process that starts during a deploy leaves newer tables alone.
+
+If your project runs its own migrations, make one with `postgresStoreSchema()`, which returns the same SQL:
+
+```ts
+// scripts/m4trix-schema.ts
+import { postgresStoreSchema } from '@m4trix/core';
+
+process.stdout.write(postgresStoreSchema());
+```
+
+```bash
+npx tsx scripts/m4trix-schema.ts > migrations/0007_m4trix.sql
+```
+
+Every statement in it checks what is there already. When the release notes mention new tables or columns, generate it again as a new migration.
+
+Once the tables exist, the application only needs to read and write rows:
+
+```sql
+GRANT USAGE ON SCHEMA m4trix TO app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA m4trix TO app;
+```
+
+### Another schema
+
+The tables live in the schema `m4trix`. Choose another one with `createPostgresStore({ query, schema: 'agents' })` and `postgresStoreSchema('agents')`. All table names start with `m4trix_`, so `'public'` works too.
+
+Two schemas are two separate stores. Networks that should not see each other's history need a schema each: on one store, two networks that use the same conversation id share its history.
+
+## What is stored
+
+| Table | One row for each |
+|-------|------------------|
+| `m4trix_contexts` | conversation: its tenant (`namespace`), its `context_id`, the time of its last event |
+| `m4trix_events` | durable event, as JSON, exactly as `ctx.history` returns it |
+| `m4trix_runs`, `m4trix_trees`, `m4trix_owners`, `m4trix_notes`, `m4trix_messages` | run, and what several processes need to know to share runs (see [below](#runs)) |
+| `m4trix_schema` | version of these tables |
+
+- Payloads are stored in clear text. They contain what your users and models wrote: protect the database and its backups accordingly. [Transient events](../api-reference/agent-network-event.md#transient-events) are never stored.
+- Everything is kept apart by tenant: `principal:<id>` for the user your [`auth`](auth-multitenant.md) returned, `anonymous` without one.
+- Read the tables for reports if you like, but write to them only through the store.
+
+## Delete conversations
+
+Delete one conversation, e.g. when a user clears a chat:
+
+```ts
+await store.deleteContext({ namespace: principalNamespace(user.id), contextId });
+```
+
+`principalNamespace` is exported by `@m4trix/core`. To delete everything of one user, delete the rows of the tenant; what belongs to them goes along:
+
+```sql
+DELETE FROM m4trix.m4trix_contexts WHERE namespace = 'principal:<id>';
+```
+
+Nothing is deleted by itself. Call `purge` regularly, e.g. once a day from a scheduled job:
+
+```ts
+const deleted = await store.purge({ olderThan: '90 days' });
+```
+
+It deletes the conversations that had no event for that long and resolves with their number. `olderThan` takes seconds, minutes, hours, days or weeks, or a number of milliseconds. It never deletes a conversation in which a run is open, and it can run next to everything else.
+
+## Runs
+
+The store also has a record of runs, `store.runs`: which process runs what, one run at a time in a conversation, idempotent starts, messages to a run in another process, and taking over the runs of a process that died.
+
+**Networks do not use it yet.** They store history only, and the tables of runs stay empty. A run still lives in the process that started it, so with several instances keep to [Scaling out](deployment.md#scaling-out).
+
+The interface is `RunLedger`, described under [Writing a store adapter](../api-reference/agent-network.md#a-record-of-runs).
+
+## Tests
+
+[PGlite](https://pglite.dev) is Postgres inside your test process. It takes the same function:
+
+```ts
+import { PGlite } from '@electric-sql/pglite';
+import { createPostgresStore } from '@m4trix/core';
+
+const db = new PGlite();
+const store = createPostgresStore({ query: (text, params) => db.query(text, params) });
+await store.setup();
+```
+
+To check a driver of your own, run the store contract with it:
+
+```ts
+import { runStoreContract } from '@m4trix/core/testing';
+import { describe, expect, it } from 'vitest';
+
+runStoreContract({ describe, it, expect }, () => createPostgresStore({ query }));
+```
+
+Every case uses its own tenants and conversations, so all cases can share one database. They leave their rows behind: use a database, or a `schema`, made for tests.

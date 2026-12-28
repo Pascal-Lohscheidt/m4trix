@@ -107,6 +107,21 @@ describe('file store', () => {
     expect(live).toEqual(Array.from({ length: 12 }, (_, index) => `e${index}`));
   });
 
+  it('knows the events of before a restart: a repeated append changes nothing', async () => {
+    const file = await freshFile();
+    await (await openFileNetworkStore(file)).append(key, event('run-1', 'a'));
+    const written = await readFile(file, 'utf8');
+
+    const reopened = await openFileNetworkStore(file);
+    await reopened.append(key, event('run-1', 'a'));
+    expect(await readFile(file, 'utf8')).toBe(written);
+    // The same id in another context is another event.
+    await reopened.append(other, event('run-1', 'a'));
+
+    expect(names((await reopened.readContext(key)).events)).toEqual(['a']);
+    expect(names((await reopened.readContext(other)).events)).toEqual(['a']);
+  });
+
   it('a short write is continued until the whole line is written', async () => {
     const file = await freshFile();
     const store = await openFileNetworkStore(file);

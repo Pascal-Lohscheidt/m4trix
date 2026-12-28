@@ -83,6 +83,7 @@
   "author": "Pascal Lohscheidt",
   "license": "MIT",
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
     "@microsoft/api-extractor": "^7.59.4",
     "@types/node": "^20.0.0",
     "@vitest/coverage-v8": "^4.0.0",
@@ -90,6 +91,7 @@
     "ai-v6": "npm:ai@^6.0.354",
     "effect": "^4.2.2",
     "esbuild": "^0.28.0",
+    "postgres": "^4.4.0",
     "tsup": "^8.0.0",
     "typescript": "^5.9.0",
     "vitest": "^4.0.0"

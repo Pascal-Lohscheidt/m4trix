@@ -1095,9 +1095,11 @@ describe('compaction checkpoints', () => {
 
   test('restore the recorded state, and fold what came after on top', async () => {
     const store = createInMemoryNetworkStore();
-    for (const stored of recorded.get('stored') as StoredEvent[]) {
+    for (const [index, stored] of (recorded.get('stored') as StoredEvent[]).entries()) {
       const payload = { ...(stored.payload as object), through: null };
-      await store.append(key, { ...stored, payload });
+      // Recorded without its id, and a store keeps two events with one id once.
+      const meta = { ...stored.meta, eventId: `stored-${index}` };
+      await store.append(key, { ...stored, meta, payload });
     }
 
     recorded.check('read', await say(store, 'b', false));

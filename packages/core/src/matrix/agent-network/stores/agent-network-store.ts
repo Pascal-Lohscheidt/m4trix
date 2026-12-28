@@ -1,4 +1,5 @@
 import type { EnvelopeLike } from '../agent-network-event.js';
+import type { RunGuard, RunLedger } from './run-ledger.js';
 
 /**
  * An event as the store keeps it: name, meta (including `runId` and `eventId`), its payload, and
@@ -102,8 +103,20 @@ export interface AgentNetworkStore {
   /**
    * Appends `event` to the context's log (its run is `event.meta.runId`). Resolve only once the
    * event is durable; reject on failure (the runtime retries, then fails the run).
+   *
+   * **Once per `eventId`.** An event whose `meta.eventId` the context already has is stored:
+   * resolve without storing it again; it keeps its first place. A write can arrive although the
+   * caller saw it fail (a timeout, a lost connection), and the retry must not double the event.
+   * The same id in another context, or in another namespace, is another event.
+   *
+   * With `guard` (only passed to a store with `runs`) the event is written only while that run of
+   * the context is open, and in that epoch when the guard has one; otherwise reject with
+   * `RunFencedError` and write nothing. Decide it in the same atomic step as the write: once a
+   * `claim` or `close` has succeeded, no guarded write of before may still get through. An event
+   * the context already has is stored whatever the guard says: resolve, so the retry of a write
+   * that did arrive does not look like a lost run.
    */
-  append(key: AgentNetworkStoreKey, event: StoredEvent): Promise<void>;
+  append(key: AgentNetworkStoreKey, event: StoredEvent, guard?: RunGuard): Promise<void>;
   /** Every event of one run of the context, in append order; empty when there are none. */
   readRun(key: AgentNetworkStoreKey, runId: string): Promise<readonly StoredEvent[]>;
   /**
@@ -134,8 +147,19 @@ export interface AgentNetworkStore {
     key: AgentNetworkStoreKey,
     names: readonly string[],
   ): Promise<{ readonly event: StoredEvent; readonly cursor: string } | undefined>;
-  /** Deletes the context's events (in that namespace only), e.g. when a user clears a chat. */
+  /**
+   * Deletes the context's events (in that namespace only), e.g. when a user clears a chat. With
+   * `runs` also the records of its runs, open ones included, with their notes and messages: such a
+   * run is refused at its next write, so it cannot bring the deleted conversation back, and its
+   * idempotency keys are free again. Its child runs in other conversations stay.
+   */
   deleteContext?(key: AgentNetworkStoreKey): Promise<void>;
+  /**
+   * Optional: the record of runs, which makes several processes on one store behave like one (see
+   * `RunLedger`). Without it, idempotent starts, one run at a time per conversation and stopping
+   * a run work within a process only.
+   */
+  readonly runs?: RunLedger;
 }
 
 /** Namespace of requests without a principal (no `auth`, or `auth` returned none). */

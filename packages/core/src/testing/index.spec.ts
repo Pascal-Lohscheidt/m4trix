@@ -36,6 +36,8 @@ describe('@m4trix/core/testing', () => {
     for (const file of [
       new URL('./index.ts', import.meta.url),
       new URL('../matrix/agent-network/stores/store-contract.ts', import.meta.url),
+      new URL('../matrix/agent-network/stores/run-ledger-contract.ts', import.meta.url),
+      new URL('../matrix/agent-network/stores/contract-fixtures.ts', import.meta.url),
       new URL('../matrix/agent-network/transport-contract.ts', import.meta.url),
     ]) {
       const source = readFileSync(file, 'utf8');

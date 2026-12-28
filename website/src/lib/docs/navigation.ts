@@ -58,6 +58,7 @@ export const DOCS_TABS: DocsTab[] = [
           'guides/auth-multitenant',
           'guides/error-handling-observability',
           'guides/testing',
+          'guides/postgres-store',
           'guides/deployment',
           'guides/nextjs',
           'guides/express',

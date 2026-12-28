@@ -3,6 +3,8 @@ import type {
   AgentNetworkStoreKey,
   StoredEvent,
 } from './agent-network-store.js';
+import { appendAll, freshKey, makeEvent, names, unique } from './contract-fixtures.js';
+import { runLedgerContract } from './run-ledger-contract.js';
 
 /**
  * The test functions `runStoreContract` registers its cases with. Vitest's and Jest's `describe`,
@@ -17,45 +19,6 @@ export type StoreContractTestApi = {
 /** Creates the store under test; called once per case. */
 export type CreateStore = () => AgentNetworkStore | Promise<AgentNetworkStore>;
 
-let uniqueCounter = 0;
-const unique = (prefix: string): string =>
-  `${prefix}-${Date.now().toString(36)}-${(uniqueCounter++).toString(36)}-${Math.random()
-    .toString(36)
-    .slice(2, 8)}`;
-
-/** A fresh key per case, so a store shared between cases (e.g. one database) still passes. */
-const freshKey = (namespace = unique('principal:tenant')): AgentNetworkStoreKey => ({
-  namespace,
-  contextId: unique('ctx'),
-});
-
-const makeEvent = (
-  key: AgentNetworkStoreKey,
-  runId: string,
-  name: string,
-  payload: unknown = { name },
-): StoredEvent => ({
-  name,
-  meta: {
-    runId,
-    contextId: key.contextId,
-    eventId: unique('evt'),
-    ts: 1_700_000_000_000,
-    depth: 0,
-  },
-  payload,
-});
-
-const appendAll = async (
-  store: AgentNetworkStore,
-  key: AgentNetworkStoreKey,
-  events: readonly StoredEvent[],
-): Promise<void> => {
-  for (const event of events) await store.append(key, event);
-};
-
-const names = (events: readonly StoredEvent[]): string[] => events.map((event) => event.name);
-
 /**
  * Registers the `AgentNetworkStore` contract as test cases, for checking a store adapter with the
  * test runner of your choice:
@@ -68,7 +31,9 @@ const names = (events: readonly StoredEvent[]): string[] => events.map((event) =
  * ```
  *
  * Every case uses its own namespaces and context ids, so the store may be shared between cases.
- * The `deleteContext` cases pass trivially for stores that do not implement it.
+ * The cases of optional members (`readLatest`, `deleteContext`, `runs`) pass trivially for stores
+ * without them. With `runs` the suite also covers the whole `RunLedger`, run ends and claims
+ * included; the cases of a ledger that is `durable` wait for short leases to run out.
  */
 export function runStoreContract(test: StoreContractTestApi, createStore: CreateStore): void {
   const { describe, it, expect } = test;
@@ -202,6 +167,59 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
 
         expect(names(await store.readRun(key, 'run-1'))).toEqual(['a', 'b']);
         expect(names((await store.readContext(key)).events)).toEqual(['a', 'b']);
+      });
+    });
+
+    describe('append once per eventId', () => {
+      it('an event appended again is stored once, in its first place', async () => {
+        const store = await createStore();
+        const key = freshKey();
+        const event = makeEvent(key, 'run-1', 'a');
+        await appendAll(store, key, [event, makeEvent(key, 'run-1', 'b')]);
+
+        // A write that timed out for the caller but arrived, sent again.
+        await store.append(key, event);
+        await store.append(key, JSON.parse(JSON.stringify(event)));
+
+        expect(names((await store.readContext(key)).events)).toEqual(['a', 'b']);
+        expect(names(await store.readRun(key, 'run-1'))).toEqual(['a', 'b']);
+      });
+
+      it('an event appended several times at once is stored once', async () => {
+        const store = await createStore();
+        const key = freshKey();
+        const event = makeEvent(key, 'run-1', 'a');
+
+        await Promise.all(Array.from({ length: 5 }, () => store.append(key, event)));
+        await store.append(key, makeEvent(key, 'run-1', 'b'));
+
+        expect(names((await store.readContext(key)).events)).toEqual(['a', 'b']);
+      });
+
+      it('the same eventId in another context or namespace is another event', async () => {
+        const store = await createStore();
+        const key = freshKey();
+        const event = makeEvent(key, 'run-1', 'a');
+        const keys = [key, freshKey(key.namespace), { ...key, namespace: unique('principal:bob') }];
+
+        for (const each of keys) await store.append(each, event);
+
+        for (const each of keys) {
+          expect((await store.readContext(each)).events).toEqual([event]);
+        }
+      });
+
+      it('events without an eventId are all stored', async () => {
+        const store = await createStore();
+        const key = freshKey();
+        const event: StoredEvent = {
+          name: 'a',
+          meta: { runId: 'run-1', contextId: key.contextId },
+          payload: {},
+        };
+        await appendAll(store, key, [event, event]);
+
+        expect((await store.readContext(key)).events).toEqual([event, event]);
       });
     });
 
@@ -881,5 +899,7 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         });
       });
     });
+
+    runLedgerContract(test, createStore);
   });
 }

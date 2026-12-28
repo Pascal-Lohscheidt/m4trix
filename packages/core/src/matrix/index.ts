@@ -106,6 +106,30 @@ export {
   type InMemoryNetworkStoreOptions,
 } from './agent-network/stores/inmemory-network-store.js';
 export {
+  DEFAULT_POSTGRES_SCHEMA,
+  postgresStoreSchema,
+} from './agent-network/stores/postgres-schema.js';
+export {
+  createPostgresStore,
+  type PostgresQuery,
+  type PostgresStore,
+  type PostgresStoreAge,
+  type PostgresStoreOptions,
+} from './agent-network/stores/postgres-store.js';
+export {
+  type CloseRun,
+  type OpenRun,
+  type OpenRunResult,
+  RunFencedError,
+  type RunGuard,
+  type RunLedger,
+  type RunMessage,
+  type RunMessageRef,
+  type RunRecord,
+  type RunRef,
+  type RunSlot,
+} from './agent-network/stores/run-ledger.js';
+export {
   type NetworkValidationResult,
   NetworkWiringError,
   type NetworkWiringOptions,

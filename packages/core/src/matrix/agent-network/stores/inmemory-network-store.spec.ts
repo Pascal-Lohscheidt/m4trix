@@ -11,6 +11,7 @@ import {
   DEFAULT_IN_MEMORY_STORE_MAX_CONTEXTS,
   DEFAULT_IN_MEMORY_STORE_TTL,
 } from './inmemory-network-store.js';
+import type { RunGuard } from './run-ledger.js';
 import { runStoreContract, type StoreContractTestApi } from './store-contract.js';
 
 describe('createInMemoryNetworkStore', () => {
@@ -357,7 +358,9 @@ describe('createInMemoryNetworkStore', () => {
     it('implements the async store interface', () => {
       const store = createInMemoryNetworkStore();
       expectTypeOf(store).toEqualTypeOf<AgentNetworkStore>();
-      expectTypeOf(store.append).parameters.toEqualTypeOf<[AgentNetworkStoreKey, StoredEvent]>();
+      expectTypeOf(store.append).parameters.toEqualTypeOf<
+        [AgentNetworkStoreKey, StoredEvent, (RunGuard | undefined)?]
+      >();
       expectTypeOf(store.append).returns.toEqualTypeOf<Promise<void>>();
       expectTypeOf(store.readRun).parameters.toEqualTypeOf<[AgentNetworkStoreKey, string]>();
       expectTypeOf(store.readRun).returns.toEqualTypeOf<Promise<readonly StoredEvent[]>>();

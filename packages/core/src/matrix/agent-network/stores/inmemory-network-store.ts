@@ -7,6 +7,7 @@ import type {
   ReadContextOptions,
   StoredEvent,
 } from './agent-network-store.js';
+import { createInMemoryRunLedger } from './inmemory-run-ledger.js';
 
 /** Default `ttl` of the in-memory store: a context is dropped 30 minutes after its last event. */
 export const DEFAULT_IN_MEMORY_STORE_TTL = '30 minutes';
@@ -26,15 +27,23 @@ export type InMemoryNetworkStoreOptions = {
    * no cap.
    */
   maxContexts?: number;
-  /** Time source for `ttl`, e.g. a test clock. Defaults to the system clock. */
+  /**
+   * What `store.runs.durable` says. Default false: the store ends with its process, so there is
+   * nobody to take over a run, and networks set no timers. `true` makes networks that share this
+   * object treat it like a database: for tests of several processes within one.
+   */
+  durable?: boolean;
+  /** Time source for `ttl` and leases, e.g. a test clock. Defaults to the system clock. */
   clock?: Pick<Clock.Clock, 'currentTimeMillisUnsafe'>;
 };
 
 /** One context's events. `generation` tells a recreated context apart from a deleted one. */
 type ContextLog = {
   readonly id: string;
+  readonly key: AgentNetworkStoreKey;
   readonly generation: number;
   readonly events: StoredEvent[];
+  readonly eventIds: Set<string>;
   lastEventAt: number;
 };
 
@@ -74,7 +83,8 @@ function assertMaxContexts(maxContexts: number): void {
  * In-memory `AgentNetworkStore`, the default of every network. History lives in the process: it
  * is lost on restart and not shared between instances. Bounded by `ttl` and `maxContexts`;
  * expired contexts are dropped lazily (when read, or when another context is written), so it runs
- * no timers.
+ * no timers. A context in which a run is open (see `AgentNetworkStore.runs`) is neither expired
+ * nor evicted, also over `maxContexts`: its log and its record are what the run goes on with.
  */
 export const createInMemoryNetworkStore = (
   options: InMemoryNetworkStoreOptions = {},
@@ -93,9 +103,11 @@ export const createInMemoryNetworkStore = (
   const drop = (log: ContextLog): void => {
     byUse.delete(log.id);
     byLastEvent.delete(log.id);
+    ledger.forget(log.key);
   };
 
-  const isExpired = (log: ContextLog, now: number): boolean => now - log.lastEventAt >= ttlMillis;
+  const isExpired = (log: ContextLog, now: number): boolean =>
+    now - log.lastEventAt >= ttlMillis && !ledger.isBusy(log.key);
 
   /** The live log of `key`, marked as just used; expired logs are dropped on the way. */
   const use = (key: AgentNetworkStoreKey, now: number): ContextLog | undefined => {
@@ -113,8 +125,17 @@ export const createInMemoryNetworkStore = (
 
   const dropExpired = (now: number): void => {
     for (const log of byLastEvent.values()) {
-      if (!isExpired(log, now)) return;
-      drop(log);
+      if (now - log.lastEventAt < ttlMillis) return;
+      if (isExpired(log, now)) drop(log);
+    }
+  };
+
+  /** Drops the least recently used contexts over the cap, but not `added` or a busy one. */
+  const evict = (added: ContextLog): void => {
+    if (byUse.size <= maxContexts) return;
+    for (const log of byUse.values()) {
+      if (log !== added && !ledger.isBusy(log.key)) drop(log);
+      if (byUse.size <= maxContexts) return;
     }
   };
 
@@ -147,23 +168,53 @@ export const createInMemoryNetworkStore = (
       names === undefined || names.includes(event.name) ? [position] : [],
     );
 
-  return {
-    append: async (key, event) => {
-      const now = clock.currentTimeMillisUnsafe();
-      dropExpired(now);
-      let log = use(key, now);
-      if (!log) {
-        log = { id: keyOf(key), generation: generations++, events: [], lastEventAt: now };
-        byUse.set(log.id, log);
-        if (byUse.size > maxContexts) {
-          const leastRecent = byUse.values().next().value;
-          if (leastRecent) drop(leastRecent);
-        }
-      }
+  const hasEvent = (key: AgentNetworkStoreKey, eventId: string | undefined): boolean =>
+    eventId !== undefined && (byUse.get(keyOf(key))?.eventIds.has(eventId) ?? false);
+
+  /** Appends `event` unless it is stored; without one, only restarts the context's ttl. */
+  const write = (key: AgentNetworkStoreKey, event: StoredEvent | undefined): void => {
+    const now = clock.currentTimeMillisUnsafe();
+    dropExpired(now);
+    let log = use(key, now);
+    if (!log) {
+      const { namespace, contextId } = key;
+      log = {
+        id: keyOf(key),
+        key: { namespace, contextId },
+        generation: generations++,
+        events: [],
+        eventIds: new Set(),
+        lastEventAt: now,
+      };
+      byUse.set(log.id, log);
+      evict(log);
+    }
+    if (event && !hasEvent(key, event.meta.eventId)) {
       log.events.push(event);
-      log.lastEventAt = now;
-      byLastEvent.delete(log.id);
-      byLastEvent.set(log.id, log);
+      if (event.meta.eventId !== undefined) log.eventIds.add(event.meta.eventId);
+    }
+    log.lastEventAt = now;
+    byLastEvent.delete(log.id);
+    byLastEvent.set(log.id, log);
+  };
+
+  const ledger = createInMemoryRunLedger({
+    durable: options.durable ?? false,
+    now: () => clock.currentTimeMillisUnsafe(),
+    sweep: () => dropExpired(clock.currentTimeMillisUnsafe()),
+    append: write,
+    has: hasEvent,
+  });
+
+  return {
+    runs: ledger.runs,
+
+    append: async (key, event, guard) => {
+      if (guard) {
+        dropExpired(clock.currentTimeMillisUnsafe());
+        if (!hasEvent(key, event.meta.eventId)) ledger.check(key, guard);
+      }
+      write(key, event);
     },
 
     readRun: async (key, runId) =>

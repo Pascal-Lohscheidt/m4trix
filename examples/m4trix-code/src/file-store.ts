@@ -24,6 +24,7 @@ import type {
  *   reaches the drive, not necessarily its platters (no `F_FULLFSYNC`), and the directory entry
  *   of a new file is not synced: a crash of the process loses nothing acknowledged, a power loss
  *   may lose the last appends.
+ * - **Once per event:** an event whose id the context has is not written again (a retried append).
  * - **A torn last line** (a crash during an append) is dropped when the file is opened, and the
  *   file is truncated to the last whole line: a line counts once its newline is written. A
  *   malformed line before the last one is corruption, not a torn write: opening fails.
@@ -38,7 +39,19 @@ export type FileNetworkStore = AgentNetworkStore & {
 };
 
 /** What the store keeps in memory per event: enough to filter, and the JSON to hand out. */
-type Entry = { readonly name: string; readonly runId: string; readonly json: string };
+type Entry = {
+  readonly name: string;
+  readonly runId: string;
+  readonly eventId?: string;
+  readonly json: string;
+};
+
+const entryOf = (event: StoredEvent): Entry => ({
+  name: event.name,
+  runId: event.meta.runId,
+  eventId: event.meta.eventId,
+  json: JSON.stringify(event),
+});
 
 const keyOf = (namespace: string, contextId: string): string =>
   JSON.stringify([namespace, contextId]);
@@ -69,7 +82,7 @@ function parseLine(line: string): { key: string; entry: Entry } | undefined {
   }
   return {
     key: keyOf(namespace, contextId),
-    entry: { name: event.name, runId: event.meta.runId, json: JSON.stringify(event) },
+    entry: entryOf(event as StoredEvent),
   };
 }
 
@@ -89,6 +102,13 @@ export async function openFileNetworkStore(file: string): Promise<FileNetworkSto
     return log;
   };
 
+  const eventIds = new Set<string>();
+  const idOf = (key: string, entry: Entry): string => JSON.stringify([key, entry.eventId]);
+  const add = (key: string, entry: Entry): void => {
+    logOf(key).push(entry);
+    if (entry.eventId !== undefined) eventIds.add(idOf(key, entry));
+  };
+
   const content = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return '';
     throw error;
@@ -104,7 +124,7 @@ export async function openFileNetworkStore(file: string): Promise<FileNetworkSto
         `${file}:${index + 1}: not an event line of a file store; the file is corrupt.`,
       );
     }
-    logOf(parsed.key).push(parsed.entry);
+    add(parsed.key, parsed.entry);
   }
   if (torn !== '') await truncate(file, Buffer.byteLength(content) - Buffer.byteLength(torn));
 
@@ -113,6 +133,7 @@ export async function openFileNetworkStore(file: string): Promise<FileNetworkSto
   let failure: Error | undefined;
 
   const write = async (key: string, entry: Entry, line: string): Promise<void> => {
+    if (eventIds.has(idOf(key, entry))) return;
     if (failure) throw failure;
     try {
       const handle = await open(file, 'a');
@@ -136,7 +157,7 @@ export async function openFileNetworkStore(file: string): Promise<FileNetworkSto
       );
       throw failure;
     }
-    logOf(key).push(entry);
+    add(key, entry);
   };
 
   const parse = (entry: Entry): StoredEvent => JSON.parse(entry.json) as StoredEvent;
@@ -166,9 +187,8 @@ export async function openFileNetworkStore(file: string): Promise<FileNetworkSto
     file,
 
     append: (key: AgentNetworkStoreKey, event: StoredEvent) => {
-      const json = JSON.stringify(event);
-      const line = `{"namespace":${JSON.stringify(key.namespace)},"contextId":${JSON.stringify(key.contextId)},"event":${json}}\n`;
-      const entry: Entry = { name: event.name, runId: event.meta.runId, json };
+      const entry = entryOf(event);
+      const line = `{"namespace":${JSON.stringify(key.namespace)},"contextId":${JSON.stringify(key.contextId)},"event":${entry.json}}\n`;
       const appended = tail.then(() => write(keyOf(key.namespace, key.contextId), entry, line));
       tail = appended.catch(() => undefined);
       return appended;
