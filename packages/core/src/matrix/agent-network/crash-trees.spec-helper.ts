@@ -229,6 +229,8 @@ export function createForest(random: Random) {
     if (!isKnown) stored.push(event);
   });
   const servers: Deployment = deployment(store);
+  // Others hear of the end of a run at once, or when much else has happened.
+  const idleTimeout = random.oneOf([1, 500]);
   let processes = 0;
   /** The runs that the log knows of, detached ones as well. */
   const runs = (): Array<{ runId: string; contextId: string }> => {
@@ -251,7 +253,7 @@ export function createForest(random: Random) {
         start: {
           maxEvents: 10_000,
           // For runs that are at rest although somebody waits for their answer.
-          idleTimeout: 500,
+          idleTimeout,
           ...start,
           recovery: { poll: 200, maxAttempts: 1_000, principal: async () => PRINCIPAL },
         },
@@ -306,7 +308,8 @@ function readTree(stored: readonly StoredEvent[]) {
  */
 export function summaryOf(stored: readonly StoredEvent[]): string[] {
   const { planOf } = readTree(stored);
-  const anonymous = (text: string): string => text.replace(/#[^#]+#/g, '#');
+  const anonymous = (text: string): string =>
+    text.replace(/#[^#]+#/g, '#').replace(/\b\d+ms\b/g, 'a while');
   return stored
     .flatMap((event): string[] => {
       const { name, meta } = event;
@@ -326,7 +329,7 @@ export function summaryOf(stored: readonly StoredEvent[]): string[] {
           if (!isRunEndEnvelope(event)) return [anonymous(`${name} ${JSON.stringify(payload)}`)];
           // The report of a detached run may have begun a run of its own, or not.
           if (plan === undefined) return [];
-          return [`${name} ${plan} ${JSON.stringify({ ...payload, usage: undefined })}`];
+          return [anonymous(`${name} ${plan} ${JSON.stringify({ ...payload, usage: undefined })}`)];
       }
     })
     .sort();
