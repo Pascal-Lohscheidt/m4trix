@@ -1,4 +1,5 @@
 import type { EventMeta } from '../agent-network/agent-network-event.js';
+import { childContextPrefix } from '../agent-network/child-context.js';
 import type { ModelAssistantMessage, ModelToolCall } from '../model/chat-model.js';
 import type { ChatMessage } from './chat-message.js';
 import { Conversation, type ConversationState } from './conversation.js';
@@ -14,7 +15,8 @@ export const inRun = (runId: string, ...events: Unbound[]): StoredChatEvent[] =>
 /** The events of a run begun by a call, `run/call`: it has a conversation of its own. */
 export const inChild = (runId: string, call: string, ...events: Unbound[]): StoredChatEvent[] => {
   const [parentRunId, toolCallId] = call.split('/');
-  const meta = { runId, contextId: `${toolCallId}/${runId}`, parentRunId };
+  const contextId = `${childContextPrefix('chat')}${toolCallId}/${runId}`;
+  const meta = { runId, contextId, parentRunId };
   return events.map((event) => ({ ...event, meta }));
 };
 

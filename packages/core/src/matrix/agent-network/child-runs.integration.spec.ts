@@ -7,6 +7,7 @@ import { noopNetworkTracer } from '../tracing/network-tracer.js';
 import { EmitValidationError } from '../validation.js';
 import { AgentNetwork, type AgentNetworkSetupOptions, type AnyAgent } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
+import { childContextPrefix, toolCallOfContext } from './child-context.js';
 import { ChildRunEnded } from './child-run-ended.js';
 import type { Envelope } from './envelope.js';
 import { inspectEventPlane } from './event-plane.js';
@@ -131,7 +132,10 @@ afterEach(async () => {
 });
 
 /** Runs `go` to its end: what it published, and how it ended. */
-async function go(app: RunningNetwork, options?: { runId?: string; children?: boolean }) {
+async function go(
+  app: RunningNetwork,
+  options?: { runId?: string; contextId?: string; children?: boolean },
+) {
   const { children, ...startOptions } = options ?? {};
   const run = await app.start(Go.make({ n: 0 }), { ...startOptions, until: Done });
   const events = await eventsOf(run, { children });
@@ -236,6 +240,50 @@ describe('ctx.run', () => {
       ...Array(3).fill('m4trix:child.ended'),
       ...Array(3).fill('m4trix:child.started'),
     ]);
+  });
+
+  test('without a contextId its conversation belongs to that of the run it is begun in', async () => {
+    const contexts: string[] = [];
+    const dig = Tool.of({ name: 'dig', description: 'Digs' })
+      .emits([Nested])
+      .define(async ({ run, start }) => {
+        await run(Nested.make({ level: 1 }), { until: Report });
+        contexts.push((await start(Nested.make({ level: 2 }), { until: Report })).contextId);
+      });
+    const app = await start([
+      lead(async ({ run }) => {
+        const until = Report;
+        // Nothing to say about it is no other way to say something.
+        await run(Research.make({ topic: 'x' }), { until, contextId: undefined });
+        return (await run(Research.make({ topic: 'x' }), { until, contextId: 'its own' })).text;
+      }),
+      researcher.tools([dig]).logic(async (ctx) => {
+        contexts.push(ctx.triggerEvent.meta.contextId);
+        await ctx.tools.get(dig).execute({}, { toolCallId: 'call/1' });
+        ctx.emit(Report.make({ text: 'dug', on }));
+      }),
+      Agent.of('digger')
+        .listensTo([Nested])
+        .emits([Report])
+        .logic(async ({ triggerEvent, emit }) => {
+          if (triggerEvent.payload.level === 1) contexts.push(triggerEvent.meta.contextId);
+          emit(Report.make({ text: 'deep', on }));
+        }),
+    ]);
+    await go(app, { contextId: 'chat' });
+
+    // That of the outermost run, however deep it is begun; and it names the tool call.
+    const calls = contexts.map((id) => [id.split('/m4trix:child/')[0], toolCallOfContext(id)]);
+    expect(calls).toEqual([
+      ['chat', undefined],
+      ['chat', 'call/1'],
+      ['chat', 'call/1'],
+      ['its own', undefined],
+      ['its own', 'call/1'],
+      ['its own', 'call/1'],
+    ]);
+    expect(contexts[0]?.startsWith(childContextPrefix('chat'))).toBe(true);
+    expect(new Set(contexts).size).toBe(6);
   });
 
   test('a child that ends without the answer rejects with RunEndedError, which says why', async () => {

@@ -3,11 +3,11 @@ import * as Duration from 'effect/Duration';
 import type { CallScope } from '../call-scope.js';
 import type { Principal } from '../principal.js';
 import type { RunTraceScope } from '../tracing/network-tracer.js';
-import type { RawRun, RawStart } from '../validation.js';
-import type { AnyAgent } from './agent-network.js';
+import type { CallingTool, RawRun, RawStart } from '../validation.js';
 import type { EventMeta } from './agent-network-event.js';
 import type { AttachedAgent } from './attached-agent.js';
 import type { ConfiguredChannel } from './channel.js';
+import { newChildContext } from './child-context.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { OpenCalls } from './open-calls.js';
 import { awaitTurn, type Place, placeCallsOf } from './place.js';
@@ -103,12 +103,12 @@ export function childRunsOf(beginner: Beginner): {
   readonly start: RawStart;
 } {
   const { place, parent, invocation, openCalls } = beginner;
-  const run: RawRun = async (event, options, within = invocation, agents) => {
+  const run: RawRun = async (event, options, within = invocation, tool) => {
     // Too late for one, whatever it is like.
     if (parent.run.outcome || within.isStopped()) return openCalls.settle(Effect.never, within);
     // Ends the run with what it is made in.
     const cut = new AbortController();
-    const checked = check(beginner, 'ctx.run', event, options, agents, cut.signal);
+    const checked = check(beginner, 'ctx.run', event, options, tool, cut.signal);
     const work = Effect.gen(function* () {
       const child = yield* beginRun(beginner, checked, { isAwaited: true }, (begun) => begun);
       const endWait = (within.placed ?? place)?.wait();
@@ -127,9 +127,9 @@ export function childRunsOf(beginner: Beginner): {
   if (place) placeCallsOf(run, place);
   return {
     run,
-    start: async (event, options, agents) => {
+    start: async (event, options, tool) => {
       if (parent.run.outcome) return openCalls.settle(Effect.never, invocation);
-      const checked = check(beginner, 'ctx.start', event, options, agents);
+      const checked = check(beginner, 'ctx.start', event, options, tool);
       const work = Effect.gen(function* () {
         const { handle, begun } = yield* beginRun(
           beginner,
@@ -184,15 +184,19 @@ function check(
   caller: string,
   event: UnboundEvent,
   options: ChildRunOptions | undefined,
-  agents: ReadonlyArray<AnyAgent> = [],
+  tool: CallingTool | undefined,
   within?: AbortSignal,
 ): CheckedRun {
   const { agent, depth, causationId } = emitMeta;
   return attached.starter.check({
     caller,
     event,
-    options: { ...withThoseOf(parent.run, options, caller), principal },
-    to: internals.tasksOf(agents, event.name),
+    options: {
+      ...withThoseOf(parent.run, options, caller),
+      contextId: options?.contextId ?? newChildContext(parent.meta.contextId, tool?.toolCallId),
+      principal,
+    },
+    to: internals.tasksOf(tool?.agents ?? [], event.name),
     begunBy: {
       meta: { agent, depth, ...(causationId !== undefined && { causationId }) },
       prepare: (envelope) => internals.payloads.prepareEmit(envelope, attached),

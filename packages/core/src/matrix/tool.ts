@@ -1010,7 +1010,6 @@ export class Tool<
           emits: emitEvents,
           source: { toolName: state.name, agentId: options.agentId },
           onInvalidEmit: options.onInvalidEmit,
-          agents: this.agents,
         };
         const emit = guardEmit(
           options.emit ??
@@ -1024,10 +1023,7 @@ export class Tool<
           guard,
         );
         const rawRun = (options.run as RawRun | undefined) ?? outsideNetwork('run');
-        const start = guardStart<EmitPayload<TEmits>>(
-          (options.start as RawStart | undefined) ?? outsideNetwork('start'),
-          guard,
-        );
+        const rawStart = (options.start as RawStart | undefined) ?? outsideNetwork('start');
         const signal = options.signal ?? new AbortController().signal;
         const complete =
           options.complete ??
@@ -1072,6 +1068,7 @@ export class Tool<
               linked.signal.throwIfAborted();
               if (isRefused) throw new ToolApprovalError(state.name);
             }
+            const calling = { toolCallId, agents: this.agents };
             const runOnce = async (attemptSignal: AbortSignal) => {
               const attempt = createCallScope(attemptSignal, placed);
               try {
@@ -1080,8 +1077,8 @@ export class Tool<
                   layers: options.layers,
                   emit,
                   ask,
-                  run: guardRun(rawRun, guard, attempt),
-                  start,
+                  run: guardRun(rawRun, guard, attempt, calling),
+                  start: guardStart(rawStart, guard, calling),
                   toolCallId,
                   signal: attemptSignal,
                   complete,

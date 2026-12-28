@@ -61,7 +61,7 @@ An assistant gets a question that takes forty pages to answer. It gives it to a 
 - **It has limits of its own:** 200,000 tokens and five minutes here. Those you leave out are the same as for the run it was begun in, except `idleTimeout`: there the one of the app holds. To wait only so long and no longer, set `maxDuration`.
 - **It begins on the main channel,** wherever the assistant publishes to. The researcher has to listen there.
 - **It acts for the same user,** with the same `principal` and the same layers.
-- **It can go on later.** Pass a `contextId`, and pass the same one next time: the researcher then finds in its `history` what it did before.
+- **It can go on later.** Pass a `contextId`, and pass the same one next time: the researcher then finds in its `history` what it did before. Without one, its conversation is [deleted together with the assistant's](../api-reference/stores.md#delete-a-conversation).
 - **Tools can do it too.** `run` and `start` are in [what a tool gets](../api-reference/tools.md).
 
 ### As a tool of a model

@@ -125,8 +125,8 @@ export type ChildRunUntilOptions<TUntil extends AwaitedEvents = AwaitedEvents> =
  *
  * - `event` is one of the declared `emits`. It goes to the agents that listen to it on the main
  *   channel, in the same app and for the same principal.
- * - The run has a conversation of its own (`contextId`); pass that of an earlier one to go on with
- *   it. Its agents see nothing of the conversation of the run it is called in.
+ * - The run has a conversation of its own, which is deleted with that of the run it is called in, and
+ *   its agents see nothing of that one. Pass the `contextId` of an earlier one to go on with it.
  * - It ends with the call it was made in: when the invocation (or tool call) returns without
  *   waiting for it, fails, times out or is aborted, it is cancelled (reason `parent-ended`).
  * - What it uses (`reportUsage`) counts towards the run it is called in as well, budgets included.

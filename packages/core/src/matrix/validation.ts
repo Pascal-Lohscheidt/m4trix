@@ -240,8 +240,6 @@ export type EmitGuardOptions = {
   readonly source: EmitSource;
   /** Told about every violation, before it is thrown. */
   readonly onInvalidEmit?: (error: EmitValidationError) => void;
-  /** For a tool: the agents it brings, which it begins runs for (`ToolDefinition.agents`). */
-  readonly agents?: ReadonlyArray<AnyAgent>;
 };
 
 /**
@@ -341,36 +339,38 @@ export const guardAsk = <TRequest>(ask: RawAsk, options: EmitGuardOptions): AskF
   ((request: TRequest, reply: AwaitedEvents, askOptions?: AskOptions) =>
     sendingValid(request, options, (event) => ask(event, reply, askOptions))) as AskFn<TRequest>;
 
+/** @internal The tool call that a run is begun in. */
+export type CallingTool = {
+  readonly toolCallId: string;
+  /** The agents that the tool brings: they get what it begins runs with. */
+  readonly agents: ReadonlyArray<AnyAgent> | undefined;
+};
+
 /**
  * @internal `run` as the runtime passes it to agents and tools. The run ends (`parent-ended`) with
- * `within`, the invocation or tool call it is begun in. `agents` are those that the tool brings.
+ * `within`, the invocation or tool call it is begun in.
  */
 export type RawRun = (
-  ...args: [
-    ...Parameters<RunHandler<ValidEvent>>,
-    within?: CallScope,
-    agents?: ReadonlyArray<AnyAgent>,
-  ]
+  ...args: [...Parameters<RunHandler<ValidEvent>>, within?: CallScope, tool?: CallingTool]
 ) => Promise<unknown>;
 
 /** @internal `start` as the runtime passes it to agents and tools. */
 export type RawStart = (
-  ...args: [...Parameters<StartHandler<ValidEvent>>, agents?: ReadonlyArray<AnyAgent>]
+  ...args: [...Parameters<StartHandler<ValidEvent>>, tool?: CallingTool]
 ) => ReturnType<StartHandler<ValidEvent>>;
 
-/** @internal The `run` of an agent or tool, for as long as the call it is given to takes. */
+/** @internal The `run` of an agent or `tool`, for as long as the call it is given to takes. */
 export const guardRun = <TEvent>(
   run: RawRun,
   options: EmitGuardOptions,
   within: CallScope,
+  tool?: CallingTool,
 ): RunFn<TEvent> =>
   ((event: TEvent, runOptions: ChildRunUntilOptions) =>
-    sendingValid(event, options, (valid) =>
-      run(valid, runOptions, within, options.agents),
-    )) as RunFn<TEvent>;
+    sendingValid(event, options, (valid) => run(valid, runOptions, within, tool))) as RunFn<TEvent>;
 
-/** @internal The `start` of an agent or tool. */
+/** @internal The `start` of an agent or `tool`. */
 export const guardStart =
-  <TEvent>(start: RawStart, options: EmitGuardOptions): StartFn<TEvent> =>
+  <TEvent>(start: RawStart, options: EmitGuardOptions, tool?: CallingTool): StartFn<TEvent> =>
   (event: TEvent, runOptions?: ChildRunOptions) =>
-    sendingValid(event, options, (valid) => start(valid, runOptions, options.agents));
+    sendingValid(event, options, (valid) => start(valid, runOptions, tool));

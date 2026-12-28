@@ -1,3 +1,4 @@
+import { isChildContext, toolCallOfContext } from '../agent-network/child-context.js';
 import type { ModelAssistantMessage, ModelToolCall } from '../model/chat-model.js';
 import type {
   ChatAssistantMessage,
@@ -9,7 +10,7 @@ import type {
 } from './chat-message.js';
 import { ANSWER_TOOL_NAME, CALL_TOOL_NAME, ChatEventName, RunEndName } from './event-names.js';
 
-// This file goes into browser bundles: it imports types and names, nothing that runs a network.
+// This file goes into browser bundles: it imports nothing that runs a network.
 
 /** An event as it comes out of a stream. */
 export type ChatEventLike = {
@@ -78,10 +79,11 @@ function placed(messages: Messages, meta: Meta): Messages {
 
 /**
  * Whether a run speaks that was begun in another one and has a conversation of its own. Where
- * nobody has spoken yet, whoever does begins the chat.
+ * nobody has spoken yet, whoever does begins the chat, unless its conversation belongs to one.
  */
 function isOfAnotherChat(messages: Messages, meta: Meta): boolean {
   if (meta?.parentRunId === undefined) return false;
+  if (isChildContext(meta.contextId ?? '')) return true;
   const own = messages.map(({ contextId }) => contextId).filter((id) => id !== undefined);
   return own.length > 0 && own[own.length - 1] !== meta.contextId;
 }
@@ -92,8 +94,8 @@ function isOfAnotherChat(messages: Messages, meta: Meta): boolean {
  */
 function inSubAgent(messages: Messages, event: ChatEventLike): Messages {
   const { contextId = '', parentRunId } = event.meta as NonNullable<Meta>;
-  // `subAgentTool` names a conversation after its call, with something of its own at the end.
-  const toolCallId = contextId.slice(0, contextId.lastIndexOf('/'));
+  const toolCallId = toolCallOfContext(contextId);
+  if (toolCallId === undefined) return messages;
   for (let at = messages.length - 1; at >= 0; at--) {
     const message = messages[at] as ChatMessage;
     if (message.role === 'user') continue;

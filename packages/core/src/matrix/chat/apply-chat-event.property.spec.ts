@@ -4,6 +4,7 @@
  * fixed seeds of a fixed generator.
  */
 import { describe, expect, test } from 'vitest';
+import { childContextPrefix } from '../agent-network/child-context.js';
 import { applyChatEvent } from './apply-chat-event.js';
 import {
   conversationOf,
@@ -68,7 +69,7 @@ describe('chatMessages and applyChatEvent', () => {
         const meta = {
           ...said.meta,
           runId: `child-${runId}`,
-          contextId: `${random() < 0.5 ? 'a' : 'b'}/${contextId}`,
+          contextId: `${childContextPrefix(contextId)}${random() < 0.5 ? 'a' : 'b'}/1`,
           parentRunId,
         };
         return [events[at], { ...said, meta }] as StoredChatEvent[];

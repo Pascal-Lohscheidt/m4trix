@@ -101,14 +101,14 @@ export function subAgentTool<
   assertRunOptions(both, `subAgentTool(${JSON.stringify(name)})`);
 
   const task = AgentNetworkEvent.of(`chat.task.${name}`, UserMessage.payload);
-  /** What the sub-agent has said so far on each task that it works on, by conversation. */
+  /** What the sub-agent has said so far on each task that it works on, by run. */
   const said = new Map<string, string[]>();
   const agent = makeLoopAgent(name, both as never, {
     task,
     onEmit: (event) => {
       if (event.name !== AssistantStep.name) return;
       const { message } = event.payload as ReturnType<typeof AssistantStep.make>['payload'];
-      said.get(event.meta.contextId)?.push(textOf(message));
+      said.get(event.meta.runId)?.push(textOf(message));
     },
   });
 
@@ -118,15 +118,13 @@ export function subAgentTool<
     .dependsOn(agent.getDependencyLayers())
     .emits([task]);
   const asking = needsApproval ? tool.needsApproval(needsApproval as never) : tool;
-  const definition = asking.define(async ({ input, run, toolCallId }) => {
-    // A page finds the call by it (see `applyChatEvent`). The id alone may come again: some
-    // providers start their count anew in every answer.
-    const contextId = `${toolCallId}/${crypto.randomUUID()}`;
+  const definition = asking.define(async ({ input, run }) => {
+    const runId = crypto.randomUUID();
     const texts: string[] = [];
-    said.set(contextId, texts);
+    said.set(runId, texts);
     try {
       const until = AssistantMessage;
-      const answer = await run(task.make({ text: input.task }), { ...both, until, contextId });
+      const answer = await run(task.make({ text: input.task }), { ...both, until, runId });
       const { text, stopped } = answer;
       const reason = stopped && stoppedReason(stopped, options.maxSteps ?? DEFAULT_MAX_STEPS);
       if (options.output) {
@@ -140,7 +138,7 @@ export function subAgentTool<
       if (!(error instanceof RunEndedError)) throw error;
       throw Object.assign(new Error(endedEarly(failedReason(error), texts)), { cause: error });
     } finally {
-      said.delete(contextId);
+      said.delete(runId);
     }
   });
   return { ...definition, agents: [agent] } as never;

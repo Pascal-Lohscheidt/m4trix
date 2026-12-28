@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { childContextPrefix } from '../agent-network/child-context.js';
 import type { ModelAssistantMessage } from '../model/chat-model.js';
 import { applyChatEvent } from './apply-chat-event.js';
 import {
@@ -654,7 +655,7 @@ describe('applyChatEvent', () => {
             role: 'assistant',
             status: 'running',
             runId: 'c1',
-            contextId: 'a/c1',
+            contextId: 'chat/m4trix:child/a/c1',
             parts: [{ type: 'text', text: 'Looking', streaming: true }],
           },
         ],
@@ -692,6 +693,14 @@ describe('applyChatEvent', () => {
       expect(callsIn(reply ? [reply] : []).x?.messages).toMatchObject([
         { status: 'done', parts: [{ text: 'Deep.' }] },
       ]);
+    });
+
+    test('never takes what one says for the chat, whatever the page knows', () => {
+      const [, said] = inChild('c1', 'r1/a', task, answer('s1', 'Private.'));
+      const sent = applyChatEvent([], user('Hi'));
+
+      expect(applyChatEvent([], said as StoredChatEvent)).toEqual([]);
+      expect(applyChatEvent(sent, said as StoredChatEvent)).toBe(sent);
     });
 
     test('goes on from a page that was loaded in the middle', () => {
@@ -782,8 +791,10 @@ describe('applyChatEvent', () => {
         meta: { runId: 'o1', contextId, parentRunId },
       });
 
+      const child = (id: string) => `${childContextPrefix('chat')}${id}`;
       // One that code began has no call to be shown in.
-      for (const contextId of ['elsewhere', 'a_1/c1', 'nobody/c1', undefined]) {
+      const others = ['elsewhere', 'a/c1', child('c1'), child('a_1/c1'), child('nobody/c1')];
+      for (const contextId of [...others, undefined]) {
         expect(applyChatEvent(messages, other(contextId, 'r1'))).toBe(messages);
       }
       expect(applyChatEvent(messages, inChild('c1', 'r1/a', task)[0] as StoredChatEvent)).toBe(

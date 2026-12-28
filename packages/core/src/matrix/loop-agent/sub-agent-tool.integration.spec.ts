@@ -7,7 +7,10 @@ import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import type { ConfiguredChannel } from '../agent-network/channel.js';
 import type { Envelope } from '../agent-network/envelope.js';
 import { type ChildStartedPayload, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
-import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
+import {
+  type AgentNetworkStore,
+  principalNamespace,
+} from '../agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import type { ChatToolPart } from '../chat/chat-message.js';
 import { chatMessages } from '../chat/chat-messages.js';
@@ -259,6 +262,31 @@ describe('a sub-agent', () => {
       ['the one of bob', 'bob'],
     ]);
   });
+});
+
+test('what sub-agents read and said is deleted with the chat', async () => {
+  const inner = subAgentTool('inner', { description, model: strictModel(() => 'Deep.') });
+  const model = strictModel(handsOut(['inner', 'Dig']));
+  const outer = subAgentTool('outer', { description, model, tools: [inner] });
+  const store = createInMemoryNetworkStore();
+  const support = supportWith(handsOut(['outer', 'Dig'], ['outer', 'Dig']), [outer]);
+  const chat = await open(LoopAgent.network(support, { ...quiet, store }));
+  const { inChildren } = await chat.send(says('Go'));
+  const left = async () => {
+    const chats = ['chat', ...new Set(inChildren.map(({ meta }) => meta.contextId))];
+    const kept = await Promise.all(
+      chats.map(async (contextId) => {
+        const key = { namespace: principalNamespace(), contextId };
+        return (await store.readContext(key)).events.length > 0;
+      }),
+    );
+    return kept.filter(Boolean).length;
+  };
+
+  // The chat, that of each call, and that of the call in each of them.
+  expect(await left()).toBe(5);
+  await store.deleteContext?.({ namespace: principalNamespace(), contextId: 'chat' });
+  expect(await left()).toBe(0);
 });
 
 describe('a sub-agent that does not get to its answer', () => {

@@ -75,6 +75,7 @@ describe('runtime support (Node 20+, Edge)', () => {
     const [output] = Object.values(metafile.outputs);
     expect(Object.keys(output?.inputs ?? {}).sort()).toEqual([
       'src/chat/index.ts',
+      'src/matrix/agent-network/child-context.ts',
       'src/matrix/chat/apply-chat-event.ts',
       'src/matrix/chat/chat-error.ts',
       'src/matrix/chat/chat-request.ts',
