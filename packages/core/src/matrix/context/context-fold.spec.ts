@@ -71,7 +71,7 @@ const conversation = () =>
 
 const ConversationSchema = S.Struct({
   turns: S.Array(
-    S.Struct({ role: S.Literal('user', 'assistant', 'tool', 'summary'), text: S.String }),
+    S.Struct({ role: S.Literals(['user', 'assistant', 'tool', 'summary']), text: S.String }),
   ),
 });
 type CompactableState = typeof ConversationSchema.Type;
@@ -154,7 +154,7 @@ describe('ContextFold builder', () => {
     expectTypeOf<ContextFoldOptions>().toEqualTypeOf<{
       readonly scope?: FoldScope;
       readonly version?: number;
-      readonly state?: S.Schema.AnyNoContext;
+      readonly state?: S.ConstraintCodec<unknown, unknown>;
     }>();
     // @ts-expect-error - the version is a number
     expect(() => ContextFold.of('conversation', { version: '2' })).toThrow(
@@ -218,7 +218,7 @@ describe('ContextFold builder', () => {
 });
 
 describe('ContextFold state schema', () => {
-  const TurnSchema = S.Struct({ role: S.Literal('user', 'assistant'), text: S.String });
+  const TurnSchema = S.Struct({ role: S.Literals(['user', 'assistant']), text: S.String });
   const Transcript = S.Struct({ turns: S.Array(TurnSchema), open: S.Boolean });
   type Transcript = typeof Transcript.Type;
 
@@ -248,9 +248,9 @@ describe('ContextFold state schema', () => {
     });
     expectTypeOf<FoldStateOf<typeof fold>>().toEqualTypeOf<Transcript>();
     expectTypeOf(ContextFold.of('transcript', { state: Transcript })).toEqualTypeOf<
-      ContextFoldBuilder<'transcript', 'context', S.Schema<Transcript, typeof Transcript.Encoded>>
+      ContextFoldBuilder<'transcript', 'context', S.Codec<Transcript, typeof Transcript.Encoded>>
     >();
-    expectTypeOf(fold.stateSchema).toEqualTypeOf<S.Schema<Transcript, typeof Transcript.Encoded>>();
+    expectTypeOf(fold.stateSchema).toEqualTypeOf<S.Codec<Transcript, typeof Transcript.Encoded>>();
   });
 
   test('the fold type keeps the schema, linked to the state and its encoded type, at every step', () => {
@@ -265,14 +265,14 @@ describe('ContextFold state schema', () => {
     ).toEqual({
       count: '1',
     });
-    expectTypeOf(fold.stateSchema).toEqualTypeOf<S.Schema<Counter, { readonly count: string }>>();
+    expectTypeOf(fold.stateSchema).toEqualTypeOf<S.Codec<Counter, { readonly count: string }>>();
     expectTypeOf(fold).toEqualTypeOf<
       ContextFold<
         'counter',
         'context',
         Counter,
         'user-prompt',
-        S.Schema<Counter, { readonly count: string }>
+        S.Codec<Counter, { readonly count: string }>
       >
     >();
   });
@@ -384,7 +384,7 @@ describe('ContextFold apply', () => {
 });
 
 describe('foldStoredEvents: folding events as the store keeps them', () => {
-  const Priced = AgentNetworkEvent.of('priced', S.Struct({ cents: S.NumberFromString }));
+  const Priced = AgentNetworkEvent.of('priced', S.Struct({ cents: S.FiniteFromString }));
   const Total = ContextFold.of('total')
     .initial(() => 0)
     .on(Priced, (sum, { payload }) => sum + payload.cents);
@@ -413,7 +413,7 @@ describe('foldStoredEvents: folding events as the store keeps them', () => {
         fold: 'total',
         reason: 'decode',
         event: bad,
-        error: expect.objectContaining({ _tag: 'ParseError' }),
+        error: expect.objectContaining({ _tag: 'SchemaError' }),
       },
     ]);
   });
@@ -805,7 +805,7 @@ describe('FoldReadStateOf: what a read of a fold resolves to', () => {
       }
     }
     const Timeline = S.Struct({
-      at: S.DateFromSelf,
+      at: S.Date,
       note: S.Option(S.String),
       author: Author,
       tags: S.Array(S.String),
@@ -832,7 +832,7 @@ describe('FoldReadStateOf: what a read of a fold resolves to', () => {
   });
 
   test('a segmented fold reads as its state: its data and summary come from schemas', () => {
-    const notes = SegmentedFold.of('notes', { data: S.Struct({ at: S.DateFromSelf }) }).open(
+    const notes = SegmentedFold.of('notes', { data: S.Struct({ at: S.Date }) }).open(
       UserPrompt,
       () => ({ id: 'n', data: { at: new Date(0) } }),
     );
@@ -898,7 +898,7 @@ describe('ContextFold types', () => {
         'context',
         CompactableState,
         'user-prompt' | 'model-step',
-        S.Schema<CompactableState, typeof ConversationSchema.Encoded>
+        S.Codec<CompactableState, typeof ConversationSchema.Encoded>
       >
     >();
     expectTypeOf(fold.version).toEqualTypeOf<number>();

@@ -194,12 +194,12 @@ describe('values with a toJSON in S.Unknown fields: folded as their JSON, warm a
     'tool-used',
     S.Struct({ tool: S.String, output: S.Unknown }),
   );
-  const Row = AgentNetworkEvent.of('row', S.Record({ key: S.String, value: S.Unknown }));
+  const Row = AgentNetworkEvent.of('row', S.Record(S.String, S.Unknown));
   const Outputs = ContextFold.of('outputs', {
     state: S.Struct({
       summary: S.optional(S.String),
       outputs: S.Array(S.Unknown),
-      rows: S.Array(S.Record({ key: S.String, value: S.Unknown })),
+      rows: S.Array(S.Record(S.String, S.Unknown)),
     }),
   })
     .initial(() => ({ outputs: [], rows: [] }))

@@ -9,18 +9,17 @@ import { Clock } from 'effect';
 import * as Duration from 'effect/Duration';
 import { Effect } from 'effect';
 import { Layer } from 'effect';
-import { ParseError } from 'effect/ParseResult';
 import { Queue } from 'effect';
 import { Schema as S } from 'effect';
 import { Scope } from 'effect';
 import { Tracer } from 'effect';
 
 // @public (undocumented)
-export class Agent<TParams, TTriggerEvent = never, TEmitEvent = never, TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
-    constructor(logic: LogicFn<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>, params: TParams, listensTo?: readonly string[], dependencyLayers?: ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>, tools?: ReadonlyArray<TTools>, runtimeOptions?: AgentRuntimeOptions);
+export class Agent<TParams, TTriggerEvent = never, TEmitEvent = never, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
+    constructor(logic: LogicFn<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>, params: TParams, listensTo?: readonly string[], dependencyLayers?: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>, tools?: ReadonlyArray<TTools>, runtimeOptions?: AgentRuntimeOptions);
     getConcurrency(): number;
     // (undocumented)
-    getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>;
+    getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
     getEmits(): ReadonlyArray<EventDef$1>;
     getFolds(): ReadonlyArray<AnyContextFold>;
     getId(): string;
@@ -86,10 +85,10 @@ export type AgentErrorPayload = {
 export type AgentErrorPolicy = 'fail' | 'continue';
 
 // @public (undocumented)
-export class AgentFactory<TParams = unknown, TListensTo extends EventDef$2 = never, TEmits extends EventDef$2 = never, TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
+export class AgentFactory<TParams = unknown, TListensTo extends EventDef$2 = never, TEmits extends EventDef$2 = never, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
     concurrency(limit: number): AgentFactory<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
     // (undocumented)
-    dependsOn<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): AgentFactory<TParams, TListensTo, TEmits, TDeps | D, TTools, TFolds>;
+    dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): AgentFactory<TParams, TListensTo, TEmits, TDeps | D, TTools, TFolds>;
     emits<E extends EventDef$2>(events: Array<E>, options?: EmitsOptions): AgentFactory<TParams, TListensTo, TEmits | E, TDeps, TTools, TFolds>;
     folds<const Folds extends ReadonlyArray<AnyContextFold>>(folds: Folds & UniqueFolds<Folds, TFolds['name']>): AgentFactory<TParams, TListensTo, TEmits, TDeps, TTools, TFolds | Folds[number]>;
     // (undocumented)
@@ -119,12 +118,12 @@ export class AgentFactory<TParams = unknown, TListensTo extends EventDef$2 = nev
 }
 
 // @public (undocumented)
-export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never> {
-    constructor(options?: AgentNetworkSetupOptions, dependencyLayers?: ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>);
+export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> {
+    constructor(options?: AgentNetworkSetupOptions, dependencyLayers?: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>);
     // @internal
     createSetupContext(): AgentNetworkSetupContext;
     // (undocumented)
-    static dependsOn<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): AgentNetworkBuilder<D>;
+    static dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): AgentNetworkBuilder<D>;
     expose(consumer: SseProxyConsumer<TDeps>): SseProxyHandle;
     expose(consumer: ProxyConsumer<TDeps>): InteractiveProxyHandle;
     getAgentErrorPolicy(): AgentErrorPolicy;
@@ -133,7 +132,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Sc
     // (undocumented)
     getChannels(): Map<string, ConfiguredChannel>;
     // (undocumented)
-    getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>;
+    getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
     getFoldCacheOptions(): FoldCacheOptions;
     getLogger(): Required<NetworkLogger>;
     // (undocumented)
@@ -154,33 +153,33 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Sc
 }
 
 // @public (undocumented)
-export class AgentNetworkBuilder<TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never> {
+export class AgentNetworkBuilder<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> {
     // (undocumented)
-    dependsOn<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): AgentNetworkBuilder<TDeps | D>;
+    dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): AgentNetworkBuilder<TDeps | D>;
     // (undocumented)
     static empty(): AgentNetworkBuilder<never>;
     // (undocumented)
-    static fromLayers<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(layers: ReadonlyArray<D>): AgentNetworkBuilder<D>;
+    static fromLayers<D extends DependencyLayerDef<string, unknown, S.Constraint>>(layers: ReadonlyArray<D>): AgentNetworkBuilder<D>;
     setup(callback: (ctx: AgentNetworkSetupContext) => void, options?: AgentNetworkSetupOptions): AgentNetwork<TDeps>;
 }
 
 // @public (undocumented)
 export const AgentNetworkEvent: {
-    of<const EventName extends string, PS extends S.Schema.Any>(name: EventName, payload: PS, options?: AgentNetworkEventOptions): AgentNetworkEventDef<EventName, PS>;
+    of<const EventName extends string, PS extends S.Constraint>(name: EventName, payload: PS, options?: AgentNetworkEventOptions): AgentNetworkEventDef<EventName, PS>;
 };
 
 // @public (undocumented)
-export type AgentNetworkEventDef<EventName extends string, PayloadSchema extends S.Schema.Any> = {
+export type AgentNetworkEventDef<EventName extends string, PayloadSchema extends S.Constraint> = {
     readonly _tag: 'AgentNetworkEventDef';
     readonly name: EventName;
     readonly payload: PayloadSchema;
     readonly transient: boolean;
-    readonly decodePayload: (u: unknown) => Effect.Effect<S.Schema.Type<PayloadSchema>, ParseError>;
+    readonly decodePayload: (u: unknown) => Effect.Effect<S.Schema.Type<PayloadSchema>, S.SchemaError>;
     readonly decode: (u: unknown) => Effect.Effect<{
         name: EventName;
         meta: EventMeta;
         payload: S.Schema.Type<PayloadSchema>;
-    }, ParseError>;
+    }, S.SchemaError>;
     readonly make: (payload: unknown) => {
         name: EventName;
         payload: S.Schema.Type<PayloadSchema>;
@@ -193,12 +192,12 @@ export type AgentNetworkEventDef<EventName extends string, PayloadSchema extends
     readonly makeEffect: (payload: unknown) => Effect.Effect<{
         name: EventName;
         payload: S.Schema.Type<PayloadSchema>;
-    }, ParseError>;
+    }, S.SchemaError>;
     readonly makeBoundEffect: (meta: unknown, payload: unknown) => Effect.Effect<{
         name: EventName;
         meta: EventMeta;
         payload: S.Schema.Type<PayloadSchema>;
-    }, ParseError>;
+    }, S.SchemaError>;
     readonly is: (u: unknown) => u is {
         name: EventName;
         meta: EventMeta;
@@ -282,7 +281,7 @@ export type AgentRuntimeOptions = {
 };
 
 // @public (undocumented)
-export class AgentToolCollection<TTools extends AnyToolDefinition = never, TAgentDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never, TAgentEmit = never> {
+export class AgentToolCollection<TTools extends AnyToolDefinition = never, TAgentDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TAgentEmit = never> {
     constructor(definitions: ReadonlyArray<TTools>, layers: LayersFromDeps<TAgentDeps>, emit: ToolEmitFn<TAgentEmit>, emitAndAwait?: ToolEmitAndAwaitFn<TAgentEmit>, runControls?: ToolRunControls);
     toAiSdk<TSchema>(helpers: AiSdkHelpers<TSchema>): Record<string, AiSdkTool<TSchema>>;
     toAnthropic(): Array<AnthropicTool>;
@@ -325,7 +324,7 @@ export type AnthropicTool = {
 // @public
 export interface AnyAgent {
     getConcurrency?(): number;
-    getDependencyLayers?(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>;
+    getDependencyLayers?(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
     getEmits?(): ReadonlyArray<EventDef$4>;
     getFolds?(): ReadonlyArray<AnyContextFold>;
     getId(): string;
@@ -346,7 +345,7 @@ export interface AnyContextFold {
     initialState(): unknown;
     readonly name: string;
     readonly scope: FoldScope;
-    readonly stateSchema: S.Schema.AnyNoContext | undefined;
+    readonly stateSchema: S.ConstraintCodec<unknown, unknown> | undefined;
     readonly version: number;
 }
 
@@ -360,7 +359,7 @@ export interface AnySegmentedFold<Data = unknown, Tag extends string = string, S
 export type AnySegmentedState = SegmentedState<unknown, unknown>;
 
 // @public (undocumented)
-export type AnyToolDefinition = ToolDefinition<S.Schema.Type<S.Schema.Any>, S.Schema.Type<S.Schema.Any>, DependencyLayerDef<string, unknown, S.Schema.Any>, EventDef$3>;
+export type AnyToolDefinition = ToolDefinition<S.Schema.Type<S.Constraint>, S.Schema.Type<S.Constraint>, DependencyLayerDef<string, unknown, S.Constraint>, EventDef$3>;
 
 // @public
 export function approxTokenCount(value: unknown): number;
@@ -392,7 +391,7 @@ export type BoundTool<TInput = unknown, TOutput = unknown> = {
 export type ChannelName = string & Brand.Brand<'ChannelName'>;
 
 // @public (undocumented)
-export const ChannelName: Brand.Brand.Constructor<ChannelName>;
+export const ChannelName: Brand.Constructor<ChannelName>;
 
 // @public
 export class ConfiguredChannel {
@@ -423,17 +422,20 @@ export const consoleTracer: Tracer.Tracer;
 export const consoleTracerLayer: Layer.Layer<never>;
 
 // @public
-export interface ContextFold<Name extends string, Scope extends FoldScope, State, Handled extends string = never, StateSchema extends S.Schema.AnyNoContext | undefined = undefined> extends ContextFoldBase<Name, Scope, State, Handled> {
-    readonly checkpointEventName: [StateSchema, Scope] extends [S.Schema.AnyNoContext, 'context'] ? FoldCheckpointEventName<Name> : undefined;
-    on<E extends AgentNetworkEventDef<string, S.Schema.Any>>(event: E & UnhandledFoldEvent<E, Handled>, handler: (state: State, envelope: EventEnvelope<E>) => State): ContextFold<Name, Scope, State, Handled | E['name'], StateSchema>;
+export interface ContextFold<Name extends string, Scope extends FoldScope, State, Handled extends string = never, StateSchema extends S.ConstraintCodec<unknown, unknown> | undefined = undefined> extends ContextFoldBase<Name, Scope, State, Handled> {
+    readonly checkpointEventName: [StateSchema, Scope] extends [
+    S.ConstraintCodec<unknown, unknown>,
+    'context'
+    ] ? FoldCheckpointEventName<Name> : undefined;
+    on<E extends AgentNetworkEventDef<string, S.Constraint>>(event: E & UnhandledFoldEvent<E, Handled>, handler: (state: State, envelope: EventEnvelope<E>) => State): ContextFold<Name, Scope, State, Handled | E['name'], StateSchema>;
     readonly stateSchema: StateSchema;
 }
 
 // @public
 export const ContextFold: {
-    of<const Name extends string, const Scope extends FoldScope = 'context', StateSchema extends S.Schema.AnyNoContext = never>(name: Name & ValidFoldName<Name>, options?: ContextFoldOptions<Scope, StateSchema>): ContextFoldBuilder<Name, Scope, [
+    of<const Name extends string, const Scope extends FoldScope = 'context', StateSchema extends S.ConstraintCodec<unknown, unknown> = never>(name: Name & ValidFoldName<Name>, options?: ContextFoldOptions<Scope, StateSchema>): ContextFoldBuilder<Name, Scope, [
     StateSchema
-    ] extends [never] ? undefined : S.Schema<S.Schema.Type<StateSchema>, S.Schema.Encoded<StateSchema>>>;
+    ] extends [never] ? undefined : S.Codec<S.Schema.Type<StateSchema>, S.Codec.Encoded<StateSchema>>>;
     validate(source: unknown): asserts source is AnyContextFold;
 };
 
@@ -450,10 +452,10 @@ export interface ContextFoldBase<Name extends string, Scope extends FoldScope, S
 }
 
 // @public
-export interface ContextFoldBuilder<Name extends string, Scope extends FoldScope = 'context', StateSchema extends S.Schema.AnyNoContext | undefined = undefined> {
-    initial<T extends [StateSchema] extends [S.Schema.AnyNoContext] ? S.Schema.Type<StateSchema> : unknown>(initial: () => T): ContextFold<Name, Scope, [
+export interface ContextFoldBuilder<Name extends string, Scope extends FoldScope = 'context', StateSchema extends S.ConstraintCodec<unknown, unknown> | undefined = undefined> {
+    initial<T extends [StateSchema] extends [S.ConstraintCodec<unknown, unknown>] ? S.Schema.Type<StateSchema> : unknown>(initial: () => T): ContextFold<Name, Scope, [
     StateSchema
-    ] extends [S.Schema.AnyNoContext] ? S.Schema.Type<StateSchema> : T, never, StateSchema>;
+    ] extends [S.ConstraintCodec<unknown, unknown>] ? S.Schema.Type<StateSchema> : T, never, StateSchema>;
 }
 
 // @public
@@ -464,7 +466,7 @@ export class ContextFoldDefinitionError extends Error {
 }
 
 // @public
-export type ContextFoldOptions<Scope extends FoldScope = FoldScope, StateSchema extends S.Schema.AnyNoContext = S.Schema.AnyNoContext> = {
+export type ContextFoldOptions<Scope extends FoldScope = FoldScope, StateSchema extends S.ConstraintCodec<unknown, unknown> = S.ConstraintCodec<unknown, unknown>> = {
     readonly scope?: Scope;
     readonly version?: number;
     readonly state?: StateSchema;
@@ -514,7 +516,7 @@ export const createInMemoryNetworkStore: (options?: InMemoryNetworkStoreOptions)
 export const createInMemoryTransport: () => EventTransport;
 
 // @public (undocumented)
-export type CustomProxyConsumer<TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never, TOptions extends {
+export type CustomProxyConsumer<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TOptions extends {
     channel?: ChannelName | string;
 } = {
     channel?: ChannelName | string;
@@ -565,7 +567,7 @@ export function defineProxyKind<const K extends string>(kind: K, defaults?: {
     direction?: ProxyDirection;
 }): {
     onChannel: (config?: unknown) => ProxyDef;
-    register<TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never, TOptions extends {
+    register<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TOptions extends {
         channel?: ChannelName | string;
     } = {
         channel?: ChannelName | string;
@@ -574,24 +576,24 @@ export function defineProxyKind<const K extends string>(kind: K, defaults?: {
 
 // @public (undocumented)
 export const DependencyLayer: {
-    of<const N extends string, ConfigSchema extends S.Schema.Any>(def: {
+    of<const N extends string, ConfigSchema extends S.Constraint>(def: {
         name: N;
         config: ConfigSchema;
     }): DependencyLayerBuilder<N, ConfigSchema>;
 };
 
 // @public
-export type DependencyLayerDef<N extends string, DepType, ConfigSchema extends S.Schema.Any> = {
+export type DependencyLayerDef<N extends string, DepType, ConfigSchema extends S.Constraint> = {
     readonly _tag: 'DependencyLayerDef';
     readonly name: LayerName;
     readonly _name: N;
     readonly config: ConfigSchema;
-    readonly decodeConfig: (u: unknown) => Effect.Effect<S.Schema.Type<ConfigSchema>, ParseError>;
+    readonly decodeConfig: (u: unknown) => Effect.Effect<S.Schema.Type<ConfigSchema>, S.SchemaError>;
     make(value: DependencyLayerMakeInput<DepType>): DependencyLayerInstance<N, DepType, ConfigSchema>;
 };
 
 // @public (undocumented)
-export type DependencyLayerInstance<N extends string, DepType, ConfigSchema extends S.Schema.Any> = DependencyLayerValue<DepType, ConfigSchema> & {
+export type DependencyLayerInstance<N extends string, DepType, ConfigSchema extends S.Constraint> = DependencyLayerValue<DepType, ConfigSchema> & {
     readonly [DependencyLayerInstanceTypeId]: {
         readonly name: N;
     };
@@ -601,7 +603,7 @@ export type DependencyLayerInstance<N extends string, DepType, ConfigSchema exte
 export const DependencyLayerInstanceTypeId: unique symbol;
 
 // @public (undocumented)
-export type DependencyLayerValue<DepType, ConfigSchema extends S.Schema.Any> = Omit<DepType, 'config'> & {
+export type DependencyLayerValue<DepType, ConfigSchema extends S.Constraint> = Omit<DepType, 'config'> & {
     config: S.Schema.Type<ConfigSchema>;
 };
 
@@ -645,7 +647,7 @@ export type ElideOptions<T> = {
 
 // @public (undocumented)
 export type EmitAndAwaitFn<TEvent = never> = (event: TEvent, match: (reply: Envelope) => boolean, options?: {
-    timeout?: Duration.DurationInput;
+    timeout?: Duration.Input;
 }) => Promise<Envelope>;
 
 // @public
@@ -748,14 +750,14 @@ export type EventMeta = S.Schema.Type<typeof EventMetaSchema>;
 
 // @public
 export const EventMetaSchema: S.Struct<{
-    runId: typeof S.String;
-    contextId: typeof S.String;
-    eventId: S.optional<typeof S.String>;
-    correlationId: S.optional<typeof S.String>;
-    causationId: S.optional<typeof S.String>;
-    ts: S.optional<typeof S.Number>;
-    depth: S.optional<typeof S.Number>;
-    principalId: S.optional<typeof S.String>;
+    readonly runId: S.String;
+    readonly contextId: S.String;
+    readonly eventId: S.optional<S.String>;
+    readonly correlationId: S.optional<S.String>;
+    readonly causationId: S.optional<S.String>;
+    readonly ts: S.optional<S.Number>;
+    readonly depth: S.optional<S.Number>;
+    readonly principalId: S.optional<S.String>;
 }>;
 
 // @public
@@ -771,7 +773,7 @@ export type EventPlane = {
     readonly publish: (channel: ChannelName, envelope: Envelope) => Effect.Effect<boolean, ReservedEventNameError | NonJsonPayloadError>;
     readonly publishToChannels: (channels: readonly ConfiguredChannel[], envelope: Envelope) => Effect.Effect<boolean, ReservedEventNameError | NonJsonPayloadError>;
     readonly publishAndAwait: (channels: readonly ConfiguredChannel[], envelope: Envelope, match: (reply: Envelope) => boolean, options?: {
-        timeout?: Duration.DurationInput;
+        timeout?: Duration.Input;
     }) => Effect.Effect<Envelope, PublishAndAwaitTimeoutError | ReservedEventNameError | NonJsonPayloadError>;
     readonly subscribe: (channel: ChannelName, filter?: (envelope: Envelope) => boolean) => Effect.Effect<Queue.Dequeue<Envelope>, never, Scope.Scope>;
     readonly history: (scope: HistoryScope) => EventHistory;
@@ -871,7 +873,7 @@ export const ExpressEndpoint: {
 export type ExpressEndpointOptions = {
     requestToContextId?: (req: ExpressRequest) => string;
     requestToRunId?: (req: ExpressRequest) => string;
-    heartbeat?: Duration.DurationInput;
+    heartbeat?: Duration.Input;
     logger?: NetworkLogger;
 };
 
@@ -916,8 +918,8 @@ export type FoldAccessors<TFolds extends AnyContextFold> = {
 // @public
 export type FoldCacheOptions = {
     maxEntries?: number;
-    ttl?: Duration.DurationInput;
-    clock?: Pick<Clock.Clock, 'unsafeCurrentTimeMillis'>;
+    ttl?: Duration.Input;
+    clock?: Pick<Clock.Clock, 'currentTimeMillisUnsafe'>;
 };
 
 // @public
@@ -979,7 +981,7 @@ export type FoldReader = (fold: AnyContextFold) => Promise<unknown>;
 
 // @public
 export type FoldReadStateOf<F> = F extends {
-    readonly stateSchema: S.Schema.AnyNoContext;
+    readonly stateSchema: S.ConstraintCodec<unknown, unknown>;
 } ? FoldStateOf<F> : DeepReadonly<FoldStateOf<F>>;
 
 // @public
@@ -1008,9 +1010,9 @@ export type HistoryScope = {
 
 // @public (undocumented)
 export type InMemoryNetworkStoreOptions = {
-    ttl?: Duration.DurationInput;
+    ttl?: Duration.Input;
     maxContexts?: number;
-    clock?: Pick<Clock.Clock, 'unsafeCurrentTimeMillis'>;
+    clock?: Pick<Clock.Clock, 'currentTimeMillisUnsafe'>;
 };
 
 // @public
@@ -1031,7 +1033,7 @@ export interface InvalidSegmentTag<Tag extends string> {
 }
 
 // @public (undocumented)
-export function isDependencyLayerInstance(u: unknown): u is DependencyLayerInstance<string, unknown, S.Schema.Any>;
+export function isDependencyLayerInstance(u: unknown): u is DependencyLayerInstance<string, unknown, S.Constraint>;
 
 // @public
 export function isEmitValidationError(error: unknown): error is EmitValidationError;
@@ -1063,7 +1065,7 @@ export interface KindNeedsSegmentTag<Tag extends string> {
 }
 
 // @public
-export type LayerInstancesFromDeps<T extends DependencyLayerDef<string, unknown, S.Schema.Any>> = [
+export type LayerInstancesFromDeps<T extends DependencyLayerDef<string, unknown, S.Constraint>> = [
 T
 ] extends [never] ? Record<string, never> : UnionToIntersection<DependenciesToLayerInstances<T>>;
 
@@ -1071,10 +1073,10 @@ T
 export type LayerName = string & Brand.Brand<'LayerName'>;
 
 // @public (undocumented)
-export const LayerName: Brand.Brand.Constructor<LayerName>;
+export const LayerName: Brand.Constructor<LayerName>;
 
 // @public
-export type LayersFromDeps<T extends DependencyLayerDef<string, unknown, S.Schema.Any>> = [
+export type LayersFromDeps<T extends DependencyLayerDef<string, unknown, S.Constraint>> = [
 T
 ] extends [never] ? Record<string, never> : UnionToIntersection<DependenciesToLayers<T>>;
 
@@ -1122,7 +1124,7 @@ export type NetworkMetricHandler = (metric: NetworkMetric) => void;
 export type NetworkMetricName = NetworkMetric['name'];
 
 // @public (undocumented)
-export type NetworkRunOptions<TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never> = ([TDeps] extends [never] ? {
+export type NetworkRunOptions<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> = ([TDeps] extends [never] ? {
     capacity?: number;
     layers?: Record<string, never>;
 } : {
@@ -1225,7 +1227,7 @@ export const NextEndpoint: {
 export type NextEndpointOptions = {
     requestToContextId?: (request: Request) => string;
     requestToRunId?: (request: Request) => string;
-    heartbeat?: Duration.DurationInput;
+    heartbeat?: Duration.Input;
     logger?: NetworkLogger;
 };
 
@@ -1294,7 +1296,7 @@ const Proxy_2: {
 export { Proxy_2 as Proxy }
 
 // @public (undocumented)
-export type ProxyConsumer<TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never> = SseProxyConsumer<TDeps> | CustomProxyConsumer<TDeps>;
+export type ProxyConsumer<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> = SseProxyConsumer<TDeps> | CustomProxyConsumer<TDeps>;
 
 // @public (undocumented)
 export const ProxyConsumer: {
@@ -1316,7 +1318,7 @@ export type ProxyDirection = 'outbound' | 'inbound' | 'bidirectional';
 export type ProxyEventMeta = Partial<Omit<EventMeta, 'principalId'>>;
 
 // @public (undocumented)
-export type ProxyExposeContext<TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any>, TOptions> = {
+export type ProxyExposeContext<TDeps extends DependencyLayerDef<string, unknown, S.Constraint>, TOptions> = {
     network: AgentNetwork<TDeps>;
     channels: ChannelName[];
     options: TOptions;
@@ -1335,11 +1337,11 @@ export type ProxyPrincipalOptions = {
 
 // @public (undocumented)
 export class PublishAndAwaitTimeoutError extends Error {
-    constructor(timeout: Duration.DurationInput);
+    constructor(timeout: Duration.Input);
     // (undocumented)
     readonly _tag = "PublishAndAwaitTimeoutError";
     // (undocumented)
-    readonly timeout: Duration.DurationInput;
+    readonly timeout: Duration.Input;
 }
 
 // @public (undocumented)
@@ -1360,7 +1362,7 @@ export type ReadContextOptions = {
 };
 
 // @public (undocumented)
-export function registerCustomProxy<TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never, TOptions extends {
+export function registerCustomProxy<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TOptions extends {
     channel?: ChannelName | string;
 } = {
     channel?: ChannelName | string;
@@ -1371,7 +1373,7 @@ export function registerCustomProxy<TDeps extends DependencyLayerDef<string, unk
 }): CustomProxyConsumer<TDeps, TOptions>;
 
 // @public (undocumented)
-export function registerSSEStream<TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never>(options?: SseProxyConsumerOptions<TDeps>): SseProxyConsumer<TDeps>;
+export function registerSSEStream<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never>(options?: SseProxyConsumerOptions<TDeps>): SseProxyConsumer<TDeps>;
 
 // @public
 export const RESERVED_EVENT_PREFIX = "m4trix:";
@@ -1486,8 +1488,8 @@ export type RunLimitOptions = {
 
 // @public
 export type RunLimits = {
-    idleTimeout: Duration.DurationInput;
-    maxDuration: Duration.DurationInput;
+    idleTimeout: Duration.Input;
+    maxDuration: Duration.Input;
 };
 
 // @public
@@ -1564,7 +1566,7 @@ export type Segment<T> = {
 };
 
 // @public
-export type SegmentAttachOptions<E extends AgentNetworkEventDef<string, S.Schema.Any>, Data, Tag extends string, Kind> = {
+export type SegmentAttachOptions<E extends AgentNetworkEventDef<string, S.Constraint>, Data, Tag extends string, Kind> = {
     readonly kind?: [SegmentKindOf<Data, Tag>] extends [never] ? KindNeedsSegmentTag<Tag> : Kind;
     readonly to: (envelope: EventEnvelope<E>) => string;
     readonly onMissing?: 'report' | 'ignore';
@@ -1615,17 +1617,17 @@ export interface SegmentedContextView<Data, Summary = never> {
 
 // @public
 export interface SegmentedFold<Name extends string, Scope extends FoldScope, Data, Summary = never, Tag extends string = '_tag', Handled extends string = never, Encoded = SegmentedState<Data, Summary>> extends ContextFoldBase<Name, Scope, SegmentedState<Data, Summary>, Handled> {
-    attach<E extends AgentNetworkEventDef<string, S.Schema.Any>, const Kind extends SegmentKindOf<Data, Tag> = never>(event: E & UnhandledFoldEvent<E, Handled>, options: SegmentAttachOptions<E, Data, Tag, Kind>): SegmentedFold<Name, Scope, Data, Summary, Tag, Handled | E['name'], Encoded>;
+    attach<E extends AgentNetworkEventDef<string, S.Constraint>, const Kind extends SegmentKindOf<Data, Tag> = never>(event: E & UnhandledFoldEvent<E, Handled>, options: SegmentAttachOptions<E, Data, Tag, Kind>): SegmentedFold<Name, Scope, Data, Summary, Tag, Handled | E['name'], Encoded>;
     readonly checkpointEventName: [Scope] extends ['context'] ? FoldCheckpointEventName<Name> : undefined;
-    on<E extends AgentNetworkEventDef<string, S.Schema.Any>>(event: E & UnhandledFoldEvent<E, Handled>, handler: (state: SegmentedState<Data, Summary>, envelope: EventEnvelope<E>) => SegmentedState<Data, Summary>): SegmentedFold<Name, Scope, Data, Summary, Tag, Handled | E['name'], Encoded>;
-    open<E extends AgentNetworkEventDef<string, S.Schema.Any>>(event: E & UnhandledFoldEvent<E, Handled>, segment: (envelope: EventEnvelope<E>) => Segment<Data>): SegmentedFold<Name, Scope, Data, Summary, Tag, Handled | E['name'], Encoded>;
-    readonly stateSchema: S.Schema<SegmentedState<Data, Summary>, Encoded>;
+    on<E extends AgentNetworkEventDef<string, S.Constraint>>(event: E & UnhandledFoldEvent<E, Handled>, handler: (state: SegmentedState<Data, Summary>, envelope: EventEnvelope<E>) => SegmentedState<Data, Summary>): SegmentedFold<Name, Scope, Data, Summary, Tag, Handled | E['name'], Encoded>;
+    open<E extends AgentNetworkEventDef<string, S.Constraint>>(event: E & UnhandledFoldEvent<E, Handled>, segment: (envelope: EventEnvelope<E>) => Segment<Data>): SegmentedFold<Name, Scope, Data, Summary, Tag, Handled | E['name'], Encoded>;
+    readonly stateSchema: S.Codec<SegmentedState<Data, Summary>, Encoded>;
     readonly tag: Tag;
 }
 
 // @public
 export const SegmentedFold: {
-    of<const Name extends string, Data extends S.Schema.AnyNoContext, Summary extends S.Schema.AnyNoContext = never, const Tag extends string = '_tag', const Scope extends FoldScope = 'context'>(name: Name & ValidFoldName<Name>, options: SegmentedFoldOptions<Data, Summary, Tag, Scope>): SegmentedFold<Name, Scope, S.Schema.Type<Data>, S.Schema.Type<Summary>, Tag, never, SegmentedState<S.Schema.Encoded<Data>, S.Schema.Encoded<Summary>>>;
+    of<const Name extends string, Data extends S.ConstraintCodec<unknown, unknown>, Summary extends S.ConstraintCodec<unknown, unknown> = never, const Tag extends string = '_tag', const Scope extends FoldScope = 'context'>(name: Name & ValidFoldName<Name>, options: SegmentedFoldOptions<Data, Summary, Tag, Scope>): SegmentedFold<Name, Scope, S.Schema.Type<Data>, S.Schema.Type<Summary>, Tag, never, SegmentedState<S.Codec.Encoded<Data>, S.Codec.Encoded<Summary>>>;
 };
 
 // @public
@@ -1635,7 +1637,7 @@ export interface SegmentedFoldCompact<Data, Summary> {
 }
 
 // @public
-export type SegmentedFoldOptions<Data extends S.Schema.AnyNoContext = S.Schema.AnyNoContext, Summary extends S.Schema.AnyNoContext = S.Schema.AnyNoContext, Tag extends string = string, Scope extends FoldScope = FoldScope> = {
+export type SegmentedFoldOptions<Data extends S.ConstraintCodec<unknown, unknown> = S.ConstraintCodec<unknown, unknown>, Summary extends S.ConstraintCodec<unknown, unknown> = S.ConstraintCodec<unknown, unknown>, Tag extends string = string, Scope extends FoldScope = FoldScope> = {
     readonly data: Data;
     readonly summary?: Summary;
     readonly tag?: Tag & ValidSegmentTag<S.Schema.Type<Data>, Tag>;
@@ -1684,17 +1686,17 @@ export type SerializedRunError = {
 };
 
 // @public (undocumented)
-export class Skill<TInput = unknown, TChunk = unknown, TDone = unknown, TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never> {
+export class Skill<TInput = unknown, TChunk = unknown, TDone = unknown, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> {
     // (undocumented)
-    chunk<CSchema extends S.Schema.Any>(schema: CSchema): Skill<TInput, S.Schema.Type<CSchema>, TDone, TDeps>;
+    chunk<CSchema extends S.Constraint>(schema: CSchema): Skill<TInput, S.Schema.Type<CSchema>, TDone, TDeps>;
     // (undocumented)
     define(fn: DefineFn<TInput, TChunk, TDone, LayersFromDeps<TDeps>>): SkillInstance<TInput, TChunk, TDone, LayersFromDeps<TDeps>>;
     // (undocumented)
-    dependsOn<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): Skill<TInput, TChunk, TDone, TDeps | D>;
+    dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): Skill<TInput, TChunk, TDone, TDeps | D>;
     // (undocumented)
-    done<DSchema extends S.Schema.Any>(schema: DSchema): Skill<TInput, TChunk, S.Schema.Type<DSchema>, TDeps>;
+    done<DSchema extends S.Constraint>(schema: DSchema): Skill<TInput, TChunk, S.Schema.Type<DSchema>, TDeps>;
     // (undocumented)
-    input<ISchema extends S.Schema.Any>(schema: ISchema): Skill<S.Schema.Type<ISchema>, TChunk, TDone, TDeps>;
+    input<ISchema extends S.Constraint>(schema: ISchema): Skill<S.Schema.Type<ISchema>, TChunk, TDone, TDeps>;
     // (undocumented)
     static of(_options?: SkillRuntimeOptions): Skill<unknown, unknown, unknown, never>;
 }
@@ -1734,26 +1736,26 @@ export const SSE_HEARTBEAT = ": ping\n\n";
 export function sseEventId(meta: Pick<EventMeta, 'contextId' | 'runId' | 'eventId'>): string | undefined;
 
 // @public (undocumented)
-export type SseProxyConsumer<TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never> = {
+export type SseProxyConsumer<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> = {
     readonly _tag: 'BuiltinProxyConsumer';
     readonly kind: 'sse';
     readonly options: SseProxyConsumerOptions<TDeps>;
 };
 
 // @public
-export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never> = {
+export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> = {
     channel?: ChannelName | string;
     events?: string[];
     auth?: (req: ExposeRequest) => AuthResult | Promise<AuthResult>;
     plane?: EventPlane;
-    triggerEvents?: ReadonlyArray<AgentNetworkEventDef<string, S.Schema.Any>>;
+    triggerEvents?: ReadonlyArray<AgentNetworkEventDef<string, S.Constraint>>;
     onRequest?: <T = unknown>(ctx: OnRequestContext<T>) => void | Promise<void>;
     tracingLayer?: Layer.Layer<never>;
     networkTracer?: NetworkTracer;
     layers?: [TDeps] extends [never] ? Record<string, never> : LayerInstancesFromDeps<TDeps>;
-    idleTimeout?: Duration.DurationInput;
-    maxDuration?: Duration.DurationInput;
-    reconnectWindow?: Duration.DurationInput;
+    idleTimeout?: Duration.Input;
+    maxDuration?: Duration.Input;
+    reconnectWindow?: Duration.Input;
 } & RunLimitOptions;
 
 // @public
@@ -1786,23 +1788,23 @@ export function toAiSdkTools<TSchema>(tools: ReadonlyArray<AiSdkBindableTool>, h
 export function toAnthropicTools(tools: ReadonlyArray<HasJsonSchema>): Array<AnthropicTool>;
 
 // @public (undocumented)
-export class Tool<TInput = unknown, TOutput = unknown, TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never, TEmits extends EventDef$3 = never> {
+export class Tool<TInput = unknown, TOutput = unknown, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TEmits extends EventDef$3 = never> {
     // (undocumented)
     define(fn: ToolExecuteFn<TInput, TOutput, LayersFromDeps<TDeps>, TEmits>): ToolDefinition<TInput, TOutput, TDeps, TEmits>;
     // (undocumented)
-    dependsOn<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): Tool<TInput, TOutput, TDeps | D, TEmits>;
+    dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): Tool<TInput, TOutput, TDeps | D, TEmits>;
     emits<E extends EventDef$3>(events: Array<E>, options?: EmitsOptions): Tool<TInput, TOutput, TDeps, TEmits | E>;
     // (undocumented)
-    input<ISchema extends S.Schema.Any>(schema: ISchema): Tool<S.Schema.Type<ISchema>, TOutput, TDeps, TEmits>;
+    input<ISchema extends S.Constraint>(schema: ISchema): Tool<S.Schema.Type<ISchema>, TOutput, TDeps, TEmits>;
     // (undocumented)
     static of(options: {
         name: string;
         description: string;
     }): Tool<unknown, unknown, never, never>;
     // (undocumented)
-    output<OSchema extends S.Schema.Any>(schema: OSchema): Tool<TInput, S.Schema.Type<OSchema>, TDeps, TEmits>;
+    output<OSchema extends S.Constraint>(schema: OSchema): Tool<TInput, S.Schema.Type<OSchema>, TDeps, TEmits>;
     retry(options: ToolRetryOptions): Tool<TInput, TOutput, TDeps, TEmits>;
-    timeout(duration: Duration.DurationInput): Tool<TInput, TOutput, TDeps, TEmits>;
+    timeout(duration: Duration.Input): Tool<TInput, TOutput, TDeps, TEmits>;
 }
 
 // @public
@@ -1823,7 +1825,7 @@ export type ToolBindOptions<TLayers, TEmits extends EventDef$3 = never> = {
 };
 
 // @public (undocumented)
-export type ToolDefinition<TInput = unknown, TOutput = unknown, TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never, TEmits extends EventDef$3 = never> = {
+export type ToolDefinition<TInput = unknown, TOutput = unknown, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TEmits extends EventDef$3 = never> = {
     readonly schema: ToolSchema<TInput, TOutput>;
     readonly dependencyLayers: ReadonlyArray<TDeps>;
     readonly emitEvents: ReadonlyArray<TEmits>;
@@ -1842,11 +1844,11 @@ export class ToolDefinitionError extends Error {
 }
 
 // @public (undocumented)
-export type ToolDeps<T> = T extends ToolDefinition<S.Schema.Type<S.Schema.Any>, S.Schema.Type<S.Schema.Any>, infer D, EventDef$3> ? D : never;
+export type ToolDeps<T> = T extends ToolDefinition<S.Schema.Type<S.Constraint>, S.Schema.Type<S.Constraint>, infer D, EventDef$3> ? D : never;
 
 // @public (undocumented)
 export type ToolEmitAndAwaitFn<TEvent = never> = (event: TEvent, match: (reply: Envelope) => boolean, options?: {
-    timeout?: Duration.DurationInput;
+    timeout?: Duration.Input;
 }) => Promise<Envelope>;
 
 // @public (undocumented)
@@ -1949,9 +1951,9 @@ export type ToolParametersJsonSchema = {
 export type ToolRetryOptions = {
     readonly times: number;
     readonly backoff?: {
-        readonly base: Duration.DurationInput;
+        readonly base: Duration.Input;
         readonly factor?: number;
-        readonly max?: Duration.DurationInput;
+        readonly max?: Duration.Input;
     };
 };
 
@@ -2006,7 +2008,7 @@ export type UnboundEvent = {
 };
 
 // @public
-export type UnhandledFoldEvent<E extends AgentNetworkEventDef<string, S.Schema.Any>, Handled extends string> = [E['name']] extends [Handled] ? DuplicateFoldHandler<E['name']> : unknown;
+export type UnhandledFoldEvent<E extends AgentNetworkEventDef<string, S.Constraint>, Handled extends string> = [E['name']] extends [Handled] ? DuplicateFoldHandler<E['name']> : unknown;
 
 // @public
 export type UniqueFolds<Folds extends ReadonlyArray<AnyContextFold>, Taken extends string> = [

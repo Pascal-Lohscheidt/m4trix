@@ -49,14 +49,14 @@ const ToolResult = AgentNetworkEvent.of(
 const Retracted = AgentNetworkEvent.of('retracted', S.Struct({ id: S.String }));
 
 /** A prompt or a model step with the results of its tool calls. */
-const Entry = S.Union(
+const Entry = S.Union([
   S.Struct({ kind: S.Literal('user'), text: S.String }),
   S.Struct({
     kind: S.Literal('step'),
     text: S.String,
     results: S.Array(S.Struct({ callId: S.String, output: S.String })),
   }),
-);
+]);
 type Entry = typeof Entry.Type;
 type Step = Extract<Entry, { kind: 'step' }>;
 type State = SegmentedState<Entry, string>;
@@ -198,11 +198,11 @@ describe('SegmentedFold.of', () => {
     expect(S.is(noSummary.stateSchema)({ segments: [{ id: 'n', data: 'note' }] })).toBe(true);
     expect(S.is(noSummary.stateSchema)({ segments: [{ id: 'n', data: 1 }] })).toBe(false);
     expectTypeOf(fold.stateSchema).toEqualTypeOf<
-      S.Schema<State, SegmentedState<typeof Entry.Encoded, string>>
+      S.Codec<State, SegmentedState<typeof Entry.Encoded, string>>
     >();
   });
 
-  test('stateSchema is S.Schema<state, encoded state>: transforming schemas encode', () => {
+  test('stateSchema is S.Codec<state, encoded state>: transforming schemas encode', () => {
     const Timed = S.Struct({ at: S.NumberFromString });
     const fold = SegmentedFold.of('timed', { data: Timed, summary: S.NumberFromString }).open(
       UserPrompt,
@@ -216,7 +216,7 @@ describe('SegmentedFold.of', () => {
       segments: [{ id: 'abc', data: { at: '3' } }],
     });
     expectTypeOf(fold.stateSchema).toEqualTypeOf<
-      S.Schema<
+      S.Codec<
         SegmentedState<{ readonly at: number }, number>,
         SegmentedState<{ readonly at: string }, string>
       >
@@ -275,13 +275,13 @@ describe('SegmentedFold.of', () => {
         // @ts-expect-error - the data schema is required
         () => SegmentedFold.of('notes'),
         'SegmentedFold "notes": the data option must be an Effect schema of the segment data, ' +
-          'e.g. S.Union(S.TaggedStruct(...), ...).',
+          'e.g. S.Union([S.TaggedStruct(...), ...]).',
       ],
       [
         // @ts-expect-error - the data is described by an Effect schema
         () => SegmentedFold.of('notes', { data: { kind: 'user' } }),
         'SegmentedFold "notes": the data option must be an Effect schema of the segment data, ' +
-          'e.g. S.Union(S.TaggedStruct(...), ...).',
+          'e.g. S.Union([S.TaggedStruct(...), ...]).',
       ],
       [
         // @ts-expect-error - so is the summary
@@ -464,10 +464,10 @@ describe('SegmentedFold#attach', () => {
   });
 
   test("the tag defaults to '_tag': kind narrows Effect tagged structs without a tag option", () => {
-    const Note = S.Union(
+    const Note = S.Union([
       S.TaggedStruct('note', { text: S.String }),
       S.TaggedStruct('todo', { text: S.String, done: S.Boolean }),
-    );
+    ]);
     const Done = AgentNetworkEvent.of('done', S.Struct({ id: S.String }));
     const fold = SegmentedFold.of('notes', { data: Note })
       .open(UserPrompt, ({ payload }) => ({
@@ -564,7 +564,7 @@ describe('SegmentedFold#attach', () => {
   });
 
   test('a tag field with several literals in one variant: kind narrows that field too', () => {
-    const Note = S.Struct({ kind: S.Literal('user', 'tool'), text: S.String });
+    const Note = S.Struct({ kind: S.Literals(['user', 'tool']), text: S.String });
     const Edited = AgentNetworkEvent.of('edited', S.Struct({ id: S.String, text: S.String }));
     const fold = SegmentedFold.of('notes', { data: Note, tag: 'kind' }).attach(Edited, {
       kind: 'user',
@@ -746,10 +746,10 @@ describe('types', () => {
   });
 
   test('per-variant narrowing: a variant whose tag has several literals keeps only the kind', () => {
-    const Mixed = S.Union(
-      S.Struct({ kind: S.Literal('user', 'tool'), text: S.String }),
+    const Mixed = S.Union([
+      S.Struct({ kind: S.Literals(['user', 'tool']), text: S.String }),
       S.Struct({ kind: S.Literal('step'), results: S.Array(S.String) }),
-    );
+    ]);
     type Mixed = typeof Mixed.Type;
     const fold = SegmentedFold.of('mixed', { data: Mixed, tag: 'kind' });
 

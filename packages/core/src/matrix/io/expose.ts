@@ -1,14 +1,4 @@
-import {
-  Cause,
-  Deferred,
-  Effect,
-  Either,
-  Exit,
-  FiberId,
-  Queue,
-  Runtime,
-  type Schema as S,
-} from 'effect';
+import { Cause, Deferred, Effect, Exit, Queue, Result, type Schema as S } from 'effect';
 import * as Duration from 'effect/Duration';
 import type { AgentNetwork } from '../agent-network/agent-network.js';
 import type { AgentNetworkEventDef, EventMeta } from '../agent-network/agent-network-event.js';
@@ -48,13 +38,13 @@ import {
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
 import { isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import { assertLayersProvided, type DependencyLayerDef } from '../dependency-layer.js';
+import { decodeWire } from '../json-codec.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import {
   guardNetworkTracer,
   noopNetworkTracer,
   tracerFailureLogger,
 } from '../tracing/network-tracer.js';
-import { decodeWirePayload } from '../agent-network/stored-payload.js';
 import { decodeOrAccept, toValidationIssues, type ValidationIssue } from '../validation.js';
 import {
   createInboundPublisher,
@@ -67,7 +57,7 @@ import {
 } from './proxy-consumer.js';
 import type { ExposedStream, ExposeRequest, StreamFactory } from './types.js';
 
-type EventDef = AgentNetworkEventDef<string, S.Schema.Any>;
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
 const MALFORMED_JSON: ValidationIssue = { path: '', message: 'Request body is not valid JSON' };
 const MALFORMED_QUERY: ValidationIssue = {
@@ -174,20 +164,20 @@ const underPath = (prefix: string, issues: ReadonlyArray<ValidationIssue>): Vali
  */
 function decodeStartPayload(def: EventDef, payload: unknown): unknown {
   const decoded = decodeOrAccept(def.payload, payload);
-  if (Either.isLeft(decoded)) throw new ExposeValidationError(decoded.left);
-  return decoded.right;
+  if (Result.isFailure(decoded)) throw new ExposeValidationError(decoded.failure);
+  return decoded.success;
 }
 
 /**
  * A request's payload for the trigger `def`: wire data (JSON a client sent), decoded with the
- * event's schema whatever it looks like (see `decodeWirePayload`); `ExposeValidationError` (issues
- * under `at`) when it is neither its encoded form nor a value of its type.
+ * event's schema whatever it looks like (see `decodeWire`); `ExposeValidationError` (issues under
+ * `at`) when it is neither its JSON form nor a value of its type.
  */
 function decodeRequestPayload(def: EventDef, payload: unknown, at = ''): unknown {
   // Every issue of the request, not only the first one.
-  const decoded = decodeWirePayload(def.payload, payload, { errors: 'all' });
-  if (Either.isRight(decoded)) return decoded.right;
-  throw new ExposeValidationError(underPath(at, toValidationIssues(decoded.left)));
+  const decoded = decodeWire(def.payload, payload, { errors: 'all' });
+  if (Result.isSuccess(decoded)) return decoded.success;
+  throw new ExposeValidationError(underPath(at, toValidationIssues(decoded.failure)));
 }
 
 /**
@@ -360,12 +350,12 @@ type LiveRun = {
 const changeStreams = (live: LiveRun, delta: number): void => {
   live.streams += delta;
   const changed = live.changed;
-  live.changed = Deferred.unsafeMake<void>(FiberId.none);
-  Deferred.unsafeDone(changed, Exit.void);
+  live.changed = Deferred.makeUnsafe<void>();
+  Deferred.doneUnsafe(changed, Exit.void);
 };
 
 export function createInteractiveStream<
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any>,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
 >(
   network: AgentNetwork<TDeps>,
   channels: readonly ConfiguredChannel['name'][],
@@ -533,7 +523,7 @@ export function createInteractiveStream<
           meta,
           principalId,
           streams: 1,
-          changed: Deferred.unsafeMake<void>(FiberId.none),
+          changed: Deferred.makeUnsafe<void>(),
         };
         liveRuns.add(liveRun);
       };
@@ -659,7 +649,8 @@ export function createInteractiveStream<
       // at once, or after `reconnectWindow` without a resumed stream. The subscription shuts down
       // first so a stream nobody reads cannot block the run-end event.
       const closeStream = Effect.gen(function* () {
-        yield* Queue.shutdown(dequeue);
+        // The reading side of a queue only: a `Dequeue` has no `shutdown` of its own.
+        yield* Queue.shutdown(dequeue as Queue.Queue<Envelope>);
         if (!liveRun) return;
         const { run } = liveRun;
         const reason = signal?.aborted ? 'client-abort' : 'stream-closed';
@@ -760,7 +751,7 @@ export function createInteractiveStream<
     const exit = await Effect.runPromiseExit(runnable);
     if (Exit.isSuccess(exit)) return exit.value;
     // A refused run (403) or start event (400) reaches adapters as the typed error it is.
-    throw exposeErrorIn(exit.cause) ?? Runtime.makeFiberFailure(exit.cause);
+    throw exposeErrorIn(exit.cause) ?? Cause.squash(exit.cause);
   };
 
   /**
@@ -879,7 +870,7 @@ export function createInteractiveStream<
 
     const exit = await Effect.runPromiseExit(program.pipe(Effect.scoped));
     if (Exit.isSuccess(exit)) return exit.value;
-    throw exposeErrorIn(exit.cause) ?? Runtime.makeFiberFailure(exit.cause);
+    throw exposeErrorIn(exit.cause) ?? Cause.squash(exit.cause);
   };
 
   const authorize = async (req: ExposeRequest): Promise<Principal | undefined> => {
@@ -928,7 +919,7 @@ export function createInteractiveStream<
  * const api = network.expose(registerSSEStream({ channel: "client", auth }));
  * export const GET = NextEndpoint.from(api, { requestToContextId, requestToRunId }).handler();
  */
-export function expose<TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any>>(
+export function expose<TDeps extends DependencyLayerDef<string, unknown, S.Constraint>>(
   network: AgentNetwork<TDeps>,
   consumer: ProxyConsumer<TDeps>,
 ): InteractiveProxyHandle {
@@ -965,9 +956,11 @@ function exposeErrorIn(
     e instanceof ExposeAuthError ||
     e instanceof ExposeValidationError ||
     e instanceof ExposeRunNotFoundError;
-  for (const failure of [...Cause.failures(cause), ...Cause.defects(cause)]) {
+  for (const reason of cause.reasons) {
+    const failure = Cause.squash(Cause.fromReasons([reason]));
     if (isExposeError(failure)) return failure;
-    const wrapped = (failure as { error?: unknown } | null)?.error;
+    // What `onRequest` rejects with is the `cause` of an `UnknownError`.
+    const wrapped = (failure as { cause?: unknown } | null)?.cause;
     if (isExposeError(wrapped)) return wrapped;
   }
   return undefined;

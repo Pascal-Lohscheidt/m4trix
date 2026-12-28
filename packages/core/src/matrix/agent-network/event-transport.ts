@@ -1,4 +1,4 @@
-import { Deferred, Effect, Exit, FiberId, type Scope } from 'effect';
+import { Deferred, Effect, Exit, type Scope } from 'effect';
 import type { Envelope } from './event-plane.js';
 
 /**
@@ -78,12 +78,12 @@ export const createInMemoryTransport = (): EventTransport => {
         matched = waiter.match(envelope);
       } catch (error) {
         waiters.delete(waiter);
-        Deferred.unsafeDone(waiter.reply, Exit.die(error));
+        Deferred.doneUnsafe(waiter.reply, Exit.die(error));
         continue;
       }
       if (matched) {
         waiters.delete(waiter);
-        Deferred.unsafeDone(waiter.reply, Exit.succeed(envelope));
+        Deferred.doneUnsafe(waiter.reply, Exit.succeed(envelope));
       }
     }
   };
@@ -96,7 +96,7 @@ export const createInMemoryTransport = (): EventTransport => {
         handlers,
         // A subscriber's failure is its own: the publisher and the other subscribers carry on.
         (handler) =>
-          Effect.suspend(() => handler(envelope)).pipe(Effect.catchAllCause(() => Effect.void)),
+          Effect.suspend(() => handler(envelope)).pipe(Effect.catchCause(() => Effect.void)),
         { concurrency: 'unbounded', discard: true },
       );
     });
@@ -127,7 +127,7 @@ export const createInMemoryTransport = (): EventTransport => {
         const waiter: Waiter = {
           request,
           match,
-          reply: Deferred.unsafeMake<Envelope>(FiberId.none),
+          reply: Deferred.makeUnsafe<Envelope>(),
         };
         waiters.add(waiter);
         return waiter;

@@ -1,4 +1,4 @@
-import { Either } from 'effect';
+import { Result } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';
 import type * as Root from '../../index.js';
 import * as root from '../../index.js';
@@ -115,7 +115,9 @@ describe('encodeFoldCheckpointState', () => {
   });
 
   test('a state whose encoded form is not JSON is an invalid-state FoldCompactionError', () => {
-    const Raw = ContextFold.of('raw', { state: S.Struct({ at: S.DateFromSelf }) })
+    // No JSON form, unlike `S.Date`.
+    const RawDate = S.instanceOf(Date, { identifier: 'RawDate' });
+    const Raw = ContextFold.of('raw', { state: S.Struct({ at: RawDate }) })
       .initial(() => ({ at: new Date(0) }))
       .on(UserPrompt, (state) => state);
 
@@ -189,7 +191,7 @@ describe('restoreFoldCheckpoint', () => {
   test('a state schema that does not transform restores the stored state itself', () => {
     const stored = Object.freeze(['a', 'b']);
 
-    const restored = Either.getOrThrow(restoreFoldCheckpoint(S.Array(S.String), event(stored)));
+    const restored = Result.getOrThrow(restoreFoldCheckpoint(S.Array(S.String), event(stored)));
 
     expect(restored).toEqual({ state: stored, through: 'c1' });
     expect(restored.state).toBe(stored);
@@ -198,10 +200,10 @@ describe('restoreFoldCheckpoint', () => {
   test('a transforming state schema decodes it; a state it rejects is a Left', () => {
     const schema = S.Struct({ n: S.NumberFromString });
 
-    expect(Either.getOrThrow(restoreFoldCheckpoint(schema, event({ n: '3' }))).state).toEqual({
+    expect(Result.getOrThrow(restoreFoldCheckpoint(schema, event({ n: '3' }))).state).toEqual({
       n: 3,
     });
-    expect(Either.isLeft(restoreFoldCheckpoint(schema, event({ n: 3 })))).toBe(true);
+    expect(Result.isFailure(restoreFoldCheckpoint(schema, event({ n: 3 })))).toBe(true);
   });
 });
 

@@ -1,4 +1,4 @@
-import { Either, type Schema as S } from 'effect';
+import { Result, type Schema as S } from 'effect';
 import type { EnvelopeLike } from '../agent-network/agent-network-event.js';
 import type { EventHistory } from '../agent-network/history.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
@@ -179,11 +179,14 @@ async function foldContext(
   const restore = (event: StoredEvent): RestoredCheckpoint | undefined => {
     const id = event.meta.eventId ?? event;
     if (decoded.has(id)) return decoded.get(id);
-    const result = restoreFoldCheckpoint(fold.stateSchema as S.Schema.AnyNoContext, event);
-    if (Either.isLeft(result)) {
-      onSkip?.({ fold: fold.name, reason: 'checkpoint', event, error: result.left });
+    const result = restoreFoldCheckpoint(
+      fold.stateSchema as S.ConstraintCodec<unknown, unknown>,
+      event,
+    );
+    if (Result.isFailure(result)) {
+      onSkip?.({ fold: fold.name, reason: 'checkpoint', event, error: result.failure });
     }
-    const checkpoint = Either.getOrUndefined(result);
+    const checkpoint = Result.getOrUndefined(result);
     decoded.set(id, checkpoint);
     return checkpoint;
   };

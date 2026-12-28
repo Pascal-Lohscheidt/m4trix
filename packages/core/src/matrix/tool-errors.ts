@@ -1,4 +1,4 @@
-import { ParseResult } from 'effect';
+import { type Schema as S, SchemaIssue } from 'effect';
 
 /** One schema violation, located by a path such as `user.id` or `tags[1]` (`''` is the root). */
 export type ToolIssue = { readonly path: string; readonly message: string };
@@ -108,11 +108,16 @@ export function describeCause(cause: unknown): string {
   }
 }
 
-/** Path-level issues of a schema decode failure. */
-export function toToolIssues(error: ParseResult.ParseError): ReadonlyArray<ToolIssue> {
-  return ParseResult.ArrayFormatter.formatErrorSync(error).map((issue) => ({
-    path: formatPath(issue.path),
-    message: issue.message,
+const formatIssues = SchemaIssue.makeFormatterStandardSchemaV1();
+
+/**
+ * Path-level issues of a schema decode failure. The messages say what was expected, never what was
+ * found: issues reach models and HTTP clients, and the value may be a secret.
+ */
+export function toToolIssues(error: S.SchemaError): ReadonlyArray<ToolIssue> {
+  return formatIssues(error.issue).issues.map(({ path = [], message }) => ({
+    path: formatPath(path as ReadonlyArray<PropertyKey>),
+    message,
   }));
 }
 

@@ -148,7 +148,7 @@ describe('EventPlane', () => {
         const plane = yield* createEventPlane({ network });
         const clientCh = requireChannel(network, 'client');
 
-        const waiter = yield* Effect.fork(
+        const waiter = yield* Effect.forkChild(
           plane.publishAndAwait(
             [clientCh],
             {
@@ -188,7 +188,7 @@ describe('EventPlane', () => {
         const plane = yield* createEventPlane({ network });
         const clientCh = requireChannel(network, 'client');
 
-        const waiter = yield* Effect.fork(
+        const waiter = yield* Effect.forkChild(
           plane.publishAndAwait(
             [clientCh],
             {
@@ -234,7 +234,7 @@ describe('EventPlane', () => {
         const plane = yield* createEventPlane({ network });
         const clientCh = requireChannel(network, 'client');
 
-        const waiter = yield* Effect.fork(
+        const waiter = yield* Effect.forkChild(
           plane.publishAndAwait(
             [clientCh],
             {
@@ -279,7 +279,7 @@ describe('EventPlane', () => {
         const plane = yield* createEventPlane({ network });
         const clientCh = requireChannel(network, 'client');
 
-        const first = yield* Effect.either(
+        const first = yield* Effect.result(
           plane.publishAndAwait(
             [clientCh],
             {
@@ -303,7 +303,7 @@ describe('EventPlane', () => {
 
       const result = await Effect.runPromise(program.pipe(Effect.scoped));
 
-      expect(result._tag).toBe('Left');
+      expect(result._tag).toBe('Failure');
       expect(matchSpy).not.toHaveBeenCalled();
     });
 
@@ -316,7 +316,7 @@ describe('EventPlane', () => {
         const plane = yield* createEventPlane({ network });
         const clientCh = requireChannel(network, 'client');
 
-        const waiterA = yield* Effect.fork(
+        const waiterA = yield* Effect.forkChild(
           plane.publishAndAwait(
             [clientCh],
             {
@@ -327,7 +327,7 @@ describe('EventPlane', () => {
             (reply) => reply.name === 'response' && reply.meta.correlationId === 'corr-a',
           ),
         );
-        const waiterB = yield* Effect.fork(
+        const waiterB = yield* Effect.forkChild(
           plane.publishAndAwait(
             [clientCh],
             {
@@ -576,7 +576,7 @@ describe('EventPlane', () => {
         const mainCh = requireMainChannel(network);
         const clientCh = requireChannel(network, 'client');
 
-        const runFiber = yield* Effect.fork(run(network, plane).pipe(Effect.scoped));
+        const runFiber = yield* Effect.forkChild(run(network, plane).pipe(Effect.scoped));
 
         yield* Effect.sleep('10 millis');
 
@@ -654,7 +654,7 @@ describe('EventPlane', () => {
         const mainCh = requireMainChannel(network);
         const workerCh = requireChannel(network, 'worker');
         const workerDequeue = yield* plane.subscribe(workerCh.name);
-        const runFiber = yield* Effect.fork(run(network, plane).pipe(Effect.scoped));
+        const runFiber = yield* Effect.forkChild(run(network, plane).pipe(Effect.scoped));
 
         yield* Effect.sleep('10 millis');
         yield* plane.publish(mainCh.name, {
@@ -717,7 +717,7 @@ describe('EventPlane', () => {
         const workerCh = requireChannel(network, 'worker');
         const clientCh = requireChannel(network, 'client');
         const workerDequeue = yield* plane.subscribe(workerCh.name);
-        const runFiber = yield* Effect.fork(run(network, plane).pipe(Effect.scoped));
+        const runFiber = yield* Effect.forkChild(run(network, plane).pipe(Effect.scoped));
 
         yield* Effect.sleep('10 millis');
         yield* plane.publish(mainCh.name, {

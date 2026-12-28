@@ -1,5 +1,6 @@
-import { Either, type ParseResult, Schema as S } from 'effect';
+import { Result, type Schema as S } from 'effect';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
+import { jsonCodecOf } from './json-codec.js';
 import { type ToolIssue, toToolIssues } from './tool-errors.js';
 
 /**
@@ -9,7 +10,7 @@ import { type ToolIssue, toToolIssues } from './tool-errors.js';
 export type ValidationIssue = ToolIssue;
 
 /** Path-level issues of a schema decode failure. */
-export const toValidationIssues = (error: ParseResult.ParseError): ReadonlyArray<ValidationIssue> =>
+export const toValidationIssues = (error: S.SchemaError): ReadonlyArray<ValidationIssue> =>
   toToolIssues(error);
 
 function formatIssueList(issues: ReadonlyArray<ValidationIssue>): string {
@@ -33,21 +34,19 @@ export class AgentParamsError extends Error {
 /**
  * Checks `value` against `schema`. A value that already is exactly of the schema's type (e.g.
  * from `event.make()`) passes as is, by reference; anything else is decoded from the schema's
- * encoded form, so transformations apply and excess properties are dropped. A value of the
- * schema's type that only carries excess properties is accepted without them. On failure, `Left`
- * holds the issues of the decode attempt.
+ * JSON form, so transformations apply and excess properties are dropped. A value of the
+ * schema's type that only carries excess properties is accepted without them. A failure holds
+ * the issues of the decode attempt.
  */
-export function decodeOrAccept<A, I, R>(
-  schema: S.Schema<A, I, R>,
+export function decodeOrAccept<Schema extends S.Constraint>(
+  schema: Schema,
   value: unknown,
-): Either.Either<A, ReadonlyArray<ValidationIssue>> {
-  const typed = schema as S.Schema<A, I, never>;
-  if (S.is(typed, { onExcessProperty: 'error' })(value)) return Either.right(value);
-  const decoded = S.decodeUnknownEither(typed, { errors: 'all' })(value);
-  if (Either.isRight(decoded)) return Either.right(decoded.right);
-  const valid = S.validateEither(typed)(value);
-  if (Either.isRight(valid)) return Either.right(valid.right);
-  return Either.left(toValidationIssues(decoded.left));
+): Result.Result<Schema['Type'], ReadonlyArray<ValidationIssue>> {
+  const codec = jsonCodecOf(schema);
+  if (codec.isExact(value)) return Result.succeed(value);
+  const decoded = codec.decode(value, { errors: 'all' });
+  if (Result.isSuccess(decoded)) return Result.succeed(decoded.success);
+  return Result.mapError(codec.validate(value), () => toValidationIssues(decoded.failure));
 }
 
 /**
@@ -142,7 +141,8 @@ function emitErrorMessage(options: EmitValidationErrorOptions): string {
           'stored as JSON, encoded with their schema)'
         );
       }
-      // Paths only: issue messages quote the offending values, which must not reach clients.
+      // Paths only: the message of a schema's own filter may quote the value, which must not reach
+      // clients.
       const paths = [
         ...new Set((options.issues ?? []).map((i) => (i.path === '' ? '(root)' : i.path))),
       ];
@@ -155,7 +155,7 @@ function emitErrorMessage(options: EmitValidationErrorOptions): string {
 
 /* ─── Emit guards ─── */
 
-type EventDef = AgentNetworkEventDef<string, S.Schema.Any>;
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
 /** Who emits: an agent, a tool, or a tool bound to an agent. */
 export type EmitSource = { readonly agentId?: string; readonly toolName?: string };
@@ -193,15 +193,15 @@ export function validateEmit(
     });
   }
   const decoded = decodeOrAccept(def.payload, candidate.payload);
-  if (Either.isLeft(decoded)) {
+  if (Result.isFailure(decoded)) {
     throw new EmitValidationError({
       eventName,
       ...source,
       reason: 'invalid-payload',
-      issues: decoded.left,
+      issues: decoded.failure,
     });
   }
-  return { name: def.name, payload: decoded.right };
+  return { name: def.name, payload: decoded.success };
 }
 
 /** Runs `fn`; an `EmitValidationError` it throws is attributed to the source and reported. */

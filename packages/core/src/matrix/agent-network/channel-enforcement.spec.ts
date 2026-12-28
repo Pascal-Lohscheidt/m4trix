@@ -1,4 +1,4 @@
-import { Chunk, Effect, Queue, Schema as S } from 'effect';
+import { Effect, Queue, Schema as S } from 'effect';
 import { describe, expect, test, vi } from 'vitest';
 import { AgentFactory } from '../agent-factory.js';
 import { ChannelName } from '../identifiers/channel-name.js';
@@ -18,8 +18,7 @@ const main = ChannelName('main');
 const client = ChannelName('client');
 const meta = { runId: 'run-1', contextId: 'ctx-1' };
 
-const drain = (queue: Queue.Dequeue<Envelope>) =>
-  Effect.map(Queue.takeAll(queue), (chunk) => [...Chunk.toReadonlyArray(chunk)]);
+const drain = (queue: Queue.Dequeue<Envelope>) => Queue.clear(queue);
 
 const quietLogger = () => ({ warn: vi.fn<(message: string, data?: unknown) => void>() });
 

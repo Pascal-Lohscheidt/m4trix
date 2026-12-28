@@ -20,19 +20,19 @@ import { noopRunTraceScope, type RunTraceScope } from './tracing/network-tracer.
 import type { UsageReport, UsageReporter } from './usage.js';
 import { type EmitValidationError, guardEmit, guardEmitAndAwait } from './validation.js';
 
-type EventDef = AgentNetworkEventDef<string, S.Schema.Any>;
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
 export type EmitAndAwaitFn<TEvent = never> = (
   event: TEvent,
   match: (reply: Envelope) => boolean,
-  options?: { timeout?: Duration.DurationInput },
+  options?: { timeout?: Duration.Input },
 ) => Promise<Envelope>;
 
 type LogicFn<
   TParams,
   TTriggerEvent,
   TEmitEvent,
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any>,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
   TTools extends AnyToolDefinition,
   TFolds extends AnyContextFold = never,
 > = (
@@ -44,7 +44,7 @@ type LogicFn<
      * A durable event is stored encoded with that schema, as JSON, captured at the call (changing
      * the payload afterwards changes nothing stored). Throws `EmitValidationError` for an
      * undeclared event, an invalid payload (also one that does not encode to JSON, e.g. a `Date`
-     * under `S.DateFromSelf`) or an event none of its channels accepts; the invocation then fails
+     * under `S.instanceOf(Date)`) or an event none of its channels accepts; the invocation then fails
      * even if the error is caught.
      */
     emit: (event: TEmitEvent) => void;
@@ -121,7 +121,7 @@ export class Agent<
   TParams,
   TTriggerEvent = never,
   TEmitEvent = never,
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
   TTools extends AnyToolDefinition = never,
   TFolds extends AnyContextFold = never,
 > {
@@ -130,7 +130,7 @@ export class Agent<
   #id: string;
   #name: string | undefined;
   #listensTo: readonly string[];
-  #dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>;
+  #dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
   #tools: ReadonlyArray<TTools>;
   #concurrency: number;
   #transientEvents: readonly string[];
@@ -155,7 +155,7 @@ export class Agent<
     logic: LogicFn<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>,
     params: TParams,
     listensTo?: readonly string[],
-    dependencyLayers?: ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>,
+    dependencyLayers?: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>,
     tools?: ReadonlyArray<TTools>,
     runtimeOptions?: AgentRuntimeOptions,
   ) {
@@ -214,7 +214,7 @@ export class Agent<
     return this.#listensTo;
   }
 
-  getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>> {
+  getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>> {
     return this.#dependencyLayers;
   }
 

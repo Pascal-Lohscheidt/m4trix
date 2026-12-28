@@ -1,7 +1,8 @@
-import { Either, type ParseResult, Schema as S } from 'effect';
+import { Result, Schema as S } from 'effect';
 import type { EnvelopeLike, EventMeta } from '../agent-network/agent-network-event.js';
 import { RESERVED_EVENT_PREFIX } from '../agent-network/run-lifecycle.js';
-import { decodeStoredPayload, storedFormOf } from '../agent-network/stored-payload.js';
+import { storedFormOf } from '../agent-network/stored-payload.js';
+import { decodeJson, jsonCodecOf } from '../json-codec.js';
 import type { AnyContextFold } from './context-fold.js';
 
 /**
@@ -65,16 +66,16 @@ export type RestoredCheckpoint = {
 
 /**
  * @internal Decodes the checkpoint `event` with the fold's `stateSchema`: its state and `through`,
- * or the `ParseError` of a payload that is not a checkpoint's or a state the schema rejects. A
+ * or the `SchemaError` of a payload that is not a checkpoint's or a state the schema rejects. A
  * state schema that does not transform restores the stored state itself (it is frozen; see
- * `decodeStoredPayload`), so restoring a large checkpoint copies nothing.
+ * `decodeJson`), so restoring a large checkpoint copies nothing.
  */
 export function restoreFoldCheckpoint(
-  stateSchema: S.Schema.AnyNoContext,
+  stateSchema: S.ConstraintCodec<unknown, unknown>,
   event: EnvelopeLike,
-): Either.Either<RestoredCheckpoint, ParseResult.ParseError> {
-  return Either.flatMap(S.decodeUnknownEither(StoredPayload)(event.payload), ({ through, state }) =>
-    Either.map(decodeStoredPayload(stateSchema, state), (decoded) => ({
+): Result.Result<RestoredCheckpoint, S.SchemaError> {
+  return Result.flatMap(S.decodeUnknownResult(StoredPayload)(event.payload), ({ through, state }) =>
+    Result.map(decodeJson(stateSchema, state), (decoded) => ({
       state: decoded,
       through: through ?? undefined,
     })),
@@ -101,7 +102,7 @@ export type FoldCompactionErrorReason = 'invalid-state' | 'unsupported';
 
 /**
  * `folds.<name>.compact()` rejected before publishing anything: see `reason`. For
- * `'invalid-state'`, `cause` is the schema's `ParseError` (its message lists the issues).
+ * `'invalid-state'`, `cause` is the schema's `SchemaError` (its message lists the issues).
  */
 export class FoldCompactionError extends Error {
   /** Discriminant for `catch` / Effect error handling. */
@@ -110,7 +111,7 @@ export class FoldCompactionError extends Error {
   readonly foldName: string;
   /** Why it rejected (see `FoldCompactionErrorReason`). */
   readonly reason: FoldCompactionErrorReason;
-  /** The `ParseError` of an `'invalid-state'`. */
+  /** The `SchemaError` of an `'invalid-state'`. */
   readonly cause: unknown;
 
   constructor(
@@ -133,7 +134,7 @@ export class FoldCompactionError extends Error {
  */
 export function assertCompactable(fold: AnyContextFold): asserts fold is AnyContextFold & {
   readonly checkpointEventName: string;
-  readonly stateSchema: S.Schema.AnyNoContext;
+  readonly stateSchema: S.ConstraintCodec<unknown, unknown>;
 } {
   if (fold.checkpointEventName !== undefined) return;
   throw new FoldCompactionError(
@@ -150,29 +151,29 @@ export function assertCompactable(fold: AnyContextFold): asserts fold is AnyCont
  * know is an error, not dropped, so the stored checkpoint holds exactly the state), as the
  * deep-frozen JSON copy the store gets (see `toStoredJson`): the runtime stores it as it is,
  * without encoding it again. Throws `FoldCompactionError` (`'invalid-state'`), also for a state
- * schema whose encoded form is not JSON (e.g. `S.DateFromSelf`; `S.Date` encodes to a string).
+ * JSON cannot hold (e.g. a `Map` under `S.Unknown`, or an instance under `S.instanceOf(...)`).
  */
 export function encodeFoldCheckpointState(
-  fold: AnyContextFold & { readonly stateSchema: S.Schema.AnyNoContext },
+  fold: AnyContextFold & { readonly stateSchema: S.ConstraintCodec<unknown, unknown> },
   state: unknown,
 ): unknown {
-  const encoded = S.encodeUnknownEither(fold.stateSchema)(state, { onExcessProperty: 'error' });
-  if (Either.isLeft(encoded)) {
+  const encoded = jsonCodecOf(fold.stateSchema).encode(state, { onExcessProperty: 'error' });
+  if (Result.isFailure(encoded)) {
     throw new FoldCompactionError(
       fold.name,
       'invalid-state',
       `folds.${fold.name}.compact(): the new state does not match the fold's state schema: ` +
-        encoded.left.message,
-      encoded.left,
+        encoded.failure.message,
+      encoded.failure,
     );
   }
-  const stored = storedFormOf(fold.stateSchema, encoded.right);
-  if (Either.isRight(stored)) return stored.right;
+  const stored = storedFormOf(fold.stateSchema, encoded.success);
+  if (Result.isSuccess(stored)) return stored.success;
   throw new FoldCompactionError(
     fold.name,
     'invalid-state',
     `folds.${fold.name}.compact(): the new state does not encode to JSON with the fold's ` +
-      `state schema (checkpoints are stored as JSON): ${stored.left.message}`,
-    stored.left,
+      `state schema (checkpoints are stored as JSON): ${stored.failure.message}`,
+    stored.failure,
   );
 }

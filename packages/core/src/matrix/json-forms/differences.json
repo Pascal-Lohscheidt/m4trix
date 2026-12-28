@@ -1,0 +1,750 @@
+[
+  {
+    "reason": "A field that may be absent takes `null` for absent: models and clients send it for optional fields.",
+    "now": {
+      "requests.json": {
+        "optional: null": {
+          ".status": "(nothing)",
+          ".body": "(nothing)",
+          ".seen": {
+            "b": 1
+          }
+        },
+        "optional beside a date: null": {
+          ".status": "(nothing)",
+          ".body": "(nothing)",
+          ".seen": {
+            "at": {
+              "$date": "2026-01-02T03:04:05.006Z"
+            }
+          }
+        },
+        "optional, exact: null": {
+          ".status": "(nothing)",
+          ".body": "(nothing)",
+          ".seen": {}
+        },
+        "optional with a default: null": {
+          ".status": "(nothing)",
+          ".body": "(nothing)",
+          ".seen": {
+            "a": 3
+          }
+        },
+        "optional as an option: null": {
+          ".status": "(nothing)",
+          ".body": "(nothing)",
+          ".seen": {
+            "a": {
+              "$option": []
+            }
+          }
+        },
+        "undefined or: nulls": {
+          ".status": "(nothing)",
+          ".body": "(nothing)",
+          ".seen": {
+            "a": {
+              "$undefined": true
+            },
+            "b": null
+          }
+        }
+      },
+      "tools.json": {
+        "optional: called with nulls": {
+          ".error": "(nothing)",
+          ".seen": {
+            "d": 5,
+            "e": {}
+          }
+        },
+        "transforming: called with nulls": {
+          ".error": "(nothing)",
+          ".seen": {
+            "at": {
+              "$date": "2026-01-02T03:04:05.006Z"
+            },
+            "n": 2,
+            "trimmed": "x",
+            "big": {
+              "$bigint": "12"
+            },
+            "note": {
+              "$option": []
+            }
+          }
+        },
+        "recursive: called with nulls": {
+          ".error": "(nothing)",
+          ".seen": {
+            "root": {
+              "name": "a"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "reason": "`NaN` and the infinities have a JSON form for `S.Number`: \"NaN\", \"Infinity\", \"-Infinity\". 0.18 refused to store them.",
+    "now": {
+      "payloads.json": {
+        "plain struct: NaN": {
+          ".error": "(nothing)",
+          ".stored": {
+            "name": "subject",
+            "meta": {
+              "runId": "run-1",
+              "contextId": "ctx",
+              "causationId": "uuid-1",
+              "depth": 1,
+              "eventId": "uuid-2",
+              "ts": 0
+            },
+            "payload": {
+              "text": "",
+              "n": "NaN",
+              "flag": false,
+              "nothing": null,
+              "nested": {
+                "list": []
+              }
+            },
+            "channels": [
+              "client"
+            ]
+          },
+          ".frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"text\":\"\",\"n\":\"NaN\",\"flag\":false,\"nothing\":null,\"nested\":{\"list\":[]}}}\n\n",
+          ".read": {
+            "text": "",
+            "n": {
+              "$number": "NaN"
+            },
+            "flag": false,
+            "nothing": null,
+            "nested": {
+              "list": []
+            }
+          }
+        },
+        "plain struct: Infinity": {
+          ".error": "(nothing)",
+          ".stored": {
+            "name": "subject",
+            "meta": {
+              "runId": "run-1",
+              "contextId": "ctx",
+              "causationId": "uuid-1",
+              "depth": 1,
+              "eventId": "uuid-2",
+              "ts": 0
+            },
+            "payload": {
+              "text": "",
+              "n": 1,
+              "flag": false,
+              "nothing": null,
+              "nested": {
+                "list": [
+                  1,
+                  "Infinity"
+                ]
+              }
+            },
+            "channels": [
+              "client"
+            ]
+          },
+          ".frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"text\":\"\",\"n\":1,\"flag\":false,\"nothing\":null,\"nested\":{\"list\":[1,\"Infinity\"]}}}\n\n",
+          ".read": {
+            "text": "",
+            "n": 1,
+            "flag": false,
+            "nothing": null,
+            "nested": {
+              "list": [
+                1,
+                {
+                  "$number": "Infinity"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "requests.json": {
+        "plain struct: NaN as a string": {
+          ".status": "(nothing)",
+          ".body": "(nothing)",
+          ".seen": {
+            "text": "",
+            "n": {
+              "$number": "NaN"
+            },
+            "flag": true,
+            "nothing": null,
+            "nested": {
+              "list": []
+            }
+          }
+        }
+      },
+      "tools.json": {
+        "plain struct: called with NaN as a string": {
+          ".error": "(nothing)",
+          ".seen": {
+            "query": "x",
+            "limit": {
+              "$number": "NaN"
+            },
+            "exact": true
+          }
+        }
+      }
+    }
+  },
+  {
+    "reason": "`S.Date` and `S.ReadonlyMap` have a JSON form now (their 0.18 counterparts, `S.DateFromSelf` and `S.MapFromSelf`, had none), so their values are stored.",
+    "now": {
+      "payloads.json": {
+        "typed instances: date": {
+          ".error": "(nothing)",
+          ".stored": {
+            "name": "subject",
+            "meta": {
+              "runId": "run-1",
+              "contextId": "ctx",
+              "causationId": "uuid-1",
+              "depth": 1,
+              "eventId": "uuid-2",
+              "ts": 0
+            },
+            "payload": {
+              "v": "2026-01-02T03:04:05.006Z"
+            },
+            "channels": [
+              "client"
+            ]
+          },
+          ".frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":\"2026-01-02T03:04:05.006Z\"}}\n\n",
+          ".read": {
+            "v": {
+              "$date": "2026-01-02T03:04:05.006Z"
+            }
+          }
+        },
+        "map instance: value": {
+          ".error": "(nothing)",
+          ".stored": {
+            "name": "subject",
+            "meta": {
+              "runId": "run-1",
+              "contextId": "ctx",
+              "causationId": "uuid-1",
+              "depth": 1,
+              "eventId": "uuid-2",
+              "ts": 0
+            },
+            "payload": {
+              "v": [
+                [
+                  "a",
+                  1
+                ]
+              ]
+            },
+            "channels": [
+              "client"
+            ]
+          },
+          ".frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":[[\"a\",1]]}}\n\n",
+          ".read": {
+            "v": {
+              "$map": [
+                [
+                  "a",
+                  1
+                ]
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "reason": "`S.NumberFromString` of Effect 4 decodes a text that is no number to `NaN` instead of refusing it (so an issue about one is gone); `S.FiniteFromString` refuses it.",
+    "now": {
+      "requests.json": {
+        "number from string: wrong": {
+          ".status": "(nothing)",
+          ".body": "(nothing)",
+          ".seen": {
+            "n": {
+              "$number": "NaN"
+            }
+          }
+        },
+        "class: wrong": {
+          ".body.issues": [
+            {
+              "path": "money.currency",
+              "message": "Missing key"
+            }
+          ]
+        }
+      },
+      "tools.json": {
+        "transforming: called with wrong": {
+          ".error.message": "Invalid input for tool \"subject\":\n- at: Expected a valid Date\n- until: Expected a valid Date\n- trimmed: Expected string\n- big: Expected a string representing a bigint\n- note: Expected { readonly \"_tag\": \"Some\", ... } | { readonly \"_tag\": \"None\", ... }",
+          ".error.issues": [
+            {
+              "path": "at",
+              "message": "Expected a valid Date"
+            },
+            {
+              "path": "until",
+              "message": "Expected a valid Date"
+            },
+            {
+              "path": "trimmed",
+              "message": "Expected string"
+            },
+            {
+              "path": "big",
+              "message": "Expected a string representing a bigint"
+            },
+            {
+              "path": "note",
+              "message": "Expected { readonly \"_tag\": \"Some\", ... } | { readonly \"_tag\": \"None\", ... }"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "reason": "`Either` is `Result` in Effect 4, with names of its own. What 0.18 stored is still read (see `FROM_0_18`).",
+    "now": {
+      "payloads.json": {
+        "either: right": {
+          ".stored.payload.v._tag": "Success",
+          ".stored.payload.v.right": "(nothing)",
+          ".stored.payload.v.success": "2026-01-02T03:04:05.006Z",
+          ".frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":{\"_tag\":\"Success\",\"success\":\"2026-01-02T03:04:05.006Z\"}}}\n\n"
+        },
+        "either: left": {
+          ".stored.payload.v._tag": "Failure",
+          ".stored.payload.v.left": "(nothing)",
+          ".stored.payload.v.failure": "no",
+          ".frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":{\"_tag\":\"Failure\",\"failure\":\"no\"}}}\n\n"
+        }
+      }
+    }
+  },
+  {
+    "reason": "Bytes are base64 and the amount of a duration is its `value` in Effect 4. What 0.18 stored is still read (see `FROM_0_18`).",
+    "now": {
+      "payloads.json": {
+        "bytes, urls, durations: value": {
+          ".stored.payload.bytes": "AQL/",
+          ".stored.payload.duration.millis": "(nothing)",
+          ".stored.payload.duration.value": 90000,
+          ".frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"bytes\":\"AQL/\",\"base64\":\"AQL/\",\"url\":\"https://example.com/a?b=c\",\"duration\":{\"_tag\":\"Millis\",\"value\":90000},\"millis\":90000,\"utc\":\"2026-01-02T03:04:05.006Z\",\"decimal\":\"1.5\"}}\n\n"
+        }
+      }
+    }
+  },
+  {
+    "reason": "A tagged class of Effect 4 has its tag first: the same JSON, its keys in another order.",
+    "now": {
+      "payloads.json": {
+        "class: value": {
+          ".frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"money\":{\"cents\":\"5\",\"currency\":\"EUR\"},\"receipt\":{\"_tag\":\"Receipt\",\"total\":{\"cents\":\"6\",\"currency\":\"USD\"},\"paidAt\":\"2026-01-02T03:04:05.006Z\"}}}\n\n"
+        },
+        "class: an absent field": {
+          ".frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"money\":{\"cents\":\"5\",\"currency\":\"EUR\"},\"receipt\":{\"_tag\":\"Receipt\",\"total\":{\"cents\":\"6\",\"currency\":\"USD\"}}}}\n\n"
+        }
+      }
+    }
+  },
+  {
+    "reason": "A tool may return the decoded value of its output schema too, as its types say; 0.18 took the encoded one only.",
+    "now": {
+      "tool-outputs.json": {
+        "transforming: decoded": {
+          ".error": "(nothing)",
+          ".output": {
+            "at": {
+              "$date": "2026-01-02T03:04:05.006Z"
+            },
+            "n": 2
+          }
+        },
+        "class: decoded": {
+          ".error": "(nothing)",
+          ".output": {
+            "$class": "Money",
+            "cents": 5,
+            "currency": "EUR"
+          }
+        }
+      }
+    }
+  },
+  {
+    "reason": "Effect 4 says what it expected and never quotes the value it got (which may be a secret); a union is one issue, no longer one per member; an unknown tag is reported at the tagged value; every check that fails is listed, not the first one only.",
+    "now": {
+      "requests.json": {
+        "plain struct: every field wrong": {
+          ".body.issues[0].message": "Expected string",
+          ".body.issues[1].message": "Expected number",
+          ".body.issues[2].message": "Expected boolean",
+          ".body.issues[3].message": "Expected null",
+          ".body.issues[4].message": "Expected number"
+        },
+        "plain struct: fields missing": {
+          ".body.issues[0].message": "Missing key",
+          ".body.issues[1].message": "Missing key",
+          ".body.issues[2].message": "Missing key",
+          ".body.issues[3].message": "Missing key"
+        },
+        "plain struct: not an object": {
+          ".body.issues[0].message": "Expected object"
+        },
+        "plain struct: null": {
+          ".body.issues[0].message": "Expected object"
+        },
+        "plain struct: array": {
+          ".body.issues[0].message": "Expected object"
+        },
+        "null or: absent": {
+          ".body.issues[0].message": "Missing key",
+          ".body.issues[1].message": "Missing key"
+        },
+        "literal union: not one": {
+          ".body.issues": [
+            {
+              "path": "v",
+              "message": "Expected \"a\" | \"b\" | 1 | true"
+            }
+          ]
+        },
+        "literal union: absent": {
+          ".body.issues[0].message": "Missing key"
+        },
+        "enum: not one": {
+          ".body.issues[0].message": "Expected \"small\" | \"large\""
+        },
+        "tagged union: unknown tag": {
+          ".body.issues[0].path": "parts[0]",
+          ".body.issues[0].message": "Expected { readonly \"_tag\": \"text\", ... } | { readonly \"_tag\": \"image\", ... } | { readonly \"_tag\": \"call\", ... }"
+        },
+        "tagged union: wrong field": {
+          ".body.issues[0].message": "Expected string"
+        },
+        "record: wrong value": {
+          ".body.issues[0].message": "Expected number",
+          ".body.issues[1].message": "Expected a valid Date"
+        },
+        "array and tuple: wrong": {
+          ".body.issues[0].message": "Expected object",
+          ".body.issues[1].message": "Missing key",
+          ".body.issues[2].message": "Missing key",
+          ".body.issues[3].message": "Missing key",
+          ".body.issues[4].message": "Expected no excess property"
+        },
+        "date: wrong": {
+          ".body.issues[0].message": "Expected a valid Date"
+        },
+        "option: wrong": {
+          ".body.issues[0].message": "Expected { readonly \"_tag\": \"Some\", ... } | { readonly \"_tag\": \"None\", ... }",
+          ".body.issues[1].message": "Expected { readonly \"_tag\": \"Some\", ... } | { readonly \"_tag\": \"None\", ... }"
+        },
+        "recursive: wrong": {
+          ".body.issues": [
+            {
+              "path": "topic.parts[0].since",
+              "message": "Expected string"
+            },
+            {
+              "path": "tree.parts[0].name",
+              "message": "Missing key"
+            }
+          ]
+        },
+        "object: wrong": {
+          ".body.issues[0].message": "Expected object | array | function"
+        },
+        "filters: wrong": {
+          ".body.issues": [
+            {
+              "path": "n",
+              "message": "Expected a value between 1 and 10"
+            },
+            {
+              "path": "text",
+              "message": "Expected a value with a length of at least 2"
+            },
+            {
+              "path": "text",
+              "message": "Expected a string matching the RegExp ^[a-z]+$"
+            },
+            {
+              "path": "id",
+              "message": "Expected a UUID"
+            },
+            {
+              "path": "name",
+              "message": "Expected a value with a length of at least 1"
+            },
+            {
+              "path": "even",
+              "message": "must be even"
+            }
+          ]
+        },
+        "filters: more wrong": {
+          ".body.issues[0].message": "Expected an integer",
+          ".body.issues[1].message": "Expected a value with a length of at most 4",
+          ".body.issues[2].message": "Expected string",
+          ".body.issues[3].message": "Expected number"
+        },
+        "strings: wrong": {
+          ".body.issues": [
+            {
+              "path": "trimmed",
+              "message": "Expected string"
+            },
+            {
+              "path": "base64",
+              "message": "Expected a valid Base64 string"
+            },
+            {
+              "path": "flag",
+              "message": "Expected \"true\" | \"false\""
+            }
+          ]
+        },
+        "JSON in a string: wrong": {
+          ".body.issues[0].message": "Expected a valid JSON string"
+        },
+        "bigint: wrong": {
+          ".body.issues[0].message": "Expected a string representing a bigint"
+        },
+        "redacted, transient: too short": {
+          ".body.issues[0].message": "Expected a value with a length of at least 12"
+        },
+        "redacted, transient: wrong type": {
+          ".body.issues[0].message": "Expected string"
+        },
+        "redacted, transient: another field": {
+          ".body.issues[0].message": "Expected a valid Date"
+        }
+      },
+      "tools.json": {
+        "plain struct: called with wrong": {
+          ".error.message": "Invalid input for tool \"subject\":\n- query: Expected string\n- limit: Expected number\n- exact: Missing key",
+          ".error.issues[0].message": "Expected string",
+          ".error.issues[1].message": "Expected number",
+          ".error.issues[2].message": "Missing key"
+        },
+        "plain struct: called with not an object": {
+          ".error.message": "Invalid input for tool \"subject\":\n- (root): Expected object",
+          ".error.issues[0].message": "Expected object"
+        },
+        "optional: called with wrong": {
+          ".error.message": "Invalid input for tool \"subject\":\n- a: Expected string | undefined\n- e.f: Expected boolean | undefined",
+          ".error.issues": [
+            {
+              "path": "a",
+              "message": "Expected string | undefined"
+            },
+            {
+              "path": "e.f",
+              "message": "Expected boolean | undefined"
+            }
+          ]
+        },
+        "null or: called with absent": {
+          ".error.message": "Invalid input for tool \"subject\":\n- a: Missing key",
+          ".error.issues[0].message": "Missing key"
+        },
+        "literals: called with wrong": {
+          ".error.message": "Invalid input for tool \"subject\":\n- one: Expected \"only\"\n- unit: Expected \"c\" | \"f\"\n- level: Expected 1 | 2\n- mixed: Expected \"a\" | 1 | true\n- size: Expected \"small\" | \"large\"",
+          ".error.issues": [
+            {
+              "path": "one",
+              "message": "Expected \"only\""
+            },
+            {
+              "path": "unit",
+              "message": "Expected \"c\" | \"f\""
+            },
+            {
+              "path": "level",
+              "message": "Expected 1 | 2"
+            },
+            {
+              "path": "mixed",
+              "message": "Expected \"a\" | 1 | true"
+            },
+            {
+              "path": "size",
+              "message": "Expected \"small\" | \"large\""
+            }
+          ]
+        },
+        "tagged union: called with wrong": {
+          ".error.message": "Invalid input for tool \"subject\":\n- part: Expected { readonly \"_tag\": \"text\", ... } | { readonly \"_tag\": \"image\", ... } | { readonly \"_tag\": \"call\", ... }",
+          ".error.issues[0].path": "part",
+          ".error.issues[0].message": "Expected { readonly \"_tag\": \"text\", ... } | { readonly \"_tag\": \"image\", ... } | { readonly \"_tag\": \"call\", ... }"
+        },
+        "record, array, tuple: called with wrong": {
+          ".error.message": "Invalid input for tool \"subject\":\n- counts.a: Expected number\n- list: Expected a value with a length of at least 1\n- some[0]: Missing key\n- pair[1]: Missing key\n- rest[0]: Expected string",
+          ".error.issues[0].message": "Expected number",
+          ".error.issues[1].message": "Expected a value with a length of at least 1",
+          ".error.issues[2].message": "Missing key",
+          ".error.issues[3].message": "Missing key",
+          ".error.issues[4].message": "Expected string"
+        },
+        "filters: called with wrong": {
+          ".error.message": "Invalid input for tool \"subject\":\n- int: Expected an integer\n- port: Expected a value between 1 and 65535\n- positive: Expected a value greater than 0\n- code: Expected a value with a length of at least 2\n- slug: Expected a string matching the RegExp ^[a-z-]+$\n- id: Expected a UUID\n- text: Expected a value with a length of at least 1\n- even: must be even",
+          ".error.issues[0].message": "Expected an integer",
+          ".error.issues[1].message": "Expected a value between 1 and 65535",
+          ".error.issues[2].message": "Expected a value greater than 0",
+          ".error.issues[3].message": "Expected a value with a length of at least 2",
+          ".error.issues[4].message": "Expected a string matching the RegExp ^[a-z-]+$",
+          ".error.issues[5].message": "Expected a UUID",
+          ".error.issues[6].message": "Expected a value with a length of at least 1"
+        },
+        "transforming: called with a number": {
+          ".error.message": "Invalid input for tool \"subject\":\n- n: Expected string\n- big: Expected string",
+          ".error.issues[0].message": "Expected string",
+          ".error.issues[1].message": "Expected string"
+        },
+        "class: called with wrong": {
+          ".error.message": "Invalid input for tool \"subject\":\n- money.cents: Expected string\n- money.currency: Missing key",
+          ".error.issues[0].message": "Expected string",
+          ".error.issues[1].message": "Missing key"
+        },
+        "recursive: called with wrong": {
+          ".error.message": "Invalid input for tool \"subject\":\n- root.folders[0].name: Missing key",
+          ".error.issues": [
+            {
+              "path": "root.folders[0].name",
+              "message": "Missing key"
+            }
+          ]
+        }
+      },
+      "tool-outputs.json": {
+        "plain struct: wrong": {
+          ".error": "Tool \"subject\" returned output that does not match its output schema:\n- a: Expected string"
+        }
+      }
+    }
+  },
+  {
+    "reason": "JSON Schema by Effect 4: other words for what a text stands for, no titles and descriptions made up for checks and types (their keywords say it), stricter patterns where the check is (UUID), a pattern for bigints, the members of `S.Option` and of `S.ObjectKeyword` in another order. A description of the app's own is always kept: that of a date was not in 0.18.",
+    "now": {
+      "tools.json": {
+        "tagged union: schema": {
+          ".parameters.properties.part.anyOf[1].properties.takenAt.description": "a string that will be decoded as a Date",
+          ".parameters.properties.part.anyOf[2].properties.args.title": "(nothing)"
+        },
+        "record, array, tuple: schema": {
+          ".parameters.properties.list.description": "(nothing)",
+          ".parameters.properties.list.title": "(nothing)"
+        },
+        "filters: schema": {
+          ".parameters.properties.int.description": "(nothing)",
+          ".parameters.properties.int.title": "(nothing)",
+          ".parameters.properties.port.description": "(nothing)",
+          ".parameters.properties.port.title": "(nothing)",
+          ".parameters.properties.positive.description": "(nothing)",
+          ".parameters.properties.positive.title": "(nothing)",
+          ".parameters.properties.code.description": "(nothing)",
+          ".parameters.properties.code.title": "(nothing)",
+          ".parameters.properties.slug.description": "(nothing)",
+          ".parameters.properties.id.description": "(nothing)",
+          ".parameters.properties.id.pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+          ".parameters.properties.text.description": "(nothing)",
+          ".parameters.properties.text.title": "(nothing)"
+        },
+        "transforming: schema": {
+          ".parameters.properties.at.description": "When",
+          ".parameters.properties.until.description": "a string that will be decoded as a Date",
+          ".parameters.properties.n.description": "a string that will be decoded as a number",
+          ".parameters.properties.trimmed.description": "a string that will be decoded as a trimmed string",
+          ".parameters.properties.big.description": "(nothing)",
+          ".parameters.properties.big.pattern": "^-?\\d+$",
+          ".parameters.properties.note.anyOf[0].required": [
+            "_tag",
+            "value"
+          ],
+          ".parameters.properties.note.anyOf[0].properties._tag.enum[0]": "Some",
+          ".parameters.properties.note.anyOf[0].properties.value": {
+            "type": "string"
+          },
+          ".parameters.properties.note.anyOf[0].description": "(nothing)",
+          ".parameters.properties.note.anyOf[1].required": [
+            "_tag"
+          ],
+          ".parameters.properties.note.anyOf[1].properties._tag.enum[0]": "None",
+          ".parameters.properties.note.anyOf[1].properties.value": "(nothing)",
+          ".parameters.properties.note.anyOf[1].description": "(nothing)",
+          ".parameters.properties.note.description": "(nothing)"
+        },
+        "class: schema": {
+          ".parameters.properties.money.properties.cents.description": "a string that will be decoded as a number"
+        },
+        "class as input: schema": {
+          ".parameters.properties.cents.description": "a string that will be decoded as a number"
+        },
+        "open: schema": {
+          ".parameters.properties.any.title": "(nothing)",
+          ".parameters.properties.unknown.title": "(nothing)",
+          ".parameters.properties.object.anyOf[0].type": "array",
+          ".parameters.properties.object.anyOf[1].type": "object",
+          ".parameters.properties.object.anyOf[1].required": [],
+          ".parameters.properties.object.anyOf[1].properties": {},
+          ".parameters.properties.object.anyOf[1].additionalProperties": {},
+          ".parameters.properties.object.description": "(nothing)",
+          ".parameters.properties.object.title": "(nothing)",
+          ".parameters.properties.open.additionalProperties.title": "(nothing)"
+        }
+      }
+    }
+  },
+  {
+    "reason": "JSON Schema 2020-12 says a tuple with `prefixItems`; the form 0.18 sent is not valid there, and Anthropic takes that draft only.",
+    "now": {
+      "tools.json": {
+        "record, array, tuple: schema": {
+          ".parameters.properties.pair.items": "(nothing)",
+          ".parameters.properties.pair.additionalItems": "(nothing)",
+          ".parameters.properties.pair.prefixItems": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          ".parameters.properties.pair.maxItems": 2,
+          ".parameters.properties.rest.items": {
+            "type": "number"
+          },
+          ".parameters.properties.rest.additionalItems": "(nothing)",
+          ".parameters.properties.rest.prefixItems": [
+            {
+              "type": "string"
+            }
+          ]
+        }
+      }
+    }
+  }
+]

@@ -41,7 +41,7 @@ import type {
  * `maxCostUsd`) apply to each exposed run and override the network's, also on a shared `plane`.
  */
 export type SseProxyConsumerOptions<
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
 > = {
   channel?: ChannelNameType | string;
   events?: string[];
@@ -52,7 +52,7 @@ export type SseProxyConsumerOptions<
    * event's schema before anything runs (a 400 `ExposeValidationError` otherwise). With one trigger
    * event the body is its payload; with several, the body names it: `{ name, payload }`.
    */
-  triggerEvents?: ReadonlyArray<AgentNetworkEventDef<string, S.Schema.Any>>;
+  triggerEvents?: ReadonlyArray<AgentNetworkEventDef<string, S.Constraint>>;
   onRequest?: <T = unknown>(ctx: OnRequestContext<T>) => void | Promise<void>;
   tracingLayer?: Layer.Layer<never>;
   networkTracer?: NetworkTracer;
@@ -61,23 +61,23 @@ export type SseProxyConsumerOptions<
    * Fail the run (`m4trix:run.failed`, kind `idle-timeout`) when no event is published for it
    * within this window. Default `'60 seconds'`; `Infinity` disables it.
    */
-  idleTimeout?: Duration.DurationInput;
+  idleTimeout?: Duration.Input;
   /**
    * Fail the run (`m4trix:run.failed`, kind `max-duration`) when it is still going after this
    * long. Default `'10 minutes'`; `Infinity` disables it.
    */
-  maxDuration?: Duration.DurationInput;
+  maxDuration?: Duration.Input;
   /**
    * How long a run whose stream dropped (client gone) keeps going for a reconnect to resume it
    * (`Last-Event-ID`). Default `'30 seconds'`. Within the window, a resumed stream continues the
    * run live; when none is read by the end of it, the run is cancelled (`m4trix:run.cancelled`)
    * and its agents abort. `0` cancels the run as soon as its stream closes.
    */
-  reconnectWindow?: Duration.DurationInput;
+  reconnectWindow?: Duration.Input;
 } & RunLimitOptions;
 
 export type SseProxyConsumer<
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
 > = {
   readonly _tag: 'BuiltinProxyConsumer';
   readonly kind: 'sse';
@@ -85,7 +85,7 @@ export type SseProxyConsumer<
 };
 
 export type ProxyExposeContext<
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any>,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
   TOptions,
 > = {
   network: AgentNetwork<TDeps>;
@@ -115,7 +115,7 @@ export type ProxyExposeContext<
 };
 
 export type CustomProxyConsumer<
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
   TOptions extends { channel?: ChannelNameType | string } = { channel?: ChannelNameType | string },
 > = {
   readonly _tag: 'CustomProxyConsumer';
@@ -124,7 +124,7 @@ export type CustomProxyConsumer<
   expose(ctx: ProxyExposeContext<TDeps, TOptions>): InteractiveProxyHandle;
 };
 
-export type ProxyConsumer<TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never> =
+export type ProxyConsumer<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> =
   | SseProxyConsumer<TDeps>
   | CustomProxyConsumer<TDeps>;
 
@@ -179,7 +179,7 @@ export type BoundProxyPublisher = {
 };
 
 export function registerSSEStream<
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
 >(options: SseProxyConsumerOptions<TDeps> = {}): SseProxyConsumer<TDeps> {
   return { _tag: 'BuiltinProxyConsumer', kind: 'sse', options };
 }
@@ -196,7 +196,7 @@ export function defineProxyKind<const K extends string>(
     onChannel: (config: unknown = {}) =>
       ChannelProxy.custom(kind, config, defaults?.direction ?? 'outbound'),
     register<
-      TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never,
+      TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
       TOptions extends { channel?: ChannelNameType | string } = {
         channel?: ChannelNameType | string;
       },
@@ -210,7 +210,7 @@ export function defineProxyKind<const K extends string>(
 }
 
 export function registerCustomProxy<
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
   TOptions extends { channel?: ChannelNameType | string } = { channel?: ChannelNameType | string },
 >(input: {
   kind: string;
@@ -290,7 +290,7 @@ export function createInboundPublisher(ctx: {
 }
 
 export function createProxyExposeContext<
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any>,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
   TOptions extends { channel?: ChannelNameType | string },
 >(ctx: {
   network: AgentNetwork<TDeps>;

@@ -1,4 +1,4 @@
-import { Either, type Schema as S } from 'effect';
+import { Result, type Schema as S } from 'effect';
 import { Agent, type AgentRunControls, type EmitAndAwaitFn } from './agent.js';
 import type { AgentNetworkEventDef, EventMeta } from './agent-network/agent-network-event.js';
 import type { EventHistory } from './agent-network/history.js';
@@ -18,7 +18,7 @@ import type { RunTraceScope } from './tracing/network-tracer.js';
 import type { BaseSchemaDefinition } from './types.js';
 import { AgentParamsError, decodeOrAccept } from './validation.js';
 
-type EventDef = AgentNetworkEventDef<string, S.Schema.Any>;
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
 /** Extracts the envelope type (name, meta, payload) from an event definition */
 export type EventEnvelope<E extends EventDef> =
@@ -46,7 +46,7 @@ type LogicFn<
   TParams,
   TTriggerEvent,
   TEmitEvent,
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any>,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
   TTools extends AnyToolDefinition,
   TFolds extends AnyContextFold,
 > = (
@@ -84,7 +84,7 @@ type ConstructorParams<
   TParams,
   TListensTo extends EventDef,
   TEmits extends EventDef,
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any>,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
   TTools extends AnyToolDefinition,
   TFolds extends AnyContextFold,
 > = {
@@ -105,7 +105,7 @@ export class AgentFactory<
   TParams = unknown,
   TListensTo extends EventDef = never,
   TEmits extends EventDef = never,
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
   TTools extends AnyToolDefinition = never,
   TFolds extends AnyContextFold = never,
 > {
@@ -270,7 +270,7 @@ export class AgentFactory<
     });
   }
 
-  dependsOn<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(
+  dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
     ...layers: [D, ...D[]] | [ReadonlyArray<D>]
   ): AgentFactory<TParams, TListensTo, TEmits, TDeps | D, TTools, TFolds> {
     const normalized = toLayerArray(layers);
@@ -374,8 +374,8 @@ export class AgentFactory<
   private decodeParams(params: TParams): TParams {
     if (!this._paramsSchema) return params;
     const decoded = decodeOrAccept(this._paramsSchema, params);
-    if (Either.isLeft(decoded)) throw new AgentParamsError(decoded.left);
-    return decoded.right as TParams;
+    if (Result.isFailure(decoded)) throw new AgentParamsError(decoded.failure);
+    return decoded.success as TParams;
   }
 
   /**

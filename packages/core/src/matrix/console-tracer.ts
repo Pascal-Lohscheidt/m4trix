@@ -19,18 +19,22 @@ class ConsoleSpan implements Tracer.Span {
   attributes: Map<string, unknown> = new Map();
   links: Tracer.SpanLink[] = [];
 
-  constructor(
-    readonly name: string,
-    readonly parent: Option.Option<Tracer.AnySpan>,
-    readonly context: Context.Context<never>,
-    links: Iterable<Tracer.SpanLink>,
-    readonly startTime: bigint,
-    readonly kind: Tracer.SpanKind,
-    private readonly depth: number,
-  ) {
+  readonly name: string;
+  readonly parent: Option.Option<Tracer.AnySpan>;
+  readonly annotations: Context.Context<never>;
+  readonly kind: Tracer.SpanKind;
+  readonly depth: number;
+
+  constructor(options: Parameters<Tracer.Tracer['span']>[0]) {
+    const { name, parent, annotations, links, startTime, kind } = options;
+    this.name = name;
+    this.parent = parent;
+    this.annotations = annotations;
+    this.kind = kind;
+    this.depth = getDepth(parent);
     this.traceId = parent._tag === 'Some' ? parent.value.traceId : randomHexString(32);
     this.spanId = randomHexString(16);
-    this.links = Array.from(links);
+    this.links = [...links];
     this.status = { _tag: 'Started', startTime };
   }
 
@@ -85,13 +89,11 @@ function getDepth(parent: Option.Option<Tracer.AnySpan>): number {
  * ```
  */
 export const consoleTracer: Tracer.Tracer = Tracer.make({
-  span: (name, parent, context, links, startTime, kind) =>
-    new ConsoleSpan(name, parent, context, links, startTime, kind, getDepth(parent)),
-  context: (f) => f(),
+  span: (options) => new ConsoleSpan(options),
 });
 
 /**
  * Layer that provides the console tracer. Pipe your program with
  * `Effect.provide(consoleTracerLayer)` before running to see spans in stdout.
  */
-export const consoleTracerLayer: Layer.Layer<never> = Layer.setTracer(consoleTracer);
+export const consoleTracerLayer: Layer.Layer<never> = Layer.succeed(Tracer.Tracer, consoleTracer);

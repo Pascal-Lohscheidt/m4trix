@@ -22,6 +22,17 @@ import {
 } from './proxy-consumer.js';
 import type { AuthResult, ExposedStream, ExposeRequest } from './types.js';
 
+/**
+ * `setImmediate` is among them for Effect: its scheduler runs fibers on it, so that they run as the
+ * faked clock advances.
+ */
+const FAKED: NonNullable<Parameters<typeof vi.useFakeTimers>[0]>['toFake'] = [
+  'setTimeout',
+  'clearTimeout',
+  'setImmediate',
+  'clearImmediate',
+];
+
 const start = AgentNetworkEvent.of('start', S.Struct({}));
 const progress = AgentNetworkEvent.of('progress', S.Struct({ step: S.Number }));
 
@@ -393,7 +404,7 @@ describe('cancel(runId)', () => {
           yield* Effect.promise(() => vi.waitFor(() => expect(signals.has('alice/r')).toBe(true)));
           // Known to the plane by its id only: no event was published for it yet.
           const waiting = plane.awaitRunEnd('unborn');
-          yield* Effect.fork(waiting);
+          yield* Effect.forkChild(waiting);
           yield* Effect.sleep('5 millis');
 
           expect(yield* Effect.promise(() => api.cancel('r'))).toBe(false);
@@ -534,7 +545,7 @@ describe('cancel(runId)', () => {
     });
 
     test('holds up neither cancel() nor the request, whose trace ends', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.useFakeTimers({ toFake: FAKED });
       const ends: unknown[] = [];
       const { network } = workingNetwork({
         store: hangingStore(),
@@ -559,7 +570,7 @@ describe('cancel(runId)', () => {
     });
 
     test('does not keep the request of a client that left', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.useFakeTimers({ toFake: FAKED });
       const { network, signals } = workingNetwork({ store: hangingStore() });
       const api = network.expose(registerSSEStream({ triggerEvents: [start], reconnectWindow: 0 }));
       const client = new AbortController();

@@ -19,7 +19,7 @@ export type InMemoryNetworkStoreOptions = {
    * How long a context is kept after its last event; reads do not extend it. Default
    * `'30 minutes'`; `Infinity` keeps contexts until they are evicted.
    */
-  ttl?: Duration.DurationInput;
+  ttl?: Duration.Input;
   /**
    * Max contexts kept (the same `contextId` in two namespaces counts twice). A new context over
    * the cap evicts the least recently used one (read or written). Default 1000; `Infinity` for
@@ -27,7 +27,7 @@ export type InMemoryNetworkStoreOptions = {
    */
   maxContexts?: number;
   /** Time source for `ttl`, e.g. a test clock. Defaults to the system clock. */
-  clock?: Pick<Clock.Clock, 'unsafeCurrentTimeMillis'>;
+  clock?: Pick<Clock.Clock, 'currentTimeMillisUnsafe'>;
 };
 
 /** One context's events. `generation` tells a recreated context apart from a deleted one. */
@@ -40,12 +40,12 @@ type ContextLog = {
 
 const keyOf = (key: AgentNetworkStoreKey): string => JSON.stringify([key.namespace, key.contextId]);
 
-const systemClock = { unsafeCurrentTimeMillis: (): number => Date.now() };
+const systemClock = { currentTimeMillisUnsafe: (): number => Date.now() };
 
-function resolveTtlMillis(ttl: Duration.DurationInput): number {
+function resolveTtlMillis(ttl: Duration.Input): number {
   let millis: number;
   try {
-    millis = Duration.toMillis(Duration.decode(ttl));
+    millis = Duration.toMillis(ttl);
   } catch {
     millis = Number.NaN;
   }
@@ -149,7 +149,7 @@ export const createInMemoryNetworkStore = (
 
   return {
     append: async (key, event) => {
-      const now = clock.unsafeCurrentTimeMillis();
+      const now = clock.currentTimeMillisUnsafe();
       dropExpired(now);
       let log = use(key, now);
       if (!log) {
@@ -167,7 +167,7 @@ export const createInMemoryNetworkStore = (
     },
 
     readRun: async (key, runId) =>
-      (use(key, clock.unsafeCurrentTimeMillis())?.events ?? []).filter(
+      (use(key, clock.currentTimeMillisUnsafe())?.events ?? []).filter(
         (event) => event.meta.runId === runId,
       ),
 
@@ -176,7 +176,7 @@ export const createInMemoryNetworkStore = (
       if (after !== undefined && before !== undefined) {
         throw new Error('InMemoryNetworkStore: readContext takes after or before, not both');
       }
-      const log = use(key, clock.unsafeCurrentTimeMillis());
+      const log = use(key, clock.currentTimeMillisUnsafe());
       // Every cursor was handed out by a log, so `after` without one is a dropped log's.
       if (!log) return after === undefined ? { events: [] } : { events: [], reset: true };
       const positions = positionsOf(log, options.names);
@@ -195,7 +195,7 @@ export const createInMemoryNetworkStore = (
     },
 
     readLatest: async (key, names) => {
-      const log = use(key, clock.unsafeCurrentTimeMillis());
+      const log = use(key, clock.currentTimeMillisUnsafe());
       if (!log) return undefined;
       for (let position = log.events.length - 1; position >= 0; position--) {
         const event = log.events[position] as StoredEvent;

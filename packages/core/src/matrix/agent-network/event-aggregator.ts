@@ -13,7 +13,7 @@ import { type EmitValidationError, guardEmit } from '../validation.js';
 import type { AgentNetworkEventDef, EventMeta } from './agent-network-event.js';
 import { type EventHistory, emptyEventHistory } from './history.js';
 
-type EventDef = AgentNetworkEventDef<string, S.Schema.Any>;
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
 type EventEnvelope<E extends EventDef> =
   E extends AgentNetworkEventDef<infer N, infer PS>

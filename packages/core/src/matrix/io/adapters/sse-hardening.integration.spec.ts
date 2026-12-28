@@ -373,10 +373,10 @@ describe('SSE adapters hardening', () => {
 
   test('types', () => {
     expectTypeOf<NextEndpointOptions['heartbeat']>().toEqualTypeOf<
-      import('effect/Duration').DurationInput | undefined
+      import('effect/Duration').Input | undefined
     >();
     expectTypeOf<ExpressEndpointOptions['heartbeat']>().toEqualTypeOf<
-      import('effect/Duration').DurationInput | undefined
+      import('effect/Duration').Input | undefined
     >();
     expectTypeOf<NextEndpointOptions['logger']>().toEqualTypeOf<NetworkLogger | undefined>();
     expectTypeOf<ExpressEndpointOptions['logger']>().toEqualTypeOf<NetworkLogger | undefined>();

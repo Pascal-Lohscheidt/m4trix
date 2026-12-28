@@ -1,6 +1,6 @@
 // @vitest-environment node
-import { Deferred, Effect, Fiber, Queue, Schema as S, type Scope } from 'effect';
-import { describe, expect, expectTypeOf, it, test } from 'vitest';
+import { Cause, Deferred, Effect, Exit, Fiber, Queue, Schema as S, type Scope } from 'effect';
+import { describe, expect, expectTypeOf, it, test, vi } from 'vitest';
 import { runTransportContract } from '../../testing/index.js';
 import { AgentFactory } from '../agent-factory.js';
 import {
@@ -103,9 +103,11 @@ describe('EventTransport', () => {
         Effect.scoped(
           Effect.gen(function* () {
             yield* transport.subscribe('slow', () => Deferred.await(gate));
-            const publishing = yield* Effect.fork(transport.publish(['slow'], startEnvelope('r')));
+            const publishing = yield* Effect.forkChild(
+              transport.publish(['slow'], startEnvelope('r')),
+            );
             yield* Effect.sleep('20 millis');
-            expect(publishing.unsafePoll()).toBeNull();
+            expect(publishing.pollUnsafe()).toBeUndefined();
             yield* Deferred.succeed(gate, undefined);
             yield* Fiber.join(publishing);
           }),
@@ -187,7 +189,7 @@ describe('EventTransport', () => {
             });
             const received = yield* Queue.take(clientOnB);
 
-            const awaiting = yield* Effect.fork(
+            const awaiting = yield* Effect.forkChild(
               planeA.publishAndAwait(
                 [work],
                 { name: 'ask', meta: { runId: 'x', contextId: 'ctx' }, payload: { q: '?' } },
@@ -208,6 +210,79 @@ describe('EventTransport', () => {
 
       expect(onB).toEqual({ a: 'from A' });
       expect(replied).toEqual({ a: 'from B' });
+    });
+  });
+
+  describe('what throws inside the transport', () => {
+    test('a throwing match fails its own waiter only', async () => {
+      const transport = createInMemoryTransport();
+      const envelope = (name: string): Envelope => ({
+        name,
+        meta: { runId: 'r', contextId: 'c', eventId: name },
+        payload: {},
+      });
+
+      const [broken, healthy] = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const broken = yield* transport.expectReply(envelope('ask'), () => {
+              throw new Error('match bug');
+            });
+            const healthy = yield* transport.expectReply(envelope('ask'), () => true);
+            yield* transport.publish(['work'], envelope('reply'));
+            return [yield* Effect.exit(broken), yield* healthy] as const;
+          }),
+        ),
+      );
+
+      expect(Exit.isFailure(broken) && Cause.squash(broken.cause)).toEqual(new Error('match bug'));
+      expect(healthy.name).toBe('reply');
+    });
+
+    test('an emit the transport breaks on is logged; the emits after it go out', async () => {
+      const inner = createInMemoryTransport();
+      const transport: EventTransport = {
+        ...inner,
+        publish: (channels, envelope) =>
+          envelope.name === 'reply'
+            ? Effect.die(new Error('broker is gone'))
+            : inner.publish(channels, envelope),
+      };
+      const error = vi.fn();
+      const network = AgentNetwork.setup(
+        ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
+          registerAgent(
+            AgentFactory.run()
+              .listensTo([start])
+              .emits([reply, done])
+              .logic(async ({ emit }) => {
+                emit(reply.make({ a: 'lost' }));
+                emit(done.make({ a: 'kept' }));
+              })
+              .produce({}),
+          )
+            .subscribe(mainChannel)
+            .publishTo(createChannel('client').proxy(proxy.sse()));
+          endsOn(done);
+        },
+        { transport, logger: { warn: () => {}, error } },
+      );
+      const names = await network
+        .expose(registerSSEStream({ triggerEvents: [start] }))
+        .createStream(
+          { request: new Request('http://test/api', { method: 'POST', body: '{}' }) },
+          async (stream) => {
+            const seen: string[] = [];
+            for await (const { name } of stream) seen.push(name);
+            return seen;
+          },
+        );
+
+      expect(names).toEqual(['done', RunLifecycleEvent.completed]);
+      expect(error).toHaveBeenCalledWith(
+        '[m4trix] failed to publish a queued event:',
+        expect.stringContaining('broker is gone'),
+      );
     });
   });
 

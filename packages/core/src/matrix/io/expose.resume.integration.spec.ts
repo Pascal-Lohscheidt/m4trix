@@ -16,6 +16,17 @@ import { ExposeRunNotFoundError, type ExposeRunNotFoundErrorBody } from './expos
 import { registerSSEStream, type SseProxyConsumerOptions } from './proxy-consumer.js';
 import type { AuthResult, ExposedStream, ExposeRequest } from './types.js';
 
+/**
+ * `setImmediate` is among them for Effect: its scheduler runs fibers on it, so that they run as the
+ * faked clock advances.
+ */
+const FAKED: NonNullable<Parameters<typeof vi.useFakeTimers>[0]>['toFake'] = [
+  'setTimeout',
+  'clearTimeout',
+  'setImmediate',
+  'clearImmediate',
+];
+
 const start = AgentNetworkEvent.of('start', S.Struct({}));
 const progress = AgentNetworkEvent.of('progress', S.Struct({ step: S.Number }));
 const delta = AgentNetworkEvent.of('delta', S.Struct({ text: S.String }), { transient: true });
@@ -459,7 +470,7 @@ describe('SSE resume (Last-Event-ID)', () => {
     });
 
     test('by default a run nobody resumes is cancelled 30 seconds after its stream dropped', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.useFakeTimers({ toFake: FAKED });
       try {
         const runEnds: Array<{ status: string }> = [];
         const metrics: NetworkMetric[] = [];
@@ -749,6 +760,21 @@ describe('SSE resume (Last-Event-ID)', () => {
       expect(await response.json()).toEqual({ error: 'run_not_found' });
     });
 
+    test('a consumer that throws while a stream resumes rejects with its error', async () => {
+      const { network, release } = resumeNetwork();
+      release.open();
+      const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
+      const first = reader();
+      await api.createStream({ request: post(), contextId: 'c', runId: 'r' }, first.consume);
+      const failure = new Error('the socket is gone');
+
+      const resumed = api.createStream(resumeRequest(first.startId() ?? ''), async () => {
+        throw failure;
+      });
+
+      await expect(resumed).rejects.toMatchObject({ cause: failure });
+    });
+
     test('a run with stored events but neither live here nor ended ends with run.failed (run-unavailable)', async () => {
       const { network, store } = resumeNetwork();
       const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
@@ -852,7 +878,7 @@ describe('SSE resume (Last-Event-ID)', () => {
     expectTypeOf<ExposedStream['startId']>().toEqualTypeOf<string | undefined>();
     expectTypeOf<ExposeRunNotFoundErrorBody>().toEqualTypeOf<{ readonly error: 'run_not_found' }>();
     expectTypeOf<SseProxyConsumerOptions['reconnectWindow']>().toEqualTypeOf<
-      import('effect/Duration').DurationInput | undefined
+      import('effect/Duration').Input | undefined
     >();
   });
 });

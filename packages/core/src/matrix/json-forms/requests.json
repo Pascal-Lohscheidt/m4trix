@@ -1,0 +1,1390 @@
+{
+  "plain struct: value": {
+    "sent": {
+      "text": "hi",
+      "n": 1,
+      "flag": true,
+      "nothing": null,
+      "nested": {
+        "list": [
+          1
+        ]
+      }
+    },
+    "seen": {
+      "text": "hi",
+      "n": 1,
+      "flag": true,
+      "nothing": null,
+      "nested": {
+        "list": [
+          1
+        ]
+      }
+    }
+  },
+  "plain struct: an unknown field": {
+    "sent": {
+      "text": "hi",
+      "n": 1,
+      "flag": true,
+      "nothing": null,
+      "nested": {
+        "list": [],
+        "more": 1
+      },
+      "more": 1
+    },
+    "seen": {
+      "text": "hi",
+      "n": 1,
+      "flag": true,
+      "nothing": null,
+      "nested": {
+        "list": []
+      }
+    }
+  },
+  "plain struct: every field wrong": {
+    "sent": {
+      "text": 1,
+      "n": "x",
+      "flag": null,
+      "nothing": 0,
+      "nested": {
+        "list": [
+          1,
+          "b"
+        ]
+      }
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "text",
+          "message": "Expected string, actual 1"
+        },
+        {
+          "path": "n",
+          "message": "Expected number, actual \"x\""
+        },
+        {
+          "path": "flag",
+          "message": "Expected boolean, actual null"
+        },
+        {
+          "path": "nothing",
+          "message": "Expected null, actual 0"
+        },
+        {
+          "path": "nested.list[1]",
+          "message": "Expected number, actual \"b\""
+        }
+      ]
+    }
+  },
+  "plain struct: fields missing": {
+    "sent": {
+      "text": "hi"
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "n",
+          "message": "is missing"
+        },
+        {
+          "path": "flag",
+          "message": "is missing"
+        },
+        {
+          "path": "nothing",
+          "message": "is missing"
+        },
+        {
+          "path": "nested",
+          "message": "is missing"
+        }
+      ]
+    }
+  },
+  "plain struct: not an object": {
+    "sent": "hi",
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "",
+          "message": "Expected { readonly text: string; readonly n: number; readonly flag: boolean; readonly nothing: null; readonly nested: { readonly list: ReadonlyArray<number> } }, actual \"hi\""
+        }
+      ]
+    }
+  },
+  "plain struct: null": {
+    "sent": null,
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "",
+          "message": "Expected { readonly text: string; readonly n: number; readonly flag: boolean; readonly nothing: null; readonly nested: { readonly list: ReadonlyArray<number> } }, actual null"
+        }
+      ]
+    }
+  },
+  "plain struct: array": {
+    "sent": [],
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "",
+          "message": "Expected { readonly text: string; readonly n: number; readonly flag: boolean; readonly nothing: null; readonly nested: { readonly list: ReadonlyArray<number> } }, actual []"
+        }
+      ]
+    }
+  },
+  "plain struct: NaN as a string": {
+    "sent": {
+      "text": "",
+      "n": "NaN",
+      "flag": true,
+      "nothing": null,
+      "nested": {
+        "list": []
+      }
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "n",
+          "message": "Expected number, actual \"NaN\""
+        }
+      ]
+    }
+  },
+  "empty struct: value": {
+    "sent": {},
+    "seen": {}
+  },
+  "empty struct: an unknown field": {
+    "sent": {
+      "more": 1
+    },
+    "seen": {
+      "more": 1
+    }
+  },
+  "optional: present": {
+    "sent": {
+      "a": "x",
+      "b": 1
+    },
+    "seen": {
+      "a": "x",
+      "b": 1
+    }
+  },
+  "optional: absent": {
+    "sent": {
+      "b": 1
+    },
+    "seen": {
+      "b": 1
+    }
+  },
+  "optional: null": {
+    "sent": {
+      "a": null,
+      "b": 1
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "a",
+          "message": "Expected string, actual null"
+        },
+        {
+          "path": "a",
+          "message": "Expected undefined, actual null"
+        }
+      ]
+    }
+  },
+  "optional beside a date: present": {
+    "sent": {
+      "a": "x",
+      "at": "2026-01-02T03:04:05.006Z",
+      "until": "2026-01-02T03:04:05.006Z"
+    },
+    "seen": {
+      "a": "x",
+      "at": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      },
+      "until": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      }
+    }
+  },
+  "optional beside a date: absent": {
+    "sent": {
+      "at": "2026-01-02T03:04:05.006Z"
+    },
+    "seen": {
+      "at": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      }
+    }
+  },
+  "optional beside a date: null": {
+    "sent": {
+      "a": null,
+      "at": "2026-01-02T03:04:05.006Z",
+      "until": null
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "a",
+          "message": "Expected string, actual null"
+        },
+        {
+          "path": "a",
+          "message": "Expected undefined, actual null"
+        },
+        {
+          "path": "until",
+          "message": "Expected string, actual null"
+        },
+        {
+          "path": "until",
+          "message": "Expected undefined, actual null"
+        }
+      ]
+    }
+  },
+  "optional, exact: present": {
+    "sent": {
+      "a": "x"
+    },
+    "seen": {
+      "a": "x"
+    }
+  },
+  "optional, exact: absent": {
+    "sent": {},
+    "seen": {}
+  },
+  "optional, exact: null": {
+    "sent": {
+      "a": null
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "a",
+          "message": "Expected string, actual null"
+        }
+      ]
+    }
+  },
+  "optional with a default: present": {
+    "sent": {
+      "a": 1
+    },
+    "seen": {
+      "a": 1
+    }
+  },
+  "optional with a default: absent": {
+    "sent": {},
+    "seen": {
+      "a": 3
+    }
+  },
+  "optional with a default: null": {
+    "sent": {
+      "a": null
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "a",
+          "message": "Expected number, actual null"
+        },
+        {
+          "path": "a",
+          "message": "Expected undefined, actual null"
+        }
+      ]
+    }
+  },
+  "optional as an option: present": {
+    "sent": {
+      "a": "x"
+    },
+    "seen": {
+      "a": {
+        "$option": [
+          "x"
+        ]
+      }
+    }
+  },
+  "optional as an option: absent": {
+    "sent": {},
+    "seen": {
+      "a": {
+        "$option": []
+      }
+    }
+  },
+  "optional as an option: null": {
+    "sent": {
+      "a": null
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "a",
+          "message": "Expected string, actual null"
+        },
+        {
+          "path": "a",
+          "message": "Expected undefined, actual null"
+        }
+      ]
+    }
+  },
+  "null or: values": {
+    "sent": {
+      "a": "x",
+      "b": "2026-01-02T03:04:05.006Z"
+    },
+    "seen": {
+      "a": "x",
+      "b": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      }
+    }
+  },
+  "null or: nulls": {
+    "sent": {
+      "a": null,
+      "b": null
+    },
+    "seen": {
+      "a": null,
+      "b": null
+    }
+  },
+  "null or: absent": {
+    "sent": {},
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "a",
+          "message": "is missing"
+        },
+        {
+          "path": "b",
+          "message": "is missing"
+        }
+      ]
+    }
+  },
+  "undefined or: values": {
+    "sent": {
+      "a": "x",
+      "b": "2026-01-02T03:04:05.006Z"
+    },
+    "seen": {
+      "a": "x",
+      "b": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      }
+    }
+  },
+  "undefined or: absent": {
+    "sent": {},
+    "seen": {
+      "a": {
+        "$undefined": true
+      },
+      "b": {
+        "$undefined": true
+      }
+    }
+  },
+  "undefined or: nulls": {
+    "sent": {
+      "a": null,
+      "b": null
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "a",
+          "message": "Expected string, actual null"
+        },
+        {
+          "path": "a",
+          "message": "Expected undefined, actual null"
+        }
+      ]
+    }
+  },
+  "literal union: string": {
+    "sent": {
+      "v": "b"
+    },
+    "seen": {
+      "v": "b"
+    }
+  },
+  "literal union: not one": {
+    "sent": {
+      "v": "c"
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "v",
+          "message": "Expected \"a\", actual \"c\""
+        },
+        {
+          "path": "v",
+          "message": "Expected \"b\", actual \"c\""
+        },
+        {
+          "path": "v",
+          "message": "Expected 1, actual \"c\""
+        },
+        {
+          "path": "v",
+          "message": "Expected true, actual \"c\""
+        },
+        {
+          "path": "v",
+          "message": "Expected null, actual \"c\""
+        }
+      ]
+    }
+  },
+  "literal union: absent": {
+    "sent": {},
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "v",
+          "message": "is missing"
+        }
+      ]
+    }
+  },
+  "enum: value": {
+    "sent": {
+      "size": "small"
+    },
+    "seen": {
+      "size": "small"
+    }
+  },
+  "enum: not one": {
+    "sent": {
+      "size": "medium"
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "size",
+          "message": "Expected <enum 2 value(s): \"small\" | \"large\">, actual \"medium\""
+        }
+      ]
+    }
+  },
+  "tagged union: value": {
+    "sent": {
+      "parts": [
+        {
+          "_tag": "image",
+          "url": "u",
+          "takenAt": "2026-01-02T03:04:05.006Z"
+        }
+      ]
+    },
+    "seen": {
+      "parts": [
+        {
+          "_tag": "image",
+          "url": "u",
+          "takenAt": {
+            "$date": "2026-01-02T03:04:05.006Z"
+          }
+        }
+      ]
+    }
+  },
+  "tagged union: unknown tag": {
+    "sent": {
+      "parts": [
+        {
+          "_tag": "video",
+          "url": "u"
+        }
+      ]
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "parts[0]._tag",
+          "message": "Expected \"text\" | \"image\" | \"call\", actual \"video\""
+        }
+      ]
+    }
+  },
+  "tagged union: wrong field": {
+    "sent": {
+      "parts": [
+        {
+          "_tag": "text",
+          "text": 1
+        }
+      ]
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "parts[0].text",
+          "message": "Expected string, actual 1"
+        }
+      ]
+    }
+  },
+  "record: value": {
+    "sent": {
+      "counts": {
+        "a": 1
+      },
+      "dates": {
+        "x": "2026-01-02T03:04:05.006Z"
+      },
+      "open": {
+        "y": [
+          null
+        ]
+      }
+    },
+    "seen": {
+      "counts": {
+        "a": 1
+      },
+      "dates": {
+        "x": {
+          "$date": "2026-01-02T03:04:05.006Z"
+        }
+      },
+      "open": {
+        "y": [
+          null
+        ]
+      }
+    }
+  },
+  "record: wrong value": {
+    "sent": {
+      "counts": {
+        "a": "b"
+      },
+      "dates": {
+        "x": "soon"
+      },
+      "open": {}
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "counts.a",
+          "message": "Expected number, actual \"b\""
+        },
+        {
+          "path": "dates.x",
+          "message": "Expected a valid Date, actual Invalid Date"
+        }
+      ]
+    }
+  },
+  "array and tuple: value": {
+    "sent": {
+      "list": [
+        {
+          "a": 1
+        },
+        {}
+      ],
+      "pair": [
+        "x",
+        "2026-01-02T03:04:05.006Z"
+      ],
+      "some": [
+        "a"
+      ],
+      "rest": [
+        "x"
+      ],
+      "last": [
+        "x",
+        1
+      ]
+    },
+    "seen": {
+      "list": [
+        {
+          "a": 1
+        },
+        {}
+      ],
+      "pair": [
+        "x",
+        {
+          "$date": "2026-01-02T03:04:05.006Z"
+        }
+      ],
+      "some": [
+        "a"
+      ],
+      "rest": [
+        "x"
+      ],
+      "last": [
+        "x",
+        1
+      ]
+    }
+  },
+  "array and tuple: wrong": {
+    "sent": {
+      "list": [
+        1
+      ],
+      "pair": [
+        "x"
+      ],
+      "some": [],
+      "rest": [],
+      "last": [
+        "x",
+        1,
+        2
+      ]
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "list[0]",
+          "message": "Expected { readonly a?: number | undefined }, actual 1"
+        },
+        {
+          "path": "pair[1]",
+          "message": "is missing"
+        },
+        {
+          "path": "some[0]",
+          "message": "is missing"
+        },
+        {
+          "path": "rest[0]",
+          "message": "is missing"
+        },
+        {
+          "path": "last[2]",
+          "message": "is unexpected, expected: 0 | 1"
+        }
+      ]
+    }
+  },
+  "date: value": {
+    "sent": {
+      "at": "2026-01-02T03:04:05.006Z"
+    },
+    "seen": {
+      "at": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      }
+    }
+  },
+  "date: a day": {
+    "sent": {
+      "at": "2026-01-02"
+    },
+    "seen": {
+      "at": {
+        "$date": "2026-01-02T00:00:00.000Z"
+      }
+    }
+  },
+  "date: wrong": {
+    "sent": {
+      "at": "soon"
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "at",
+          "message": "Expected a valid Date, actual Invalid Date"
+        }
+      ]
+    }
+  },
+  "number from string: value": {
+    "sent": {
+      "n": "2.50"
+    },
+    "seen": {
+      "n": 2.5
+    }
+  },
+  "number from string: a number": {
+    "sent": {
+      "n": 2
+    },
+    "seen": {
+      "n": 2
+    }
+  },
+  "number from string: wrong": {
+    "sent": {
+      "n": "two"
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "n",
+          "message": "Unable to decode \"two\" into a number"
+        }
+      ]
+    }
+  },
+  "option: some": {
+    "sent": {
+      "note": {
+        "_tag": "Some",
+        "value": "x"
+      },
+      "at": {
+        "_tag": "Some",
+        "value": "2026-01-02T03:04:05.006Z"
+      }
+    },
+    "seen": {
+      "note": {
+        "$option": [
+          "x"
+        ]
+      },
+      "at": {
+        "$option": [
+          {
+            "$date": "2026-01-02T03:04:05.006Z"
+          }
+        ]
+      }
+    }
+  },
+  "option: none": {
+    "sent": {
+      "note": {
+        "_tag": "None"
+      },
+      "at": {
+        "_tag": "None"
+      }
+    },
+    "seen": {
+      "note": {
+        "$option": []
+      },
+      "at": {
+        "$option": []
+      }
+    }
+  },
+  "option: wrong": {
+    "sent": {
+      "note": "x",
+      "at": null
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "note",
+          "message": "Expected OptionEncoded<string>, actual \"x\""
+        },
+        {
+          "path": "at",
+          "message": "Expected OptionEncoded<Date>, actual null"
+        }
+      ]
+    }
+  },
+  "class: value": {
+    "sent": {
+      "money": {
+        "cents": "5",
+        "currency": "EUR"
+      },
+      "receipt": {
+        "_tag": "Receipt",
+        "total": {
+          "cents": "6",
+          "currency": "USD"
+        },
+        "paidAt": "2026-01-02T03:04:05.006Z"
+      }
+    },
+    "seen": {
+      "money": {
+        "$class": "Money",
+        "cents": 5,
+        "currency": "EUR"
+      },
+      "receipt": {
+        "$class": "Receipt",
+        "total": {
+          "$class": "Money",
+          "cents": 6,
+          "currency": "USD"
+        },
+        "paidAt": {
+          "$date": "2026-01-02T03:04:05.006Z"
+        },
+        "_tag": "Receipt"
+      }
+    }
+  },
+  "class: wrong": {
+    "sent": {
+      "money": {
+        "cents": "x"
+      }
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "money.cents",
+          "message": "Unable to decode \"x\" into a number"
+        },
+        {
+          "path": "money.currency",
+          "message": "is missing"
+        }
+      ]
+    }
+  },
+  "class as payload: value": {
+    "sent": {
+      "cents": "5",
+      "currency": "EUR"
+    },
+    "seen": {
+      "$class": "Money",
+      "cents": 5,
+      "currency": "EUR"
+    }
+  },
+  "recursive: value": {
+    "sent": {
+      "topic": {
+        "name": "a",
+        "since": "2026-01-02T03:04:05.006Z",
+        "parts": [
+          {
+            "name": "b",
+            "since": "2026-01-02T03:04:05.006Z",
+            "parts": []
+          }
+        ]
+      },
+      "tree": {
+        "name": "a",
+        "parts": [
+          {
+            "name": "b"
+          }
+        ]
+      }
+    },
+    "seen": {
+      "topic": {
+        "name": "a",
+        "since": {
+          "$date": "2026-01-02T03:04:05.006Z"
+        },
+        "parts": [
+          {
+            "name": "b",
+            "since": {
+              "$date": "2026-01-02T03:04:05.006Z"
+            },
+            "parts": []
+          }
+        ]
+      },
+      "tree": {
+        "name": "a",
+        "parts": [
+          {
+            "name": "b"
+          }
+        ]
+      }
+    }
+  },
+  "recursive: wrong": {
+    "sent": {
+      "topic": {
+        "name": "a",
+        "since": "2026-01-02T03:04:05.006Z",
+        "parts": [
+          {
+            "name": "b",
+            "since": 1,
+            "parts": []
+          }
+        ]
+      },
+      "tree": {
+        "name": "a",
+        "parts": [
+          {
+            "parts": []
+          }
+        ]
+      }
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "topic.parts[0].since",
+          "message": "Expected string, actual 1"
+        },
+        {
+          "path": "tree.parts[0].name",
+          "message": "is missing"
+        },
+        {
+          "path": "tree.parts",
+          "message": "Expected undefined, actual [{\"parts\":[]}]"
+        }
+      ]
+    }
+  },
+  "unknown: nested": {
+    "sent": {
+      "v": {
+        "list": [
+          1,
+          null
+        ]
+      }
+    },
+    "seen": {
+      "v": {
+        "list": [
+          1,
+          null
+        ]
+      }
+    }
+  },
+  "unknown: absent": {
+    "sent": {},
+    "seen": {
+      "v": {
+        "$undefined": true
+      }
+    }
+  },
+  "unknown beside a date: value": {
+    "sent": {
+      "at": "2026-01-02T03:04:05.006Z",
+      "output": {
+        "at": "2026-01-02T03:04:05.006Z"
+      },
+      "steps": [
+        {
+          "n": "1",
+          "result": [
+            null
+          ]
+        }
+      ]
+    },
+    "seen": {
+      "at": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      },
+      "output": {
+        "at": "2026-01-02T03:04:05.006Z"
+      },
+      "steps": [
+        {
+          "n": 1,
+          "result": [
+            null
+          ]
+        }
+      ]
+    }
+  },
+  "object: value": {
+    "sent": {
+      "o": {
+        "a": 1
+      }
+    },
+    "seen": {
+      "o": {
+        "a": 1
+      }
+    }
+  },
+  "object: wrong": {
+    "sent": {
+      "o": "x"
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "o",
+          "message": "Expected object, actual \"x\""
+        }
+      ]
+    }
+  },
+  "filters: wrong": {
+    "sent": {
+      "n": 11,
+      "text": "A",
+      "id": "x",
+      "name": "",
+      "even": 3
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "n",
+          "message": "Expected a number between 1 and 10, actual 11"
+        },
+        {
+          "path": "text",
+          "message": "Expected a string at least 2 character(s) long, actual \"A\""
+        },
+        {
+          "path": "id",
+          "message": "Expected a Universally Unique Identifier, actual \"x\""
+        },
+        {
+          "path": "name",
+          "message": "Expected a non empty string, actual \"\""
+        },
+        {
+          "path": "even",
+          "message": "must be even"
+        }
+      ]
+    }
+  },
+  "filters: more wrong": {
+    "sent": {
+      "n": 1.5,
+      "text": "abcde",
+      "id": 1,
+      "name": "x",
+      "even": "2"
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "n",
+          "message": "Expected an integer, actual 1.5"
+        },
+        {
+          "path": "text",
+          "message": "Expected a string at most 4 character(s) long, actual \"abcde\""
+        },
+        {
+          "path": "id",
+          "message": "Expected string, actual 1"
+        },
+        {
+          "path": "even",
+          "message": "Expected number, actual \"2\""
+        }
+      ]
+    }
+  },
+  "strings: value": {
+    "sent": {
+      "trimmed": " x ",
+      "base64": "aGk=",
+      "flag": "false"
+    },
+    "seen": {
+      "trimmed": "x",
+      "base64": "hi",
+      "flag": false
+    }
+  },
+  "strings: wrong": {
+    "sent": {
+      "trimmed": 1,
+      "base64": "?",
+      "flag": "maybe"
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "trimmed",
+          "message": "Expected string, actual 1"
+        },
+        {
+          "path": "base64",
+          "message": "Length must be a multiple of 4, but is 1"
+        },
+        {
+          "path": "flag",
+          "message": "Expected \"true\", actual \"maybe\""
+        },
+        {
+          "path": "flag",
+          "message": "Expected \"false\", actual \"maybe\""
+        }
+      ]
+    }
+  },
+  "JSON in a string: value": {
+    "sent": {
+      "data": "{\"at\":\"2026-01-02T03:04:05.006Z\"}"
+    },
+    "seen": {
+      "data": {
+        "at": {
+          "$date": "2026-01-02T03:04:05.006Z"
+        }
+      }
+    }
+  },
+  "JSON in a string: wrong": {
+    "sent": {
+      "data": "{"
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "data",
+          "message": "Expected property name or '}' in JSON at position 1"
+        }
+      ]
+    }
+  },
+  "bigint: value": {
+    "sent": {
+      "big": "12"
+    },
+    "seen": {
+      "big": {
+        "$bigint": "12"
+      }
+    }
+  },
+  "bigint: wrong": {
+    "sent": {
+      "big": "x"
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "big",
+          "message": "Unable to decode \"x\" into a bigint"
+        }
+      ]
+    }
+  },
+  "map and set: value": {
+    "sent": {
+      "map": [
+        [
+          "a",
+          "2026-01-02T03:04:05.006Z"
+        ]
+      ],
+      "set": [
+        1
+      ],
+      "hash": [
+        [
+          "a",
+          1
+        ]
+      ],
+      "chunk": [
+        1
+      ]
+    },
+    "seen": {
+      "map": {
+        "$map": [
+          [
+            "a",
+            {
+              "$date": "2026-01-02T03:04:05.006Z"
+            }
+          ]
+        ]
+      },
+      "set": {
+        "$set": [
+          1
+        ]
+      },
+      "hash": {
+        "$hashMap": [
+          [
+            "a",
+            1
+          ]
+        ]
+      },
+      "chunk": {
+        "$chunk": [
+          1
+        ]
+      }
+    }
+  },
+  "redacted, transient: value": {
+    "sent": {
+      "token": "hunter2hunter2",
+      "at": "2026-01-02T03:04:05.006Z"
+    },
+    "seen": {
+      "token": {
+        "$redacted": "hunter2hunter2"
+      },
+      "at": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      }
+    }
+  },
+  "redacted, transient: too short": {
+    "sent": {
+      "token": "hunter2",
+      "at": "2026-01-02T03:04:05.006Z"
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "token",
+          "message": "Expected a string at least 12 character(s) long, actual \"hunter2\""
+        }
+      ]
+    }
+  },
+  "redacted, transient: wrong type": {
+    "sent": {
+      "token": {
+        "secret": "hunter2"
+      },
+      "at": "2026-01-02T03:04:05.006Z"
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "token",
+          "message": "Expected string, actual {\"secret\":\"hunter2\"}"
+        }
+      ]
+    }
+  },
+  "redacted, transient: another field": {
+    "sent": {
+      "token": "hunter2hunter2",
+      "at": "soon"
+    },
+    "status": 400,
+    "body": {
+      "error": "invalid_request",
+      "issues": [
+        {
+          "path": "at",
+          "message": "Expected a valid Date, actual Invalid Date"
+        }
+      ]
+    }
+  }
+}

@@ -196,7 +196,7 @@ describe('CompactingFoldReader#compact', () => {
     expect(wrongType.message).toMatch(
       /^folds\.log\.compact\(\): the new state does not match the fold's state schema:/,
     );
-    expect(wrongType.cause).toMatchObject({ _tag: 'ParseError' });
+    expect(wrongType.cause).toMatchObject({ _tag: 'SchemaError' });
     expect(extraField).toMatchObject({ foldName: 'total', reason: 'invalid-state' });
     expect(extraField.message).toContain('debug');
     expect(published).toEqual([]);

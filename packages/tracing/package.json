@@ -77,9 +77,9 @@
     "@langchain/langgraph": "^1.3.2",
     "@m4trix/core": "workspace:*",
     "@types/node": "^20.0.0",
-    "effect": "^3.20.0",
+    "effect": "^4.2.2",
     "tsup": "^8.0.0",
-    "typescript": "^5.0.0",
+    "typescript": "^5.9.0",
     "vitest": "^4.0.0"
   },
   "peerDependencies": {

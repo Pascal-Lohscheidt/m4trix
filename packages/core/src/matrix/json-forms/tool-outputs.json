@@ -1,0 +1,51 @@
+{
+  "plain struct: value": {
+    "output": {
+      "a": "x"
+    }
+  },
+  "plain struct: an unknown field": {
+    "output": {
+      "a": "x"
+    }
+  },
+  "plain struct: wrong": {
+    "error": "Tool \"subject\" returned output that does not match its output schema:\n- a: Expected string, actual 1"
+  },
+  "transforming: encoded": {
+    "output": {
+      "at": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      },
+      "n": 2
+    }
+  },
+  "transforming: decoded": {
+    "error": "Tool \"subject\" returned output that does not match its output schema:\n- at: Expected string, actual 2026-01-02T03:04:05.006Z\n- n: Expected string, actual 2"
+  },
+  "class: encoded": {
+    "output": {
+      "$class": "Money",
+      "cents": 5,
+      "currency": "EUR"
+    }
+  },
+  "class: decoded": {
+    "error": "Tool \"subject\" returned output that does not match its output schema:\n- cents: Expected string, actual 5"
+  },
+  "unknown: date": {
+    "output": {
+      "at": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      },
+      "a": {
+        "$undefined": true
+      }
+    }
+  },
+  "unknown: nothing": {
+    "output": {
+      "$undefined": true
+    }
+  }
+}

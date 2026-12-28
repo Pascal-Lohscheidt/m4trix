@@ -28,7 +28,7 @@ const ToolResult = AgentNetworkEvent.of(
 const AssistantMessage = AgentNetworkEvent.of('assistant-message', S.Struct({ text: S.String }));
 
 /** What a segment holds: a prompt, a model step with its tool results, or a final answer. */
-const Entry = S.Union(
+const Entry = S.Union([
   S.Struct({ kind: S.Literal('user'), text: S.String }),
   S.Struct({
     kind: S.Literal('step'),
@@ -37,7 +37,7 @@ const Entry = S.Union(
     results: S.Array(S.Struct({ callId: S.String, output: S.String })),
   }),
   S.Struct({ kind: S.Literal('answer'), text: S.String }),
-);
+]);
 type Entry = typeof Entry.Type;
 
 /* ─── The fold and its view ─── */

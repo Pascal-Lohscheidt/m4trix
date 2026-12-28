@@ -1,5 +1,5 @@
 import { Effect, Fiber, Layer, Queue, Schema as S, Tracer } from 'effect';
-import { describe, expect, expectTypeOf, test } from 'vitest';
+import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { AgentFactory } from '../agent-factory.js';
 import { ChannelName } from '../identifiers/channel-name.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
@@ -213,20 +213,35 @@ describe('event plane concurrency', () => {
       // Transient events never block: each replaces the oldest buffered tick.
       yield* plane
         .publish(main, tick.makeBound(meta('run-a'), { n: 2 }))
-        .pipe(Effect.timeoutFail({ duration: '50 millis', onTimeout: () => 'tick 2 blocked' }));
+        .pipe(
+          Effect.timeoutOrElse({
+            duration: '50 millis',
+            orElse: () => Effect.fail('tick 2 blocked'),
+          }),
+        );
       yield* plane
         .publish(main, tick.makeBound(meta('run-a'), { n: 3 }))
-        .pipe(Effect.timeoutFail({ duration: '50 millis', onTimeout: () => 'tick 3 blocked' }));
+        .pipe(
+          Effect.timeoutOrElse({
+            duration: '50 millis',
+            orElse: () => Effect.fail('tick 3 blocked'),
+          }),
+        );
       // A durable event for the full mailbox waits for room...
-      const blockedA = yield* Effect.fork(
+      const blockedA = yield* Effect.forkChild(
         plane.publish(main, job.makeBound(meta('run-a'), { n: 3 })),
       );
       yield* Effect.promise(() => sleep(20));
-      const aBlocked = blockedA.unsafePoll() === null;
+      const aBlocked = blockedA.pollUnsafe() === undefined;
       // ...while run B goes straight through.
       yield* plane
         .publish(main, job.makeBound(meta('run-b'), { n: 1 }))
-        .pipe(Effect.timeoutFail({ duration: '50 millis', onTimeout: () => 'run B blocked' }));
+        .pipe(
+          Effect.timeoutOrElse({
+            duration: '50 millis',
+            orElse: () => Effect.fail('run B blocked'),
+          }),
+        );
       yield* Effect.promise(() => sleep(20));
       const seenWhileHeld = [...seen];
 
@@ -279,17 +294,20 @@ describe('event plane concurrency', () => {
       yield* plane.publish(main, job.makeBound(meta('run-a'), { n: 1 }));
       yield* Effect.promise(() => sleep(10));
       yield* plane.publish(main, job.makeBound(meta('run-a'), { n: 2 }));
-      const blocked = yield* Effect.fork(
+      const blocked = yield* Effect.forkChild(
         plane.publish(main, job.makeBound(meta('run-a'), { n: 3 })),
       );
       yield* Effect.promise(() => sleep(10));
-      const wasBlocked = blocked.unsafePoll() === null;
+      const wasBlocked = blocked.pollUnsafe() === undefined;
 
-      const ending = yield* Effect.fork(
+      const ending = yield* Effect.forkChild(
         plane.endRun(meta('run-a'), { status: 'cancelled', payload: { reason: 'client-abort' } }),
       );
       yield* Fiber.join(blocked).pipe(
-        Effect.timeoutFail({ duration: '100 millis', onTimeout: () => 'publisher still blocked' }),
+        Effect.timeoutOrElse({
+          duration: '100 millis',
+          orElse: () => Effect.fail('publisher still blocked'),
+        }),
       );
       yield* Fiber.join(ending);
       return { wasBlocked, stats: inspectEventPlane(plane) };
@@ -467,11 +485,10 @@ describe('event plane concurrency', () => {
     const spans: string[] = [];
     const base = Effect.runSync(Effect.tracer);
     const recordingTracer = Tracer.make({
-      span: (name, parent, context, links, startTime, kind) => {
-        spans.push(name);
-        return base.span(name, parent, context, links, startTime, kind);
+      span: (options) => {
+        spans.push(options.name);
+        return base.span(options);
       },
-      context: (f) => f(),
     });
     const network = AgentNetwork.setup(
       ({ mainChannel, registerAgent }) => {
@@ -482,7 +499,7 @@ describe('event plane concurrency', () => {
             .produce({}),
         ).subscribe(mainChannel);
       },
-      { tracingLayer: Layer.setTracer(recordingTracer) },
+      { tracingLayer: Layer.succeed(Tracer.Tracer, recordingTracer) },
     );
 
     const program = Effect.gen(function* () {
@@ -497,6 +514,49 @@ describe('event plane concurrency', () => {
     await Effect.runPromise(program.pipe(Effect.scoped));
 
     expect(spans).toEqual(expect.arrayContaining(['agent.listen', 'agent.invoke']));
+  });
+
+  test('a tracing layer that throws is logged; the agent goes on with its next event', async () => {
+    const base = Effect.runSync(Effect.tracer);
+    let broken = true;
+    const flaky = Tracer.make({
+      span: (options) => {
+        if (options.name === 'agent.listen' && broken) {
+          broken = false;
+          throw new Error('exporter bug');
+        }
+        return base.span(options);
+      },
+    });
+    const seen: number[] = [];
+    const error = vi.fn();
+    const network = AgentNetwork.setup(
+      ({ mainChannel, registerAgent }) => {
+        registerAgent(
+          AgentFactory.run()
+            .listensTo([job])
+            .logic(async ({ triggerEvent }) => {
+              seen.push(triggerEvent.payload.n);
+            })
+            .produce({}),
+        ).subscribe(mainChannel);
+      },
+      { tracingLayer: Layer.succeed(Tracer.Tracer, flaky), logger: { warn: () => {}, error } },
+    );
+
+    const program = Effect.gen(function* () {
+      const plane = yield* network.run();
+      yield* plane.publish(main, job.makeBound(meta('run-1'), { n: 1 }));
+      yield* plane.publish(main, job.makeBound(meta('run-1'), { n: 2 }));
+      yield* Effect.promise(() => until(() => seen.length > 0));
+    });
+    await Effect.runPromise(program.pipe(Effect.scoped));
+
+    expect(seen).toEqual([2]);
+    expect(error).toHaveBeenCalledWith(
+      expect.stringMatching(/^\[m4trix\] agent .+ failed:$/),
+      expect.stringContaining('exporter bug'),
+    );
   });
 
   test('ended runs release their per-run state on a shared plane', async () => {
@@ -708,7 +768,7 @@ describe('event plane concurrency types', () => {
     expect(tick.transient).toBe(true);
     expectTypeOf(tick.transient).toEqualTypeOf<boolean>();
     expectTypeOf(tick).toEqualTypeOf<
-      AgentNetworkEventDef<'tick', S.Struct<{ n: typeof S.Number }>>
+      AgentNetworkEventDef<'tick', S.Struct<{ readonly n: typeof S.Number }>>
     >();
     expectTypeOf<Parameters<typeof AgentNetworkEvent.of>[2]>().toEqualTypeOf<
       { transient?: boolean } | undefined

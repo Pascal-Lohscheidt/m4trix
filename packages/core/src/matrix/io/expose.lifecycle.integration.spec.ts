@@ -635,14 +635,14 @@ describe('expose run lifecycle', () => {
           },
         }),
       );
-      return yield* Effect.either(
+      return yield* Effect.result(
         Effect.tryPromise(() => api.createStream({ request: post({ request: 'q' }) }, collect)),
       );
     });
 
     const result = await Effect.runPromise(program.pipe(Effect.scoped));
 
-    expect(result._tag).toBe('Left');
+    expect(result._tag).toBe('Failure');
     expect(agentSignal?.aborted).toBe(true);
     expect(
       (await network.getStore().readRun(anonymousKey('ctx'), 'half-started')).at(-1),
@@ -739,7 +739,12 @@ describe('expose run lifecycle', () => {
         yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 20)));
         const fast = yield* Effect.tryPromise(() =>
           api.createStream({ request: post({ request: 'fast' }), runId: 'run-fast' }, collect),
-        ).pipe(Effect.timeoutFail({ duration: '500 millis', onTimeout: () => 'fast run blocked' }));
+        ).pipe(
+          Effect.timeoutOrElse({
+            duration: '500 millis',
+            orElse: () => Effect.fail('fast run blocked'),
+          }),
+        );
         stalledReader.open();
         return { fast, stalled: yield* Effect.promise(() => stalled) };
       });

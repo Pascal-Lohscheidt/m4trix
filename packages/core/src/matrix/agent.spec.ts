@@ -197,7 +197,7 @@ describe('Agent', () => {
       S.Struct({
         toolCallId: S.String,
         toolName: S.String,
-        phase: S.Literal('start', 'end'),
+        phase: S.Literals(['start', 'end']),
       }),
     );
 

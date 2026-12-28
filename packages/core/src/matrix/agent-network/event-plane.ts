@@ -1,23 +1,24 @@
 import {
   Cause,
   Clock,
+  type Context,
   Deferred,
   Effect,
-  Either,
   Exit,
   Fiber,
-  FiberId,
-  type FiberRefs,
   Queue,
+  Result,
   type Schema as S,
   Schedule,
   Scope,
+  Semaphore,
 } from 'effect';
 import * as Duration from 'effect/Duration';
 import type { FoldSkip } from '../context/context-fold.js';
 import { createFoldCache, type FoldCache } from '../context/fold-cache.js';
 import { type FoldCheckpointPayload, isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import { createFoldReader, type FoldCacheEntry } from '../context/fold-reader.js';
+import { decodeWire } from '../json-codec.js';
 import type { NetworkLogger } from '../logger.js';
 import type { NetworkMetricHandler } from '../metrics.js';
 import type { Principal } from '../principal.js';
@@ -66,20 +67,18 @@ import {
   storeErrorOutcome,
   withRunUsage,
 } from './run-lifecycle.js';
+import {
+  NonJsonPayloadError,
+  NotJsonCompatibleError,
+  storedJsonOf,
+  storedPayloadOf,
+  wirePayloadOf,
+} from './stored-payload.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import { declaredEventDefinitions } from './wiring.js';
-import {
-  decodeWirePayload,
-  encodePayload,
-  NonJsonPayloadError,
-  type NotJsonCompatibleError,
-  storedFormOf,
-  storedJsonOf,
-  wirePayloadOf,
-} from './stored-payload.js';
 
-type EventDef = AgentNetworkEventDef<string, S.Schema.Any>;
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
 /* ─── Envelope ─── */
 
@@ -92,7 +91,7 @@ export type Envelope = {
 export class PublishAndAwaitTimeoutError extends Error {
   readonly _tag = 'PublishAndAwaitTimeoutError';
 
-  constructor(readonly timeout: Duration.DurationInput) {
+  constructor(readonly timeout: Duration.Input) {
     super(`publishAndAwait timed out after ${String(timeout)}`);
     this.name = 'PublishAndAwaitTimeoutError';
   }
@@ -109,9 +108,9 @@ export type RunLimits = {
    * Fail the run when it sits idle this long: no agent invocation of the run in flight or
    * queued, and no event published for it. Time spent inside an invocation never counts.
    */
-  idleTimeout: Duration.DurationInput;
+  idleTimeout: Duration.Input;
   /** Fail the run when it is still going after this long, stuck agents included. */
-  maxDuration: Duration.DurationInput;
+  maxDuration: Duration.Input;
 };
 
 export type EventPlane = {
@@ -136,7 +135,7 @@ export type EventPlane = {
     channels: readonly ConfiguredChannel[],
     envelope: Envelope,
     match: (reply: Envelope) => boolean,
-    options?: { timeout?: Duration.DurationInput },
+    options?: { timeout?: Duration.Input },
   ) => Effect.Effect<
     Envelope,
     PublishAndAwaitTimeoutError | ReservedEventNameError | NonJsonPayloadError
@@ -308,16 +307,16 @@ type AttachedAgent = {
   readonly subscribedTo: ReadonlySet<ChannelName>;
   readonly publishesTo: readonly ConfiguredChannel[];
   /** Caps the agent's invocations across the network's planes (`permitsOf`); absent when uncapped. */
-  readonly permits: Effect.Semaphore | undefined;
+  readonly permits: Semaphore.Semaphore | undefined;
   readonly tracer: NetworkTracer;
   readonly layers: Record<string, unknown> | undefined;
   /** Scope of `startAgents`: the agent's per-run fibers live in it. */
   readonly scope: Scope.Scope;
   /**
-   * Fiber refs of `startAgents` (tracing layer, log level, ...). Per-run fibers start from these
-   * rather than from whichever publisher happened to fork them.
+   * Context of `startAgents` (tracer, log level, current span, ...). Per-run fibers run with it
+   * rather than with that of whichever publisher happened to fork them.
    */
-  readonly fiberRefs: FiberRefs.FiberRefs;
+  readonly context: Context.Context<never>;
   /** Envelopes already delivered, so one published to several of its channels arrives once. */
   readonly delivered: WeakSet<Envelope>;
   /** The agent's own definitions of the events it emits (its tools' included), by name. */
@@ -474,7 +473,7 @@ export const wireEnvelope = (plane: EventPlane, envelope: Envelope): Envelope =>
 
 /**
  * @internal `envelope` as it arrived from outside (a proxy's `publish` / `publishInbound`), with
- * its payload decoded from the wire form with its event's schema (see `decodeWirePayload`), so
+ * its payload decoded from the wire form with its event's schema (see `decodeWire`), so
  * agents get what an emit would have given them. Without a known schema, or for a payload that is
  * neither wire data nor a value of the schema's type, it is returned as it is (and stored as
  * given: the plane's encoding of it fails).
@@ -569,9 +568,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
 
     /* ─── Stored payloads ─── */
 
-    let eventSchemas: ReadonlyMap<string, S.Schema.Any> | undefined;
+    let eventSchemas: ReadonlyMap<string, S.Constraint> | undefined;
     /** The payload schema of the event `name` as the network declares it (see `eventSchemasOf`). */
-    const schemaOf = (name: string): S.Schema.Any | undefined => {
+    const schemaOf = (name: string): S.Constraint | undefined => {
       eventSchemas ??= eventSchemasOf(network);
       return eventSchemas.get(name);
     };
@@ -586,29 +585,21 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       // Transient events are never stored.
       if (transientEvents.has(envelope.name)) return;
       const schema = emitter.emitDefs.get(envelope.name)?.payload ?? schemaOf(envelope.name);
-      const invalid = { eventName: envelope.name, agentId: emitter.agentId } as const;
-      const encoded = schema
-        ? encodePayload(schema, envelope.payload)
-        : Either.right(envelope.payload);
-      if (Either.isLeft(encoded)) {
+      const stored = schema
+        ? storedPayloadOf(schema, envelope.payload)
+        : storedJsonOf(envelope.payload);
+      if (Result.isFailure(stored)) {
+        const error = stored.failure;
         throw new EmitValidationError({
-          ...invalid,
+          eventName: envelope.name,
+          agentId: emitter.agentId,
           reason: 'invalid-payload',
-          issues: toValidationIssues(encoded.left),
+          ...(error instanceof NotJsonCompatibleError
+            ? { issues: [notJsonIssue(error)], notJson: { what: error.what, path: error.path } }
+            : { issues: toValidationIssues(error) }),
         });
       }
-      // Checked to decode with the same schema when a toJSON changed a value (see storedFormOf).
-      const stored = storedFormOf(schema, encoded.right);
-      if (Either.isLeft(stored)) {
-        const { what, path } = stored.left;
-        throw new EmitValidationError({
-          ...invalid,
-          reason: 'invalid-payload',
-          issues: [notJsonIssue(stored.left)],
-          notJson: { what, path },
-        });
-      }
-      preparedPayloads.set(envelope, stored.right);
+      preparedPayloads.set(envelope, stored.success);
     };
 
     /**
@@ -621,16 +612,16 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       // Transient events are never stored.
       if (transientEvents.has(envelope.name)) return undefined;
       const schema = schemaOf(envelope.name);
-      const encoded = schema ? encodePayload(schema, envelope.payload) : undefined;
-      // Checked to decode again (after a toJSON) only when it was a value of the schema's type.
+      const encoded = schema && storedPayloadOf(schema, envelope.payload);
       const stored =
-        encoded && Either.isRight(encoded)
-          ? storedFormOf(schema, encoded.right)
-          : storedFormOf(undefined, envelope.payload);
-      if (Either.isLeft(stored)) {
-        return new NonJsonPayloadError(envelope.name, stored.left.path, stored.left.what);
+        encoded && (Result.isSuccess(encoded) || encoded.failure instanceof NotJsonCompatibleError)
+          ? encoded
+          : storedJsonOf(envelope.payload);
+      if (Result.isFailure(stored)) {
+        const { path, what } = stored.failure as NotJsonCompatibleError;
+        return new NonJsonPayloadError(envelope.name, path, what);
       }
-      preparedPayloads.set(envelope, stored.right);
+      preparedPayloads.set(envelope, stored.success);
       return undefined;
     };
 
@@ -638,20 +629,20 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
      * The stored copy of the durable event `envelope` (published to `targets`): its name, meta,
      * payload and channels, as a deep-frozen JSON copy. The payload is the one made before it was
      * published (see `preparedPayloads`). A runtime event (lifecycle, checkpoint) has no schema:
-     * it is copied as it is (a checkpoint's state is encoded by its fold already). A Left for what
+     * it is copied as it is (a checkpoint's state is encoded by its fold already). A failure for what
      * is not JSON-compatible: a runtime event's payload, or meta fields an untyped caller added
      * (typed meta is JSON: a non-finite `ts` or `depth` is stamped, see `stampEnvelope`).
      */
     const storedCopyOf = (
       envelope: Envelope,
       targets: readonly ChannelName[],
-    ): Either.Either<StoredEvent, NotJsonCompatibleError> => {
+    ): Result.Result<StoredEvent, NotJsonCompatibleError> => {
       const payload = preparedPayloads.has(envelope)
         ? preparedPayloads.get(envelope)
         : envelope.payload;
       // The channels are kept with the event: a resumed stream replays only its channel's.
       const copy = { name: envelope.name, meta: envelope.meta, payload, channels: [...targets] };
-      return storedJsonOf(copy) as Either.Either<StoredEvent, NotJsonCompatibleError>;
+      return storedJsonOf(copy) as Result.Result<StoredEvent, NotJsonCompatibleError>;
     };
 
     /* ─── Skipped events ─── */
@@ -725,8 +716,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       let record = findRun(runId);
       if (!record) {
         record = {
-          ended: Deferred.unsafeMake<RunOutcome>(FiberId.none),
-          concluded: Deferred.unsafeMake<void>(FiberId.none),
+          ended: Deferred.makeUnsafe<RunOutcome>(),
+          concluded: Deferred.makeUnsafe<void>(),
           outcome: undefined,
           lastActivity: 0,
           invocations: new Set(),
@@ -787,7 +778,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       });
 
     const beginWork = (run: RunRecord): void => {
-      if (run.pending++ === 0) run.quiet = Deferred.unsafeMake<void>(FiberId.none);
+      if (run.pending++ === 0) run.quiet = Deferred.makeUnsafe<void>();
     };
 
     const finishWork = (run: RunRecord): Effect.Effect<void> =>
@@ -797,7 +788,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           if (run.pending === 0 && run.quiet) {
             // Idle time starts once the run's agents have nothing left to do.
             run.lastActivity = Math.max(run.lastActivity, now);
-            Deferred.unsafeDone(run.quiet, Exit.void);
+            Deferred.doneUnsafe(run.quiet, Exit.void);
             run.quiet = undefined;
           }
         }),
@@ -864,7 +855,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             ? Effect.void
             : handleEntry(plane, internals, agent, run, entry).pipe(
                 Effect.ensuring(finishWork(run)),
-                Effect.zipRight(Effect.suspend(loop)),
+                Effect.andThen(Effect.suspend(loop)),
               ),
         );
       return loop();
@@ -915,13 +906,13 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               }
               return Effect.void;
             }
-            const room = Deferred.unsafeMake<void>(FiberId.none);
+            const room = Deferred.makeUnsafe<void>();
             mailbox.waiting.add(room);
             const waiting = mailbox.waiting;
             // Retry from scratch: the mailbox may be gone (drained or closed) by then.
             return restore(Deferred.await(room)).pipe(
               Effect.ensuring(Effect.sync(() => waiting.delete(room))),
-              Effect.zipRight(offer(agent, run, entry, waitForRoom)),
+              Effect.andThen(offer(agent, run, entry, waitForRoom)),
             );
           }
 
@@ -937,7 +928,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           if (mailbox.working) return Effect.void;
           mailbox.working = true;
           return ensureOutbox(run, agent).pipe(
-            Effect.zipRight(forkForAgent(agent, drainMailbox(agent, run, mailbox))),
+            Effect.andThen(forkForAgent(agent, drainMailbox(agent, run, mailbox))),
           );
         }),
       );
@@ -986,17 +977,15 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             Effect.tap((q) => Effect.sync(() => subscriberQueues.add(q))),
           ),
           (q) =>
-            Effect.sync(() => subscriberQueues.delete(q)).pipe(Effect.zipRight(Queue.shutdown(q))),
+            Effect.sync(() => subscriberQueues.delete(q)).pipe(Effect.andThen(Queue.shutdown(q))),
         );
         // Released before the queue shuts down, so nothing is offered to a closed queue.
         yield* transport.subscribe(channel, (envelope) =>
+          // A queue shut down meanwhile (by its reader, or with the plane) takes nothing more.
           Effect.suspend(() =>
-            !queue.isActive() || (filter && !filter(envelope))
-              ? Effect.void
-              : // A queue shut down by its reader meanwhile interrupts the offer; that is not ours.
-                Queue.offer(queue, envelope).pipe(Effect.catchAllCause(() => Effect.void)),
+            filter && !filter(envelope) ? Effect.void : Queue.offer(queue, envelope),
           ).pipe(
-            Effect.catchAllCause((cause) =>
+            Effect.catchCause((cause) =>
               Effect.sync(() => {
                 logger.error(
                   `[m4trix] a subscriber of channel "${channel}" failed on ${envelope.name}:`,
@@ -1096,15 +1085,15 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     ): Effect.Effect<void, NetworkStoreError> =>
       Effect.suspend(() => {
         const copy = storedCopyOf(envelope, targets);
-        if (Either.isLeft(copy)) {
+        if (Result.isFailure(copy)) {
           // Nothing to retry: the event cannot be stored as it is.
           logger.error(
             `[m4trix] could not store ${envelope.name} of run ${envelope.meta.runId}: ` +
-              copy.left.message,
+              copy.failure.message,
           );
-          return Effect.fail(new NetworkStoreError(envelope.name, copy.left));
+          return Effect.fail(new NetworkStoreError(envelope.name, copy.failure));
         }
-        const stored = copy.right;
+        const stored = copy.success;
         storedCopies.set(envelope, stored);
         let failures = 0;
         const attempt = Effect.tryPromise({
@@ -1126,11 +1115,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         );
         return Effect.flatMap(Clock.currentTimeMillis, (startedAt) =>
           attempt.pipe(
-            Effect.retry(
-              Schedule.exponential(STORE_RETRY_BASE).pipe(
-                Schedule.intersect(Schedule.recurs(STORE_WRITE_ATTEMPTS - 1)),
-              ),
-            ),
+            Effect.retry({
+              schedule: Schedule.exponential(STORE_RETRY_BASE),
+              times: STORE_WRITE_ATTEMPTS - 1,
+            }),
             Effect.onExit((exit) =>
               metric
                 ? Effect.flatMap(Clock.currentTimeMillis, (endedAt) =>
@@ -1149,7 +1137,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           ),
         );
       }).pipe(
-        Effect.catchAll((error) =>
+        Effect.catch((error) =>
           isRunLifecycleEnvelope(envelope)
             ? Effect.sync(() => {
                 logger.error(
@@ -1222,7 +1210,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         // ''), never delivered, not even to reply waiters.
         const checkpoint = isFoldCheckpointEvent(envelope);
         const deliver = Effect.sync(() => recordEvent(envelope, now)).pipe(
-          Effect.zipRight(
+          Effect.andThen(
             Effect.forEach(
               checkpoint ? [''] : targets,
               (channel) =>
@@ -1237,10 +1225,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               { concurrency: 'unbounded', discard: true },
             ),
           ),
-          Effect.zipRight(deliverToAgents(targets, envelope, waitForRoom)),
+          Effect.andThen(deliverToAgents(targets, envelope, waitForRoom)),
           // Subscribers of the target channels, and reply waiters (also for no channel at all).
-          Effect.zipRight(checkpoint ? Effect.void : transport.publish(targets, envelope)),
-          Effect.zipRight(completeOnTerminal(envelope)),
+          Effect.andThen(checkpoint ? Effect.void : transport.publish(targets, envelope)),
+          Effect.andThen(completeOnTerminal(envelope)),
           Effect.as(true),
         );
         // Transient events are streamed and traced, never stored (so never in history).
@@ -1249,7 +1237,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         // delivered at all (history never misses an event an agent saw); its run fails.
         return writeInOrder(envelope, targets).pipe(
           Effect.matchEffect({
-            onSuccess: () => Effect.sync(() => onStored?.()).pipe(Effect.zipRight(deliver)),
+            onSuccess: () => Effect.sync(() => onStored?.()).pipe(Effect.andThen(deliver)),
             onFailure: (error) =>
               endRun(envelope.meta, storeErrorOutcome(error)).pipe(Effect.as(false)),
           }),
@@ -1300,7 +1288,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       targetChannels: readonly ConfiguredChannel[],
       envelope: Envelope,
       match: (reply: Envelope) => boolean,
-      options?: { timeout?: Duration.DurationInput },
+      options?: { timeout?: Duration.Input },
     ): Effect.Effect<Envelope, PublishAndAwaitTimeoutError> =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -1407,13 +1395,15 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           concurrency: 'unbounded',
           discard: true,
         }).pipe(Effect.timeoutOption(SETTLE_TIMEOUT));
-        const conclude = (): void => Deferred.unsafeDone(run.concluded, Exit.void);
+        const conclude = (): void => {
+          Deferred.doneUnsafe(run.concluded, Exit.void);
+        };
         const end = settled.pipe(
           // Ends with `end`. A store that hangs must not hang who waits for the run to be over.
-          Effect.zipRight(
-            Effect.fork(Effect.sync(conclude).pipe(Effect.delay(RUN_END_WRITE_TIMEOUT))),
+          Effect.andThen(
+            Effect.forkChild(Effect.sync(conclude).pipe(Effect.delay(RUN_END_WRITE_TIMEOUT))),
           ),
-          Effect.zipRight(
+          Effect.andThen(
             publishToChannelsWith(
               allChannels,
               runEndEnvelope(ownedMeta(meta), outcome),
@@ -1426,9 +1416,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           Effect.asVoid,
         );
         // Resolving `ended` interrupts the run's invocations, which aborts their signals.
-        return Deferred.succeed(run.ended, outcome).pipe(
-          Effect.zipRight(Effect.forkDaemon(Effect.interruptible(end))),
-        );
+        return Deferred.succeed(run.ended, outcome).pipe(Effect.andThen(Effect.forkDetach(end)));
       }).pipe(Effect.uninterruptible);
 
     function endRun(meta: RunMeta, requested: RunOutcome): Effect.Effect<boolean> {
@@ -1504,10 +1492,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         });
         const timedOut = yield* Effect.raceAll([
           Deferred.await(run.ended).pipe(Effect.as(undefined)),
-          Number.isFinite(idleMillis) ? idle : Effect.never,
+          Number.isFinite(idleMillis) ? idle : untilInterrupted,
           Number.isFinite(maxMillis)
             ? Effect.sleep(Duration.millis(maxMillis)).pipe(Effect.as('max-duration' as const))
-            : Effect.never,
+            : untilInterrupted,
         ]);
         if (!timedOut) return;
 
@@ -1567,7 +1555,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       detach: (agent) => {
         agents.delete(agent);
       },
-      enqueue: (run, effect) => run.outbox !== undefined && Queue.unsafeOffer(run.outbox, effect),
+      enqueue: (run, effect) => run.outbox !== undefined && Queue.offerUnsafe(run.outbox, effect),
       publishFromRun: (targetChannels, envelope, onStored) =>
         publishToChannelsWith(targetChannels, envelope, false, onStored),
       reportUsage: (run, meta, report, { agentId, source, tracer, scope }) => {
@@ -1626,9 +1614,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       fromWire: (envelope) => {
         const schema = schemaOf(envelope.name);
         if (!schema) return envelope;
-        const decoded = decodeWirePayload(schema, envelope.payload);
-        return Either.isRight(decoded) && decoded.right !== envelope.payload
-          ? { ...envelope, payload: decoded.right }
+        const decoded = decodeWire(schema, envelope.payload);
+        return Result.isSuccess(decoded) && decoded.success !== envelope.payload
+          ? { ...envelope, payload: decoded.success }
           : envelope;
       },
       trackRun,
@@ -1659,18 +1647,29 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
   });
 
 /**
- * Forks `effect` into the agents' scope, running with the fiber refs of `startAgents`. The fork
- * may happen in an uninterruptible region (see `offer`); the forked fiber is interruptible.
+ * Forks `effect` into the agents' scope, running with the context of `startAgents`. The fork may
+ * happen in an uninterruptible region (see `offer`); the forked fiber is interruptible.
  */
 function forkForAgent(agent: AttachedAgent, effect: Effect.Effect<unknown>): Effect.Effect<void> {
-  return Effect.forkIn(
-    Effect.interruptible(Effect.setFiberRefs(agent.fiberRefs).pipe(Effect.zipRight(effect))),
-    agent.scope,
-  ).pipe(Effect.asVoid);
+  return effect.pipe(
+    // Replaced, not merged: nothing of the publisher's context reaches the agent.
+    Effect.updateContext((_publisher: Context.Context<never>) => agent.context),
+    Effect.forkIn(agent.scope),
+    Effect.asVoid,
+  );
 }
 
+/**
+ * Never completes, and keeps the process alive meanwhile, as a network that waits for events
+ * should (`Effect.never` lets a process with nothing else to do exit).
+ */
+const untilInterrupted: Effect.Effect<never> = Effect.callback(() => {
+  const timer = setInterval(() => {}, 2 ** 31 - 1);
+  return Effect.sync(() => clearInterval(timer));
+});
+
 function wakeWaiting(mailbox: Mailbox): void {
-  for (const room of mailbox.waiting) Deferred.unsafeDone(room, Exit.void);
+  for (const room of mailbox.waiting) Deferred.doneUnsafe(room, Exit.void);
   mailbox.waiting.clear();
 }
 
@@ -1689,12 +1688,12 @@ function outcomeReason(outcome: RunOutcome): string {
 /** Waits for `reply`, failing with `PublishAndAwaitTimeoutError` after `timeout` (default 30s). */
 function awaitReplyWithin(
   reply: Effect.Effect<Envelope>,
-  timeout: Duration.DurationInput = '30 seconds',
+  timeout: Duration.Input = '30 seconds',
 ): Effect.Effect<Envelope, PublishAndAwaitTimeoutError> {
   return reply.pipe(
-    Effect.timeoutFail({
+    Effect.timeoutOrElse({
       duration: timeout,
-      onTimeout: () => new PublishAndAwaitTimeoutError(timeout),
+      orElse: () => Effect.fail(new PublishAndAwaitTimeoutError(timeout)),
     }),
   );
 }
@@ -1704,8 +1703,8 @@ function awaitReplyWithin(
  * `declaredEventDefinitions`): the first definition of a name wins. The wiring check warns when a
  * name has different schemas (`event-schema-mismatch`).
  */
-function eventSchemasOf(network: AgentNetwork): ReadonlyMap<string, S.Schema.Any> {
-  const schemas = new Map<string, S.Schema.Any>();
+function eventSchemasOf(network: AgentNetwork): ReadonlyMap<string, S.Constraint> {
+  const schemas = new Map<string, S.Constraint>();
   for (const { def } of declaredEventDefinitions(network)) {
     if (!schemas.has(def.name)) schemas.set(def.name, def.payload);
   }
@@ -1718,7 +1717,7 @@ function notJsonIssue(error: NotJsonCompatibleError): ValidationIssue {
     path: error.path,
     message:
       `${error.what} is not JSON-compatible: events are stored as JSON, encoded with their ` +
-      'schema; give it a schema that encodes it (e.g. S.Date, not S.DateFromSelf)',
+      'schema; give it a schema with a JSON form (e.g. S.Date, not S.instanceOf(Date))',
   };
 }
 
@@ -1759,8 +1758,8 @@ const drainEmitQueue = (queue: EmitQueue, logger: Required<NetworkLogger>): Effe
     Queue.take(queue).pipe(
       Effect.flatMap((effect) =>
         effect.pipe(
-          Effect.catchAllCause((cause) =>
-            Cause.isInterruptedOnly(cause)
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
               ? Effect.void
               : Effect.sync(() => {
                   logger.error('[m4trix] failed to publish a queued event:', Cause.pretty(cause));
@@ -1937,9 +1936,6 @@ function handleEntry(
           )
         : Effect.void;
 
-    // Errors crossing the spans below come back as annotated copies; tracers and the
-    // failure policy get the original.
-    let thrown: { error: unknown } | undefined;
     const invoke = Effect.tryPromise({
       try: (signal) =>
         agent.invoke({
@@ -1959,7 +1955,7 @@ function handleEntry(
           emitAndAwait: (
             userEvent: { name: string; payload: unknown },
             match: (reply: Envelope) => boolean,
-            options?: { timeout?: Duration.DurationInput },
+            options?: { timeout?: Duration.Input },
           ) => {
             const targets = targetsFor(userEvent.name);
             const correlationId = crypto.randomUUID();
@@ -1972,11 +1968,11 @@ function handleEntry(
             internals.prepareEmit(request, attached);
             // The waiter lives until the invocation stops waiting.
             const waiting = Effect.runSync(Scope.make());
-            const published = Deferred.unsafeMake<Effect.Effect<Envelope>>(FiberId.none);
+            const published = Deferred.makeUnsafe<Effect.Effect<Envelope>>();
             // Registered and published in order with the invocation's other emits; the timeout
             // starts then.
             enqueueEmit(userEvent.name, (settle) =>
-              Scope.extend(
+              Scope.provide(
                 internals.transport.expectReply(
                   request,
                   (candidate) => candidate.meta.correlationId === correlationId && match(candidate),
@@ -2018,10 +2014,7 @@ function handleEntry(
           fail: (error: unknown) =>
             enqueue(plane.endRun(meta, agentFailureOutcome(agentId, error)).pipe(Effect.asVoid)),
         }),
-      catch: (e: unknown) => {
-        thrown = { error: e };
-        return e;
-      },
+      catch: (error: unknown) => error,
     });
 
     const result: InvocationResult = yield* Effect.withSpan('agent.listen', {
@@ -2042,10 +2035,7 @@ function handleEntry(
     ).pipe(
       Effect.match({
         onSuccess: (): InvocationResult => ({ _tag: 'returned' }),
-        onFailure: (error): InvocationResult => ({
-          _tag: 'threw',
-          error: thrown ? thrown.error : error,
-        }),
+        onFailure: (error): InvocationResult => ({ _tag: 'threw', error }),
       }),
       Effect.raceFirst(
         Deferred.await(run.ended).pipe(
@@ -2092,7 +2082,7 @@ function handleEntry(
   // `endRun` waits for tracked invocations, so their spans close before the run's.
   const tracked = Effect.acquireUseRelease(
     Effect.sync(() => {
-      const settled = Deferred.unsafeMake<void>(FiberId.none);
+      const settled = Deferred.makeUnsafe<void>();
       run.invocations.add(settled);
       return settled;
     }),
@@ -2100,7 +2090,7 @@ function handleEntry(
     (settled) =>
       Effect.sync(() => {
         run.invocations.delete(settled);
-        Deferred.unsafeDone(settled, Exit.void);
+        Deferred.doneUnsafe(settled, Exit.void);
       }),
   );
   // An ended run starts no new invocations, including ones that waited for a permit.
@@ -2108,8 +2098,8 @@ function handleEntry(
 
   return (attached.permits ? attached.permits.withPermits(1)(guarded) : guarded).pipe(
     // Agent failures are handled above; anything reaching here is a runtime defect.
-    Effect.catchAllCause((cause: Cause.Cause<unknown>) =>
-      Cause.isInterruptedOnly(cause)
+    Effect.catchCause((cause: Cause.Cause<unknown>) =>
+      Cause.hasInterruptsOnly(cause)
         ? Effect.void
         : Effect.sync(() => {
             internals.logger.error(`[m4trix] agent ${agentId} failed:`, Cause.pretty(cause));
@@ -2126,18 +2116,18 @@ type Registration = NonNullable<
 >;
 
 /** The permits of each capped agent, by its registration: a network's own, shared by its planes. */
-const permitsByRegistration = new WeakMap<Registration, Effect.Semaphore>();
+const permitsByRegistration = new WeakMap<Registration, Semaphore.Semaphore>();
 
 /**
  * What caps the agent's invocations (`AgentFactory.concurrency`), made on first use; `undefined`
  * when uncapped. `expose()` starts a plane per request, so a cap per plane would cap nothing.
  */
-function permitsOf(registration: Registration): Effect.Semaphore | undefined {
+function permitsOf(registration: Registration): Semaphore.Semaphore | undefined {
   const limit = registration.agent.getConcurrency?.() ?? Number.POSITIVE_INFINITY;
   if (!Number.isFinite(limit)) return undefined;
   let permits = permitsByRegistration.get(registration);
   if (!permits) {
-    permits = Effect.unsafeMakeSemaphore(limit);
+    permits = Semaphore.makeUnsafe(limit);
     permitsByRegistration.set(registration, permits);
   }
   return permits;
@@ -2170,7 +2160,7 @@ export const startAgents = (
       tracerFailureLogger(network.getLogger()),
     );
     const scope = yield* Effect.scope;
-    const fiberRefs = yield* Effect.getFiberRefs;
+    const context = yield* Effect.context();
 
     for (const reg of network.getAgentRegistrations().values()) {
       const attached: AttachedAgent = {
@@ -2183,7 +2173,7 @@ export const startAgents = (
         tracer,
         layers: options?.layers,
         scope,
-        fiberRefs,
+        context,
         delivered: new WeakSet(),
         emitDefs: new Map((reg.agent.getEmits?.() ?? []).map((def) => [def.name, def])),
       };
@@ -2203,4 +2193,4 @@ export const run = (
   plane: EventPlane,
   options?: RunOptions,
 ): Effect.Effect<void, never, Scope.Scope> =>
-  startAgents(network, plane, options).pipe(Effect.zipRight(Effect.never));
+  startAgents(network, plane, options).pipe(Effect.andThen(untilInterrupted));

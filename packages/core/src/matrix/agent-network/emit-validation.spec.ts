@@ -1,4 +1,4 @@
-import { Chunk, Effect, Queue, Schema as S } from 'effect';
+import { Effect, Queue, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';
 import { AgentFactory } from '../agent-factory.js';
 import { ChannelName } from '../identifiers/channel-name.js';
@@ -18,7 +18,7 @@ import {
 const start = AgentNetworkEvent.of('start', S.Struct({}));
 const answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }));
 const note = AgentNetworkEvent.of('note', S.Struct({ from: S.String }));
-const count = AgentNetworkEvent.of('count', S.Struct({ n: S.NumberFromString }));
+const count = AgentNetworkEvent.of('count', S.Struct({ n: S.FiniteFromString }));
 
 const main = ChannelName('main');
 const meta = { runId: 'run-1', contextId: 'ctx-1' };
@@ -57,7 +57,7 @@ async function runOnce(
         if (next.name.startsWith('m4trix:run.')) break;
       }
       yield* Effect.sleep('10 millis');
-      events.push(...Chunk.toReadonlyArray(yield* Queue.takeAll(seen)));
+      events.push(...(yield* Queue.clear(seen)));
       return { events, outcome: plane.getRunOutcome(meta.runId) };
     }).pipe(Effect.scoped),
   );

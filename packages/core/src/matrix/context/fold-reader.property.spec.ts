@@ -12,7 +12,7 @@
  * that hands out fresh (JSON-cloned) objects on every write and read, and one that returns a
  * different cursor string for the same position on every read (cursors are opaque).
  */
-import { Either } from 'effect';
+import { Result } from 'effect';
 import { describe, expect, test } from 'vitest';
 import { AgentNetworkEvent, type EnvelopeLike, S } from '../agent-network/agent-network-event.js';
 import { createEventHistory } from '../agent-network/history.js';
@@ -108,8 +108,8 @@ async function reference(inner: AgentNetworkStore, plain: (cursor: string) => st
       if (event.name === 'user-prompt') lines.push(`u:${(event.payload as { text: string }).text}`);
       if (event.name !== 'reply') continue;
       // What no longer decodes is left out.
-      const reply = S.decodeUnknownEither(Reply.payload)(event.payload);
-      if (Either.isRight(reply)) lines.push(`r:${reply.right.text}+${reply.right.n + 1}`);
+      const reply = S.decodeUnknownResult(Reply.payload)(event.payload);
+      if (Result.isSuccess(reply)) lines.push(`r:${reply.success.text}+${reply.success.n + 1}`);
     }
     return lines;
   };

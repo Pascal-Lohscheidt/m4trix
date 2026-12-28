@@ -1,4 +1,4 @@
-import { Chunk, Effect, Queue, Schema as S } from 'effect';
+import { Effect, Queue, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { AgentFactory } from '../agent-factory.js';
 import { ContextFold } from '../context/context-fold.js';
@@ -1042,7 +1042,7 @@ describe('folds in a network', () => {
           const plane = yield* network.run();
           const queue = yield* plane.subscribe(ChannelName('main'));
           yield* promptAndWait(plane, 'hi', 'run-1');
-          subscribed.push(...Chunk.toReadonlyArray(yield* Queue.takeAll(queue)).map((e) => e.name));
+          subscribed.push(...(yield* Queue.clear(queue)).map((e) => e.name));
         }).pipe(Effect.scoped),
       );
 
@@ -1264,7 +1264,7 @@ describe('folds in a network', () => {
       const metrics: NetworkMetric[] = [];
       const network = chatNetwork({
         setup: {
-          foldCache: { ttl: '1 minute', clock: { unsafeCurrentTimeMillis: () => now } },
+          foldCache: { ttl: '1 minute', clock: { currentTimeMillisUnsafe: () => now } },
           onMetric: (metric) => metrics.push(metric),
         },
       });

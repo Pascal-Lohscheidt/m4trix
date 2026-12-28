@@ -1,4 +1,4 @@
-import { Effect, Exit, Fiber, Option, Scope } from 'effect';
+import { Effect, Exit, Fiber, Scope } from 'effect';
 import type { Envelope } from './event-plane.js';
 import type { EventTransport } from './event-transport.js';
 import type { StoreContractTestApi } from './stores/store-contract.js';
@@ -38,7 +38,7 @@ async function collecting(transport: EventTransport, channel: string) {
   const scope = Effect.runSync(Scope.make());
   const received: string[] = [];
   await Effect.runPromise(
-    Scope.extend(
+    Scope.provide(
       transport.subscribe(channel, (e) =>
         Effect.sync(() => {
           received.push(e.name);
@@ -152,7 +152,7 @@ export function runTransportContract(
         const seen: Envelope[] = [];
         const scope = Effect.runSync(Scope.make());
         await Effect.runPromise(
-          Scope.extend(
+          Scope.provide(
             transport.subscribe(a, (e) =>
               Effect.sync(() => {
                 seen.push(e);
@@ -188,7 +188,7 @@ export function runTransportContract(
         const { a } = channelsFor();
         const scope = Effect.runSync(Scope.make());
         await Effect.runPromise(
-          Scope.extend(
+          Scope.provide(
             transport.subscribe(a, () => Effect.die(new Error('subscriber bug'))),
             scope,
           ),
@@ -290,14 +290,14 @@ export function runTransportContract(
         // A waiter whose scope closed is gone: a later reply does not reach it.
         const scope = Effect.runSync(Scope.make());
         const closedWaiter = await Effect.runPromise(
-          Scope.extend(transport.expectReply(request, matches), scope),
+          Scope.provide(transport.expectReply(request, matches), scope),
         );
         const fiber = Effect.runFork(closedWaiter);
         await Effect.runPromise(Scope.close(scope, Exit.void));
         await Effect.runPromise(transport.publish([a], envelope('late', { correlationId: 'c-4' })));
         await sleep(SETTLE_MS);
 
-        expect(Option.isNone(Effect.runSync(Fiber.poll(fiber)))).toEqual(true);
+        expect(fiber.pollUnsafe()).toEqual(undefined);
         await Effect.runPromise(Fiber.interrupt(fiber));
       });
     });

@@ -1,5 +1,5 @@
-import { Effect, Schema as S } from 'effect';
-import type { ParseError } from 'effect/ParseResult';
+import { Effect, type Result, Schema as S } from 'effect';
+import { decodeWire } from '../json-codec.js';
 import { isReservedEventName, RESERVED_EVENT_PREFIX } from './run-lifecycle.js';
 
 /**
@@ -40,7 +40,7 @@ export type EnvelopeLike = { name: string; meta: EventMeta; payload: unknown };
 // Re-export Schema from effect for convenience
 export { Schema as S } from 'effect';
 
-export type AgentNetworkEventDef<EventName extends string, PayloadSchema extends S.Schema.Any> = {
+export type AgentNetworkEventDef<EventName extends string, PayloadSchema extends S.Constraint> = {
   readonly _tag: 'AgentNetworkEventDef';
   readonly name: EventName;
   readonly payload: PayloadSchema;
@@ -51,15 +51,20 @@ export type AgentNetworkEventDef<EventName extends string, PayloadSchema extends
    */
   readonly transient: boolean;
 
-  /** Decode unknown payload -> typed payload (Effect) */
-  readonly decodePayload: (u: unknown) => Effect.Effect<S.Schema.Type<PayloadSchema>, ParseError>;
+  /**
+   * Decode unknown payload -> typed payload (Effect). Takes the payload's JSON form (what the store
+   * and the wire hold) or a value that already is of the schema's type, like every method below.
+   */
+  readonly decodePayload: (
+    u: unknown,
+  ) => Effect.Effect<S.Schema.Type<PayloadSchema>, S.SchemaError>;
 
   /** Decode the full envelope (meta + payload) */
   readonly decode: (
     u: unknown,
   ) => Effect.Effect<
     { name: EventName; meta: EventMeta; payload: S.Schema.Type<PayloadSchema> },
-    ParseError
+    S.SchemaError
   >;
 
   /**
@@ -89,7 +94,7 @@ export type AgentNetworkEventDef<EventName extends string, PayloadSchema extends
    */
   readonly makeEffect: (
     payload: unknown,
-  ) => Effect.Effect<{ name: EventName; payload: S.Schema.Type<PayloadSchema> }, ParseError>;
+  ) => Effect.Effect<{ name: EventName; payload: S.Schema.Type<PayloadSchema> }, S.SchemaError>;
 
   /**
    * Effect version of makeBound. Use when composing in Effect pipelines.
@@ -99,7 +104,7 @@ export type AgentNetworkEventDef<EventName extends string, PayloadSchema extends
     payload: unknown,
   ) => Effect.Effect<
     { name: EventName; meta: EventMeta; payload: S.Schema.Type<PayloadSchema> },
-    ParseError
+    S.SchemaError
   >;
 
   /**
@@ -141,7 +146,7 @@ export type AgentNetworkEventOptions = {
 };
 
 export const AgentNetworkEvent = {
-  of<const EventName extends string, PS extends S.Schema.Any>(
+  of<const EventName extends string, PS extends S.Constraint>(
     name: EventName,
     payload: PS,
     options?: AgentNetworkEventOptions,
@@ -151,69 +156,43 @@ export const AgentNetworkEvent = {
         `AgentNetworkEvent.of: "${name}" uses the reserved "${RESERVED_EVENT_PREFIX}" prefix`,
       );
     }
-    const decodePayload = S.decodeUnknown(payload);
+    type Payload = S.Schema.Type<PS>;
+    type Bound = Envelope<EventName, EventMeta, Payload>;
     const envelopeSchema = S.Struct({
       name: S.Literal(name),
       meta: EventMetaSchema,
       payload,
     });
-    const decodeEnvelope = S.decodeUnknown(envelopeSchema);
-
-    const make = (payload: unknown): { name: EventName; payload: S.Schema.Type<PS> } => {
-      const decoded = Effect.runSync(
-        decodePayload(payload) as unknown as Effect.Effect<S.Schema.Type<PS>, ParseError>,
-      );
-      return made({ name, payload: decoded });
-    };
-
-    const makeBound = (
-      meta: unknown,
-      payload: unknown,
-    ): Envelope<EventName, EventMeta, S.Schema.Type<PS>> =>
-      made(
-        Effect.runSync(
-          decodeEnvelope({ name, meta, payload }) as unknown as Effect.Effect<
-            Envelope<EventName, EventMeta, S.Schema.Type<PS>>,
-            ParseError
-          >,
-        ),
-      );
+    const decodeWith =
+      <A>(schema: S.Constraint) =>
+      (u: unknown): Effect.Effect<A, S.SchemaError> =>
+        Effect.suspend(() =>
+          Effect.fromResult(decodeWire(schema, u) as Result.Result<A, S.SchemaError>),
+        );
+    const decodePayload = decodeWith<Payload>(payload);
+    const decode = decodeWith<Bound>(envelopeSchema);
 
     const makeEffect = (
       payload: unknown,
-    ): Effect.Effect<{ name: EventName; payload: S.Schema.Type<PS> }, ParseError> =>
-      (decodePayload(payload) as unknown as Effect.Effect<S.Schema.Type<PS>, ParseError>).pipe(
-        Effect.map((p: S.Schema.Type<PS>) => made({ name, payload: p })),
-      );
+    ): Effect.Effect<{ name: EventName; payload: Payload }, S.SchemaError> =>
+      Effect.map(decodePayload(payload), (decoded) => made({ name, payload: decoded }));
 
     const makeBoundEffect = (
       meta: unknown,
       payload: unknown,
-    ): Effect.Effect<Envelope<EventName, EventMeta, S.Schema.Type<PS>>, ParseError> =>
-      Effect.map(
-        decodeEnvelope({ name, meta, payload }) as unknown as Effect.Effect<
-          Envelope<EventName, EventMeta, S.Schema.Type<PS>>,
-          ParseError
-        >,
-        made,
-      );
+    ): Effect.Effect<Bound, S.SchemaError> => Effect.map(decode({ name, meta, payload }), made);
 
-    const is = S.is(envelopeSchema) as unknown as (
-      u: unknown,
-    ) => u is Envelope<EventName, EventMeta, S.Schema.Type<PS>>;
+    const is = S.is(envelopeSchema) as unknown as (u: unknown) => u is Bound;
 
     return {
       _tag: 'AgentNetworkEventDef' as const,
       name,
       payload,
       transient: options?.transient ?? false,
-      decodePayload: decodePayload as unknown as AgentNetworkEventDef<
-        EventName,
-        PS
-      >['decodePayload'],
-      decode: decodeEnvelope as unknown as AgentNetworkEventDef<EventName, PS>['decode'],
-      make,
-      makeBound,
+      decodePayload,
+      decode,
+      make: (payload) => Effect.runSync(makeEffect(payload)),
+      makeBound: (meta, payload) => Effect.runSync(makeBoundEffect(meta, payload)),
       makeEffect,
       makeBoundEffect,
       is,

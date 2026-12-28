@@ -186,7 +186,7 @@ describe('AgentFactory', () => {
   test('tools retain emitted event metadata', () => {
     const ToolUsed = AgentNetworkEvent.of(
       'tool-used',
-      S.Struct({ toolName: S.String, phase: S.Literal('start', 'end') }),
+      S.Struct({ toolName: S.String, phase: S.Literals(['start', 'end']) }),
     );
 
     const tool = Tool.of({ name: 'echo', description: 'Echo input' })

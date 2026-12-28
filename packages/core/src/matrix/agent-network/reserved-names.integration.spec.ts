@@ -4,7 +4,7 @@
  * a client-chosen name could forge a checkpoint that every later read restores, or end a run for
  * its clients.
  */
-import { Chunk, Effect, Either, Queue, Schema as S } from 'effect';
+import { Effect, Result, Queue, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import type * as Root from '../../index.js';
 import * as root from '../../index.js';
@@ -74,14 +74,14 @@ describe('reserved m4trix: names are refused on external publishes', () => {
     const refused = await Effect.runPromise(
       Effect.gen(function* () {
         const plane = yield* network.run();
-        const result = yield* Effect.either(plane.publish(main, forgedCheckpoint));
+        const result = yield* Effect.result(plane.publish(main, forgedCheckpoint));
         yield* prompt(plane, 'run-1', 'hi');
         return result;
       }).pipe(Effect.scoped),
     );
 
-    expect(Either.isLeft(refused)).toBe(true);
-    const error = Either.isLeft(refused) ? refused.left : undefined;
+    expect(Result.isFailure(refused)).toBe(true);
+    const error = Result.isFailure(refused) ? refused.failure : undefined;
     expect(error).toBeInstanceOf(ReservedEventNameError);
     expect(error).toMatchObject({
       _tag: 'ReservedEventNameError',
@@ -108,16 +108,16 @@ describe('reserved m4trix: names are refused on external publishes', () => {
           meta: { runId: 'run-1', contextId: 'ctx-1' },
           payload: { reason: 'agent', agentId: 'nobody' },
         };
-        const results: Array<Either.Either<unknown, unknown>> = [
-          yield* Effect.either(plane.publishToChannels(channels, runEnd)),
-          yield* Effect.either(plane.publishAndAwait(channels, runEnd, () => true)),
+        const results: Array<Result.Result<unknown, unknown>> = [
+          yield* Effect.result(plane.publishToChannels(channels, runEnd)),
+          yield* Effect.result(plane.publishAndAwait(channels, runEnd, () => true)),
         ];
-        const seen = Chunk.toReadonlyArray(yield* Queue.takeAll(queue)).map((e) => e.name);
+        const seen = (yield* Queue.clear(queue)).map((e) => e.name);
         return { results, seen, outcome: plane.getRunOutcome('run-1') };
       }).pipe(Effect.scoped),
     );
 
-    expect(results.map((result) => Either.isLeft(result) && result.left)).toEqual([
+    expect(results.map((result) => Result.isFailure(result) && result.failure)).toEqual([
       expect.any(ReservedEventNameError),
       expect.any(ReservedEventNameError),
     ]);

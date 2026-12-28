@@ -37,7 +37,7 @@ import {
 
 const UserPrompt = AgentNetworkEvent.of('user-prompt', S.Struct({ text: S.String }));
 
-const Entry = S.Struct({ kind: S.Literal('user', 'tool'), text: S.String });
+const Entry = S.Struct({ kind: S.Literals(['user', 'tool']), text: S.String });
 type Entry = typeof Entry.Type;
 type State = SegmentedState<Entry, string>;
 
@@ -849,7 +849,7 @@ describe('view types', () => {
   });
 
   test('a fold with a state schema is viewed with its schema type, as it is read', () => {
-    const Event = S.Struct({ at: S.DateFromSelf, note: S.Option(S.String) });
+    const Event = S.Struct({ at: S.Date, note: S.Option(S.String) });
     const timeline = ContextFold.of('timeline', { state: S.Struct({ events: S.Array(Event) }) })
       .initial(() => ({ events: [] }))
       .on(UserPrompt, (s) => s);

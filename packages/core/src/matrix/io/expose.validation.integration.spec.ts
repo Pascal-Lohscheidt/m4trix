@@ -212,9 +212,9 @@ describe('inbound payload validation', () => {
 
   test('a request body whose start event the store cannot keep is a 400 too; no run starts', async () => {
     // The trigger reads an ISO string into a Date; the channel's definition, the one the plane
-    // encodes events published from outside with, keeps the Date itself (S.DateFromSelf).
+    // encodes events published from outside with, has no JSON form for the Date.
     const StampIn = AgentNetworkEvent.of('stamp', S.Struct({ at: S.Date }));
-    const StampKept = AgentNetworkEvent.of('stamp', S.Struct({ at: S.DateFromSelf }));
+    const StampKept = AgentNetworkEvent.of('stamp', S.Struct({ at: S.instanceOf(Date) }));
     const triggers: Envelope[] = [];
     const appends: string[] = [];
     const inner = createInMemoryNetworkStore();

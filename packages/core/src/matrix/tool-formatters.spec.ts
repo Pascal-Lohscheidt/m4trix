@@ -13,7 +13,7 @@ import {
   toOpenAITools,
 } from './tool-formatters.js';
 
-const defineWithInput = <I extends S.Schema.Any>(input: I, name = 'probe') =>
+const defineWithInput = <I extends S.Constraint>(input: I, name = 'probe') =>
   Tool.of({ name, description: `${name} tool` })
     .input(input)
     .output(S.Struct({ ok: S.Boolean }))
@@ -24,10 +24,10 @@ describe('tool JSON Schema', () => {
     const tool = Tool.of({ name: 'search', description: 'Search the web' })
       .input(
         S.Struct({
-          query: S.String.annotations({ description: 'Search query' }),
+          query: S.String.annotate({ description: 'Search query' }),
           limit: S.optional(S.Number),
           tags: S.Array(S.String),
-        }).annotations({ description: 'Search arguments' }),
+        }).annotate({ description: 'Search arguments' }),
       )
       .output(S.Struct({ hits: S.Number }))
       .define(() => ({ hits: 0 }));
@@ -52,8 +52,8 @@ describe('tool JSON Schema', () => {
   test('literals and enums become JSON Schema enums', () => {
     const tool = defineWithInput(
       S.Struct({
-        order: S.Literal('asc', 'desc'),
-        level: S.Enums({ Low: 'low', High: 'high' }),
+        order: S.Literals(['asc', 'desc']),
+        level: S.Enum({ Low: 'low', High: 'high' }),
       }),
     );
 
@@ -69,7 +69,7 @@ describe('tool JSON Schema', () => {
   });
 
   test('strips $schema and inlines $ref/$defs of nested identified structs', () => {
-    const Address = S.Struct({ city: S.String }).annotations({
+    const Address = S.Struct({ city: S.String }).annotate({
       identifier: 'Address',
       description: 'Postal address',
     });
@@ -97,12 +97,12 @@ describe('tool JSON Schema', () => {
         additionalProperties: false,
       },
       // Transformations are described by their encoded (wire) side, which is what a model sends.
-      count: { type: 'string', description: 'a string to be decoded into a number' },
+      count: { type: 'string', description: 'a string that will be decoded as a number' },
     });
   });
 
   test('inlines a root $ref so the parameters are a plain object schema', () => {
-    const tool = defineWithInput(S.Struct({ id: S.String }).annotations({ identifier: 'Root' }));
+    const tool = defineWithInput(S.Struct({ id: S.String }).annotate({ identifier: 'Root' }));
 
     expect(tool.toJsonSchema().parameters).toEqual({
       type: 'object',
@@ -120,7 +120,7 @@ describe('tool JSON Schema', () => {
     const Category: S.Schema<Category> = S.Struct({
       name: S.String,
       children: S.Array(S.suspend((): S.Schema<Category> => Category)),
-    }).annotations({ identifier: 'Category' });
+    }).annotate({ identifier: 'Category' });
     const tool = defineWithInput(S.Struct({ root: Category, label: S.String }));
 
     expect(tool.toJsonSchema().parameters).toEqual({
@@ -142,8 +142,107 @@ describe('tool JSON Schema', () => {
     });
   });
 
+  test('an empty struct says it takes no fields, wherever it is, and keeps its description', () => {
+    const empty = { type: 'object', required: [], properties: {}, additionalProperties: false };
+    const Options = S.Struct({}).annotate({ description: 'Nothing yet' });
+
+    expect(defineWithInput(S.Struct({})).toJsonSchema().parameters).toEqual(empty);
+    expect(
+      defineWithInput(S.Struct({ options: Options })).toJsonSchema().parameters.properties,
+    ).toEqual({ options: { ...empty, description: 'Nothing yet' } });
+  });
+
+  test('an open object spells out that it takes any field', () => {
+    const { properties } = defineWithInput(
+      S.Struct({ extra: S.Record(S.String, S.Unknown) }),
+    ).toJsonSchema().parameters;
+
+    expect(properties).toEqual({
+      extra: { type: 'object', required: [], properties: {}, additionalProperties: {} },
+    });
+  });
+
+  test('a struct with open fields says so itself: no provider takes `allOf` at the root', () => {
+    const parametersOf = (rest: S.Record.Key, value: S.Constraint) =>
+      defineWithInput(
+        S.StructWithRest(S.Struct({ id: S.String }), [S.Record(rest, value)]),
+      ).toJsonSchema().parameters;
+    const id = { type: 'string' };
+
+    expect(parametersOf(S.String, S.Unknown)).toEqual({
+      type: 'object',
+      required: ['id'],
+      properties: { id },
+      additionalProperties: {},
+    });
+    expect(parametersOf(S.String, S.String).additionalProperties).toEqual({ type: 'string' });
+    expect(parametersOf(S.TemplateLiteral(['x-', S.String]), S.Number)).toMatchObject({
+      patternProperties: { '^x-[\\s\\S]*?$': { type: 'number' } },
+      additionalProperties: false,
+    });
+  });
+
+  test('checks are told in place, the last description wins; only a second pattern needs `allOf`', () => {
+    const name = S.String.annotate({ description: 'A name' }).check(S.isMinLength(2));
+    const parameters = defineWithInput(
+      S.Struct({
+        name: name.annotate({ description: 'Their name' }),
+        code: S.String.check(S.isPattern(/^x/), S.isPattern(/y$/)).annotate({
+          description: 'Their code',
+        }),
+        slug: S.String.check(
+          S.makeFilterGroup([S.isPattern(/^x/), S.isMinLength(5)], { description: 'A slug' }),
+          S.isPattern(/y$/),
+        ),
+      })
+        .annotate({ description: 'Who' })
+        .check(S.isMinProperties(1))
+        .annotate({ description: 'Whom' }),
+    ).toJsonSchema().parameters;
+
+    expect(parameters).toEqual({
+      type: 'object',
+      description: 'Whom',
+      minProperties: 1,
+      required: ['name', 'code', 'slug'],
+      properties: {
+        name: { type: 'string', description: 'Their name', minLength: 2 },
+        code: {
+          type: 'string',
+          description: 'Their code',
+          pattern: '^x',
+          allOf: [{ pattern: 'y$' }],
+        },
+        slug: {
+          type: 'string',
+          description: 'A slug',
+          pattern: 'y$',
+          minLength: 5,
+          allOf: [{ pattern: '^x' }],
+        },
+      },
+      additionalProperties: false,
+    });
+  });
+
+  test('a non-empty array is a list with a minimum; a tuple names its items', () => {
+    const { properties } = defineWithInput(
+      S.Struct({ some: S.NonEmptyArray(S.String), pair: S.Tuple([S.String, S.Number]) }),
+    ).toJsonSchema().parameters;
+
+    expect(properties).toEqual({
+      some: { type: 'array', items: { type: 'string' }, minItems: 1 },
+      pair: {
+        type: 'array',
+        prefixItems: [{ type: 'string' }, { type: 'number' }],
+        minItems: 2,
+        maxItems: 2,
+      },
+    });
+  });
+
   test('throws ToolDefinitionError at define() for schemas without a JSON Schema', () => {
-    const define = () => defineWithInput(S.Struct({ at: S.DateFromSelf }), 'schedule');
+    const define = () => defineWithInput(S.Struct({ at: S.instanceOf(Date) }), 'schedule');
 
     expect(define).toThrow(ToolDefinitionError);
     expect(define).toThrow(/Tool "schedule": input schema cannot be converted to JSON Schema/);
@@ -155,7 +254,7 @@ describe('tool JSON Schema', () => {
       /Tool "plain": input schema must be an object schema/,
     );
     expect(() =>
-      defineWithInput(S.Union(S.Struct({ a: S.String }), S.Struct({ b: S.Number })), 'either'),
+      defineWithInput(S.Union([S.Struct({ a: S.String }), S.Struct({ b: S.Number })]), 'either'),
     ).toThrow(/Tool "either": input schema must be an object schema/);
   });
 
@@ -177,7 +276,7 @@ describe('tool JSON Schema', () => {
 
 describe('provider formatters', () => {
   const weather = Tool.of({ name: 'getWeather', description: 'Current weather for a city' })
-    .input(S.Struct({ city: S.String.annotations({ description: 'City name' }) }))
+    .input(S.Struct({ city: S.String.annotate({ description: 'City name' }) }))
     .output(S.Struct({ celsius: S.Number }))
     .define(({ input }) => ({ celsius: input.city.length }));
   const parameters = {

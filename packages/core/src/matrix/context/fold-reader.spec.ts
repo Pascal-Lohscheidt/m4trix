@@ -477,13 +477,13 @@ describe('createFoldReader with a cache: context scope', () => {
         fold: 'log',
         reason: 'checkpoint',
         event: invalidState,
-        error: expect.objectContaining({ _tag: 'ParseError' }),
+        error: expect.objectContaining({ _tag: 'SchemaError' }),
       });
       expect(onSkip).toHaveBeenCalledWith({
         fold: 'log',
         reason: 'checkpoint',
         event: invalidPayload,
-        error: expect.objectContaining({ _tag: 'ParseError' }),
+        error: expect.objectContaining({ _tag: 'SchemaError' }),
       });
     });
 
@@ -593,7 +593,7 @@ describe('createFoldReader with a cache: context scope', () => {
       const { history, append } = setup(
         createInMemoryNetworkStore({
           ttl: '1 minute',
-          clock: { unsafeCurrentTimeMillis: () => now },
+          clock: { currentTimeMillisUnsafe: () => now },
         }),
       );
       await append(prompt('old'));
@@ -909,7 +909,7 @@ describe('stored events are decoded with their event schema before they are fold
   const measured = (n: number, day: number, runId = 'run-1'): StoredEvent => ({
     name: 'measured',
     meta: { runId, contextId: 'ctx-1', eventId: `e${++ids}` },
-    payload: S.encodeSync(Measured.payload)({ n, at: new Date(Date.UTC(2026, 0, day)) }),
+    payload: { n: String(n), at: new Date(Date.UTC(2026, 0, day)).toISOString() },
   });
   /** Stored before the schema changed: it no longer decodes. */
   const legacy = (runId = 'run-1'): StoredEvent => ({
@@ -972,7 +972,7 @@ describe('stored events are decoded with their event schema before they are fold
       fold: 'totals',
       reason: 'decode',
       event: bad,
-      error: expect.objectContaining({ _tag: 'ParseError' }),
+      error: expect.objectContaining({ _tag: 'SchemaError' }),
     });
   });
 
@@ -987,7 +987,7 @@ describe('stored events are decoded with their event schema before they are fold
       fold: 'runTotals',
       reason: 'decode',
       event: bad,
-      error: expect.objectContaining({ _tag: 'ParseError' }),
+      error: expect.objectContaining({ _tag: 'SchemaError' }),
     });
   });
 
@@ -1176,7 +1176,7 @@ describe('types', () => {
       .initial((): Log => ({ entries: [] }))
       .on(UserPrompt, (log) => log);
 
-    const Dated = ContextFold.of('dated', { state: S.Struct({ at: S.DateFromSelf }) })
+    const Dated = ContextFold.of('dated', { state: S.Struct({ at: S.Date }) })
       .initial(() => ({ at: new Date(0) }))
       .on(UserPrompt, (s) => s);
 

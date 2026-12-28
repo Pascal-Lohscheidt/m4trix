@@ -3,7 +3,7 @@
  * payload encoded with its event's schema; folds decode it again on read, skipping (and
  * reporting) what no longer decodes.
  */
-import { Chunk, Effect, Either, ParseResult, Queue, Schema as S, type Scope } from 'effect';
+import { Effect, Queue, Result, Schema as S, SchemaGetter, SchemaIssue, type Scope } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import * as root from '../../index.js';
 import { AgentFactory } from '../agent-factory.js';
@@ -370,21 +370,26 @@ describe('encode on append: the store gets a frozen JSON copy, encoded with the 
   });
 });
 
+/** A `Date` without a JSON form, unlike `S.Date`: JSON cannot hold its values. */
+const RawDate = S.instanceOf(Date, { identifier: 'RawDate' });
+
 describe('a payload that cannot be stored', () => {
   /** Decodes any number, but encodes only up to 100. */
-  const Capped = S.transformOrFail(S.String, S.Number, {
-    strict: true,
-    decode: (text) => ParseResult.succeed(Number(text)),
-    encode: (n, _options, ast) =>
-      n > 100
-        ? ParseResult.fail(new ParseResult.Type(ast, n, 'too large to encode'))
-        : ParseResult.succeed(String(n)),
-  });
+  const Capped = S.String.pipe(
+    S.decodeTo(S.Number, {
+      decode: SchemaGetter.transform((text) => Number(text)),
+      encode: SchemaGetter.transformEffect((n) =>
+        n > 100
+          ? Effect.fail(new SchemaIssue.InvalidValue({ message: 'too large to encode' }))
+          : Effect.succeed(String(n)),
+      ),
+    }),
+  );
   const Sized = AgentNetworkEvent.of('sized', S.Struct({ size: Capped }));
-  const Stamped = AgentNetworkEvent.of('stamped', S.Struct({ at: S.DateFromSelf }));
+  const Stamped = AgentNetworkEvent.of('stamped', S.Struct({ at: RawDate }));
   const ToolUsed = AgentNetworkEvent.of('tool-used', S.Struct({ output: S.optional(S.Unknown) }));
   const Anything = AgentNetworkEvent.of('anything', S.Unknown);
-  const Ticked = AgentNetworkEvent.of('ticked', S.Struct({ at: S.DateFromSelf }), {
+  const Ticked = AgentNetworkEvent.of('ticked', S.Struct({ at: RawDate }), {
     transient: true,
   });
 
@@ -446,7 +451,7 @@ describe('a payload that cannot be stored', () => {
           path: 'at',
           message:
             'a Date is not JSON-compatible: events are stored as JSON, encoded with their ' +
-            'schema; give it a schema that encodes it (e.g. S.Date, not S.DateFromSelf)',
+            'schema; give it a schema with a JSON form (e.g. S.Date, not S.instanceOf(Date))',
         },
       ],
     });
@@ -492,7 +497,7 @@ describe('a payload that cannot be stored', () => {
   /** An agent that emits `payloads` on start, then done; resolves with what was stored. */
   const emittingAll = async (payloads: ReadonlyArray<{ name: string; payload: unknown }>) => {
     const store = createInMemoryNetworkStore();
-    const Row = AgentNetworkEvent.of('row', S.Record({ key: S.String, value: S.Unknown }));
+    const Row = AgentNetworkEvent.of('row', S.Record(S.String, S.Unknown));
     const Stamp = AgentNetworkEvent.of('stamp', S.Struct({ at: S.Date, on: S.DateFromString }));
     const received: unknown[] = [];
     const emitter = AgentFactory.run()
@@ -581,7 +586,7 @@ describe('a payload that cannot be stored', () => {
 
 describe('a payload published from outside that JSON cannot hold: the publish itself is refused', () => {
   const Note = AgentNetworkEvent.of('note', S.Struct({ data: S.Unknown }));
-  const Stamped = AgentNetworkEvent.of('stamped', S.Struct({ at: S.DateFromSelf }));
+  const Stamped = AgentNetworkEvent.of('stamped', S.Struct({ at: RawDate }));
   /** Records the notes it gets; ends the run on start. */
   const fixture = () => {
     const appended: string[] = [];
@@ -613,13 +618,13 @@ describe('a payload published from outside that JSON cannot hold: the publish it
       Effect.gen(function* () {
         const plane = yield* network.run();
         const note = (data: unknown) => ({ name: 'note', meta: meta('run-1'), payload: { data } });
-        const refused = yield* Effect.either(plane.publish(main, note(new Map())));
+        const refused = yield* Effect.result(plane.publish(main, note(new Map())));
         yield* plane.publish(main, note('kept'));
         return { refused, outcome: yield* startRun(plane, 'run-1') };
       }).pipe(Effect.scoped),
     );
 
-    const error = Either.isLeft(refused) ? refused.left : undefined;
+    const error = Result.isFailure(refused) ? refused.failure : undefined;
     expect(error).toBeInstanceOf(NonJsonPayloadError);
     expect(error).toMatchObject({
       _tag: 'NonJsonPayloadError',
@@ -649,10 +654,10 @@ describe('a payload published from outside that JSON cannot hold: the publish it
         const plane = yield* network.run();
         const channels = [...network.getChannels().values()];
         const note = { name: 'note', meta: meta('run-1'), payload: { data: [1, 2n] } };
-        const results: Array<Either.Either<unknown, Error>> = [
-          yield* Effect.either(plane.publishToChannels(channels, note)),
-          yield* Effect.either(plane.publishAndAwait(channels, note, () => true)),
-          yield* Effect.either(
+        const results: Array<Result.Result<unknown, Error>> = [
+          yield* Effect.result(plane.publishToChannels(channels, note)),
+          yield* Effect.result(plane.publishAndAwait(channels, note, () => true)),
+          yield* Effect.result(
             plane.publish(main, { name: 'free', meta: meta('run-1'), payload: new Set() }),
           ),
         ];
@@ -660,13 +665,13 @@ describe('a payload published from outside that JSON cannot hold: the publish it
       }).pipe(Effect.scoped),
     );
 
-    expect(results.map((result) => Either.isLeft(result) && result.left)).toEqual([
+    expect(results.map((result) => Result.isFailure(result) && result.failure)).toEqual([
       expect.objectContaining({ _tag: 'NonJsonPayloadError', path: 'data[1]', found: 'a bigint' }),
       expect.objectContaining({ _tag: 'NonJsonPayloadError', path: 'data[1]', found: 'a bigint' }),
       expect.objectContaining({ eventName: 'free', path: '', found: 'a Set' }),
     ]);
     const [, , atRoot] = results;
-    expect(atRoot && Either.isLeft(atRoot) && atRoot.left.message).toContain(
+    expect(atRoot && Result.isFailure(atRoot) && atRoot.failure.message).toContain(
       'not JSON-compatible: a Set at (root)',
     );
     expect(appended).toEqual([]);
@@ -683,8 +688,8 @@ describe('a payload published from outside that JSON cannot hold: the publish it
           meta: meta('run-1'),
           payload: { data: day(1) },
         });
-        // S.DateFromSelf: its toJSON (an ISO string) is no Date, so it could never be read back.
-        const refused = yield* Effect.either(
+        // RawDate: its toJSON (an ISO string) is no Date, so it could never be read back.
+        const refused = yield* Effect.result(
           plane.publish(main, { name: 'stamped', meta: meta('run-1'), payload: { at: day(2) } }),
         );
         yield* startRun(plane, 'run-1');
@@ -692,7 +697,7 @@ describe('a payload published from outside that JSON cannot hold: the publish it
       }).pipe(Effect.scoped),
     );
 
-    expect(Either.isLeft(refused) && refused.left).toMatchObject({
+    expect(Result.isFailure(refused) && refused.failure).toMatchObject({
       eventName: 'stamped',
       path: 'at',
       found: 'a Date',
@@ -722,15 +727,15 @@ describe('a payload published from outside that JSON cannot hold: the publish it
         const plane = yield* network.run();
         const note = (data: unknown) => ({ name: 'note', meta: meta('run-1'), payload: { data } });
         const refused = [
-          yield* Effect.either(plane.publish(main, note(throwing))),
-          yield* Effect.either(plane.publish(main, note(getter))),
+          yield* Effect.result(plane.publish(main, note(throwing))),
+          yield* Effect.result(plane.publish(main, note(getter))),
         ];
         yield* startRun(plane, 'run-1');
         return refused;
       }).pipe(Effect.scoped),
     );
 
-    expect(refused.map((result) => Either.isLeft(result) && result.left)).toEqual([
+    expect(refused.map((result) => Result.isFailure(result) && result.failure)).toEqual([
       expect.objectContaining({
         _tag: 'NonJsonPayloadError',
         path: 'data',
@@ -802,7 +807,7 @@ describe('a payload published from outside that JSON cannot hold: the publish it
   });
 
   test('types: plane.publish fails with ReservedEventNameError or NonJsonPayloadError; exported', () => {
-    expectTypeOf<Effect.Effect.Error<ReturnType<EventPlane['publish']>>>().toEqualTypeOf<
+    expectTypeOf<Effect.Error<ReturnType<EventPlane['publish']>>>().toEqualTypeOf<
       ReservedEventNameError | NonJsonPayloadError
     >();
     expectTypeOf<NonJsonPayloadError['found']>().toEqualTypeOf<string>();
@@ -837,7 +842,7 @@ describe('the wire fails closed for secrets', () => {
           payload: { token: 'hunter2', n: 1 },
         });
         yield* startRun(plane, 'run-1');
-        const events = Chunk.toReadonlyArray(yield* Queue.takeAll(queue));
+        const events = yield* Queue.clear(queue);
         return events
           .filter((event) => event.name === 'tick')
           .map((event) => wireEnvelope(plane, event));
@@ -955,7 +960,7 @@ describe('skip and report: folds leave out what no longer decodes, and the netwo
       logger,
       onMetric: (metric) => metrics.push(metric),
       // Every read is cold: the cached state expires in between.
-      foldCache: { ttl: '1 minute', clock: { unsafeCurrentTimeMillis: () => now } },
+      foldCache: { ttl: '1 minute', clock: { currentTimeMillisUnsafe: () => now } },
     });
 
     await Effect.runPromise(
@@ -1001,7 +1006,7 @@ describe('skip and report: folds leave out what no longer decodes, and the netwo
     const { network } = readingNetwork({
       store,
       onMetric: (metric) => metrics.push(metric),
-      foldCache: { ttl: '1 minute', clock: { unsafeCurrentTimeMillis: () => now } },
+      foldCache: { ttl: '1 minute', clock: { currentTimeMillisUnsafe: () => now } },
     });
     await Effect.runPromise(
       Effect.gen(function* () {

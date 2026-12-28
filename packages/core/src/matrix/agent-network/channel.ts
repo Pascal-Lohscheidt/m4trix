@@ -35,7 +35,7 @@ export { ChannelProxy as Proxy };
 
 /* ─── Channel Definitions ─── */
 
-type EventDef = AgentNetworkEventDef<string, S.Schema.Any>;
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
 /**
  * A channel configured via the builder pattern inside `AgentNetwork.setup()`.

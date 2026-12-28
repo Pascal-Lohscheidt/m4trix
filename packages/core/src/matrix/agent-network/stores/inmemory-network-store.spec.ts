@@ -32,7 +32,7 @@ describe('createInMemoryNetworkStore', () => {
   const manualClock = (start = 1_000_000) => {
     let now = start;
     return {
-      clock: { unsafeCurrentTimeMillis: () => now },
+      clock: { currentTimeMillisUnsafe: () => now },
       advance: (millis: number) => {
         now += millis;
       },

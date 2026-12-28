@@ -1,11 +1,11 @@
-import { Effect, Schema as S } from 'effect';
-import type { ParseError } from 'effect/ParseResult';
+import { Result, type Schema as S } from 'effect';
 import {
   assertUniqueLayerNames,
   type DependencyLayerDef,
   type LayersFromDeps,
   toLayerArray,
 } from './dependency-layer.js';
+import { decodeGiven } from './json-codec.js';
 
 export {
   DependencyLayer,
@@ -94,7 +94,7 @@ type ConstructorParams<
   TInput,
   TChunk,
   TDone,
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any>,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
 > = {
   inputSchema?: S.Schema<TInput>;
   chunkSchema?: S.Schema<TChunk>;
@@ -107,12 +107,12 @@ export class Skill<
   TInput = unknown,
   TChunk = unknown,
   TDone = unknown,
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
 > {
   private _inputSchema: S.Schema<TInput> | undefined;
   private _chunkSchema: S.Schema<TChunk> | undefined;
   private _doneSchema: S.Schema<TDone> | undefined;
-  private _layers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>;
+  private _layers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
   private _defineFn: DefineFn<TInput, TChunk, TDone, LayersFromDeps<TDeps>> | undefined;
 
   private constructor(params: ConstructorParams<TInput, TChunk, TDone, TDeps>) {
@@ -120,7 +120,7 @@ export class Skill<
     this._chunkSchema = params.chunkSchema;
     this._doneSchema = params.doneSchema;
     this._layers = params.layers as ReadonlyArray<
-      DependencyLayerDef<string, unknown, S.Schema.Any>
+      DependencyLayerDef<string, unknown, S.Constraint>
     >;
     this._defineFn = params.defineFn;
   }
@@ -141,7 +141,7 @@ export class Skill<
     });
   }
 
-  input<ISchema extends S.Schema.Any>(
+  input<ISchema extends S.Constraint>(
     schema: ISchema,
   ): Skill<S.Schema.Type<ISchema>, TChunk, TDone, TDeps> {
     return new Skill({
@@ -155,7 +155,7 @@ export class Skill<
     });
   }
 
-  chunk<CSchema extends S.Schema.Any>(
+  chunk<CSchema extends S.Constraint>(
     schema: CSchema,
   ): Skill<TInput, S.Schema.Type<CSchema>, TDone, TDeps> {
     return new Skill({
@@ -169,7 +169,7 @@ export class Skill<
     });
   }
 
-  done<DSchema extends S.Schema.Any>(
+  done<DSchema extends S.Constraint>(
     schema: DSchema,
   ): Skill<TInput, TChunk, S.Schema.Type<DSchema>, TDeps> {
     return new Skill({
@@ -183,7 +183,7 @@ export class Skill<
     });
   }
 
-  dependsOn<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(
+  dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
     ...layers: [D, ...D[]] | [ReadonlyArray<D>]
   ): Skill<TInput, TChunk, TDone, TDeps | D> {
     const normalized = toLayerArray(layers);
@@ -210,9 +210,14 @@ export class Skill<
       );
     }
 
-    const decodeInput = S.decodeUnknown(inputSchema);
-    const decodeChunk = S.decodeUnknown(chunkSchema);
-    const decodeDone = S.decodeUnknown(doneSchema);
+    /** Decodes a value with `schema`; throws the `SchemaError` of one that does not match. */
+    const decodeWith =
+      <A>(schema: S.Schema<A>) =>
+      (value: unknown): A =>
+        Result.getOrThrow(decodeGiven(schema, value));
+    const decodeInput = decodeWith(inputSchema);
+    const decodeChunk = decodeWith(chunkSchema);
+    const decodeDone = decodeWith(doneSchema);
 
     const runDefine = async (
       input: TInput,
@@ -223,8 +228,7 @@ export class Skill<
       signal.throwIfAborted();
       const chunks: TChunk[] = [];
       const emit = (chunk: TChunk): void => {
-        const decoded = Effect.runSync(decodeChunk(chunk) as Effect.Effect<TChunk, ParseError>);
-        chunks.push(decoded);
+        chunks.push(decodeChunk(chunk));
       };
       const done = await defineFn({
         input,
@@ -232,8 +236,7 @@ export class Skill<
         layers: layersObj,
         signal,
       });
-      const decodedDone = Effect.runSync(decodeDone(done) as Effect.Effect<TDone, ParseError>);
-      return { chunks, done: decodedDone };
+      return { chunks, done: decodeDone(done) };
     };
 
     return {
@@ -241,9 +244,7 @@ export class Skill<
         input: unknown,
         runtime?: SkillRuntime<LayersFromDeps<TDeps>>,
       ): AsyncGenerator<TChunk | Done<TDone>, void, undefined> {
-        const decodedInput = Effect.runSync(
-          decodeInput(input) as Effect.Effect<TInput, ParseError>,
-        );
+        const decodedInput = decodeInput(input);
         const layersObj = runtime?.layers ?? ({} as LayersFromDeps<TDeps>);
         runtime?.signal?.throwIfAborted();
         // The skill gets its own signal: it follows the caller's, and also aborts when the
@@ -261,8 +262,7 @@ export class Skill<
           wake = undefined;
         };
         const emit = (chunk: TChunk): void => {
-          const decoded = Effect.runSync(decodeChunk(chunk) as Effect.Effect<TChunk, ParseError>);
-          queue.push(decoded);
+          queue.push(decodeChunk(chunk));
           notify();
         };
         // Runs alongside the loop below, which yields chunks while define is still working.
@@ -274,10 +274,7 @@ export class Skill<
               layers: layersObj,
               signal: controller.signal,
             });
-            outcome = {
-              ok: true,
-              done: Effect.runSync(decodeDone(done) as Effect.Effect<TDone, ParseError>),
-            };
+            outcome = { ok: true, done: decodeDone(done) };
           } catch (error) {
             outcome = { ok: false, error };
           } finally {
@@ -309,10 +306,7 @@ export class Skill<
         input: unknown,
         runtime?: SkillRuntime<LayersFromDeps<TDeps>>,
       ): Promise<{ chunks: TChunk[]; done: TDone }> => {
-        const decodedInput = Effect.runSync(
-          decodeInput(input) as Effect.Effect<TInput, ParseError>,
-        );
-        return runDefine(decodedInput, runtime);
+        return runDefine(decodeInput(input), runtime);
       },
     };
   }

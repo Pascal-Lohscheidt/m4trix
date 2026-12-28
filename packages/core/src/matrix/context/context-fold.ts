@@ -1,7 +1,7 @@
-import { Either, type ParseResult, Schema as S } from 'effect';
+import { Result, Schema as S } from 'effect';
 import type { EventEnvelope } from '../agent-factory.js';
 import type { AgentNetworkEventDef, EnvelopeLike } from '../agent-network/agent-network-event.js';
-import { decodeStoredPayload } from '../agent-network/stored-payload.js';
+import { decodeJson } from '../json-codec.js';
 import { type FoldCheckpointEventName, foldCheckpointEventName } from './fold-checkpoint.js';
 
 /**
@@ -11,7 +11,7 @@ import { type FoldCheckpointEventName, foldCheckpointEventName } from './fold-ch
  * definition only; the runtime (`.folds()`, the plane cache) folds and caches the state.
  */
 
-type EventDef = AgentNetworkEventDef<string, S.Schema.Any>;
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
 /**
  * Which events a fold reads: `'context'` (default) folds every run of the context, so the state
@@ -22,7 +22,7 @@ export type FoldScope = 'context' | 'run';
 /** Options of `ContextFold.of(name, options?)`. */
 export type ContextFoldOptions<
   Scope extends FoldScope = FoldScope,
-  StateSchema extends S.Schema.AnyNoContext = S.Schema.AnyNoContext,
+  StateSchema extends S.ConstraintCodec<unknown, unknown> = S.ConstraintCodec<unknown, unknown>,
 > = {
   /**
    * Which events the fold reads: every run of the context (`'context'`, the default) or the
@@ -123,7 +123,7 @@ export interface DuplicateFoldHandler<EventName extends string> {
  * intersected with the event parameter of a handler method (`.on()`, `.open()`, `.attach()`).
  */
 export type UnhandledFoldEvent<
-  E extends AgentNetworkEventDef<string, S.Schema.Any>,
+  E extends AgentNetworkEventDef<string, S.Constraint>,
   Handled extends string,
 > = [E['name']] extends [Handled] ? DuplicateFoldHandler<E['name']> : unknown;
 
@@ -150,7 +150,7 @@ export interface AnyContextFold {
    * The schema of the state (`ContextFoldOptions.state`; a segmented fold's is derived from its
    * `data` and `summary` schemas), if any.
    */
-  readonly stateSchema: S.Schema.AnyNoContext | undefined;
+  readonly stateSchema: S.ConstraintCodec<unknown, unknown> | undefined;
   /** A fresh initial state (`initial()`). */
   initialState(): unknown;
   /** Folds one envelope with a decoded payload (see `ContextFold#apply`). */
@@ -210,18 +210,20 @@ export type DeepReadonly<T> = unknown extends T
  * reads as `DeepReadonly<State>`. Type helpers that take a read state with it, e.g.
  * `(log: FoldReadStateOf<typeof Log>) => …`.
  */
-export type FoldReadStateOf<F> = F extends { readonly stateSchema: S.Schema.AnyNoContext }
+export type FoldReadStateOf<F> = F extends {
+  readonly stateSchema: S.ConstraintCodec<unknown, unknown>;
+}
   ? FoldStateOf<F>
   : DeepReadonly<FoldStateOf<F>>;
 
 /**
  * `ContextFold.of(name, options?)`: `initial()` makes it a fold. `StateSchema` is the `state`
- * schema as `S.Schema<State, Encoded>`, `undefined` without one.
+ * schema as `S.Codec<State, Encoded>`, `undefined` without one.
  */
 export interface ContextFoldBuilder<
   Name extends string,
   Scope extends FoldScope = 'context',
-  StateSchema extends S.Schema.AnyNoContext | undefined = undefined,
+  StateSchema extends S.ConstraintCodec<unknown, unknown> | undefined = undefined,
 > {
   /**
    * The state before any event, created on every cold start (so return a fresh value). With a
@@ -231,13 +233,15 @@ export interface ContextFoldBuilder<
    * `state` schema.
    */
   initial<
-    T extends [StateSchema] extends [S.Schema.AnyNoContext] ? S.Schema.Type<StateSchema> : unknown,
+    T extends [StateSchema] extends [S.ConstraintCodec<unknown, unknown>]
+      ? S.Schema.Type<StateSchema>
+      : unknown,
   >(
     initial: () => T,
   ): ContextFold<
     Name,
     Scope,
-    [StateSchema] extends [S.Schema.AnyNoContext] ? S.Schema.Type<StateSchema> : T,
+    [StateSchema] extends [S.ConstraintCodec<unknown, unknown>] ? S.Schema.Type<StateSchema> : T,
     never,
     StateSchema
   >;
@@ -282,7 +286,7 @@ export interface ContextFoldBase<
  * A fold of events into `State`. Its `.on()` handlers define the events it reads: `Handled` tracks
  * them at type level, so a second handler for an event is a type error. A fold needs at least one event: one without is rejected at runtime by
  * `ContextFold.validate` (which `.folds([...])` runs) and on first use. `StateSchema` is the
- * `state` schema given to `ContextFold.of()`, as `S.Schema<State, Encoded>`, or `undefined`.
+ * `state` schema given to `ContextFold.of()`, as `S.Codec<State, Encoded>`, or `undefined`.
  *
  * Handlers are **pure** `(state, envelope) => state`: no I/O, no mutation of `state` (return a new
  * value), no clock or randomness. The same events must always fold to the same state; the runtime
@@ -295,7 +299,7 @@ export interface ContextFold<
   Scope extends FoldScope,
   State,
   Handled extends string = never,
-  StateSchema extends S.Schema.AnyNoContext | undefined = undefined,
+  StateSchema extends S.ConstraintCodec<unknown, unknown> | undefined = undefined,
 > extends ContextFoldBase<Name, Scope, State, Handled> {
   /**
    * The `state` schema given to `ContextFold.of()`, typed with the state and its encoded type;
@@ -306,14 +310,17 @@ export interface ContextFold<
    * `m4trix:fold.checkpoint:<name>@<version>` when the fold can compact (a `state` schema and
    * context scope), else `undefined`.
    */
-  readonly checkpointEventName: [StateSchema, Scope] extends [S.Schema.AnyNoContext, 'context']
+  readonly checkpointEventName: [StateSchema, Scope] extends [
+    S.ConstraintCodec<unknown, unknown>,
+    'context',
+  ]
     ? FoldCheckpointEventName<Name>
     : undefined;
   /**
    * Handles `event` (one without a handler yet): `handler` gets the current state and the typed
    * envelope and returns the next state, without mutating the current one.
    */
-  on<E extends AgentNetworkEventDef<string, S.Schema.Any>>(
+  on<E extends AgentNetworkEventDef<string, S.Constraint>>(
     event: E & UnhandledFoldEvent<E, Handled>,
     handler: (state: State, envelope: EventEnvelope<E>) => State,
   ): ContextFold<Name, Scope, State, Handled | E['name'], StateSchema>;
@@ -331,7 +338,7 @@ export type FoldSkip =
       readonly reason: 'decode' | 'checkpoint';
       readonly event: EnvelopeLike;
       /** Why it does not decode. */
-      readonly error: ParseResult.ParseError;
+      readonly error: S.SchemaError;
     }
   | {
       readonly fold: string;
@@ -355,7 +362,7 @@ export type FoldDefinition = {
   readonly name: string;
   readonly version: number;
   readonly scope: FoldScope;
-  readonly stateSchema: S.Schema.AnyNoContext | undefined;
+  readonly stateSchema: S.ConstraintCodec<unknown, unknown> | undefined;
   readonly initial: () => unknown;
   /** Every event the fold handles, in the order added. */
   readonly eventNames: ReadonlyArray<string>;
@@ -455,7 +462,7 @@ export class ContextFoldImpl {
   readonly scope: FoldScope;
   readonly eventNames: ReadonlyArray<string>;
   readonly checkpointEventName: string | undefined;
-  readonly stateSchema: S.Schema.AnyNoContext | undefined;
+  readonly stateSchema: S.ConstraintCodec<unknown, unknown> | undefined;
 
   constructor(protected readonly definition: FoldDefinition) {
     this.name = definition.name;
@@ -531,16 +538,16 @@ export class ContextFoldImpl {
     for (const event of events) {
       const handled = this.definition.handlers.get(event.name);
       if (!handled) continue;
-      const decoded = decodeStoredPayload(handled.event.payload, event.payload);
-      if (Either.isLeft(decoded)) {
-        onSkip?.({ fold: name, reason: 'decode', event, error: decoded.left });
+      const decoded = decodeJson(handled.event.payload, event.payload);
+      if (Result.isFailure(decoded)) {
+        onSkip?.({ fold: name, reason: 'decode', event, error: decoded.failure });
         continue;
       }
       // A payload that needed no decoding is the stored one itself (frozen): the event as it is.
       const envelope =
-        decoded.right === event.payload
+        decoded.success === event.payload
           ? event
-          : { name: event.name, meta: event.meta, payload: decoded.right };
+          : { name: event.name, meta: event.meta, payload: decoded.success };
       next = handled.handler(next, envelope, report);
     }
     return next;
@@ -623,12 +630,12 @@ export const ContextFold: {
    * `fold-name-shared`).
    * `options`: `scope` (default `'context'`), `version` (default 1) and an optional `state`
    * schema, see `ContextFoldOptions`. The fold type records the schema as
-   * `S.Schema<State, Encoded>` (`stateSchema`), or `undefined` without one.
+   * `S.Codec<State, Encoded>` (`stateSchema`), or `undefined` without one.
    */
   of<
     const Name extends string,
     const Scope extends FoldScope = 'context',
-    StateSchema extends S.Schema.AnyNoContext = never,
+    StateSchema extends S.ConstraintCodec<unknown, unknown> = never,
   >(
     name: Name & ValidFoldName<Name>,
     options?: ContextFoldOptions<Scope, StateSchema>,
@@ -637,7 +644,7 @@ export const ContextFold: {
     Scope,
     [StateSchema] extends [never]
       ? undefined
-      : S.Schema<S.Schema.Type<StateSchema>, S.Schema.Encoded<StateSchema>>
+      : S.Codec<S.Schema.Type<StateSchema>, S.Codec.Encoded<StateSchema>>
   >;
   /**
    * Throws `ContextFoldDefinitionError` unless `source` is a usable fold: built by
@@ -651,7 +658,7 @@ export const ContextFold: {
   of<
     const Name extends string,
     const Scope extends FoldScope = 'context',
-    StateSchema extends S.Schema.AnyNoContext = never,
+    StateSchema extends S.ConstraintCodec<unknown, unknown> = never,
   >(
     name: Name & ValidFoldName<Name>,
     options?: ContextFoldOptions<Scope, StateSchema>,
@@ -660,7 +667,7 @@ export const ContextFold: {
     Scope,
     [StateSchema] extends [never]
       ? undefined
-      : S.Schema<S.Schema.Type<StateSchema>, S.Schema.Encoded<StateSchema>>
+      : S.Codec<S.Schema.Type<StateSchema>, S.Codec.Encoded<StateSchema>>
   > {
     const { version, scope } = resolveFoldOptions('ContextFold', name, options);
     const stateSchema = options?.state;
@@ -681,7 +688,7 @@ export const ContextFold: {
       Scope,
       [StateSchema] extends [never]
         ? undefined
-        : S.Schema<S.Schema.Type<StateSchema>, S.Schema.Encoded<StateSchema>>
+        : S.Codec<S.Schema.Type<StateSchema>, S.Codec.Encoded<StateSchema>>
     >;
   },
 

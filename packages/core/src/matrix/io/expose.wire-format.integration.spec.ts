@@ -157,8 +157,11 @@ describe('wire format: payloads leave the network encoded with their event schem
     expect(resumed.map(({ envelope }) => JSON.stringify(envelope))).toEqual(
       durable.map(({ envelope }) => JSON.stringify(envelope)),
     );
-    // A client decodes the wire payload with the event schema to get the typed value back.
-    expect(S.decodeUnknownSync(Measured.payload)(resumed[0]?.envelope.payload)).toEqual({
+    // A client decodes the wire payload with the JSON codec of the event schema to get the typed
+    // value back.
+    expect(
+      S.decodeUnknownSync(S.toCodecJson(Measured.payload))(resumed[0]?.envelope.payload),
+    ).toEqual({
       n: 3,
       at: day(2),
     });
@@ -225,7 +228,7 @@ describe('inbound: what arrives from outside is wire data, decoded with its even
     'coded',
     S.Struct({
       b64: S.StringFromBase64,
-      json: S.parseJson(S.String),
+      json: S.fromJsonString(S.String),
       uri: S.StringFromUriComponent,
       n: S.NumberFromString,
       at: S.Date,

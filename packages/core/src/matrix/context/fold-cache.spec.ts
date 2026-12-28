@@ -12,7 +12,7 @@ import {
 const manualClock = (start = 1_000_000) => {
   let now = start;
   return {
-    clock: { unsafeCurrentTimeMillis: () => now },
+    clock: { currentTimeMillisUnsafe: () => now },
     advance: (millis: number) => {
       now += millis;
     },
@@ -244,14 +244,14 @@ describe('createFoldCache', () => {
       expect(resolveFoldCacheOptions(undefined)).toEqual({
         maxEntries: 1_000,
         ttlMillis: 30 * MINUTE,
-        clock: expect.objectContaining({ unsafeCurrentTimeMillis: expect.any(Function) }),
+        clock: expect.objectContaining({ currentTimeMillisUnsafe: expect.any(Function) }),
       });
     });
 
     test('the default clock is the system clock', async () => {
       const { clock } = resolveFoldCacheOptions({});
       const before = Date.now();
-      const now = clock.unsafeCurrentTimeMillis();
+      const now = clock.currentTimeMillisUnsafe();
 
       expect(now).toBeGreaterThanOrEqual(before);
       expect(now).toBeLessThanOrEqual(Date.now());
@@ -274,8 +274,8 @@ describe('createFoldCache', () => {
   test('types', () => {
     expectTypeOf<FoldCacheOptions>().toEqualTypeOf<{
       maxEntries?: number;
-      ttl?: import('effect/Duration').DurationInput;
-      clock?: { unsafeCurrentTimeMillis(): number };
+      ttl?: import('effect/Duration').Input;
+      clock?: { currentTimeMillisUnsafe(): number };
     }>();
     const cache = createFoldCache<{ readonly state: number }>();
     expectTypeOf(cache.update<string>)

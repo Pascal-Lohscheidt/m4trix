@@ -1,11 +1,12 @@
 import type { Schema as S } from 'effect';
 import { type AnyContextFold, foldEventDefinitions } from '../context/context-fold.js';
+import { redactedIn, unstorableIn } from '../json-codec.js';
+import { schemaText } from '../schema-text.js';
 import type { AgentNetwork, AnyAgent } from './agent-network.js';
 import type { AgentNetworkEventDef } from './agent-network-event.js';
 import { type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
-import { redactedIn, unstorableIn } from './stored-payload.js';
 
-type EventDef = AgentNetworkEventDef<string, S.Schema.Any>;
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
 /** Contradictions in a network's wiring: `AgentNetwork.setup()` throws on them. */
 export type WiringErrorCode =
@@ -134,12 +135,12 @@ export function declaredEventDefinitions(network: AgentNetwork): DeclaredEventDe
  * for one JSON cannot describe (e.g. an annotation holding a cycle), which is only equal to
  * itself.
  */
-const shapes = new WeakMap<S.Schema.Any, string | null>();
-const shapeOf = (schema: S.Schema.Any): string | null => {
+const shapes = new WeakMap<S.Constraint, string | null>();
+const shapeOf = (schema: S.Constraint): string | null => {
   let shape = shapes.get(schema);
   if (shape === undefined) {
     try {
-      // Annotations may hold bigints (e.g. the bound of `S.greaterThanBigInt`), which JSON has
+      // Annotations may hold bigints (e.g. the bound of `S.isGreaterThanBigInt`), which JSON has
       // no form for.
       shape = JSON.stringify(schema.ast, (_key, value: unknown) =>
         typeof value === 'bigint' ? `${value}n` : value,
@@ -153,13 +154,13 @@ const shapeOf = (schema: S.Schema.Any): string | null => {
 };
 
 /**
- * Checks of the network's event definitions. Payloads are stored and sent encoded with their
+ * Checks of the network's event definitions. Payloads are stored and sent as the JSON form of their
  * event's schema: one name with different schemas may not decode with the one a fold uses, and a
- * durable event whose schema encodes to something JSON cannot hold cannot be stored. Warnings, not
- * errors: different definitions may be deliberate (a fold reading a looser view of an event), a
- * custom `S.declare` may describe plain JSON values, and an optional field may never be set. A
- * durable event whose schema holds `S.Redacted` is an error: its encoded form is the secret in
- * clear, in the store and on every stream. Durable, as the plane decides it: an event is
+ * durable event with a value that has no JSON form (a class instance without a codec, a symbol)
+ * cannot be stored. Warnings, not errors: different definitions may be deliberate (a fold reading a
+ * looser view of an event), a custom `S.declare` may describe plain JSON values, and an optional
+ * field may never be set. A durable event whose schema holds `S.Redacted` is an error: its secret
+ * would be in the store and on every stream, in clear. Durable, as the plane decides it: an event is
  * transient only where an agent or aggregator declares it transient (`listensTo`, `emits`).
  */
 function checkEventDefinitions(network: AgentNetwork): {
@@ -168,8 +169,8 @@ function checkEventDefinitions(network: AgentNetwork): {
 } {
   const errors: Array<WiringIssue<WiringErrorCode>> = [];
   const warnings: Array<WiringIssue<WiringWarningCode>> = [];
-  type Variant = { readonly schema: S.Schema.Any; readonly sources: Set<string> };
-  const variants = new Map<string, Map<S.Schema.Any | string, Variant>>();
+  type Variant = { readonly schema: S.Constraint; readonly sources: Set<string> };
+  const variants = new Map<string, Map<S.Constraint | string, Variant>>();
   /** Events with a schema that cannot be compared with others (see `shapeOf`): no warning. */
   const uncomparable = new Set<string>();
   const transient = new Set(
@@ -178,7 +179,7 @@ function checkEventDefinitions(network: AgentNetwork): {
     ),
   );
   for (const { def, source } of declaredEventDefinitions(network)) {
-    const byShape = variants.get(def.name) ?? new Map<S.Schema.Any | string, Variant>();
+    const byShape = variants.get(def.name) ?? new Map<S.Constraint | string, Variant>();
     variants.set(def.name, byShape);
     const described = shapeOf(def.payload);
     if (described === null) uncomparable.add(def.name);
@@ -191,7 +192,7 @@ function checkEventDefinitions(network: AgentNetwork): {
   for (const [event, byShape] of variants) {
     if (byShape.size > 1 && !uncomparable.has(event)) {
       const listed = [...byShape.values()].map(
-        (variant) => `${String(variant.schema)} (${sourcesOf(variant)})`,
+        (variant) => `${schemaText(variant.schema)} (${sourcesOf(variant)})`,
       );
       warnings.push({
         code: 'event-schema-mismatch',
@@ -234,8 +235,9 @@ function checkEventDefinitions(network: AgentNetwork): {
         message:
           `"${event}" cannot be stored with a value at ${at}: its schema encodes it as ` +
           `${unstorable.what}, which JSON cannot hold (durable events are stored as JSON, ` +
-          'encoded with their schema), so publishing one fails. Give it a schema that encodes ' +
-          'to JSON (e.g. S.Date instead of S.DateFromSelf), or make the event transient. ' +
+          'encoded with their schema), so publishing one fails. Give it a schema with a JSON ' +
+          'form (e.g. S.Date instead of S.instanceOf(Date), or a "toCodecJson" annotation), or ' +
+          'make the event transient. ' +
           `Defined by: ${sourcesOf(variant)}`,
       });
     }

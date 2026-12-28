@@ -1,0 +1,1943 @@
+{
+  "plain struct: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "text": "hi ✓\n\"",
+        "n": -1.5,
+        "flag": true,
+        "nothing": null,
+        "nested": {
+          "list": [
+            1,
+            2
+          ]
+        }
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"text\":\"hi ✓\\n\\\"\",\"n\":-1.5,\"flag\":true,\"nothing\":null,\"nested\":{\"list\":[1,2]}}}\n\n",
+    "read": {
+      "text": "hi ✓\n\"",
+      "n": -1.5,
+      "flag": true,
+      "nothing": null,
+      "nested": {
+        "list": [
+          1,
+          2
+        ]
+      }
+    }
+  },
+  "plain struct: an unknown field": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "text": "",
+        "n": 0,
+        "flag": false,
+        "nothing": null,
+        "nested": {
+          "list": []
+        }
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"text\":\"\",\"n\":0,\"flag\":false,\"nothing\":null,\"nested\":{\"list\":[]}}}\n\n",
+    "read": {
+      "text": "",
+      "n": 0,
+      "flag": false,
+      "nothing": null,
+      "nested": {
+        "list": []
+      }
+    }
+  },
+  "plain struct: wrong types": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that does not match its schema (at text, n, flag, nothing, nested.list[1])"
+  },
+  "plain struct: NaN": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that is not JSON-compatible: NaN at n (events are stored as JSON, encoded with their schema)"
+  },
+  "plain struct: Infinity": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that is not JSON-compatible: Infinity at nested.list[1] (events are stored as JSON, encoded with their schema)"
+  },
+  "empty struct: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {},
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{}}\n\n",
+    "read": {}
+  },
+  "optional: present": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "a": "x",
+        "b": 1
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"a\":\"x\",\"b\":1}}\n\n",
+    "read": {
+      "a": "x",
+      "b": 1
+    }
+  },
+  "optional: absent": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "b": 1
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"b\":1}}\n\n",
+    "read": {
+      "b": 1
+    }
+  },
+  "optional: undefined": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "b": 1
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"b\":1}}\n\n",
+    "read": {
+      "b": 1
+    }
+  },
+  "optional beside a date: present": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "a": "x",
+        "at": "2026-01-02T03:04:05.006Z",
+        "until": "2026-01-02T03:04:05.006Z"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"a\":\"x\",\"at\":\"2026-01-02T03:04:05.006Z\",\"until\":\"2026-01-02T03:04:05.006Z\"}}\n\n",
+    "read": {
+      "a": "x",
+      "at": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      },
+      "until": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      }
+    }
+  },
+  "optional beside a date: absent": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "at": "2026-01-02T03:04:05.006Z"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"at\":\"2026-01-02T03:04:05.006Z\"}}\n\n",
+    "read": {
+      "at": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      }
+    }
+  },
+  "optional beside a date: undefined": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "at": "2026-01-02T03:04:05.006Z"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"at\":\"2026-01-02T03:04:05.006Z\"}}\n\n",
+    "read": {
+      "at": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      }
+    }
+  },
+  "optional, exact: present": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "a": "x"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"a\":\"x\"}}\n\n",
+    "read": {
+      "a": "x"
+    }
+  },
+  "optional, exact: absent": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {},
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{}}\n\n",
+    "read": {}
+  },
+  "optional, exact: undefined": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that does not match its schema (at a)"
+  },
+  "optional with a default: present": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "a": 1
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"a\":1}}\n\n",
+    "read": {
+      "a": 1
+    }
+  },
+  "optional with a default: absent": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "a": 3
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"a\":3}}\n\n",
+    "read": {
+      "a": 3
+    }
+  },
+  "optional with a default: undefined": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "a": 3
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"a\":3}}\n\n",
+    "read": {
+      "a": 3
+    }
+  },
+  "optional as an option: present": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "a": "x"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"a\":\"x\"}}\n\n",
+    "read": {
+      "a": {
+        "$option": [
+          "x"
+        ]
+      }
+    }
+  },
+  "optional as an option: absent": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {},
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{}}\n\n",
+    "read": {
+      "a": {
+        "$option": []
+      }
+    }
+  },
+  "null or: values": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "a": "x",
+        "b": "2026-01-02T03:04:05.006Z"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"a\":\"x\",\"b\":\"2026-01-02T03:04:05.006Z\"}}\n\n",
+    "read": {
+      "a": "x",
+      "b": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      }
+    }
+  },
+  "null or: nulls": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "a": null,
+        "b": null
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"a\":null,\"b\":null}}\n\n",
+    "read": {
+      "a": null,
+      "b": null
+    }
+  },
+  "undefined or: values": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "a": "x",
+        "b": "2026-01-02T03:04:05.006Z"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"a\":\"x\",\"b\":\"2026-01-02T03:04:05.006Z\"}}\n\n",
+    "read": {
+      "a": "x",
+      "b": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      }
+    }
+  },
+  "undefined or: undefined": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {},
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{}}\n\n",
+    "read": {
+      "a": {
+        "$undefined": true
+      },
+      "b": {
+        "$undefined": true
+      }
+    }
+  },
+  "undefined or: null": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "b": null
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"b\":null}}\n\n",
+    "read": {
+      "a": {
+        "$undefined": true
+      },
+      "b": null
+    }
+  },
+  "literal union: string": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "v": "b"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":\"b\"}}\n\n",
+    "read": {
+      "v": "b"
+    }
+  },
+  "literal union: number": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "v": 1
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":1}}\n\n",
+    "read": {
+      "v": 1
+    }
+  },
+  "literal union: true": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "v": true
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":true}}\n\n",
+    "read": {
+      "v": true
+    }
+  },
+  "literal union: null": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "v": null
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":null}}\n\n",
+    "read": {
+      "v": null
+    }
+  },
+  "enum: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "size": "large"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"size\":\"large\"}}\n\n",
+    "read": {
+      "size": "large"
+    }
+  },
+  "tagged union: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "parts": [
+          {
+            "_tag": "text",
+            "text": "hi"
+          },
+          {
+            "_tag": "image",
+            "url": "u",
+            "takenAt": "2026-01-02T03:04:05.006Z"
+          },
+          {
+            "_tag": "image",
+            "url": "u"
+          },
+          {
+            "_tag": "call",
+            "id": "1",
+            "args": {
+              "at": "2026-01-02T03:04:05.006Z",
+              "deep": [
+                {
+                  "price": {
+                    "amount": "12.00"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"parts\":[{\"_tag\":\"text\",\"text\":\"hi\"},{\"_tag\":\"image\",\"url\":\"u\",\"takenAt\":\"2026-01-02T03:04:05.006Z\"},{\"_tag\":\"image\",\"url\":\"u\"},{\"_tag\":\"call\",\"id\":\"1\",\"args\":{\"at\":\"2026-01-02T03:04:05.006Z\",\"deep\":[{\"price\":{\"amount\":\"12.00\"}}]}}]}}\n\n",
+    "read": {
+      "parts": [
+        {
+          "_tag": "text",
+          "text": "hi"
+        },
+        {
+          "_tag": "image",
+          "url": "u",
+          "takenAt": {
+            "$date": "2026-01-02T03:04:05.006Z"
+          }
+        },
+        {
+          "_tag": "image",
+          "url": "u"
+        },
+        {
+          "_tag": "call",
+          "id": "1",
+          "args": {
+            "at": "2026-01-02T03:04:05.006Z",
+            "deep": [
+              {
+                "price": {
+                  "amount": "12.00"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "record: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "counts": {
+          "a": 1,
+          "b.c": 2
+        },
+        "dates": {
+          "x": "2026-01-02T03:04:05.006Z"
+        },
+        "open": {
+          "at": "2026-01-02T03:04:05.006Z",
+          "list": [
+            1,
+            {
+              "deep": null
+            }
+          ]
+        }
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"counts\":{\"a\":1,\"b.c\":2},\"dates\":{\"x\":\"2026-01-02T03:04:05.006Z\"},\"open\":{\"at\":\"2026-01-02T03:04:05.006Z\",\"list\":[1,{\"deep\":null}]}}}\n\n",
+    "read": {
+      "counts": {
+        "a": 1,
+        "b.c": 2
+      },
+      "dates": {
+        "x": {
+          "$date": "2026-01-02T03:04:05.006Z"
+        }
+      },
+      "open": {
+        "at": "2026-01-02T03:04:05.006Z",
+        "list": [
+          1,
+          {
+            "deep": null
+          }
+        ]
+      }
+    }
+  },
+  "record: empty": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "counts": {},
+        "dates": {},
+        "open": {}
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"counts\":{},\"dates\":{},\"open\":{}}}\n\n",
+    "read": {
+      "counts": {},
+      "dates": {},
+      "open": {}
+    }
+  },
+  "array and tuple: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "list": [
+          {
+            "a": 1
+          },
+          {},
+          {}
+        ],
+        "pair": [
+          "x",
+          "2026-01-02T03:04:05.006Z"
+        ],
+        "some": [
+          "one"
+        ],
+        "rest": [
+          "x",
+          1,
+          2
+        ],
+        "last": [
+          "x"
+        ]
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"list\":[{\"a\":1},{},{}],\"pair\":[\"x\",\"2026-01-02T03:04:05.006Z\"],\"some\":[\"one\"],\"rest\":[\"x\",1,2],\"last\":[\"x\"]}}\n\n",
+    "read": {
+      "list": [
+        {
+          "a": 1
+        },
+        {},
+        {}
+      ],
+      "pair": [
+        "x",
+        {
+          "$date": "2026-01-02T03:04:05.006Z"
+        }
+      ],
+      "some": [
+        "one"
+      ],
+      "rest": [
+        "x",
+        1,
+        2
+      ],
+      "last": [
+        "x"
+      ]
+    }
+  },
+  "date: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "at": "2026-01-02T03:04:05.006Z"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"at\":\"2026-01-02T03:04:05.006Z\"}}\n\n",
+    "read": {
+      "at": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      }
+    }
+  },
+  "date: an ISO string": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "at": "2026-01-02T03:04:05.006Z"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"at\":\"2026-01-02T03:04:05.006Z\"}}\n\n",
+    "read": {
+      "at": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      }
+    }
+  },
+  "date: invalid": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that does not match its schema (at at)"
+  },
+  "number from string: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "n": "2"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"n\":\"2\"}}\n\n",
+    "read": {
+      "n": 2
+    }
+  },
+  "number from string: a string": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "n": "2"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"n\":\"2\"}}\n\n",
+    "read": {
+      "n": 2
+    }
+  },
+  "option: some": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "note": {
+          "_tag": "Some",
+          "value": "x"
+        },
+        "at": {
+          "_tag": "Some",
+          "value": "2026-01-02T03:04:05.006Z"
+        }
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"note\":{\"_tag\":\"Some\",\"value\":\"x\"},\"at\":{\"_tag\":\"Some\",\"value\":\"2026-01-02T03:04:05.006Z\"}}}\n\n",
+    "read": {
+      "note": {
+        "$option": [
+          "x"
+        ]
+      },
+      "at": {
+        "$option": [
+          {
+            "$date": "2026-01-02T03:04:05.006Z"
+          }
+        ]
+      }
+    }
+  },
+  "option: none": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "note": {
+          "_tag": "None"
+        },
+        "at": {
+          "_tag": "None"
+        }
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"note\":{\"_tag\":\"None\"},\"at\":{\"_tag\":\"None\"}}}\n\n",
+    "read": {
+      "note": {
+        "$option": []
+      },
+      "at": {
+        "$option": []
+      }
+    }
+  },
+  "class: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "money": {
+          "cents": "5",
+          "currency": "EUR"
+        },
+        "receipt": {
+          "total": {
+            "cents": "6",
+            "currency": "USD"
+          },
+          "paidAt": "2026-01-02T03:04:05.006Z",
+          "_tag": "Receipt"
+        }
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"money\":{\"cents\":\"5\",\"currency\":\"EUR\"},\"receipt\":{\"total\":{\"cents\":\"6\",\"currency\":\"USD\"},\"paidAt\":\"2026-01-02T03:04:05.006Z\",\"_tag\":\"Receipt\"}}}\n\n",
+    "read": {
+      "money": {
+        "$class": "Money",
+        "cents": 5,
+        "currency": "EUR"
+      },
+      "receipt": {
+        "$class": "Receipt",
+        "total": {
+          "$class": "Money",
+          "cents": 6,
+          "currency": "USD"
+        },
+        "paidAt": {
+          "$date": "2026-01-02T03:04:05.006Z"
+        },
+        "_tag": "Receipt"
+      }
+    }
+  },
+  "class: an absent field": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "money": {
+          "cents": "5",
+          "currency": "EUR"
+        },
+        "receipt": {
+          "total": {
+            "cents": "6",
+            "currency": "USD"
+          },
+          "_tag": "Receipt"
+        }
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"money\":{\"cents\":\"5\",\"currency\":\"EUR\"},\"receipt\":{\"total\":{\"cents\":\"6\",\"currency\":\"USD\"},\"_tag\":\"Receipt\"}}}\n\n",
+    "read": {
+      "money": {
+        "$class": "Money",
+        "cents": 5,
+        "currency": "EUR"
+      },
+      "receipt": {
+        "$class": "Receipt",
+        "total": {
+          "$class": "Money",
+          "cents": 6,
+          "currency": "USD"
+        },
+        "_tag": "Receipt"
+      }
+    }
+  },
+  "class: the encoded form": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "money": {
+          "cents": "5",
+          "currency": "EUR"
+        }
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"money\":{\"cents\":\"5\",\"currency\":\"EUR\"}}}\n\n",
+    "read": {
+      "money": {
+        "$class": "Money",
+        "cents": 5,
+        "currency": "EUR"
+      }
+    }
+  },
+  "class as payload: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "cents": "5",
+        "currency": "EUR"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"cents\":\"5\",\"currency\":\"EUR\"}}\n\n",
+    "read": {
+      "$class": "Money",
+      "cents": 5,
+      "currency": "EUR"
+    }
+  },
+  "recursive: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "topic": {
+          "name": "a",
+          "since": "2026-01-02T03:04:05.006Z",
+          "parts": [
+            {
+              "name": "b",
+              "since": "2026-01-02T03:04:05.006Z",
+              "parts": []
+            }
+          ]
+        },
+        "tree": {
+          "name": "a",
+          "parts": [
+            {
+              "name": "b"
+            },
+            {
+              "name": "c"
+            }
+          ]
+        }
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"topic\":{\"name\":\"a\",\"since\":\"2026-01-02T03:04:05.006Z\",\"parts\":[{\"name\":\"b\",\"since\":\"2026-01-02T03:04:05.006Z\",\"parts\":[]}]},\"tree\":{\"name\":\"a\",\"parts\":[{\"name\":\"b\"},{\"name\":\"c\"}]}}}\n\n",
+    "read": {
+      "topic": {
+        "name": "a",
+        "since": {
+          "$date": "2026-01-02T03:04:05.006Z"
+        },
+        "parts": [
+          {
+            "name": "b",
+            "since": {
+              "$date": "2026-01-02T03:04:05.006Z"
+            },
+            "parts": []
+          }
+        ]
+      },
+      "tree": {
+        "name": "a",
+        "parts": [
+          {
+            "name": "b"
+          },
+          {
+            "name": "c"
+          }
+        ]
+      }
+    }
+  },
+  "unknown: date": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "v": "2026-01-02T03:04:05.006Z"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":\"2026-01-02T03:04:05.006Z\"}}\n\n",
+    "read": {
+      "v": "2026-01-02T03:04:05.006Z"
+    }
+  },
+  "unknown: undefined field": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "v": {
+          "b": {
+            "d": 1
+          }
+        }
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":{\"b\":{\"d\":1}}}}\n\n",
+    "read": {
+      "v": {
+        "b": {
+          "d": 1
+        }
+      }
+    }
+  },
+  "unknown: nested": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "v": {
+          "list": [
+            1,
+            "two",
+            null,
+            {
+              "deep": [
+                true
+              ]
+            }
+          ],
+          "empty": {}
+        }
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":{\"list\":[1,\"two\",null,{\"deep\":[true]}],\"empty\":{}}}}\n\n",
+    "read": {
+      "v": {
+        "list": [
+          1,
+          "two",
+          null,
+          {
+            "deep": [
+              true
+            ]
+          }
+        ],
+        "empty": {}
+      }
+    }
+  },
+  "unknown: toJSON": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "v": {
+          "price": {
+            "amount": "12.00"
+          },
+          "list": [
+            {
+              "amount": "12.00"
+            }
+          ]
+        }
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":{\"price\":{\"amount\":\"12.00\"},\"list\":[{\"amount\":\"12.00\"}]}}}\n\n",
+    "read": {
+      "v": {
+        "price": {
+          "amount": "12.00"
+        },
+        "list": [
+          {
+            "amount": "12.00"
+          }
+        ]
+      }
+    }
+  },
+  "unknown: undefined": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {},
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{}}\n\n",
+    "read": {
+      "v": {
+        "$undefined": true
+      }
+    }
+  },
+  "unknown: null": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "v": null
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":null}}\n\n",
+    "read": {
+      "v": null
+    }
+  },
+  "unknown: error": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that is not JSON-compatible: an Error at v (events are stored as JSON, encoded with their schema)"
+  },
+  "unknown: map": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that is not JSON-compatible: a Map at v (events are stored as JSON, encoded with their schema)"
+  },
+  "unknown: bigint": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that is not JSON-compatible: a bigint at v.n (events are stored as JSON, encoded with their schema)"
+  },
+  "unknown: undefined in an array": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that is not JSON-compatible: undefined at v[1] (events are stored as JSON, encoded with their schema)"
+  },
+  "unknown: NaN": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that is not JSON-compatible: NaN at v.n (events are stored as JSON, encoded with their schema)"
+  },
+  "unknown: function": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that is not JSON-compatible: a function at v.f (events are stored as JSON, encoded with their schema)"
+  },
+  "unknown: symbol": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that is not JSON-compatible: a symbol at v (events are stored as JSON, encoded with their schema)"
+  },
+  "unknown beside a date: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "at": "2026-01-02T03:04:05.006Z",
+        "output": {
+          "at": "2026-01-02T03:04:05.006Z",
+          "price": {
+            "amount": "12.00"
+          },
+          "list": [
+            {
+              "at": "2026-01-02T03:04:05.006Z"
+            }
+          ]
+        },
+        "any": [
+          "2026-01-02T03:04:05.006Z",
+          {}
+        ],
+        "steps": [
+          {
+            "n": "1",
+            "result": {
+              "at": "2026-01-02T03:04:05.006Z"
+            }
+          },
+          {
+            "n": "2"
+          },
+          {
+            "n": "3"
+          }
+        ]
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"at\":\"2026-01-02T03:04:05.006Z\",\"output\":{\"at\":\"2026-01-02T03:04:05.006Z\",\"price\":{\"amount\":\"12.00\"},\"list\":[{\"at\":\"2026-01-02T03:04:05.006Z\"}]},\"any\":[\"2026-01-02T03:04:05.006Z\",{}],\"steps\":[{\"n\":\"1\",\"result\":{\"at\":\"2026-01-02T03:04:05.006Z\"}},{\"n\":\"2\"},{\"n\":\"3\"}]}}\n\n",
+    "read": {
+      "at": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      },
+      "output": {
+        "at": "2026-01-02T03:04:05.006Z",
+        "price": {
+          "amount": "12.00"
+        },
+        "list": [
+          {
+            "at": "2026-01-02T03:04:05.006Z"
+          }
+        ]
+      },
+      "any": [
+        "2026-01-02T03:04:05.006Z",
+        {}
+      ],
+      "steps": [
+        {
+          "n": 1,
+          "result": {
+            "at": "2026-01-02T03:04:05.006Z"
+          }
+        },
+        {
+          "n": 2
+        },
+        {
+          "n": 3
+        }
+      ]
+    }
+  },
+  "unknown beside a date: not JSON": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that is not JSON-compatible: an Error at steps[0].result.cause (events are stored as JSON, encoded with their schema)"
+  },
+  "object: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "o": {
+          "at": "2026-01-02T03:04:05.006Z"
+        }
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"o\":{\"at\":\"2026-01-02T03:04:05.006Z\"}}}\n\n",
+    "read": {
+      "o": {
+        "at": "2026-01-02T03:04:05.006Z"
+      }
+    }
+  },
+  "filters: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "n": 3,
+        "text": "abc",
+        "id": "7e57d004-2b97-4e7a-b45f-5387367791cd",
+        "name": "x",
+        "even": 2
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"n\":3,\"text\":\"abc\",\"id\":\"7e57d004-2b97-4e7a-b45f-5387367791cd\",\"name\":\"x\",\"even\":2}}\n\n",
+    "read": {
+      "n": 3,
+      "text": "abc",
+      "id": "7e57d004-2b97-4e7a-b45f-5387367791cd",
+      "name": "x",
+      "even": 2
+    }
+  },
+  "strings: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "trimmed": "x",
+        "base64": "aGk=",
+        "flag": "true"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"trimmed\":\"x\",\"base64\":\"aGk=\",\"flag\":\"true\"}}\n\n",
+    "read": {
+      "trimmed": "x",
+      "base64": "hi",
+      "flag": true
+    }
+  },
+  "JSON in a string: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "data": "{\"at\":\"2026-01-02T03:04:05.006Z\"}"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"data\":\"{\\\"at\\\":\\\"2026-01-02T03:04:05.006Z\\\"}\"}}\n\n",
+    "read": {
+      "data": {
+        "at": {
+          "$date": "2026-01-02T03:04:05.006Z"
+        }
+      }
+    }
+  },
+  "bigint: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "big": "12345678901234567890"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"big\":\"12345678901234567890\"}}\n\n",
+    "read": {
+      "big": {
+        "$bigint": "12345678901234567890"
+      }
+    }
+  },
+  "map and set: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "map": [
+          [
+            "a",
+            "2026-01-02T03:04:05.006Z"
+          ]
+        ],
+        "set": [
+          1,
+          2
+        ],
+        "hash": [
+          [
+            "a",
+            1
+          ]
+        ],
+        "chunk": [
+          1,
+          2
+        ]
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"map\":[[\"a\",\"2026-01-02T03:04:05.006Z\"]],\"set\":[1,2],\"hash\":[[\"a\",1]],\"chunk\":[1,2]}}\n\n",
+    "read": {
+      "map": {
+        "$map": [
+          [
+            "a",
+            {
+              "$date": "2026-01-02T03:04:05.006Z"
+            }
+          ]
+        ]
+      },
+      "set": {
+        "$set": [
+          1,
+          2
+        ]
+      },
+      "hash": {
+        "$hashMap": [
+          [
+            "a",
+            1
+          ]
+        ]
+      },
+      "chunk": {
+        "$chunk": [
+          1,
+          2
+        ]
+      }
+    }
+  },
+  "bytes, urls, durations: value": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "bytes": [
+          1,
+          2,
+          255
+        ],
+        "base64": "AQL/",
+        "url": "https://example.com/a?b=c",
+        "duration": {
+          "_tag": "Millis",
+          "millis": 90000
+        },
+        "millis": 90000,
+        "utc": "2026-01-02T03:04:05.006Z",
+        "decimal": "1.5"
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"bytes\":[1,2,255],\"base64\":\"AQL/\",\"url\":\"https://example.com/a?b=c\",\"duration\":{\"_tag\":\"Millis\",\"millis\":90000},\"millis\":90000,\"utc\":\"2026-01-02T03:04:05.006Z\",\"decimal\":\"1.5\"}}\n\n",
+    "read": {
+      "bytes": {
+        "$bytes": [
+          1,
+          2,
+          255
+        ]
+      },
+      "base64": {
+        "$bytes": [
+          1,
+          2,
+          255
+        ]
+      },
+      "url": {
+        "$url": "https://example.com/a?b=c"
+      },
+      "duration": {
+        "$duration": "1m 30s"
+      },
+      "millis": {
+        "$duration": "1m 30s"
+      },
+      "utc": {
+        "$dateTime": "2026-01-02T03:04:05.006Z"
+      },
+      "decimal": {
+        "$bigDecimal": "1.5"
+      }
+    }
+  },
+  "either: right": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "v": {
+          "_tag": "Right",
+          "right": "2026-01-02T03:04:05.006Z"
+        }
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":{\"_tag\":\"Right\",\"right\":\"2026-01-02T03:04:05.006Z\"}}}\n\n",
+    "read": {
+      "v": {
+        "$ok": {
+          "$date": "2026-01-02T03:04:05.006Z"
+        }
+      }
+    }
+  },
+  "either: left": {
+    "stored": {
+      "name": "subject",
+      "meta": {
+        "runId": "run-1",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "v": {
+          "_tag": "Left",
+          "left": "no"
+        }
+      },
+      "channels": [
+        "client"
+      ]
+    },
+    "frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":{\"_tag\":\"Left\",\"left\":\"no\"}}}\n\n",
+    "read": {
+      "v": {
+        "$failed": "no"
+      }
+    }
+  },
+  "typed instances: date": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that is not JSON-compatible: a Date at v (events are stored as JSON, encoded with their schema)"
+  },
+  "typed instances: bigint": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that is not JSON-compatible: a bigint at v (events are stored as JSON, encoded with their schema)"
+  },
+  "map instance: value": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that is not JSON-compatible: a Map at v (events are stored as JSON, encoded with their schema)"
+  },
+  "symbol: value": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that is not JSON-compatible: a symbol at v (events are stored as JSON, encoded with their schema)"
+  },
+  "instance: value": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that is not JSON-compatible: an Error at v (events are stored as JSON, encoded with their schema)"
+  },
+  "redacted, transient: value": {
+    "stored": "none",
+    "frame": "event: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-1\",\"depth\":1,\"eventId\":\"uuid-2\",\"ts\":0},\"payload\":{\"token\":\"<redacted>\",\"at\":\"2026-01-02T03:04:05.006Z\"}}\n\n"
+  },
+  "redacted, transient: both": {
+    "stored": "none",
+    "frame": "event: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-1\",\"depth\":1,\"eventId\":\"uuid-2\",\"ts\":0},\"payload\":{\"token\":\"<redacted>\",\"maybe\":\"<redacted>\",\"at\":\"2026-01-02T03:04:05.006Z\"}}\n\n"
+  },
+  "redacted, transient: too short": {
+    "error": "Agent \"writer\" emitted \"subject\" with a payload that does not match its schema (at token, at)"
+  }
+}

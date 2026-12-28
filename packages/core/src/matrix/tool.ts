@@ -1,4 +1,4 @@
-import { Either, Schema as S } from 'effect';
+import { Result, type Schema as S } from 'effect';
 import * as Duration from 'effect/Duration';
 import type { EmitPayload, EmitsOptions } from './agent-factory.js';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
@@ -9,6 +9,7 @@ import {
   type LayersFromDeps,
   toLayerArray,
 } from './dependency-layer.js';
+import { decodeWire } from './json-codec.js';
 import type { Principal } from './principal.js';
 import {
   describeCause,
@@ -41,7 +42,7 @@ import {
   isEmitValidationError,
 } from './validation.js';
 
-type EventDef = AgentNetworkEventDef<string, S.Schema.Any>;
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
 export type ToolSchema<TInput = unknown, TOutput = unknown> = {
   readonly name: string;
@@ -54,7 +55,7 @@ export type ToolEmitFn<TEvent = never> = (event: TEvent) => void;
 export type ToolEmitAndAwaitFn<TEvent = never> = (
   event: TEvent,
   match: (reply: Envelope) => boolean,
-  options?: { timeout?: Duration.DurationInput },
+  options?: { timeout?: Duration.Input },
 ) => Promise<Envelope>;
 
 export type ToolExecutionContext<TInput, TLayers, TEmits extends EventDef = never> = {
@@ -103,7 +104,7 @@ type ToolExecuteFn<TInput, TOutput, TLayers, TEmits extends EventDef> = (
 type ConstructorParams<
   TInput,
   TOutput,
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any>,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
   TEmits extends EventDef,
 > = {
   name: string;
@@ -127,16 +128,16 @@ export type ToolRetryOptions = {
    * retries start immediately.
    */
   readonly backoff?: {
-    readonly base: Duration.DurationInput;
+    readonly base: Duration.Input;
     /** Growth per retry; `1` waits `base` every time. Defaults to `2`. */
     readonly factor?: number;
-    readonly max?: Duration.DurationInput;
+    readonly max?: Duration.Input;
   };
 };
 
 type RetryPolicy = { times: number; baseMs: number; factor: number; maxMs: number };
 
-type AnyLayers = LayersFromDeps<DependencyLayerDef<string, unknown, S.Schema.Any>>;
+type AnyLayers = LayersFromDeps<DependencyLayerDef<string, unknown, S.Constraint>>;
 type AnyToolEmitFn = ToolEmitFn<unknown>;
 type AnyToolEmitAndAwaitFn = ToolEmitAndAwaitFn<unknown>;
 
@@ -195,7 +196,7 @@ export type ToolBindOptions<TLayers, TEmits extends EventDef = never> = {
 export type ToolDefinition<
   TInput = unknown,
   TOutput = unknown,
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
   TEmits extends EventDef = never,
 > = {
   readonly schema: ToolSchema<TInput, TOutput>;
@@ -209,16 +210,16 @@ export type ToolDefinition<
 };
 
 export type AnyToolDefinition = ToolDefinition<
-  S.Schema.Type<S.Schema.Any>,
-  S.Schema.Type<S.Schema.Any>,
-  DependencyLayerDef<string, unknown, S.Schema.Any>,
+  S.Schema.Type<S.Constraint>,
+  S.Schema.Type<S.Constraint>,
+  DependencyLayerDef<string, unknown, S.Constraint>,
   EventDef
 >;
 
 export type ToolDeps<T> =
   T extends ToolDefinition<
-    S.Schema.Type<S.Schema.Any>,
-    S.Schema.Type<S.Schema.Any>,
+    S.Schema.Type<S.Constraint>,
+    S.Schema.Type<S.Constraint>,
     infer D,
     EventDef
   >
@@ -302,9 +303,9 @@ async function endToolSpan(span: RunSpan | undefined, output: unknown, error?: u
   }
 }
 
-function toMillis(duration: Duration.DurationInput): number {
+function toMillis(duration: Duration.Input): number {
   try {
-    return Duration.toMillis(Duration.decode(duration));
+    return Duration.toMillis(duration);
   } catch {
     return Number.NaN;
   }
@@ -388,7 +389,7 @@ export function toToolArray<T extends AnyToolDefinition>(
 
 export class AgentToolCollection<
   TTools extends AnyToolDefinition = never,
-  TAgentDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never,
+  TAgentDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
   TAgentEmit = never,
 > {
   readonly #definitions: ReadonlyArray<TTools>;
@@ -462,14 +463,14 @@ export class AgentToolCollection<
 export class Tool<
   TInput = unknown,
   TOutput = unknown,
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
   TEmits extends EventDef = never,
 > {
   private _name: string;
   private _description: string;
   private _inputSchema: S.Schema<TInput> | undefined;
   private _outputSchema: S.Schema<TOutput> | undefined;
-  private _layers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>;
+  private _layers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
   private _emits: ReadonlyArray<EventDef>;
   private _replyEvents: ReadonlyArray<string>;
   private _timeoutMs: number | undefined;
@@ -481,7 +482,7 @@ export class Tool<
     this._inputSchema = params.inputSchema;
     this._outputSchema = params.outputSchema;
     this._layers = params.layers as ReadonlyArray<
-      DependencyLayerDef<string, unknown, S.Schema.Any>
+      DependencyLayerDef<string, unknown, S.Constraint>
     >;
     this._emits = params.emits;
     this._replyEvents = params.replyEvents ?? [];
@@ -513,7 +514,7 @@ export class Tool<
     });
   }
 
-  input<ISchema extends S.Schema.Any>(
+  input<ISchema extends S.Constraint>(
     schema: ISchema,
   ): Tool<S.Schema.Type<ISchema>, TOutput, TDeps, TEmits> {
     return new Tool({
@@ -527,7 +528,7 @@ export class Tool<
     });
   }
 
-  output<OSchema extends S.Schema.Any>(
+  output<OSchema extends S.Constraint>(
     schema: OSchema,
   ): Tool<TInput, S.Schema.Type<OSchema>, TDeps, TEmits> {
     return new Tool({
@@ -541,7 +542,7 @@ export class Tool<
     });
   }
 
-  dependsOn<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(
+  dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
     ...layers: [D, ...D[]] | [ReadonlyArray<D>]
   ): Tool<TInput, TOutput, TDeps | D, TEmits> {
     const normalized = toLayerArray(layers);
@@ -575,7 +576,7 @@ export class Tool<
    * `.retry()`). The tool's `signal` is aborted with that error so well-behaved tools stop;
    * the calling run's signal is left alone.
    */
-  timeout(duration: Duration.DurationInput): Tool<TInput, TOutput, TDeps, TEmits> {
+  timeout(duration: Duration.Input): Tool<TInput, TOutput, TDeps, TEmits> {
     const ms = toMillis(duration);
     if (!Number.isFinite(ms) || ms <= 0) {
       throw new ToolDefinitionError(
@@ -631,8 +632,13 @@ export class Tool<
     const jsonSchema = deriveToolJsonSchema(state.name, state.description, inputSchema);
     const dependencyLayers = state.layers;
     const emitEvents = state.emits;
-    const decodeInput = S.decodeUnknownEither(inputSchema, { errors: 'all' });
-    const decodeOutput = S.decodeUnknownEither(outputSchema, { errors: 'all' });
+    // A model sends JSON; a tool returns a value of its output type, or that value's JSON form.
+    const decodeWith =
+      <A>(from: S.Schema<A>) =>
+      (value: unknown) =>
+        decodeWire(from, value, { errors: 'all' }) as Result.Result<A, S.SchemaError>;
+    const decodeInput = decodeWith(inputSchema);
+    const decodeOutput = decodeWith(outputSchema);
     const { timeoutMs } = state;
     const retry = state.retry ?? { times: 0, baseMs: 0, factor: 1, maxMs: 0 };
 
@@ -681,12 +687,12 @@ export class Tool<
           try {
             linked.signal.throwIfAborted();
             const decodedInput = decodeInput(input);
-            if (Either.isLeft(decodedInput)) {
-              throw new ToolInputError(state.name, toToolIssues(decodedInput.left));
+            if (Result.isFailure(decodedInput)) {
+              throw new ToolInputError(state.name, toToolIssues(decodedInput.failure));
             }
             const runOnce = (attemptSignal: AbortSignal) =>
               fn({
-                input: decodedInput.right,
+                input: decodedInput.success,
                 layers: options.layers,
                 emit,
                 emitAndAwait,
@@ -712,10 +718,10 @@ export class Tool<
             linked.dispose();
           }
           const decodedOutput = decodeOutput(output);
-          if (Either.isLeft(decodedOutput)) {
-            throw new ToolOutputError(state.name, toToolIssues(decodedOutput.left));
+          if (Result.isFailure(decodedOutput)) {
+            throw new ToolOutputError(state.name, toToolIssues(decodedOutput.failure));
           }
-          return decodedOutput.right;
+          return decodedOutput.success;
         };
         const execute = async (
           input: unknown,

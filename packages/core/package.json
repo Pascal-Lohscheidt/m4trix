@@ -87,17 +87,17 @@
     "@types/node": "^20.0.0",
     "@vitest/coverage-v8": "^4.0.0",
     "ai": "^5.0.28",
-    "effect": "^3.20.0",
+    "effect": "^4.2.2",
     "esbuild": "^0.28.0",
     "tsup": "^8.0.0",
-    "typescript": "^5.0.0",
+    "typescript": "^5.9.0",
     "vitest": "^4.0.0"
   },
   "publishConfig": {
     "access": "public"
   },
   "peerDependencies": {
-    "effect": "^3.20.0"
+    "effect": "^4.2.2"
   },
   "type": "module",
   "repository": {

@@ -51,7 +51,7 @@ export { consoleNetworkLogger, type NetworkLogger } from '../logger.js';
 
 /* ─── Helper Types ─── */
 
-type EventDef = AgentNetworkEventDef<string, S.Schema.Any>;
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
 /** Structural interface for any Agent – avoids variance issues with private fields. */
 export interface AnyAgent {
@@ -62,7 +62,7 @@ export interface AnyAgent {
   /** Event names this agent listens to. Empty = listen to all. */
   getListensTo?(): readonly string[];
   /** Dependency layer definitions declared by this agent */
-  getDependencyLayers?(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>;
+  getDependencyLayers?(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
   /** Max concurrent invocations across runs. Absent or `Infinity` = uncapped. */
   getConcurrency?(): number;
   /** Names of transient events this agent listens to or emits. */
@@ -145,7 +145,7 @@ export type RunTerminalEvent = {
 };
 
 export type NetworkRunOptions<
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
 > = ([TDeps] extends [never]
   ? { capacity?: number; layers?: Record<string, never> }
   : { capacity?: number; layers: LayerInstancesFromDeps<TDeps> }) &
@@ -196,12 +196,12 @@ type AgentRegistration = {
 /* ─── AgentNetworkBuilder ─── */
 
 export class AgentNetworkBuilder<
-  TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
 > {
-  private _dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>;
+  private _dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
 
   private constructor(
-    dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>,
+    dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>,
   ) {
     this._dependencyLayers = dependencyLayers;
   }
@@ -210,14 +210,14 @@ export class AgentNetworkBuilder<
     return new AgentNetworkBuilder([]);
   }
 
-  static fromLayers<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(
+  static fromLayers<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
     layers: ReadonlyArray<D>,
   ): AgentNetworkBuilder<D> {
     assertUniqueLayerNames(layers);
     return new AgentNetworkBuilder(layers);
   }
 
-  dependsOn<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(
+  dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
     ...layers: [D, ...D[]] | [ReadonlyArray<D>]
   ): AgentNetworkBuilder<TDeps | D> {
     const normalized = toLayerArray(layers);
@@ -247,14 +247,14 @@ export class AgentNetworkBuilder<
 
 /* ─── AgentNetwork ─── */
 
-export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never> {
+export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> {
   private _mainChannel: ConfiguredChannel | undefined;
   private channels: Map<ChannelName, ConfiguredChannel> = new Map();
   private agentRegistrations: Map<string, AgentRegistration> = new Map();
   private _store: AgentNetworkStore;
   private _networkTracer: NetworkTracer;
   private _tracingLayer: Layer.Layer<never> | undefined;
-  private _dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>;
+  private _dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
   private _terminalEvents: RunTerminalEvent[] = [];
   private _agentErrorPolicy: AgentErrorPolicy;
   private _runLimits: ResolvedRunLimits;
@@ -266,7 +266,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Sc
 
   constructor(
     options?: AgentNetworkSetupOptions,
-    dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>> = [],
+    dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>> = [],
   ) {
     this._store = options?.store ?? createInMemoryNetworkStore();
     const tracing = resolveSetupTracing(options);
@@ -286,7 +286,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Sc
 
   /* ─── Public Static Factory ─── */
 
-  static dependsOn<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(
+  static dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
     ...layers: [D, ...D[]] | [ReadonlyArray<D>]
   ): AgentNetworkBuilder<D> {
     return AgentNetworkBuilder.fromLayers(toLayerArray(layers));
@@ -392,7 +392,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Sc
     return this.agentRegistrations;
   }
 
-  getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>> {
+  getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>> {
     return this._dependencyLayers;
   }
 

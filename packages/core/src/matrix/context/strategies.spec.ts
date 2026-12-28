@@ -43,10 +43,10 @@ const ids = (state: State) => state.segments.map((segment) => segment.id);
 
 /** A segmented fold of `Entry` data, tagged by `kind` (fromNewest reads the kind with it). */
 const UserPrompt = AgentNetworkEvent.of('user-prompt', S.Struct({ text: S.String }));
-const EntrySchema = S.Union(
+const EntrySchema = S.Union([
   S.Struct({ kind: S.Literal('user'), text: S.String }),
   S.Struct({ kind: S.Literal('tool'), output: S.String }),
-);
+]);
 const Notes = SegmentedFold.of('notes', {
   data: EntrySchema,
   summary: S.String,

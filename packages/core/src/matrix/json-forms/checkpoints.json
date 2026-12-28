@@ -1,0 +1,134 @@
+{
+  "stored": [
+    {
+      "name": "m4trix:fold.checkpoint:ledger@2",
+      "meta": {
+        "runId": "run-a",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "fold": "ledger",
+        "version": 2,
+        "through": "cursor",
+        "state": {
+          "summary": {
+            "_tag": "Some",
+            "value": "so far"
+          },
+          "lines": [
+            {
+              "id": "a",
+              "at": "2026-01-02T03:04:05.006Z",
+              "money": {
+                "cents": "5",
+                "currency": "EUR"
+              },
+              "extra": {
+                "at": "2026-01-02T03:04:05.006Z"
+              }
+            }
+          ]
+        }
+      },
+      "channels": []
+    },
+    {
+      "name": "m4trix:fold.checkpoint:conversation@1",
+      "meta": {
+        "runId": "run-a",
+        "contextId": "ctx",
+        "causationId": "uuid-1",
+        "depth": 1,
+        "eventId": "uuid-2",
+        "ts": 0
+      },
+      "payload": {
+        "fold": "conversation",
+        "version": 1,
+        "through": "cursor",
+        "state": {
+          "summary": "so far",
+          "segments": [
+            {
+              "id": "a",
+              "data": {
+                "kind": "said",
+                "at": "2026-01-02T03:04:05.006Z"
+              }
+            }
+          ]
+        }
+      },
+      "channels": []
+    }
+  ],
+  "read": [
+    {
+      "summary": {
+        "$option": [
+          "so far"
+        ]
+      },
+      "lines": [
+        {
+          "id": "a",
+          "at": {
+            "$date": "2026-01-02T03:04:05.006Z"
+          },
+          "money": {
+            "$class": "Money",
+            "cents": 5,
+            "currency": "EUR"
+          },
+          "extra": {
+            "at": "2026-01-02T03:04:05.006Z"
+          }
+        },
+        {
+          "id": "b",
+          "at": {
+            "$date": "2026-01-02T03:04:05.006Z"
+          },
+          "extra": {
+            "at": "2026-01-02T03:04:05.006Z"
+          },
+          "money": {
+            "$class": "Money",
+            "cents": 5,
+            "currency": "EUR"
+          }
+        }
+      ]
+    },
+    {
+      "summary": "so far",
+      "segments": [
+        {
+          "id": "a",
+          "data": {
+            "kind": "said",
+            "at": {
+              "$date": "2026-01-02T03:04:05.006Z"
+            }
+          }
+        },
+        {
+          "id": "b",
+          "data": {
+            "kind": "said",
+            "at": {
+              "$date": "2026-01-02T03:04:05.006Z"
+            },
+            "note": {
+              "$undefined": true
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

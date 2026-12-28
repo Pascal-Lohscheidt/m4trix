@@ -15,7 +15,8 @@ const KEBAB_CASE_REGEX = /^[a-z0-9]+(-[a-z0-9]+)*$/;
  */
 export type ChannelName = string & Brand.Brand<'ChannelName'>;
 
-export const ChannelName = Brand.refined<ChannelName>(
-  (s) => typeof s === 'string' && KEBAB_CASE_REGEX.test(s),
-  (s) => Brand.error(`Expected kebab-case (e.g. my-channel-name), got: ${s}`),
+export const ChannelName = Brand.make<ChannelName>(
+  (s: unknown) =>
+    (typeof s === 'string' && KEBAB_CASE_REGEX.test(s)) ||
+    `Expected kebab-case (e.g. my-channel-name), got: ${s}`,
 );

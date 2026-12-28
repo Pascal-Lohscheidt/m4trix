@@ -28,16 +28,16 @@ export type FoldCacheOptions = {
    * How long a folded state is kept after it was last read. Default `'30 minutes'`; `Infinity`
    * keeps states until they are evicted. Expired states are dropped lazily, so there are no timers.
    */
-  ttl?: Duration.DurationInput;
+  ttl?: Duration.Input;
   /** Time source for `ttl`, e.g. a test clock. Defaults to the system clock. */
-  clock?: Pick<Clock.Clock, 'unsafeCurrentTimeMillis'>;
+  clock?: Pick<Clock.Clock, 'currentTimeMillisUnsafe'>;
 };
 
 /** @internal `FoldCacheOptions` with defaults filled in. */
 export type ResolvedFoldCacheOptions = {
   readonly maxEntries: number;
   readonly ttlMillis: number;
-  readonly clock: Pick<Clock.Clock, 'unsafeCurrentTimeMillis'>;
+  readonly clock: Pick<Clock.Clock, 'currentTimeMillisUnsafe'>;
 };
 
 /** @internal Identifies a cached state; `runId` for state that is dropped when the run ends. */
@@ -66,7 +66,7 @@ export type FoldCache<V> = {
 
 const PREFIX = 'AgentNetwork.setup: foldCache';
 
-const systemClock = { unsafeCurrentTimeMillis: (): number => Date.now() };
+const systemClock = { currentTimeMillisUnsafe: (): number => Date.now() };
 
 /** @internal Validates `options` (throws on invalid values) and fills in the defaults. */
 export function resolveFoldCacheOptions(
@@ -83,7 +83,7 @@ export function resolveFoldCacheOptions(
   const ttl = options?.ttl ?? DEFAULT_FOLD_CACHE_TTL;
   let ttlMillis: number;
   try {
-    ttlMillis = Duration.toMillis(Duration.decode(ttl));
+    ttlMillis = Duration.toMillis(ttl);
   } catch {
     ttlMillis = Number.NaN;
   }
@@ -154,9 +154,9 @@ export function createFoldCache<V>(options?: FoldCacheOptions): FoldCache<V> {
       locks.set(key.id, done);
       await previous;
       try {
-        const { entry, result } = await update(get(key.id, clock.unsafeCurrentTimeMillis()));
+        const { entry, result } = await update(get(key.id, clock.currentTimeMillisUnsafe()));
         if (entry === undefined) remove(key.id);
-        else set(key, entry, clock.unsafeCurrentTimeMillis());
+        else set(key, entry, clock.currentTimeMillisUnsafe());
         return result;
       } finally {
         if (locks.get(key.id) === done) locks.delete(key.id);

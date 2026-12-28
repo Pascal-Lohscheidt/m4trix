@@ -1,0 +1,3168 @@
+{
+  "empty: schema": {
+    "openAI": [
+      {
+        "type": "function",
+        "function": {
+          "name": "subject",
+          "description": "A tool",
+          "parameters": {
+            "type": "object",
+            "required": [],
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "anthropic": [
+      {
+        "name": "subject",
+        "description": "A tool",
+        "input_schema": {
+          "type": "object",
+          "required": [],
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    ],
+    "aiSdk": {
+      "subject": {
+        "description": "A tool",
+        "inputSchema": {
+          "jsonSchema": {
+            "type": "object",
+            "required": [],
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  },
+  "plain struct: schema": {
+    "openAI": [
+      {
+        "type": "function",
+        "function": {
+          "name": "subject",
+          "description": "A tool",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "query",
+              "limit",
+              "exact"
+            ],
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "What to look for",
+                "examples": [
+                  "cats"
+                ]
+              },
+              "limit": {
+                "type": "number"
+              },
+              "exact": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Search options",
+            "title": "Search"
+          }
+        }
+      }
+    ],
+    "anthropic": [
+      {
+        "name": "subject",
+        "description": "A tool",
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "query",
+            "limit",
+            "exact"
+          ],
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "What to look for",
+              "examples": [
+                "cats"
+              ]
+            },
+            "limit": {
+              "type": "number"
+            },
+            "exact": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Search options",
+          "title": "Search"
+        }
+      }
+    ],
+    "aiSdk": {
+      "subject": {
+        "description": "A tool",
+        "inputSchema": {
+          "jsonSchema": {
+            "type": "object",
+            "required": [
+              "query",
+              "limit",
+              "exact"
+            ],
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "What to look for",
+                "examples": [
+                  "cats"
+                ]
+              },
+              "limit": {
+                "type": "number"
+              },
+              "exact": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Search options",
+            "title": "Search"
+          }
+        }
+      }
+    }
+  },
+  "optional: schema": {
+    "openAI": [
+      {
+        "type": "function",
+        "function": {
+          "name": "subject",
+          "description": "A tool",
+          "parameters": {
+            "type": "object",
+            "required": [],
+            "properties": {
+              "a": {
+                "type": "string"
+              },
+              "b": {
+                "type": "number",
+                "description": "B"
+              },
+              "c": {
+                "type": "string"
+              },
+              "d": {
+                "type": "number"
+              },
+              "e": {
+                "type": "object",
+                "required": [],
+                "properties": {
+                  "f": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "anthropic": [
+      {
+        "name": "subject",
+        "description": "A tool",
+        "input_schema": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "a": {
+              "type": "string"
+            },
+            "b": {
+              "type": "number",
+              "description": "B"
+            },
+            "c": {
+              "type": "string"
+            },
+            "d": {
+              "type": "number"
+            },
+            "e": {
+              "type": "object",
+              "required": [],
+              "properties": {
+                "f": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    ],
+    "aiSdk": {
+      "subject": {
+        "description": "A tool",
+        "inputSchema": {
+          "jsonSchema": {
+            "type": "object",
+            "required": [],
+            "properties": {
+              "a": {
+                "type": "string"
+              },
+              "b": {
+                "type": "number",
+                "description": "B"
+              },
+              "c": {
+                "type": "string"
+              },
+              "d": {
+                "type": "number"
+              },
+              "e": {
+                "type": "object",
+                "required": [],
+                "properties": {
+                  "f": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  },
+  "null or: schema": {
+    "openAI": [
+      {
+        "type": "function",
+        "function": {
+          "name": "subject",
+          "description": "A tool",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "a"
+            ],
+            "properties": {
+              "a": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "b": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "anthropic": [
+      {
+        "name": "subject",
+        "description": "A tool",
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "a"
+          ],
+          "properties": {
+            "a": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "b": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    ],
+    "aiSdk": {
+      "subject": {
+        "description": "A tool",
+        "inputSchema": {
+          "jsonSchema": {
+            "type": "object",
+            "required": [
+              "a"
+            ],
+            "properties": {
+              "a": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "b": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  },
+  "literals: schema": {
+    "openAI": [
+      {
+        "type": "function",
+        "function": {
+          "name": "subject",
+          "description": "A tool",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "one",
+              "unit",
+              "level",
+              "mixed",
+              "size"
+            ],
+            "properties": {
+              "one": {
+                "type": "string",
+                "enum": [
+                  "only"
+                ]
+              },
+              "unit": {
+                "type": "string",
+                "enum": [
+                  "c",
+                  "f"
+                ],
+                "description": "Unit"
+              },
+              "level": {
+                "type": "number",
+                "enum": [
+                  1,
+                  2
+                ]
+              },
+              "mixed": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "a"
+                    ]
+                  },
+                  {
+                    "type": "number",
+                    "enum": [
+                      1
+                    ]
+                  },
+                  {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "size": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "title": "Small",
+                    "enum": [
+                      "small"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "title": "Large",
+                    "enum": [
+                      "large"
+                    ]
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "anthropic": [
+      {
+        "name": "subject",
+        "description": "A tool",
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "one",
+            "unit",
+            "level",
+            "mixed",
+            "size"
+          ],
+          "properties": {
+            "one": {
+              "type": "string",
+              "enum": [
+                "only"
+              ]
+            },
+            "unit": {
+              "type": "string",
+              "enum": [
+                "c",
+                "f"
+              ],
+              "description": "Unit"
+            },
+            "level": {
+              "type": "number",
+              "enum": [
+                1,
+                2
+              ]
+            },
+            "mixed": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "a"
+                  ]
+                },
+                {
+                  "type": "number",
+                  "enum": [
+                    1
+                  ]
+                },
+                {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "size": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "title": "Small",
+                  "enum": [
+                    "small"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "title": "Large",
+                  "enum": [
+                    "large"
+                  ]
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    ],
+    "aiSdk": {
+      "subject": {
+        "description": "A tool",
+        "inputSchema": {
+          "jsonSchema": {
+            "type": "object",
+            "required": [
+              "one",
+              "unit",
+              "level",
+              "mixed",
+              "size"
+            ],
+            "properties": {
+              "one": {
+                "type": "string",
+                "enum": [
+                  "only"
+                ]
+              },
+              "unit": {
+                "type": "string",
+                "enum": [
+                  "c",
+                  "f"
+                ],
+                "description": "Unit"
+              },
+              "level": {
+                "type": "number",
+                "enum": [
+                  1,
+                  2
+                ]
+              },
+              "mixed": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "a"
+                    ]
+                  },
+                  {
+                    "type": "number",
+                    "enum": [
+                      1
+                    ]
+                  },
+                  {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "size": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "title": "Small",
+                    "enum": [
+                      "small"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "title": "Large",
+                    "enum": [
+                      "large"
+                    ]
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  },
+  "tagged union: schema": {
+    "openAI": [
+      {
+        "type": "function",
+        "function": {
+          "name": "subject",
+          "description": "A tool",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "part"
+            ],
+            "properties": {
+              "part": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "_tag",
+                      "text"
+                    ],
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "text"
+                        ]
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "_tag",
+                      "url"
+                    ],
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "image"
+                        ]
+                      },
+                      "url": {
+                        "type": "string"
+                      },
+                      "takenAt": {
+                        "type": "string",
+                        "description": "a string to be decoded into a Date"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "_tag",
+                      "id",
+                      "args"
+                    ],
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "call"
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "args": {
+                        "title": "unknown"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "anthropic": [
+      {
+        "name": "subject",
+        "description": "A tool",
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "part"
+          ],
+          "properties": {
+            "part": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "_tag",
+                    "text"
+                  ],
+                  "properties": {
+                    "_tag": {
+                      "type": "string",
+                      "enum": [
+                        "text"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "_tag",
+                    "url"
+                  ],
+                  "properties": {
+                    "_tag": {
+                      "type": "string",
+                      "enum": [
+                        "image"
+                      ]
+                    },
+                    "url": {
+                      "type": "string"
+                    },
+                    "takenAt": {
+                      "type": "string",
+                      "description": "a string to be decoded into a Date"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "_tag",
+                    "id",
+                    "args"
+                  ],
+                  "properties": {
+                    "_tag": {
+                      "type": "string",
+                      "enum": [
+                        "call"
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "title": "unknown"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    ],
+    "aiSdk": {
+      "subject": {
+        "description": "A tool",
+        "inputSchema": {
+          "jsonSchema": {
+            "type": "object",
+            "required": [
+              "part"
+            ],
+            "properties": {
+              "part": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "_tag",
+                      "text"
+                    ],
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "text"
+                        ]
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "_tag",
+                      "url"
+                    ],
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "image"
+                        ]
+                      },
+                      "url": {
+                        "type": "string"
+                      },
+                      "takenAt": {
+                        "type": "string",
+                        "description": "a string to be decoded into a Date"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "_tag",
+                      "id",
+                      "args"
+                    ],
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "call"
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "args": {
+                        "title": "unknown"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  },
+  "record, array, tuple: schema": {
+    "openAI": [
+      {
+        "type": "function",
+        "function": {
+          "name": "subject",
+          "description": "A tool",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "counts",
+              "list",
+              "some",
+              "pair",
+              "rest"
+            ],
+            "properties": {
+              "counts": {
+                "type": "object",
+                "required": [],
+                "properties": {},
+                "additionalProperties": {
+                  "type": "number"
+                }
+              },
+              "list": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "an array of at most 3 item(s)",
+                "title": "maxItems(3)",
+                "minItems": 1,
+                "maxItems": 3
+              },
+              "some": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "number"
+                }
+              },
+              "pair": {
+                "type": "array",
+                "minItems": 2,
+                "items": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "additionalItems": false
+              },
+              "rest": {
+                "type": "array",
+                "minItems": 1,
+                "items": [
+                  {
+                    "type": "string"
+                  }
+                ],
+                "additionalItems": {
+                  "type": "number"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "anthropic": [
+      {
+        "name": "subject",
+        "description": "A tool",
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "counts",
+            "list",
+            "some",
+            "pair",
+            "rest"
+          ],
+          "properties": {
+            "counts": {
+              "type": "object",
+              "required": [],
+              "properties": {},
+              "additionalProperties": {
+                "type": "number"
+              }
+            },
+            "list": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "an array of at most 3 item(s)",
+              "title": "maxItems(3)",
+              "minItems": 1,
+              "maxItems": 3
+            },
+            "some": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "number"
+              }
+            },
+            "pair": {
+              "type": "array",
+              "minItems": 2,
+              "items": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "additionalItems": false
+            },
+            "rest": {
+              "type": "array",
+              "minItems": 1,
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "additionalItems": {
+                "type": "number"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    ],
+    "aiSdk": {
+      "subject": {
+        "description": "A tool",
+        "inputSchema": {
+          "jsonSchema": {
+            "type": "object",
+            "required": [
+              "counts",
+              "list",
+              "some",
+              "pair",
+              "rest"
+            ],
+            "properties": {
+              "counts": {
+                "type": "object",
+                "required": [],
+                "properties": {},
+                "additionalProperties": {
+                  "type": "number"
+                }
+              },
+              "list": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "an array of at most 3 item(s)",
+                "title": "maxItems(3)",
+                "minItems": 1,
+                "maxItems": 3
+              },
+              "some": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "number"
+                }
+              },
+              "pair": {
+                "type": "array",
+                "minItems": 2,
+                "items": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "additionalItems": false
+              },
+              "rest": {
+                "type": "array",
+                "minItems": 1,
+                "items": [
+                  {
+                    "type": "string"
+                  }
+                ],
+                "additionalItems": {
+                  "type": "number"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  },
+  "filters: schema": {
+    "openAI": [
+      {
+        "type": "function",
+        "function": {
+          "name": "subject",
+          "description": "A tool",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "int",
+              "port",
+              "positive",
+              "code",
+              "slug",
+              "id",
+              "text",
+              "even"
+            ],
+            "properties": {
+              "int": {
+                "type": "integer",
+                "description": "an integer",
+                "title": "int"
+              },
+              "port": {
+                "type": "integer",
+                "description": "a number between 1 and 65535",
+                "title": "between(1, 65535)",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "positive": {
+                "type": "number",
+                "description": "a positive number",
+                "title": "positive",
+                "exclusiveMinimum": 0
+              },
+              "code": {
+                "type": "string",
+                "description": "a string at most 4 character(s) long",
+                "title": "maxLength(4)",
+                "minLength": 2,
+                "maxLength": 4
+              },
+              "slug": {
+                "type": "string",
+                "description": "a string matching the pattern ^[a-z-]+$",
+                "pattern": "^[a-z-]+$"
+              },
+              "id": {
+                "type": "string",
+                "description": "a Universally Unique Identifier",
+                "format": "uuid",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "text": {
+                "type": "string",
+                "description": "a non empty string",
+                "title": "nonEmptyString",
+                "minLength": 1
+              },
+              "even": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "anthropic": [
+      {
+        "name": "subject",
+        "description": "A tool",
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "int",
+            "port",
+            "positive",
+            "code",
+            "slug",
+            "id",
+            "text",
+            "even"
+          ],
+          "properties": {
+            "int": {
+              "type": "integer",
+              "description": "an integer",
+              "title": "int"
+            },
+            "port": {
+              "type": "integer",
+              "description": "a number between 1 and 65535",
+              "title": "between(1, 65535)",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "positive": {
+              "type": "number",
+              "description": "a positive number",
+              "title": "positive",
+              "exclusiveMinimum": 0
+            },
+            "code": {
+              "type": "string",
+              "description": "a string at most 4 character(s) long",
+              "title": "maxLength(4)",
+              "minLength": 2,
+              "maxLength": 4
+            },
+            "slug": {
+              "type": "string",
+              "description": "a string matching the pattern ^[a-z-]+$",
+              "pattern": "^[a-z-]+$"
+            },
+            "id": {
+              "type": "string",
+              "description": "a Universally Unique Identifier",
+              "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            },
+            "text": {
+              "type": "string",
+              "description": "a non empty string",
+              "title": "nonEmptyString",
+              "minLength": 1
+            },
+            "even": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    ],
+    "aiSdk": {
+      "subject": {
+        "description": "A tool",
+        "inputSchema": {
+          "jsonSchema": {
+            "type": "object",
+            "required": [
+              "int",
+              "port",
+              "positive",
+              "code",
+              "slug",
+              "id",
+              "text",
+              "even"
+            ],
+            "properties": {
+              "int": {
+                "type": "integer",
+                "description": "an integer",
+                "title": "int"
+              },
+              "port": {
+                "type": "integer",
+                "description": "a number between 1 and 65535",
+                "title": "between(1, 65535)",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "positive": {
+                "type": "number",
+                "description": "a positive number",
+                "title": "positive",
+                "exclusiveMinimum": 0
+              },
+              "code": {
+                "type": "string",
+                "description": "a string at most 4 character(s) long",
+                "title": "maxLength(4)",
+                "minLength": 2,
+                "maxLength": 4
+              },
+              "slug": {
+                "type": "string",
+                "description": "a string matching the pattern ^[a-z-]+$",
+                "pattern": "^[a-z-]+$"
+              },
+              "id": {
+                "type": "string",
+                "description": "a Universally Unique Identifier",
+                "format": "uuid",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "text": {
+                "type": "string",
+                "description": "a non empty string",
+                "title": "nonEmptyString",
+                "minLength": 1
+              },
+              "even": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  },
+  "transforming: schema": {
+    "openAI": [
+      {
+        "type": "function",
+        "function": {
+          "name": "subject",
+          "description": "A tool",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "at",
+              "n",
+              "trimmed",
+              "big",
+              "note"
+            ],
+            "properties": {
+              "at": {
+                "type": "string",
+                "description": "a string to be decoded into a Date"
+              },
+              "until": {
+                "type": "string",
+                "description": "a string to be decoded into a Date"
+              },
+              "n": {
+                "type": "string",
+                "description": "a string to be decoded into a number"
+              },
+              "trimmed": {
+                "type": "string",
+                "description": "a string that will be trimmed"
+              },
+              "big": {
+                "type": "string",
+                "description": "a string to be decoded into a bigint"
+              },
+              "note": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "_tag"
+                    ],
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "None"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false,
+                    "description": "NoneEncoded"
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "_tag",
+                      "value"
+                    ],
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "Some"
+                        ]
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "description": "SomeEncoded<string>"
+                  }
+                ],
+                "description": "OptionEncoded<string>"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "anthropic": [
+      {
+        "name": "subject",
+        "description": "A tool",
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "at",
+            "n",
+            "trimmed",
+            "big",
+            "note"
+          ],
+          "properties": {
+            "at": {
+              "type": "string",
+              "description": "a string to be decoded into a Date"
+            },
+            "until": {
+              "type": "string",
+              "description": "a string to be decoded into a Date"
+            },
+            "n": {
+              "type": "string",
+              "description": "a string to be decoded into a number"
+            },
+            "trimmed": {
+              "type": "string",
+              "description": "a string that will be trimmed"
+            },
+            "big": {
+              "type": "string",
+              "description": "a string to be decoded into a bigint"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "_tag"
+                  ],
+                  "properties": {
+                    "_tag": {
+                      "type": "string",
+                      "enum": [
+                        "None"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false,
+                  "description": "NoneEncoded"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "_tag",
+                    "value"
+                  ],
+                  "properties": {
+                    "_tag": {
+                      "type": "string",
+                      "enum": [
+                        "Some"
+                      ]
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "description": "SomeEncoded<string>"
+                }
+              ],
+              "description": "OptionEncoded<string>"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    ],
+    "aiSdk": {
+      "subject": {
+        "description": "A tool",
+        "inputSchema": {
+          "jsonSchema": {
+            "type": "object",
+            "required": [
+              "at",
+              "n",
+              "trimmed",
+              "big",
+              "note"
+            ],
+            "properties": {
+              "at": {
+                "type": "string",
+                "description": "a string to be decoded into a Date"
+              },
+              "until": {
+                "type": "string",
+                "description": "a string to be decoded into a Date"
+              },
+              "n": {
+                "type": "string",
+                "description": "a string to be decoded into a number"
+              },
+              "trimmed": {
+                "type": "string",
+                "description": "a string that will be trimmed"
+              },
+              "big": {
+                "type": "string",
+                "description": "a string to be decoded into a bigint"
+              },
+              "note": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "_tag"
+                    ],
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "None"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false,
+                    "description": "NoneEncoded"
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "_tag",
+                      "value"
+                    ],
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "Some"
+                        ]
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "description": "SomeEncoded<string>"
+                  }
+                ],
+                "description": "OptionEncoded<string>"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  },
+  "class: schema": {
+    "openAI": [
+      {
+        "type": "function",
+        "function": {
+          "name": "subject",
+          "description": "A tool",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "money"
+            ],
+            "properties": {
+              "money": {
+                "type": "object",
+                "required": [
+                  "cents",
+                  "currency"
+                ],
+                "properties": {
+                  "cents": {
+                    "type": "string",
+                    "description": "a string to be decoded into a number"
+                  },
+                  "currency": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "anthropic": [
+      {
+        "name": "subject",
+        "description": "A tool",
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "money"
+          ],
+          "properties": {
+            "money": {
+              "type": "object",
+              "required": [
+                "cents",
+                "currency"
+              ],
+              "properties": {
+                "cents": {
+                  "type": "string",
+                  "description": "a string to be decoded into a number"
+                },
+                "currency": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    ],
+    "aiSdk": {
+      "subject": {
+        "description": "A tool",
+        "inputSchema": {
+          "jsonSchema": {
+            "type": "object",
+            "required": [
+              "money"
+            ],
+            "properties": {
+              "money": {
+                "type": "object",
+                "required": [
+                  "cents",
+                  "currency"
+                ],
+                "properties": {
+                  "cents": {
+                    "type": "string",
+                    "description": "a string to be decoded into a number"
+                  },
+                  "currency": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  },
+  "class as input: schema": {
+    "openAI": [
+      {
+        "type": "function",
+        "function": {
+          "name": "subject",
+          "description": "A tool",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "cents",
+              "currency"
+            ],
+            "properties": {
+              "cents": {
+                "type": "string",
+                "description": "a string to be decoded into a number"
+              },
+              "currency": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "anthropic": [
+      {
+        "name": "subject",
+        "description": "A tool",
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "cents",
+            "currency"
+          ],
+          "properties": {
+            "cents": {
+              "type": "string",
+              "description": "a string to be decoded into a number"
+            },
+            "currency": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    ],
+    "aiSdk": {
+      "subject": {
+        "description": "A tool",
+        "inputSchema": {
+          "jsonSchema": {
+            "type": "object",
+            "required": [
+              "cents",
+              "currency"
+            ],
+            "properties": {
+              "cents": {
+                "type": "string",
+                "description": "a string to be decoded into a number"
+              },
+              "currency": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  },
+  "shared: schema": {
+    "openAI": [
+      {
+        "type": "function",
+        "function": {
+          "name": "subject",
+          "description": "A tool",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "from",
+              "to"
+            ],
+            "properties": {
+              "from": {
+                "type": "object",
+                "required": [
+                  "city"
+                ],
+                "properties": {
+                  "city": {
+                    "type": "string",
+                    "description": "City name"
+                  },
+                  "zip": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "A place"
+              },
+              "to": {
+                "type": "object",
+                "required": [
+                  "city"
+                ],
+                "properties": {
+                  "city": {
+                    "type": "string",
+                    "description": "City name"
+                  },
+                  "zip": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "A place"
+              },
+              "via": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "city"
+                  ],
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "City name"
+                    },
+                    "zip": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "description": "A place"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "anthropic": [
+      {
+        "name": "subject",
+        "description": "A tool",
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "from",
+            "to"
+          ],
+          "properties": {
+            "from": {
+              "type": "object",
+              "required": [
+                "city"
+              ],
+              "properties": {
+                "city": {
+                  "type": "string",
+                  "description": "City name"
+                },
+                "zip": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "A place"
+            },
+            "to": {
+              "type": "object",
+              "required": [
+                "city"
+              ],
+              "properties": {
+                "city": {
+                  "type": "string",
+                  "description": "City name"
+                },
+                "zip": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "A place"
+            },
+            "via": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "city"
+                ],
+                "properties": {
+                  "city": {
+                    "type": "string",
+                    "description": "City name"
+                  },
+                  "zip": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "A place"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    ],
+    "aiSdk": {
+      "subject": {
+        "description": "A tool",
+        "inputSchema": {
+          "jsonSchema": {
+            "type": "object",
+            "required": [
+              "from",
+              "to"
+            ],
+            "properties": {
+              "from": {
+                "type": "object",
+                "required": [
+                  "city"
+                ],
+                "properties": {
+                  "city": {
+                    "type": "string",
+                    "description": "City name"
+                  },
+                  "zip": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "A place"
+              },
+              "to": {
+                "type": "object",
+                "required": [
+                  "city"
+                ],
+                "properties": {
+                  "city": {
+                    "type": "string",
+                    "description": "City name"
+                  },
+                  "zip": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "A place"
+              },
+              "via": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "city"
+                  ],
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "City name"
+                    },
+                    "zip": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "description": "A place"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  },
+  "recursive: schema": {
+    "openAI": [
+      {
+        "type": "function",
+        "function": {
+          "name": "subject",
+          "description": "A tool",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "root"
+            ],
+            "properties": {
+              "root": {
+                "$ref": "#/$defs/Folder"
+              }
+            },
+            "additionalProperties": false,
+            "$defs": {
+              "Folder": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "folders": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/Folder"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    ],
+    "anthropic": [
+      {
+        "name": "subject",
+        "description": "A tool",
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "root"
+          ],
+          "properties": {
+            "root": {
+              "$ref": "#/$defs/Folder"
+            }
+          },
+          "additionalProperties": false,
+          "$defs": {
+            "Folder": {
+              "type": "object",
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "folders": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Folder"
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    ],
+    "aiSdk": {
+      "subject": {
+        "description": "A tool",
+        "inputSchema": {
+          "jsonSchema": {
+            "type": "object",
+            "required": [
+              "root"
+            ],
+            "properties": {
+              "root": {
+                "$ref": "#/$defs/Folder"
+              }
+            },
+            "additionalProperties": false,
+            "$defs": {
+              "Folder": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "folders": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/Folder"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "recursive as input: schema": {
+    "openAI": [
+      {
+        "type": "function",
+        "function": {
+          "name": "subject",
+          "description": "A tool",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "folders": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Folder"
+                }
+              }
+            },
+            "additionalProperties": false,
+            "$defs": {
+              "Folder": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "folders": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/Folder"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    ],
+    "anthropic": [
+      {
+        "name": "subject",
+        "description": "A tool",
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "folders": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Folder"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "$defs": {
+            "Folder": {
+              "type": "object",
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "folders": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Folder"
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    ],
+    "aiSdk": {
+      "subject": {
+        "description": "A tool",
+        "inputSchema": {
+          "jsonSchema": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "folders": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Folder"
+                }
+              }
+            },
+            "additionalProperties": false,
+            "$defs": {
+              "Folder": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "folders": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/Folder"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "open: schema": {
+    "openAI": [
+      {
+        "type": "function",
+        "function": {
+          "name": "subject",
+          "description": "A tool",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "any",
+              "unknown",
+              "open"
+            ],
+            "properties": {
+              "any": {
+                "title": "any"
+              },
+              "unknown": {
+                "description": "Anything",
+                "title": "unknown"
+              },
+              "object": {
+                "anyOf": [
+                  {
+                    "type": "object"
+                  },
+                  {
+                    "type": "array"
+                  }
+                ],
+                "description": "an object in the TypeScript meaning, i.e. the `object` type",
+                "title": "object"
+              },
+              "open": {
+                "type": "object",
+                "required": [],
+                "properties": {},
+                "additionalProperties": {
+                  "title": "unknown"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "anthropic": [
+      {
+        "name": "subject",
+        "description": "A tool",
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "any",
+            "unknown",
+            "open"
+          ],
+          "properties": {
+            "any": {
+              "title": "any"
+            },
+            "unknown": {
+              "description": "Anything",
+              "title": "unknown"
+            },
+            "object": {
+              "anyOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "array"
+                }
+              ],
+              "description": "an object in the TypeScript meaning, i.e. the `object` type",
+              "title": "object"
+            },
+            "open": {
+              "type": "object",
+              "required": [],
+              "properties": {},
+              "additionalProperties": {
+                "title": "unknown"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    ],
+    "aiSdk": {
+      "subject": {
+        "description": "A tool",
+        "inputSchema": {
+          "jsonSchema": {
+            "type": "object",
+            "required": [
+              "any",
+              "unknown",
+              "open"
+            ],
+            "properties": {
+              "any": {
+                "title": "any"
+              },
+              "unknown": {
+                "description": "Anything",
+                "title": "unknown"
+              },
+              "object": {
+                "anyOf": [
+                  {
+                    "type": "object"
+                  },
+                  {
+                    "type": "array"
+                  }
+                ],
+                "description": "an object in the TypeScript meaning, i.e. the `object` type",
+                "title": "object"
+              },
+              "open": {
+                "type": "object",
+                "required": [],
+                "properties": {},
+                "additionalProperties": {
+                  "title": "unknown"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  },
+  "empty: called with value": {
+    "input": {},
+    "seen": {}
+  },
+  "empty: called with an unknown field": {
+    "input": {
+      "a": 1
+    },
+    "seen": {
+      "a": 1
+    }
+  },
+  "plain struct: called with value": {
+    "input": {
+      "query": "x",
+      "limit": 1,
+      "exact": true
+    },
+    "seen": {
+      "query": "x",
+      "limit": 1,
+      "exact": true
+    }
+  },
+  "plain struct: called with an unknown field": {
+    "input": {
+      "query": "x",
+      "limit": 1,
+      "exact": true,
+      "more": 1
+    },
+    "seen": {
+      "query": "x",
+      "limit": 1,
+      "exact": true
+    }
+  },
+  "plain struct: called with wrong": {
+    "input": {
+      "query": 1,
+      "limit": "1"
+    },
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- query: Expected string, actual 1\n- limit: Expected number, actual \"1\"\n- exact: is missing",
+      "issues": [
+        {
+          "path": "query",
+          "message": "Expected string, actual 1"
+        },
+        {
+          "path": "limit",
+          "message": "Expected number, actual \"1\""
+        },
+        {
+          "path": "exact",
+          "message": "is missing"
+        }
+      ]
+    }
+  },
+  "plain struct: called with not an object": {
+    "input": "x",
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- (root): Expected Search, actual \"x\"",
+      "issues": [
+        {
+          "path": "",
+          "message": "Expected Search, actual \"x\""
+        }
+      ]
+    }
+  },
+  "plain struct: called with NaN as a string": {
+    "input": {
+      "query": "x",
+      "limit": "NaN",
+      "exact": true
+    },
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- limit: Expected number, actual \"NaN\"",
+      "issues": [
+        {
+          "path": "limit",
+          "message": "Expected number, actual \"NaN\""
+        }
+      ]
+    }
+  },
+  "optional: called with absent": {
+    "input": {},
+    "seen": {
+      "d": 5
+    }
+  },
+  "optional: called with present": {
+    "input": {
+      "a": "x",
+      "b": 1,
+      "c": "y",
+      "d": 2,
+      "e": {
+        "f": true
+      }
+    },
+    "seen": {
+      "a": "x",
+      "b": 1,
+      "c": "y",
+      "d": 2,
+      "e": {
+        "f": true
+      }
+    }
+  },
+  "optional: called with nulls": {
+    "input": {
+      "a": null,
+      "b": null,
+      "c": null,
+      "d": null,
+      "e": {
+        "f": null
+      }
+    },
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- a: Expected string, actual null\n- a: Expected undefined, actual null\n- b: Expected number, actual null\n- b: Expected undefined, actual null\n- c: Expected string, actual null\n- d: Expected number, actual null\n- d: Expected undefined, actual null\n- e.f: Expected boolean, actual null\n- e.f: Expected undefined, actual null\n- e: Expected undefined, actual {\"f\":null}",
+      "issues": [
+        {
+          "path": "a",
+          "message": "Expected string, actual null"
+        },
+        {
+          "path": "a",
+          "message": "Expected undefined, actual null"
+        },
+        {
+          "path": "b",
+          "message": "Expected number, actual null"
+        },
+        {
+          "path": "b",
+          "message": "Expected undefined, actual null"
+        },
+        {
+          "path": "c",
+          "message": "Expected string, actual null"
+        },
+        {
+          "path": "d",
+          "message": "Expected number, actual null"
+        },
+        {
+          "path": "d",
+          "message": "Expected undefined, actual null"
+        },
+        {
+          "path": "e.f",
+          "message": "Expected boolean, actual null"
+        },
+        {
+          "path": "e.f",
+          "message": "Expected undefined, actual null"
+        },
+        {
+          "path": "e",
+          "message": "Expected undefined, actual {\"f\":null}"
+        }
+      ]
+    }
+  },
+  "optional: called with wrong": {
+    "input": {
+      "a": 1,
+      "e": {
+        "f": "x"
+      }
+    },
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- a: Expected string, actual 1\n- a: Expected undefined, actual 1\n- e.f: Expected boolean, actual \"x\"\n- e.f: Expected undefined, actual \"x\"\n- e: Expected undefined, actual {\"f\":\"x\"}",
+      "issues": [
+        {
+          "path": "a",
+          "message": "Expected string, actual 1"
+        },
+        {
+          "path": "a",
+          "message": "Expected undefined, actual 1"
+        },
+        {
+          "path": "e.f",
+          "message": "Expected boolean, actual \"x\""
+        },
+        {
+          "path": "e.f",
+          "message": "Expected undefined, actual \"x\""
+        },
+        {
+          "path": "e",
+          "message": "Expected undefined, actual {\"f\":\"x\"}"
+        }
+      ]
+    }
+  },
+  "null or: called with nulls": {
+    "input": {
+      "a": null,
+      "b": null
+    },
+    "seen": {
+      "a": null,
+      "b": null
+    }
+  },
+  "null or: called with absent": {
+    "input": {},
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- a: is missing",
+      "issues": [
+        {
+          "path": "a",
+          "message": "is missing"
+        }
+      ]
+    }
+  },
+  "null or: called with value": {
+    "input": {
+      "a": "x"
+    },
+    "seen": {
+      "a": "x"
+    }
+  },
+  "literals: called with value": {
+    "input": {
+      "one": "only",
+      "unit": "c",
+      "level": 2,
+      "mixed": true,
+      "size": "small"
+    },
+    "seen": {
+      "one": "only",
+      "unit": "c",
+      "level": 2,
+      "mixed": true,
+      "size": "small"
+    }
+  },
+  "literals: called with wrong": {
+    "input": {
+      "one": "x",
+      "unit": "k",
+      "level": 3,
+      "mixed": false,
+      "size": "m"
+    },
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- one: Expected \"only\", actual \"x\"\n- unit: Expected \"c\", actual \"k\"\n- unit: Expected \"f\", actual \"k\"\n- level: Expected 1, actual 3\n- level: Expected 2, actual 3\n- mixed: Expected \"a\", actual false\n- mixed: Expected 1, actual false\n- mixed: Expected true, actual false\n- mixed: Expected null, actual false\n- size: Expected <enum 2 value(s): \"small\" | \"large\">, actual \"m\"",
+      "issues": [
+        {
+          "path": "one",
+          "message": "Expected \"only\", actual \"x\""
+        },
+        {
+          "path": "unit",
+          "message": "Expected \"c\", actual \"k\""
+        },
+        {
+          "path": "unit",
+          "message": "Expected \"f\", actual \"k\""
+        },
+        {
+          "path": "level",
+          "message": "Expected 1, actual 3"
+        },
+        {
+          "path": "level",
+          "message": "Expected 2, actual 3"
+        },
+        {
+          "path": "mixed",
+          "message": "Expected \"a\", actual false"
+        },
+        {
+          "path": "mixed",
+          "message": "Expected 1, actual false"
+        },
+        {
+          "path": "mixed",
+          "message": "Expected true, actual false"
+        },
+        {
+          "path": "mixed",
+          "message": "Expected null, actual false"
+        },
+        {
+          "path": "size",
+          "message": "Expected <enum 2 value(s): \"small\" | \"large\">, actual \"m\""
+        }
+      ]
+    }
+  },
+  "tagged union: called with value": {
+    "input": {
+      "part": {
+        "_tag": "image",
+        "url": "u",
+        "takenAt": "2026-01-02T03:04:05.006Z"
+      }
+    },
+    "seen": {
+      "part": {
+        "_tag": "image",
+        "url": "u",
+        "takenAt": {
+          "$date": "2026-01-02T03:04:05.006Z"
+        }
+      }
+    }
+  },
+  "tagged union: called with wrong": {
+    "input": {
+      "part": {
+        "_tag": "video"
+      }
+    },
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- part._tag: Expected \"text\" | \"image\" | \"call\", actual \"video\"",
+      "issues": [
+        {
+          "path": "part._tag",
+          "message": "Expected \"text\" | \"image\" | \"call\", actual \"video\""
+        }
+      ]
+    }
+  },
+  "record, array, tuple: called with value": {
+    "input": {
+      "counts": {
+        "a": 1
+      },
+      "list": [
+        "a"
+      ],
+      "some": [
+        1
+      ],
+      "pair": [
+        "a",
+        1
+      ],
+      "rest": [
+        "a",
+        1,
+        2
+      ]
+    },
+    "seen": {
+      "counts": {
+        "a": 1
+      },
+      "list": [
+        "a"
+      ],
+      "some": [
+        1
+      ],
+      "pair": [
+        "a",
+        1
+      ],
+      "rest": [
+        "a",
+        1,
+        2
+      ]
+    }
+  },
+  "record, array, tuple: called with wrong": {
+    "input": {
+      "counts": {
+        "a": "b"
+      },
+      "list": [],
+      "some": [],
+      "pair": [
+        "a"
+      ],
+      "rest": [
+        1
+      ]
+    },
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- counts.a: Expected number, actual \"b\"\n- list: Expected an array of at least 1 item(s), actual []\n- some[0]: is missing\n- pair[1]: is missing\n- rest[0]: Expected string, actual 1",
+      "issues": [
+        {
+          "path": "counts.a",
+          "message": "Expected number, actual \"b\""
+        },
+        {
+          "path": "list",
+          "message": "Expected an array of at least 1 item(s), actual []"
+        },
+        {
+          "path": "some[0]",
+          "message": "is missing"
+        },
+        {
+          "path": "pair[1]",
+          "message": "is missing"
+        },
+        {
+          "path": "rest[0]",
+          "message": "Expected string, actual 1"
+        }
+      ]
+    }
+  },
+  "filters: called with value": {
+    "input": {
+      "int": 1,
+      "port": 80,
+      "positive": 0.5,
+      "code": "abc",
+      "slug": "a-b",
+      "id": "7e57d004-2b97-4e7a-b45f-5387367791cd",
+      "text": "x",
+      "even": 2
+    },
+    "seen": {
+      "int": 1,
+      "port": 80,
+      "positive": 0.5,
+      "code": "abc",
+      "slug": "a-b",
+      "id": "7e57d004-2b97-4e7a-b45f-5387367791cd",
+      "text": "x",
+      "even": 2
+    }
+  },
+  "filters: called with wrong": {
+    "input": {
+      "int": 1.5,
+      "port": 0,
+      "positive": 0,
+      "code": "a",
+      "slug": "A",
+      "id": "x",
+      "text": "",
+      "even": 1
+    },
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- int: Expected an integer, actual 1.5\n- port: Expected a number between 1 and 65535, actual 0\n- positive: Expected a positive number, actual 0\n- code: Expected a string at least 2 character(s) long, actual \"a\"\n- slug: Expected a string matching the pattern ^[a-z-]+$, actual \"A\"\n- id: Expected a Universally Unique Identifier, actual \"x\"\n- text: Expected a non empty string, actual \"\"\n- even: must be even",
+      "issues": [
+        {
+          "path": "int",
+          "message": "Expected an integer, actual 1.5"
+        },
+        {
+          "path": "port",
+          "message": "Expected a number between 1 and 65535, actual 0"
+        },
+        {
+          "path": "positive",
+          "message": "Expected a positive number, actual 0"
+        },
+        {
+          "path": "code",
+          "message": "Expected a string at least 2 character(s) long, actual \"a\""
+        },
+        {
+          "path": "slug",
+          "message": "Expected a string matching the pattern ^[a-z-]+$, actual \"A\""
+        },
+        {
+          "path": "id",
+          "message": "Expected a Universally Unique Identifier, actual \"x\""
+        },
+        {
+          "path": "text",
+          "message": "Expected a non empty string, actual \"\""
+        },
+        {
+          "path": "even",
+          "message": "must be even"
+        }
+      ]
+    }
+  },
+  "transforming: called with value": {
+    "input": {
+      "at": "2026-01-02T03:04:05.006Z",
+      "n": "2",
+      "trimmed": " x ",
+      "big": "12",
+      "note": {
+        "_tag": "Some",
+        "value": "x"
+      }
+    },
+    "seen": {
+      "at": {
+        "$date": "2026-01-02T03:04:05.006Z"
+      },
+      "n": 2,
+      "trimmed": "x",
+      "big": {
+        "$bigint": "12"
+      },
+      "note": {
+        "$option": [
+          "x"
+        ]
+      }
+    }
+  },
+  "transforming: called with nulls": {
+    "input": {
+      "at": "2026-01-02T03:04:05.006Z",
+      "until": null,
+      "n": "2",
+      "trimmed": "x",
+      "big": "12",
+      "note": {
+        "_tag": "None"
+      }
+    },
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- until: Expected string, actual null\n- until: Expected undefined, actual null",
+      "issues": [
+        {
+          "path": "until",
+          "message": "Expected string, actual null"
+        },
+        {
+          "path": "until",
+          "message": "Expected undefined, actual null"
+        }
+      ]
+    }
+  },
+  "transforming: called with wrong": {
+    "input": {
+      "at": "soon",
+      "until": "later",
+      "n": "x",
+      "trimmed": 1,
+      "big": "x",
+      "note": "x"
+    },
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- at: Expected When, actual Invalid Date\n- until: Expected a valid Date, actual Invalid Date\n- until: Expected undefined, actual \"later\"\n- n: Unable to decode \"x\" into a number\n- trimmed: Expected string, actual 1\n- big: Unable to decode \"x\" into a bigint\n- note: Expected OptionEncoded<string>, actual \"x\"",
+      "issues": [
+        {
+          "path": "at",
+          "message": "Expected When, actual Invalid Date"
+        },
+        {
+          "path": "until",
+          "message": "Expected a valid Date, actual Invalid Date"
+        },
+        {
+          "path": "until",
+          "message": "Expected undefined, actual \"later\""
+        },
+        {
+          "path": "n",
+          "message": "Unable to decode \"x\" into a number"
+        },
+        {
+          "path": "trimmed",
+          "message": "Expected string, actual 1"
+        },
+        {
+          "path": "big",
+          "message": "Unable to decode \"x\" into a bigint"
+        },
+        {
+          "path": "note",
+          "message": "Expected OptionEncoded<string>, actual \"x\""
+        }
+      ]
+    }
+  },
+  "transforming: called with a number": {
+    "input": {
+      "at": "2026-01-02T03:04:05.006Z",
+      "n": 2,
+      "trimmed": "x",
+      "big": 12,
+      "note": {
+        "_tag": "None"
+      }
+    },
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- n: Expected string, actual 2\n- big: Expected string, actual 12",
+      "issues": [
+        {
+          "path": "n",
+          "message": "Expected string, actual 2"
+        },
+        {
+          "path": "big",
+          "message": "Expected string, actual 12"
+        }
+      ]
+    }
+  },
+  "class: called with value": {
+    "input": {
+      "money": {
+        "cents": "5",
+        "currency": "EUR"
+      }
+    },
+    "seen": {
+      "money": {
+        "$class": "Money",
+        "cents": 5,
+        "currency": "EUR"
+      }
+    }
+  },
+  "class: called with wrong": {
+    "input": {
+      "money": {
+        "cents": 5
+      }
+    },
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- money.cents: Expected string, actual 5\n- money.currency: is missing",
+      "issues": [
+        {
+          "path": "money.cents",
+          "message": "Expected string, actual 5"
+        },
+        {
+          "path": "money.currency",
+          "message": "is missing"
+        }
+      ]
+    }
+  },
+  "class as input: called with value": {
+    "input": {
+      "cents": "5",
+      "currency": "EUR"
+    },
+    "seen": {
+      "$class": "Money",
+      "cents": 5,
+      "currency": "EUR"
+    }
+  },
+  "shared: called with value": {
+    "input": {
+      "from": {
+        "city": "A"
+      },
+      "to": {
+        "city": "B",
+        "zip": "1"
+      },
+      "via": [
+        {
+          "city": "C"
+        }
+      ]
+    },
+    "seen": {
+      "from": {
+        "city": "A"
+      },
+      "to": {
+        "city": "B",
+        "zip": "1"
+      },
+      "via": [
+        {
+          "city": "C"
+        }
+      ]
+    }
+  },
+  "recursive: called with value": {
+    "input": {
+      "root": {
+        "name": "a",
+        "folders": [
+          {
+            "name": "b"
+          }
+        ]
+      }
+    },
+    "seen": {
+      "root": {
+        "name": "a",
+        "folders": [
+          {
+            "name": "b"
+          }
+        ]
+      }
+    }
+  },
+  "recursive: called with nulls": {
+    "input": {
+      "root": {
+        "name": "a",
+        "folders": null
+      }
+    },
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- root.folders: Expected ReadonlyArray<Folder>, actual null\n- root.folders: Expected undefined, actual null",
+      "issues": [
+        {
+          "path": "root.folders",
+          "message": "Expected ReadonlyArray<Folder>, actual null"
+        },
+        {
+          "path": "root.folders",
+          "message": "Expected undefined, actual null"
+        }
+      ]
+    }
+  },
+  "recursive: called with wrong": {
+    "input": {
+      "root": {
+        "name": "a",
+        "folders": [
+          {}
+        ]
+      }
+    },
+    "error": {
+      "kind": "invalid_input",
+      "message": "Invalid input for tool \"subject\":\n- root.folders[0].name: is missing\n- root.folders: Expected undefined, actual [{}]",
+      "issues": [
+        {
+          "path": "root.folders[0].name",
+          "message": "is missing"
+        },
+        {
+          "path": "root.folders",
+          "message": "Expected undefined, actual [{}]"
+        }
+      ]
+    }
+  },
+  "recursive as input: called with value": {
+    "input": {
+      "name": "a",
+      "folders": [
+        {
+          "name": "b"
+        }
+      ]
+    },
+    "seen": {
+      "name": "a",
+      "folders": [
+        {
+          "name": "b"
+        }
+      ]
+    }
+  },
+  "open: called with value": {
+    "input": {
+      "any": 1,
+      "unknown": {
+        "a": null
+      },
+      "object": {
+        "b": 1
+      },
+      "open": {
+        "c": [
+          null
+        ]
+      }
+    },
+    "seen": {
+      "any": 1,
+      "unknown": {
+        "a": null
+      },
+      "object": {
+        "b": 1
+      },
+      "open": {
+        "c": [
+          null
+        ]
+      }
+    }
+  },
+  "open: called with absent": {
+    "input": {
+      "open": {}
+    },
+    "seen": {
+      "any": {
+        "$undefined": true
+      },
+      "unknown": {
+        "$undefined": true
+      },
+      "open": {}
+    }
+  }
+}

@@ -1,5 +1,5 @@
-import { Brand, Effect, Schema as S } from 'effect';
-import type { ParseError } from 'effect/ParseResult';
+import { Brand, Effect, type Schema as S } from 'effect';
+import { decodeGiven } from './json-codec.js';
 
 /** Regex: PascalCase (e.g. MyLayerFoo) */
 const PASCAL_CASE_REGEX = /^[A-Z][a-zA-Z0-9]*$/;
@@ -14,15 +14,16 @@ export const DependencyLayerInstanceTypeId: unique symbol = Symbol.for(
  */
 export type LayerName = string & Brand.Brand<'LayerName'>;
 
-export const LayerName = Brand.refined<LayerName>(
-  (s: unknown) => typeof s === 'string' && PASCAL_CASE_REGEX.test(s),
-  (s: unknown) => Brand.error(`Expected PascalCase (e.g. MyLayerFoo), got: ${s}`),
+export const LayerName = Brand.make<LayerName>(
+  (s: unknown) =>
+    (typeof s === 'string' && PASCAL_CASE_REGEX.test(s)) ||
+    `Expected PascalCase (e.g. MyLayerFoo), got: ${s}`,
 );
 
 /** Error type when DepType contains reserved 'config' - produces explicit type error */
 type ReservedConfigError = "DepType must not contain 'config' - it is reserved by the layer";
 
-export type DependencyLayerValue<DepType, ConfigSchema extends S.Schema.Any> = Omit<
+export type DependencyLayerValue<DepType, ConfigSchema extends S.Constraint> = Omit<
   DepType,
   'config'
 > & {
@@ -32,7 +33,7 @@ export type DependencyLayerValue<DepType, ConfigSchema extends S.Schema.Any> = O
 export type DependencyLayerInstance<
   N extends string,
   DepType,
-  ConfigSchema extends S.Schema.Any,
+  ConfigSchema extends S.Constraint,
 > = DependencyLayerValue<DepType, ConfigSchema> & {
   readonly [DependencyLayerInstanceTypeId]: {
     readonly name: N;
@@ -42,12 +43,12 @@ export type DependencyLayerInstance<
 type DependencyLayerMakeInput<DepType> = Omit<DepType, 'config'> & { config: unknown };
 
 /** Definition of a single dependency layer with a branded name and config schema */
-export type DependencyLayerDef<N extends string, DepType, ConfigSchema extends S.Schema.Any> = {
+export type DependencyLayerDef<N extends string, DepType, ConfigSchema extends S.Constraint> = {
   readonly _tag: 'DependencyLayerDef';
   readonly name: LayerName;
   readonly _name: N;
   readonly config: ConfigSchema;
-  readonly decodeConfig: (u: unknown) => Effect.Effect<S.Schema.Type<ConfigSchema>, ParseError>;
+  readonly decodeConfig: (u: unknown) => Effect.Effect<S.Schema.Type<ConfigSchema>, S.SchemaError>;
   make(value: DependencyLayerMakeInput<DepType>): DependencyLayerInstance<N, DepType, ConfigSchema>;
 };
 
@@ -69,14 +70,14 @@ type UnionToIntersection<U> = (U extends unknown ? (k: U) => void : never) exten
   : never;
 
 /** Build layers object from union of dependency types */
-export type LayersFromDeps<T extends DependencyLayerDef<string, unknown, S.Schema.Any>> = [
+export type LayersFromDeps<T extends DependencyLayerDef<string, unknown, S.Constraint>> = [
   T,
 ] extends [never]
   ? Record<string, never>
   : UnionToIntersection<DependenciesToLayers<T>>;
 
 /** Build runtime layer instance object from union of dependency types */
-export type LayerInstancesFromDeps<T extends DependencyLayerDef<string, unknown, S.Schema.Any>> = [
+export type LayerInstancesFromDeps<T extends DependencyLayerDef<string, unknown, S.Constraint>> = [
   T,
 ] extends [never]
   ? Record<string, never>
@@ -84,7 +85,7 @@ export type LayerInstancesFromDeps<T extends DependencyLayerDef<string, unknown,
 
 type DependencyLayerBuilder<
   N extends string,
-  ConfigSchema extends S.Schema.Any,
+  ConfigSchema extends S.Constraint,
 > = DependencyLayerDef<N, object, ConfigSchema> & {
   define<_DepType>(): 'config' extends keyof _DepType
     ? ReservedConfigError
@@ -92,23 +93,21 @@ type DependencyLayerBuilder<
 };
 
 export const DependencyLayer = {
-  of<const N extends string, ConfigSchema extends S.Schema.Any>(def: {
+  of<const N extends string, ConfigSchema extends S.Constraint>(def: {
     name: N;
     config: ConfigSchema;
   }): DependencyLayerBuilder<N, ConfigSchema> {
     const name = LayerName(def.name as string);
-    const decodeConfig = S.decodeUnknown(def.config);
-    const typedDecodeConfig = decodeConfig as (
-      u: unknown,
-    ) => Effect.Effect<S.Schema.Type<ConfigSchema>, ParseError>;
+    const decodeConfig = (u: unknown): Effect.Effect<S.Schema.Type<ConfigSchema>, S.SchemaError> =>
+      Effect.suspend(() => Effect.fromResult(decodeGiven(def.config, u)));
     const dep = {
       _tag: 'DependencyLayerDef' as const,
       name,
       _name: def.name,
       config: def.config,
-      decodeConfig: typedDecodeConfig,
+      decodeConfig,
       make(value: DependencyLayerMakeInput<unknown>) {
-        const decodedConfig = Effect.runSync(typedDecodeConfig(value.config));
+        const decodedConfig = Effect.runSync(decodeConfig(value.config));
         const instance = {
           ...value,
           config: decodedConfig,
@@ -129,7 +128,7 @@ export const DependencyLayer = {
 };
 
 /** Normalize single or array of layers to readonly array */
-export function toLayerArray<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(
+export function toLayerArray<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
   layers: [D, ...D[]] | [ReadonlyArray<D>],
 ): ReadonlyArray<D> {
   if (layers.length === 1 && Array.isArray(layers[0])) {
@@ -139,7 +138,7 @@ export function toLayerArray<D extends DependencyLayerDef<string, unknown, S.Sch
 }
 
 /** Check for duplicate layer names and throw if found */
-export function assertUniqueLayerNames<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(
+export function assertUniqueLayerNames<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
   layers: ReadonlyArray<D>,
 ): void {
   const seen = new Set<string>();
@@ -153,7 +152,7 @@ export function assertUniqueLayerNames<D extends DependencyLayerDef<string, unkn
 }
 
 /** Merge layer lists, keeping the first definition when names repeat (e.g. shared tool deps). */
-export function mergeDependencyLayers<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(
+export function mergeDependencyLayers<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
   layers: ReadonlyArray<D>,
 ): ReadonlyArray<D> {
   const seen = new Set<string>();
@@ -170,15 +169,15 @@ export function mergeDependencyLayers<D extends DependencyLayerDef<string, unkno
 
 export function isDependencyLayerInstance(
   u: unknown,
-): u is DependencyLayerInstance<string, unknown, S.Schema.Any> {
+): u is DependencyLayerInstance<string, unknown, S.Constraint> {
   return typeof u === 'object' && u !== null && DependencyLayerInstanceTypeId in u;
 }
 
 /** Ensure an agent's declared dependencies are covered by the network contract */
 export function assertDependencyMatch(options: {
   agentId: string;
-  agentLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>;
-  networkLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>;
+  agentLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
+  networkLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
 }): void {
   const networkNames = new Set(options.networkLayers.map((layer) => layer._name));
   const missing = options.agentLayers
@@ -194,7 +193,7 @@ export function assertDependencyMatch(options: {
 
 /** Ensure runtime injection includes all network-declared dependency layers */
 export function assertLayersProvided(
-  networkLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>,
+  networkLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>,
   injected: Record<string, unknown> | undefined,
 ): void {
   if (networkLayers.length === 0) {

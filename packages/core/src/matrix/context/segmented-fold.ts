@@ -15,7 +15,7 @@ import {
   type ValidFoldName,
 } from './context-fold.js';
 
-type EventDef = AgentNetworkEventDef<string, S.Schema.Any>;
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
 /**
  * Segmented folds: the state is a list of **segments**, each an atomic unit of the conversation
@@ -120,8 +120,8 @@ export type ValidSegmentTag<Data, Tag extends string> =
 
 /** Options of `SegmentedFold.of(name, options)`: schemas of the state, scope and version. */
 export type SegmentedFoldOptions<
-  Data extends S.Schema.AnyNoContext = S.Schema.AnyNoContext,
-  Summary extends S.Schema.AnyNoContext = S.Schema.AnyNoContext,
+  Data extends S.ConstraintCodec<unknown, unknown> = S.ConstraintCodec<unknown, unknown>,
+  Summary extends S.ConstraintCodec<unknown, unknown> = S.ConstraintCodec<unknown, unknown>,
   Tag extends string = string,
   Scope extends FoldScope = FoldScope,
 > = {
@@ -150,7 +150,7 @@ export type SegmentedFoldOptions<
  * `Kind` is the `kind` given (`never` without one).
  */
 export type SegmentAttachOptions<
-  E extends AgentNetworkEventDef<string, S.Schema.Any>,
+  E extends AgentNetworkEventDef<string, S.Constraint>,
   Data,
   Tag extends string,
   Kind,
@@ -200,7 +200,7 @@ export interface SegmentedFold<
    * The schema of the state, derived from the `data` and `summary` schemas:
    * `{ summary?: Summary; segments: { id: string; data: Data }[] }`, encoded as `Encoded`.
    */
-  readonly stateSchema: S.Schema<SegmentedState<Data, Summary>, Encoded>;
+  readonly stateSchema: S.Codec<SegmentedState<Data, Summary>, Encoded>;
   /**
    * `m4trix:fold.checkpoint:<name>@<version>`: every segmented fold has a state schema, so a
    * context-scoped one can compact; `undefined` for a run-scoped one.
@@ -217,7 +217,7 @@ export interface SegmentedFold<
    * Each `event` opens a segment: `segment(envelope)` returns its `{ id, data }`, appended as the
    * newest segment. A repeated id opens another segment; `attach` targets the newest.
    */
-  open<E extends AgentNetworkEventDef<string, S.Schema.Any>>(
+  open<E extends AgentNetworkEventDef<string, S.Constraint>>(
     event: E & UnhandledFoldEvent<E, Handled>,
     segment: (envelope: EventEnvelope<E>) => Segment<Data>,
   ): SegmentedFold<Name, Scope, Data, Summary, Tag, Handled | E['name'], Encoded>;
@@ -238,7 +238,7 @@ export interface SegmentedFold<
    * ```
    */
   attach<
-    E extends AgentNetworkEventDef<string, S.Schema.Any>,
+    E extends AgentNetworkEventDef<string, S.Constraint>,
     const Kind extends SegmentKindOf<Data, Tag> = never,
   >(
     event: E & UnhandledFoldEvent<E, Handled>,
@@ -248,7 +248,7 @@ export interface SegmentedFold<
    * Handles `event` with the whole state (see `ContextFold#on`): for what `open` and `attach`
    * cannot express, e.g. removing or merging segments.
    */
-  on<E extends AgentNetworkEventDef<string, S.Schema.Any>>(
+  on<E extends AgentNetworkEventDef<string, S.Constraint>>(
     event: E & UnhandledFoldEvent<E, Handled>,
     handler: (
       state: SegmentedState<Data, Summary>,
@@ -403,8 +403,8 @@ export const SegmentedFold: {
    */
   of<
     const Name extends string,
-    Data extends S.Schema.AnyNoContext,
-    Summary extends S.Schema.AnyNoContext = never,
+    Data extends S.ConstraintCodec<unknown, unknown>,
+    Summary extends S.ConstraintCodec<unknown, unknown> = never,
     const Tag extends string = '_tag',
     const Scope extends FoldScope = 'context',
   >(
@@ -417,13 +417,13 @@ export const SegmentedFold: {
     S.Schema.Type<Summary>,
     Tag,
     never,
-    SegmentedState<S.Schema.Encoded<Data>, S.Schema.Encoded<Summary>>
+    SegmentedState<S.Codec.Encoded<Data>, S.Codec.Encoded<Summary>>
   >;
 } = {
   of<
     const Name extends string,
-    Data extends S.Schema.AnyNoContext,
-    Summary extends S.Schema.AnyNoContext = never,
+    Data extends S.ConstraintCodec<unknown, unknown>,
+    Summary extends S.ConstraintCodec<unknown, unknown> = never,
     const Tag extends string = '_tag',
     const Scope extends FoldScope = 'context',
   >(
@@ -436,7 +436,7 @@ export const SegmentedFold: {
     S.Schema.Type<Summary>,
     Tag,
     never,
-    SegmentedState<S.Schema.Encoded<Data>, S.Schema.Encoded<Summary>>
+    SegmentedState<S.Codec.Encoded<Data>, S.Codec.Encoded<Summary>>
   > {
     const { version, scope } = resolveFoldOptions('SegmentedFold', name, options);
     const fail = (detail: string) => foldDefinitionError('SegmentedFold', name, detail);
@@ -448,7 +448,7 @@ export const SegmentedFold: {
     if (!S.isSchema(data)) {
       throw fail(
         'the data option must be an Effect schema of the segment data, e.g. ' +
-          'S.Union(S.TaggedStruct(...), ...).',
+          'S.Union([S.TaggedStruct(...), ...]).',
       );
     }
     if (summary !== undefined && !S.isSchema(summary)) {
@@ -460,12 +460,17 @@ export const SegmentedFold: {
           "(default '_tag'), e.g. 'kind'.",
       );
     }
-    // As `AnyNoContext`: the context of a generic schema type does not resolve to `never`.
-    const segments = S.Array(S.Struct({ id: S.String, data: data as S.Schema.AnyNoContext }));
+    // Cast: the services of a generic schema type do not resolve to `never`.
+    const segments = S.Array(
+      S.Struct({ id: S.String, data: data as S.ConstraintCodec<unknown, unknown> }),
+    );
     const stateSchema =
       summary === undefined
         ? S.Struct({ segments })
-        : S.Struct({ summary: S.optional(summary as S.Schema.AnyNoContext), segments });
+        : S.Struct({
+            summary: S.optional(summary as S.ConstraintCodec<unknown, unknown>),
+            segments,
+          });
     return new SegmentedFoldImpl(
       {
         name,
@@ -484,7 +489,7 @@ export const SegmentedFold: {
       S.Schema.Type<Summary>,
       Tag,
       never,
-      SegmentedState<S.Schema.Encoded<Data>, S.Schema.Encoded<Summary>>
+      SegmentedState<S.Codec.Encoded<Data>, S.Codec.Encoded<Summary>>
     >;
   },
 };

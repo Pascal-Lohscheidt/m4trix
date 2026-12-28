@@ -10,7 +10,7 @@ export const DEFAULT_SSE_HEARTBEAT = '15 seconds';
 
 /** The heartbeat interval in milliseconds; `undefined` when disabled (`Infinity`). */
 export function heartbeatMillis(
-  heartbeat: Duration.DurationInput = DEFAULT_SSE_HEARTBEAT,
+  heartbeat: Duration.Input = DEFAULT_SSE_HEARTBEAT,
 ): number | undefined {
   const millis = Duration.toMillis(heartbeat);
   if (millis === Number.POSITIVE_INFINITY) return undefined;

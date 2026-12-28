@@ -1,4 +1,4 @@
-import { Effect, Queue, Schema as S } from 'effect';
+import { Effect, Fiber, Queue, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { AgentFactory } from '../agent-factory.js';
 import { DependencyLayer } from '../dependency-layer.js';
@@ -803,10 +803,10 @@ describe('network store', () => {
                 payload: {},
               })
               .pipe(Effect.tap(() => Effect.sync(() => done.push(runId))));
-          const slow = yield* Effect.fork(publish('slow'));
+          const slow = yield* Effect.forkChild(publish('slow'));
           yield* publish('fast');
           release();
-          yield* slow.await;
+          yield* Fiber.await(slow);
           return done;
         }).pipe(Effect.scoped),
       );

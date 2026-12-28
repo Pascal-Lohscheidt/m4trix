@@ -702,7 +702,7 @@ describe('AgentNetwork integration', () => {
 
         const api = network.expose(registerSSEStream({ plane }));
 
-        yield* Effect.fork(
+        yield* Effect.forkChild(
           Effect.sleep('20 millis').pipe(
             Effect.flatMap(() =>
               plane.publish(clientCh.name, {
@@ -747,7 +747,7 @@ describe('AgentNetwork integration', () => {
 
         const api = network.expose(registerSSEStream({ plane }));
 
-        yield* Effect.fork(
+        yield* Effect.forkChild(
           Effect.sleep('20 millis').pipe(
             Effect.flatMap(() =>
               plane.publish(outCh.name, {

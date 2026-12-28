@@ -1,4 +1,5 @@
-import { JSONSchema, type Schema as S, SchemaAST } from 'effect';
+import { Schema as S } from 'effect';
+import { describedJson } from './json-codec.js';
 import { ToolDefinitionError } from './tool-errors.js';
 
 /**
@@ -28,6 +29,8 @@ const DEFS_PREFIX = '#/$defs/';
 const SCHEMA_MAP_KEYWORDS = new Set(['properties', 'patternProperties', '$defs', 'definitions']);
 /** Keywords whose value is data, never a schema. */
 const DATA_KEYWORDS = new Set(['enum', 'const', 'default', 'examples']);
+/** Keywords that say something about a schema without changing what it allows. */
+const ANNOTATION_KEYWORDS = new Set(['title', 'description', 'examples', 'default']);
 /** Annotations that only add noise (or change `$ref` resolution) for providers. */
 const DROPPED_KEYWORDS = new Set(['$schema', '$id', '$comment']);
 
@@ -37,7 +40,7 @@ const isRecord = (value: unknown): value is JsonRecord =>
 const defNameOf = (node: JsonRecord): string | undefined => {
   const ref = node.$ref;
   return typeof ref === 'string' && ref.startsWith(DEFS_PREFIX)
-    ? ref.slice(DEFS_PREFIX.length).replace(/~1/g, '/').replace(/~0/g, '~')
+    ? decodeURIComponent(ref.slice(DEFS_PREFIX.length)).replace(/~1/g, '/').replace(/~0/g, '~')
     : undefined;
 };
 
@@ -76,10 +79,50 @@ function recursiveDefinitions(defs: JsonRecord): Set<string> {
   return recursive;
 }
 
+/** Two schemas of one document, whose keywords come in one order. */
+const isSame = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** The branches of `allOf`, those nested in one before what that one says itself. */
+const branchesOf = (allOf: unknown): Array<JsonRecord> =>
+  (Array.isArray(allOf) ? (allOf as Array<JsonRecord>) : []).flatMap(({ allOf, ...own }) => [
+    ...branchesOf(allOf),
+    own,
+  ]);
+
+/**
+ * `node` with each `allOf` branch that only adds to it folded in, and its description in any
+ * case (the last one wins). Effect gives a branch of its own to the open fields of
+ * `S.StructWithRest` and to a check with annotations; Anthropic and OpenAI refuse `allOf` at the
+ * root of a tool's input.
+ */
+function withBranchesFolded({ allOf, ...folded }: JsonRecord): JsonRecord {
+  const kept: Array<JsonRecord> = [];
+  for (const branch of branchesOf(allOf)) {
+    const rules: JsonRecord = {};
+    for (const [key, value] of Object.entries(branch)) {
+      (ANNOTATION_KEYWORDS.has(key) ? folded : rules)[key] = value;
+    }
+    const onlyAdds = Object.entries(rules).every(
+      ([key, value]) => !(key in folded) || isSame(folded[key], value),
+    );
+    if (onlyAdds) Object.assign(folded, rules);
+    else kept.push(rules);
+  }
+  return kept.length > 0 ? { ...folded, allOf: kept } : folded;
+}
+
+const EMPTY_OBJECT = { type: 'object', required: [], properties: {}, additionalProperties: false };
+
+/** What Effect says about `S.Struct({})`, which takes anything but `null` and `undefined`. */
+const isAnythingButNull = (node: JsonRecord): boolean =>
+  isRecord(node.not) && node.not.type === 'null' && Object.keys(node).every(isOwnKeyword);
+const isOwnKeyword = (key: string): boolean => key === 'not' || ANNOTATION_KEYWORDS.has(key);
+
 /**
  * Normalizes Effect's JSON Schema output for providers: drops `$schema`/`$id`/`$comment`,
- * inlines every non-recursive `$ref` (some providers do not resolve `$defs`) and keeps `$defs`
- * only for recursive definitions.
+ * inlines every non-recursive `$ref` (some providers do not resolve `$defs`), keeps `$defs`
+ * only for recursive definitions, and spells out `properties` and `required` of every object
+ * (providers want an object without fields to say so).
  */
 function normalizeJsonSchema(root: JsonRecord): JsonRecord {
   const defs = isRecord(root.$defs) ? root.$defs : {};
@@ -93,8 +136,12 @@ function normalizeJsonSchema(root: JsonRecord): JsonRecord {
       const { $ref: _ref, ...siblings } = node;
       return normalize({ ...(defs[name] as JsonRecord), ...siblings });
     }
+    if (isAnythingButNull(node)) {
+      const { not: _not, ...annotations } = node;
+      return { ...annotations, ...EMPTY_OBJECT };
+    }
     const out: JsonRecord = {};
-    for (const [key, value] of Object.entries(node)) {
+    for (const [key, value] of Object.entries(withBranchesFolded(node))) {
       if (DROPPED_KEYWORDS.has(key) || key === '$defs') continue;
       if (DATA_KEYWORDS.has(key)) {
         out[key] = value;
@@ -104,41 +151,32 @@ function normalizeJsonSchema(root: JsonRecord): JsonRecord {
         out[key] = normalize(value);
       }
     }
+    if (out.type === 'object') {
+      return { required: [], properties: {}, additionalProperties: {}, ...out };
+    }
+    // `S.NonEmptyArray`: `minItems` says it all.
+    if (
+      Array.isArray(out.prefixItems) &&
+      out.prefixItems.every((item) => isSame(item, out.items))
+    ) {
+      delete out.prefixItems;
+    }
     return out;
   };
 
   // The root is always dereferenced so providers see `type: 'object'` at the top level.
-  const rootName = defNameOf(root);
-  const { $ref: _rootRef, ...rootSiblings } = root;
+  const { $defs: _defs, ...ownRoot } = root;
+  const rootName = defNameOf(ownRoot);
+  const { $ref: _rootRef, ...rootSiblings } = ownRoot;
   const rootNode =
     rootName !== undefined && rootName in defs
       ? { ...(defs[rootName] as JsonRecord), ...rootSiblings }
-      : root;
+      : ownRoot;
   const result = normalize(rootNode) as JsonRecord;
   if (recursive.size > 0) {
     result.$defs = Object.fromEntries([...recursive].map((name) => [name, normalize(defs[name])]));
   }
   return result;
-}
-
-/** `S.Struct({})`: Effect describes it as "any object or array"; providers need an object. */
-function isEmptyStruct(schema: S.Schema.Any): boolean {
-  const ast = SchemaAST.encodedAST(schema.ast);
-  return (
-    SchemaAST.isTypeLiteral(ast) &&
-    ast.propertySignatures.length === 0 &&
-    ast.indexSignatures.length === 0
-  );
-}
-
-function emptyObjectSchema(raw: JsonRecord): JsonRecord {
-  return {
-    type: 'object',
-    ...(typeof raw.description === 'string' ? { description: raw.description } : {}),
-    required: [],
-    properties: {},
-    additionalProperties: false,
-  };
 }
 
 /**
@@ -148,23 +186,23 @@ function emptyObjectSchema(raw: JsonRecord): JsonRecord {
 export function deriveToolJsonSchema(
   name: string,
   description: string,
-  inputSchema: S.Schema.Any,
+  inputSchema: S.Constraint,
 ): ToolJsonSchema {
-  let raw: JsonRecord;
+  let parameters: JsonRecord;
   try {
-    raw = JSONSchema.make(
-      inputSchema as S.Schema<unknown, unknown, never>,
-    ) as unknown as JsonRecord;
+    const { schema, definitions } = S.toJsonSchemaDocument(describedJson(inputSchema), {
+      onExcessProperty: 'error',
+    });
+    parameters = normalizeJsonSchema({ ...schema, $defs: definitions });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new ToolDefinitionError(
       name,
       `Tool "${name}": input schema cannot be converted to JSON Schema, so it cannot be sent to ` +
-        'an LLM. Use JSON-compatible schemas (e.g. S.Date instead of S.DateFromSelf) or add a ' +
-        `"jsonSchema" annotation.\n${reason}`,
+        'an LLM. Use schemas with a JSON form (e.g. S.Date instead of S.instanceOf(Date)) or give ' +
+        `yours one with a "toCodecJson" annotation.\n${reason}`,
     );
   }
-  const parameters = isEmptyStruct(inputSchema) ? emptyObjectSchema(raw) : normalizeJsonSchema(raw);
   if (parameters.type !== 'object') {
     throw new ToolDefinitionError(
       name,

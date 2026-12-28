@@ -701,7 +701,7 @@ describe('network wiring check', () => {
     });
 
     test('schemas with bigint annotations (e.g. a bound) are compared like any other', () => {
-      const positive = (min: bigint) => S.Struct({ n: S.BigInt.pipe(S.greaterThanBigInt(min)) });
+      const positive = (min: bigint) => S.Struct({ n: S.BigInt.check(S.isGreaterThanBigInt(min)) });
       const One = AgentNetworkEvent.of('big', positive(0n));
       const OneAgain = AgentNetworkEvent.of('big', positive(0n));
       const Two = AgentNetworkEvent.of('big', positive(1n));
@@ -728,7 +728,7 @@ describe('network wiring check', () => {
       cyclic.self = cyclic;
       const Odd = AgentNetworkEvent.of(
         'odd',
-        S.Struct({ a: S.String }).annotations({ examples: [cyclic as never] }),
+        S.Struct({ a: S.String }).annotate({ examples: [cyclic as never] }),
       );
       const Plain = AgentNetworkEvent.of('odd', S.Struct({ a: S.String }));
       const listener = (event: typeof Plain) =>
@@ -747,9 +747,12 @@ describe('network wiring check', () => {
       expect(mismatchesWith(Plain)).toEqual([]);
     });
 
-    test('a durable event whose schema encodes to something JSON cannot hold is a warning', () => {
-      const Raw = AgentNetworkEvent.of('raw', S.Struct({ at: S.DateFromSelf }));
-      const Live = AgentNetworkEvent.of('live', S.Struct({ at: S.DateFromSelf }), {
+    /** A `Date` without a JSON form, unlike `S.Date`. */
+    const RawDate = S.instanceOf(Date, { identifier: 'RawDate' });
+
+    test('a durable event whose schema has no JSON form is a warning', () => {
+      const Raw = AgentNetworkEvent.of('raw', S.Struct({ at: RawDate }));
+      const Live = AgentNetworkEvent.of('live', S.Struct({ at: RawDate }), {
         transient: true,
       });
       const Fine = AgentNetworkEvent.of('fine', S.Struct({ at: S.Date }));
@@ -773,17 +776,43 @@ describe('network wiring check', () => {
           code: 'event-not-storable',
           event: 'raw',
           message:
-            '"raw" cannot be stored with a value at at: its schema encodes it as DateFromSelf, ' +
-            'which JSON cannot hold (durable events are stored as JSON, encoded with their ' +
-            'schema), so publishing one fails. Give it a schema that encodes to JSON (e.g. S.Date ' +
-            'instead of S.DateFromSelf), or make the event transient. Defined by: emitted by ' +
+            '"raw" cannot be stored with a value at at: its schema encodes it as RawDate, which ' +
+            'JSON cannot hold (durable events are stored as JSON, encoded with their schema), so ' +
+            'publishing one fails. Give it a schema with a JSON form (e.g. S.Date instead of ' +
+            'S.instanceOf(Date), or a "toCodecJson" annotation), or make the event transient. ' +
+            'Defined by: emitted by ' +
             `agent "${emitter.getId()}"`,
         },
       ]);
     });
 
+    test('what only Effect 4 has a JSON form for (dates, maps, sets, bigints, bytes) is stored: no warning', () => {
+      const Rich = AgentNetworkEvent.of(
+        'rich',
+        S.Struct({
+          at: S.Date,
+          seen: S.ReadonlySet(S.Date),
+          counts: S.ReadonlyMap(S.String, S.BigInt),
+          bytes: S.Uint8Array,
+          big: S.BigInt,
+          any: S.Unknown,
+        }),
+      );
+      const emitter = AgentFactory.run()
+        .listensTo([start])
+        .emits([Rich])
+        .logic(async () => {})
+        .produce({});
+
+      expect(
+        warningsOf(({ mainChannel, registerAgent }) => {
+          registerAgent(emitter).subscribe(mainChannel).publishTo(mainChannel);
+        }, 'event-not-storable'),
+      ).toEqual([]);
+    });
+
     test('at the root of a payload, by a fold, a listener or a channel alike', () => {
-      const Raw = AgentNetworkEvent.of('raw', S.DateFromSelf);
+      const Raw = AgentNetworkEvent.of('raw', RawDate);
       const Read = ContextFold.of('read')
         .initial(() => 0)
         .on(Raw, (count) => count + 1);
@@ -806,7 +835,7 @@ describe('network wiring check', () => {
     });
 
     test('wiring.ignore silences both', () => {
-      const Raw = AgentNetworkEvent.of('stamp', S.Struct({ at: S.DateFromSelf }));
+      const Raw = AgentNetworkEvent.of('stamp', S.Struct({ at: RawDate }));
       const setup: Parameters<typeof AgentNetwork.setup>[0] = ({ mainChannel, registerAgent }) => {
         mainChannel.events([start, Raw]);
         registerAgent(stamper()).subscribe(mainChannel).publishTo(mainChannel);
@@ -831,20 +860,20 @@ describe('network wiring check', () => {
         }),
       ).errors.filter((error) => error.code === 'durable-event-redacted');
 
-    test.each<[string, S.Schema.Any, string]>([
+    test.each<[string, S.Constraint, string]>([
       [
         'a nested field',
         S.Struct({ creds: S.Struct({ password: S.Redacted(S.String) }) }),
         'creds.password',
       ],
       ['an optional field', S.Struct({ token: S.optional(S.Redacted(S.String)) }), 'token'],
-      ['a union member', S.Struct({ key: S.Union(S.Null, S.Redacted(S.String)) }), 'key'],
+      ['a union member', S.Struct({ key: S.Union([S.Null, S.Redacted(S.String)]) }), 'key'],
       [
         'behind a suspension',
         S.Struct({ inner: S.suspend(() => S.Struct({ pin: S.Redacted(S.String) })) }),
         'inner.pin',
       ],
-      ['the payload itself', S.RedactedFromSelf(S.String), '(root)'],
+      ['the payload itself', S.Redacted(S.String), '(root)'],
     ])('fail setup, in %s', (_label, schema, at) => {
       const Login = AgentNetworkEvent.of('login', schema);
       const emitter = AgentFactory.run()

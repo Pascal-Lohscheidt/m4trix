@@ -84,7 +84,7 @@ describe('Tool', () => {
       S.Struct({
         toolCallId: S.String,
         toolName: S.String,
-        phase: S.Literal('start', 'end'),
+        phase: S.Literals(['start', 'end']),
       }),
     );
     const emit = vitest.fn();
@@ -348,15 +348,15 @@ describe('Tool typed errors', () => {
     expect(inputError._tag).toBe('ToolInputError');
     expect(inputError.toolName).toBe('findUser');
     expect(inputError.issues).toEqual([
-      { path: 'user.id', message: 'Expected string, actual 1' },
-      { path: 'tags[1]', message: 'Expected string, actual 2' },
-      { path: 'limit', message: 'is missing' },
+      { path: 'user.id', message: 'Expected string' },
+      { path: 'tags[1]', message: 'Expected string' },
+      { path: 'limit', message: 'Missing key' },
     ]);
     expect(inputError.message).toBe(
       'Invalid input for tool "findUser":\n' +
-        '- user.id: Expected string, actual 1\n' +
-        '- tags[1]: Expected string, actual 2\n' +
-        '- limit: is missing',
+        '- user.id: Expected string\n' +
+        '- tags[1]: Expected string\n' +
+        '- limit: Missing key',
     );
     expect(lookup).not.toHaveBeenCalled();
   });
@@ -368,9 +368,7 @@ describe('Tool typed errors', () => {
       .catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(ToolInputError);
-    expect((error as ToolInputError).issues).toEqual([
-      { path: '', message: expect.stringContaining('actual "not an object"') },
-    ]);
+    expect((error as ToolInputError).issues).toEqual([{ path: '', message: 'Expected object' }]);
     expect((error as ToolInputError).message).toContain('- (root): Expected');
   });
 
@@ -388,7 +386,7 @@ describe('Tool typed errors', () => {
     expect(error).toBeInstanceOf(ToolOutputError);
     expect((error as ToolOutputError)._tag).toBe('ToolOutputError');
     expect((error as ToolOutputError).issues).toEqual([
-      { path: 'name', message: 'Expected string, actual 123' },
+      { path: 'name', message: 'Expected string' },
     ]);
     expect((error as ToolOutputError).message).toMatch(
       /^Tool "broken" returned output that does not match its output schema/,
@@ -469,8 +467,8 @@ describe('Tool executeForModel', () => {
       ok: false,
       error: {
         kind: 'invalid_input',
-        message: 'Invalid input for tool "greet":\n- name: Expected string, actual 7',
-        issues: [{ path: 'name', message: 'Expected string, actual 7' }],
+        message: 'Invalid input for tool "greet":\n- name: Expected string',
+        issues: [{ path: 'name', message: 'Expected string' }],
       },
     });
   });

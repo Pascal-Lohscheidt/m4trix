@@ -1,20 +1,14 @@
-import { Data, Either, Option, ParseResult, Redacted, Schema as S } from 'effect';
+import { Option, Redacted, Result, Schema as S, SchemaGetter } from 'effect';
 import { describe, expect, test } from 'vitest';
 import * as root from '../../index.js';
 import * as matrix from '../index.js';
 import {
-  decodeStoredPayload,
-  decodeWirePayload,
-  encodeForWire,
-  encodePayload,
-  isTransformingSchema,
   NotJsonCompatibleError,
-  redactedIn,
   storedFormOf,
   storedJsonOf,
+  storedPayloadOf,
   toStoredJson,
-  unstorableIn,
-  wireSchemaOf,
+  wirePayloadOf,
 } from './stored-payload.js';
 
 const deepFrozen = (value: unknown): boolean => {
@@ -168,13 +162,6 @@ describe('toStoredJson', () => {
     ['undefined in an array', { list: [1, undefined] }, 'list[1]', 'undefined'],
     ['an array hole', { list: Object.assign([1], { 2: 3 }) }, 'list[1]', 'undefined'],
     ['the root itself', new Set([1]), '', 'a Set'],
-    ['a Data.struct (Effect)', { d: Data.struct({ a: 1 }) }, 'd', 'a Data value'],
-    [
-      'an unnamed Data.Class (Effect)',
-      { d: new (class extends Data.Class<{ a: number }> {})({ a: 1 }) },
-      'd',
-      'a Data value',
-    ],
   ])('rejects %s with its path', (_label, value, path, what) => {
     const error = notJson(value);
 
@@ -199,13 +186,13 @@ describe('toStoredJson', () => {
 });
 
 describe('storedJsonOf', () => {
-  test('is toStoredJson as an Either: the copy, or the NotJsonCompatibleError', () => {
-    const right = storedJsonOf({ a: [1] });
-    const left = storedJsonOf({ at: new Map() });
+  test('is toStoredJson as a Result: the copy, or the NotJsonCompatibleError', () => {
+    const copied = storedJsonOf({ a: [1] });
+    const refused = storedJsonOf({ at: new Map() });
 
-    expect(Either.getOrThrow(right)).toEqual({ a: [1] });
-    expect(Object.isFrozen(Either.getOrThrow(right))).toBe(true);
-    expect(Either.isLeft(left) && left.left).toBeInstanceOf(NotJsonCompatibleError);
+    expect(Result.getOrThrow(copied)).toEqual({ a: [1] });
+    expect(Object.isFrozen(Result.getOrThrow(copied))).toBe(true);
+    expect(Result.isFailure(refused) && refused.failure).toBeInstanceOf(NotJsonCompatibleError);
   });
 
   test('a getter or a toJSON that throws is refused as such, at its path; the error is the cause', () => {
@@ -225,12 +212,12 @@ describe('storedJsonOf', () => {
       })(),
     });
 
-    expect(Either.isLeft(getter) && getter.left).toMatchObject({
+    expect(Result.isFailure(getter) && getter.failure).toMatchObject({
       path: 'deep.broken',
       what: 'a getter that threw',
       cause: failure,
     });
-    expect(Either.isLeft(toJSON) && toJSON.left).toMatchObject({
+    expect(Result.isFailure(toJSON) && toJSON.failure).toMatchObject({
       path: 'at',
       what: 'a Stamp whose toJSON threw',
       cause: failure,
@@ -254,17 +241,19 @@ describe('storedJsonOf', () => {
 describe('storedFormOf: the stored form of an encoded payload, checked to decode again', () => {
   const at = new Date(Date.UTC(2026, 0, 2));
   const iso = '2026-01-02T00:00:00.000Z';
-  const stored = (schema: S.Schema.Any | undefined, encoded: unknown) =>
-    Either.getOrThrow(storedFormOf(schema, encoded));
-  const refused = (schema: S.Schema.Any | undefined, encoded: unknown) => {
+  /** A `Date` without a JSON form, unlike `S.Date`. */
+  const RawDate = S.instanceOf(Date);
+  const stored = (schema: S.Constraint, encoded: unknown) =>
+    Result.getOrThrow(storedFormOf(schema, encoded));
+  const refused = (schema: S.Constraint, encoded: unknown) => {
     const result = storedFormOf(schema, encoded);
-    if (Either.isRight(result)) throw new Error('storedFormOf accepted the payload');
-    return result.left;
+    if (Result.isSuccess(result)) throw new Error('storedFormOf accepted the payload');
+    return result.failure;
   };
 
   test('a Date in an S.Unknown field (or a record of them) is stored as its ISO string', () => {
     const ToolUsed = S.Struct({ output: S.optional(S.Unknown) });
-    const Row = S.Record({ key: S.String, value: S.Unknown });
+    const Row = S.Record(S.String, S.Unknown);
 
     expect(stored(ToolUsed, { output: [{ id: 1, createdAt: at }] })).toEqual({
       output: [{ id: 1, createdAt: iso }],
@@ -274,8 +263,8 @@ describe('storedFormOf: the stored form of an encoded payload, checked to decode
   });
 
   test('a stored form its schema does not decode is refused, naming the value toJSON changed', () => {
-    // S.DateFromSelf: the ISO string toJSON gives is no Date.
-    const error = refused(S.Struct({ ok: S.Unknown, at: S.DateFromSelf }), { ok: at, at });
+    // RawDate: the ISO string toJSON gives is no Date.
+    const error = refused(S.Struct({ ok: S.Unknown, at: RawDate }), { ok: at, at });
 
     expect(error).toBeInstanceOf(NotJsonCompatibleError);
     expect(error).toMatchObject({ path: 'at', what: 'a Date' });
@@ -290,15 +279,17 @@ describe('storedFormOf: the stored form of an encoded payload, checked to decode
       path: 'price',
       what: 'a Money',
     });
-    // An Option under S.OptionFromSelf: its toJSON form is no Option.
-    expect(
-      refused(S.Struct({ o: S.OptionFromSelf(S.Number) }), { o: Option.some(1) }),
-    ).toMatchObject({ path: 'o', what: 'an Option' });
-    expect(
-      refused(S.Struct({ e: S.EitherFromSelf({ left: S.String, right: S.Number }) }), {
-        e: Either.right(1),
-      }),
-    ).toMatchObject({ path: 'e', what: 'an Either' });
+    // An Option or a Result where the schema has no codec for one: its toJSON form is none.
+    const RawOption = S.declare(Option.isOption);
+    const RawResult = S.declare(Result.isResult);
+    expect(refused(S.Struct({ o: RawOption }), { o: Option.some(1) })).toMatchObject({
+      path: 'o',
+      what: 'an Option',
+    });
+    expect(refused(S.Struct({ e: RawResult }), { e: Result.succeed(1) })).toMatchObject({
+      path: 'e',
+      what: 'a Result',
+    });
     // A decode issue inside the value toJSON changed (here its `cents`) is about that value too.
     class Price {
       readonly cents = 100;
@@ -310,31 +301,30 @@ describe('storedFormOf: the stored form of an encoded payload, checked to decode
       refused(S.Struct({ price: S.Struct({ cents: S.Number }) }), { price: new Price() }),
     ).toMatchObject({ path: 'price', what: 'a Price' });
     // In an array: the item's index is in the path.
-    expect(refused(S.Struct({ list: S.Array(S.DateFromSelf) }), { list: [at] })).toMatchObject({
+    expect(refused(S.Struct({ list: S.Array(RawDate) }), { list: [at] })).toMatchObject({
       path: 'list[0]',
       what: 'a Date',
     });
-    // A refinement over the whole payload: the issue is at the root, above the Date.
-    const Dated = S.Struct({ at: S.Unknown }).pipe(S.filter((value) => value.at instanceof Date));
+    // A check over the whole payload: the issue is at the root, above the Date.
+    const Dated = S.Struct({ at: S.Unknown }).check(
+      S.makeFilter((value) => value.at instanceof Date),
+    );
     expect(refused(Dated, { at })).toMatchObject({ path: 'at', what: 'a Date' });
   });
 
-  test('an undefined property is left out: decoding reads the missing key as undefined', () => {
-    const Required = S.Struct({ note: S.UndefinedOr(S.String) });
-    const Optional = S.Struct({ note: S.optional(S.String) });
-
-    expect(stored(Required, { note: undefined })).toEqual({});
-    expect(Either.getOrThrow(decodeStoredPayload(Required, {}))).toEqual({ note: undefined });
-    expect(stored(Optional, { note: undefined })).toEqual({});
+  test('an undefined property is left out, not written as null', () => {
+    expect(stored(S.Struct({ note: S.UndefinedOr(S.String) }), { note: undefined })).toEqual({});
+    expect(stored(S.Struct({ note: S.optional(S.String) }), { note: undefined })).toEqual({});
   });
 
   test('a decode issue no toJSON caused is not its concern: the payload is stored', () => {
     // Never decodes, whatever is stored: as without a Date, folds skip (and report) it.
-    const Broken = S.transformOrFail(S.String, S.String, {
-      strict: true,
-      decode: (text, _options, ast) => ParseResult.fail(new ParseResult.Type(ast, text, 'never')),
-      encode: ParseResult.succeed,
-    });
+    const Broken = S.String.pipe(
+      S.decodeTo(S.String, {
+        decode: SchemaGetter.forbidden(() => 'never'),
+        encode: SchemaGetter.passthrough(),
+      }),
+    );
 
     expect(stored(S.Struct({ at: S.Unknown, broken: Broken }), { at, broken: 'x' })).toEqual({
       at: iso,
@@ -342,9 +332,9 @@ describe('storedFormOf: the stored form of an encoded payload, checked to decode
     });
   });
 
-  test('without a schema, or with nothing changed, the copy is all there is', () => {
-    expect(stored(undefined, { at, gone: undefined })).toEqual({ at: iso });
+  test('with nothing changed, the copy is all there is', () => {
     const Plain = S.Struct({ text: S.String });
+
     expect(stored(Plain, { text: 'hi' })).toEqual({ text: 'hi' });
     expect(refused(Plain, { text: 'hi', m: new Map() })).toMatchObject({
       path: 'm',
@@ -353,454 +343,124 @@ describe('storedFormOf: the stored form of an encoded payload, checked to decode
   });
 });
 
-describe('isTransformingSchema', () => {
-  test.each<[string, S.Schema.Any]>([
-    ['a struct of primitives', S.Struct({ text: S.String, n: S.Number, ok: S.Boolean })],
-    ['refinements', S.Struct({ text: S.NonEmptyString, n: S.Int.pipe(S.positive()) })],
-    [
-      'optional fields, arrays, tuples and records',
-      S.Struct({
-        a: S.optional(S.String),
-        list: S.Array(S.Struct({ x: S.Literal('x') })),
-        pair: S.Tuple(S.String, S.Number),
-        rest: S.Tuple([S.String], S.Number),
-        record: S.Record({ key: S.String, value: S.Number }),
-      }),
-    ],
-    ['unions and literals', S.Union(S.Literal('a'), S.Struct({ kind: S.Literal('b') }), S.Null)],
-    ['unknown and any', S.Struct({ u: S.Unknown, a: S.Any })],
-    ['template literals and enums', S.Struct({ t: S.TemplateLiteral('id-', S.Number) })],
-  ])('false for %s: decoding gives back its input', (_label, schema) => {
-    expect(isTransformingSchema(schema)).toBe(false);
-  });
+describe('storedPayloadOf: a payload encoded with its schema, as frozen JSON', () => {
+  const stored = (schema: S.Constraint, value: unknown) =>
+    Result.getOrThrow(storedPayloadOf(schema, value));
+  const refused = (schema: S.Constraint, value: unknown) => {
+    const result = storedPayloadOf(schema, value);
+    if (Result.isSuccess(result)) throw new Error('storedPayloadOf accepted the payload');
+    return result.failure;
+  };
 
-  class Point extends S.Class<Point>('Point')({ x: S.Number }) {}
+  test('a transforming schema encodes; the copy is frozen', () => {
+    const Payload = S.Struct({ n: S.NumberFromString, at: S.Date, tag: S.optional(S.String) });
 
-  test.each<[string, S.Schema.Any]>([
-    ['NumberFromString', S.NumberFromString],
-    ['Date (from a string)', S.Struct({ at: S.Date })],
-    ['a nested transformation', S.Struct({ list: S.Array(S.Struct({ n: S.NumberFromString })) })],
-    ['a transformation in a tuple rest', S.Tuple([S.String], S.NumberFromString)],
-    ['a transformation in a tuple element', S.Tuple(S.NumberFromString)],
-    ['a transformation in a record', S.Record({ key: S.String, value: S.NumberFromString })],
-    ['a transformation in a union', S.Union(S.String, S.NumberFromString)],
-    ['an Option', S.Option(S.String)],
-    ['a class', Point],
-    ['a declaration (DateFromSelf)', S.DateFromSelf],
-    ['a refined transformation', S.NumberFromString.pipe(S.positive())],
-    ['a default value', S.Struct({ n: S.optionalWith(S.Number, { default: () => 0 }) })],
-    ['a renamed key', S.Struct({ n: S.propertySignature(S.Number).pipe(S.fromKey('N')) })],
-  ])('true for %s', (_label, schema) => {
-    expect(isTransformingSchema(schema)).toBe(true);
-  });
+    const encoded = stored(Payload, { n: 42, at: new Date('2026-01-02T03:04:05.000Z') });
 
-  test('recursive schemas: a transformation behind a suspend is found, a cycle ends the walk', () => {
-    type Tree = { readonly value: string; readonly children: ReadonlyArray<Tree> };
-    const Tree: S.Schema<Tree> = S.Struct({
-      value: S.String,
-      children: S.Array(S.suspend(() => Tree)),
-    });
-    interface Counted {
-      readonly n: number;
-      readonly next: Counted | null;
-    }
-    interface CountedEncoded {
-      readonly n: string;
-      readonly next: CountedEncoded | null;
-    }
-    const Counted: S.Schema<Counted, CountedEncoded> = S.Struct({
-      n: S.NumberFromString,
-      next: S.NullOr(S.suspend(() => Counted)),
-    });
-    // The transformation after the recursion: found once the suspension was walked.
-    interface Deep {
-      readonly next: Deep | null;
-      readonly n: number;
-    }
-    interface DeepEncoded {
-      readonly next: DeepEncoded | null;
-      readonly n: string;
-    }
-    const Deep: S.Schema<Deep, DeepEncoded> = S.Struct({
-      next: S.NullOr(S.suspend(() => Deep)),
-      n: S.NumberFromString,
-    });
-
-    // The only transformation is behind the suspension.
-    const Wrapped = S.Struct({ inner: S.suspend(() => Counted) });
-
-    expect(isTransformingSchema(Tree)).toBe(false);
-    expect(isTransformingSchema(Counted)).toBe(true);
-    expect(isTransformingSchema(Deep)).toBe(true);
-    expect(isTransformingSchema(Wrapped)).toBe(true);
-  });
-});
-
-describe('encodePayload / decodeStoredPayload', () => {
-  const Payload = S.Struct({ n: S.NumberFromString, at: S.Date, tag: S.optional(S.String) });
-
-  test('a transforming schema encodes and decodes; the round trip gives the value back', () => {
-    const value = { n: 42, at: new Date('2026-01-02T03:04:05.000Z') };
-
-    const encoded = Either.getOrThrow(encodePayload(Payload, value));
     expect(encoded).toEqual({ n: '42', at: '2026-01-02T03:04:05.000Z' });
-    const decoded = Either.getOrThrow(decodeStoredPayload(Payload, toStoredJson(encoded)));
-    expect(decoded).toEqual(value);
-    expect((decoded as typeof value).at).toBeInstanceOf(Date);
+    expect(deepFrozen(encoded)).toBe(true);
   });
 
-  test('a schema that does not transform: encoding is the value itself, decoding validates only', () => {
-    const Plain = S.Struct({ text: S.String });
-    const value = { text: 'hi' };
-    const stored = toStoredJson(value);
+  test('a schema that does not transform: the JSON copy of the value itself', () => {
+    const Plain = S.Struct({ text: S.String, any: S.Unknown });
+    const frozen = toStoredJson({ text: 'hi', any: 1 });
 
-    expect(Either.getOrThrow(encodePayload(Plain, value))).toBe(value);
-    // The stored (frozen) object itself, not a decoded copy.
-    expect(Either.getOrThrow(decodeStoredPayload(Plain, stored))).toBe(stored);
-  });
-
-  test('a schema that does not transform: fields it does not know are stripped (a copy)', () => {
-    const Plain = S.Struct({ text: S.String, nested: S.Struct({ n: S.Number }) });
-    const stored = toStoredJson({ text: 'hi', removed: 1, nested: { n: 1, old: true } });
-
-    const decoded = Either.getOrThrow(decodeStoredPayload(Plain, stored));
-
-    expect(decoded).toEqual({ text: 'hi', nested: { n: 1 } });
-    expect(Object.keys(decoded as object)).toEqual(['text', 'nested']);
-    expect(decoded).not.toBe(stored);
-  });
-
-  test('decoding is deterministic: the same stored payload always gives an equal value', () => {
-    const stored = toStoredJson({ n: '7', at: '2026-01-01T00:00:00.000Z' });
-
-    const first = Either.getOrThrow(decodeStoredPayload(Payload, stored));
-    const second = Either.getOrThrow(
-      decodeStoredPayload(Payload, JSON.parse(JSON.stringify(stored))),
-    );
-    expect(second).toEqual(first);
-  });
-
-  test('a stored payload the schema rejects is a Left with the ParseError, both kinds of schema', () => {
-    const Plain = S.Struct({ text: S.String });
-
-    const transformed = decodeStoredPayload(Payload, { n: 'not a number', at: 'x' });
-    const plain = decodeStoredPayload(Plain, { text: 1 });
-
-    expect(Either.isLeft(transformed) && transformed.left._tag).toBe('ParseError');
-    expect(Either.isLeft(plain) && plain.left.message).toContain('text');
-  });
-
-  test('a value the schema cannot encode is a Left', () => {
-    const encoded = encodePayload(Payload, { n: 'already a string', at: 'not a Date' });
-
-    expect(Either.isLeft(encoded)).toBe(true);
-  });
-
-  test('an Option and a class round-trip through their JSON form', () => {
-    class Point extends S.Class<Point>('Point')({ x: S.Number }) {}
-    const Shape = S.Struct({ label: S.Option(S.String), point: Point });
-    const value = { label: Option.some('a'), point: new Point({ x: 1 }) };
-
-    const stored = toStoredJson(Either.getOrThrow(encodePayload(Shape, value)));
-    const decoded = Either.getOrThrow(
-      decodeStoredPayload(Shape, JSON.parse(JSON.stringify(stored))),
-    ) as typeof value;
-
-    expect(stored).toEqual({ label: { _tag: 'Some', value: 'a' }, point: { x: 1 } });
-    expect(Option.getOrThrow(decoded.label)).toBe('a');
-    expect(decoded.point).toBeInstanceOf(Point);
-    expect(decoded.point.x).toBe(1);
-  });
-});
-
-describe('decodeWirePayload: data from outside, which arrives in its encoded form', () => {
-  const Strings = S.Struct({ b64: S.StringFromBase64, uri: S.StringFromUriComponent });
-  const Numbers = S.Struct({ n: S.NumberFromString });
-
-  test('is decoded first, also when it would pass as a value of the type (string codecs)', () => {
-    expect(Either.getOrThrow(decodeWirePayload(Strings, { b64: 'aGk=', uri: 'a%20b' }))).toEqual({
-      b64: 'hi',
-      uri: 'a b',
+    expect(stored(Plain, { text: 'hi', any: { at: new Date(0), gone: undefined } })).toEqual({
+      text: 'hi',
+      any: { at: '1970-01-01T00:00:00.000Z' },
     });
+    // Frozen JSON already: no second copy.
+    expect(stored(Plain, frozen)).toBe(frozen);
   });
 
-  test('one that does not decode but is a value of the type is taken (without unknown fields)', () => {
-    expect(Either.getOrThrow(decodeWirePayload(Numbers, { n: 5, extra: true }))).toEqual({ n: 5 });
-  });
+  test('NaN and Infinity have a JSON form as text; next to text in a union they have none', () => {
+    const Measured = S.Struct({ n: S.Number, list: S.Array(S.Number) });
 
-  test('a string that is not base64 cannot be wire data: it is taken as the decoded value', () => {
-    expect(Either.getOrThrow(decodeWirePayload(Strings, { b64: '%%%', uri: 'a' }))).toEqual({
-      b64: '%%%',
-      uri: 'a',
+    expect(stored(Measured, { n: Number.NaN, list: [1, Number.NEGATIVE_INFINITY] })).toEqual({
+      n: 'NaN',
+      list: [1, '-Infinity'],
     });
-  });
-
-  test('neither: a Left with the decode error', () => {
-    const result = decodeWirePayload(Numbers, { n: 'five' });
-
-    expect(Either.isLeft(result) && result.left._tag).toBe('ParseError');
-    expect(Either.isLeft(decodeWirePayload(Strings, { b64: 42, uri: 'a' }))).toBe(true);
-  });
-});
-
-describe('unstorableIn: where a schema encodes to something JSON cannot hold', () => {
-  test.each<[string, S.Schema.Any]>([
-    ['plain data', S.Struct({ a: S.String, list: S.Array(S.Number), n: S.NullOr(S.Literal(1)) })],
-    ['transformations that encode to JSON', S.Struct({ at: S.Date, o: S.Option(S.String) })],
-    [
-      'a class (encoded as its fields)',
-      S.Struct({ p: S.Class<{ x: number }>('P')({ x: S.Number }) }),
-    ],
-    ['unknown and any (anything may be in them)', S.Struct({ u: S.Unknown, a: S.Any })],
-    [
-      'Redacted (its own check: redactedIn, an error for durable events)',
-      S.Struct({ r: S.RedactedFromSelf(S.String) }),
-    ],
-  ])('nothing for %s', (_label, schema) => {
-    expect(unstorableIn(schema)).toBeUndefined();
-  });
-
-  type Tree = { readonly at: Date; readonly children: ReadonlyArray<Tree> };
-  const Tree: S.Schema<Tree> = S.Struct({
-    at: S.DateFromSelf,
-    children: S.Array(S.suspend(() => Tree)),
-  });
-  type Plain = { readonly children: ReadonlyArray<Plain> };
-  const Plain: S.Schema<Plain> = S.Struct({ children: S.Array(S.suspend(() => Plain)) });
-
-  test.each<[string, S.Schema.Any, { path: string; what: string }]>([
-    ['a declaration', S.Struct({ at: S.DateFromSelf }), { path: 'at', what: 'DateFromSelf' }],
-    ['instanceOf', S.Struct({ m: S.instanceOf(Map) }), { path: 'm', what: 'Map' }],
-    [
-      'a declaration with type parameters',
-      S.Struct({ o: S.OptionFromSelf(S.String) }),
-      { path: 'o', what: 'Option<string>' },
-    ],
-    ['a bigint', S.Struct({ n: S.BigIntFromSelf }), { path: 'n', what: 'bigint' }],
-    ['a bigint literal', S.Struct({ n: S.Literal(1n) }), { path: 'n', what: 'bigint' }],
-    ['a symbol', S.Struct({ s: S.SymbolFromSelf }), { path: 's', what: 'symbol' }],
-    [
-      'a unique symbol',
-      S.Struct({ s: S.UniqueSymbolFromSelf(Symbol.for('x')) }),
-      { path: 's', what: 'symbol' },
-    ],
-    [
-      'a refinement of one',
-      S.Struct({ at: S.DateFromSelf.pipe(S.validDate()) }),
-      { path: 'at', what: 'DateFromSelf' },
-    ],
-    ['a tuple element', S.Tuple(S.String, S.DateFromSelf), { path: '[1]', what: 'DateFromSelf' }],
-    [
-      'array items',
-      S.Struct({ list: S.Array(S.DateFromSelf) }),
-      { path: 'list[*]', what: 'DateFromSelf' },
-    ],
-    [
-      'record values',
-      S.Record({ key: S.String, value: S.DateFromSelf }),
-      { path: '[*]', what: 'DateFromSelf' },
-    ],
-    ['a union member', S.Union(S.String, S.DateFromSelf), { path: '', what: 'DateFromSelf' }],
-    ['behind a suspension', Tree, { path: 'at', what: 'DateFromSelf' }],
-    [
-      'a transformation from one',
-      S.transform(S.DateFromSelf, S.String, {
-        strict: true,
-        decode: String,
-        encode: (s) => new Date(s),
-      }),
-      { path: '', what: 'DateFromSelf' },
-    ],
-  ])('finds %s', (_label, schema, found) => {
-    expect(unstorableIn(schema)).toEqual(found);
-  });
-
-  test('a recursive schema without one is walked once and ends', () => {
-    expect(unstorableIn(Plain)).toBeUndefined();
-  });
-});
-
-describe('redactedIn: where a schema holds S.Redacted', () => {
-  class Login extends S.Class<Login>('Login')({ password: S.Redacted(S.String) }) {}
-  type Tree = { readonly children: ReadonlyArray<Tree>; readonly key?: Redacted.Redacted<string> };
-  const Tree: S.Schema<Tree, unknown> = S.Struct({
-    children: S.Array(S.suspend((): S.Schema<Tree, unknown> => Tree)),
-    key: S.optional(S.Redacted(S.String)),
-  }) as never;
-  type Plain = { readonly children: ReadonlyArray<Plain> };
-  const Plain: S.Schema<Plain> = S.Struct({ children: S.Array(S.suspend(() => Plain)) });
-
-  test.each<[string, S.Schema.Any, string]>([
-    ['the payload itself', S.Redacted(S.String), ''],
-    ['RedactedFromSelf', S.Struct({ key: S.RedactedFromSelf(S.String) }), 'key'],
-    [
-      'a nested field',
-      S.Struct({ creds: S.Struct({ password: S.Redacted(S.String) }) }),
-      'creds.password',
-    ],
-    ['an optional field', S.Struct({ token: S.optional(S.Redacted(S.String)) }), 'token'],
-    ['a union member', S.Struct({ key: S.Union(S.Null, S.Redacted(S.String)) }), 'key'],
-    ['array items', S.Struct({ keys: S.Array(S.Redacted(S.Number)) }), 'keys[*]'],
-    ['a tuple element', S.Tuple(S.String, S.Redacted(S.String)), '[1]'],
-    ['record values', S.Record({ key: S.String, value: S.Redacted(S.String) }), '[*]'],
-    [
-      'a refinement of one',
-      S.Struct({ pin: S.Redacted(S.String).pipe(S.filter(() => true)) }),
-      'pin',
-    ],
-    ['behind a suspension', S.Struct({ inner: S.suspend(() => S.Redacted(S.String)) }), 'inner'],
-    // Depth first: the first place found, here inside the first child.
-    ['a recursive schema', Tree, 'children[*].key'],
-    ['a class field', S.Struct({ login: Login }), 'login.password'],
-    ['an Option', S.Struct({ key: S.Option(S.Redacted(S.String)) }), 'key.value'],
-    [
-      'a declaration parameter',
-      S.Struct({ key: S.OptionFromSelf(S.RedactedFromSelf(S.String)) }),
-      'key',
-    ],
-    [
-      'the decoded side of a transformation only',
-      S.transform(S.String, S.Struct({ key: S.RedactedFromSelf(S.String) }), {
-        strict: true,
-        decode: (key) => ({ key: Redacted.make(key) }),
-        encode: ({ key }) => Redacted.value(key),
-      }),
-      'key',
-    ],
-  ])('finds %s', (_label, schema, path) => {
-    expect(redactedIn(schema)).toEqual({ path });
-  });
-
-  test.each<[string, S.Schema.Any]>([
-    ['plain data', S.Struct({ a: S.String, list: S.Array(S.Number) })],
-    [
-      'transformations and declarations',
-      S.Struct({ at: S.Date, raw: S.DateFromSelf, o: S.Option(S.String) }),
-    ],
-    ['unknown (whatever it holds at runtime)', S.Struct({ u: S.Unknown })],
-    ['a recursive schema without it', Plain],
-  ])('nothing in %s', (_label, schema) => {
-    expect(redactedIn(schema)).toBeUndefined();
-  });
-});
-
-describe('encodeForWire: as encodePayload, with Redacted values sent as "<redacted>"', () => {
-  class Login extends S.Class<Login>('Login')({
-    password: S.Redacted(S.String),
-    n: S.NumberFromString,
-  }) {}
-  const secret = Redacted.make('hunter2');
-  const wire = (schema: S.Schema.Any, value: unknown) =>
-    Either.getOrThrow(encodeForWire(schema, value));
-
-  test('a schema without Redacted is encoded as it is: wireSchemaOf is the schema itself', () => {
-    const Measured = S.Struct({ n: S.NumberFromString });
-
-    expect(wireSchemaOf(Measured)).toBe(Measured);
-    expect(wire(Measured, { n: 2 })).toEqual({ n: '2' });
-  });
-
-  test.each<[string, S.Schema.Any, unknown, unknown]>([
-    ['the payload itself', S.Redacted(S.String), secret, '<redacted>'],
-    [
-      'next to other encoded fields',
-      S.Struct({ key: S.Redacted(S.String), n: S.NumberFromString }),
-      { key: secret, n: 5 },
-      { key: '<redacted>', n: '5' },
-    ],
-    [
-      'RedactedFromSelf',
-      S.Struct({ key: S.RedactedFromSelf(S.String) }),
-      { key: secret },
-      { key: '<redacted>' },
-    ],
-    ['a Redacted number', S.Redacted(S.NumberFromString), Redacted.make(4), '<redacted>'],
-    [
-      'an optional field',
-      S.Struct({ key: S.optional(S.Redacted(S.String)) }),
-      { key: secret },
-      { key: '<redacted>' },
-    ],
-    [
-      'a default',
-      S.Struct({ key: S.optionalWith(S.Redacted(S.String), { default: () => secret }) }),
-      { key: secret },
-      { key: '<redacted>' },
-    ],
-    [
-      'a union member',
-      S.Struct({ key: S.Union(S.Number, S.Redacted(S.String)) }),
-      { key: secret },
-      { key: '<redacted>' },
-    ],
-    ['array items', S.Array(S.Redacted(S.String)), [secret], ['<redacted>']],
-    [
-      'a tuple element',
-      S.Tuple(S.String, S.Redacted(S.String)),
-      ['a', secret],
-      ['a', '<redacted>'],
-    ],
-    [
-      'record values',
-      S.Record({ key: S.String, value: S.Redacted(S.String) }),
-      { a: secret },
-      { a: '<redacted>' },
-    ],
-    ['a refinement', S.Redacted(S.String).pipe(S.filter(() => true)), secret, '<redacted>'],
-    ['a class', Login, new Login({ password: secret, n: 3 }), { password: '<redacted>', n: '3' }],
-    [
-      'an Option',
-      S.Struct({ key: S.Option(S.Redacted(S.String)) }),
-      { key: Option.some(secret) },
-      { key: { _tag: 'Some', value: '<redacted>' } },
-    ],
-    [
-      'a declaration parameter',
-      S.OptionFromSelf(S.RedactedFromSelf(S.String)),
-      Option.some(secret),
-      Option.some('<redacted>'),
-    ],
-    [
-      'behind a suspension',
-      S.Struct({ inner: S.suspend(() => S.Redacted(S.String)) }),
-      { inner: secret },
-      { inner: '<redacted>' },
-    ],
-    [
-      'a transformation with it on its decoded side only: all of the value',
-      S.transform(S.String, S.Struct({ key: S.RedactedFromSelf(S.String) }), {
-        strict: true,
-        decode: (key) => ({ key: Redacted.make(key) }),
-        encode: ({ key }) => Redacted.value(key),
-      }),
-      { key: secret },
-      '<redacted>',
-    ],
-  ])('%s', (_label, schema, value, sent) => {
-    expect(wire(schema, value)).toEqual(sent);
-    expect(JSON.stringify(wire(schema, value))).not.toContain('hunter2');
-  });
-
-  test('a recursive schema is rebuilt once and encodes at every depth', () => {
-    type Node = { readonly key: Redacted.Redacted<string>; readonly next: Node | null };
-    const Node: S.Schema<Node, unknown> = S.Struct({
-      key: S.Redacted(S.String),
-      next: S.NullOr(S.suspend((): S.Schema<Node, unknown> => Node)),
-    }) as never;
-
-    expect(wire(Node, { key: secret, next: { key: secret, next: null } })).toEqual({
-      key: '<redacted>',
-      next: { key: '<redacted>', next: null },
-    });
-    expect(wireSchemaOf(Node)).toBe(wireSchemaOf(Node));
-  });
-
-  test('the wire schema only encodes: "<redacted>" never decodes back into a secret', () => {
-    const Key = S.Struct({ key: S.Redacted(S.String) });
-
     expect(
-      Either.isLeft(S.decodeUnknownEither(wireSchemaOf(Key) as typeof Key)({ key: '<redacted>' })),
-    ).toBe(true);
+      refused(S.Struct({ n: S.Union([S.String, S.Number]) }), { n: Number.NaN }),
+    ).toMatchObject({ _tag: 'NotJsonCompatibleError', path: 'n', what: 'NaN' });
+    expect(refused(S.Struct({ n: S.Unknown }), { n: Number.NaN })).toMatchObject({
+      _tag: 'NotJsonCompatibleError',
+      path: 'n',
+      what: 'NaN',
+    });
+  });
+
+  test('a value the schema cannot encode fails with its SchemaError', () => {
+    const Payload = S.Struct({ n: S.NumberFromString, at: S.Date });
+
+    expect(refused(Payload, { n: 'already a string', at: 'not a Date' })._tag).toBe('SchemaError');
+  });
+
+  test('what JSON cannot hold is named with its path, never its value', () => {
+    const cases: Array<[S.Constraint, unknown, string, string]> = [
+      [S.Struct({ at: S.instanceOf(Date) }), { at: new Date(0) }, 'at', 'a Date'],
+      [S.Struct({ s: S.Symbol }), { s: Symbol('secret') }, 's', 'a symbol'],
+      [S.Struct({ any: S.Unknown }), { any: { big: 1n } }, 'any.big', 'a bigint'],
+      // Also next to parts that do need the codec.
+      [
+        S.Struct({ at: S.Date, any: S.Array(S.Any) }),
+        { at: new Date(0), any: [new Map()] },
+        'any[0]',
+        'a Map',
+      ],
+    ];
+    for (const [schema, value, path, what] of cases) {
+      const error = refused(schema, value);
+      expect(error).toBeInstanceOf(NotJsonCompatibleError);
+      expect(error).toMatchObject({ path, what });
+      expect(error.message).not.toContain('secret');
+    }
+  });
+
+  test('a Redacted value is never written: the store must not hold the secret', () => {
+    const error = refused(S.Struct({ key: S.Redacted(S.String) }), {
+      key: Redacted.make('hunter2'),
+    });
+
+    expect(error._tag).toBe('SchemaError');
+    expect(error.message).not.toContain('hunter2');
+  });
+});
+
+describe('wirePayloadOf: what is streamed of a payload that is not stored', () => {
+  const secret = Redacted.make('hunter2');
+
+  test('its JSON form', () => {
+    expect(
+      wirePayloadOf(S.Struct({ n: S.NumberFromString, at: S.Date }), { n: 2, at: new Date(0) }),
+    ).toEqual({ n: '2', at: '1970-01-01T00:00:00.000Z' });
+  });
+
+  test('a payload without a JSON form is sent as it is, when it holds no secret', () => {
+    const value = { at: new Map() };
+
+    expect(wirePayloadOf(S.Struct({ at: S.instanceOf(Map) }), value)).toBe(value);
+    expect(wirePayloadOf(S.Struct({ n: S.NumberFromString }), 'other')).toBe('other');
+  });
+
+  test('a Redacted value is "<redacted>", the rest of the payload encoded', () => {
+    expect(
+      wirePayloadOf(S.Struct({ key: S.Redacted(S.String), n: S.NumberFromString }), {
+        key: secret,
+        n: 1,
+      }),
+    ).toEqual({ key: '<redacted>', n: '1' });
+  });
+
+  test('fails closed: a payload its schema cannot encode may be the secret itself, in clear', () => {
+    const Keyed = S.Struct({ key: S.Redacted(S.String) });
+    const Both = S.Struct({ key: S.Redacted(S.String), any: S.Unknown });
+
+    expect(wirePayloadOf(Keyed, { key: 'hunter2' })).toBe('<redacted>');
+    expect(wirePayloadOf(Keyed, 'hunter2')).toBe('<redacted>');
+    expect(wirePayloadOf(Both, { key: secret, any: new Map([['a', 'hunter2']]) })).toBe(
+      '<redacted>',
+    );
   });
 });
 
@@ -811,16 +471,18 @@ describe('exports', () => {
         'toStoredJson',
         'storedJsonOf',
         'storedFormOf',
+        'storedPayloadOf',
         'NotJsonCompatibleError',
-        'isTransformingSchema',
-        'encodePayload',
-        'decodeStoredPayload',
-        'decodeWirePayload',
+        'jsonCodecOf',
+        'wireCodecOf',
+        'decodeJson',
+        'decodeWire',
+        'decodeGiven',
+        'describedJson',
         'unstorableIn',
         'redactedIn',
-        'encodeForWire',
-        'wireSchemaOf',
         'wirePayloadOf',
+        'schemaText',
         'isMadeEvent',
         'preparePublish',
         'wireEnvelope',
