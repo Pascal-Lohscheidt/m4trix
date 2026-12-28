@@ -1,135 +1,107 @@
 ---
-title: "Streaming: SSE/WebSocket, Backpressure, Chunking"
+title: "Streaming to a Browser"
+description: "Stream an answer while it is written: transient events, reading the stream with fetch or EventSource, reconnects and a stop button."
+sidebarTitle: "Streaming to a Browser"
 ---
 
-## SSE (Server-Sent Events)
+An agent emits events, a channel streams them to the client as [server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events). This guide shows the text of an answer while it is written, and what happens when the client goes away.
 
-m4trix uses **SSE** for streaming agent responses to HTTP clients. When agents emit events to a channel with `proxy.sse()`, those events are streamed as SSE.
+For a chat with a model you do not have to build this: the [loop agent](loop-agent.md) streams its text, its tool calls and its errors, and `applyChatEvent` turns them into messages to show.
 
-### How It Works
+## Emit pieces
 
-1. Client sends a POST with a JSON payload.
-2. `expose()` publishes a start event to the main channel.
-3. Agents run and emit events to the client channel.
-4. Events are streamed as SSE to the response.
-5. When the run ends (terminal event from `endsOn`, `complete()`, an agent failure, a timeout, a [stop request](#stop-button)), the last event is `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled`, and the response closes. See [Run Lifecycle](../api-reference/io-adapters.md#run-lifecycle).
+Two events: `token` for each piece, and `answer` with all of the text. `token` is [transient](../api-reference/agent-network-event.md#transient-events): it goes to the screen and is never stored.
 
-### Response Format
+<Snippet file="guides/streaming/route.ts" region="events" title="events.ts" />
+
+<Snippet file="guides/streaming/route.ts" region="agent" title="network.ts" />
+
+- **Always emit the whole answer too.** A client that was away for a moment has missed some tokens. `answer` makes up for it, and only `answer` is in the history of the conversation.
+- **`endsOn(Answer)`** ends the run, and with it the response. Without it the client waits until the run has been [idle](error-handling-observability.md#timeouts) for 60 seconds.
+- **`signal`** ends the call of the model when the run is stopped.
+
+The route:
+
+<Snippet file="guides/streaming/route.ts" region="route" title="app/api/chat/route.ts" />
+
+This is a route of [Next.js](nextjs.md); [Express](express.md) works the same way.
+
+## What the client gets
 
 ```text
-event: agent-response
-data: {"name":"agent-response","meta":{"runId":"..."},"payload":{"text":"Hello"}}
+id: 1f0c…/8d2a…/4f0c…
 
-event: agent-response
-data: {"name":"agent-response","meta":{"runId":"..."},"payload":{"text":" World"}}
+event: token
+data: {"name":"token","meta":{"runId":"8d2a…","contextId":"1f0c…",…},"payload":{"text":"The "}}
+
+id: 1f0c…/8d2a…/9a2e…
+event: answer
+data: {"name":"answer","meta":{…},"payload":{"text":"The Ebro."}}
+
+id: 1f0c…/8d2a…/b7e1…
+event: m4trix:run.completed
+data: {"name":"m4trix:run.completed","meta":{…},"payload":{"reason":"terminal-event","event":"answer"}}
 ```
 
-Payloads are sent encoded with their event's schema, as the store keeps them, so a resumed stream replays exactly what the live one sent: a `Date` (`S.Date`) arrives as an ISO string, `S.NumberFromString` as a string. Decode with the same schema on the client when you need the typed values (see [Wire format](../api-reference/io-adapters.md#wire-format)).
+- **Every frame has the name of its event,** and `data` is the whole event with `name`, `meta` and `payload`.
+- **The last event says how the run ended:** `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled`. Then the response closes. See [Run lifecycle](../api-reference/io-adapters.md#run-lifecycle).
+- **Payloads are JSON.** A `Date` arrives as an ISO string. Decode the event with its definition when you need the value: `Answer.decode(event)`. See [Wire format](../api-reference/io-adapters.md#wire-format).
 
-### Consuming in the Browser
+## Read it with fetch
+
+<Snippet file="guides/streaming/client.ts" region="fetch" title="ask.ts" />
+
+**Send `content-type: application/json`.** Without it the body is not read, and the answer is a 400 that says the fields of your event are missing.
+
+An error of the run is not an error of the request: the response is a 200, and its last event is `m4trix:run.failed`. Show the user something then.
+
+## Read it with EventSource
+
+`EventSource` connects again by itself when the connection drops. It can only send a GET, so the payload goes into the address, where logs and proxies see it:
+
+<Snippet file="guides/streaming/client.ts" region="event-source" title="ask.ts" />
+
+- **Add a listener for each event name.** `onmessage` only gets frames without a name, and here every frame has one.
+- **Close it when the run is over.** `EventSource` takes a closed response for a lost connection and connects again.
+
+## When the connection drops
+
+The run goes on for 30 seconds, so that a phone in a tunnel finds its answer still being written. Whoever comes back in time and says which event was the last gets what is missing, and then the rest live. `EventSource` does that by itself. With `fetch`, keep the last `id:` you read and send it as the header `Last-Event-ID`. See [Resuming a stream](../api-reference/io-adapters.md#resuming-a-stream-last-event-id).
+
+When nobody comes back, the run is cancelled, and `signal` aborts in its agents. Change the time with `reconnectWindow`:
 
 ```ts
-const eventSource = new EventSource('/api/chat?payload=' + encodeURIComponent(JSON.stringify({ query: 'Hi' })));
-eventSource.addEventListener('agent-response', (e) => {
-  const data = JSON.parse(e.data);
-  console.log(data.payload.text);
-});
-// EventSource reconnects when a response ends: close it once the run is over.
-eventSource.addEventListener('m4trix:run.completed', () => eventSource.close());
-eventSource.addEventListener('m4trix:run.failed', () => eventSource.close());
-eventSource.addEventListener('m4trix:run.cancelled', () => eventSource.close());
+registerSSEStream({ channel: 'client', triggerEvents: [Question], reconnectWindow: '2 minutes' });
 ```
 
-Or use `fetch` with `ReadableStream` for POST:
-
-```ts
-const res = await fetch('/api/chat', {
-  method: 'POST',
-  body: JSON.stringify({ query: 'Hi' }),
-});
-const reader = res.body!.getReader();
-// ... read chunks until `done`: the server closes the response when the run ends
-```
-
-## WebSocket
-
-m4trix focuses on **SSE** (request → stream response). For bidirectional WebSocket, you would need to adapt the event plane or use a separate WebSocket layer. The `useSocketConversation` hook in `@m4trix/react` can work with WebSocket backends when your server exposes a compatible protocol.
-
-## Disconnects
-
-When the client goes away, the run does not stop at once: a phone in a tunnel or a reloaded page should find its answer still being written. The run goes on for `reconnectWindow` (30 seconds by default), and a client that reconnects in time [resumes](../api-reference/io-adapters.md#resuming-a-stream-last-event-id) it. When nobody comes back, the run is cancelled: agents' `signal` aborts, later emits are dropped, and `m4trix:run.cancelled` is recorded for tracers and the store.
-
-```ts
-registerSSEStream({ channel: 'client', triggerEvents: [ChatRequest], reconnectWindow: '2 minutes' });
-```
-
-`reconnectWindow: 0` cancels a run as soon as its stream closes; a dropped connection then loses the answer.
+With `reconnectWindow: 0` a run ends as soon as its stream closes, and a dropped connection loses the answer.
 
 ## Stop button
 
-So aborting the request in the browser does not stop the agents: to the server it looks like a dropped connection, and the run (with its model calls) goes on for the `reconnectWindow`. Send a stop request instead. `cancelHandler()` answers it:
+Aborting the request in the browser does not stop the agents: to the server it looks like a dropped connection, and the run goes on for the `reconnectWindow`. Send a request to stop it instead. `cancelHandler()`, the `DELETE` in the route above, answers it.
 
-```ts
-// app/api/chat/route.ts
-const endpoint = NextEndpoint.from(api);
+Every event names its run in `meta.runId`. Keep it while you read the stream:
 
-export const POST = endpoint.handler();
-export const DELETE = endpoint.cancelHandler(); // DELETE /api/chat?runId=...
-```
+<Snippet file="guides/streaming/client.ts" region="stop" title="ask.ts" />
 
-With Express, that is `app.delete('/api/chat', ExpressEndpoint.from(api).cancelHandler())`.
-
-In the browser, every event names its run in `meta.runId`. Remember it while reading the stream:
-
-```ts
-let runId: string | undefined;
-
-async function send(query: string) {
-  runId = undefined; // the previous message's run is over
-  // ... POST the message, call onEvent() with each event ...
-}
-
-function onEvent(event: { name: string; meta: { runId: string }; payload: unknown }) {
-  runId = event.meta.runId;
-  // ... render ...
-}
-
-async function stop() {
-  if (!runId) return;
-  await fetch(`/api/chat?runId=${encodeURIComponent(runId)}`, { method: 'DELETE' });
-}
-```
-
-Keep reading after `stop()`: the stream (and any resumed one) ends with `m4trix:run.cancelled`, `reason: 'requested'`. The agents' `signal` aborts at once, so pass it on to `fetch` and to model calls, or they run to their end unseen.
+Go on reading after `stop()`: the stream ends with `m4trix:run.cancelled` and the reason `requested`.
 
 | Answer | When |
 |--------|------|
 | 200 `{ "cancelled": true }` | This request stopped the run |
-| 404 `{ "error": "run_not_found" }` | No such run is going on here: unknown, not started yet, already over, or another user's (never told apart) |
-| 400 | The request names no run, or two different ones (body and query) |
-| 401 / 403 | The `auth` of `registerSSEStream()` denied it, as it would deny a stream |
+| 404 `{ "error": "run_not_found" }` | No such run is going on here: it is unknown, not started yet, over, or it belongs to somebody else |
+| 400 | The request names no run, or two different ones in body and query |
+| 401, 403 | `auth` refused it, as it would refuse a stream |
 
-- **Who may stop a run.** `auth` runs for the stop request too, and only the principal a run belongs to can stop it. Without a principal, anyone `auth` lets in can stop any run whose id they know: return one (see [Auth + Multi-Tenant](auth-multitenant.md)), or decide by `req.runId`, the run the request would stop.
-- **Stopping before the first event.** Let the client choose the run id: send it with the request, map it with `requestToRunId` (`NextEndpoint.from(api, { requestToRunId })`), and use the same id to stop. A stop request that overtakes the start of its run gets a 404: send it again while the stream is open.
-- **One process.** A run is found where it is running, on the same `api` object. In Next.js, export both handlers from one route file, as above: two route files may each load their own copy of a module. With several servers, send the stop request to the one that runs the run (see [Scaling out](deployment.md#scaling-out)).
-- **From your own server code,** call `await api.cancel(runId, { principal: { id: user.id } })`. It resolves `true` when it stopped the run. You vouch for the principal: take it from your session, never from the request.
+- **Who may stop a run.** `auth` is asked for this request too, and only the principal a run belongs to can stop it. Without a principal, everybody whom `auth` lets in can stop any run whose id they know. So return one, see [Auth and tenants](auth-multitenant.md).
+- **Before the first event** the client does not know the id. Let it choose the id then: send it along, read it with `FetchEndpoint.from(api, { requestToRunId })`, and stop with the same one. It has to be a new one for every request. A request to stop that overtakes the start of the run gets a 404; send it again.
+- **One process.** A run is found where it is going on. With several servers, send the request to the right one, see [Scaling out](deployment.md#scaling-out).
+- **From your own code** on the server: `await api.cancel(runId, { principal: { id: user.id } })`. It resolves `true` when it stopped the run.
 
-## Backpressure
+## Slow clients
 
-The SSE proxy respects backpressure: if the client is slow to consume, the underlying stream will backpressure. For LLM streams, emitting chunk-by-chunk naturally paces the flow.
+A client that reads slowly holds back the events of its own run. Other runs do not wait for it. `emit` does not wait either: the agent works on, and its events are sent in order as the client reads them.
 
-## Chunking
+## WebSockets
 
-When streaming LLM output, emit each token or logical chunk as a separate event:
-
-```ts
-for await (const chunk of stream) {
-  const content = chunk.choices[0]?.delta?.content;
-  if (content) {
-    emit({ name: 'response', payload: { text: content, isFinal: false } });
-  }
-}
-emit({ name: 'response', payload: { text: '', isFinal: true } });
-```
-
-For lower-level stream processing (rechunking, batching), use the `Pump` from `@m4trix/stream` — see [Streaming, Proxies & Adapters](../concepts/streaming-sinks-adapters.md).
+m4trix streams server-sent events only. For a WebSocket, start the run yourself and send what `run.events()` gives you, see [the running network](../api-reference/running-network.md#events). Messages from the client become `app.start(…)`, `app.reply(…)` and `app.cancel(…)`.

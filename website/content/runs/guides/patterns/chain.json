@@ -50,7 +50,7 @@
         "text": "What changed in the last release?"
       },
       "deliveredTo": ["planner"],
-      "line": 46
+      "line": 41
     },
     {
       "i": 1,
@@ -74,7 +74,7 @@
         "text": "Ran search \"What changed in the last release?\" → summarize"
       },
       "deliveredTo": [],
-      "line": 25
+      "line": 21
     },
     {
       "i": 3,

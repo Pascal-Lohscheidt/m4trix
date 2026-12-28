@@ -1,4 +1,4 @@
-import { type ChatModel, complete, type ModelMessage } from '@m4trix/core/matrix';
+import { type ChatModel, complete, type ModelMessage } from '@m4trix/core';
 
 declare const model: ChatModel;
 

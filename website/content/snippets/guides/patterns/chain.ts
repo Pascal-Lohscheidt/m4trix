@@ -1,4 +1,4 @@
-import { Agent, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core/matrix';
+import { Agent, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core';
 
 // #region events
 export const UserMessage = AgentNetworkEvent.of('user-message', S.Struct({ text: S.String }));
@@ -11,20 +11,15 @@ export const planner = Agent.of('planner')
   .listensTo([UserMessage])
   .emits([Plan])
   .logic(async ({ triggerEvent, emit }) => {
-    emit({
-      name: 'plan',
-      payload: { steps: [`search "${triggerEvent.payload.text}"`, 'summarize'] },
-    });
-  })
-  .produce({});
+    emit(Plan.make({ steps: [`search "${triggerEvent.payload.text}"`, 'summarize'] }));
+  });
 
 export const executor = Agent.of('executor')
   .listensTo([Plan])
   .emits([Answer])
   .logic(async ({ triggerEvent, emit }) => {
-    emit({ name: 'answer', payload: { text: `Ran ${triggerEvent.payload.steps.join(' → ')}` } });
-  })
-  .produce({});
+    emit(Answer.make({ text: `Ran ${triggerEvent.payload.steps.join(' → ')}` }));
+  });
 // #endregion agents
 
 // #region wiring

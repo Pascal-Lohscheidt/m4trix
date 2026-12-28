@@ -1,5 +1,5 @@
 // #region test
-import { withRetry } from '@m4trix/core/matrix';
+import { withRetry } from '@m4trix/core';
 import { scriptedModel } from '@m4trix/core/testing';
 import { expect, test } from 'vitest';
 import { assistant, Llm, Question } from './agent';
@@ -11,12 +11,12 @@ test('starts over when the model breaks off', async () => {
   ]);
   const emitted: unknown[] = [];
 
-  await assistant.invoke({
+  await assistant.produce().invoke({
     triggerEvent: Question.makeBound(
       { runId: 'run-1', contextId: 'ctx-1' },
       { text: 'Name a river in Spain.' },
     ),
-    layers: { Llm: Llm.make({ config: {}, model: withRetry(model, { delay: 0 }) }) },
+    layers: { Llm: Llm.make(withRetry(model, { delay: 0 })) },
     emit: (event) => emitted.push(event),
   });
 

@@ -1,127 +1,63 @@
 ---
 title: "Next.js"
+description: "Stream an agent network from a Next.js route, show the answer in a client component, and keep conversations apart by user."
 ---
 
-Use the `NextEndpoint` adapter to expose your agent network as a Next.js App Router API route.
+`FetchEndpoint` makes a route handler of a network: a function from `Request` to `Response`, as the App Router of Next.js takes it. Three files give you a page that asks an agent and shows its answer.
 
-## Setup
+For a chat with a model and tools, start with the [loop agent](loop-agent.md) instead. Its route looks the same, and it brings what the page needs to show the messages.
 
-1. Install m4trix:
+## Install
 
 ```bash
-pnpm add @m4trix/core effect@3
+pnpm add @m4trix/core effect
 ```
 
-2. Create an API route (e.g. `app/api/chat/route.ts`):
+## 1. The network
 
-```ts
-import {
-  Agent,
-  AgentNetwork,
-  AgentNetworkEvent,
-  registerSSEStream,
-  NextEndpoint,
-  S,
-} from '@m4trix/core/matrix';
+<Snippet file="guides/nextjs/chat-network.ts" region="network" title="lib/chat-network.ts" />
 
-const requestEvent = AgentNetworkEvent.of('chat-request', S.Struct({ message: S.String }));
-const responseEvent = AgentNetworkEvent.of('chat-response', S.Struct({ text: S.String, done: S.Boolean }));
+## 2. The route
 
-const agent = Agent.of('chat')
-  .listensTo([requestEvent])
-  .emits([responseEvent])
-  .logic(async ({ triggerEvent, emit }) => {
-    emit({
-      name: 'chat-response',
-      payload: { text: `Echo: ${triggerEvent.payload.message}`, done: true },
-    });
-  })
-  .produce({});
+<Snippet file="guides/nextjs/route.ts" region="route" title="app/api/chat/route.ts" />
 
-const network = AgentNetwork.setup(
-  ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
-    const client = createChannel('client').proxy(proxy.sse());
-    registerAgent(agent).subscribe(mainChannel).publishTo(client);
-    // Close the response once the final chunk is out.
-    endsOn(responseEvent, (event) => event.payload.done);
-  },
-);
+- **`POST`** takes the payload of `question` as JSON, starts a run and streams its events until the run is over.
+- **`DELETE`** stops a run, see [Stop button](streaming.md#stop-button). Export it from the same file: another route file may get its own copy of the network, which does not know the run.
+- **`network.expose`** starts agents for each request and ends them with it, which suits serverless functions.
 
-const api = network.expose(
-  registerSSEStream({
-    channel: 'client',
-    triggerEvents: [requestEvent],
-  }),
-);
+A payload that does not fit the event gets a 400 before anything runs, with what is wrong in the body:
 
-const handler = NextEndpoint.from(api).handler();
-export const GET = handler;
-export const POST = handler;
+```json
+{ "error": "invalid_request", "issues": [{ "path": "text", "message": "Missing key" }] }
 ```
 
-## How It Works
+**You see this for a correct body too when the request has no `content-type: application/json`,** because the body is not read then.
 
-1. Receives the incoming `Request`
-2. Runs auth (if configured)
-3. Extracts the JSON payload from the POST body (or a GET's `?payload=`, else `{}`) and validates it against `triggerEvents`: malformed JSON or a payload the schema rejects is answered with a 400 and `{ error: 'invalid_request', issues }` before any run starts (see [Request validation](../api-reference/io-adapters.md#request-validation))
-4. Creates an SSE `Response` with streaming headers
-5. Publishes the start event to the main channel
-6. Streams the run's events from the selected channel as SSE
-7. Ends the response after `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled` (see [Run Lifecycle](../api-reference/io-adapters.md#run-lifecycle)). If the client disconnects first and does not reconnect within `reconnectWindow` (default 30 seconds), the run is cancelled and agents' `signal` aborts. To let users stop a run at once, add a [Stop button](streaming.md#stop-button)
+## 3. The page
 
-Along the way it writes an `id:` per durable event, a `: ping` heartbeat every 15 seconds (`NextEndpoint.from(api, { heartbeat: '30 seconds' })`, `Infinity` disables), and sends `X-Accel-Buffering: no`. A failure after the response started is logged and ends the stream with `m4trix:run.failed` (`kind: 'stream-error'`).
+<Snippet file="guides/nextjs/chat.tsx" region="component" title="app/chat.tsx" twoslash={false} />
 
-## Reconnects with EventSource
+Put `<Chat />` into a page, start `next dev` and ask something. [Streaming to a Browser](streaming.md) goes on from here: text while it is written, reconnects, `EventSource`.
 
-`EventSource` reconnects by itself and sends the last `id:` as `Last-Event-ID`; the same route then resumes the run instead of starting a new one (a 404 when there is nothing to resume, which stops the reconnects). The run stays alive across drops of up to `reconnectWindow` (30 seconds by default); close the source on the run-end event:
+## Conversations and users
 
-```ts
-// route.ts
-const api = network.expose(
-  registerSSEStream({ channel: 'client', triggerEvents: [requestEvent] }), // reconnectWindow: '30 seconds' by default
-);
+Runs with the same `contextId` are one conversation, and agents can read its [history](../concepts/context.md). The client says which one it is in, and `auth` says who the client is:
 
-// client
-const source = new EventSource(`/api/chat?payload=${encodeURIComponent(JSON.stringify({ message }))}`);
-source.addEventListener('chat-response', (e) => append(JSON.parse(e.data).payload.text));
-for (const end of ['m4trix:run.completed', 'm4trix:run.failed', 'm4trix:run.cancelled']) {
-  source.addEventListener(end, () => source.close());
-}
-```
+<Snippet file="guides/nextjs/conversations.ts" region="route" title="app/api/chat/route.ts" />
 
-See [Resuming a stream](../api-reference/io-adapters.md#resuming-a-stream-last-event-id) for what is replayed and when.
+The conversation is looked up among those of this user, so an id of somebody else's finds nothing. Without `auth`, everybody who knows an id can read the conversation. See [Auth and tenants](auth-multitenant.md).
 
-## Conversations and auth
+The history is in the memory of the process until you set a `store`. On serverless hosting the next request may reach another process, so use one, such as the [Postgres store](postgres-store.md).
 
-The client picks the conversation with a header, read by `requestToContextId`. That id is client-supplied, so return the signed-in user as the **principal** from `auth`: history is looked up under `(principal, contextId)`, and a client can never reach another user's conversation by sending its id.
+## How long a run may take
 
-```ts
-const api = network.expose(
-  registerSSEStream({
-    channel: 'client',
-    triggerEvents: [requestEvent],
-    auth: async (req) => {
-      const session = await getSession(req.request); // your auth library
-      return session
-        ? { allowed: true, principal: { id: session.user.id } }
-        : { allowed: false, status: 401, message: 'Sign in first' };
-    },
-  }),
-);
+The shorter of two limits counts:
 
-const handler = NextEndpoint.from(api, {
-  requestToContextId: (req) => req.headers.get('x-correlation-id') ?? crypto.randomUUID(),
-  requestToRunId: () => crypto.randomUUID(),
-}).handler();
-```
+- **m4trix** ends a run after 10 minutes. Set `maxDuration: '20 minutes'` in `registerSSEStream` for another limit.
+- **Your host** ends the request. On Vercel, Next.js reads the limit in seconds from the route file: `export const maxDuration = 300`. What a plan allows is in [their documentation](https://vercel.com/docs/functions/configuring-functions/duration).
 
-Without `auth` (or when it allows a request without a principal), requests are anonymous and share history by `contextId` alone. See [Auth + Multi-Tenant](auth-multitenant.md).
+When the host is first, the client gets no `m4trix:run.failed`, only the end of the response. So keep the limit of m4trix below that of the host.
 
-## GET vs POST
+## Edge runtime
 
-- **GET** — The payload is URL-encoded JSON in `?payload=` (e.g. `?payload=%7B%22message%22%3A%22Hi%22%7D`), validated exactly like a POST body: malformed JSON or a schema mismatch is a 400. `EventSource` can only GET.
-- **POST** — Payload in JSON body. Preferred for `fetch`-based clients.
-
-## Full Example with OpenAI Streaming
-
-See [IO + Adapters](../api-reference/io-adapters.md) for a complete Next.js streaming example with OpenAI.
+`@m4trix/core` uses web APIs only and runs on the Edge runtime as well. See [Edge and serverless](deployment.md#edge--serverless).

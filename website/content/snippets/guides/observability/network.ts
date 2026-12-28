@@ -1,0 +1,105 @@
+import { Agent, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core';
+
+/** Your logger. */
+declare const log: {
+  warn(fields: object, message: string): void;
+  error(fields: object, message: string): void;
+};
+/** Your metrics library, e.g. a meter of OpenTelemetry. */
+declare const meter: {
+  createCounter(
+    name: string,
+    options: { unit: string },
+  ): { add(value: number, attributes: object): void };
+  createHistogram(
+    name: string,
+    options: { unit: string },
+  ): { record(value: number, attributes: object): void };
+};
+
+const Question = AgentNetworkEvent.of('question', S.Struct({ text: S.String }));
+const Answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }));
+const setup: Parameters<typeof AgentNetwork.setup>[0] = () => {};
+
+// #region logger
+export const logged = AgentNetwork.setup(setup, {
+  logger: {
+    warn: (message, data) => log.warn({ data }, message),
+    error: (message, data) => log.error({ err: data }, message),
+  },
+});
+// #endregion logger
+
+// #region metrics
+const instruments = new Map<string, (value: number, attributes: object) => void>();
+
+export const measured = AgentNetwork.setup(setup, {
+  onMetric: ({ name, kind, unit, value, attributes }) => {
+    let record = instruments.get(name);
+    if (!record) {
+      if (kind === 'counter') {
+        const counter = meter.createCounter(name, { unit });
+        record = (by, labels) => counter.add(by, labels);
+      } else {
+        const histogram = meter.createHistogram(name, { unit });
+        record = (by, labels) => histogram.record(by, labels);
+      }
+      instruments.set(name, record);
+    }
+    record(value, attributes);
+  },
+});
+// #endregion metrics
+
+// #region tracer
+import {
+  FsPayloadStoreAdapter,
+  FsStructureStoreAdapter,
+  toM4trixTracer,
+  Tracer,
+  TraceStore,
+} from '@m4trix/tracing';
+
+const path = './tmp/traces';
+const tracer = Tracer.from(
+  TraceStore.of({
+    structureStoreAdapter: new FsStructureStoreAdapter({ path }),
+    payloadStoreAdapter: new FsPayloadStoreAdapter({ path }),
+  }),
+);
+
+export const traced = AgentNetwork.setup(setup, {
+  networkTracer: toM4trixTracer(tracer),
+});
+// #endregion tracer
+
+/** Your model call. */
+declare function llm(prompt: string): Promise<string>;
+
+// #region span
+export const assistant = Agent.of('assistant')
+  .listensTo([Question])
+  .emits([Answer])
+  .logic(async ({ triggerEvent, emit, tracing }) => {
+    const prompt = triggerEvent.payload.text;
+    const span = tracing.startRun('llm', 'my-model', { prompt });
+    try {
+      const text = await llm(prompt);
+      await span.end({ text });
+      emit(Answer.make({ text }));
+    } catch (error) {
+      await span.end(undefined, error as Error);
+      throw error;
+    }
+  });
+// #endregion span
+
+// #region log-agent
+import type { Envelope } from '@m4trix/core';
+
+/** Without `listensTo` an agent gets every event of its channels, whichever type it has. */
+export const auditLog = Agent.of('audit-log').logic(async ({ triggerEvent }) => {
+  const { name, meta } = triggerEvent as Envelope;
+  console.log(name, { run: meta.runId, by: meta.agent ?? 'outside', depth: meta.depth });
+});
+// #endregion log-agent

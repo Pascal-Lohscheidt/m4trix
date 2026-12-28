@@ -10,13 +10,13 @@ import {
   complete,
   DependencyLayer,
   S,
-} from '@m4trix/core/matrix';
+} from '@m4trix/core';
 // #endregion agent
 // #region route
-import { AgentNetwork, NextEndpoint, registerSSEStream } from '@m4trix/core/matrix';
+import { AgentNetwork, FetchEndpoint, registerSSEStream } from '@m4trix/core';
 // #endregion route
 // #region model
-import { aiSdkModel, withFallback, withRetry } from '@m4trix/core/matrix';
+import { aiSdkModel, withFallback, withRetry } from '@m4trix/core';
 import { jsonSchema, streamText } from 'ai';
 
 const claude = aiSdkModel({
@@ -28,7 +28,7 @@ const claude = aiSdkModel({
 // #endregion model
 
 // #region fallback
-const gpt = aiSdkModel({ model: openai('gpt-5'), streamText, jsonSchema });
+const gpt = aiSdkModel({ model: openai('gpt-6.3-astra'), streamText, jsonSchema });
 
 const model = withFallback(
   withRetry(claude, {
@@ -49,19 +49,16 @@ export const AnswerDelta = AgentNetworkEvent.of(
   { transient: true }, // for the screen, not for the store
 );
 
-export const Llm = DependencyLayer.of({
-  name: 'Llm',
-  config: S.Struct({}),
-}).define<{ model: ChatModel }>();
+export const Llm = DependencyLayer.of({ name: 'Llm' }).define<ChatModel>();
 
 export const assistant = Agent.of('assistant')
   .listensTo([Question])
   .emits([AnswerDelta, Answer])
-  .dependsOn([Llm])
+  .dependsOn(Llm)
   .logic(async ({ triggerEvent, emit, layers, signal, reportUsage }) => {
     let attempt = 1;
     const { text, usage } = await complete(
-      layers.Llm.model,
+      layers.Llm,
       {
         system: 'Answer in one paragraph.',
         messages: [{ role: 'user', content: triggerEvent.payload.text }],
@@ -76,12 +73,11 @@ export const assistant = Agent.of('assistant')
     );
     reportUsage(usage);
     emit(Answer.make({ text }));
-  })
-  .produce({});
+  });
 // #endregion agent
 
 // #region route
-const assistantNetwork = AgentNetwork.dependsOn([Llm]).setup(
+const assistantNetwork = AgentNetwork.dependsOn(Llm).setup(
   ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
     const client = createChannel('client').proxy(proxy.sse());
     registerAgent(assistant).subscribe(mainChannel).publishTo(client);
@@ -93,9 +89,9 @@ const api = assistantNetwork.expose(
   registerSSEStream({
     channel: 'client',
     triggerEvents: [Question],
-    layers: { Llm: Llm.make({ config: {}, model }) },
+    layers: { Llm: Llm.make(model) },
   }),
 );
 
-export const POST = NextEndpoint.from(api).handler();
+export const POST = FetchEndpoint.from(api).handler();
 // #endregion route

@@ -1,4 +1,4 @@
-import { S, Tool } from '@m4trix/core/matrix';
+import { S, Tool } from '@m4trix/core';
 
 declare function fetchPrice(symbol: string, signal: AbortSignal): Promise<number>;
 

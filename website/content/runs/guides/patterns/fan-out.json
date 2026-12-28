@@ -25,14 +25,14 @@
         "publishesTo": ["client"]
       },
       {
-        "name": "auditLog",
+        "name": "audit-log",
         "listensTo": ["user-message"],
         "emits": [],
         "subscribes": ["main"],
         "publishesTo": []
       },
       {
-        "name": "usageMeter",
+        "name": "usage-meter",
         "listensTo": ["user-message"],
         "emits": [],
         "subscribes": ["main"],
@@ -51,8 +51,8 @@
       "payload": {
         "text": "Summarize the incident"
       },
-      "deliveredTo": ["assistant", "auditLog", "usageMeter"],
-      "line": 50
+      "deliveredTo": ["assistant", "audit-log", "usage-meter"],
+      "line": 47
     },
     {
       "i": 1,
@@ -84,7 +84,7 @@
     "name": "m4trix:run.completed"
   },
   "walkthrough": [
-    "`user-message` is published on `main` from outside the network; `assistant`, `auditLog` and `usageMeter` each receive a copy.",
+    "`user-message` is published on `main` from outside the network; `assistant`, `audit-log` and `usage-meter` each receive a copy.",
     "`assistant` receives it and emits `answer` on `client`, a channel that only carries `answer`; no agent subscribes to `client`, so `answer` leaves the network through its `sse` proxy and, as a terminal event, ends the run.",
     "The runtime then publishes `m4trix:run.completed` on every channel (`main` and `client`) to close the run."
   ]

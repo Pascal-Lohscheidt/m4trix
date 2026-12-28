@@ -1,0 +1,99 @@
+---
+title: "Logs, Metrics and Traces"
+description: "Send what a network reports to your logger, its measurements to your metrics system, and every run with its agents, tools and model calls to a tracer."
+sidebarTitle: "Observability"
+---
+
+A network reports three things. None of them can break it: a logger, a metrics handler or a tracer that throws is ignored.
+
+| Option | You get |
+|--------|---------|
+| `logger` | What went wrong without failing a run |
+| `onMetric` | Numbers: how long, how many, how much |
+| `networkTracer` | Every run with its agents, tools and model calls |
+
+All of them are options of `AgentNetwork.setup`.
+
+## Logger
+
+By default a network writes to the `console`. To use your own logger, adapt it to `(message, data?)`:
+
+<Snippet file="guides/observability/network.ts" region="logger" title="network.ts" />
+
+Only `warn` is required. `error` falls back to `warn`; `debug` and `info` are dropped when you leave them out.
+
+| Level | What |
+|-------|------|
+| `warn` | A wiring that looks wrong, an event that a channel refused, an `endsOn` condition that threw, a usage report with invalid numbers, a tracer or a metrics handler that failed |
+| `error` | An event the store could not keep, a stream that broke after the response had started, a channel subscriber that failed |
+
+A run that fails is **not** logged. It is a normal end of a run, and you find it in the metrics, in the tracer and in `await run.outcome()`.
+
+## Metrics
+
+`onMetric` gets every measurement with a `name`, a `kind`, a `unit`, a `value` and `attributes`. They fit OpenTelemetry as they are:
+
+<Snippet file="guides/observability/network.ts" region="metrics" title="network.ts" />
+
+The handler is called while the network works, so hand the value on and do nothing slow. Attributes never contain payloads, ids of runs or users.
+
+| Name | Kind, unit | Attributes | When |
+|------|------------|------------|------|
+| `m4trix.run.duration_ms` | histogram, `ms` | `status`, `reason` | A run ended |
+| `m4trix.run.events` | histogram, `{event}` | `status`, `durability` | A run ended: how many durable and transient events it had |
+| `m4trix.run.tokens` | histogram, `{token}` | `status`, `type` | A run ended that [reported usage](error-handling-observability.md#run-limits-usage-and-budgets) |
+| `m4trix.run.cost_usd` | histogram, `USD` | `status` | A run ended that reported usage |
+| `m4trix.agent.invocation.duration_ms` | histogram, `ms` | `agentId`, `status` | An agent is done with an event |
+| `m4trix.mailbox.depth` | histogram, `{event}` | `agentId` | An event was queued for an agent: how many wait now |
+| `m4trix.store.append.duration_ms` | histogram, `ms` | `status` | An event was stored, retries included |
+| `m4trix.store.append.errors` | counter, `{error}` | `final` | A try to store an event failed |
+| `m4trix.fold.read.events` | histogram, `{event}` | `fold`, `start` | A [fold](../concepts/context.md) was read: how many events that took |
+| `m4trix.fold.read.skipped` | counter, `{event}` | `fold`, `reason` | A fold left out a stored event that it cannot read |
+
+`status` of a run is `completed`, `failed` or `cancelled`. `reason` is then what ended it: `terminal-event` or `agent`, the [kind of the error](error-handling-observability.md#what-the-client-sees), or why it was cancelled.
+
+Three to watch: the share of runs with `status: failed`, by `reason`; `m4trix.mailbox.depth`, which grows when an agent cannot keep up; and `m4trix.store.append.errors` with `final: true`, which says that an event could not be stored at all.
+
+## Traces
+
+[`@m4trix/tracing`](../tracing/quick-start.md) records runs, and its [viewer](../tracing/cli-and-viewer.md) shows them:
+
+<Snippet file="guides/observability/network.ts" region="tracer" title="network.ts" />
+
+Each run is a trace. Runs with the same `contextId` are one session. Agents, tools and events are recorded without further code. The two adapters above write files, which is right for your own machine; for production there are [adapters for AWS](../tracing/overview.md), or you [write your own](../tracing/custom-stores.md).
+
+**Traces contain what your agents saw**: payloads, prompts, answers. Treat the store like the data itself.
+
+### Your own spans
+
+`tracing` of an agent adds a span under that of the agent, for a model call for example:
+
+<Snippet file="guides/observability/network.ts" region="span" title="assistant.ts" />
+
+`model.complete()` and the [loop agent](loop-agent.md) do this for you.
+
+Report the usage of a call once: with `reportUsage`, or in the span. The tracer adds up both.
+
+### Another tracer
+
+`networkTracer` takes any object with the hooks of `NetworkTracer`: a run began or ended, an agent or a tool began or ended, an event was published, usage was reported. Write one to send runs to another system. The hooks and what they get are in the [types](../api-reference/types-advanced.md#networktracer).
+
+For a quick look without a tracer, `consoleTracing: true` prints spans to the terminal.
+
+## Follow one event
+
+An agent without `listensTo` gets every event of the channels it subscribes to. That is enough for an audit log:
+
+<Snippet file="guides/observability/network.ts" region="log-agent" title="audit-log.ts" />
+
+The `meta` of an event says where it came from:
+
+| Field | |
+|-------|---|
+| `runId`, `contextId` | The run and the conversation |
+| `eventId`, `ts` | A unique id, and the time it was published |
+| `agent` | The name of the agent that emitted it. Missing for an event from outside |
+| `causationId` | The `eventId` of the event the agent was working on |
+| `depth` | How many steps it is away from the start |
+
+Follow `causationId` from an answer back to the question to see which way it took.

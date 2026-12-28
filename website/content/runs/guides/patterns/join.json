@@ -57,7 +57,7 @@
         "text": "the new caching layer"
       },
       "deliveredTo": ["researcher", "critic"],
-      "line": 80
+      "line": 76
     },
     {
       "i": 1,
@@ -81,7 +81,7 @@
         "text": "Check the sample size"
       },
       "deliveredTo": ["editor"],
-      "line": 30
+      "line": 29
     },
     {
       "i": 3,
@@ -93,7 +93,7 @@
         "text": "Notes on the new caching layer (Check the sample size)"
       },
       "deliveredTo": [],
-      "line": 56
+      "line": 55
     },
     {
       "i": 4,

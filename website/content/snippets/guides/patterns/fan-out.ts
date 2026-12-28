@@ -1,4 +1,4 @@
-import { Agent, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core/matrix';
+import { Agent, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core';
 
 // #region events
 export const UserMessage = AgentNetworkEvent.of('user-message', S.Struct({ text: S.String }));
@@ -10,24 +10,21 @@ export const assistant = Agent.of('assistant')
   .listensTo([UserMessage])
   .emits([Answer])
   .logic(async ({ triggerEvent, emit }) => {
-    emit({ name: 'answer', payload: { text: `Re: ${triggerEvent.payload.text}` } });
-  })
-  .produce({});
+    emit(Answer.make({ text: `Re: ${triggerEvent.payload.text}` }));
+  });
 
 // Side work on the same event: nothing to emit, so it never races the end of the run.
 export const auditLog = Agent.of('audit-log')
   .listensTo([UserMessage])
   .logic(async ({ triggerEvent }) => {
     console.log('[audit]', triggerEvent.payload.text);
-  })
-  .produce({});
+  });
 
 export const usageMeter = Agent.of('usage-meter')
   .listensTo([UserMessage])
   .logic(async ({ triggerEvent }) => {
     console.log('[usage]', triggerEvent.payload.text.length, 'chars');
-  })
-  .produce({});
+  });
 // #endregion agents
 
 // #region wiring

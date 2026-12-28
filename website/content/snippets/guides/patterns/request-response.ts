@@ -1,4 +1,4 @@
-import { Agent, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core/matrix';
+import { Agent, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core';
 
 // #region events
 export const UserMessage = AgentNetworkEvent.of('user-message', S.Struct({ text: S.String }));
@@ -10,9 +10,8 @@ export const assistant = Agent.of('assistant')
   .listensTo([UserMessage])
   .emits([Answer])
   .logic(async ({ triggerEvent, emit }) => {
-    emit({ name: 'answer', payload: { text: `You said: ${triggerEvent.payload.text}` } });
-  })
-  .produce({});
+    emit(Answer.make({ text: `You said: ${triggerEvent.payload.text}` }));
+  });
 // #endregion agents
 
 // #region wiring

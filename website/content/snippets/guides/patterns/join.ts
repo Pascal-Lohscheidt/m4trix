@@ -5,7 +5,7 @@ import {
   EventAggregator,
   type EventHistory,
   S,
-} from '@m4trix/core/matrix';
+} from '@m4trix/core';
 
 // #region events
 export const UserMessage = AgentNetworkEvent.of('user-message', S.Struct({ text: S.String }));
@@ -19,17 +19,15 @@ export const researcher = Agent.of('researcher')
   .listensTo([UserMessage])
   .emits([Finding])
   .logic(async ({ triggerEvent, emit }) => {
-    emit({ name: 'finding', payload: { text: `Notes on ${triggerEvent.payload.text}` } });
-  })
-  .produce({});
+    emit(Finding.make({ text: `Notes on ${triggerEvent.payload.text}` }));
+  });
 
 export const critic = Agent.of('critic')
   .listensTo([UserMessage])
   .emits([Critique])
   .logic(async ({ emit }) => {
-    emit({ name: 'critique', payload: { text: 'Check the sample size' } });
-  })
-  .produce({});
+    emit(Critique.make({ text: 'Check the sample size' }));
+  });
 // #endregion agents
 
 // #region join
@@ -43,7 +41,8 @@ async function draftsUpTo(history: EventHistory, trigger: { meta: { eventId?: st
   );
 }
 
-export const editor = EventAggregator.listensTo([Finding, Critique])
+export const editor = EventAggregator.of('editor')
+  .listensTo([Finding, Critique])
   .emits([Report])
   .emitWhen(async ({ history, triggerEvent }) => {
     const drafts = await draftsUpTo(history, triggerEvent);
@@ -53,22 +52,19 @@ export const editor = EventAggregator.listensTo([Finding, Critique])
     const drafts = await draftsUpTo(history, triggerEvent);
     const finding = drafts.find(Finding.is);
     const critique = drafts.find(Critique.is);
-    emit({
-      name: 'report',
-      payload: { text: `${finding?.payload.text} (${critique?.payload.text})` },
-    });
+    emit(Report.make({ text: `${finding?.payload.text} (${critique?.payload.text})` }));
   });
 // #endregion join
 
 // #region wiring
 export const network = AgentNetwork.setup(
-  ({ mainChannel, createChannel, proxy, registerAgent, registerAggregator, endsOn }) => {
+  ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
     const drafts = createChannel('drafts').events([Finding, Critique]);
     const client = createChannel('client').events([Report]).proxy(proxy.sse());
 
     registerAgent(researcher).subscribe(mainChannel).publishTo(drafts);
     registerAgent(critic).subscribe(mainChannel).publishTo(drafts);
-    registerAggregator(editor).subscribe(drafts).publishTo(client);
+    registerAgent(editor).subscribe(drafts).publishTo(client);
 
     endsOn(Report);
   },

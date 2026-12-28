@@ -9,7 +9,7 @@ import { DependencyLayer, S, Tool } from '@m4trix/core';
 import {
   ApprovalDecided,
   createInMemoryNetworkStore,
-  NextEndpoint,
+  FetchEndpoint,
   registerSSEStream,
   UserMessage,
 } from '@m4trix/core';
@@ -31,7 +31,7 @@ const network = LoopAgent.network(support);
 // #endregion first
 
 // #region tools
-const Orders = DependencyLayer.of({ name: 'Orders', config: S.Struct({}) }).define<{
+const Orders = DependencyLayer.of({ name: 'Orders' }).define<{
   find(id: string): Promise<{ status: string; total: number }>;
 }>();
 
@@ -58,7 +58,7 @@ const shopNetwork = LoopAgent.network(shopSupport, { store });
 const api = shopNetwork.expose(
   registerSSEStream({
     triggerEvents: [UserMessage, ApprovalDecided],
-    layers: { Orders: Orders.make({ config: {}, find: orders.find }) },
+    layers: { Orders: Orders.make(orders) },
     auth: async ({ request }) => {
       const user = await auth(request as Request);
       return user ? { allowed: true, principal: { id: user.id } } : { allowed: false };
@@ -66,7 +66,7 @@ const api = shopNetwork.expose(
   }),
 );
 
-const endpoint = NextEndpoint.from(api, {
+const endpoint = FetchEndpoint.from(api, {
   requestToContextId: (request) =>
     new URL(request.url).searchParams.get('chat') ?? crypto.randomUUID(),
 });

@@ -1,128 +1,87 @@
 ---
-title: "Deployment (Next.js, Express, Edge)"
+title: "Deployment"
+description: "Run agent networks in production: proxies, deploys without broken answers, several instances, long waits for a person, Edge and serverless."
+sidebarTitle: "Deployment"
 ---
 
-## Next.js
+A network is a part of your server, so it goes wherever your [Next.js](nextjs.md) or [Express](express.md) app goes. This page is about what is different from other requests: a response may take minutes, and a run lives in one process.
 
-Deploy a Next.js app with m4trix API routes as usual. The `NextEndpoint` handler works with:
+## Checklist
 
-- **Vercel** — Serverless functions; streaming is supported
-- **Node.js server** — `next start` or custom server
-- **Docker** — Build and run the Next.js app in a container
-
-Ensure your runtime supports streaming responses (Vercel and Node.js do). For Edge, see below.
-
-## Express
-
-Use `ExpressEndpoint` for traditional Express apps:
-
-```ts
-import express from 'express';
-import { ExpressEndpoint } from '@m4trix/core/matrix';
-
-const app = express();
-app.use(express.json());
-
-const handler = ExpressEndpoint.from(api).handler();
-app.get('/api/stream', handler);
-app.post('/api/stream', handler);
-
-app.listen(3000);
-```
-
-- Apply `body-parser` (or `express.json()`) for POST payloads
-- The handler sets SSE headers and handles client disconnect
+| Set | Why |
+|-----|-----|
+| A [`store`](postgres-store.md) | The default keeps conversations in memory: a restart deletes them, and every instance has its own |
+| [`auth`](auth-multitenant.md) with a principal | Without one, whoever knows the id of a conversation can read it |
+| `maxDuration` | A run fails after 10 minutes unless you say otherwise |
+| [`maxTokens` or `maxCostUsd`](error-handling-observability.md#run-limits-usage-and-budgets) | Both are off by default |
+| [`logger` and `onMetric`](observability.md) | Warnings go to the console by default, metrics nowhere |
 
 ## Behind a proxy or load balancer
 
-- SSE responses carry `X-Accel-Buffering: no`, so nginx streams them instead of buffering. Disable response buffering in other proxies for the stream route.
-- Idle connections get a `: ping` comment every 15 seconds (`heartbeat` adapter option), below the usual 30–60 second idle timeouts of load balancers. Raise your proxy's read timeout above `maxDuration` if a single run may stream that long.
-- `EventSource` clients reconnect by themselves after a drop and [resume](../api-reference/io-adapters.md#resuming-a-stream-last-event-id) the run; it keeps going for `reconnectWindow` (30 seconds by default) so it is still running when they come back.
+- **Buffering.** A proxy that collects a response before it sends it breaks streaming. Responses have the header `X-Accel-Buffering: no`, which nginx follows. Turn buffering off yourself in other proxies.
+- **Idle connections.** While nothing happens, a comment (`: ping`) is sent every 15 seconds, so that nobody closes the connection. Change that with the option `heartbeat` of the endpoint.
+- **Long responses.** If your proxy limits how long a response may take, set that limit above the `maxDuration` of your runs.
+
+## Restarts and deploys
+
+A run is in the memory of its process. When the process ends, the run ends. Let it finish first:
+
+<Snippet file="guides/express/server.ts" region="stop" title="server.ts" />
+
+`app.stop({ drain })` starts no new runs and waits up to that time for those that are going on. Then it cancels the rest: their streams end with `m4trix:run.cancelled` and the reason `shutdown`. Without `drain` it waits for none.
+
+Give your platform a longer grace period than `drain`, or it kills the process in the middle.
+
+This needs a network that you started with `network.start()`. With `network.expose` a run belongs to its request, and closing the HTTP server waits for the responses that are open.
 
 ## Scaling out
 
-**Today a run lives on one instance.** Everything about a running run is in the memory of the process that started it: its agents' mailboxes and fibers, its limits and usage, its owner, its `emitAndAwait` waiters, and the [event plane](../api-reference/agent-network.md#event-transport) that fans its events out to SSE streams. The defaults keep history in memory too (`createInMemoryNetworkStore`). That is fine for one server, or for several servers whose requests never need another server's run.
+**A run lives in the process that started it:** its agents, its limits, an `ask` that waits for its answer. Several instances work well as long as no request needs a run of another one:
 
-What breaks across instances, and what each part needs:
+1. **Use a shared store,** so that every instance has the same history.
+2. **Send requests for the same conversation to the same instance,** by a hash of the conversation id or with session affinity. That goes for a reconnect, an answer to an agent and a request to stop as well.
+3. **End runs that wait for a person,** see [below](#long-human-waits).
 
-| Need | Single instance (today) | Several instances |
-|------|-------------------------|-------------------|
-| History (`ctx.history`), resume replays | In-memory store | A shared [store](../api-reference/agent-network.md#writing-a-store-adapter) (Redis, Postgres, …) checked with `runStoreContract` |
-| A reconnect landing on another instance | Replays the stored events, then ends with `m4trix:run.failed` `kind: 'run-unavailable'` | A distributed `transport`, so the instance serving the reconnect receives the run's live events |
-| `emitAndAwait` replies and inbound events (`proxy.publish`) from another instance | Only reach the instance's own planes | A distributed `transport`; replies carry the request's `correlationId` for routing |
-| A run's agents, limits, owner and run end | On the instance that started the run | Still there: route each run's inbound events (approvals, control events) and [stop requests](streaming.md#stop-button) to the instance that runs it |
-| [`.concurrency(n)`](../api-reference/agent-factory.md#concurrencylimit) | Caps the agent across all runs of the network | Counted per instance: three instances run up to three times `n`. Divide your provider's limit by the number of instances |
+What happens when a request reaches another instance:
 
-The `transport` setup option is the seam for this: an [`EventTransport`](../api-reference/agent-network.md#event-transport) carries channel events to subscribers and replies to waiters, while every per-run concern stays in the plane. Core ships the in-memory transport only. **Redis Streams and NATS transports are planned after 1.0**, as separate packages; any implementation can be checked with `runTransportContract` from `@m4trix/core/testing`.
+| Request | What it gets |
+|---------|--------------|
+| A new message | A new run. With a shared store it has the whole history |
+| A reconnect | The stored events of the run, then `m4trix:run.failed` with the kind `run-unavailable`, for this stream only. The run itself goes on |
+| A request to stop | A 404 |
+| An answer to an `ask` | `reply` resolves `false` |
 
-Until then, deploy several instances like this:
+[`.concurrency(n)`](../api-reference/agent.md#concurrencylimit) of an agent is counted per process, so three instances call a model up to three times `n` at once. And nothing keeps two runs from working on the same conversation at the same time, on one instance or on several.
 
-1. **Use a shared store**, so history and resume replays are the same everywhere.
-2. **Route sticky**: send every request of a run (the stream, its reconnects with `Last-Event-ID`, approvals posted back for it, stop requests) to the instance that started it, e.g. by hashing the conversation or run id at the load balancer, or with session affinity. Runs then never need to cross instances.
-3. **Keep runs short**: a run ends with its answer; long human waits end the run (below), so an instance can be drained or replaced between runs.
-
-With a distributed transport (post-1.0), sticky routing is no longer needed for streams and reconnects: any instance can replay from the shared store and follow the run live. Inbound events for a run's agents still go to the instance that runs it.
+Live events can travel between instances through the [`transport`](../api-reference/stores.md#event-transport) option. m4trix has only one for a single process, so you would have to write it. It would not change the rest of the table: the agents of a run stay where they are.
 
 ## Long human waits
 
-`emitAndAwait` keeps its wait in memory, inside the waiting agent's invocation, and the run stays open while it waits: fine for an approval that takes seconds (the assistant example's command approval waits up to 10 minutes), wrong for one that takes hours, crosses a deploy or a restart, or needs a different device. For those, **end the run and continue in a new run of the same context**. `ctx.history` carries the conversation over, since history is per context (and principal), not per run.
+For a chat with tools, the [loop agent](loop-agent.md#ask-before-a-tool-runs) does all of this: its approvals may take days and survive a deploy. Read on when you write the agents yourself.
 
-```ts
-const ApprovalRequested = AgentNetworkEvent.of('approval-requested', S.Struct({ requestId: S.String, action: S.String }));
-const ApprovalGiven = AgentNetworkEvent.of('approval-given', S.Struct({ requestId: S.String, approved: S.Boolean }));
+`ask` keeps its question in memory, and its run is open as long as it waits. That is fine for an answer that comes within minutes. For one that takes longer, **end the run with the question, and let the answer start a new run in the same conversation.** The history connects the two.
 
-// Run 1: ask, then end the run. The request is stored in the context's history.
-const planner = Agent.of('planner')
-  .listensTo([UserMessage])
-  .emits([ApprovalRequested])
-  .logic(async ({ emit, complete }) => {
-    emit(ApprovalRequested.make({ requestId: crypto.randomUUID(), action: 'deploy to production' }));
-    complete(); // the stream closes; nothing waits in memory
-  })
-  .produce({});
+<Snippet file="guides/deployment/waits.ts" region="events" title="events.ts" />
 
-// Run 2, minutes or days later, started by the human's answer: find the request in history.
-const executor = Agent.of('executor')
-  .listensTo([ApprovalGiven])
-  .emits([Done])
-  .logic(async ({ triggerEvent, history, emit }) => {
-    const { events } = await history.context({ limit: 50 });
-    const request = events.filter(ApprovalRequested.is).find((e) => e.payload.requestId === triggerEvent.payload.requestId);
-    if (!request || !triggerEvent.payload.approved) return emit(Done.make({ text: 'Nothing to do.' }));
-    await deploy(request.payload.action);
-    emit(Done.make({ text: 'Deployed.' }));
-  })
-  .produce({});
+<Snippet file="guides/deployment/waits.ts" region="agents" title="agents.ts" />
 
-// Both events start runs: the answer is a request of its own, same contextId, new runId.
-const api = network.expose(registerSSEStream({ channel: 'client', triggerEvents: [UserMessage, ApprovalGiven] }));
-```
+<Snippet file="guides/deployment/waits.ts" region="wiring" title="network.ts" />
 
-- The client shows `approval-requested` from the first stream, stores nothing but the context id, and later sends `{ "name": "approval-given", "payload": { … } }` as a new request with the same context id.
-- Return the user as the `auth` principal: history (and so the pending request) is only visible to the principal whose run stored it.
-- Check the request is still open (e.g. no later `approval-given` for its `requestId` in history) if answers may arrive twice.
-- Durable, in-run waits (a run that sleeps for days and survives restarts) are not supported yet.
+- **The client** shows `approval-requested` and later sends `approval-given` as a new request with the same conversation id.
+- **Return a principal from `auth`.** Then only the user who got the question can answer it.
+- **An answer may come twice,** from two tabs or a repeated request. Only the first one in the history counts here.
+
+A run that sleeps and goes on after a restart does not exist.
 
 ## Edge / Serverless
 
-`@m4trix/core` needs Node.js 20+ or an Edge runtime (Vercel Edge, Cloudflare Workers, Deno, Bun): its runtime code uses web APIs only (`crypto.randomUUID`, `ReadableStream`, `AbortSignal`, `Request`/`Response`) and imports nothing but Effect; CI checks that the published bundle imports no Node built-in. `NextEndpoint` works in the Edge runtime as in the Node.js one.
+`@m4trix/core` needs Node.js 20 or later, or a runtime with web APIs: `ReadableStream`, `AbortSignal`, `Request`, `Response`, `crypto.randomUUID`. It imports nothing of Node.js. `FetchEndpoint` makes a function from `Request` to `Response`, which most of these platforms take as it is.
 
-What differs on Edge and serverless is the process model, not the API:
+- **Use `network.expose`,** not `network.start`. Agents then start with the request and end with it.
+- **Set a `store`.** The next request may reach another process.
+- **Keep `maxDuration` below the limit of your platform.** Otherwise the platform cuts the response off, and the client gets no event that says why.
+- **A reconnect** gets the rest of a run live only when it reaches the same process.
 
-- The in-memory store and transport live in one isolate: use a shared `store` (and `transport`) when requests of one conversation may land on different instances
-- A run lives as long as its request: keep `maxDuration` within your platform's request limit, and expect a [resume](../api-reference/io-adapters.md#resuming-a-stream-last-event-id) to continue live only on the instance that runs it (`reconnectWindow`, 30 seconds by default)
+## Keys
 
-For production, **Node.js serverless** (e.g. Vercel Node.js runtime) or **Express on a long-lived server** are the most tested paths.
-
-## Environment Variables
-
-Store API keys and secrets in environment variables. Access them in agent logic:
-
-```ts
-.logic(async ({ triggerEvent, emit }) => {
-  const apiKey = process.env.OPENAI_API_KEY;
-  // ...
-})
-```
-
-Never commit secrets. Use your platform's secret management (Vercel, AWS Secrets Manager, etc.).
+Agents run on your server, so keys of model providers belong in its environment variables, and nothing of them reaches the client. Two things do: the events of the channels you expose, and the message of an error that ends a run. See [What the client sees](error-handling-observability.md#what-the-client-sees).

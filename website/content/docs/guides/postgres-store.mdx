@@ -1,5 +1,6 @@
 ---
 title: "Postgres Store"
+description: "Keep the history of your conversations in Postgres, with your own driver: set it up, migrate, delete, and test it."
 ---
 
 By default a network keeps its history in memory: it is gone after a restart, and every instance has its own. `createPostgresStore` keeps it in Postgres (13 or later) instead. Conversations survive restarts and deploys, and every instance reads the same history.
@@ -85,7 +86,7 @@ Two schemas are two separate stores. Networks that should not see each other's h
 | Table | One row for each |
 |-------|------------------|
 | `m4trix_contexts` | conversation: its tenant (`namespace`), its `context_id`, the time of its last event |
-| `m4trix_events` | durable event, as JSON, exactly as `ctx.history` returns it |
+| `m4trix_events` | durable event, as JSON, exactly as `history` returns it to an agent |
 | `m4trix_runs`, `m4trix_trees`, `m4trix_owners`, `m4trix_notes`, `m4trix_messages` | run, and what several processes need to know to share runs (see [below](#runs)) |
 | `m4trix_schema` | version of these tables |
 
@@ -121,7 +122,7 @@ The store also has a record of runs, `store.runs`: which process runs what, one 
 
 **Networks do not use it yet.** They store history only, and the tables of runs stay empty. A run still lives in the process that started it, so with several instances keep to [Scaling out](deployment.md#scaling-out).
 
-The interface is `RunLedger`, described under [Writing a store adapter](../api-reference/agent-network.md#a-record-of-runs).
+The interface is `RunLedger`, described under [A record of runs](../api-reference/stores.md#a-record-of-runs).
 
 ## Tests
 

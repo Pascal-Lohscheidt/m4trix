@@ -1,4 +1,4 @@
-import { Agent, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core/matrix';
+import { Agent, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core';
 
 // #region events
 export const UserMessage = AgentNetworkEvent.of('user-message', S.Struct({ text: S.String }));
@@ -11,27 +11,21 @@ export const Answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }
 export const coordinator = Agent.of('coordinator')
   .listensTo([UserMessage])
   .emits([Task, Answer])
-  .logic(async ({ triggerEvent, emitAndAwait, emit }) => {
-    // Publishes `task`, then waits for the event that answers it.
-    const reply = await emitAndAwait(
-      { name: 'task', payload: { query: triggerEvent.payload.text } },
-      (event) => TaskResult.is(event),
-      { timeout: '30 seconds' },
-    );
-    // The reply comes back as a plain envelope; the guard types its payload.
-    if (!TaskResult.is(reply)) throw new Error('Unexpected reply');
-    emit({ name: 'answer', payload: { text: `Found ${reply.payload.rows} rows` } });
-  })
-  .produce({});
+  .logic(async ({ triggerEvent, ask, emit }) => {
+    // Publishes the task, then waits for the result that answers it.
+    const { rows } = await ask(Task.make({ query: triggerEvent.payload.text }), TaskResult, {
+      timeout: '30 seconds',
+    });
+    emit(Answer.make({ text: `Found ${rows} rows` }));
+  });
 
 export const worker = Agent.of('worker')
   .listensTo([Task])
   // A reply: nothing listens to it, the waiting coordinator receives it.
   .emits([TaskResult], { reply: true })
   .logic(async ({ emit }) => {
-    emit({ name: 'task-result', payload: { rows: 42 } });
-  })
-  .produce({});
+    emit(TaskResult.make({ rows: 42 }));
+  });
 // #endregion agents
 
 // #region wiring

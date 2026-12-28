@@ -1,60 +1,83 @@
 ---
-title: "Testing (Unit + Integration + Replay)"
+title: "Testing"
+description: "Test an agent alone, a whole network, a tool, a failing run and a conversation that goes on, with Vitest and without a model."
+sidebarTitle: "Testing"
 ---
 
-## Unit Testing Agents
+An agent is a function of its input, and a network runs in your test process in milliseconds. So test both as they are; there is nothing to mock but your own services and the model.
 
-Test an agent without a network: `invoke` it with a trigger event made by `makeBound` (it needs a `runId` and a `contextId`) and collect what it emits:
+The examples use [Vitest](https://vitest.dev). Any other test runner works too.
 
-```ts
-import { Agent, AgentNetworkEvent, S } from '@m4trix/core/matrix';
-import { expect, test } from 'vitest';
+## The code under test
 
-const requestEvent = AgentNetworkEvent.of('user-request', S.Struct({ query: S.String }));
-const responseEvent = AgentNetworkEvent.of('agent-response', S.Struct({ answer: S.String }));
+A clerk who gives refunds. It looks up what the order cost, asks for an approval and gives one refund per conversation:
 
-const agent = Agent.of('answerer')
-  .listensTo([requestEvent])
-  .emits([responseEvent])
-  .logic(async ({ triggerEvent, emit }) => {
-    emit(responseEvent.make({ answer: `You asked: ${triggerEvent.payload.query}` }));
-  })
-  .produce({});
+<Snippet file="guides/testing/refunds.ts" region="code" title="refunds.ts" />
 
-test('answers the request', async () => {
-  const emitted: unknown[] = [];
+## One agent alone
 
-  await agent.invoke({
-    triggerEvent: requestEvent.makeBound({ runId: 'run-1', contextId: 'ctx-1' }, { query: 'Hello' }),
-    emit: (event) => emitted.push(event),
-  });
+`.produce().invoke(…)` runs the agent's logic once, with what you give it:
 
-  expect(emitted).toEqual([{ name: 'agent-response', payload: { answer: 'You asked: Hello' } }]);
-});
-```
+<Snippet file="guides/testing/refunds-test.mts" region="agent" title="refunds.test.ts" twoslash={false} />
 
-## Integration Testing the Network
+- **`makeBound`** makes a whole event with its `meta`. A run id and a conversation id that you leave out are made up.
+- **`emit`** gets every event the agent emits. It is checked first: an event the agent does not declare, or a payload that does not fit, makes `invoke` reject with an [`EmitValidationError`](../api-reference/errors.md#emitvalidationerror).
+- **`ask`** answers in place of the network. Return the payload of the reply, or the whole event when the agent waits for one of several. It is not checked against the reply's schema.
+- **What you leave out does nothing:** the history is empty, `complete()` has no effect. `fail(error)` makes `invoke` reject with that error.
 
-Run the network inside an Effect scope and publish events programmatically:
+All options are in the [reference](../api-reference/agent.md#invoke).
 
-```ts
-import { Effect } from 'effect';
+## The whole network
 
-await Effect.runPromise(
-  Effect.scoped(
-    Effect.gen(function* () {
-      const plane = yield* network.run();
-      const main = network.getMainChannel()!;
-      // Publish a start event, collect from client channel, assert
-    }),
-  ),
-);
-```
+Start it with test services, and be the client yourself: read the events, answer the question, look at the end.
 
-## Replay
+<Snippet file="guides/testing/refunds-test.mts" region="network" title="refunds.test.ts" twoslash={false} />
 
-For replay-based testing, store event sequences (e.g. from a run artifact) and replay them through the network. Use `makeBound` or `decode` to reconstruct envelopes from stored JSON.
+- **`run.events([…])`** gives the events you name, typed, until the run is over. It starts from the beginning, however late you call it.
+- **When you only want the answer,** use `await app.run(event, { until: Answer })`.
+- **`app.stop()`** lets the test process end. It also cancels runs that are still going on.
+- **No fixed waits.** A run that waits for something ends by itself: after 60 seconds without work, or after your `idleTimeout`. Pass a short one to `network.start` when a test should see that.
 
-## Evals
+## The wiring
 
-Use `@m4trix/evals` for repeatable evaluation runs. See [Eval Harness](../examples/eval-harness.md) and the evals package docs.
+An event that nobody listens to is only a warning in the log. In a test it can be an error:
+
+<Snippet file="guides/testing/refunds-test.mts" region="wiring" title="refunds.test.ts" twoslash={false} />
+
+See [Wiring check](../api-reference/agent-network.md#wiring-check) for what it finds.
+
+## A run that fails
+
+When a run ends without its answer, `app.run` rejects with a `RunEndedError` that knows how it ended:
+
+<Snippet file="guides/testing/refunds-test.mts" region="failure" title="refunds.test.ts" twoslash={false} />
+
+`error.cause` is what the agent threw.
+
+## A tool
+
+Bind it to its layers, then call it as an agent would:
+
+<Snippet file="guides/testing/refunds-test.mts" region="tool" title="refunds.test.ts" twoslash={false} />
+
+`execute` rejects with a [typed error](../api-reference/tools.md#errors) for bad input, bad output and a timeout. `executeForModel` returns what a model would get instead.
+
+## A conversation that goes on
+
+Two runs with the same `contextId` are one conversation. To start in the middle of one, put its events into the store first:
+
+<Snippet file="guides/testing/refunds-test.mts" region="store" title="refunds.test.ts" twoslash={false} />
+
+This is also how to replay something that went wrong in production: read the events there with `app.history({ contextId, principal }).context()`, save them as JSON, and append them here one by one. Use `principalNamespace(principal.id)` as `namespace` for the conversation of a user.
+
+## An agent with a model
+
+`scriptedModel` from `@m4trix/core/testing` answers with the turns you give it and keeps the requests it got. See [Test without a model](models.md#test-without-a-model). It works for a [loop agent](loop-agent.md) as well: pass it as the `model`.
+
+To judge the answers of a real model, use [evals](../evals/overview.md).
+
+## Your own store or transport
+
+`@m4trix/core/testing` has the tests that every [store](../api-reference/stores.md#writing-a-store-adapter) and every [transport](../api-reference/stores.md#event-transport) has to pass. They take the functions of your test runner:
+
+<Snippet file="guides/testing/contracts-test.mts" region="contracts" title="contracts.test.ts" twoslash={false} />

@@ -23,7 +23,7 @@ Only `model` is needed. It is a [`ChatModel`](models.md): one of the AI SDK, one
 - **All calls of a step run at the same time.** Their results go back to the model, which answers or calls more tools.
 - **Errors go to the model too:** a tool that throws, input that does not fit, a tool that does not exist. It then tries something else.
 - **`maxSteps`** (default 50) is how often the model may be called in a turn. In its last call it has to answer, and the answer has `stopped: 'max-steps'`.
-- **[Layers](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers)** that your tools use are passed when the network is exposed or run. When only your own functions among the options need one, name it in `dependsOn`.
+- **[Layers](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers)** that your tools use are passed when the network is started or exposed. When only your own functions among the options need one, name it in `dependsOn`.
 
 `tools` also takes [tool sources](tool-sources.md): an MCP server, skills, or your own function that returns tools, for example by `principal`. They are asked before every model call. Let them return the same tools during a chat unless you need others: see [below](#keep-the-start-of-a-request-the-same).
 
@@ -114,7 +114,7 @@ An answer that does not fit goes back to the model with what is wrong. After thr
 - **A model call** is tried three times, see [Retry and fallback](models.md#retry-and-fallback). Change that with `retry`, or turn it off with `retry: false`. For a fallback, pass `withFallback(a, b)` as the `model`. When the model starts its answer over, the page drops the first half.
 - **When the model fails for good,** the run fails with its error, and the stream ends with [`m4trix:run.failed`](../api-reference/io-adapters.md#run-lifecycle). Show the user something then. They can write again, and the chat goes on. When the page is loaded in between, the turn still has the `status: 'running'`.
 - **A call that was interrupted** may have done something. The model is told so, and to check before it calls the tool again.
-- **Usage and traces:** each model call is reported with `reportUsage`, and has a span in the [trace](error-handling-observability.md) next to those of the tools.
+- **Usage and traces:** each model call is reported with `reportUsage`, and has a span in the [trace](observability.md#traces) next to those of the tools.
 
 ## An agent of your own
 

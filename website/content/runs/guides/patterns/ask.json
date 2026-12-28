@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "guides/patterns/emit-and-await",
-  "snippet": "guides/patterns/emit-and-await.ts",
+  "id": "guides/patterns/ask",
+  "snippet": "guides/patterns/ask.ts",
   "topology": {
     "mainChannel": "main",
     "channels": [
@@ -50,7 +50,7 @@
         "text": "orders from last week"
       },
       "deliveredTo": ["coordinator"],
-      "line": 53
+      "line": 47
     },
     {
       "i": 1,
@@ -74,7 +74,7 @@
         "rows": 42
       },
       "deliveredTo": [],
-      "line": 32,
+      "line": 27,
       "replyTo": "coordinator"
     },
     {
@@ -87,7 +87,7 @@
         "text": "Found 42 rows"
       },
       "deliveredTo": [],
-      "line": 23
+      "line": 19
     },
     {
       "i": 4,
@@ -109,8 +109,8 @@
   "walkthrough": [
     "`user-message` is published on `main` from outside the network; `coordinator` picks it up.",
     "`coordinator` receives it and emits `task` on `work`, a channel declared for `task` and `task-result`; `worker` takes it from there.",
-    "`worker` receives it and emits `task-result` on `work`; `coordinator`, waiting in `emitAndAwait`, receives it as its reply (same `meta.correlationId`).",
-    "In response to `user-message`, `coordinator` emits `answer` on `client`, a channel that only carries `answer`; no agent subscribes to `client`, so `answer` leaves the network through its `sse` proxy and, as a terminal event, ends the run.",
+    "`worker` receives it and emits `task-result` on `work`; `coordinator`, waiting in `ask`, receives it as its reply (same `meta.correlationId`).",
+    "With that reply, `coordinator` emits `answer` on `client`, a channel that only carries `answer`; no agent subscribes to `client`, so `answer` leaves the network through its `sse` proxy and, as a terminal event, ends the run.",
     "The runtime then publishes `m4trix:run.completed` on every channel (`main`, `work` and `client`) to close the run."
   ]
 }

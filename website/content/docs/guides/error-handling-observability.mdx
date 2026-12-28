@@ -1,312 +1,135 @@
 ---
-title: "Error Handling + Observability Hooks"
+title: "Errors, Limits and Cancellation"
+description: "What happens when an agent fails, what the client sees of it, how to check what a model wrote, and how to limit a run in time, tokens and cost."
+sidebarTitle: "Errors, Limits, Cancellation"
 ---
 
-## Error Handling in Agents
+Every run ends exactly once: completed, failed or cancelled. You decide what counts as a failure, and the client always gets an event that says how it ended.
 
-Handle errors inside your agent logic and emit error events:
+## Error handling in agents
 
-```ts
-const errorEvent = AgentNetworkEvent.of('agent-error', S.Struct({ message: S.String }));
+An agent that throws fails its run. The run ends with `m4trix:run.failed`, the other agents of the run stop, and the stream closes. So let errors through that you cannot do anything about.
 
-const agent = Agent.of('worker')
-  .listensTo([requestEvent])
-  .emits([responseEvent, errorEvent])
-  .logic(async ({ triggerEvent, emit }) => {
-    try {
-      const result = await doWork(triggerEvent.payload);
-      emit({ name: 'agent-response', payload: { answer: result, done: true } });
-    } catch (e) {
-      emit({ name: 'agent-error', payload: { message: String(e) } });
-    }
-  })
-  .produce({});
-```
+Catch an error when the run can go on, or when the client should get something better. Then emit an event of your own:
 
-Ensure the client channel streams both response and error events so the UI can show errors.
+<Snippet file="guides/errors/agent.ts" region="own-event" title="searcher.ts" />
 
-## Unhandled Agent Errors
+- **`fail(error)`** ends the run as failed without throwing.
+- **`signal.aborted`** says that the run is over already. An error is then only the call that was cut off.
+- **Declare the event** in `emits` and on the channel to the client.
 
-An agent that throws (or rejects) is handled by the network's `onAgentError` policy:
+A call that fails for a moment is worth another try: [tools](patterns.md#retries) and [models](models.md#retry-and-fallback) have a retry of their own.
 
-- **`'fail'`** (default) — the run ends with `m4trix:run.failed`, the run's other in-flight agents are aborted through their `signal`, and the stream closes.
-- **`'continue'`** — `m4trix:agent.error` is published and the run keeps going.
+### Go on without the agent
 
-```ts
-const network = AgentNetwork.setup(
-  ({ mainChannel, createChannel, proxy, registerAgent }) => {
-    // ...
-  },
-  { onAgentError: 'continue' },
-);
-```
+When one of several agents may fail without harm, set `onAgentError: 'continue'` for the network:
 
-Both events carry a sanitized error (`name`, `message` and, for run failures, `kind`); stack traces never reach the client. To fail the run on purpose, call `fail(error)` in logic; it fails the run under either policy.
+<Snippet file="guides/errors/agent.ts" region="policy" title="network.ts" />
+
+An error then becomes an event, `m4trix:agent.error`, and the run goes on. Think about who ends it: if the agent that failed was to emit the last event, the run waits until it is [idle for too long](#timeouts). `fail(error)` still ends the run.
+
+## What the client sees
+
+<Snippet file="guides/errors/agent.ts" region="client" title="chat.ts" />
+
+**The client gets the `name` and the `message` of the error, as your agent threw it.** Stack trace and `cause` stay on the server. A database error can say more in its message than a user should read. Catch such errors and throw one of your own, with the original as its `cause`:
 
 ```ts
-.logic(async ({ triggerEvent, fail }) => {
-  if (!triggerEvent.payload.query) return fail(new Error('Empty query'));
-  // ...
-})
+throw new Error('The orders cannot be read right now', { cause: error });
 ```
 
-On the client, check for the run-end events:
+`error.kind` says why the run failed:
 
-```ts
-import { isRunEndEnvelope, RunLifecycleEvent } from '@m4trix/core/matrix';
+| `kind` | Meaning |
+|--------|---------|
+| `agent-error` | An agent threw, or called `fail` |
+| `invalid-emit` | An agent emitted an event it may not, or with a payload that does not fit. `event` names it |
+| `limit-exceeded` | The run went over a [limit](#run-limits-usage-and-budgets). `limit` and `max` say which |
+| `idle-timeout`, `max-duration` | See [Timeouts](#timeouts) |
+| `store-error` | An event could not be stored, after three tries |
+| `run-unavailable` | Only after a reconnect: the run is not going on in this process |
+| `stream-error` | The stream broke on the server. The run itself may have gone on |
 
-if (isRunEndEnvelope(envelope) && envelope.name === RunLifecycleEvent.failed) {
-  showError(envelope.payload.error.message); // kind: 'agent-error' | 'idle-timeout' | 'max-duration' | 'limit-exceeded' | 'store-error' | 'invalid-emit' | 'run-unavailable' | 'stream-error'
-}
-```
+## In your own code
 
-`store-error` means a durable event could not be written to the network's store after 3 attempts: the event was not delivered and the run failed. (A payload JSON cannot hold never gets this far: an emit throws `EmitValidationError`, a publish from outside fails with `NonJsonPayloadError`; see [Validation](#validation).) Clients get a generic `NetworkStoreError` message; tracers get the store's own error as its `cause`. See [Write failures and ordering](../api-reference/agent-network.md#write-failures-and-ordering).
+`app.run` rejects with a `RunEndedError` when the run ends without the event you wait for:
+
+<Snippet file="guides/errors/agent.ts" region="run" title="ask.ts" />
+
+`app.start` does not reject for a run that fails later: `await run.outcome()` tells how it ended. All errors, with their fields, are in the [reference](../api-reference/errors.md).
 
 ## Validation
 
-Effect schemas on events, params and channels are checked at runtime, not only in types: with LLM-generated payloads, a type annotation is a hope, not a guarantee. Every boundary reports problems as `issues: { path, message }[]` (the same shape as tool input errors).
+Payloads are checked against their schemas while the network runs, not only by TypeScript:
 
-| Boundary | Check | On failure |
-|----------|-------|------------|
-| HTTP request (`expose`) | Body is valid JSON; payload decodes with the trigger event's schema; `emitStartEvent` events decode with their definition and have no reserved `m4trix:` name; the start event's payload can be stored as JSON | `ExposeValidationError`: the adapters answer `400 { error: 'invalid_request', issues }`. Runs after `auth`; no run, agent or trace starts |
-| Agent / tool emit | Event declared in `.emits()`; payload decodes with its schema and, for a durable event, can be stored as JSON (encoded with its schema; a `toJSON` value's form decodes again); a publish channel accepts it | `EmitValidationError` thrown from `emit` (rejected from `emitAndAwait`); the event is not published; the invocation fails even if caught, so `onAgentError` applies (`kind: 'invalid-emit'`) |
-| Channel `.events([...])` | Published event is declared on the channel (`m4trix:*` always pass) | Agents: as above. External publishes: `publish` resolves `false` and the network `logger` warns |
-| External publish (`plane.publish*`, proxy `publish` / `publishInbound`) | The name is not a reserved `m4trix:` name; a durable event's payload can be stored as JSON | `ReservedEventNameError` or `NonJsonPayloadError` (`eventName`, `path`, `found`): in the effect's error channel (`plane.publish`, `publishToChannels`, `publishAndAwait`) or the rejected promise (proxies); nothing is published, nothing is retried, and the run goes on |
-| `.produce(params)` | Params decode with the `.params()` schema | `AgentParamsError` |
-| `AgentNetwork.setup()` | Wiring: emitted and listened events vs. channel declarations; no `S.Redacted` in durable event schemas | `NetworkWiringError` listing every contradiction; smells go to `logger.warn` |
+| Where | What happens with a wrong payload |
+|-------|-----------------------------------|
+| A request | The endpoint answers 400 with `{ "error": "invalid_request", "issues": [ … ] }`. No run starts. See [Request validation](../api-reference/io-adapters.md#request-validation) |
+| `Event.make`, `Event.fromJson` | Throws an `InvalidEventError` with `issues` |
+| `emit`, `ask` in an agent | Throws an `EmitValidationError`, and the run fails with the kind `invalid-emit`, **even if the agent catches it** |
+| `app.start`, `app.reply`, `api.publish` | Rejects with an `InvalidEventError`, and nothing is published |
+| `.produce(params)` | Throws an `AgentParamsError` |
 
-Decoded values are what flows on: a valid start event, emit or params value that is not exactly of the schema's type (e.g. raw model output) is decoded, so schema transformations apply and unknown properties are dropped; a value already of the type (from `event.make()`) passes unchanged.
+Every issue has a `path` such as `items[0].price` and a `message`.
 
-```ts
-const answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String, confidence: S.NumberFromString }));
+### Check what a model wrote
 
-const agent = Agent.of('answerer')
-  .listensTo([question])
-  .emits([answer])
-  .logic(async ({ emit }) => {
-    const output = JSON.parse(await llm(prompt)); // e.g. { text: 'Paris', confidence: '0.9', notes: '…' }
-    emit({ name: 'answer', payload: output }); // published as { text: 'Paris', confidence: 0.9 }
-  })
-  .produce({});
-```
+`Event.fromJson` takes JSON and either gives you an event or says what is wrong. Tell the model, and let it try again:
 
-An invalid emit fails the run with a sanitized error; its message names the event and the offending paths, never the payload values (those could be secrets an LLM echoed). Tracers get the original `EmitValidationError`, whose `issues` carry the full schema messages:
+<Snippet file="guides/errors/agent.ts" region="validate" title="writer.ts" />
 
-```ts
-if (isRunEndEnvelope(envelope) && envelope.name === RunLifecycleEvent.failed) {
-  const { error } = envelope.payload;
-  if (error.kind === 'invalid-emit') console.warn(`agent emitted an invalid "${error.event}"`, error.message);
-}
-```
+`fromJson` throws before anything is emitted, so you can catch it. Fields that the schema does not know are dropped.
 
-To let a model correct itself instead of failing the run, validate before emitting, e.g. with the event's `makeEffect()` / `decodePayload()`, and feed the issues back to the model. An agent without `.emits()` may emit nothing; declare every event an agent (or its tool) publishes. In tests, assert a clean wiring with `expect(network.validate()).toEqual({ errors: [], warnings: [] })`.
+With a [loop agent](loop-agent.md#typed-answers) you only set `output`, and it does this for you.
 
-## Run Limits, Usage and Budgets
+## Timeouts
 
-Every run has structural limits that catch runaway agents, on by default:
+Two limits end a run that does not end by itself. It then fails with `idle-timeout` or `max-duration`.
 
-- **`maxDepth`** (default `100`): every event carries `meta.depth`, its distance from the run's start event (depth `0`). An agent handling an event at depth `d` emits at `d + 1`, through `emit`, `emitAndAwait` and tool emits alike. Two agents triggering each other (A → B → A …) hit the limit after 100 hops. A tool loop spends hops the same way: with a model agent and a tool agent, every tool call is two hops (call → result → next call), so the default leaves room for 50 tool calls in one run; each agent in between adds one hop per call. For longer turns, raise it from the number of tool calls you allow (`maxDepth: maxToolCalls * 2 + 10`).
-- **`maxEvents`** (default `1000`): durable events published in the run, start event included. Transient events (token deltas, progress) and the runtime's `m4trix:*` events don't count: a streamed answer can be thousands of deltas, and loops among transient events still hit `maxDepth`.
+| Option | Default | Ends a run when |
+|--------|---------|-----------------|
+| `idleTimeout` | `'60 seconds'` | No agent is at work, and no event is published. A slow model call or an open `ask` is work |
+| `maxDuration` | `'10 minutes'` | It has been going on for this long, whatever it does |
 
-Agents and tools report what their model calls used with `reportUsage()`. Core is provider-agnostic: map your SDK's usage object yourself.
+A run that always ends with `idle-timeout` has no end of its own: call `endsOn(event)` for its last event, or `complete()` in the agent that is the last one.
 
-```ts
-.logic(async ({ reportUsage, signal }) => {
-  const res = await llm.invoke(messages, { signal });
-  reportUsage({
-    model: 'gpt-4o',
-    inputTokens: res.usage.input_tokens,   // cache reads/writes included
-    outputTokens: res.usage.output_tokens,
-    cacheReadTokens: res.usage.cached_tokens,
-    costUsd: priceOf(res.usage),           // optional
-  });
-})
-```
+Set both for an app, for a route or for one run, as in the example below. `Infinity` turns one off.
 
-`totalTokens` defaults to `inputTokens + outputTokens`. The run sums every report, overall and per `model`, passes each one to the tracer's `onUsage`, and adds the totals as `usage` to the run-end payload (`m4trix:run.completed`, `failed` or `cancelled`) once anything was reported. Invalid numbers (negative, `NaN`) are dropped with a warning.
+## Run limits, usage and budgets
 
-Optional budgets, off by default, fail the run once reported usage goes over them: **`maxTokens`** (against `totalTokens`) and **`maxCostUsd`**. The report that crossed the line is still counted.
+Four more limits stop a run that got out of hand:
 
-Configure all four per network, per plane or per exposed run; the most specific wins and `Infinity` disables a limit:
+| Option | Default | Limits |
+|--------|---------|--------|
+| `maxDepth` | `100` | How many steps an event may be away from the start. Two agents that call each other in a circle reach it |
+| `maxEvents` | `1000` | Durable events of the run. Transient ones do not count |
+| `maxTokens` | off | Tokens that its agents and tools reported |
+| `maxCostUsd` | off | Cost that they reported |
 
-```ts
-const network = AgentNetwork.setup(setupFn, { maxDepth: 10, maxCostUsd: 0.5 });
-const plane = yield* network.run({ maxEvents: 5_000 });
-const api = network.expose(registerSSEStream({ channel: 'client', maxTokens: 200_000 }));
-```
+The last two only know what you report, once per model call:
 
-A run over a limit fails like any other: `m4trix:run.failed` with `error.kind: 'limit-exceeded'`, the `limit` (`'depth' | 'events' | 'tokens' | 'cost'`) and its `max`, its agents are aborted through their `signal`, and the event that would have exceeded `maxDepth` / `maxEvents` is not delivered (`plane.publish` resolves to `false` for it). The tracer receives a `RunLimitExceededError`.
+<Snippet file="guides/errors/limits.ts" region="usage" title="assistant.ts" />
 
-```ts
-if (isRunEndEnvelope(envelope) && envelope.name === RunLifecycleEvent.failed) {
-  const { error, usage } = envelope.payload;
-  if (error.kind === 'limit-exceeded') console.warn(`run hit ${error.limit} (max ${error.max})`, usage);
-}
-```
+[`complete()`](models.md#call-it-in-an-agent) returns a `usage` that fits, and the [loop agent](loop-agent.md) reports by itself. Neither knows prices: `maxCostUsd` needs a `costUsd` from you.
+
+What is more specific wins:
+
+<Snippet file="guides/errors/limits.ts" region="limits" title="network.ts" />
+
+- **The call that goes over the limit has been made.** A budget stops the next one.
+- **`usage`** is in the payload of the event that ends the run: totals, and `byModel`. Use it for billing or for a display.
+- **A tool loop between two agents** takes two steps of depth per call, so `maxDepth: 100` is 50 calls. The loop agent has its own `maxSteps`.
 
 ## Cancellation
 
-Agent logic, tool `execute` and skill `define` receive a `signal: AbortSignal`. It aborts when the run ends: completed, failed, timed out, or cancelled because the client disconnected. Pass it on so LLM and HTTP calls stop with the run:
+A run is cancelled when somebody [stops](streaming.md#stop-button) it, when its client is gone and does not come back in time, or when the app stops. Its `signal` then aborts in every agent and every tool. Pass it on, or your calls go on unseen and cost money:
 
 ```ts
-.logic(async ({ triggerEvent, emit, signal }) => {
-  const res = await fetch(searchUrl(triggerEvent.payload.query), { signal });
-  // ...
-})
+const response = await fetch(url, { signal });
 ```
 
-Emits after the run ended are dropped. A cancelled run cannot reach the disconnected client, but `m4trix:run.cancelled` is still stored and passed to the tracer.
+What an agent emits after that is dropped. The run ends with `m4trix:run.cancelled`, which is stored like any other event, and tracers see the run as `cancelled`, not as an error.
 
-## Event Filtering
+## Observability hooks
 
-Stream only specific events to the client:
-
-```ts
-const api = network.expose(
-  registerSSEStream({
-    channel: 'client',
-    events: ['agent-response', 'agent-error'],
-  }),
-);
-```
-
-## Logger
-
-Everything the network reports without failing on it goes to the `logger` setup option: wiring warnings, publishes refused by a channel or for another principal's run, a throwing `endsOn` predicate, invalid `reportUsage()` numbers, failing tracer hooks or `onMetric` handlers, run-end events the store could not keep, failing subscribers, unserializable SSE payloads and stream failures in the adapters. Core never writes to `console` itself when a logger is given (the opt-in `consoleTracing` aside).
-
-```ts
-import pino from 'pino';
-
-const log = pino();
-const network = AgentNetwork.setup(setup, {
-  // `{ debug?, info?, warn, error? }`, each `(message, data?)`.
-  logger: {
-    warn: (message, data) => log.warn({ data }, message),
-    error: (message, data) => log.error({ err: data }, message),
-  },
-});
-```
-
-- Only `warn` is required: `error` falls back to `warn`, `debug` / `info` are dropped when missing. `console` fits as is (and is the default).
-- A logger that throws is ignored for that call; logging never fails a run.
-- `NextEndpoint` / `ExpressEndpoint` log to the network's logger too; pass `logger` to an adapter to override it.
-
-| Level | What |
-|-------|------|
-| `warn` | Wiring smells, refused publishes, `endsOn` predicate errors, invalid usage reports, tracer hook failures, the first `onMetric` failure, lossy SSE payloads |
-| `error` | Lifecycle events the store could not keep, failing subscribers, runtime defects in the plane, SSE stream failures after the response started, Express errors without `next` |
-
-## Metrics
-
-`onMetric` receives vendor-neutral measurements: map them onto OpenTelemetry, Prometheus, StatsD or your APM by `name` (stable), `kind` (`'histogram'` or `'counter'`) and `unit`. Attributes are low-cardinality only: never payloads, run or context ids, or principal claims.
-
-```ts
-import { metrics } from '@opentelemetry/api';
-
-const meter = metrics.getMeter('m4trix');
-const instruments = new Map();
-
-const network = AgentNetwork.setup(setup, {
-  onMetric: (metric) => {
-    let instrument = instruments.get(metric.name);
-    if (!instrument) {
-      instrument =
-        metric.kind === 'counter'
-          ? meter.createCounter(metric.name, { unit: metric.unit })
-          : meter.createHistogram(metric.name, { unit: metric.unit });
-      instruments.set(metric.name, instrument);
-    }
-    if (metric.kind === 'counter') instrument.add(metric.value, metric.attributes);
-    else instrument.record(metric.value, metric.attributes);
-  },
-});
-```
-
-| Name | Kind | Unit | Attributes | When |
-|------|------|------|------------|------|
-| `m4trix.run.duration_ms` | histogram | `ms` | `status` (`completed` / `failed` / `cancelled`), `reason` | Run end: first event to run end. `reason` is the completion reason (`terminal-event`, `agent`), the failure `kind` (`agent-error`, `idle-timeout`, …) or the cancel reason (`client-abort`, `stream-closed`, `requested`) |
-| `m4trix.run.events` | histogram | `{event}` | `status`, `durability` (`durable` / `transient`) | Run end, once per durability: events the run published (`m4trix:*` excluded) |
-| `m4trix.run.tokens` | histogram | `{token}` | `status`, `type` (`input` / `output` / `total`) | Run end, when usage was reported |
-| `m4trix.run.cost_usd` | histogram | `USD` | `status` | Run end, when usage was reported |
-| `m4trix.agent.invocation.duration_ms` | histogram | `ms` | `agentId` (the agent's [name](../api-reference/agent-factory.md#entry-point)), `status` (`ok` / `error` / `cancelled`) | Each agent invocation |
-| `m4trix.mailbox.depth` | histogram | `{event}` | `agentId` | Each event queued for an agent in a run: the queue's length after it |
-| `m4trix.store.append.duration_ms` | histogram | `ms` | `status` (`ok` / `error`) | Each durable event's store write, retries included |
-| `m4trix.store.append.errors` | counter | `{error}` | `final` (no retry follows) | Each failed store write attempt |
-| `m4trix.fold.read.events` | histogram | `{event}` | `fold`, `start` (`cold` / `warm` / `reset`) | Each [context fold](../concepts/context.md) read: the events it folded. `cold`: nothing cached (from the newest checkpoint or the start); `warm`: continued the cached state; `reset`: the cached state belonged to a deleted or expired history and was rebuilt. Many cold reads point at a `foldCache` too small for the traffic |
-| `m4trix.fold.read.skipped` | counter | `{event}` | `fold`, `reason` (`decode` / `checkpoint` / `missing-segment`) | An event a [fold read left out](../concepts/context.md#stored-events-are-decoded): a stored event whose payload no longer decodes with its event's schema, a checkpoint that cannot be restored, or an event a segmented fold's `attach` found no segment for (`onMissing: 'report'`, the default). Once per event, fold and reason while the event plane remembers it (the last 1000 reported, least recently seen forgotten first), with a `logger.warn` that names the event |
-
-`NetworkMetric` is a discriminated union on `name`, so a `switch (metric.name)` narrows `attributes`. The handler runs synchronously on the hot path: keep it cheap (hand values to a metrics SDK, don't do I/O). A throwing handler never breaks the network; its first failure is logged as a warning, later ones are not.
-
-## Observability Hooks
-
-### onRequest
-
-Use `onRequest` to log, trace, or enrich before the start event is published:
-
-```ts
-const api = network.expose(
-  registerSSEStream({
-    channel: 'client',
-    onRequest: async ({ emitStartEvent, req, payload }) => {
-      const traceId = crypto.randomUUID();
-      console.log('[trace]', traceId, payload);
-      emitStartEvent({
-        contextId: req.contextId ?? crypto.randomUUID(),
-        runId: req.runId ?? crypto.randomUUID(),
-        event: messageEvent.make({ ...payload, traceId }),
-      });
-    },
-  }),
-);
-```
-
-### Catch-All Logger Agent
-
-Register a catch-all agent to log every event:
-
-```ts
-const loggerAgent = Agent.of('logger')
-  .logic(async ({ triggerEvent }) => {
-    console.log('[event]', triggerEvent.name, triggerEvent.meta.runId, triggerEvent.payload);
-  })
-  .produce({});
-
-registerAgent(loggerAgent).subscribe(main).subscribe(processing);
-```
-
-### Event Meta
-
-Every event has `meta.runId` and `meta.contextId`. On publish the plane fills in a unique `meta.eventId`, the publish time `meta.ts` and `meta.depth` (`0` for events published from outside the run's agents) when they are missing (a non-finite `ts` or `depth`, e.g. `NaN`, counts as missing). Everything an agent emits gets `meta.causationId` (the `eventId` of the event it was handling), `depth + 1`, and its trigger's `meta.correlationId`; `emitAndAwait` requests get a fresh `correlationId` that replies inherit. Use these for distributed tracing and correlation.
-
-### NetworkTracer
-
-Core exposes a pluggable `NetworkTracer` interface. Configure tracing when defining the network; `network.expose()` inherits those defaults. `onRunEnd(meta, error, { status })` and `onAgentInvokeEnd(scope, error, { status })` receive a `status` of `'ok'`, `'error'` or `'cancelled'`. A failed run gets its original error (agent error or `RunTimeoutError`); an invocation gets the agent's error, or an `AgentAbortedError` when its run failed or was cancelled mid-invocation. A cancelled run (client gone, or [stopped](../api-reference/io-adapters.md#cancelling-a-run)) is `status: 'cancelled'`, not an error: `error` is still set (`RunCancelledError` / `AgentAbortedError`) only so tracers written before `status` existed keep flagging it. `toM4trixTracer` records it as a `cancelled` trace. The optional `onUsage({ runId, contextId, agentId, tool?, usage, runUsage, scope? })` hook receives every `reportUsage()` call; `toM4trixTracer` records each as a finished `llm` run under the reporting agent, so it counts toward the trace's tokens and cost (report a call either this way or through a traced LLM span, not both). Agents receive a `tracing` scope in `.logic()`:
-
-```ts
-import { AgentNetwork } from '@m4trix/core/matrix';
-import { Tracer, TraceStore, toM4trixTracer } from '@m4trix/tracing';
-
-const tracer = Tracer.from(traceStore);
-
-const network = AgentNetwork.setup(
-  ({ registerAgent }) => {
-    // wire agents and channels
-  },
-  {
-    consoleTracing: true, // opt-in stdout spans + network trace logs
-    networkTracer: toM4trixTracer(tracer), // TraceStore / trace-viewer
-  },
-);
-
-const api = network.expose(
-  registerSSEStream({ channel: 'client' }),
-);
-
-const agent = Agent.of('chat')
-  .listensTo([messageEvent])
-  .logic(async ({ tracing }) => {
-    const llm = tracing.startRun('llm', 'gpt-4o', { prompt: 'hello' });
-    await llm.end({ text: 'hi' });
-  })
-  .produce({});
-```
+Logs, metrics and traces have a [guide of their own](observability.md).

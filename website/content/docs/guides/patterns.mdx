@@ -1,17 +1,19 @@
 ---
-title: "Patterns: Request/Response, Fan-Out, Join, Retries"
-description: "The common shapes of an m4trix network: one agent answering, fan-out, chains, waiting for a reply, joining results and retrying tool calls. Each with a recorded run."
-sidebarTitle: "Patterns: Request/Response, Fan-Out, Join, Retries"
+title: "Patterns: Request/Response, Fan-Out, Ask, Join, Retries"
+description: "The common shapes of an m4trix network: one agent answering, fan-out, chains, asking and waiting for a reply, joining results and retrying tool calls. Each with a recorded run."
+sidebarTitle: "Patterns: Fan-Out, Ask, Join, Retries"
 ---
 
 Every pattern below is a real network, typechecked and recorded with the runtime. Step through a run to see where each event goes.
+
+For a model that calls tools until it has an answer you need none of them: the [loop agent](loop-agent.md) does that.
 
 | Pattern | Use it when |
 | --- | --- |
 | [Request/Response](#requestresponse-single-agent) | One agent turns a request into an answer |
 | [Fan-out](#fan-out) | Several agents react to the same event |
 | [Agent chain](#agent-chain-sequential) | Work passes through steps in order |
-| [Emit-and-await](#loopback--emit-and-await) | An agent needs another agent's answer before it continues |
+| [Ask and wait](#ask-and-wait) | An agent needs an answer before it continues, from another agent or from a person |
 | [Join](#join-multiple-inputs) | One result needs several events first |
 | [Retries](#retries) | A tool call can fail and is worth trying again |
 
@@ -48,27 +50,29 @@ Events flow through a series of agents. Each agent subscribes to the channel the
 
 `plans` carries only `plan`, so the [wiring check](../api-reference/agent-network.md#wiring-check) catches an agent wired to the wrong step at setup. Use it for multi-step workflows such as plan → execute → respond.
 
-## Loopback / Emit-and-Await
+## Ask and wait
 
-Use `emitAndAwait` when an agent or tool needs to emit an event and pause until a later event on the network satisfies a matcher.
+`await ask(request, Reply)` emits a request, waits for the event that answers it, and gives you that event's payload.
 
-<RunPlayer run="guides/patterns/emit-and-await" region="agents" />
+<RunPlayer run="guides/patterns/ask" region="agents" />
 
-Each call is scoped with a generated `meta.correlationId`, and the matcher only runs for events that carry that same correlation id. Since emitted events copy the triggering event meta, a worker agent that handles the request and emits a reply will automatically echo the correlation id.
+- **What the answer is.** The first `task-result` of the run with the `meta.correlationId` of the request. An agent passes that id on in everything it emits, so `worker` does nothing for it.
+- **Somebody else has to answer.** An agent handles the events of a run one at a time. While it waits, it cannot handle the event it would have to answer itself, and the wait never ends.
+- **`{ reply: true }`** says that `task-result` only answers a request. Otherwise the [wiring check](../api-reference/agent-network.md#wiring-check) warns that nobody listens to it.
+- **Several possible answers:** `const reply = await ask(Task.make(…), [TaskResult, TaskRefused])` gives you the event, and `reply.name` says which one it is.
+- **There is no timeout by default.** The run ends the wait, after 10 minutes at the latest (`maxDuration`), and `ask` rejects with an `AgentAbortedError`. With `{ timeout: '30 seconds' }` it rejects with an `AskTimeoutError` after that time, and the agent can go on without the answer.
 
-The reply must be produced by a different subscriber while the caller is waiting. If an agent emits a request and waits for a reply that only the same blocked invocation can produce, the wait will time out.
+An answer can also come from outside the network, for example from a person who clicks a button: `app.reply(request.meta, Approved.make({ … }))`. See [Answer an agent from outside](auth-multitenant.md#answer-an-agent-from-outside). The question is kept in memory, so this is for answers that come within minutes. For longer ones, end the run and [go on in a new one](deployment.md#long-human-waits).
 
-Declare the replying agent's event with `.emits([TaskResult], { reply: true })`: nothing listens to it (the waiting agent receives it as its reply), and the option tells the [wiring check](../api-reference/agent-network.md#wiring-check) so. The reply comes back as a plain envelope; narrow it with the event's `.is()` guard before reading its payload. A wait that times out rejects with `PublishAndAwaitTimeoutError`.
-
-Waits are held in memory by the waiting invocation. For waits on a human that can take minutes to days (approvals, reviews, deploys), end the run instead and continue in a new run of the same context: see [Long human waits](deployment.md#long-human-waits).
+All options are in the [reference](../api-reference/agent.md#ask).
 
 ## Join (Multiple Inputs)
 
-To combine several events into one, register an `EventAggregator` that listens to all of them and emits once the run's history has every part.
+To make one event of several, use an `EventAggregator`: an agent that emits once a condition is true. Here it emits when the run's history has every part.
 
 <RunPlayer run="guides/patterns/join" region="join,wiring" />
 
-- **Read history, don't keep state.** `history.run()` returns the run's durable events, and every event is stored before it is delivered. A module-level `Map` would leak between runs and break once runs are spread over several processes.
+- **Read the history, keep no state.** `history.run()` returns the run's durable events, and every event is stored before it is delivered. A `Map` in your module would be shared by all runs.
 - **Look only up to the trigger.** The aggregator handles `finding` and `critique` one at a time, but by the time it handles the first, both may be stored. Cutting history at the trigger means only the invocation for whichever part arrives second sees both, so `report` is emitted exactly once.
 - **Durable events only.** [Transient](../api-reference/agent-network-event.md#transient-events) events never reach history, so don't join on them.
 
@@ -86,6 +90,6 @@ Tools retry on their own: `.retry()` reruns a call when the tool throws, with an
 - **Backoff.** Retry *n* waits `base * factor^(n - 1)`, capped at `max`; without `backoff`, retries start immediately. Aborting the run cuts a wait short, and no attempt starts after it.
 - **When every attempt fails.** `execute()` rejects with the last `ToolExecutionError`; `executeForModel()` hands the failure to the model instead, so it can try something else.
 
-Agent logic has no built-in retry: loop inside `.logic()` if a step outside a tool needs one. When it finally gives up, call `fail(error)` (or let it throw) so the run ends with `m4trix:run.failed`, rather than emitting a homemade error event. See [Run Lifecycle](../api-reference/io-adapters.md#run-lifecycle).
+Calls of a model have their own [retry and fallback](models.md#retry-and-fallback). The logic of an agent is not retried: write a loop where a step needs one, and let the last error through, so that the run ends with `m4trix:run.failed`. See [Errors, limits and cancellation](error-handling-observability.md).
 
 For more, see [Networks](../concepts/networks.md) and the [AgentNetwork API](../api-reference/agent-network.md).
