@@ -245,7 +245,8 @@ export type SerializedRunError =
 export type RunEndUsage = {
   /**
    * What the run's agents and tools reported with `reportUsage()`, and those of the runs begun in it
-   * (`ctx.run`, `ctx.start`). To add up several runs, take those without a `meta.parentRunId`.
+   * (`ctx.run`, `ctx.start`), but for detached ones. To add up several runs, take those without a
+   * `meta.parentRunId`.
    */
   usage?: RunUsage;
 };
@@ -315,9 +316,16 @@ export type ChildStartedPayload = {
   event: string;
   /** Name of the agent that began it, itself or with one of its tools. */
   agent: string;
+  /** It is a run of its own, that goes on when this one is over (see `StartFn`). */
+  detached?: true;
+  /** Of a detached run: the call that began it, when one of the agent's tools did. */
+  toolCallId?: string;
 };
 
-/** A run begun in this one is over. */
+/**
+ * A run begun in this one is over. Of a detached one it says so to the conversation it was begun in,
+ * in whichever run goes on there.
+ */
 export type ChildEndedPayload = ChildStartedPayload & {
   status: 'completed' | 'failed' | 'cancelled';
   /** Why it failed. */

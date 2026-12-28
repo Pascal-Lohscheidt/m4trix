@@ -2,6 +2,7 @@ import { Effect, Exit, Result, type Schema as S, Scope } from 'effect';
 import type { AgentNetwork } from '../agent-network/agent-network.js';
 import type { AgentNetworkEventDef, EventMeta } from '../agent-network/agent-network-event.js';
 import { type ConfiguredChannel, channelAcceptsEvent } from '../agent-network/channel.js';
+import { isChildContext } from '../agent-network/child-context.js';
 import type { Envelope, EventPlane } from '../agent-network/event-plane.js';
 import {
   createEventPlane,
@@ -539,7 +540,7 @@ export function createInteractiveStream<
               accepts: (envelope) =>
                 // The request's namespace: it only sees events of its own principal.
                 envelope.meta.principalId === principal?.id &&
-                (children || envelope.meta.parentRunId === undefined) &&
+                (children || !isOfChild(envelope.meta)) &&
                 isWanted(envelope),
               signal,
             }),
@@ -713,7 +714,7 @@ export function createInteractiveStream<
       const known = isIts ? inspected : undefined;
       // Another run may have taken it since.
       const isAtStart = (known?.startId ?? startId) === target.eventId;
-      if (stored ? stored.position.meta.parentRunId !== undefined : !isAtStart) {
+      if (stored ? isOfChild(stored.position.meta) : !isAtStart) {
         throw new ExposeRunNotFoundError();
       }
 
@@ -835,6 +836,10 @@ export function expose<TDeps extends DependencyLayerDef<string, unknown, S.Const
 
   throw new Error('expose: unsupported proxy consumer');
 }
+
+/** Of a run that was begun in another one, whether it is a part of that one or was detached. */
+const isOfChild = ({ parentRunId, contextId }: EventMeta): boolean =>
+  parentRunId !== undefined || isChildContext(contextId);
 
 /** True for the word that the run `runId` itself waits for its turn. */
 const isWaitOf = (runId: string, { name, meta }: Envelope): boolean =>

@@ -69,6 +69,7 @@ export type SseProxyConsumerOptions<
    * Stream the events of the runs begun in the run as well (`ctx.run`, `ctx.start`), and of those
    * begun in them. Tell them apart by `meta.runId`; `meta.parentRunId` says which run began one.
    * Default `false`: only that they began and ended (`m4trix:child.started`, `m4trix:child.ended`).
+   * A detached run goes on without the run it was begun in: the stream of the conversation has it.
    *
    * Their events carry no SSE id. After a reconnect the run itself goes on exactly where the client
    * was, but a run begun in it that was still going on then is sent from its beginning: drop what

@@ -2,6 +2,8 @@ import { Effect } from 'effect';
 import { describe, expect, test } from 'vitest';
 import { AgentNetwork } from './agent-network.js';
 import { createAskers } from './askers.js';
+import { childContextPrefix } from './child-context.js';
+import type { RunMeta } from './envelope.js';
 import { createEventPlane } from './event-plane.js';
 import type { TrackedRun } from './plane-internals.js';
 import { createRunRegistry, type RunningRun } from './run-registry.js';
@@ -118,6 +120,29 @@ describe('the registry of running runs', () => {
     expect(registry.begunIn({ contextId: 'c' })).toEqual([first, second]);
     expect(registry.begunIn({ contextId: 'c', runId: 'b' })).toEqual([second]);
     expect(registry.begunIn({ contextId: 'c', runId: 'c' })).toEqual([]);
+  });
+
+  test('has the detached runs of a conversation, wherever in it they were begun', () => {
+    const registry = createRunRegistry();
+    const detached = (runId: string, from: RunMeta, principalId?: string) => {
+      const run: RunningRun = {
+        ...runOn(undefined, runId, principalId),
+        meta: { runId, contextId: `${childContextPrefix(from.contextId)}${runId}` },
+        detachedFrom: from,
+      };
+      registry.add(run);
+      return run;
+    };
+    const below = `${childContextPrefix('c')}deeper`;
+    const first = detached('a1', { runId: 'a', contextId: 'c' });
+    const second = detached('b1', { runId: 'b', contextId: below });
+    detached('e1', { runId: 'e', contextId: 'elsewhere' });
+    detached('x1', { runId: 'a', contextId: 'c' }, 'eve');
+
+    expect(registry.begunIn({ contextId: 'c' })).toEqual([first, second]);
+    expect(registry.begunIn({ contextId: below })).toEqual([second]);
+    // No run has them as a part of it.
+    expect(registry.begunIn({ contextId: 'c', runId: 'a' })).toEqual([]);
   });
 
   test('knows which run has the event that another one was to begin with, for the newest 1,000', () => {

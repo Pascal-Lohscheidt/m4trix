@@ -231,6 +231,7 @@ export function startNetwork<TDeps extends LayerDef>(
       store: network.getBoundedStore(),
       networkTracer,
       limits,
+      isApp: true,
     });
     const starter = yield* startAgents(anyNetwork, plane, { networkTracer, layers, timeouts }).pipe(
       Scope.provide(scope),
@@ -267,7 +268,8 @@ export function startNetwork<TDeps extends LayerDef>(
           concurrency: 'unbounded',
           discard: true,
         });
-      const waiting = going.filter(({ place }) => place?.isWaiting());
+      // The report of a detached run may still get to a run that goes on.
+      const waiting = going.filter(({ place }) => place?.isWaiting() && !place.isReport);
       yield* Effect.forEach(waiting, ({ run }) => run.cancel('shutdown'), {
         concurrency: 'unbounded',
         discard: true,

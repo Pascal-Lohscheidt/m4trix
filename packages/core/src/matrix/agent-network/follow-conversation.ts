@@ -33,6 +33,8 @@ type Branch = {
   readonly runId: string | undefined;
   /** The run it was begun in. */
   readonly parentRunId: string | undefined;
+  /** It goes on when that is over, so it is one of the conversation, whatever it was begun in. */
+  readonly isDetached: boolean;
   readonly log: FollowedLog;
   /** Those over stay in it until the log has said so too: they must not be read again. */
   readonly children: Map<string, Branch>;
@@ -49,11 +51,20 @@ type Branch = {
   hasEnded: boolean;
   /** It is over, and everything in it was given. */
   isClosed: boolean;
-  /** The run it was begun in has ended: nothing in that says any more that this one did. */
+  /**
+   * The run it was begun in has ended: nothing in that says any more that this one did. Of a detached
+   * run maybe nothing ever does.
+   */
   isLeft: boolean;
   readonly close: () => void;
 };
 type Head = { readonly branch: Branch; readonly event: FollowedEvent };
+
+/** What a child run is followed as. */
+type Followed = Pick<Branch, 'isDetached'> & {
+  readonly runId: string;
+  readonly parentRunId: string;
+};
 
 /**
  * Follows a conversation across its runs, from the first `next()` until `return()`: every durable
@@ -78,6 +89,10 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
   const held = nothingHeld();
   const reading = new AbortController();
   let main: Branch | undefined;
+  /** Those of the child runs that are followed, whatever they were begun in. */
+  const branches = new Map<string, Branch>();
+  /** The detached runs that were read to their end before anything was told of that. */
+  const given = new Set<string>();
   let state: 'new' | 'going' | 'over' = 'new';
   /** The app has stopped: nothing more will be told. */
   let isLast = false;
@@ -88,7 +103,7 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
 
   const open = (
     where: Conversation,
-    run: { readonly runId: string; readonly parentRunId: string } | undefined,
+    run: Followed | undefined,
     how: { readonly isAnnounced: boolean; readonly fromNow: boolean },
   ): Branch => {
     const runId = run?.runId;
@@ -110,6 +125,7 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
     const branch: Branch = {
       runId,
       parentRunId: run?.parentRunId,
+      isDetached: run?.isDetached ?? false,
       log,
       children,
       isAnnounced: how.isAnnounced,
@@ -117,15 +133,18 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
       hasBegun: false,
       hasEnded: false,
       isClosed: false,
-      isLeft: false,
+      isLeft: run?.isDetached ?? false,
       close: () => {
         if (branch.isClosed) return;
         branch.isClosed = true;
+        if (runId !== undefined) branches.delete(runId);
         stopWatching();
         log.close();
         for (const child of children.values()) child.close();
       },
     };
+    if (runId === undefined) main = branch;
+    else branches.set(runId, branch);
     const stopWatching = registry.watch(where, (running) => {
       const { meta, isChild } = running;
       if (runId !== undefined && meta.runId !== runId) return () => {};
@@ -141,9 +160,10 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
     });
     // Those of a run that is read from its beginning are in what is read.
     if (input.children && (runId === undefined || how.fromNow)) {
-      for (const { meta, parent } of registry.begunIn({ ...where, runId })) {
-        if (!isElsewhere(meta)) continue;
-        const child = { runId: meta.runId, parentRunId: parent.runId };
+      for (const { meta, parent, detachedFrom } of registry.begunIn({ ...where, runId })) {
+        const from = parent ?? detachedFrom;
+        if (!from || !isElsewhere(meta)) continue;
+        const child = { runId: meta.runId, parentRunId: from.runId, isDetached: !parent };
         const ofChild = { contextId: meta.contextId, principalId };
         children.set(meta.runId, open(ofChild, child, { ...how, isAnnounced: false }));
       }
@@ -157,14 +177,20 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
   const childOf = ({ stored, told }: FollowedEvent): ChildStartedPayload =>
     (stored ?? told.envelope).payload as ChildStartedPayload;
 
+  /** Where the child runs are that an event of `branch` is about. */
+  const childrenOf = (branch: Branch, { detached }: ChildStartedPayload): Map<string, Branch> =>
+    (detached && main ? main : branch).children;
+
   /** The child run that an event of the run `parentRunId` in `branch` is about, followed as of now. */
   const expectChild = (
-    { children }: Branch,
+    branch: Branch,
     parentRunId: string,
     payload: unknown,
   ): Branch | undefined => {
-    const { runId, contextId } = payload as ChildStartedPayload;
-    if (!input.children || !isElsewhere({ contextId })) return undefined;
+    const about = payload as ChildStartedPayload;
+    const { runId, contextId, detached: isDetached = false } = about;
+    if (!input.children || !isElsewhere({ contextId }) || given.has(runId)) return undefined;
+    const children = childrenOf(branch, about);
     const known = children.get(runId);
     if (known) return known;
     // Of those over that nobody asked for yet, the store has as much. There may be many.
@@ -175,7 +201,7 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
       children.delete(id);
     }
     const how = { isAnnounced: false, fromNow: false };
-    const child = open({ contextId, principalId }, { runId, parentRunId }, how);
+    const child = open({ contextId, principalId }, { runId, parentRunId, isDetached }, how);
     children.set(runId, child);
     return child;
   };
@@ -185,7 +211,7 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
     const child = childOf(event);
     const isEnd = event.name === RunLifecycleEvent.childEnded;
     // From now on: it began before that, and was over.
-    if (isEnd && fromNow && !branch.children.has(child.runId)) return undefined;
+    if (isEnd && fromNow && !childrenOf(branch, child).has(child.runId)) return undefined;
     const announced = expectChild(branch, event.meta.runId, child);
     if (!announced) return undefined;
     announced.isAnnounced = true;
@@ -196,6 +222,13 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
 
   const isOver = ({ runId, hasEnded }: Branch): boolean =>
     hasEnded || registry.find(runId as string, principalId) === undefined;
+
+  /** Whether what is still to come may say that `child` began. */
+  const isUnsure = ({ isAnnounced, parentRunId }: Branch): boolean => {
+    if (isAnnounced) return false;
+    const from = branches.get(parentRunId as string) ?? main;
+    return from !== undefined && (from.log.peek() !== undefined || !from.log.isDrained());
+  };
 
   /**
    * The next event of `branch` and those in it, in the order they were told in; `undefined` when
@@ -210,11 +243,12 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
     let first: Head | undefined = own && { branch, event: own };
     for (const [runId, child] of branch.children) {
       if (child.isClosed && child.isLeft) branch.children.delete(runId);
-      if (child.isClosed || (own && !child.isAnnounced)) continue;
+      if (child.isClosed || isUnsure(child)) continue;
       const head = headOf(child);
       if (head === 'waits') return head;
       if (!head && isOver(child)) {
         child.close();
+        if (child.isDetached) given.add(runId);
         continue;
       }
       if (child === ending) return head ?? 'waits';
@@ -230,7 +264,11 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
     branch.hasBegun = true;
     const { name, meta } = event;
     if (name === RunLifecycleEvent.childStarted) announce(branch, event);
-    if (name === RunLifecycleEvent.childEnded) branch.children.delete(childOf(event).runId);
+    if (name === RunLifecycleEvent.childEnded) {
+      const child = childOf(event);
+      childrenOf(branch, child).delete(child.runId);
+      given.delete(child.runId);
+    }
     if (!isRunEndEnvelope(event)) return;
     if (meta.runId === branch.runId) branch.hasEnded = true;
     for (const child of branch.children.values()) {
@@ -285,7 +323,7 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
         }),
       );
     }
-    main = open(conversation, undefined, { isAnnounced: true, fromNow });
+    open(conversation, undefined, { isAnnounced: true, fromNow });
   };
 
   const end = (): void => {

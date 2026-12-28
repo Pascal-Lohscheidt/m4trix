@@ -84,6 +84,9 @@ export type RunEventsOptions = {
    * Also the events of the runs begun in it with `ctx.run` and `ctx.start`, and in those, as they
    * come. Tell them apart by `meta.runId`; `meta.parentRunId` says which run began one. Default
    * `false`: only that they began and ended (`m4trix:child.started`, `m4trix:child.ended`).
+   *
+   * A detached run goes on without the run it was begun in. So its events, which have no
+   * `parentRunId`, are among those of the conversation (`app.events`), not of the run.
    */
   children?: boolean;
 };
@@ -126,13 +129,19 @@ export type RunHandle = {
  * `maxDuration`. Only `idleTimeout` is the app's when left out, and only for a run that waits for an
  * event (see `RunTimeouts`). `maxDepth` counts from the start of the outermost run, so it can be
  * lower than that of the run it is called in, not higher.
+ *
+ * A `detached` run is one of the app: it has the limits and timeouts of that, unless you give it its
+ * own.
  */
-export type ChildRunOptions = Omit<StartRunOptions, 'principal'>;
+export type ChildRunOptions = Omit<StartRunOptions, 'principal'> & {
+  /** Has the run go on when the one is over that it is started in (see `StartFn`). */
+  detached?: boolean;
+};
 
 /** Options of `ctx.run()`: those of `ctx.start()`, and which event to wait for. */
 export type ChildRunUntilOptions<TUntil extends AwaitedEvents = AwaitedEvents> = Omit<
   ChildRunOptions,
-  'until'
+  'until' | 'detached'
 > & {
   /** The event that ends the run and answers the call; of a list, whichever comes first. */
   until: TUntil;
@@ -184,6 +193,23 @@ export type RunFn<TEvent = never> = <const TUntil extends AwaitedEvents>(
  * ```ts
  * await start(Build.make({ commit }), { until: BuildDone });
  * ```
+ *
+ * With `detached: true` it goes on: for work that takes longer than a turn, so that an agent can say
+ * "I started the build", and speak up when it is done.
+ *
+ * - Its end is told to the conversation it was started from: `ChildRunEnded`, with `detached: true`,
+ *   goes to the run that goes on there. An agent at work gets it when it is done, or takes it before
+ *   (`ctx.inbox`). When no run goes on, it begins one. If that run is cancelled before an agent has
+ *   it, nobody is told again: it is in the conversation then (`app.history`). Without an agent that
+ *   listens to it, nothing is stored there, and a failure is logged unless somebody has asked for
+ *   the `outcome()`.
+ * - The run it is started in does not wait for it, and does not end it. `app.stop()` does, and so do
+ *   `app.cancel(runId)`, `cancel()` of its handle, and a `signal` you give it.
+ * - It has the limits and timeouts of the app, or its own, and what it uses counts for itself. It is
+ *   one of the `maxRuns` of the run it is started in. `maxDepth` goes on from there: an agent that
+ *   starts itself for ever is stopped. One that starts the next run whenever one is over is not.
+ * - It needs a network that is started. In `network.expose(...)`, where everything ends with the
+ *   request, `start` rejects.
  */
 export type StartFn<TEvent = never> = (
   event: TEvent,

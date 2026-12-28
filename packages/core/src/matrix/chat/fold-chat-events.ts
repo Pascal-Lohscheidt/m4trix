@@ -45,11 +45,12 @@ export function foldChatEvents(events: ReadonlyArray<ChatEventLike>): ReadonlyAr
     const last = recent[recent.length - 1];
     // What it takes out of the chat may be all there is of it here.
     if (name === RUN_QUEUED && (recent[1] === undefined || isWaiting(recent[1]))) return true;
-    if (meta?.parentRunId !== undefined) {
-      const { contextId = '' } = meta;
-      // It may be of a sub-agent, that works for any call of the chat.
-      if (last?.contextId !== contextId || isChildContext(contextId)) return true;
-    }
+    const { contextId = '' } = meta ?? {};
+    const isPart = meta?.parentRunId !== undefined;
+    const isBelow = isChildContext(contextId);
+    // It may be of a sub-agent, that works for any call of the chat.
+    if (isPart && isBelow) return true;
+    if ((isPart || isBelow) && last?.contextId !== contextId) return true;
     if (name === ChatEventName.userMessage) {
       const id = meta?.eventId ?? meta?.runId;
       // Without an id it gets one by its place.

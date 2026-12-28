@@ -1,3 +1,4 @@
+import { childContextPrefix } from './child-context.js';
 import type { RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import type { TrackedRun } from './plane-internals.js';
@@ -14,6 +15,8 @@ export type RunningRun = {
   readonly isChild: boolean;
   /** The run that such a one was begun in. */
   readonly parent?: RunMeta;
+  /** The one that a detached run was begun in, which may be over for long. */
+  readonly detachedFrom?: RunMeta;
   /** Its place in the conversation; `undefined` on a plane whose agents nobody started. */
   readonly place?: RunPlace | undefined;
 };
@@ -37,10 +40,11 @@ export type RunRegistry = {
   readonly find: (runId: string, principalId: string | undefined) => RunningRun | undefined;
   /** The runs on `plane`, those just ending included. */
   readonly on: (plane: EventPlane) => readonly RunningRun[];
-  /** The runs begun in `parent` that go on; for a conversation, in any of its runs. */
-  readonly begunIn: (
-    parent: Conversation & { readonly runId?: string },
-  ) => ReadonlyArray<RunningRun & { readonly parent: RunMeta }>;
+  /**
+   * The runs begun in `parent` that go on; for a conversation, in any of its runs, and the detached
+   * ones that belong to it.
+   */
+  readonly begunIn: (parent: Conversation & { readonly runId?: string }) => readonly RunningRun[];
   /**
    * Calls `onRun` with each run of the conversation that goes on, and with each that begins, before
    * anything of it is published. What `onRun` returns is called when that run is over. Call what
@@ -102,12 +106,15 @@ export function createRunRegistry(): RunRegistry {
     },
     on: (plane) => [...runs.values()].filter((run) => run.plane === plane),
     begunIn: ({ contextId, principalId, runId }) =>
-      [...runs.values()].filter(
-        (running): running is RunningRun & { readonly parent: RunMeta } =>
-          running.parent?.contextId === contextId &&
-          running.principalId === principalId &&
-          (runId === undefined || running.parent.runId === runId),
-      ),
+      [...runs.values()].filter(({ parent, detachedFrom, ...running }) => {
+        if (running.principalId !== principalId) return false;
+        if (runId !== undefined) return parent?.contextId === contextId && parent.runId === runId;
+        // Where such a one was begun may be over, as may the run in which that was.
+        const from = parent?.contextId ?? detachedFrom?.contextId;
+        return (
+          from === contextId || detachedFrom?.contextId.startsWith(childContextPrefix(contextId))
+        );
+      }),
     watch: (conversation, onRun) => {
       const key = keyOf(conversation);
       const leaving = new Map<RunningRun, () => void>();

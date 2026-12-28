@@ -1,4 +1,5 @@
 import { Effect } from 'effect';
+import { isReport } from './child-ended.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { storeKeyOf } from './history.js';
 import { ConversationBusyError, RunIdInUseError } from './run-errors.js';
@@ -44,6 +45,13 @@ export type PlaceRequest = {
   readonly steerer: Steerer | undefined;
 };
 
+/** What the ledger says when it is asked for a place, or who knows the answer without it. */
+export type PlaceAnswer = {
+  readonly status: OpenRunResult['status'];
+  /** That has the place. */
+  readonly run: { readonly runId: string };
+};
+
 /**
  * The place of a run in its conversation: it is asked for before the run begins, and given back when
  * its end is stored.
@@ -51,12 +59,19 @@ export type PlaceRequest = {
 export type RunPlace = {
   readonly slot: RunSlot;
   readonly policy: BusyPolicy;
+  /**
+   * It is for the report of a detached run. That work is done, and nobody sends the report again: no
+   * line is too long for it, and no interrupt takes it away before an agent has it.
+   */
+  readonly isReport: boolean;
   /** Those that came before have a lower one. Runs of one request have the same. */
   readonly turn: number;
   /** How the ledger knows the run, while it has the place. */
   readonly ref: () => RunRef | undefined;
   /** Whether it ever had the place; `undefined` while the ledger has not answered. */
   readonly hasBegun: () => boolean | undefined;
+  /** A run that has its place in the conversation, and is in the way of this one. */
+  readonly busyWith: () => RunMeta | undefined;
   /** Nobody knows yet whether it gets its place: it waits for that, or for the ledger. */
   readonly isPending: () => boolean;
   /** It had to wait, and still does. */
@@ -69,7 +84,7 @@ export type RunPlace = {
    * Rejects with `ConversationBusyError` or `RunIdInUseError` when it gets none, and with what `ask`
    * rejects with.
    */
-  readonly take: (ask: () => Promise<OpenRunResult>) => Promise<boolean>;
+  readonly take: (ask: () => Promise<PlaceAnswer>) => Promise<boolean>;
   /** Asks the ledger once, which stores `start` when it opens the run, unless told not to. */
   readonly open: (
     start: StoredEvent,
@@ -305,7 +320,8 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
         'that waits for a run this one is begun in, so they could wait for each other forever',
       );
     }
-    const waiting = ahead.filter(({ since }) => since !== undefined);
+    if (entry.place.isReport) return;
+    const waiting = ahead.filter(({ place, since }) => since !== undefined && !place.isReport);
     if ((policy === 'queue' || policy === 'steer') && waiting.length >= MAX_WAITING) {
       refuse(`${MAX_WAITING} runs wait there already`);
     }
@@ -316,15 +332,21 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
     const line = lineWith(entry);
     // It is interrupted itself.
     if (!line) return;
+    const isSpared = (place: RunPlace): boolean => place.isReport && place.isPending();
     const isBefore = ({ place }: { readonly place?: RunPlace | undefined }): boolean =>
-      place !== undefined && place.turn < entry.place.turn;
+      place !== undefined && place.turn < entry.place.turn && !isSpared(place);
     const before = othersIn(entry.place).filter(isBefore);
-    line.entries.splice(0, line.entries.length, ...line.entries.filter((it) => !isBefore(it)));
+    const left = line.entries.filter((it) => !isBefore(it));
+    // Its turn comes first all the same.
+    const spared = left.slice(0, left.indexOf(entry)).filter(({ place }) => isSpared(place));
+    const next = left.filter((it) => !spared.includes(it));
+    next.splice(next.indexOf(entry) + 1, 0, ...spared);
+    line.entries.splice(0, line.entries.length, ...next);
     for (const { run } of before) Effect.runFork(run.cancel('interrupted'));
   };
 
   /** Resolves with `true` once the run in line has its place, with `false` when it is over before. */
-  const awaitTurn = async (entry: Entry, ask: () => Promise<OpenRunResult>): Promise<boolean> => {
+  const awaitTurn = async (entry: Entry, ask: () => Promise<PlaceAnswer>): Promise<boolean> => {
     const { place } = entry;
     const { meta, policy, isOver, isIdGiven, ended, together = [], steerer } = place.request;
     const isFirst = (): boolean => lineWith(entry)?.entries[0] === entry;
@@ -410,9 +432,11 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
       request: { ...request, isOver: () => isAbandoned || request.isOver() },
       slot,
       policy: request.policy,
+      isReport: isReport(event),
       turn: together.find((other) => other.isPending() || other.ref())?.turn ?? ++turns,
       ref: () => (isOpen ? ref : undefined),
       hasBegun: () => ref !== undefined || (isUnanswered ? undefined : false),
+      busyWith: () => holdersIn(place)[0]?.meta,
       isPending: () => isPending && !place.request.isOver(),
       isWaiting: () => entries.get(place)?.since !== undefined,
       waitingSince: () => since ?? entries.get(place)?.since,

@@ -711,6 +711,8 @@ export const ChildRunEnded: AgentNetworkEventDef<"m4trix:child.ended", S.Struct<
     readonly contextId: S.String;
     readonly event: S.String;
     readonly agent: S.String;
+    readonly detached: S.optional<S.Literal<true>>;
+    readonly toolCallId: S.optional<S.String>;
     readonly status: S.Literals<readonly ["completed", "failed", "cancelled"]>;
     readonly usage: S.optional<S.Struct<{
         readonly byModel: S.$Record<S.String, S.Struct<{
@@ -763,7 +765,9 @@ export const ChildRunEnded: AgentNetworkEventDef<"m4trix:child.ended", S.Struct<
 }>>;
 
 // @public
-export type ChildRunOptions = Omit<StartRunOptions, 'principal'>;
+export type ChildRunOptions = Omit<StartRunOptions, 'principal'> & {
+    detached?: boolean;
+};
 
 // @public
 export type ChildRunResult = {
@@ -775,7 +779,7 @@ export type ChildRunResult = {
 };
 
 // @public
-export type ChildRunUntilOptions<TUntil extends AwaitedEvents = AwaitedEvents> = Omit<ChildRunOptions, 'until'> & {
+export type ChildRunUntilOptions<TUntil extends AwaitedEvents = AwaitedEvents> = Omit<ChildRunOptions, 'until' | 'detached'> & {
     until: TUntil;
 };
 
@@ -792,6 +796,8 @@ export type ChildStartedPayload = {
     contextId: string;
     event: string;
     agent: string;
+    detached?: true;
+    toolCallId?: string;
 };
 
 // @public
@@ -2018,6 +2024,15 @@ export type NetworkRunStart = {
         agentId: string;
         tool?: TracedToolCall;
         scope?: RunTraceScope;
+    };
+    detachedFrom?: {
+        runId: string;
+        contextId: string;
+        agentId: string;
+        tool?: {
+            name: string;
+            toolCallId: string;
+        };
     };
 };
 

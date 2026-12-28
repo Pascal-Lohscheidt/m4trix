@@ -11,7 +11,7 @@ import type { AnyAgent } from './agent-network.js';
 import type { Askers } from './askers.js';
 import type { AttachedAgent } from './attached-agent.js';
 import type { ChannelName, ConfiguredChannel } from './channel.js';
-import type { ChildRun } from './child-runs.js';
+import type { BegunRun } from './child-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { AcceptedPublish, EventPayloads } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
@@ -67,8 +67,13 @@ export type PlaneInternals = {
   readonly steering: PlaneSteering;
   /** Has the run take what waits for it, if that goes on here (see `PlaneSteering.offer`). */
   readonly offerTo: (runId: string) => void;
-  /** True when an agent of the plane listens to the event `name` by its name. */
-  readonly isListenedTo: (name: string) => boolean;
+  /**
+   * True when an agent of the plane listens to the event `name` by its name; with `tasks`, on one of
+   * the network's channels or of those.
+   */
+  readonly isListenedTo: (name: string, tasks?: readonly ChannelName[]) => boolean;
+  /** Its agents and runs outlive every request (see `createEventPlane`). */
+  readonly isApp: boolean;
   /** True when the plane has this very agent. */
   readonly hasAgent: (agent: AnyAgent) => boolean;
   /** The channels on which those of `agents` that listen to `event` get what a tool gives them to do. */
@@ -169,8 +174,8 @@ export type RunClaim = {
   readonly maxDuration: RunTimeouts['maxDuration'];
   /** The names of the events that complete it, as `endsOn` does; the one it begins with does not. */
   readonly until?: ReadonlySet<string>;
-  /** For a run begun in another one. */
-  readonly child?: ChildRun;
+  /** For a run that agents began. */
+  readonly begun?: BegunRun | undefined;
   /** What to do when its conversation is busy. */
   readonly policy: BusyPolicy;
   /** Its conversation was made for it, so nobody else is there. */
@@ -196,6 +201,8 @@ export type RunSettings = {
   readonly isAlone?: boolean;
   /** Its id was made for it, so no other run has it. */
   readonly isIdMade?: boolean;
+  /** For one that begins with the end of a run that an agent began. */
+  readonly begun?: BegunRun;
 };
 
 /**

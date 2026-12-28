@@ -72,6 +72,19 @@ export type NetworkRunStart = {
     /** The trace scope `onAgentInvokeStart` returned for the invocation that began it. */
     scope?: RunTraceScope;
   };
+  /**
+   * Set for a detached run (`ctx.start(event, { detached: true })`), instead of `parent`: it has a
+   * trace of its own, and may go on for long after the one it was begun in. Link the two.
+   */
+  detachedFrom?: {
+    /** The run it was begun in, and its conversation. */
+    runId: string;
+    contextId: string;
+    /** The agent that began it, itself or with one of its tools. */
+    agentId: string;
+    /** Set when a tool of the agent began it. */
+    tool?: { name: string; toolCallId: string };
+  };
 };
 
 /**
@@ -152,12 +165,15 @@ export const noopNetworkTracer: NetworkTracer = {
 };
 
 export const consoleNetworkTracer: NetworkTracer = {
-  onRunStart: async ({ runId, contextId, event, parent }) => {
+  onRunStart: async ({ runId, contextId, event, parent, detachedFrom }) => {
     // eslint-disable-next-line no-console
     console.log(
       `[trace] run.start runId=${runId} contextId=${contextId} event=${event}` +
         (parent ? ` parentRunId=${parent.runId} agentId=${parent.agentId}` : '') +
-        (parent?.tool ? ` tool=${parent.tool.name}` : ''),
+        (detachedFrom
+          ? ` detachedFrom=${detachedFrom.runId} agentId=${detachedFrom.agentId}`
+          : '') +
+        ((parent ?? detachedFrom)?.tool ? ` tool=${(parent ?? detachedFrom)?.tool?.name}` : ''),
     );
   },
   onRunEnd: async ({ runId, contextId }, error, options) => {

@@ -4,7 +4,7 @@ import type { Principal } from '../principal.js';
 import type { RunUsage } from '../usage.js';
 import { type Askers, createAskers } from './askers.js';
 import type { RunAsks } from './asks.js';
-import type { ChildRun } from './child-runs.js';
+import type { BegunRun, ChildRun } from './child-runs.js';
 import type { RunMeta } from './envelope.js';
 import type { LastWords } from './last-words.js';
 import type { Mailbox } from './mailboxes.js';
@@ -34,7 +34,10 @@ export type RunRecord = {
   isClosed: boolean;
   /** What its agents still have to say, from when it was cancelled until all of that is published. */
   lastWords: LastWords | undefined;
-  /** Invocations `endRun` waits for (each settles once its tracing is done). */
+  /**
+   * Invocations `endRun` waits for (each settles once its tracing is done), and detached runs that
+   * are just being begun.
+   */
   readonly invocations: Set<Deferred.Deferred<void>>;
   /** What aborts the signals of invocations that are over, at the end of the run. */
   readonly leftBehind: Set<AbortController>;
@@ -129,10 +132,10 @@ export type RunRecord = {
   readonly asks: RunAsks;
   /** Takes the run out of the network's registry; unset while it is not in it. */
   unregister: (() => void) | undefined;
-  /** The run it was begun in (`ctx.run`, `ctx.start`); `undefined` for any other. */
+  /** The run it is a part of (`ctx.run`, `ctx.start`); `undefined` for any other. */
   parent: RunInTree | undefined;
-  /** Such a run as its parent holds on to it, until that was told of its end. */
-  asChild: ChildRun | undefined;
+  /** What it has from the run it was begun in, until that is told of its end. */
+  begunAs: BegunRun | undefined;
   /** Runs begun in it so far, in those too, and so on, counted against `limits.maxRuns`. */
   begunRuns: number;
   /** The runs begun in it that are not over yet. */
@@ -276,7 +279,7 @@ const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
   asks: new Map(),
   unregister: undefined,
   parent: undefined,
-  asChild: undefined,
+  begunAs: undefined,
   begunRuns: 0,
   children: new Set(),
 });

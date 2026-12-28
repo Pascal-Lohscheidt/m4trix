@@ -1,0 +1,166 @@
+import { Deferred, Effect, Exit } from 'effect';
+import type { Principal } from '../principal.js';
+import type { TracedToolCall } from '../tracing/network-tracer.js';
+import type { AgentNetwork } from './agent-network.js';
+import { type ChannelName, ConfiguredChannel } from './channel.js';
+import { endedPayload } from './child-ended.js';
+import type { Beginner, BegunRun, Link } from './child-runs.js';
+import type { Envelope, RunMeta } from './envelope.js';
+import type { BeginRun, PlaneInternals } from './plane-internals.js';
+import { type ChildStartedPayload, RunLifecycleEvent, type RunOutcome } from './run-lifecycle.js';
+import type { CheckedRun } from './run-starter.js';
+
+/**
+ * Detached runs (`ctx.start(event, { detached: true })`): each is a run of its own, that nobody waits
+ * for. What is left between it and the run it was begun in is where its end is reported to: the
+ * conversation of that.
+ *
+ * The report is an event that steers (see `steering.ts`): it goes to the run that goes on there, once
+ * an agent that listens to it has time or takes it, and begins a run when there is none.
+ */
+
+/** What leads back from a detached run to where it was begun. Plain data, so a record can keep it. */
+export type DetachedOrigin = {
+  /** The run it was begun in, and the conversation of that. */
+  readonly runId: string;
+  readonly contextId: string;
+  /** The agent that began it, and the call of its tool, if one of those did. */
+  readonly agent: string;
+  readonly tool?: { readonly name: string; readonly toolCallId: string };
+  /** The `eventId` of the event there that says so. */
+  readonly startedId: string;
+  /** The depth of the event that the agent was handling. */
+  readonly depth: number;
+  /** For an agent that came with a tool: where those listen, and where they publish. */
+  readonly tasks: readonly ChannelName[];
+  readonly publishesTo: readonly ChannelName[];
+};
+
+const namesOf = (channels: readonly ConfiguredChannel[]): ChannelName[] =>
+  channels.map(({ name }) => name);
+
+/** What ties a detached run to the one it is begun in: that says so before it is over. */
+export function detachedLinkOf(
+  { attached: { agentId }, parent: { meta: within, run: parent }, emitMeta }: Beginner,
+  { meta, event, to }: CheckedRun,
+  by: TracedToolCall | undefined,
+  publishesTo: readonly ConfiguredChannel[],
+): Link {
+  const { agent: _agent, ...parentMeta } = emitMeta;
+  const tool = by && { name: by.name, toolCallId: by.toolCallId };
+  const startedId = crypto.randomUUID();
+  const origin: DetachedOrigin = {
+    ...within,
+    agent: agentId,
+    ...(tool && { tool }),
+    startedId,
+    depth: parentMeta.depth - 1,
+    tasks: namesOf(parent.begunAs?.tasks ?? []),
+    publishesTo: namesOf(parent.begunAs?.publishesTo ?? []),
+  };
+  const introduced = Deferred.makeUnsafe<void>();
+  return {
+    begun: {
+      publishesTo,
+      tasks: to,
+      introduced: Deferred.await(introduced),
+      trace: { detachedFrom: { ...within, agentId, ...(tool && { tool }) } },
+      origin,
+    },
+    started: {
+      name: RunLifecycleEvent.childStarted,
+      meta: { ...parentMeta, eventId: startedId },
+      payload: describe(meta, event.name, origin),
+    },
+    // As it does for an invocation, its end waits for that, if not for ever.
+    hold: () => void parent.invocations.add(introduced),
+    introduced: () => {
+      parent.invocations.delete(introduced);
+      Deferred.doneUnsafe(introduced, Exit.void);
+    },
+    onCarriedOut: () => {},
+  };
+}
+
+const describe = (
+  { runId, contextId }: RunMeta,
+  event: string,
+  { agent, tool }: DetachedOrigin,
+): ChildStartedPayload => ({
+  runId,
+  contextId,
+  event,
+  agent,
+  detached: true,
+  ...(tool && { toolCallId: tool.toolCallId }),
+});
+
+/**
+ * Tells the conversation a detached run was begun in that it is over, when an agent listens to that.
+ * Succeeds once one has it, or none ever will.
+ */
+export function reportEnd(
+  own: {
+    readonly network: AgentNetwork;
+    readonly internals: PlaneInternals;
+    readonly begin: BeginRun;
+  },
+  origin: DetachedOrigin,
+  ended: {
+    readonly meta: RunMeta;
+    /** The name of the event it began with. */
+    readonly event: string;
+    readonly principal: Principal | undefined;
+    readonly outcome: RunOutcome;
+    readonly answer: Envelope | undefined;
+  },
+): Effect.Effect<void> {
+  const { network, internals, begin } = own;
+  const { meta, principal, outcome, answer } = ended;
+  if (!internals.isListenedTo(RunLifecycleEvent.childEnded, origin.tasks)) return Effect.void;
+  const known = network.getChannels();
+  const named = (names: readonly ChannelName[]): ConfiguredChannel[] =>
+    names.map((name) => known.get(name) ?? new ConfiguredChannel(name));
+  const tasks = named(origin.tasks);
+  const channels = [...known.values(), ...tasks];
+  const about = describe(meta, ended.event, origin);
+  const report: Envelope = {
+    name: RunLifecycleEvent.childEnded,
+    meta: {
+      runId: crypto.randomUUID(),
+      contextId: origin.contextId,
+      ...(principal && { principalId: principal.id }),
+      // Made of what it is about, so that there is one, whoever tells it.
+      eventId: `ended:${meta.runId}`,
+      causationId: origin.startedId,
+      // An agent that begins the next run whenever one is over gets no deeper.
+      depth: origin.depth,
+    },
+    payload: endedPayload(about, outcome, answer, internals.payloads),
+  };
+  const begun: BegunRun = {
+    publishesTo: named(origin.publishesTo),
+    tasks,
+    introduced: Effect.void,
+    trace: {},
+  };
+  return begin(
+    report,
+    namesOf(channels),
+    internals.publishFromRun(channels, report, () => {}),
+    { ...(principal && { principal }), whenBusy: 'steer', isIdMade: true, begun },
+  ).pipe(
+    Effect.orDie,
+    Effect.flatMap((isTold) =>
+      isTold
+        ? Effect.void
+        : Effect.sync(() =>
+            internals.logger.warn(
+              `[m4trix] no agent was told that the detached run ${meta.runId} is over (${outcome.status}): ` +
+                'the network has stopped, or the store has failed',
+              { ...meta, begunIn: origin.contextId },
+            ),
+          ),
+    ),
+  );
+}

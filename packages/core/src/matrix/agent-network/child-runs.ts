@@ -2,13 +2,15 @@ import { Deferred, Effect, Exit } from 'effect';
 import * as Duration from 'effect/Duration';
 import type { CallScope } from '../call-scope.js';
 import type { Principal } from '../principal.js';
-import type { RunTraceScope, TracedToolCall } from '../tracing/network-tracer.js';
+import type { NetworkRunStart, RunTraceScope, TracedToolCall } from '../tracing/network-tracer.js';
 import type { CallingTool, RawRun, RawStart } from '../validation.js';
 import type { EventMeta } from './agent-network-event.js';
 import type { AttachedAgent } from './attached-agent.js';
 import type { ConfiguredChannel } from './channel.js';
 import { newChildContext } from './child-context.js';
-import type { Envelope, RunMeta } from './envelope.js';
+import { endedPayload } from './child-ended.js';
+import { type DetachedOrigin, detachedLinkOf } from './detached-runs.js';
+import type { RunMeta } from './envelope.js';
 import type { OpenCalls } from './open-calls.js';
 import { awaitTurn, type Place, placeCallsOf } from './place.js';
 import type { PlaneInternals } from './plane-internals.js';
@@ -16,7 +18,6 @@ import type { UnboundEvent } from './run-control.js';
 import {
   AgentAbortedError,
   type ChildEndedEnvelope,
-  type ChildEndedPayload,
   type ChildStartedEnvelope,
   type ChildStartedPayload,
   pickRunLimits,
@@ -32,21 +33,28 @@ import { answerOf, type CheckedRun, type ClaimedRun } from './run-starter.js';
  * and is told when they are over.
  */
 
-/** A run as the one it was begun in holds on to it. */
-export type ChildRun = {
-  readonly meta: RunMeta;
-  readonly parent: RunInTree;
-  /** The agent that began it, and the trace scope of its invocation. */
-  readonly agentId: string;
-  readonly scope: RunTraceScope;
-  /** The call that it was begun by, if one of that agent's tools did. */
-  readonly tool: TracedToolCall | undefined;
-  /** Where that agent publishes: agents that came with its tools do the same. */
+/** A run that agents began, or the end of one of theirs, and what it has from there. */
+export type BegunRun = {
+  /** The run that it is a part of; none for a detached one. */
+  readonly parent?: RunInTree;
+  /** Where the agent publishes that began it: agents that came with its tools do the same. */
   readonly publishesTo: readonly ConfiguredChannel[];
   /** The channels of the agents that a tool began it for; none for any other run. */
   readonly tasks: readonly ConfiguredChannel[];
-  /** Succeeds once the parent's events say that it began: its own end comes after that. */
+  /** Succeeds once the events of the run it was begun in say so: its own end comes after that. */
   readonly introduced: Effect.Effect<void>;
+  /** What its tracer is told of where it was begun. */
+  readonly trace: Pick<NetworkRunStart, 'parent' | 'detachedFrom'>;
+  /** Of a detached one. */
+  readonly origin?: DetachedOrigin;
+  readonly onConcluded?: () => void;
+  readonly onDelivered?: () => void;
+};
+
+/** A run as the one it was begun in holds on to it. */
+export type ChildRun = BegunRun & {
+  readonly meta: RunMeta;
+  readonly parent: RunInTree;
   /** Called when it is over (`TrackedRun.awaitConcluded`), before anybody who waits for that. */
   readonly onConcluded: () => void;
   /** Called when its run-end event is on its way to every stream, or will never be. */
@@ -69,22 +77,8 @@ const SETTLE_TIMEOUT = Duration.seconds(5);
  */
 const DELIVERY_TIMEOUT = Duration.seconds(2);
 
-/** The answers of runs that are over, by the payload of the `m4trix:child.ended` that names them. */
-const answers = new WeakMap<object, Envelope>();
-
-/**
- * `envelope` as the logic of an agent gets it: with the answer of a run that is over. Everything
- * else (mailboxes, stores, streams, traces) only holds which event that was, as it may have been
- * published where nobody who sees the parent's events was meant to look.
- */
-export function triggerOf(envelope: Envelope): Envelope {
-  const answer = answers.get(envelope.payload as object);
-  if (!answer) return envelope;
-  return { ...envelope, payload: { ...(envelope.payload as ChildEndedPayload), result: answer } };
-}
-
 /** An invocation that can begin runs. */
-type Beginner = {
+export type Beginner = {
   readonly internals: PlaneInternals;
   readonly attached: AttachedAgent;
   readonly parent: RunInTree;
@@ -104,7 +98,7 @@ export function childRunsOf(beginner: Beginner): {
   readonly run: RawRun;
   readonly start: RawStart;
 } {
-  const { internals, place, parent, invocation, openCalls } = beginner;
+  const { internals, attached, place, parent, invocation, openCalls } = beginner;
   const run: RawRun = async (event, options, within = invocation, tool) => {
     // Too late for one, whatever it is like.
     if (parent.run.outcome || within.isStopped()) return openCalls.settle(Effect.never, within);
@@ -113,7 +107,8 @@ export function childRunsOf(beginner: Beginner): {
     const checked = check(beginner, 'ctx.run', event, options, tool, cut.signal);
     const work = Effect.gen(function* () {
       const how = { isAwaited: true, by: tool?.call };
-      const child = yield* beginRun(beginner, checked, how, (begun) => begun);
+      const link: LinkTo = (claimed) => childLinkOf(beginner, checked, how, claimed);
+      const child = yield* beginRun(beginner, checked, link, (begun) => begun);
       const endWait = (within.placed ?? place)?.wait();
       const answer = yield* Effect.exit(
         Effect.tryPromise({
@@ -133,17 +128,29 @@ export function childRunsOf(beginner: Beginner): {
     start: async (event, options, tool) => {
       if (parent.run.outcome) return openCalls.settle(Effect.never, invocation);
       const checked = check(beginner, 'ctx.start', event, options, tool);
+      const isDetached = options?.detached === true;
+      const by = tool?.call;
+      const link: LinkTo = (claimed) =>
+        isDetached
+          ? detachedLinkOf(beginner, checked, by, channelsOf(attached, parent.run))
+          : childLinkOf(beginner, checked, { isAwaited: false, by }, claimed);
+      /** Where its end is told, which is not where agents that came with a tool listen. */
+      const told = isDetached
+        ? (parent.run.begunAs?.tasks ?? []).map(({ name }) => name)
+        : undefined;
+      let isBegun = false;
       const work = Effect.gen(function* () {
-        const how = { isAwaited: false, by: tool?.call };
-        const handle = yield* beginRun(beginner, checked, how, (child) => {
+        const handle = yield* beginRun(beginner, checked, link, (child) => {
+          isBegun = true;
           // The agent has time to ask until it is done, unless one is told of its end anyway.
-          if (internals.isListenedTo(RunLifecycleEvent.childEnded)) child.askers.asked();
+          if (internals.isListenedTo(RunLifecycleEvent.childEnded, told)) child.askers.asked();
           else if (!invocation.isOver()) invocation.onStop(child.askers.hold());
           return child.follow();
         });
         return yield* handle;
       });
-      return openCalls.settle(work, invocation);
+      // A detached one goes on whatever becomes of the agent, so that has to know.
+      return openCalls.settle(work, invocation, () => isDetached && isBegun);
     },
   };
 }
@@ -155,7 +162,7 @@ export function childRunsOf(beginner: Beginner): {
 export const channelsOf = (
   { publishesTo }: AttachedAgent,
   run: RunInTree['run'],
-): readonly ConfiguredChannel[] => publishesTo ?? run.asChild?.publishesTo ?? [];
+): readonly ConfiguredChannel[] => publishesTo ?? run.begunAs?.publishesTo ?? [];
 
 /** What an agent gets that began a run too late. */
 const abortedBy = ({ run }: RunInTree): AgentAbortedError =>
@@ -191,11 +198,13 @@ function check(
   within?: AbortSignal,
 ): CheckedRun {
   const { agent, depth, causationId } = emitMeta;
+  const isDetached = options?.detached === true;
+  if (isDetached) assertDetachable(internals, caller);
   return attached.starter.check({
     caller,
     event,
     options: {
-      ...withThoseOf(parent.run, options, caller),
+      ...(isDetached ? options : withThoseOf(parent.run, options, caller)),
       contextId:
         options?.contextId ?? newChildContext(parent.meta.contextId, tool?.call.toolCallId),
       principal,
@@ -206,14 +215,44 @@ function check(
       meta: { agent, depth, ...(causationId !== undefined && { causationId }) },
       prepare: (envelope) => internals.payloads.prepareEmit(envelope, attached),
       within,
+      isDetached,
     },
   });
+}
+
+function assertDetachable({ isApp }: PlaneInternals, caller: string): void {
+  if (caller === 'ctx.run') {
+    throw new Error(
+      'ctx.run: a run that somebody waits for is not detached. Begin it with ' +
+        'ctx.start(event, { detached: true }), and listen to ChildRunEnded to be told of its end',
+    );
+  }
+  if (isApp) return;
+  throw new Error(
+    `${caller}: a detached run goes on after the request it was begun in, so it needs a network that ` +
+      'is started: const app = await network.start(), and app.expose(...) in place of ' +
+      'network.expose(...)',
+  );
 }
 
 /** The run `first`, the one that was begun in, and so on up to the outermost. */
 function* andThoseAbove(first: RunInTree): Generator<RunInTree> {
   for (let run: RunInTree | undefined = first; run; run = run.run.parent) yield run;
 }
+
+/** What ties a run to the one it is begun in, once it is claimed. */
+export type Link = {
+  readonly begun: BegunRun;
+  /** What the run it is begun in says of it. */
+  readonly started: ChildStartedEnvelope;
+  /** Called as soon as there is such a run. */
+  readonly hold: () => void;
+  /** That has been said, so its own events can follow. Or it never will be. */
+  readonly introduced: () => void;
+  /** Its trace has come to its end, too. */
+  readonly onCarriedOut: () => void;
+};
+type LinkTo = (claimed: () => ClaimedRun) => Link;
 
 type HowBegun = {
   /** By `ctx.run`, which waits for its answer. */
@@ -232,7 +271,7 @@ type HowBegun = {
 function beginRun<A>(
   beginner: Beginner,
   checked: CheckedRun,
-  how: HowBegun,
+  linkTo: LinkTo,
   use: (claimed: ClaimedRun) => A,
 ): Effect.Effect<A, unknown> {
   const { internals, attached, parent } = beginner;
@@ -248,31 +287,39 @@ function beginRun<A>(
         internals.enqueue(run, internals.failOnLimit(meta, 'runs', attached.agentId));
       }
       if (full.length > 0) return Effect.void;
-      const link = linkOf(beginner, checked, how, () => claimed);
+      const link = linkTo(() => claimed);
       let claimed: ClaimedRun;
       try {
-        claimed = starter.claim(checked, link.child);
+        claimed = starter.claim(checked, link.begun);
       } catch (error) {
         return Deferred.fail(begun, error);
       }
       for (const { run } of line) run.begunRuns++;
       link.hold();
-      const used = use(claimed);
+      // Whoever has it is told by it when it is refused.
+      Deferred.doneUnsafe(begun, Exit.succeed(use(claimed)));
+      const carryOut = Effect.sync(() =>
+        starter.fork(Effect.ensuring(claimed.carryOut, Effect.sync(link.onCarriedOut))),
+      );
       // Said first: who reads the parent's events knows the run before the first of its events.
-      const introduce = Effect.suspend(() => {
-        Deferred.doneUnsafe(begun, Exit.succeed(used));
-        return internals.tellRun(link.started, { toAgents: false });
-      }).pipe(Effect.ensuring(Effect.sync(link.introduced)));
-      if (!claimed.mayBeRefused) return Effect.ensuring(introduce, Effect.sync(link.carryOut));
+      const introduce = internals.tellRun(link.started, { toAgents: false });
+      if (!claimed.mayBeRefused) {
+        return introduce.pipe(
+          Effect.ensuring(Effect.sync(link.introduced)),
+          Effect.ensuring(carryOut),
+        );
+      }
       // Only once it is sure that there is such a run. It is not told of itself before that.
-      link.carryOut();
-      return Effect.matchEffect(claimed.run.accepted, {
-        onFailure: (refusal) => {
-          for (const { run } of line) run.begunRuns--;
-          return Deferred.fail(begun, refusal);
-        },
-        onSuccess: () => introduce,
-      });
+      return Effect.andThen(
+        carryOut,
+        Effect.matchEffect(claimed.run.accepted, {
+          onFailure: () =>
+            Effect.sync(() => {
+              for (const { run } of line) run.begunRuns--;
+            }),
+          onSuccess: () => introduce,
+        }),
+      ).pipe(Effect.ensuring(Effect.sync(link.introduced)));
     });
     return internals.enqueue(parent.run, Effect.asVoid(begin))
       ? Deferred.await(begun)
@@ -280,14 +327,14 @@ function beginRun<A>(
   });
 }
 
-/** What ties the run `checked` to its parent, once it is `claimed`. */
-function linkOf(
+/** What ties a child run to its parent, which holds on to it. */
+function childLinkOf(
   { internals, attached, parent, emitMeta, scope }: Beginner,
   { meta, event, to }: CheckedRun,
   { isAwaited, by }: HowBegun,
   claimed: () => ClaimedRun,
-) {
-  const { starter, agentId } = attached;
+): Link {
+  const { agentId } = attached;
   const { agent: _agent, ...parentMeta } = emitMeta;
   const about: ChildStartedPayload = { ...meta, event: event.name, agent: agentId };
   const started: ChildStartedEnvelope = {
@@ -306,19 +353,6 @@ function linkOf(
 
   const endedEnvelope = (): ChildEndedEnvelope => {
     const outcome = claimed().run.outcome() as RunOutcome;
-    const answer = claimed().answer();
-    const { usage } = outcome.payload;
-    const payload: ChildEndedPayload = {
-      ...about,
-      status: outcome.status,
-      ...(usage && { usage }),
-      ...(outcome.status === 'failed' && { error: outcome.payload.error }),
-      // Stamped when it was published.
-      ...(answer && {
-        result: { name: answer.name, meta: { eventId: answer.meta.eventId as string } },
-      }),
-    };
-    if (answer) answers.set(payload, internals.payloads.wire(answer));
     return {
       name: RunLifecycleEvent.childEnded,
       meta: {
@@ -329,7 +363,7 @@ function linkOf(
         depth: parentMeta.depth - 1,
         eventId: crypto.randomUUID(),
       },
-      payload,
+      payload: endedPayload(about, outcome, claimed().answer(), internals.payloads),
     };
   };
 
@@ -359,9 +393,7 @@ function linkOf(
   const child: ChildRun = {
     meta,
     parent,
-    agentId,
-    scope,
-    tool: by,
+    trace: { parent: { runId: parent.meta.runId, agentId, ...(by && { tool: by }), scope } },
     publishesTo: channelsOf(attached, parent.run),
     tasks: to,
     introduced: Deferred.await(introduced),
@@ -398,7 +430,7 @@ function linkOf(
   });
 
   return {
-    child,
+    begun: child,
     started,
     /** Makes the parent wait for it: idle time does not pass, and its end ends the run. */
     hold: (): void => {
@@ -407,11 +439,8 @@ function linkOf(
       // On its own: it has to come to its end even when the plane's agents are stopped.
       Effect.runFork(settle);
     },
-    carryOut: (): void => {
-      starter.fork(Effect.ensuring(claimed().carryOut, Effect.sync(done(traced))));
-    },
-    /** The parent's events say that it began: who reads those knows it, so its own can follow. */
     introduced: done(introduced),
+    onCarriedOut: done(traced),
   };
 }
 

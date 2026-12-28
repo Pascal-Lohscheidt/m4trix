@@ -2,7 +2,7 @@
 import { describe, expect, test, vi } from 'vitest';
 import { childContextPrefix } from '../agent-network/child-context.js';
 import { applyChatEvent, type ChatEventLike } from './apply-chat-event.js';
-import { call, historyOf, inChild, inRun, says } from './chat-history.spec-helper.js';
+import { call, historyOf, inChild, inDetached, inRun, says } from './chat-history.spec-helper.js';
 import type { ChatMessage } from './chat-message.js';
 import {
   ApprovalDecided,
@@ -261,15 +261,32 @@ describe('foldChatEvents', () => {
       });
     });
 
-    test('a sub-agent works for a call, though its conversation was taken for the chat', () => {
-      const said = UserMessage.make({ text: 'Look it up' });
-      const [event] = historyOf(inChild('child', 'r2/c2', said)) as [ChatEventLike];
-      const { contextId } = event.meta as { contextId: string };
+    test('a sub-agent works for a call, and goes on without it', () => {
       const messages = lateIn60Turns(
-        { ...said, meta: { runId: 'late', contextId, eventId: 'late' } },
-        { ...event, meta: { ...event.meta, eventId: 'l2' } },
+        ...historyOf(
+          inDetached('child', 'c2', UserMessage.make({ text: 'Look it up' })),
+          inRun('late', UserMessage.make({ text: 'And?' })),
+          inDetached('child', 'c2', TextDelta.make({ messageId: 's', text: 'Found.' })),
+        ).map(({ meta, ...event }) => ({
+          ...event,
+          meta: { ...meta, eventId: `l${meta.eventId}` },
+        })),
       );
-      expect(messages[5]).toMatchObject({ parts: [{ messages: [{}] }, {}] });
+      expect(messages).toHaveLength(121);
+      expect(messages[5]).toMatchObject({
+        parts: [{ messages: [{ role: 'user' }, { parts: [{ text: 'Found.' }] }] }, {}],
+      });
+    });
+
+    test('its own conversation is read without looking at all of it each time', () => {
+      const own = chatOf(500).map((event) => ({
+        ...event,
+        meta: { ...event.meta, contextId: `${childContextPrefix('chat')}c2/child` },
+      }));
+      applied.toMost = 0;
+      expect(foldChatEvents(own)).toHaveLength(1_000);
+      expect(applied.toMost).toBeLessThan(40);
+      expect(foldChatEvents(own)).toEqual(oneByOne(own));
     });
   });
 

@@ -7,6 +7,7 @@ import {
   conversationOf,
   historyOf,
   inChild,
+  inDetached,
   inRun,
   type StoredChatEvent,
   says,
@@ -652,6 +653,7 @@ describe('applyChatEvent', () => {
     const calls = inRun('r1', user('Hi'), step('m1', says('', call('a'), call('b'))));
     const partOf = (messages: ReadonlyArray<ChatMessage>, id: string) => callsIn(messages)[id];
     const task = { name: 'chat.task.research', payload: { text: 'Dig' } };
+    const callsX = says('', call('x'));
 
     test('shows what a sub-agent says and does in the call it works for', () => {
       const events = historyOf(
@@ -836,6 +838,80 @@ describe('applyChatEvent', () => {
 
       expect(partOf(writing, 'a')).toHaveProperty('messages');
       expect(partOf(applyChatEvent(writing, restart), 'a')).not.toHaveProperty('messages');
+    });
+
+    describe('that go on without them', () => {
+      const begun = finished('a', 'It has begun.');
+      const ofIt = (...events: Unbound[]) => inDetached('d1', 'a', task, ...events);
+
+      test('shows what one says in the call that began it, also when the turn is over', () => {
+        const events = historyOf(
+          calls,
+          inRun('r1', begun, finished('b', 1), answer('m2', 'I have begun it.')),
+          inRun('r1', { name: 'm4trix:run.completed', payload: {} }),
+          ofIt(delta('s1', 'Loo')),
+          inRun('r2', user('And?'), delta('n1', 'It ')),
+          ofIt(answer('s1', 'Looked.')),
+        );
+        const isLater = ({ meta }: StoredChatEvent) => meta?.runId === 'r2';
+        const working = follow(events.slice(0, events.findIndex(isLater)));
+        expect(working).toHaveLength(2);
+        expect(working[1]).toMatchObject({ status: 'done' });
+        expect(partOf(working, 'a')).toMatchObject({
+          state: 'done',
+          messages: [{ runId: 'd1', status: 'running', parts: [{ text: 'Loo', streaming: true }] }],
+        });
+        // The next turn changes nothing about it, and gets nothing of it.
+        const next = follow(events.slice(events.findIndex(isLater)), working);
+        expect(next.slice(2)).toMatchObject([{ role: 'user' }, { parts: [{ text: 'It ' }] }]);
+        expect(partOf(next, 'a')?.messages).toMatchObject([
+          { status: 'done', parts: [{ text: 'Looked.' }] },
+        ]);
+      });
+
+      test('shows a sub-agent that one has begun in the call of that one', () => {
+        const messages = follow(
+          historyOf(
+            calls,
+            inRun('r1', begun),
+            ofIt(step('s1', callsX)),
+            inChild('e1', 'd1/x', task, answer('g1', 'Deep.')),
+          ),
+        );
+        const [reply] = partOf(messages, 'a')?.messages ?? [];
+        expect(callsIn(reply ? [reply] : []).x?.messages).toMatchObject([
+          { status: 'done', parts: [{ text: 'Deep.' }] },
+        ]);
+      });
+
+      test('shows that one goes on when only its call was cut short', () => {
+        const [before, after] = [ofIt(delta('s1', 'Loo')), ofIt(answer('s1', 'Looked.'))];
+        for (const end of [finished('a', 'Too long.', true), cancelled]) {
+          const messages = follow(historyOf(calls, before, inRun('r1', end), after));
+          expect(partOf(messages, 'a')?.messages).toMatchObject([{ parts: [{ text: 'Looked.' }] }]);
+          const again = follow(historyOf(calls, inRun('r1', end), after));
+          expect(partOf(again, 'a')?.messages).toMatchObject([
+            { status: 'done', parts: [{ text: 'Looked.' }] },
+          ]);
+        }
+      });
+
+      test('never takes what one says for the chat, but where it is all that is read', () => {
+        const [, said] = ofIt(answer('s1', 'Private.')) as [unknown, StoredChatEvent];
+        const sent = applyChatEvent([], user('Hi'));
+        const other = follow(historyOf(inRun('r1', user('Hi'), answer('m1', 'Hello.'))));
+
+        expect(applyChatEvent(sent, said)).toBe(sent);
+        expect(applyChatEvent(other, said)).toBe(other);
+
+        // The conversation of the run itself is a chat like any other.
+        const own = historyOf(ofIt(user('Dig'), answer('s1', 'Dug.')), ofIt(user('More?')));
+        expect(follow(own)).toMatchObject([
+          { role: 'user', parts: [{ text: 'Dig' }] },
+          { role: 'assistant', status: 'done', parts: [{ text: 'Dug.' }] },
+          { role: 'user', parts: [{ text: 'More?' }] },
+        ]);
+      });
     });
 
     test('changes nothing for any other run', () => {

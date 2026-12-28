@@ -8,10 +8,12 @@ import type { StoredEvent } from '../agent-network/stores/agent-network-store.js
 
 /** A run together with those begun in it (`ctx.run`, `ctx.start`), as streams carry them. */
 
-const isChildStarted = <E extends { readonly name: string }>(
+/** Not of a detached one: that is a run of its own. */
+const isChildStarted = <E extends { readonly name: string; readonly payload: unknown }>(
   event: E,
 ): event is E & Pick<ChildStartedEnvelope, 'payload'> =>
-  event.name === RunLifecycleEvent.childStarted;
+  event.name === RunLifecycleEvent.childStarted &&
+  (event.payload as ChildStartedEnvelope['payload']).detached !== true;
 
 /** What a resumed stream sends before it goes on live. */
 export type Replay = {

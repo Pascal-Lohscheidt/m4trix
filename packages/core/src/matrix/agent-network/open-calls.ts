@@ -11,8 +11,15 @@ export type OpenCalls = {
    * that passes its `signal` on has ended by then. What it began before, to wait for it afterwards
    * (`const texts = Promise.all(…)`), it does not wait for any more: a rejection that nobody
    * handles would end the process.
+   *
+   * What `isDone` says cannot be undone: from then on the call says what `work` comes to, told to
+   * stop or not.
    */
-  readonly settle: <A>(work: Effect.Effect<A, unknown>, scope: CallScope) => Promise<A>;
+  readonly settle: <A>(
+    work: Effect.Effect<A, unknown>,
+    scope: CallScope,
+    isDone?: () => boolean,
+  ) => Promise<A>;
   /** Succeeds once those that are left open were told, so that `finally` blocks begin to run. */
   readonly told: Effect.Effect<void>;
 };
@@ -22,15 +29,16 @@ export function createOpenCalls(run: RunRecord, signal: AbortSignal): OpenCalls 
   const telling = new Set<Promise<void>>();
   const hasEnded = (): boolean => run.outcome !== undefined || signal.aborted;
   return {
-    settle: (work, scope) =>
+    settle: (work, scope, isDone = () => false) =>
       new Promise((resolve, reject) => {
         /** Leaves the call to `stop`, which comes for sure once the run has ended. */
-        const isStopping = (): boolean => scope.isStopped() || hasEnded();
+        const isStopping = (): boolean => (scope.isStopped() || hasEnded()) && !isDone();
         const fiber = Effect.runFork(work);
         let stopListening = (): void => {};
         const stop = (): void => {
-          // The call rejects, so who waits for it knows.
+          // The call settles, so who waits for it knows.
           scope.heed();
+          if (isDone()) return;
           const told = new Promise<void>((done) => {
             setTimeout(() => {
               if (!scope.isOver()) {
@@ -53,7 +61,7 @@ export function createOpenCalls(run: RunRecord, signal: AbortSignal): OpenCalls 
           if (isStopping()) return;
           stopListening();
           if (Exit.isSuccess(exit)) resolve(exit.value);
-          else reject(Cause.squash(exit.cause));
+          else if (!isDone() || !scope.isOver()) reject(Cause.squash(exit.cause));
         });
       }),
     told: Effect.asVoid(Effect.promise(() => Promise.all(telling))),

@@ -20,6 +20,13 @@ export const inChild = (runId: string, call: string, ...events: Unbound[]): Stor
   return events.map((event) => ({ ...event, meta }));
 };
 
+/** Events of a run that a tool call began to go on without it: it names no parent. */
+export const inDetached = (runId: string, toolCallId: string, ...events: Unbound[]) =>
+  inChild(runId, `/${toolCallId}`, ...events).map((event) => {
+    const { parentRunId: _none, ...meta } = event.meta ?? {};
+    return { ...event, meta };
+  });
+
 /** Runs one after the other, their events with the ids `e1`, `e2`, … */
 export const historyOf = (...runs: StoredChatEvent[][]): StoredChatEvent[] =>
   runs

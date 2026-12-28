@@ -65,7 +65,8 @@ export function conversationStreams(input: {
     const ids = new WeakMap<Envelope, string>();
     const view = (event: FollowedEvent, isInConversation: boolean): Envelope | undefined => {
       const { name, meta, stored, told } = event;
-      const isOfChild = meta.parentRunId !== undefined;
+      // A detached run is no part of another one, but not one of the conversation either.
+      const isOfChild = meta.parentRunId !== undefined || !isInConversation;
       if (isOfChild && !children) return undefined;
       // As on the stream of a run: its end always comes, and that it waits for its turn.
       const isAlwaysSent =

@@ -6,7 +6,9 @@ import type { AgentNetwork } from './agent-network.js';
 import type { EventMeta } from './agent-network-event.js';
 import type { Askers } from './askers.js';
 import { type ChannelName, type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
-import type { ChildRun } from './child-runs.js';
+import { isReport } from './child-ended.js';
+import type { BegunRun } from './child-runs.js';
+import { reportEnd } from './detached-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import { logFailure } from './failure-log.js';
@@ -70,6 +72,8 @@ type StartRequest = {
     readonly prepare: (envelope: Envelope) => void;
     /** Aborted when the call it is begun in is over. */
     readonly within: AbortSignal | undefined;
+    /** It is no part of that one. */
+    readonly isDetached: boolean;
   };
 };
 
@@ -140,11 +144,11 @@ export type RunStarter = {
   /** Throws for anything it cannot start a run with. */
   readonly check: (request: StartRequest) => CheckedRun;
   /**
-   * Makes it a run, begun in another one with `child`. Throws `RunIdInUseError`, and
-   * `NetworkStoppedError` on a plane that takes no new runs. It has its turn in its conversation
+   * Makes it a run; one that agents began has `begun`. Throws `RunIdInUseError`, and
+   * `NetworkStoppedError` on a plane that takes no new runs, unless it is a part of one. It has its turn in its conversation
    * from here on; whether it gets there is known later (`TrackedRun.accepted`).
    */
-  readonly claim: (checked: CheckedRun, child?: ChildRun) => ClaimedRun;
+  readonly claim: (checked: CheckedRun, begun?: BegunRun) => ClaimedRun;
   /** Begins a run with an event from outside. */
   readonly begin: BeginRun;
   /** Runs `effect` until it is done or the agents of the plane are stopped. */
@@ -322,7 +326,7 @@ export const createRunStarter = (own: {
       const timeouts = {
         ...own.timeouts,
         // Events from outside are meant for the outermost run: only that stays open for some.
-        ...(begunBy && !isAwaiting && { idleTimeout: undefined }),
+        ...(begunBy && !begunBy.isDetached && !isAwaiting && { idleTimeout: undefined }),
         ...pickTimeouts(options, caller),
       };
       const meta = {
@@ -376,16 +380,18 @@ export const createRunStarter = (own: {
         ],
         tracer: request.tracer ?? own.tracer,
         // Of its agents a tool only says that they failed: what of, may not be for everybody.
-        isUnattended: byRequest || to.length > 0,
+        isUnattended: byRequest || (to.length > 0 && !begunBy?.isDetached),
       };
     };
 
-    const claim = (checked: CheckedRun, child?: ChildRun): ClaimedRun => {
+    const claim = (checked: CheckedRun, begun?: BegunRun): ClaimedRun => {
       const { meta, event, principal, limits, until, stops, tracer } = checked;
       const { runId } = meta;
       for (const [signal] of stops) signal.throwIfAborted();
-      // While the network stops, the runs that go on may still begin others.
-      if (!child) assertOpen(plane);
+      const parent = begun?.parent?.meta;
+      // While the network stops, the runs that go on may still begin others, and be told of the end
+      // of detached ones.
+      if (!parent && !isReport(event)) assertOpen(plane);
       // Those that ended long ago are only known to the ledger, which is asked for a place.
       const known = internalsOf(plane).runInfo(runId);
       const isKnown = known?.startId !== undefined || known?.outcome !== undefined;
@@ -399,16 +405,10 @@ export const createRunStarter = (own: {
       const startId = event.meta.eventId as string;
       const names = until && awaitedNames(until, 'until');
       if (until) internalsOf(plane).expectEvents(until);
-      const parent = child && {
-        runId: child.parent.meta.runId,
-        agentId: child.agentId,
-        ...(child.tool && { tool: child.tool }),
-        scope: child.scope,
-      };
       let onRunStart: Promise<void> | undefined;
       const traceStart = Effect.promise(() => {
         onRunStart ??= Promise.resolve(
-          tracer.onRunStart({ ...meta, event: event.name, ...(parent && { parent }) }),
+          tracer.onRunStart({ ...meta, event: event.name, ...begun?.trace }),
         );
         return onRunStart;
       });
@@ -424,7 +424,7 @@ export const createRunStarter = (own: {
         trace: traceStart,
         limits,
         maxDuration: checked.timeouts.maxDuration,
-        child,
+        begun,
         until: names,
       });
       let answer: Envelope | undefined;
@@ -469,6 +469,16 @@ export const createRunStarter = (own: {
         yield* run.awaitConcluded;
         const ended = run.outcome() as RunOutcome;
         for (const stopListening of listening) stopListening();
+        const { origin } = begun ?? {};
+        // One that was refused is no run.
+        if (origin && Exit.isSuccess(yield* Effect.exit(run.accepted))) {
+          // On its own: what goes on there may take long.
+          fork(
+            reportEnd({ network, internals: internalsOf(plane), begin }, origin, {
+              ...{ meta, principal, event: event.name, outcome: ended, answer },
+            }),
+          );
+        }
         if (run.neverBegan()) return;
         yield* traceStart;
         if (ended.status === 'failed') {
@@ -530,7 +540,7 @@ export const createRunStarter = (own: {
       Effect.suspend(() => {
         const { runId, contextId, principalId } = event.meta;
         try {
-          const { run, carryOut, delivered } = claim({
+          const checked: CheckedRun = {
             meta: { runId, contextId },
             event,
             channels,
@@ -549,7 +559,8 @@ export const createRunStarter = (own: {
             stops: [],
             tracer: settings.tracer ?? own.tracer,
             isUnattended: true,
-          });
+          };
+          const { run, carryOut, delivered } = claim(checked, settings.begun);
           fork(carryOut);
           return Effect.matchEffect(run.accepted, {
             onSuccess: () => Effect.orDie(delivered),

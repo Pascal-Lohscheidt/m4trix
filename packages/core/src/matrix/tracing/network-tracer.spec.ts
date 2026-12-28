@@ -420,12 +420,17 @@ describe('trace end status', () => {
       await consoleNetworkTracer.onRunStart(start);
       await consoleNetworkTracer.onRunStart({ ...start, parent });
       await consoleNetworkTracer.onRunStart({ ...start, parent: { ...parent, tool } });
+      const detachedFrom = { ...parent, contextId: 'ctx-0' };
+      await consoleNetworkTracer.onRunStart({ ...start, detachedFrom });
+      await consoleNetworkTracer.onRunStart({ ...start, detachedFrom: { ...detachedFrom, tool } });
 
       const line = '[trace] run.start runId=run-1 contextId=ctx-1 event=message';
       expect(log.mock.calls).toEqual([
         [line],
         [`${line} parentRunId=run-0 agentId=agent-1`],
         [`${line} parentRunId=run-0 agentId=agent-1 tool=search`],
+        [`${line} detachedFrom=run-0 agentId=agent-1`],
+        [`${line} detachedFrom=run-0 agentId=agent-1 tool=search`],
       ]);
     } finally {
       log.mockRestore();

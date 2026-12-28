@@ -62,8 +62,9 @@ type Answer = {
  * stays at the end of the chat until the run begins. If the run ends before that, it is taken away.
  *
  * A stream with `children: true` also has the events of the runs begun in the run. Those of
- * sub-agents go into the `messages` of their call (see `ChatToolPart`), which is live only: loading
- * the page again shows the same without them. Those of other conversations change nothing.
+ * sub-agents go into the `messages` of their call (see `ChatToolPart`), also when they go on after
+ * it. That is live only: loading the page again shows the same without them. Those of other
+ * conversations change nothing.
  *
  * ```ts
  * for await (const event of events) setMessages((all) => applyChatEvent(all, event));
@@ -183,10 +184,12 @@ function placed(messages: Messages, meta: Meta): Messages {
  * nobody has spoken yet, whoever does begins the chat, unless its conversation belongs to one.
  */
 function isOfAnotherChat(messages: Messages, meta: Meta): boolean {
-  if (meta?.parentRunId === undefined) return false;
-  if (isChildContext(meta.contextId ?? '')) return true;
-  const own = messages.map(({ contextId }) => contextId).filter((id) => id !== undefined);
-  return own.length > 0 && own[own.length - 1] !== meta.contextId;
+  const isPart = meta?.parentRunId !== undefined;
+  const isBelow = isChildContext(meta?.contextId ?? '');
+  if (isPart === isBelow) return isPart;
+  const own = messages.flatMap(({ contextId }) => contextId ?? []);
+  // A detached run is no part of another one. Its conversation may be the one that is read.
+  return (isBelow ? messages : own).length > 0 && own[own.length - 1] !== meta?.contextId;
 }
 
 /**
@@ -195,20 +198,22 @@ function isOfAnotherChat(messages: Messages, meta: Meta): boolean {
  */
 function inSubAgent(messages: Messages, event: ChatEventLike): Messages {
   const { contextId = '', parentRunId } = event.meta as NonNullable<Meta>;
+  const isDetached = parentRunId === undefined;
   const toolCallId = toolCallOfContext(contextId);
   if (toolCallId === undefined) return messages;
   for (let at = messages.length - 1; at >= 0; at--) {
     const message = messages[at] as ChatMessage;
     if (message.role === 'user') continue;
     // Calls of two runs may have the same id.
-    const mayBeCaller = message.runId === undefined || message.runId === parentRunId;
+    const mayBeCaller = isDetached || message.runId === undefined || message.runId === parentRunId;
     for (let index = message.parts.length - 1; index >= 0; index--) {
       const part = message.parts[index] as Part;
       if (part.type !== 'tool-call') continue;
       const before = part.messages ?? [];
       const isCaller = mayBeCaller && part.toolCallId === toolCallId;
-      // The sub-agent was cut short with its call.
-      if (isCaller && (part.state === 'failed' || part.state === 'interrupted')) return messages;
+      // The sub-agent was cut short with its call, unless it goes on without it.
+      const isCutShort = part.state === 'failed' || part.state === 'interrupted';
+      if (isCaller && isCutShort && !isDetached) return messages;
       const after = isCaller ? inItsConversation(before, event) : inSubAgent(before, event);
       if (after === before) {
         if (isCaller) return messages;

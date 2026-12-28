@@ -43,6 +43,7 @@ import {
   channelAcceptsEvent,
   taskChannelOf,
 } from './channel.js';
+import { isReport } from './child-ended.js';
 import { endChildren } from './child-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { createEventPayloads, payloadForSpan } from './event-payloads.js';
@@ -67,7 +68,12 @@ import {
   type TrackedRun,
 } from './plane-internals.js';
 import { type AskTimeoutError, awaitReplyWithin } from './replies.js';
-import { ConversationBusyError, RunIdInUseError, SlowReaderError } from './run-errors.js';
+import {
+  ConversationBusyError,
+  NetworkStoppedError,
+  RunIdInUseError,
+  SlowReaderError,
+} from './run-errors.js';
 import {
   type AgentErrorEnvelope,
   agentFailureOutcome,
@@ -91,7 +97,7 @@ import {
 } from './run-lifecycle.js';
 import { recordRunMetrics } from './run-metrics.js';
 import type { RunTimeouts } from './run-options.js';
-import type { RunPlace } from './run-places.js';
+import type { PlaceAnswer, RunPlace } from './run-places.js';
 import {
   asWork,
   beginWork,
@@ -118,7 +124,6 @@ import type {
   StoredEvent,
 } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
-import type { OpenRunResult } from './stores/run-ledger.js';
 
 export type { Envelope, RunMeta } from './envelope.js';
 export {
@@ -269,6 +274,11 @@ type CreateEventPlaneOptions = {
    * (`transport` at setup), else a fresh in-memory transport of this plane.
    */
   transport?: EventTransport;
+  /**
+   * It is that of a started network, which goes on until `app.stop()`: only there runs can be begun
+   * that go on when everything else is over. Default `false`: it ends with a request.
+   */
+  isApp?: boolean;
 };
 
 /**
@@ -316,6 +326,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       const { owner, contextId } = run;
       if (run.unregister || run.outcome || shutDown || !owner || contextId === undefined) return;
       const meta = { runId, contextId };
+      const { origin } = run.begunAs ?? {};
       run.unregister = network.getRunRegistry().add({
         plane,
         meta,
@@ -323,6 +334,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         run: trackRun(meta, run),
         isChild: run.parent !== undefined,
         parent: run.parent?.meta,
+        ...(origin && { detachedFrom: { runId: origin.runId, contextId: origin.contextId } }),
         place: run.place,
       });
     };
@@ -362,7 +374,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         run.asks.clear();
         // What is left of them took too long: the run is over without.
         run.children.clear();
-        run.asChild = undefined;
+        run.begunAs = undefined;
         // They hold what the run began with.
         run.place = undefined;
         if (run.start) run.start.trace = Effect.void;
@@ -525,7 +537,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
      * an event is not published. Runtime events are never refused.
      */
     const admit = (run: RunRecord, envelope: Envelope, now: number): RunLimitName | undefined => {
-      if (isReservedEventName(envelope.name)) return undefined;
+      if (isReservedEventName(envelope.name)) {
+        // The first event of a run, if it begins one.
+        if (isReport(envelope)) run.startedAt ??= now;
+        return undefined;
+      }
       run.startedAt ??= now;
       if ((envelope.meta.depth ?? 0) > run.limits.maxDepth) return 'depth';
       // Transient events (token deltas, progress) may be numerous; loops among them still hit
@@ -686,7 +702,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
 
     /**
      * Appends a durable event to the store. A lifecycle event that cannot be stored is still
-     * delivered (logged instead). Any other event, a fold checkpoint included, fails its run.
+     * delivered (logged instead). Any other event, a fold checkpoint included, fails its run. So does
+     * the report of a detached run: what waits to steer goes to the next one then.
      */
     const writeToStore = (
       envelope: Envelope,
@@ -694,7 +711,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     ): Effect.Effect<void, NetworkStoreError> =>
       writeCopy(envelope, targets, (stored, key) => store.append(key, stored)).pipe(
         Effect.catch((error) =>
-          isRunLifecycleEnvelope(envelope)
+          isRunLifecycleEnvelope(envelope) && !isReport(envelope)
             ? Effect.sync(() => leaveUnstored(envelope, error))
             : Effect.fail(error),
         ),
@@ -781,7 +798,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       position: number,
     ): void => {
       run.waiting ??= Deferred.makeUnsafe();
-      if (closedToNewRuns && !run.parent) {
+      const isOfReport = run.place?.isReport === true;
+      if (closedToNewRuns && !run.parent && !isOfReport) {
         // The network stops: this run will not begin any more.
         Effect.runFork(startEnding(meta, run, cancelled('shutdown')));
         return;
@@ -796,14 +814,16 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       ) as RunQueuedEnvelope;
       run.queuedAs = envelope;
       Deferred.doneUnsafe(accepted, Exit.void);
+      if (run.steerer) offerIn(network.getRunRegistry(), envelope.meta);
+      // Nobody has sent it, so there is nobody who waits.
+      if (isOfReport) return;
       const tell = Effect.suspend(() => {
         // Something else is to be said of it by now.
         if (run.queuedAs !== envelope) return Effect.void;
         tellListeners(run, envelope, channelNames);
         return transport.publish(channelNames, envelope);
       });
-      Effect.runFork(run.asChild ? Effect.andThen(run.asChild.introduced, tell) : tell);
-      if (run.steerer) offerIn(network.getRunRegistry(), envelope.meta);
+      Effect.runFork(run.begunAs ? Effect.andThen(run.begunAs.introduced, tell) : tell);
     };
 
     /**
@@ -819,7 +839,13 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       targets: readonly ChannelName[],
       onStored: () => void,
     ): Effect.Effect<boolean, unknown> => {
-      const ask = async (): Promise<OpenRunResult> => {
+      const ask = async (): Promise<PlaceAnswer> => {
+        if (closedToNewRuns && place.isReport) {
+          // It goes to a run that has its time to drain, or to none: no other one begins.
+          const goingOn = place.busyWith();
+          if (!goingOn) throw new NetworkStoppedError();
+          return { status: 'busy', run: goingOn };
+        }
         stopWaiting(run);
         run.writing = envelope.meta.eventId;
         const answer = await Effect.runPromise(
@@ -854,7 +880,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           recordWait(place);
           Deferred.doneUnsafe(accepted, Exit.void);
           // Who reads the events of its parent knows it before its first own one.
-          if (run.asChild) yield* run.asChild.introduced;
+          if (run.begunAs) yield* run.begunAs.introduced;
           onStored();
           return true;
         }),
@@ -888,6 +914,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           run.steerer?.close();
           drop(run, start, error);
         });
+      }
+      if (error instanceof NetworkStoppedError) {
+        return endRun({ runId, contextId }, cancelled('shutdown'));
       }
       const cause =
         error instanceof NetworkStoreError ? error : new NetworkStoreError(event, error);
@@ -1026,7 +1055,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       options: PublishOptions,
     ): Effect.Effect<boolean> =>
       Effect.flatMap(Clock.currentTimeMillis, (now) => {
-        const isRuntimes = isReservedEventName(envelope.name);
+        const isRuntimes = isReservedEventName(envelope.name) && !isReport(envelope);
         const { waitForRoom, onTaken, onStored, toAgents = !isRuntimes } = options;
         const { start } = run;
         const isStart = start !== undefined && start.id === envelope.meta.eventId;
@@ -1288,17 +1317,17 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         };
         // Queued events will not run; publishers waiting for room go free.
         closeMailboxes(run);
-        const { asChild } = run;
+        const { begunAs } = run;
         const invocationsSettled = Effect.forEach([...run.invocations], (d) => Deferred.await(d), {
           concurrency: 'unbounded',
           discard: true,
         }).pipe(
-          Effect.andThen(asChild?.introduced ?? Effect.void),
+          Effect.andThen(begunAs?.introduced ?? Effect.void),
           Effect.timeoutOption(SETTLE_TIMEOUT),
         );
         const conclude = (): void => {
           record();
-          asChild?.onConcluded();
+          begunAs?.onConcluded?.();
           Deferred.doneUnsafe(run.concluded, Exit.void);
         };
         const endAfter = (childrenSettled: Effect.Effect<void>): Effect.Effect<void> =>
@@ -1329,7 +1358,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               }),
             ),
             Effect.ensuring(Effect.sync(conclude)),
-            Effect.ensuring(Effect.sync(() => asChild?.onDelivered())),
+            Effect.ensuring(Effect.sync(() => begunAs?.onDelivered?.())),
             Effect.ensuring(retireRun(meta.runId, run)),
             Effect.asVoid,
           );
@@ -1485,7 +1514,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         }),
       tellRun: (envelope, { toAgents }) => {
         // Agents that came with a tool are on no other channel.
-        const tasks = toAgents ? runs.record(envelope.meta.runId).asChild?.tasks : undefined;
+        const tasks = toAgents ? runs.record(envelope.meta.runId).begunAs?.tasks : undefined;
         return publishToChannelsWith([...allChannels, ...(tasks ?? [])], envelope, {
           waitForRoom: false,
           toAgents,
@@ -1506,7 +1535,14 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         const run = runs.find(runId);
         if (run) internals.steering.offer(run);
       },
-      isListenedTo: (name) => [...agents].some((agent) => agent.listensTo.includes(name)),
+      isListenedTo: (name, tasks) => {
+        const on = tasks && [...channelNames, ...tasks];
+        return [...agents].some(
+          ({ listensTo, subscribedTo }) =>
+            listensTo.includes(name) && (on?.some((channel) => subscribedTo.has(channel)) ?? true),
+        );
+      },
+      isApp: options.isApp ?? false,
       hasAgent: (wanted) => [...agents].some(({ agent }) => agent === wanted),
       tasksOf: (wanted, event) =>
         [...agents]
@@ -1548,10 +1584,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         if (source?.checkLater) source.checkLater(check);
         else queueMicrotask(check);
       },
-      claimRun: ({ meta, principal, limits, maxDuration, until, child, ...claim }) => {
+      claimRun: ({ meta, principal, limits, maxDuration, until, begun, ...claim }) => {
         const run = runs.record(meta.runId);
-        run.asChild = child;
-        run.parent = child?.parent;
+        run.begunAs = begun;
+        run.parent = begun?.parent;
         run.owner = { principalId: principal?.id, principal };
         run.contextId = meta.contextId;
         run.limits = resolveRunLimits(run.limits, limits);

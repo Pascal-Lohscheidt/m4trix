@@ -45,7 +45,7 @@ export const EventMetaSchema = S.Struct({
   agent: S.optional(S.String),
   /**
    * `runId` of the run this one was begun in (`ctx.run`, `ctx.start`); absent on events of any other
-   * run. The runtime sets it, as it does `agent`.
+   * run, also of a detached one. The runtime sets it, as it does `agent`.
    */
   parentRunId: S.optional(S.String),
 });
