@@ -39,6 +39,7 @@ const expectedValues = [
   'AgentNetworkEvent',
   'AgentAbortedError',
   'AgentParamsError',
+  'AskFailedError',
   'AskTimeoutError',
   'ConfiguredChannel',
   'ChannelName',

@@ -27,6 +27,7 @@ import { handleEntry } from './agent-invocation.js';
 import type { AgentNetwork } from './agent-network.js';
 import type { AgentNetworkEventDef, EventMeta } from './agent-network-event.js';
 import { permitsOf } from './agent-permits.js';
+import { failAsk } from './asks.js';
 import type { AttachedAgent } from './attached-agent.js';
 import { type ChannelName, type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
 import type { Envelope, RunMeta } from './envelope.js';
@@ -169,8 +170,9 @@ export type EventPlane = {
    */
   readonly getRunOutcome: (runId: string) => RunOutcome | undefined;
   /**
-   * Applies the network's `onAgentError` policy to a failed invocation of `agentId` that was
-   * handling `trigger`. Does nothing once the run has ended.
+   * Reports a failed invocation of `agentId` that was handling `trigger`. When it failed for an
+   * `ask`, that ask rejects and the run goes on (`m4trix:agent.error`); otherwise the network's
+   * `onAgentError` policy applies. Does nothing once the run has ended.
    */
   readonly reportAgentError: (
     trigger: Envelope,
@@ -292,6 +294,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         // Run-scoped folded state is of no use once the run is over.
         foldCache.dropRun(runId);
         run.listeners.clear();
+        run.asks.clear();
         unregister(run);
         runs.remember(runId, run);
         return closeOutbox(run);
@@ -336,8 +339,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
 
     const offer = createMailboxes({
       capacity,
-      handle: (agent, run, entry, turn) =>
-        handleEntry(plane, internals, agent, run, entry, turn),
+      handle: (agent, run, entry, turn) => handleEntry(plane, internals, agent, run, entry, turn),
       logger,
       metric,
     });
@@ -850,8 +852,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     ): Effect.Effect<void> =>
       Effect.suspend(() => {
         const meta = { runId: trigger.meta.runId, contextId: trigger.meta.contextId };
-        if (getRunOutcome(meta.runId)) return Effect.void;
-        if (agentErrorPolicy === 'continue') {
+        const run = runs.record(meta.runId);
+        if (run.outcome) return Effect.void;
+        // First of all, so that a slow store or stream does not hold up who asked.
+        const isAnswer = failAsk(run.asks, trigger.meta.correlationId, agentId, error);
+        if (isAnswer || agentErrorPolicy === 'continue') {
           const envelope: AgentErrorEnvelope = {
             name: RunLifecycleEvent.agentError,
             meta: ownedMeta(meta),

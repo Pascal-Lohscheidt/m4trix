@@ -1,0 +1,127 @@
+import { Deferred, Effect, Exit, Scope } from 'effect';
+import type { Envelope } from './envelope.js';
+import type { EventTransport } from './event-transport.js';
+import {
+  AskFailedError,
+  type AskOptions,
+  type AskTimeoutError,
+  type AwaitedEvents,
+  awaitedNames,
+  awaitReplyWithin,
+} from './replies.js';
+
+/** An `ask` made in a run. */
+type Ask = {
+  /** Name of its request. */
+  readonly eventName: string;
+  /** The ask the asker was handling itself when it asked, by its correlation (nested asks). */
+  readonly within: string | undefined;
+  readonly failure: Deferred.Deferred<never, AskFailedError>;
+  /** `given-up`: its asker was told that no answer comes (a failure, a timeout). */
+  state: 'open' | 'answered' | 'given-up';
+};
+
+/**
+ * The asks made in a run, by the correlation of their request: every event the request causes
+ * carries it, so an agent that fails on one of them is known to have failed for that ask. They stay
+ * until the run ends, since a failure may come long after the answer.
+ */
+export type RunAsks = Map<string, Ask>;
+
+/**
+ * Tells who asked that `agentId` failed with `cause` on an event of `correlationId`: rejects the
+ * innermost ask still open. `false` when the failure is nobody's answer: it was caused by no ask,
+ * or by one that has its answer.
+ */
+export function failAsk(
+  asks: RunAsks,
+  correlationId: string | undefined,
+  agentId: string,
+  cause: unknown,
+): boolean {
+  let ask = correlationId === undefined ? undefined : asks.get(correlationId);
+  while (ask?.state === 'answered')
+    ask = ask.within === undefined ? undefined : asks.get(ask.within);
+  if (ask?.state === 'open') {
+    ask.state = 'given-up';
+    Deferred.doneUnsafe(ask.failure, Exit.fail(new AskFailedError(ask.eventName, agentId, cause)));
+  }
+  return ask !== undefined;
+}
+
+type AskInRun = {
+  readonly asks: RunAsks;
+  readonly request: Envelope;
+  /** The request's, which is the ask's own. */
+  readonly correlationId: string;
+  /** The correlation of the event the asker is handling. */
+  readonly within: string | undefined;
+  readonly awaited: AwaitedEvents;
+  readonly options: AskOptions;
+  readonly transport: EventTransport;
+  /** Queues what `around` makes of publishing the request, with the invocation's other emits. */
+  readonly enqueue: (around: (publish: Effect.Effect<void>) => Effect.Effect<void>) => void;
+};
+
+/**
+ * Publishes `request` and waits for its answer: until it comes, `options.timeout` is over, or an
+ * agent fails for this ask (`failAsk`).
+ */
+export function askInRun({
+  asks,
+  request,
+  correlationId,
+  within,
+  awaited,
+  options: { where, timeout },
+  transport,
+  enqueue,
+}: AskInRun): Effect.Effect<Envelope, AskTimeoutError | AskFailedError> {
+  const names = awaitedNames(awaited, 'ask');
+  const { runId, principalId } = request.meta;
+  const ask: Ask = {
+    eventName: request.name,
+    within,
+    failure: Deferred.makeUnsafe(),
+    state: 'open',
+  };
+  asks.set(correlationId, ask);
+  /**
+   * True for the answer. With `where` it need not carry the correlation, but it is always an event
+   * of this very run: a transport may carry those of others.
+   */
+  const isReply = (candidate: Envelope): boolean => {
+    const matches =
+      names.has(candidate.name) &&
+      candidate.meta.runId === runId &&
+      candidate.meta.principalId === principalId &&
+      (where
+        ? where(candidate as Parameters<typeof where>[0])
+        : candidate.meta.correlationId === correlationId);
+    // Noted here, not where the answer arrives: who answered may fail right after it.
+    if (matches && ask.state === 'open') ask.state = 'answered';
+    return matches;
+  };
+  return Effect.suspend(() => {
+    // The waiter lives until nobody waits any more.
+    const waiting = Effect.runSync(Scope.make());
+    const published = Deferred.makeUnsafe<Effect.Effect<Envelope>>();
+    // Registered and published in order with the invocation's other emits; the timeout starts then.
+    enqueue((publish) =>
+      Scope.provide(transport.expectReply(request, isReply), waiting).pipe(
+        Effect.tap(() => publish),
+        Effect.flatMap((reply) => Deferred.succeed(published, reply)),
+      ),
+    );
+    return Deferred.await(published).pipe(
+      Effect.flatMap((reply) => awaitReplyWithin(reply, request.name, timeout)),
+      Effect.raceFirst(Deferred.await(ask.failure)),
+      Effect.ensuring(
+        Effect.suspend(() => {
+          if (ask.state === 'open') ask.state = 'given-up';
+          return Scope.close(waiting, Exit.void);
+        }),
+      ),
+    );
+  });
+}

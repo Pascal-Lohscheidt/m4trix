@@ -1,10 +1,11 @@
-import { Cause, Clock, Deferred, Effect, Exit, Scope } from 'effect';
+import { Cause, Clock, Deferred, Effect, Exit } from 'effect';
 import { createFoldReader } from '../context/fold-reader.js';
 import type { Principal } from '../principal.js';
 import type { NetworkTraceStatus } from '../tracing/network-tracer.js';
 import type { UsageReport, UsageSource } from '../usage.js';
 import { EmitValidationError } from '../validation.js';
 import type { EventMeta } from './agent-network-event.js';
+import { askInRun } from './asks.js';
 import type { AttachedAgent } from './attached-agent.js';
 import { type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
 import type { Envelope } from './envelope.js';
@@ -13,13 +14,7 @@ import type { EventPlane } from './event-plane.js';
 import { storeKeyOf } from './history.js';
 import type { MailboxEntry, Turn } from './mailboxes.js';
 import type { PlaneInternals } from './plane-internals.js';
-import {
-  type AskOptions,
-  awaitedNames,
-  awaitedResult,
-  awaitReplyWithin,
-  type AwaitedEvents,
-} from './replies.js';
+import { type AskOptions, type AwaitedEvents, awaitedResult } from './replies.js';
 import {
   AgentAbortedError,
   agentFailureOutcome,
@@ -205,10 +200,10 @@ export function handleEntry(
         ask: async (
           userEvent: { name: string; payload: unknown },
           awaited: AwaitedEvents,
-          { where, timeout }: AskOptions = {},
+          options: AskOptions = {},
         ): Promise<unknown> => {
-          const names = awaitedNames(awaited, 'ask');
           const targets = targetsFor(userEvent.name);
+          if (run.outcome) throw new AgentAbortedError(run.outcome.status);
           internals.expectEvents(awaited);
           const correlationId = crypto.randomUUID();
           const request: Envelope = {
@@ -218,36 +213,20 @@ export function handleEntry(
             payload: userEvent.payload,
           };
           internals.payloads.prepareEmit(request, attached);
-          /**
-           * True for the answer. With `where` it need not carry the correlation, but it is always
-           * an event of this very run: a transport may carry those of others.
-           */
-          const isReply = (candidate: Envelope): boolean =>
-            names.has(candidate.name) &&
-            candidate.meta.runId === meta.runId &&
-            candidate.meta.principalId === meta.principalId &&
-            (where
-              ? where(candidate as Parameters<typeof where>[0])
-              : candidate.meta.correlationId === correlationId);
-          // The waiter lives until the invocation stops waiting.
-          const waiting = Effect.runSync(Scope.make());
-          const published = Deferred.makeUnsafe<Effect.Effect<Envelope>>();
-          // Registered and published in order with the invocation's other emits; the timeout
-          // starts then.
-          enqueueEmit(userEvent.name, (settle) =>
-            Scope.provide(internals.transport.expectReply(request, isReply), waiting).pipe(
-              Effect.tap(() => publishForRun(targets, request, settle)),
-              Effect.flatMap((reply) => Deferred.succeed(published, reply)),
-            ),
-          );
-          const reply = await Effect.runPromise(
-            Effect.raceFirst(
-              Deferred.await(published).pipe(
-                Effect.flatMap((reply) => awaitReplyWithin(reply, request.name, timeout)),
+          const answer = askInRun({
+            asks: run.asks,
+            request,
+            correlationId,
+            within: meta.correlationId,
+            awaited,
+            options,
+            transport: internals.transport,
+            enqueue: (around) =>
+              enqueueEmit(userEvent.name, (settle) =>
+                around(publishForRun(targets, request, settle)),
               ),
-              abortedByRunEnd,
-            ).pipe(Effect.ensuring(Scope.close(waiting, Exit.void))),
-          );
+          });
+          const reply = await Effect.runPromise(Effect.raceFirst(answer, abortedByRunEnd));
           return awaitedResult(awaited, reply);
         },
         layers,

@@ -105,7 +105,9 @@ export type AgentNetworkSetupOptions = {
   /**
    * What happens to a run when one of its agents throws. `'fail'` (default) ends the run with
    * `m4trix:run.failed` and aborts its other agents; `'continue'` publishes `m4trix:agent.error`
-   * and keeps the run going.
+   * and keeps the run going. An agent that throws while it handles an `ask` ends nothing either
+   * way: the ask rejects (`AskFailedError`), and only if its asker does not catch that is it the
+   * asker that failed.
    */
   onAgentError?: AgentErrorPolicy;
   /**

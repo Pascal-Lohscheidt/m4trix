@@ -11,8 +11,8 @@ export const RESERVED_EVENT_PREFIX = 'm4trix:';
 /**
  * Names of the events the runtime publishes about a run. `completed`, `failed` and
  * `cancelled` end a run: each is published once, after which the run's stream closes and
- * further emits for the run are dropped. `agentError` reports an agent failure under the
- * `onAgentError: 'continue'` policy; the run keeps going.
+ * further emits for the run are dropped. `agentError` reports an agent failure the run survives:
+ * the policy is `onAgentError: 'continue'`, or the agent failed while it handled an `ask`.
  */
 export const RunLifecycleEvent = {
   completed: 'm4trix:run.completed',
@@ -504,7 +504,7 @@ export function runEndEnvelope(meta: EventMeta, outcome: RunOutcome): RunEndEnve
 /* ─── Agent Error Policy ─── */
 
 /**
- * What a network does when an agent throws (or rejects).
+ * What a network does when an agent throws (or rejects) and no `ask` waits for its answer.
  * - `'fail'`: end the run with `m4trix:run.failed` and abort its other in-flight agents.
  * - `'continue'`: publish `m4trix:agent.error` and keep the run going.
  */

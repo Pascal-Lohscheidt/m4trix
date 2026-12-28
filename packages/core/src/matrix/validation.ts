@@ -277,6 +277,15 @@ export function guardEmit<E>(
  */
 export type RawAsk = AskHandler<{ name: string; payload: unknown }>;
 
+/**
+ * `promise`, whose rejection goes unnoticed when nobody waits for it: what ended the run, or is
+ * reported in it anyway, must not end the process.
+ */
+function handled<T>(promise: Promise<T>): Promise<T> {
+  promise.catch(() => {});
+  return promise;
+}
+
 /** @internal The `ask` of an agent or tool: rejects with `EmitValidationError` for invalid requests. */
 export function guardAsk<TRequest>(ask: RawAsk, options: EmitGuardOptions): AskFn<TRequest> {
   const guarded = async (
@@ -287,5 +296,5 @@ export function guardAsk<TRequest>(ask: RawAsk, options: EmitGuardOptions): AskF
     reportingInvalidEmits(options, () =>
       ask(validateEmit(options.emits, request, options.source), reply, askOptions),
     );
-  return guarded as AskFn<TRequest>;
+  return ((...args: Parameters<typeof guarded>) => handled(guarded(...args))) as AskFn<TRequest>;
 }

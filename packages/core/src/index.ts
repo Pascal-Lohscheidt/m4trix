@@ -386,6 +386,7 @@ export {
   type AskFn,
   type AskHandler,
   type AskOptions,
+  AskFailedError,
   AskTimeoutError,
   type AwaitedEvents,
   type AwaitedResult,

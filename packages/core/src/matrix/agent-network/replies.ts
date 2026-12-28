@@ -55,8 +55,16 @@ export type AskOptions<TAwaited extends AwaitedEvents = AwaitedEvents> = {
  * ```
  *
  * Resolves with the payload of the one `reply` definition, or for a list with the event. Rejects
- * with `EmitValidationError` like `emit`, with `AskTimeoutError` after `timeout`, and with
- * `AgentAbortedError` when the run ends first.
+ * with `EmitValidationError` like `emit`, with `AskFailedError` when an agent fails while it handles
+ * the request (or an event the request caused), with `AskTimeoutError` after `timeout`, and with
+ * `AgentAbortedError` when the run ends first. A failed answer does not end the run, so one bad
+ * item does not spoil a fan-out:
+ *
+ * ```ts
+ * const texts = await Promise.allSettled(sections.map((s) => ask(Draft.make(s), Text)));
+ * ```
+ *
+ * When several agents handle the request, the first answer or failure counts.
  */
 export type AskFn<TRequest = never> = <const TAwaited extends AwaitedEvents>(
   request: TRequest,
@@ -85,6 +93,31 @@ export function awaitedNames(awaited: AwaitedEvents, where: string): ReadonlySet
 /** @internal See `AwaitedResult`. */
 export const awaitedResult = (awaited: AwaitedEvents, event: Envelope): unknown =>
   Array.isArray(awaited) ? event : event.payload;
+
+/**
+ * The agent `agent` failed while it handled the request of an `ask`, or an event the request
+ * caused: it threw, or emitted something invalid. The run goes on (`m4trix:agent.error` reports the
+ * failure), so an agent that catches this can do without the answer. One that does not fails with
+ * it.
+ */
+export class AskFailedError extends Error {
+  readonly _tag = 'AskFailedError' as const;
+
+  constructor(
+    /** The request that got no answer. */
+    readonly eventName: string,
+    /** Name of the agent that failed. */
+    readonly agent: string,
+    /** What it threw. */
+    readonly cause: unknown,
+  ) {
+    super(
+      `Agent ${JSON.stringify(agent)} failed on ${JSON.stringify(eventName)}: ` +
+        (cause instanceof Error ? cause.message : String(cause)),
+    );
+    this.name = 'AskFailedError';
+  }
+}
 
 /** An `ask` with a `timeout` (or `plane.publishAndAwait`) got no answer in time. */
 export class AskTimeoutError extends Error {

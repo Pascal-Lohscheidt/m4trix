@@ -1,6 +1,7 @@
 import { Clock, Deferred, Effect, Exit, Queue } from 'effect';
 import type { Principal } from '../principal.js';
 import type { RunUsage } from '../usage.js';
+import type { RunAsks } from './asks.js';
 import type { Envelope } from './envelope.js';
 import type { Mailbox } from './mailboxes.js';
 import type { ResolvedRunLimits, RunOutcome } from './run-lifecycle.js';
@@ -67,6 +68,8 @@ export type RunRecord = {
   readonly listeners: Set<(envelope: Envelope) => void>;
   /** The events that complete the run, on top of the network's `endsOn` (see `completeOn`). */
   until: RunUntil | undefined;
+  /** The asks its agents and tools made (see `failAsk`). */
+  readonly asks: RunAsks;
   /** Takes the run out of the network's registry; unset while it is not in it. */
   unregister: (() => void) | undefined;
 };
@@ -151,6 +154,7 @@ const newRunRecord = (limits: ResolvedRunLimits): RunRecord => ({
   unstored: new Set(),
   listeners: new Set(),
   until: undefined,
+  asks: new Map(),
   unregister: undefined,
 });
 
