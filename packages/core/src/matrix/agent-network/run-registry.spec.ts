@@ -3,7 +3,6 @@ import { describe, expect, test } from 'vitest';
 import { AgentNetwork } from './agent-network.js';
 import { createEventPlane } from './event-plane.js';
 import type { TrackedRun } from './plane-internals.js';
-import { ENDED_RUNS_REMEMBERED } from './run-records.js';
 import { createRunRegistry, type RunningRun } from './run-registry.js';
 
 const network = AgentNetwork.setup(() => {});
@@ -13,7 +12,8 @@ const newPlane = () => Effect.runSync(createEventPlane({ network }));
 function runOn(plane = newPlane(), runId = 'r', principalId?: string): RunningRun {
   const run: TrackedRun = {
     outcome: () => undefined,
-    awaitBegun: Effect.never,
+    accepted: Effect.never,
+    neverBegan: () => false,
     awaitEnd: Effect.never,
     awaitConcluded: Effect.never,
     cancel: () => Effect.succeed(false),
@@ -23,7 +23,13 @@ function runOn(plane = newPlane(), runId = 'r', principalId?: string): RunningRu
     hold: () => () => {},
     supervise: () => Effect.void,
   };
-  return { plane, meta: { runId, contextId: 'c' }, principalId, run, isChild: false };
+  return {
+    plane,
+    meta: { runId, contextId: 'c' },
+    principalId,
+    run,
+    isChild: false,
+  };
 }
 
 describe('the registry of running runs', () => {
@@ -46,21 +52,18 @@ describe('the registry of running runs', () => {
     expect(registry.size()).toBe(0);
   });
 
-  test('knows the ids of the runs that go on, and of those that ended last', () => {
+  test('has the ids of the runs that go on, whosever they are', () => {
     const registry = createRunRegistry();
-    expect(registry.isUsed('r')).toBe(false);
-    const remove = registry.add(runOn());
-    expect(registry.isUsed('r')).toBe(true);
+    expect(registry.has('r')).toBe(false);
+    const running = runOn(undefined, 'r', 'eve');
+    const remove = registry.add(running);
+    expect(registry.has('r')).toBe(true);
+    expect([...registry.all()]).toEqual([running]);
     remove();
     remove();
-    expect(registry.isUsed('r')).toBe(true);
-
-    const plane = newPlane();
-    for (let i = 1; i < ENDED_RUNS_REMEMBERED; i++) registry.add(runOn(plane, `later-${i}`))();
-    expect(registry.isUsed('r')).toBe(true);
-    registry.add(runOn(plane, 'one-more'))();
-    expect(registry.isUsed('r')).toBe(false);
-    expect(registry.isUsed('one-more')).toBe(true);
+    // Which ids were used before is the ledger's to know.
+    expect(registry.has('r')).toBe(false);
+    expect([...registry.all()]).toEqual([]);
   });
 
   test('tells who watches a conversation of the runs in it, those going on first, and when each is over', () => {

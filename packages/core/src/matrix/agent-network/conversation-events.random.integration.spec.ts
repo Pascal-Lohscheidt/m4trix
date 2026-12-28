@@ -108,7 +108,7 @@ const createNetwork = (store: AgentNetworkStore) =>
         .subscribe(mainChannel)
         .publishTo(mainChannel);
     },
-    { store, logger: { warn: () => {}, error: () => {} } },
+    { store, whenBusy: 'parallel', logger: { warn: () => {}, error: () => {} } },
   );
 
 /** What a reader got between coming and going. */

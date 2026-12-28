@@ -27,6 +27,7 @@ import {
   type RunLimitOptions,
 } from '../agent-network/run-lifecycle.js';
 import type { RunTimeouts } from '../agent-network/run-options.js';
+import type { WhenBusy } from '../agent-network/when-busy.js';
 import type { DependencyLayerDef, LayerInstancesFromDeps } from '../dependency-layer.js';
 import { ChannelName, type ChannelName as ChannelNameType } from '../identifiers/channel-name.js';
 import { assertPrincipal, type Principal } from '../principal.js';
@@ -115,6 +116,13 @@ export type SseProxyConsumerOptions<
    * soon as it has no reader.
    */
   reconnectWindow?: Duration.Input;
+  /**
+   * What happens to a request that starts a run in a conversation (`contextId`) in which another one
+   * is going on (see `WhenBusy`). Default: as set up for the network, `'queue'` without that. The
+   * stream of a run that waits opens at once, with `m4trix:run.queued` as its first event. With
+   * `'reject'` the request is answered with a 409 (`ConversationBusyError`).
+   */
+  whenBusy?: WhenBusy;
   /**
    * The message a client gets for a failure (in `m4trix:run.failed`, `m4trix:agent.error` and
    * `m4trix:child.ended`), live and when it resumes a stream. By default that is a general sentence
@@ -228,6 +236,8 @@ export type InteractiveProxyHandle = ExposedAPI & {
    * `Event.make` and `makeBound` hold it; make an event of JSON with `Event.fromJson`. Resolves
    * `false` when nobody took it (the run is over, or belongs to another principal); rejects with
    * `InvalidEventError`, `ReservedEventNameError` or `NonJsonPayloadError`, publishing nothing.
+   * When another run is going on in the conversation, a run it begins waits for that, and so does
+   * this call; or it rejects with `ConversationBusyError` (see `whenBusy`).
    */
   publish(event: UnboundEvent | Envelope, opts?: PublishInboundOptions): Promise<boolean>;
   withMeta(meta: ProxyEventMeta, options?: ProxyPrincipalOptions): BoundProxyPublisher;
@@ -504,7 +514,12 @@ async function publishAsPrincipal(input: {
     payload: event.payload,
   });
   if (Result.isFailure(accepted)) throw accepted.failure;
-  const settings = { ...input.settings, principal };
+  const settings = {
+    ...input.settings,
+    principal,
+    isAlone: contextId === undefined,
+    isIdMade: runId === undefined,
+  };
   return Effect.runPromise(publishOutside(plane, channel, accepted.success, settings));
 }
 

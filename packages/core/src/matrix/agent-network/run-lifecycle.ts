@@ -15,9 +15,11 @@ export { isReservedEventName, RESERVED_EVENT_PREFIX } from './reserved-events.js
  * before that: see `AgentRunControls.signal`.) `agentError` reports an agent failure the run survives:
  * the policy is `onAgentError: 'continue'`, or the agent failed while it handled an `ask`.
  * `childStarted` and `childEnded` say that a run began in this one (`ctx.run`, `ctx.start`) and that
- * it is over.
+ * it is over. `queued` says that the run has not begun yet, as its conversation is busy (see
+ * `WhenBusy`): the only one that is never stored.
  */
 export const RunLifecycleEvent = {
+  queued: 'm4trix:run.queued',
   completed: 'm4trix:run.completed',
   failed: 'm4trix:run.failed',
   cancelled: 'm4trix:run.cancelled',
@@ -272,10 +274,27 @@ export type RunCancelledPayload = {
    * `stream-closed`: the consumer stopped reading. `requested`: someone asked to stop the run
    * (`app.cancel()`, the exposed handle's `cancel()`, an adapter's `cancelHandler()`).
    * `shutdown`: the app was stopped (`app.stop()`) while the run was going on. `parent-ended`: the
-   * run it was begun in ended first, or the call of `ctx.run` it answers was over.
+   * run it was begun in ended first, or the call of `ctx.run` it answers was over. `interrupted`:
+   * another run was started in its conversation, with `whenBusy: 'interrupt'`.
    */
-  reason: 'client-abort' | 'stream-closed' | 'requested' | 'shutdown' | 'parent-ended';
+  reason:
+    | 'client-abort'
+    | 'stream-closed'
+    | 'requested'
+    | 'shutdown'
+    | 'parent-ended'
+    | 'interrupted';
 } & RunEndUsage;
+
+/**
+ * The run waits: another one is going on in its conversation. The event it starts with is not
+ * stored yet. Comes again whenever the `position` changes; then the run begins with its start event,
+ * or is cancelled.
+ */
+export type RunQueuedPayload = {
+  /** 1 for the run that is next. */
+  position: number;
+};
 
 export type AgentErrorPayload = {
   agentId: string;
@@ -339,6 +358,12 @@ export type RunCancelledEnvelope = {
   payload: RunCancelledPayload;
 };
 
+export type RunQueuedEnvelope = {
+  name: typeof RunLifecycleEvent.queued;
+  meta: EventMeta;
+  payload: RunQueuedPayload;
+};
+
 export type AgentErrorEnvelope = {
   name: typeof RunLifecycleEvent.agentError;
   meta: EventMeta;
@@ -363,6 +388,7 @@ export type RunEndEnvelope = RunCompletedEnvelope | RunFailedEnvelope | RunCance
 /** Any event the runtime publishes about a run. */
 export type RunLifecycleEnvelope =
   | RunEndEnvelope
+  | RunQueuedEnvelope
   | AgentErrorEnvelope
   | ChildStartedEnvelope
   | ChildEndedEnvelope;

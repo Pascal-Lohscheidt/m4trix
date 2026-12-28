@@ -53,6 +53,7 @@ export {
 } from './agent-network/replies.js';
 export type { ActingPrincipal, ReplyTarget, UnboundEvent } from './agent-network/run-control.js';
 export {
+  ConversationBusyError,
   NetworkStoppedError,
   NoListenerError,
   PositionNotFoundError,
@@ -101,6 +102,8 @@ export {
   type RunLimitName,
   type RunLimitOptions,
   type RunOutcome,
+  type RunQueuedEnvelope,
+  type RunQueuedPayload,
   RunTimeoutError,
   RunUnavailableError,
   type SerializedRunError,
@@ -167,6 +170,7 @@ export {
   type RunRef,
   type RunSlot,
 } from './agent-network/stores/run-ledger.js';
+export type { BusyPolicy, WhenBusy } from './agent-network/when-busy.js';
 export {
   type NetworkValidationResult,
   NetworkWiringError,

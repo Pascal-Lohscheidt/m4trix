@@ -27,6 +27,7 @@ const meta: EventMeta = { runId: 'run-1', contextId: 'ctx-1' };
 describe('run lifecycle events', () => {
   test('names use the reserved m4trix: prefix', () => {
     expect(RunLifecycleEvent).toEqual({
+      queued: 'm4trix:run.queued',
       completed: 'm4trix:run.completed',
       failed: 'm4trix:run.failed',
       cancelled: 'm4trix:run.cancelled',

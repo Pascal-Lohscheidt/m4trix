@@ -317,6 +317,7 @@ describe('metrics hook (onMetric)', () => {
   test('types', () => {
     expectTypeOf<NetworkMetricName>().toEqualTypeOf<
       | 'm4trix.run.duration_ms'
+      | 'm4trix.run.wait.duration_ms'
       | 'm4trix.run.events'
       | 'm4trix.run.tokens'
       | 'm4trix.run.cost_usd'

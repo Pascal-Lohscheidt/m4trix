@@ -92,8 +92,9 @@ export type OnRequestContext<T = unknown> = {
    * one the network's agents listen to or emit); an invalid one throws `ExposeValidationError` (a
    * 400), so let it propagate out of `onRequest`. A `runId` that a run has or had throws
    * `RunIdInUseError` (a 409). The stream is about the first run a request begins; any other one it
-   * begins, with a `runId` of its own, ends with it. Throws once `onRequest` has returned (or its
-   * promise is settled): a request that has begun no run until then is answered with a 204.
+   * begins, with a `runId` of its own, goes on next to it, whatever `whenBusy` says, and ends with
+   * it. Throws once `onRequest` has returned (or its promise is settled): a request that has begun no
+   * run until then is answered with a 204.
    */
   emitStartEvent: (opts: { contextId?: string; runId?: string; event: UnboundEvent }) => void;
   /** The raw request context */

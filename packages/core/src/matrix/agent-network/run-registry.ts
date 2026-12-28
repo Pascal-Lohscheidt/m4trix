@@ -1,7 +1,7 @@
 import type { RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import type { TrackedRun } from './plane-internals.js';
-import { ENDED_RUNS_REMEMBERED } from './run-records.js';
+import type { RunPlace } from './run-places.js';
 
 /** A run going on in this process, and the plane it goes on. */
 export type RunningRun = {
@@ -14,6 +14,8 @@ export type RunningRun = {
   readonly isChild: boolean;
   /** The run that such a one was begun in. */
   readonly parent?: RunMeta;
+  /** Its place in the conversation; `undefined` on a plane whose agents nobody started. */
+  readonly place?: RunPlace | undefined;
 };
 
 /** A conversation of a principal; without one, of anonymous runs. */
@@ -21,9 +23,9 @@ export type Conversation = { readonly contextId: string; readonly principalId?: 
 
 /**
  * The runs of one network going on in this process, on whichever of its planes (an app's, an
- * exposed request's). It is how a call that only knows a run id finds the run: a stop request, the
- * reply to an `ask`, an event published into a run, a client that comes back. And it knows which
- * ids are taken.
+ * exposed request's), those that wait for their place included. It is how a call that only knows a
+ * run id finds the run: a stop request, the reply to an `ask`, an event published into a run, a
+ * client that comes back.
  */
 export type RunRegistry = {
   /** Adds a run (its plane does, once it has an owner); call what it returns when the run is over. */
@@ -50,11 +52,10 @@ export type RunRegistry = {
   ) => () => void;
   /** How many watch a conversation. */
   readonly watchers: () => number;
-  /**
-   * True for the id of a run that goes on, or of one of those that ended last, whoever it belongs
-   * to: no other run gets it.
-   */
-  readonly isUsed: (runId: string) => boolean;
+  /** All of them, those just ending included. */
+  readonly all: () => Iterable<RunningRun>;
+  /** True for the id of one of them, whoever it belongs to: no other run gets it. */
+  readonly has: (runId: string) => boolean;
   /** How many runs are in it, those just ending included. */
   readonly size: () => number;
 };
@@ -70,7 +71,6 @@ const keyOf = ({ contextId, principalId }: Conversation): string =>
 
 export function createRunRegistry(): RunRegistry {
   const runs = new Map<string, RunningRun>();
-  const ended = new Set<string>();
   const watching = new Map<string, Set<Watcher>>();
   const watchersOf = ({ meta: { contextId }, principalId }: RunningRun): Iterable<Watcher> => [
     ...(watching.get(keyOf({ contextId, principalId })) ?? []),
@@ -84,13 +84,6 @@ export function createRunRegistry(): RunRegistry {
         if (runs.get(runId) !== running) return;
         runs.delete(runId);
         for (const { leave } of watchersOf(running)) leave(running);
-        ended.add(runId);
-        if (ended.size > ENDED_RUNS_REMEMBERED) {
-          for (const oldest of ended) {
-            ended.delete(oldest);
-            break;
-          }
-        }
       };
     },
     find: (runId, principalId) => {
@@ -129,7 +122,8 @@ export function createRunRegistry(): RunRegistry {
       };
     },
     watchers: () => [...watching.values()].reduce((sum, { size }) => sum + size, 0),
-    isUsed: (runId) => runs.has(runId) || ended.has(runId),
+    all: () => runs.values(),
+    has: (runId) => runs.has(runId),
     size: () => runs.size,
   };
 }

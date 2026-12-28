@@ -35,6 +35,36 @@ export class RunIdInUseError extends Error {
 }
 
 /**
+ * A run was to start in a conversation in which another one is going on, and `whenBusy` says that it
+ * must not (`'reject'`), or too many wait there already. Or it would have waited for ever: for a run
+ * that itself waits for one it was begun in. The message says which. Nothing was started.
+ */
+export class ConversationBusyError extends Error {
+  readonly _tag = 'ConversationBusyError' as const;
+  /** What `FetchEndpoint` and `ExpressEndpoint` answer a request with that would start the run. */
+  readonly status = 409 as const;
+
+  constructor(
+    /** The conversation. */
+    readonly contextId: string,
+    /** The run that is going on in it. */
+    readonly runId: string,
+    why = 'whenBusy is "reject"',
+  ) {
+    super(
+      `The conversation ${JSON.stringify(contextId)} is busy with the run ` +
+        `${JSON.stringify(runId)}: ${why}`,
+    );
+    this.name = 'ConversationBusyError';
+  }
+
+  /** The response body: `{ error: 'conversation_busy', runId }`. */
+  toJSON(): { readonly error: 'conversation_busy'; readonly runId: string } {
+    return { error: 'conversation_busy', runId: this.runId };
+  }
+}
+
+/**
  * A run was to start with an event that no agent of the network listens to on its main channel, so
  * nothing would happen in it. It was not started.
  */

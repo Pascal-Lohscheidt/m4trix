@@ -78,20 +78,25 @@ async function startWatched(
     go: async (startOptions?: { maxRuns?: number }) => {
       const run = await app.start(Go.make({}), { ...startOptions, until: Done });
       const outcome = await run.outcome();
-      const children = begun.filter(({ parent }) => parent).map(({ runId }) => runId);
+      const children = runsSaid('m4trix:child.started');
       expect(new Set(children).size).toBe(children.length);
+      expect(runsSaid('m4trix:child.ended')).toEqual(children);
       // One that was refused is nowhere: no event, no trace, no record.
-      const all = [run.runId, ...children].sort();
+      const all = begun.map(({ runId }) => runId).sort();
       expect([...new Set(stored.map(({ meta }) => meta.runId))].sort()).toEqual(all);
-      expect(runsSaid('m4trix:child.started')).toEqual([...children].sort());
-      expect(runsSaid('m4trix:child.ended')).toEqual([...children].sort());
+      // One that was cancelled before it began has nothing of its own.
+      for (const { name, payload } of stored) {
+        const { runId, status } = payload as { runId: string; status: string };
+        if (name === 'm4trix:child.ended' && !all.includes(runId)) expect(status).toBe('cancelled');
+      }
+      expect([run.runId, ...children]).toEqual(expect.arrayContaining(all));
       await vi.waitFor(() => expect([...ended].sort()).toEqual(all));
       expect(stored.filter(isRunEndEnvelope)).toHaveLength(all.length);
       // With the app still going on. It remembers the last 1000 runs that are over.
       await vi.waitFor(() =>
         expect(inspectEventPlane(app.plane)).toMatchObject({
           ...NOTHING_LEFT,
-          rememberedRuns: Math.min(all.length, 1_000),
+          rememberedRuns: Math.min(children.length + 1, 1_000),
         }),
       );
       return { run, outcome, children, stored, begun };

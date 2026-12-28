@@ -204,14 +204,18 @@ describe('a message that is not sent, because a run of somebody else goes on', (
     await settle();
     await other.chat.send('Never mind');
 
+    // It waits for the run of the other page.
     const decided = outcomeOf(chat.decide(part?.toolCallId ?? '', true));
     await pass(MINUTE);
     expect(decided.outcome).toBe('done');
+    await other.chat.stop();
+    await pass(SECOND);
     expect(server.refunded).toEqual([]);
     expect(chat.getSnapshot().messages).toMatchObject([
       { role: 'user' },
       { status: 'interrupted', parts: [{ state: 'refused' }] },
       { role: 'user', parts: [{ text: 'Never mind' }] },
+      { status: 'cancelled' },
     ]);
   });
 

@@ -679,7 +679,8 @@ describe('several runs', () => {
       'First.',
       'Third.',
     ]);
-    const chat = await open(LoopAgent.network(LoopAgent.of('support', { model, tools: [slow] })));
+    const support = LoopAgent.of('support', { model, tools: [slow] });
+    const chat = await open(LoopAgent.network(support, { whenBusy: 'parallel' }));
 
     const first = chat.start(says('One'));
     await vi.waitFor(() => expect(chat.calls()['call-1']).toBeDefined());
@@ -724,7 +725,8 @@ describe('several runs', () => {
         yield { type: 'finish', finishReason: 'stop' };
       },
     };
-    const chat = await open(LoopAgent.network(LoopAgent.of('support', { model, tools: [refund] })));
+    const support = LoopAgent.of('support', { model, tools: [refund] });
+    const chat = await open(LoopAgent.network(support, { whenBusy: 'parallel' }));
     const runs = await Promise.all([1, 2].map((order) => chat.send(says(`Refund order ${order}`))));
 
     expect(ran.sort()).toEqual([1, 2]);

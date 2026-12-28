@@ -27,8 +27,12 @@ export type InMemoryRunLedger = {
   readonly check: (key: AgentNetworkStoreKey, guard: RunGuard) => void;
   /** Whether a run is open in the conversation. */
   readonly isBusy: (key: AgentNetworkStoreKey) => boolean;
+  /** Whether this run is. */
+  readonly isOpen: (key: AgentNetworkStoreKey, runId: string) => boolean;
   /** Drops the records of the conversation. */
   readonly forget: (key: AgentNetworkStoreKey) => void;
+  /** Drops the record of one run that it has, as if it had never been opened. */
+  readonly forgetRun: (key: AgentNetworkStoreKey, runId: string) => void;
 };
 
 /**
@@ -50,6 +54,9 @@ type Json = string;
 type Run = {
   readonly key: AgentNetworkStoreKey;
   readonly runId: string;
+  /** What it and its conversation are found by. */
+  readonly id: string;
+  readonly conversation: string;
   readonly group: string;
   readonly tree: Tree;
   /** What the tree had been through before this run was opened: not the run's own claims. */
@@ -58,16 +65,19 @@ type Run = {
   readonly rootRunId: string;
   readonly idempotencyKey: string | undefined;
   readonly holdsPlace: boolean;
-  readonly startEventId: string | undefined;
+  startEventId: string | undefined;
   readonly data: Json;
-  readonly notes: Map<string, Json>;
+  notes: Map<string, Json>;
   /** Kept after `close`: a repeated `close` or `send` gets the same answer. */
-  readonly messages: Map<string, { readonly body: Json; acknowledged: boolean }>;
+  messages: Map<string, { readonly body: Json; acknowledged: boolean }>;
   /** Set by `close`: what the tree said then, and the result. */
   closed: (Pick<RunRecord, 'epoch' | 'crashes' | 'owner'> & { result?: Json }) | undefined;
 };
 
 type Lease = { until: number; released: boolean; lapses: number };
+
+/** For closed runs, which get no notes and messages any more: one map for all of them. */
+const nothing = new Map<string, never>();
 
 const toJson = (value: unknown): Json => JSON.stringify(value) ?? 'null';
 const idOf = (...parts: readonly string[]): string => JSON.stringify(parts);
@@ -81,6 +91,8 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
   const byRunId = new Map<string, Run>();
   const byIdempotencyKey = new Map<string, Run>();
   const byConversation = new Map<string, Set<Run>>();
+  /** The open ones of a conversation, which may have had thousands of others. */
+  const openIn = new Map<string, Set<Run>>();
   /** The trees with an open run, oldest first. */
   const trees = new Set<Tree>();
   const leases = new Map<string, Lease>();
@@ -151,8 +163,22 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
       .filter(([, message]) => !message.acknowledged)
       .map(([id, message]) => ({ run: refOf(run), id, body: JSON.parse(message.body) }));
 
+  /** Puts `run` among those of a conversation, in one of the two maps by conversation. */
+  const enter = (runsIn: Map<string, Set<Run>>, run: Run): void => {
+    const { conversation } = run;
+    runsIn.set(conversation, (runsIn.get(conversation) ?? new Set()).add(run));
+  };
+
+  const leaveConversation = (runsIn: Map<string, Set<Run>>, run: Run): void => {
+    const { conversation } = run;
+    const inConversation = runsIn.get(conversation);
+    inConversation?.delete(run);
+    if (inConversation?.size === 0) runsIn.delete(conversation);
+  };
+
   /** Takes an open run out of its tree; the last one takes the tree along. */
   const leave = (run: Run): void => {
+    leaveConversation(openIn, run);
     run.tree.open.delete(run);
     if (run.tree.open.size === 0) trees.delete(run.tree);
   };
@@ -168,12 +194,14 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
       host.sweep();
       const parent =
         input.parent && writable({ ...input.parent.key, namespace: key.namespace }, input.parent);
+      const id = idOf(key.namespace, runId);
+      const conversation = conversationOf(key);
       const startEventId = start.meta.eventId;
       const idempotencyId =
         idempotencyKey === undefined ? undefined : idOf(key.namespace, group, idempotencyKey);
       const known =
         (idempotencyId === undefined ? undefined : byIdempotencyKey.get(idempotencyId)) ??
-        byRunId.get(idOf(key.namespace, runId));
+        byRunId.get(id);
       if (known) {
         const isRepeated =
           known.runId === runId &&
@@ -186,8 +214,8 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
         return { status: isRepeated ? 'opened' : 'duplicate', run: recordOf(known) };
       }
       if (slot === 'exclusive') {
-        const holder = runsOf(key).find(
-          (run) => run.holdsPlace && !run.closed && run.group === group,
+        const holder = [...(openIn.get(conversation) ?? [])].find(
+          (run) => run.holdsPlace && run.group === group,
         );
         if (holder) return { status: 'busy', run: recordOf(holder) };
       }
@@ -195,6 +223,8 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
       const run: Run = {
         key: { namespace: key.namespace, contextId: key.contextId },
         runId,
+        id,
+        conversation,
         group,
         tree,
         before: { epoch: tree.epoch - 1, crashes: tree.crashes },
@@ -211,11 +241,10 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
       host.append(key, start);
       trees.add(tree);
       tree.open.add(run);
-      byRunId.set(idOf(key.namespace, runId), run);
+      byRunId.set(id, run);
       if (idempotencyId !== undefined) byIdempotencyKey.set(idempotencyId, run);
-      const conversation = conversationOf(key);
-      const inConversation = byConversation.get(conversation) ?? new Set();
-      byConversation.set(conversation, inConversation.add(run));
+      enter(byConversation, run);
+      enter(openIn, run);
       renew(owner, input.leaseMs);
       return { status: 'opened', run: recordOf(run) };
     },
@@ -242,7 +271,9 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
         owner: run.tree.owner,
         ...(result !== undefined && { result: toJson(result) }),
       };
-      run.notes.clear();
+      run.startEventId = undefined;
+      run.notes = nothing;
+      if (run.messages.size === 0) run.messages = nothing;
       leave(run);
       return leftIn(run);
     },
@@ -304,21 +335,28 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
     },
   };
 
+  const drop = (run: Run): void => {
+    byRunId.delete(run.id);
+    if (run.idempotencyKey !== undefined) {
+      byIdempotencyKey.delete(idOf(run.key.namespace, run.group, run.idempotencyKey));
+    }
+    leave(run);
+    leaveConversation(byConversation, run);
+  };
+
   return {
     runs,
     check: (key, guard) => {
       writable(key, guard);
     },
-    isBusy: (key) => runsOf(key).some((run) => !run.closed),
-    forget: (key) => {
-      for (const run of runsOf(key)) {
-        byRunId.delete(idOf(key.namespace, run.runId));
-        if (run.idempotencyKey !== undefined) {
-          byIdempotencyKey.delete(idOf(key.namespace, run.group, run.idempotencyKey));
-        }
-        leave(run);
-      }
-      byConversation.delete(conversationOf(key));
+    isBusy: (key) => openIn.has(conversationOf(key)),
+    isOpen: (key, runId) => {
+      const run = find(key, runId);
+      return run !== undefined && !run.closed;
     },
+    forget: (key) => {
+      for (const run of runsOf(key)) drop(run);
+    },
+    forgetRun: (key, runId) => drop(find(key, runId) as Run),
   };
 }

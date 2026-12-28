@@ -38,11 +38,14 @@ import {
   type RunLimitOptions,
   resolveRunLimits,
 } from './run-lifecycle.js';
+import { createRunPlaces, type RunPlaces } from './run-places.js';
 import { createRunRegistry, type RunRegistry } from './run-registry.js';
 import { type NetworkStartOptions, type RunningNetwork, startNetwork } from './running-network.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import { boundStore, DEFAULT_STORE_TIMEOUT } from './stores/bounded-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
+import { createProcessRunLedger } from './stores/process-run-ledger.js';
+import { pickWhenBusy, type WhenBusy } from './when-busy.js';
 import {
   assertWiring,
   type NetworkValidationResult,
@@ -145,6 +148,12 @@ export type AgentNetworkSetupOptions = {
    * handler never breaks the network.
    */
   onMetric?: (metric: NetworkMetric) => void;
+  /**
+   * What happens to a run that is started in a conversation (`contextId`) in which another one is
+   * going on: by default it waits its turn. `app.start`, `ctx.run` and `registerSSEStream` can say
+   * otherwise for theirs (see `WhenBusy`).
+   */
+  whenBusy?: WhenBusy;
   /** Options of the wiring check run at setup (see `network.validate()`). */
   wiring?: NetworkWiringOptions;
   /**
@@ -318,6 +327,8 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
   private _wiring: NetworkWiringOptions;
   private _foldCache: FoldCacheOptions;
   private readonly _runRegistry: RunRegistry = createRunRegistry();
+  private readonly _runPlaces = new WeakMap<AgentNetworkStore, RunPlaces>();
+  private readonly _whenBusy: WhenBusy;
 
   constructor(
     options?: AgentNetworkSetupOptions,
@@ -336,6 +347,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     this._metricHandler = guardMetricHandler(options?.onMetric, this._logger);
     this._wiring = options?.wiring ?? {};
     this._foldCache = options?.foldCache ?? {};
+    this._whenBusy = pickWhenBusy(options?.whenBusy, 'AgentNetwork.setup') ?? 'queue';
     // Throws on invalid values now rather than when the first plane starts.
     resolveFoldCacheOptions(this._foldCache);
   }
@@ -498,6 +510,25 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
   /** @internal The network's runs going on in this process, on any of its planes. */
   getRunRegistry(): RunRegistry {
     return this._runRegistry;
+  }
+
+  /**
+   * @internal Who is in which conversation of the network, on any of its planes, and who waits. One
+   * for each store its planes write to, which is that of the network but for planes made by hand.
+   */
+  getRunPlaces(store: AgentNetworkStore = this._store): RunPlaces {
+    const bounded = store === this._store ? this._boundedStore : store;
+    let places = this._runPlaces.get(bounded);
+    if (!places) {
+      places = createRunPlaces(createProcessRunLedger(bounded), this._runRegistry);
+      this._runPlaces.set(bounded, places);
+    }
+    return places;
+  }
+
+  /** What happens to a run whose conversation is busy, as configured at setup (`whenBusy`). */
+  getWhenBusy(): WhenBusy {
+    return this._whenBusy;
   }
 
   /** @internal The `onMetric` handler, guarded; `undefined` without one. */

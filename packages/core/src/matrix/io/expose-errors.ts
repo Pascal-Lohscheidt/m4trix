@@ -1,5 +1,6 @@
 import { Cause } from 'effect';
 import {
+  ConversationBusyError,
   NetworkStoppedError,
   PositionNotFoundError,
   RunIdInUseError,
@@ -165,6 +166,7 @@ const REFUSALS = [
   ExposeCrossOriginError,
   ExposeNotAcceptableError,
   RunIdInUseError,
+  ConversationBusyError,
   NetworkStoppedError,
 ] as const;
 type Refusal = InstanceType<(typeof REFUSALS)[number]>;

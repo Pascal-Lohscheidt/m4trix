@@ -221,7 +221,7 @@ async function randomPages(seed: number) {
     const toolCalls = Array.from({ length: chance() < 0.5 ? 1 : 2 }, () => refunds(++calls));
     return { text, toolCalls };
   };
-  const server = await open(answer);
+  const server = await open(answer, { whenBusy: 'parallel' });
   const { line } = server;
   const problems: string[] = [];
   let names = 0;

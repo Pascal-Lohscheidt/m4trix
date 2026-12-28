@@ -36,6 +36,7 @@ import {
 } from '../agent-network/run-starter.js';
 import { NonJsonPayloadError } from '../agent-network/stored-payload.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
+import { pickWhenBusy, type WhenBusy } from '../agent-network/when-busy.js';
 import { isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import { assertLayersProvided, type DependencyLayerDef } from '../dependency-layer.js';
 import { millisOf } from '../duration.js';
@@ -295,6 +296,7 @@ export function createInteractiveStream<
   const settings = {
     limits: pickRunLimits(options, caller),
     timeouts: pickTimeouts(options, caller),
+    whenBusy: pickWhenBusy(options.whenBusy, caller),
     tracer:
       options.networkTracer &&
       guardNetworkTracer(options.networkTracer, tracerFailureLogger(logger)),
@@ -426,6 +428,11 @@ export function createInteractiveStream<
       runId: req.runId ?? crypto.randomUUID(),
       contextId: req.contextId ?? crypto.randomUUID(),
     };
+    /** Those that nobody has chosen. */
+    const made = new Set([
+      ...(req.runId === undefined ? [ids.runId] : []),
+      ...(req.contextId === undefined ? [ids.contextId] : []),
+    ]);
 
     const program = Effect.gen(function* () {
       const { plane, starter } = app ?? (yield* ownPlane);
@@ -447,7 +454,18 @@ export function createInteractiveStream<
                 'publish(event, { meta: { runId, contextId } }) of what expose() returned',
             );
           }
-          const run = starter.claim(checkStart(starter, event, meta, principal, at));
+          const others = runs.filter((other) => other.meta.contextId === meta.contextId);
+          const run = starter.claim(
+            checkStart(starter, event, principal, at, {
+              ids: meta,
+              made: {
+                runId: made.has(meta.runId),
+                contextId: made.has(meta.contextId) && others.length === 0,
+              },
+              // They end with the first one, so none of them would begin if it waited for that.
+              whenBusy: others.length > 0 ? 'parallel' : settings.whenBusy,
+            }),
+          );
           runs.push(run);
           letGo.push(run.run.hold());
           ofRun ??= Effect.runSync(
@@ -479,9 +497,10 @@ export function createInteractiveStream<
         }
         for (const release of letGo) release();
 
+        // From here on the client may come back to the first: that has begun, or waits. When one of
+        // them is refused, so is the request.
+        for (const { run } of runs) yield* run.accepted;
         const [run] = runs;
-        // From here on the client may come back to it: its start event can be found.
-        if (run) yield* run.run.awaitBegun;
         isStreaming = run !== undefined;
         const stream = createExposedStream({
           // A stream without a run of its own ends with the app.
@@ -561,18 +580,25 @@ export function createInteractiveStream<
   const checkStart = (
     starter: RunStarter,
     event: UnboundEvent,
-    meta: { readonly runId: string; readonly contextId: string },
     principal: Principal | undefined,
     at: string,
+    run: {
+      readonly ids: { readonly runId: string; readonly contextId: string };
+      /** Which of them nobody has chosen. */
+      readonly made: { readonly runId: boolean; readonly contextId: boolean };
+      readonly whenBusy: WhenBusy | undefined;
+    },
   ) => {
     const { limits, timeouts, tracer } = settings;
-    const issues = idIssues(meta);
+    const { ids, made, whenBusy } = run;
+    const issues = idIssues(ids);
     if (issues.length > 0) throw new ExposeValidationError(issues);
     try {
       return starter.check({
         caller: 'expose',
         event,
-        options: { ...meta, ...limits, ...timeouts, principal },
+        options: { ...ids, ...limits, ...timeouts, principal, whenBusy },
+        made,
         tracer,
         byRequest: true,
       });

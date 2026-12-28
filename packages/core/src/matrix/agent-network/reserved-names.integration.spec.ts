@@ -19,6 +19,7 @@ import { AgentNetwork } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import type { EventPlane } from './event-plane.js';
 import type { AskTimeoutError } from './replies.js';
+import type { ConversationBusyError } from './run-errors.js';
 import { ReservedEventNameError, RunLifecycleEvent } from './run-lifecycle.js';
 import type { NonJsonPayloadError } from './stored-payload.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
@@ -150,8 +151,13 @@ describe('reserved m4trix: names are refused on external publishes', () => {
 
   test('types: the error is in the error channel of the plane publish methods; it is exported', () => {
     // Next to InvalidEventError, for a payload that does not match its event's schema, and
-    // NonJsonPayloadError, for one JSON cannot hold (see stored-events).
-    type Refused = InvalidEventError | ReservedEventNameError | NonJsonPayloadError;
+    // NonJsonPayloadError, for one JSON cannot hold (see stored-events), and ConversationBusyError,
+    // for one that was to begin a run (see when-busy).
+    type Refused =
+      | InvalidEventError
+      | ReservedEventNameError
+      | NonJsonPayloadError
+      | ConversationBusyError;
     expectTypeOf<Root.PublishError>().toEqualTypeOf<Refused>();
     expectTypeOf<ReturnType<EventPlane['publish']>>().toEqualTypeOf<
       Effect.Effect<boolean, Refused>

@@ -16,7 +16,7 @@ import type { AcceptedPublish, EventPayloads } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
 import type { EventTransport } from './event-transport.js';
 import type { AwaitedEvents } from './replies.js';
-import { NetworkStoppedError } from './run-errors.js';
+import { type ConversationBusyError, NetworkStoppedError } from './run-errors.js';
 import type {
   RunCancelledPayload,
   RunLifecycleEnvelope,
@@ -25,8 +25,9 @@ import type {
   RunOutcome,
 } from './run-lifecycle.js';
 import type { RunTimeouts } from './run-options.js';
-import type { RunRecord } from './run-records.js';
+import type { RunRecord, RunRefusal } from './run-records.js';
 import type { RunStreams } from './run-streams.js';
+import type { BusyPolicy, WhenBusy } from './when-busy.js';
 
 /** What `startAgents` and agent invocations need from a plane beyond its public members. */
 export type PlaneInternals = {
@@ -95,7 +96,7 @@ export type PlaneInternals = {
     channel: ChannelName,
     accepted: Envelope,
     settings: RunSettings,
-  ) => Effect.Effect<boolean>;
+  ) => Effect.Effect<boolean, ConversationBusyError>;
   /**
    * From now on an event from outside that names a run nobody has claimed begins it with `begin`;
    * without one it is only published.
@@ -143,8 +144,8 @@ export type RunListener = (envelope: Envelope, channels: readonly ChannelName[])
 /** @internal What makes an id a run's (see `claimRun`). */
 export type RunClaim = {
   readonly meta: RunMeta;
-  /** The `eventId` of the event it begins with. */
-  readonly startId: string;
+  /** The event it begins with, which has an `eventId`. */
+  readonly event: Envelope;
   /** Whose run it is; anonymous without one. */
   readonly principal: Principal | undefined;
   /** Its limits, over those of the plane. */
@@ -154,6 +155,14 @@ export type RunClaim = {
   readonly until?: ReadonlySet<string>;
   /** For a run begun in another one. */
   readonly child?: ChildRun;
+  /** What to do when its conversation is busy. */
+  readonly policy: BusyPolicy;
+  /** Its conversation was made for it, so nobody else is there. */
+  readonly isAlone: boolean;
+  /** Its id was chosen by who starts it, so another run may have it. */
+  readonly isIdGiven: boolean;
+  /** Tells its tracer that it begins, the first time only: not before it has its place. */
+  readonly trace: Effect.Effect<void>;
 };
 
 /** @internal What a run has of its own, over what the app gives its runs. */
@@ -164,17 +173,22 @@ export type RunSettings = {
   readonly timeouts?: RunTimeouts;
   /** Told when the run begins and ends. */
   readonly tracer?: NetworkTracer;
+  readonly whenBusy?: WhenBusy;
+  /** Its conversation was made for it, so it is never busy. */
+  readonly isAlone?: boolean;
+  /** Its id was made for it, so no other run has it. */
+  readonly isIdMade?: boolean;
 };
 
 /**
  * @internal Begins a run with `event`, which `publish` publishes, and succeeds with whether it was
- * taken, once it is delivered or the run is over.
+ * taken, once it is delivered or the run is over. Fails when it must not wait for its conversation.
  */
 export type BeginRun = (
   event: Envelope,
   publish: Effect.Effect<boolean>,
   settings: RunSettings,
-) => Effect.Effect<boolean>;
+) => Effect.Effect<boolean, ConversationBusyError>;
 
 /** @internal What a plane knows about a run (see `inspectRun`). */
 export type RunInfo = {
@@ -182,6 +196,8 @@ export type RunInfo = {
   readonly principalId: string | undefined;
   /** The run's conversation; `undefined` before its first event. */
   readonly contextId: string | undefined;
+  /** The `eventId` of the event it began with, or is to begin with. */
+  readonly startId: string | undefined;
   readonly outcome: RunOutcome | undefined;
 };
 
@@ -192,8 +208,13 @@ export type RunInfo = {
 export type TrackedRun = {
   /** `undefined` while the run is going on. */
   readonly outcome: () => RunOutcome | undefined;
-  /** Succeeds once the event the run begins with is stored, or the run ended before it could be. */
-  readonly awaitBegun: Effect.Effect<void>;
+  /**
+   * Succeeds once the event the run begins with is stored, or it waits for its place in the
+   * conversation, or it is over. Fails when it is refused: it is no run then.
+   */
+  readonly accepted: Effect.Effect<void, RunRefusal>;
+  /** True for a run that was cancelled before it began: it is not traced. */
+  readonly neverBegan: () => boolean;
   /** Succeeds with the run's outcome once it has ended. */
   readonly awaitEnd: Effect.Effect<RunOutcome>;
   /**
@@ -323,7 +344,8 @@ export const publishOutside = (
   channel: ChannelName,
   accepted: Envelope,
   settings: RunSettings,
-): Effect.Effect<boolean> => internalsOf(plane).publishOutside(channel, accepted, settings);
+): Effect.Effect<boolean, ConversationBusyError> =>
+  internalsOf(plane).publishOutside(channel, accepted, settings);
 
 /**
  * @internal From now on `plane` refuses every event that would start a run on it; those going on

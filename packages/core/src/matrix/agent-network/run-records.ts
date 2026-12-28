@@ -8,12 +8,13 @@ import type { RunMeta } from './envelope.js';
 import type { LastWords } from './last-words.js';
 import type { Mailbox } from './mailboxes.js';
 import type { RunListener } from './plane-internals.js';
-import type { ResolvedRunLimits, RunOutcome } from './run-lifecycle.js';
+import type { ConversationBusyError, RunIdInUseError } from './run-errors.js';
+import type { ResolvedRunLimits, RunOutcome, RunQueuedEnvelope } from './run-lifecycle.js';
+import type { RunPlace } from './run-places.js';
 
 /**
  * How many ended runs a plane remembers after releasing their state, so that late events for
- * them are still recognised (and dropped) and `getRunOutcome` still answers; and how many of their
- * ids a network, so that no other run gets one.
+ * them are still recognised (and dropped) and `getRunOutcome` still answers.
  */
 export const ENDED_RUNS_REMEMBERED = 1_000;
 
@@ -99,6 +100,22 @@ export type RunRecord = {
   readonly treeListeners: Set<RunListener>;
   /** The event it begins with, once somebody began it. */
   start: RunStart | undefined;
+  /**
+   * Its place in the conversation, through which its first and its last event are stored;
+   * `undefined` on a plane whose agents nobody started.
+   */
+  place: RunPlace | undefined;
+  /** While it waits for that place, which counts towards no time it may take; done after that. */
+  waiting: Deferred.Deferred<void> | undefined;
+  /** Clock time of when it was no longer to wait; unset for one that never was. */
+  waitedUntil: number | undefined;
+  /** What was said last of where it stands in line, while it has not begun. */
+  queuedAs: RunQueuedEnvelope | undefined;
+  /**
+   * It was cancelled before it began: to its agents, tracers and metrics it is as if nobody had
+   * started it. Only its handle and its streams say how it ended.
+   */
+  neverBegan: boolean;
   /** The events that complete the run, on top of the network's `endsOn` (see `RunClaim`). */
   until: ReadonlySet<string> | undefined;
   /** The asks its agents and tools made (see `failAsk`). */
@@ -118,8 +135,18 @@ export type RunRecord = {
 /** A run in which others were begun. */
 export type RunInTree = { readonly meta: RunMeta; readonly run: RunRecord };
 
+/** Why a run did not become one. */
+export type RunRefusal = ConversationBusyError | RunIdInUseError;
+
 /** The event a run begins with. Whatever else is published in it waits until that is stored. */
-export type RunStart = { readonly id: string; readonly isStored: Deferred.Deferred<void> };
+export type RunStart = {
+  readonly id: string;
+  /** Done once the run has its place, waits for it, or is over. Fails when it is refused. */
+  readonly accepted: Deferred.Deferred<void, RunRefusal>;
+  readonly isStored: Deferred.Deferred<void>;
+  /** Tells the run's tracer that it begins, the first time only. */
+  trace: Effect.Effect<void>;
+};
 
 export type RunOwner = {
   /** `undefined` for an anonymous run. */
@@ -140,6 +167,8 @@ export type RunRecords = {
   readonly active: () => Iterable<RunRecord>;
   /** Moves an ended run to the remembered ones. */
   readonly remember: (runId: string, run: RunRecord) => void;
+  /** Drops a run that was refused, as if the plane had never seen it. */
+  readonly forget: (runId: string) => void;
   readonly activeCount: () => number;
   readonly rememberedCount: () => number;
   /** All of them, going on and remembered. */
@@ -189,6 +218,9 @@ export function createRunRecords(limits: ResolvedRunLimits): RunRecords {
         if (oldest !== undefined) endedRuns.delete(oldest);
       }
     },
+    forget: (runId) => {
+      runs.delete(runId);
+    },
     activeCount: () => runs.size,
     rememberedCount: () => endedRuns.size,
     all: () => [...runs.values(), ...endedRuns.values()],
@@ -223,6 +255,11 @@ const newRunRecord = (limits: ResolvedRunLimits): RunRecord => ({
   listeners: new Set(),
   treeListeners: new Set(),
   start: undefined,
+  place: undefined,
+  waiting: undefined,
+  waitedUntil: undefined,
+  queuedAs: undefined,
+  neverBegan: false,
   until: undefined,
   asks: new Map(),
   unregister: undefined,
@@ -231,6 +268,16 @@ const newRunRecord = (limits: ResolvedRunLimits): RunRecord => ({
   begunRuns: 0,
   children: new Set(),
 });
+
+/** The run no longer waits for its place: its time runs from now on. */
+export function stopWaiting(run: RunRecord): void {
+  const { waiting } = run;
+  if (!waiting) return;
+  run.waiting = undefined;
+  run.waitedUntil = Date.now();
+  run.startedAt = run.waitedUntil;
+  Deferred.doneUnsafe(waiting, Exit.void);
+}
 
 /** Settles the run's emits that were neither stored nor dropped yet: they never will be. */
 export function dropUnstored(run: RunRecord): void {

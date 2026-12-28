@@ -1,5 +1,5 @@
 import { Effect, Schema as S } from 'effect';
-import { describe, expect, expectTypeOf, test } from 'vitest';
+import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
@@ -735,7 +735,11 @@ describe('expose run lifecycle', () => {
             return collect(stream);
           },
         );
-        yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 20)));
+        // Over although nobody has read of it: the conversation is free for the next one.
+        yield* app.plane.awaitRunEnd('run-stalled');
+        yield* Effect.promise(() =>
+          vi.waitFor(() => expect(network.getRunRegistry().size()).toBe(0)),
+        );
         const fast = yield* Effect.tryPromise(() =>
           api.createStream({ request: post({ request: 'fast' }), runId: 'run-fast' }, collect),
         ).pipe(
@@ -763,7 +767,7 @@ describe('expose run lifecycle', () => {
           );
           emit(answerEvent.make({ answer: triggerEvent.payload.request }));
         },
-        { endsOnAnswer: true },
+        { endsOnAnswer: true, setup: { whenBusy: 'parallel' } },
       );
 
       const program = Effect.gen(function* () {

@@ -67,7 +67,7 @@ function inFlightTracker() {
   };
 }
 
-const meta = (runId: string) => ({ runId, contextId: 'ctx' });
+const meta = (runId: string) => ({ runId, contextId: `ctx of ${runId}` });
 
 describe('event plane concurrency', () => {
   test("run A's slow invocation does not delay the same agent handling run B", async () => {

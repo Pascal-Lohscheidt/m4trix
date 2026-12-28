@@ -254,6 +254,30 @@ describe('app.start: a failure is not logged that somebody', () => {
     expect(over.size).toBe(3);
     expect(error).not.toHaveBeenCalled();
   });
+
+  test('nor the end of one that never began, as its conversation was busy', async () => {
+    await begin();
+    await app.start(Work.make({ gate: 'a' }), { contextId: 'c' });
+    const waiting = await app.start(Work.make({ gate: 'b' }), { contextId: 'c' });
+    await waiting.cancel();
+    const next = { contextId: 'c', whenBusy: 'reject' } as const;
+    await expect(app.start(Work.make({ gate: 'c' }), next)).rejects.toThrow('busy');
+    await app.start(Work.make({ gate: 'd' }), { contextId: 'c' });
+    await app.stop();
+    await aWhile();
+    expect(over.size).toBe(1);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  test('but one that waited, began and failed is logged', async () => {
+    await begin();
+    const first = await app.start(Work.make({ gate: 'a' }), { runId: 'first', contextId: 'c' });
+    await app.start(Work.make({ gate: 'b' }), ids);
+    gate('b').open();
+    await first.cancel();
+    await isOver('r');
+    expectLogged(ids);
+  });
 });
 
 describe('ctx.start: an agent has time to ask until it is done', () => {

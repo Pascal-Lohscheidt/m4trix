@@ -528,7 +528,7 @@ describe('app.start', () => {
     ]);
   });
 
-  test('a run cancelled while its trace begins never publishes its start event', async () => {
+  test('a run cancelled while its trace begins reaches no agent', async () => {
     const store = createInMemoryNetworkStore();
     let begin!: () => void;
     const networkTracer = {
@@ -555,9 +555,10 @@ describe('app.start', () => {
     await app.stop();
 
     expect(await run.outcome()).toMatchObject({ status: 'cancelled' });
-    expect(names(await store.readRun(anonymous('c'), 'r'))).toEqual([RunLifecycleEvent.cancelled]);
-    expect(names(await collect(run.events()))).toEqual([RunLifecycleEvent.cancelled]);
-    expect(durations).toEqual([0]);
+    const all = ['asked', RunLifecycleEvent.cancelled];
+    expect(names(await store.readRun(anonymous('c'), 'r'))).toEqual(all);
+    expect(names(await collect(run.events()))).toEqual(all);
+    expect(durations).toHaveLength(1);
   });
 
   test('a run whose start event cannot be stored resolves with its failure', async () => {

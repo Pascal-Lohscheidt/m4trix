@@ -1,4 +1,4 @@
-import { Deferred, Effect } from 'effect';
+import { Clock, Deferred, Effect } from 'effect';
 import * as Duration from 'effect/Duration';
 import {
   DEFAULT_RUN_IDLE_TIMEOUT,
@@ -59,10 +59,22 @@ export const superviseRun = ({ run, timeouts, awaited, end }: Supervision): Effe
       );
     }
   });
-  // The error is made when it is needed: hardly any run takes that long, and its stack costs time.
-  const endWhenTimeIsUp = Effect.andThen(sleep(maxMillis), () =>
-    end(timedOut(new RunTimeoutError('max-duration', maxMillis))),
-  );
+  const endWhenTimeIsUp = Effect.gen(function* () {
+    yield* sleep(maxMillis);
+    // The time it waited for its place in the conversation does not count.
+    for (;;) {
+      if (run.waiting) {
+        yield* Deferred.await(run.waiting);
+        continue;
+      }
+      const now = yield* Clock.currentTimeMillis;
+      const left = (run.waitedUntil ?? Number.NEGATIVE_INFINITY) + maxMillis - now;
+      if (left <= 0) break;
+      yield* sleep(left);
+    }
+    // The error is made when it is needed: hardly any run takes that long, and its stack costs time.
+    yield* end(timedOut(new RunTimeoutError('max-duration', maxMillis)));
+  });
   return Effect.raceAll([Deferred.await(run.ended), endWhenQuiet, endWhenTimeIsUp]).pipe(
     Effect.asVoid,
   );

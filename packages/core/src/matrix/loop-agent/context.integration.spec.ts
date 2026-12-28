@@ -328,7 +328,7 @@ describe('a conversation that is over budget', () => {
       contextTokens: 2_000,
       summaryModel: summaries('They read.'),
     });
-    const chat = await open(LoopAgent.network(agent));
+    const chat = await open(LoopAgent.network(agent, { whenBusy: 'parallel' }));
     const first = chat.start(says('Read'));
     await vi.waitFor(() => expect(Object.keys(chat.calls())).toHaveLength(3));
     await vi.waitFor(() =>

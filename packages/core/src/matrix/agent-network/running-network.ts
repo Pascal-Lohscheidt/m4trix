@@ -69,7 +69,8 @@ export type ConversationHistory = Pick<EventHistory, 'context' | 'latest'>;
 export type RunningNetwork<TDeps extends LayerDef = never> = {
   /**
    * Starts a run with `event`, published to the main channel, and resolves with a handle to follow
-   * it once the event is stored.
+   * it once the event is stored, or as soon as the run has to wait for another one in its
+   * conversation (see `whenBusy`).
    *
    * ```ts
    * const run = await app.start(Question.make({ text }), { contextId });
@@ -78,8 +79,9 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    * ```
    *
    * Rejects, starting nothing, with `NetworkStoppedError` after `stop()`, `RunIdInUseError`,
-   * `NoListenerError`, `InvalidEventError` for an event that does not match its schema, and
-   * `NonJsonPayloadError` for one that does but cannot be stored.
+   * `ConversationBusyError` when `whenBusy` says so, `NoListenerError`, `InvalidEventError` for an
+   * event that does not match its schema, and `NonJsonPayloadError` for one that does but cannot be
+   * stored.
    */
   start(event: UnboundEvent, options?: StartRunOptions): Promise<RunHandle>;
   /**
@@ -90,7 +92,9 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    * const { text } = await app.run(Question.make({ text: 'Hi' }), { until: Answer });
    * ```
    *
-   * Rejects with `RunEndedError` when the run ends without one, and like `start`.
+   * Rejects with `RunEndedError` when the run ends without one, and like `start`. In an agent, use
+   * `ctx.run`: `app.run` in the conversation of the agent's own run would wait for that run, and that
+   * for it, until its `maxDuration`.
    */
   run<const TUntil extends AwaitedEvents>(
     event: UnboundEvent,
@@ -110,10 +114,11 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    */
   reply(to: ReplyTarget, event: UnboundEvent, options?: ActingPrincipal): Promise<boolean>;
   /**
-   * Stops a run that is still going, e.g. for a "Stop" button: its agents' `signal`s abort, they
-   * finish (see `AgentRunControls.signal`), and it ends with `m4trix:run.cancelled`, reason
-   * `requested`. Finds every run of the network in this process. Resolves `false` when there is
-   * none, when it is being stopped already, or belongs to somebody else.
+   * Stops a run that is still going or waits for its turn, e.g. for a "Stop" button: its agents'
+   * `signal`s abort, they finish (see `AgentRunControls.signal`), and it ends with
+   * `m4trix:run.cancelled`, reason `requested`. Finds every run of the network in this process.
+   * Resolves `false` when there is none, when it is being stopped already, or belongs to somebody
+   * else.
    */
   cancel(runId: string, options?: ActingPrincipal): Promise<boolean>;
   /**
@@ -169,10 +174,10 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    */
   fold<F extends AnyContextFold>(fold: F, scope: ConversationScope): Promise<FoldReadStateOf<F>>;
   /**
-   * Stops the network: it starts no new runs, gives those going on up to `drain` to end (default:
-   * no time), cancels the rest (`m4trix:run.cancelled`, reason `shutdown`) and releases
-   * everything, so a script can exit. Resolves when that is done. Calling it again returns the
-   * same promise; a shorter `drain` then cuts the first one short.
+   * Stops the network: it starts no new runs, cancels those that wait for their turn, gives those
+   * going on up to `drain` to end (default: no time), cancels the rest (`m4trix:run.cancelled`,
+   * reason `shutdown`) and releases everything, so a script can exit. Resolves when that is done.
+   * Calling it again returns the same promise; a shorter `drain` then cuts the first one short.
    */
   stop(options?: { drain?: Duration.Input }): Promise<void>;
   /** The low-level event plane, for Effect code and custom proxies. */
@@ -243,12 +248,17 @@ export function startNetwork<TDeps extends LayerDef>(
       const going = network
         .getRunRegistry()
         .on(plane)
-        .filter((run) => !run.isChild);
+        .filter(({ isChild }) => !isChild);
       const eachRun = (effect: (run: (typeof going)[number]['run']) => Effect.Effect<unknown>) =>
         Effect.forEach(going, ({ run }) => effect(run), {
           concurrency: 'unbounded',
           discard: true,
         });
+      const waiting = going.filter(({ place }) => place?.isWaiting());
+      yield* Effect.forEach(waiting, ({ run }) => run.cancel('shutdown'), {
+        concurrency: 'unbounded',
+        discard: true,
+      });
       yield* eachRun((run) => run.awaitConcluded).pipe(Effect.raceFirst(Deferred.await(drained)));
       yield* eachRun((run) => Effect.andThen(run.cancel('shutdown'), run.awaitConcluded));
       // The runs are over: their traces and what streams still have to send follow.
@@ -292,12 +302,12 @@ export function startNetwork<TDeps extends LayerDef>(
 
     const app: RunningNetwork<TDeps> = {
       start: async (event, startOptions) => {
-        const { handle, begun } = startRun('app.start', event, startOptions, (claimed) => ({
+        const { handle, accepted } = startRun('app.start', event, startOptions, (claimed) => ({
           handle: claimed.follow(),
-          begun: claimed.run.awaitBegun,
+          accepted: claimed.run.accepted,
         }));
-        // Stored, or over before it could be (its store failed, it was cancelled at once).
-        await runPromise(begun);
+        // Stored, waiting, or over before (its store failed, it was cancelled at once).
+        await runPromise(accepted);
         return handle;
       },
       run: async (event, runOptions) => {

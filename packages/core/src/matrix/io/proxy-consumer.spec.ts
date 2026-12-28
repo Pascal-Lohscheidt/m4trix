@@ -275,7 +275,8 @@ describe('proxy consumer', () => {
       }).pipe(Effect.scoped),
     );
 
-    expect(stored.map((event) => event.payload)).toEqual([{ data: 'kept' }]);
+    // The run is over by then: the next one waited for that.
+    expect(stored.map((event) => event.payload)).toEqual([{ data: 'kept' }, { reason: 'settled' }]);
     // As often as plane.publish, which makes it once (its trace span serializes it too).
     expect(viaProxy.count.calls).toBe(direct.count.calls);
   });

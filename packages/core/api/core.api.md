@@ -6,6 +6,7 @@
 
 import { Brand } from 'effect';
 import { Clock } from 'effect';
+import { Deferred } from 'effect';
 import * as Duration from 'effect/Duration';
 import { Effect } from 'effect';
 import { Layer } from 'effect';
@@ -153,11 +154,14 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     getNetworkTracer(): NetworkTracer;
     getRunLimits(): ResolvedRunLimits;
     // @internal
+    getRunPlaces(store?: AgentNetworkStore): RunPlaces;
+    // @internal
     getRunRegistry(): RunRegistry;
     getStore(): AgentNetworkStore;
     getTerminalEvents(): ReadonlyArray<RunTerminalEvent>;
     getTracingLayer(): Layer.Layer<never> | undefined;
     getTransport(): EventTransport | undefined;
+    getWhenBusy(): WhenBusy;
     getWiringOptions(): NetworkWiringOptions;
     // @internal
     registerAgentsOfTools(): void;
@@ -240,6 +244,7 @@ export type AgentNetworkSetupOptions = {
     logger?: NetworkLogger;
     transport?: EventTransport;
     onMetric?: (metric: NetworkMetric) => void;
+    whenBusy?: WhenBusy;
     wiring?: NetworkWiringOptions;
     foldCache?: FoldCacheOptions;
 } & RunLimitOptions;
@@ -547,6 +552,9 @@ export type BoundTool<TInput = unknown, TOutput = unknown> = {
     execute(input: unknown, options?: ToolExecuteOptions): Promise<TOutput>;
     executeForModel(input: unknown, options?: ToolExecuteOptions): Promise<ToolModelResult<TOutput>>;
 };
+
+// @public
+export type BusyPolicy = 'queue' | 'reject' | 'interrupt' | 'parallel';
 
 // @public
 export type CallableTool<TInput = unknown, TOutput = unknown> = {
@@ -935,6 +943,22 @@ export interface ContextViewBuilder {
 
 // @public
 export const Conversation: ConversationFold<'conversation'>;
+
+// @public
+export class ConversationBusyError extends Error {
+    constructor(
+    contextId: string,
+    runId: string, why?: string);
+    readonly contextId: string;
+    readonly runId: string;
+    readonly status: 409;
+    // (undocumented)
+    readonly _tag: "ConversationBusyError";
+    toJSON(): {
+        readonly error: 'conversation_busy';
+        readonly runId: string;
+    };
+}
 
 // @public
 export type ConversationEntry = typeof Entry.Type;
@@ -1941,6 +1965,8 @@ export type NetworkLogger = {
 export type NetworkMetric = Metric<'m4trix.run.duration_ms', 'histogram', 'ms', {
     readonly status: RunMetricStatus;
     readonly reason: string;
+}> | Metric<'m4trix.run.wait.duration_ms', 'histogram', 'ms', {
+    readonly whenBusy: 'queue' | 'interrupt';
 }> | Metric<'m4trix.run.events', 'histogram', '{event}', {
     readonly status: RunMetricStatus;
     readonly durability: 'durable' | 'transient';
@@ -2268,7 +2294,7 @@ export type ProxyPrincipalOptions = {
 };
 
 // @public
-export type PublishError = InvalidEventError | NonJsonPayloadError | ReservedEventNameError;
+export type PublishError = InvalidEventError | NonJsonPayloadError | ReservedEventNameError | ConversationBusyError;
 
 // @public (undocumented)
 export type PublishInboundOptions = {
@@ -2356,7 +2382,7 @@ export class RunCancelledError extends Error {
 
 // @public (undocumented)
 export type RunCancelledPayload = {
-    reason: 'client-abort' | 'stream-closed' | 'requested' | 'shutdown' | 'parent-ended';
+    reason: 'client-abort' | 'stream-closed' | 'requested' | 'shutdown' | 'parent-ended' | 'interrupted';
 } & RunEndUsage;
 
 // @public (undocumented)
@@ -2495,10 +2521,11 @@ export interface RunLedger {
 }
 
 // @public
-export type RunLifecycleEnvelope = RunEndEnvelope | AgentErrorEnvelope | ChildStartedEnvelope | ChildEndedEnvelope;
+export type RunLifecycleEnvelope = RunEndEnvelope | RunQueuedEnvelope | AgentErrorEnvelope | ChildStartedEnvelope | ChildEndedEnvelope;
 
 // @public
 export const RunLifecycleEvent: {
+    readonly queued: "m4trix:run.queued";
     readonly completed: "m4trix:run.completed";
     readonly failed: "m4trix:run.failed";
     readonly cancelled: "m4trix:run.cancelled";
@@ -2586,6 +2613,18 @@ export type RunOutcome = {
 } | {
     status: 'cancelled';
     payload: RunCancelledPayload;
+};
+
+// @public (undocumented)
+export type RunQueuedEnvelope = {
+    name: typeof RunLifecycleEvent.queued;
+    meta: EventMeta;
+    payload: RunQueuedPayload;
+};
+
+// @public
+export type RunQueuedPayload = {
+    position: number;
 };
 
 // @public
@@ -2872,6 +2911,7 @@ export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unk
     networkTracer?: NetworkTracer;
     layers?: [TDeps] extends [never] ? Record<string, never> : LayerInstancesFromDeps<TDeps>;
     reconnectWindow?: Duration.Input;
+    whenBusy?: WhenBusy;
     errorMessage?: (failure: ClientFailure) => string;
 } & RunTimeouts & RunLimitOptions;
 
@@ -2888,6 +2928,7 @@ export type StartHandler<TEvent> = (event: TEvent, options?: ChildRunOptions) =>
 export type StartRunOptions = {
     until?: AwaitedEvents;
     contextId?: string;
+    whenBusy?: WhenBusy;
     runId?: string;
     principal?: Principal;
     signal?: AbortSignal;
@@ -3340,6 +3381,9 @@ export type ViewSplitOptions<T> = {
     readonly keepTokens: number;
     readonly keepFrom?: KeepFrom<T>;
 };
+
+// @public
+export type WhenBusy = BusyPolicy | ((event: Envelope) => BusyPolicy);
 
 // @public
 export type WiringErrorCode = 'emit-not-accepted' | 'listen-not-accepted' | 'fold-checkpoint-shared' | 'durable-event-redacted';

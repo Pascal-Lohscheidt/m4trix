@@ -218,6 +218,7 @@ describe('network store', () => {
           registerAgent(reader).subscribe(mainChannel).publishTo(client);
           endsOn(doneEvent);
         },
+        { whenBusy: 'parallel' },
       );
 
       await Effect.runPromise(
@@ -358,7 +359,7 @@ describe('network store', () => {
     });
 
     test('plane.history() reads the same history outside agents', async () => {
-      const network = AgentNetwork.setup(() => {});
+      const network = AgentNetwork.setup(() => {}, { whenBusy: 'parallel' });
 
       const { run, context, anonymousRun } = await Effect.runPromise(
         Effect.gen(function* () {
@@ -725,11 +726,10 @@ describe('network store', () => {
           }),
         },
       ]);
-      // The run-end event that could not be stored is logged, not lost silently.
-      expect(error).toHaveBeenCalledWith(
-        expect.stringContaining(`could not store ${RunLifecycleEvent.failed} of run run-x`),
-        expect.objectContaining({ message: 'connect ECONNREFUSED 10.0.0.7:5432' }),
-      );
+      // The run never began, so there is no end of it to store. Its failure is logged.
+      expect(error.mock.calls.map(([message]) => message)).toEqual([
+        expect.stringContaining('run run-x failed (store-error)'),
+      ]);
     });
   });
   describe('write ordering', () => {

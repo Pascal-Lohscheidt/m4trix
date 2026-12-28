@@ -5,6 +5,7 @@ import type { LogRead } from './conversation-reads.js';
 import type { Envelope } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import { internalsOf, isTransientEvent } from './plane-internals.js';
+import { RunLifecycleEvent } from './run-lifecycle.js';
 import type { RunningRun } from './run-registry.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
 
@@ -100,6 +101,8 @@ type HeardRun = {
   readonly writing: () => string | undefined;
   /** The event the store had before it was told: when it is, it is not a new one. */
   early: string | undefined;
+  /** It was told that the run waits for its conversation. */
+  isWaiting: boolean;
 };
 
 export function followLog(input: {
@@ -158,9 +161,12 @@ export function followLog(input: {
 
   const hear: FollowedLog['hear'] = (running) => {
     const { plane, run, meta } = running;
-    const known: HeardRun = { writing: run.writing, early: undefined };
+    const known: HeardRun = { writing: run.writing, early: undefined, isWaiting: false };
     heard.set(meta.runId, known);
     const stopListening = run.listen((envelope, channels) => {
+      if (envelope.name === RunLifecycleEvent.queued) known.isWaiting = true;
+      // The end of a run that nobody in the conversation has heard of.
+      if (run.neverBegan() && !known.isWaiting) return;
       onTold(envelope);
       const { eventId } = envelope.meta;
       if (eventId !== undefined && eventId === known.early) {

@@ -277,7 +277,7 @@ describe('expose tenancy', () => {
 
     test('proxy publish ignores a principalId in the event or meta', async () => {
       const store = createInMemoryNetworkStore();
-      const { network } = historyNetwork({ store });
+      const { network } = historyNetwork({ store, whenBusy: 'parallel' });
 
       const { principalIds, namespaces } = await withSharedPlane(network, async ({ api }) => {
         const spoofed = {
@@ -307,7 +307,7 @@ describe('expose tenancy', () => {
 
     test('trusted server code passes the principal explicitly', async () => {
       const store = createInMemoryNetworkStore();
-      const { network } = historyNetwork({ store });
+      const { network } = historyNetwork({ store, whenBusy: 'parallel' });
       const alice: Principal = { id: 'alice' };
 
       const namespaces = await withSharedPlane(network, async ({ api }) => {

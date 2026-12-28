@@ -88,7 +88,8 @@ function createNetwork(random: Random) {
       registerAgent(checker).subscribe(mainChannel).publishTo(mainChannel);
       endsOn(Answered);
     },
-    { store },
+    // How they wait for each other has a spec of its own (`when-busy.random`).
+    { store, whenBusy: 'parallel' },
   );
   return { network, stored };
 }
@@ -232,7 +233,9 @@ async function expectEnds(fates: Fate[], stored: Map<string, StoredEvent[]>): Pr
   // Nothing is stored of a run that was refused.
   expect([...stored.keys()].filter((runId) => !started.has(runId))).toEqual([]);
   for (const { runId, cancels, replies } of fates) {
-    const events = stored.get(runId) ?? [];
+    const events = stored.get(runId);
+    // Cancelled in the moment it was started: it never began.
+    if (!events) continue;
     const ends = events.filter(isRunEndEnvelope);
     expect(ends, runId).toHaveLength(1);
     expect(events.at(-1), runId).toBe(ends[0]);

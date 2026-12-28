@@ -1,0 +1,58 @@
+import type { Envelope } from './envelope.js';
+
+/** What happens to a run that is started while another one goes on in its conversation. */
+export type BusyPolicy = 'queue' | 'reject' | 'interrupt' | 'parallel';
+
+/**
+ * What to do when a run is started in a conversation (`contextId`, of one principal) in which another
+ * one is going on:
+ *
+ * - `'queue'` (default): it waits, and starts when the ones before it are over, in the order they
+ *   came. Up to 100 may wait in a conversation, one more is refused as with `'reject'`.
+ * - `'reject'`: it is not started. The call rejects with `ConversationBusyError`, a request gets a
+ *   409.
+ * - `'interrupt'`: the run that is going on is cancelled, with those that wait (reason
+ *   `interrupted`). The new one starts when that run is over. This takes as long as its agents need
+ *   to stop, 5 seconds at most; what they publish until then is in the history the new one reads.
+ * - `'parallel'`: it starts at once, next to the others. Their events then alternate in one
+ *   history.
+ *
+ * Or a function that looks at the event the run starts with and says which of them. It is called
+ * once, when the run is started in a conversation that was named, and has to answer at once. When it
+ * throws, the run is not started and the call rejects with that.
+ *
+ * ```ts
+ * whenBusy: (event) => (UserMessage.is(event) ? 'interrupt' : 'queue'),
+ * ```
+ *
+ * A run starts at once whatever this says when it is given no `contextId`, or when an agent starts
+ * it (`ctx.run`, `ctx.start`) in the conversation of its own run.
+ */
+export type WhenBusy = BusyPolicy | ((event: Envelope) => BusyPolicy);
+
+const policies: ReadonlySet<unknown> = new Set<BusyPolicy>([
+  'queue',
+  'reject',
+  'interrupt',
+  'parallel',
+]);
+
+function assertPolicy(value: unknown, where: string): asserts value is BusyPolicy {
+  if (policies.has(value)) return;
+  const expected = [...policies].map((policy) => JSON.stringify(policy)).join(', ');
+  throw new Error(`${where}: whenBusy must be one of ${expected}, got ${String(value)}`);
+}
+
+/** @internal `whenBusy` as it was given, once it is checked: throws for what is no policy. */
+export function pickWhenBusy(whenBusy: WhenBusy | undefined, where: string): WhenBusy | undefined {
+  if (whenBusy !== undefined && typeof whenBusy !== 'function') assertPolicy(whenBusy, where);
+  return whenBusy;
+}
+
+/** @internal What `whenBusy` says about a run that starts with `event`. */
+export function policyFor(whenBusy: WhenBusy, event: Envelope, where: string): BusyPolicy {
+  if (typeof whenBusy !== 'function') return whenBusy;
+  const policy = whenBusy(event);
+  assertPolicy(policy, where);
+  return policy;
+}

@@ -135,13 +135,13 @@ export function childRunsOf(beginner: Beginner): {
       const checked = check(beginner, 'ctx.start', event, options, tool);
       const work = Effect.gen(function* () {
         const how = { isAwaited: false, by: tool?.call };
-        const { handle, begun } = yield* beginRun(beginner, checked, how, (child) => {
+        const { handle, accepted } = yield* beginRun(beginner, checked, how, (child) => {
           // The agent has time to ask until it is done, unless one is told of its end anyway.
           if (internals.isListenedTo(RunLifecycleEvent.childEnded)) child.askers.asked();
           else if (!invocation.isOver()) invocation.onStop(child.askers.hold());
-          return { handle: child.follow(), begun: child.run.awaitBegun };
+          return { handle: child.follow(), accepted: child.run.accepted };
         });
-        yield* begun;
+        yield* accepted;
         return handle;
       });
       return openCalls.settle(work, invocation);
@@ -201,6 +201,7 @@ function check(
         options?.contextId ?? newChildContext(parent.meta.contextId, tool?.call.toolCallId),
       principal,
     },
+    made: { runId: options?.runId === undefined, contextId: options?.contextId === undefined },
     to: internals.tasksOf(tool?.agents ?? [], event.name),
     begunBy: {
       meta: { agent, depth, ...(causationId !== undefined && { causationId }) },
@@ -224,9 +225,10 @@ type HowBegun = {
 
 /**
  * Begins a run in the parent's, in order with the invocation's emits, and succeeds with what `use`
- * makes of it before anything happened in it. Fails, beginning nothing, when its id is in use or
- * the parent is over. Begins nothing either when it is one too many (`maxRuns`): that ends the run
- * whose limit it is, and with it the invocation that waits for this.
+ * makes of it before anything happened in it. Fails, beginning nothing, when its id is in use, its
+ * conversation is busy (and it must not wait for that) or the parent is over. Begins nothing either
+ * when it is one too many (`maxRuns`): that ends the run whose limit it is, and with it the
+ * invocation that waits for this.
  */
 function beginRun<A>(
   beginner: Beginner,
@@ -256,11 +258,22 @@ function beginRun<A>(
       }
       for (const { run } of line) run.begunRuns++;
       link.hold();
-      Deferred.doneUnsafe(begun, Exit.succeed(use(claimed)));
+      const used = use(claimed);
       // Said first: who reads the parent's events knows the run before the first of its events.
-      return internals
-        .tellRun(link.started, { toAgents: false })
-        .pipe(Effect.ensuring(Effect.sync(link.introduced)));
+      const introduce = Effect.suspend(() => {
+        Deferred.doneUnsafe(begun, Exit.succeed(used));
+        return internals.tellRun(link.started, { toAgents: false });
+      }).pipe(Effect.ensuring(Effect.sync(link.introduced)));
+      if (!claimed.mayBeRefused) return Effect.ensuring(introduce, Effect.sync(link.carryOut));
+      // Only once it is sure that there is such a run. It is not told of itself before that.
+      link.carryOut();
+      return Effect.matchEffect(claimed.run.accepted, {
+        onFailure: (refusal) => {
+          for (const { run } of line) run.begunRuns--;
+          return Deferred.fail(begun, refusal);
+        },
+        onSuccess: () => introduce,
+      });
     });
     return internals.enqueue(parent.run, Effect.asVoid(begin))
       ? Deferred.await(begun)
@@ -371,10 +384,15 @@ function linkOf(
    * parent that goes on is still told then, if later.
    */
   const settle = Effect.gen(function* () {
-    yield* claimed().run.awaitConcluded;
-    yield* Effect.andThen(Deferred.await(announced), Deferred.await(traced)).pipe(
-      Effect.timeoutOption(SETTLE_TIMEOUT),
-    );
+    const { run } = claimed();
+    yield* run.awaitConcluded;
+    // One that was refused is no run: the parent never hears of it.
+    const isRun = Exit.isSuccess(yield* Effect.exit(run.accepted));
+    if (isRun) {
+      yield* Effect.andThen(Deferred.await(announced), Deferred.await(traced)).pipe(
+        Effect.timeoutOption(SETTLE_TIMEOUT),
+      );
+    }
     yield* finishWork(parent.run);
     parent.run.children.delete(child);
     done(settled)();
@@ -390,11 +408,11 @@ function linkOf(
       // On its own: it has to come to its end even when the plane's agents are stopped.
       Effect.runFork(settle);
     },
-    /** The parent's events say that it began: it can. */
-    introduced: (): void => {
-      done(introduced)();
+    carryOut: (): void => {
       starter.fork(Effect.ensuring(claimed().carryOut, Effect.sync(done(traced))));
     },
+    /** The parent's events say that it began: who reads those knows it, so its own can follow. */
+    introduced: done(introduced),
   };
 }
 

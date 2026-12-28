@@ -17,6 +17,7 @@ import { EmitValidationError, InvalidEventError } from '../validation.js';
 import { AgentNetwork, type AgentNetworkSetupOptions, type AnyAgent } from './agent-network.js';
 import { AgentNetworkEvent, type EventMeta } from './agent-network-event.js';
 import { type EventPlane, inspectEventPlane, wireEnvelope } from './event-plane.js';
+import type { ConversationBusyError } from './run-errors.js';
 import {
   type ReservedEventNameError,
   RunLifecycleEvent,
@@ -817,7 +818,7 @@ describe('a payload published from outside that JSON cannot hold: the publish it
 
   test('types: NonJsonPayloadError is one of the ways plane.publish fails; exported', () => {
     expectTypeOf<Effect.Error<ReturnType<EventPlane['publish']>>>().toEqualTypeOf<
-      InvalidEventError | ReservedEventNameError | NonJsonPayloadError
+      InvalidEventError | ReservedEventNameError | NonJsonPayloadError | ConversationBusyError
     >();
     expectTypeOf<NonJsonPayloadError['found']>().toEqualTypeOf<string>();
     for (const entry of [root, matrix]) expect(entry.NonJsonPayloadError).toBe(NonJsonPayloadError);

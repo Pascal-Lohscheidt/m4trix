@@ -314,7 +314,7 @@ describe('cancel(runId)', () => {
     expect(names(r.seen).filter((name) => name === RunLifecycleEvent.cancelled)).toHaveLength(1);
   });
 
-  test('a run cancelled before it began never starts: its cancel is all there is of it', async () => {
+  test('a run cancelled while its trace begins reaches no agent', async () => {
     let begin = (): void => {};
     const { network, signals } = workingNetwork({
       networkTracer: {
@@ -342,7 +342,7 @@ describe('cancel(runId)', () => {
     const stored = await network
       .getStore()
       .readRun({ namespace: 'anonymous', contextId: 'c' }, 'r');
-    expect(stored).toEqual([expect.objectContaining(cancelled)]);
+    expect(stored.map(({ name }) => name)).toEqual(['start', RunLifecycleEvent.cancelled]);
     expect(names(r.seen)).toEqual([RunLifecycleEvent.cancelled]);
     expect(signals.size).toBe(0);
   });
@@ -637,7 +637,7 @@ describe('cancel(runId)', () => {
       SseProxyHandle['cancel'] | undefined
     >();
     expectTypeOf<RunCancelledPayload['reason']>().toEqualTypeOf<
-      'client-abort' | 'stream-closed' | 'requested' | 'shutdown' | 'parent-ended'
+      'client-abort' | 'stream-closed' | 'requested' | 'shutdown' | 'parent-ended' | 'interrupted'
     >();
   });
 });

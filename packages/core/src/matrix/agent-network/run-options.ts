@@ -6,6 +6,7 @@ import type { AgentNetworkEventDef } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
 import type { AwaitedEvents, AwaitedResult } from './replies.js';
 import type { RunLimitOptions, RunOutcome } from './run-lifecycle.js';
+import type { WhenBusy } from './when-busy.js';
 
 /** Starting a run and following it: what the app and the agents in it have in common. */
 
@@ -45,8 +46,16 @@ export type StartRunOptions = {
    * `complete()`, or once nothing is left to do in it (see `RunTimeouts`).
    */
   until?: AwaitedEvents;
-  /** The conversation the run belongs to: agents read its history. Default: a new one. */
+  /**
+   * The conversation the run belongs to: agents read its history. One run goes on in it at a time
+   * (see `whenBusy`). Default: a new one.
+   */
   contextId?: string;
+  /**
+   * What to do while another run goes on in the conversation (see `WhenBusy`). Default: as set up
+   * for the network, `'queue'` without that: it waits its turn.
+   */
+  whenBusy?: WhenBusy;
   /**
    * Default: a fresh id. Rejects with `RunIdInUseError` for the id of another run. Like a `contextId`
    * it has 1 to 255 characters.
@@ -134,6 +143,9 @@ export type ChildRunUntilOptions<TUntil extends AwaitedEvents = AwaitedEvents> =
  *   channel, in the same app and for the same principal.
  * - The run has a conversation of its own, which is deleted with that of the run it is called in, and
  *   its agents see nothing of that one. Pass the `contextId` of an earlier one to go on with it.
+ * - Only one run goes on in a conversation at a time: with a `contextId` it may have to wait (see
+ *   `whenBusy`), never for the run it is called in. When that would have to wait for this one
+ *   first, it rejects with `ConversationBusyError`.
  * - It ends with the call it was made in: when the invocation (or tool call) returns without
  *   waiting for it, fails, times out or is aborted, it is cancelled (reason `parent-ended`).
  * - What it uses (`reportUsage`) counts towards the run it is called in as well, budgets included.

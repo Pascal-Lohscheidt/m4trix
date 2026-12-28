@@ -11,7 +11,7 @@ import type { RunMeta } from './envelope.js';
 import { createInMemoryTransport } from './event-transport.js';
 import { FAKED, letTimePass } from './fake-clock.spec-helper.js';
 import { drawFinish, FINISHES, type Finish, withLastWords } from './last-words.spec-helper.js';
-import { inspectEventPlane } from './plane-internals.js';
+import { inspectEventPlane, inspectRun } from './plane-internals.js';
 import { type Random, randomFrom } from './random.spec-helper.js';
 import { isRunEndEnvelope } from './run-lifecycle.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
@@ -259,7 +259,7 @@ describe('random runs that nobody ends', () => {
           for await (const _event of stream) await sleep(own.upTo(2));
         });
       }
-      await vi.waitFor(() => expect(network.getRunRegistry().isUsed(runId)).toBe(true));
+      await vi.waitFor(() => expect(inspectRun(plane, runId)?.startId).toBeDefined());
       await publishInto(own, meta);
     };
     await Promise.all(
@@ -322,6 +322,7 @@ describe('random runs that nobody ends', () => {
         const run = await app.start(Work.make({ job: drawJob(own, runId) }), {
           runId,
           contextId: 'c',
+          whenBusy: 'parallel',
         });
         const names: string[] = [];
         const reading = (async () => {

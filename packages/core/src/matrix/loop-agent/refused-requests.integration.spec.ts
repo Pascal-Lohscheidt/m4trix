@@ -154,7 +154,9 @@ describe('files', () => {
         yield* scriptedModel([turn]).stream(request, options);
       },
     };
-    const chat = await chatWith(model);
+    const chat = await open(
+      LoopAgent.network(LoopAgent.of('support', { model }), { whenBusy: 'parallel' }),
+    );
     await chat.send(photo(1));
     const second = chat.start(photo(2));
     await vi.waitFor(() => expect(requests).toHaveLength(2));
