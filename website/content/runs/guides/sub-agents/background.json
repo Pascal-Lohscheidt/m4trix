@@ -136,16 +136,7 @@
         "result": {
           "name": "built",
           "meta": {
-            "agent": "builder",
-            "runId": "child-run-1",
-            "contextId": "child-context-1",
-            "causationId": "event-3",
-            "depth": 2,
-            "eventId": "event-5",
-            "parentRunId": "docs-run"
-          },
-          "payload": {
-            "image": "shop:2.1"
+            "eventId": "event-5"
           }
         }
       },

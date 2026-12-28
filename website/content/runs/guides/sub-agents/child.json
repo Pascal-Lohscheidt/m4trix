@@ -166,16 +166,7 @@
         "result": {
           "name": "findings",
           "meta": {
-            "agent": "researcher",
-            "runId": "child-run-1",
-            "contextId": "child-context-1",
-            "causationId": "event-3",
-            "depth": 2,
-            "eventId": "event-5",
-            "parentRunId": "docs-run"
-          },
-          "payload": {
-            "summary": "the Rhine is 1,233 km long."
+            "eventId": "event-5"
           }
         }
       },
