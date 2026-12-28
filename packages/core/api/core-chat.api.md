@@ -49,7 +49,7 @@ export class ChatError extends Error {
 }
 
 // @public
-export type ChatErrorKind = 'refused' | 'disconnected' | 'failed' | 'busy';
+export type ChatErrorKind = 'refused' | 'disconnected' | 'failed' | 'busy' | 'stopped';
 
 // @public
 export type ChatEventLike = {
