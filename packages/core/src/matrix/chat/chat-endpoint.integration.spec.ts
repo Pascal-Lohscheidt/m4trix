@@ -467,24 +467,87 @@ describe('chatEndpoint', () => {
       expect(await load(other)).toEqual({ messages: [] });
     });
 
-    test('may read what is sent, and let only some decide', async () => {
-      const { load, send, refunded } = await serve([{ toolCalls: [refunds(10)] }], {
-        auth: async (request) => {
-          const event = request.method === 'POST' ? await request.clone().json() : undefined;
-          const isManager = request.headers.get('x-user') === 'manager';
-          return event?.name === 'chat.approval-decided' && !isManager
-            ? { allowed: false, status: 403, message: 'Ask a manager' }
-            : { allowed: true, principal: { id: 'shop' } };
+    test('can ask what is sent, and let only some decide', async () => {
+      const { opened, open } = gate();
+      const asked: unknown[] = [];
+      const { ask, load, send, refunded } = await serve(
+        [{ toolCalls: [refunds(10)] }, { text: 'Done.', waitFor: opened }],
+        {
+          auth: async (request, { event }) => {
+            const sent = await event();
+            asked.push(sent);
+            const isManager = request.headers.get('x-user') === 'manager';
+            return sent?.name === 'chat.approval-decided' && !isManager
+              ? { allowed: false, status: 403, message: 'Ask a manager' }
+              : { allowed: true, principal: { id: 'shop' } };
+          },
+        },
+      );
+      const manager = { user: 'manager', run: 'run-1' };
+      await eventsOf(await send(userMessage('Refund me')));
+      const { toolCallId } = (await load()).messages[1]?.parts[0] as ChatToolPart;
+      const decision = approvalDecided(toolCallId, true);
+      expect(asked.splice(0)).toEqual([userMessage('Refund me'), undefined]);
+
+      const refused = await send(decision);
+      expect([refused.status, await refused.text()]).toEqual([403, 'Ask a manager']);
+      expect((await load()).messages[1]).toMatchObject({ status: 'awaiting-approval' });
+      expect(refunded).toEqual([]);
+
+      // The page of anybody shows the run that the manager began: it reloads, goes on, and stops it.
+      const answer = await send(decision, manager);
+      await vi.waitFor(() => expect(refunded).toEqual([10]));
+      expect(asked.splice(0)).toEqual([decision, undefined, decision]);
+      const { lastEventId } = await load();
+      expect(lastEventId).toBeDefined();
+      const resumed = await ask('POST', { lastEventId });
+      expect(resumed.status).toBe(200);
+      expect((await ask('DELETE')).status).toBe(200);
+      for (const stream of [answer, resumed]) {
+        expect((await eventsOf(stream)).names).toContain('m4trix:run.cancelled');
+      }
+      expect(asked).toEqual([undefined, undefined, undefined]);
+      open();
+    });
+
+    test('is told when what is sent is wrong, if it asks', async () => {
+      const read = vi.fn();
+      const { send, load, endpoint } = await serve([], {
+        auth: async (request, { event }) => {
+          if (!request.headers.get('x-user')) return { allowed: false };
+          read(await event());
+          return { allowed: true, principal: { id: 'shop' } };
         },
       });
-      await eventsOf(await send(userMessage('Refund me')));
-      const { messages } = await load();
-      const { toolCallId } = messages[1]?.parts[0] as ChatToolPart;
-      const refused = await send(approvalDecided(toolCallId, true));
-      expect([refused.status, await refused.text()]).toEqual([403, 'Ask a manager']);
-      expect(refunded).toEqual([]);
-      await (await send(approvalDecided(toolCallId, true), { user: 'manager' })).text();
-      expect(refunded).toEqual([10]);
+      const wrong = { name: 'chat.user-message', payload: {} };
+      expect((await send(wrong)).status).toBe(401);
+      const response = await send(wrong, { user: 'ada' });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ issues: [{ path: 'payload.text' }] });
+      const form = new Request(`${api}?chat=42`, {
+        method: 'POST',
+        headers: { 'x-user': 'ada', 'sec-fetch-site': 'cross-site' },
+        body: new URLSearchParams({ text: 'Hi' }),
+      });
+      expect((await endpoint.fetch(form)).status).toBe(403);
+      expect(read).not.toHaveBeenCalled();
+      expect(await load({ user: 'ada' })).toEqual({ messages: [] });
+    });
+
+    test('knows the events of a chat by their types', () => {
+      const options: ChatEndpointOptions = {
+        auth: async (_request, { event }) => {
+          const sent = await event();
+          expectTypeOf(sent?.name).toEqualTypeOf<
+            'chat.user-message' | 'chat.approval-decided' | undefined
+          >();
+          if (sent?.name === 'chat.approval-decided') {
+            expectTypeOf(sent.payload.approved).toEqualTypeOf<boolean>();
+          }
+          return { allowed: false };
+        },
+      };
+      expect(options).toBeDefined();
     });
 
     test('has to say who it is: nobody shares the chats of everybody by accident', async () => {

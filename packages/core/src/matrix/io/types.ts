@@ -1,3 +1,5 @@
+import type { Schema as S } from 'effect';
+import type { AgentNetworkEventDef } from '../agent-network/agent-network-event.js';
 import type { Envelope, EventPlane, RunMeta } from '../agent-network/event-plane.js';
 import type { UnboundEvent } from '../agent-network/run-control.js';
 import type { NetworkLogger } from '../logger.js';
@@ -41,6 +43,30 @@ export type ExposeRequest = {
 export type AuthResult =
   | { allowed: true; principal?: Principal }
   | { allowed: false; status?: number; message?: string };
+
+/** Events that a request may begin a run with (`triggerEvents`). */
+export type TriggerEvents = ReadonlyArray<AgentNetworkEventDef<string, S.Constraint>>;
+
+/** An event as a request sends it, one of the trigger events: its name, and its payload decoded. */
+export type SentEvent<TEvents extends TriggerEvents = TriggerEvents> =
+  TEvents[number] extends infer Def
+    ? Def extends AgentNetworkEventDef<infer Name, infer Payload>
+      ? { readonly name: Name; readonly payload: S.Schema.Type<Payload> }
+      : never
+    : never;
+
+/** What `auth` can ask besides the request. */
+export type AuthContext<TEvent = SentEvent> = {
+  /**
+   * The event that the run would begin with, to let only some send it. `undefined` when the request
+   * begins none: it goes on with one (`Last-Event-ID`), stops one, or reads a channel.
+   *
+   * It is read when you ask, and once. One that is wrong rejects with why, which is the answer the
+   * client then gets (a 400), so let that through. With an `onRequest`, which makes the event itself,
+   * it rejects always: decide there, and throw an `ExposeAuthError`.
+   */
+  readonly event: () => Promise<TEvent | undefined>;
+};
 
 /** Context passed to onRequest callback */
 export type OnRequestContext<T = unknown> = {

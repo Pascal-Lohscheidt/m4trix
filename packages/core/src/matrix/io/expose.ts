@@ -45,6 +45,7 @@ import {
   tracerFailureLogger,
 } from '../tracing/network-tracer.js';
 import { acceptJson, InvalidEventError, type ValidationIssue } from '../validation.js';
+import { beginsNothing, beginsWith, once } from './auth-context.js';
 import { type ClientFailure, safeErrorMessage, tellClient } from './client-errors.js';
 import {
   ExposeAuthError,
@@ -64,7 +65,14 @@ import {
 import { openChannel } from './read-channel.js';
 import { assertAskedFor, assertReadAsJson, extractPayload, ofChildRun } from './request-payload.js';
 import { isEndOf, readReplay } from './run-tree.js';
-import type { ExposedStream, ExposeRequest, OnRequestContext, StreamFactory } from './types.js';
+import type {
+  AuthContext,
+  ExposedStream,
+  ExposeRequest,
+  OnRequestContext,
+  StreamFactory,
+  TriggerEvents,
+} from './types.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
@@ -120,6 +128,17 @@ function startEventFromPayload(
     payload: decodeRequestPayload(def, body.payload, 'payload'),
     at: 'payload',
   };
+}
+
+/** @internal The event a request begins its run with, where no `onRequest` makes it. */
+export async function readStartEvent(
+  req: ExposeRequest,
+  triggerEvents: TriggerEvents,
+): Promise<ReturnType<typeof startEventFromPayload>> {
+  assertAskedFor(req);
+  const payload = await extractPayload(req);
+  if (triggerEvents.length > 0) await assertReadAsJson(req);
+  return startEventFromPayload(triggerEvents, payload);
 }
 
 /** Has `onRequest` begin the runs of a request, which it can until it returns. */
@@ -315,8 +334,6 @@ export function createInteractiveStream<
    * no `triggerEvents`) reads what is published to the channel.
    */
   const startsRuns = !app || onRequest !== undefined || triggerEvents.length > 0;
-  /** True when what a request sends is what its run starts with. */
-  const isPayloadNeeded = onRequest === undefined && triggerEvents.length > 0;
 
   const [channel] = channels;
   if (!channel) throw new Error('expose: no channels to subscribe to');
@@ -386,19 +403,30 @@ export function createInteractiveStream<
 
   const createStream = async (
     req: ExposeRequest,
-    principal: Principal | undefined,
     consumer?: (stream: ExposedStream) => Promise<unknown>,
   ): Promise<unknown> => {
-    // A reconnect resumes its run: nothing is validated, published or started.
     const position = req.lastEventId || lastEventIdOf(req.request);
+    const readStart = once(async () => {
+      if (onRequest) {
+        throw new Error(
+          'auth: event() cannot tell what onRequest will make of the request. Decide in onRequest, ' +
+            'which gets the principal and the payload, and throw an ExposeAuthError there',
+        );
+      }
+      return readStartEvent(req, triggerEvents);
+    });
+    const principal = await authorize(
+      req,
+      startsRuns && !position ? beginsWith(readStart) : beginsNothing,
+    );
+    // A reconnect resumes its run: nothing is validated, published or started.
     if (position) return resumeStream(position, req, principal, consumer);
     // Validated before anything runs: a refused request starts no run, agent or trace.
     if (app) assertOpen(app.plane);
-    if (startsRuns) assertAskedFor(req);
-    const payload = await extractPayload(req);
-    if (isPayloadNeeded) await assertReadAsJson(req);
-    const startEvent =
-      onRequest || !startsRuns ? undefined : startEventFromPayload(triggerEvents, payload);
+    if (onRequest) assertAskedFor(req);
+    const startEvent = startsRuns && !onRequest ? await readStart() : undefined;
+    // What the start event was made of has been read.
+    const payload = startEvent ? {} : await extractPayload(req);
     const signal = req.request?.signal;
     /** Of a run whose start event names none. */
     const ids = {
@@ -616,9 +644,12 @@ export function createInteractiveStream<
     throw requestErrorIn(exit.cause);
   };
 
-  const authorize = async (req: ExposeRequest): Promise<Principal | undefined> => {
+  const authorize = async (
+    req: ExposeRequest,
+    context: AuthContext,
+  ): Promise<Principal | undefined> => {
     if (!auth) return undefined;
-    const result = await auth(req);
+    const result = await auth(req, context);
     if (!result.allowed) {
       throw new ExposeAuthError(result.message ?? 'Unauthorized', result.status ?? 401);
     }
@@ -629,13 +660,10 @@ export function createInteractiveStream<
   const api = {
     protocol: 'sse',
     logger,
-    authorize,
+    authorize: (req) => authorize(req, beginsNothing),
     cancel: (runId, cancelOptions) => cancelRunningRun(anyNetwork, runId, cancelOptions),
     reply: (to, event, replyOptions) => replyToRun(anyNetwork, to, event, replyOptions),
-    createStream: (async (
-      req: ExposeRequest,
-      consumer?: (stream: ExposedStream) => Promise<unknown>,
-    ) => createStream(req, await authorize(req), consumer)) as StreamFactory,
+    createStream: createStream as StreamFactory,
     ...createInboundPublisher({
       plane: app?.plane,
       network: anyNetwork,

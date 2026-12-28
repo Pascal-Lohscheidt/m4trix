@@ -10,13 +10,15 @@ import {
   type FetchHandler,
   refusal,
 } from '../io/adapters/fetch-endpoint.js';
-import { lastEventIdOf, sseEventId } from '../io/expose.js';
+import { beginsNothing, beginsWith } from '../io/auth-context.js';
+import { lastEventIdOf, readStartEvent, sseEventId } from '../io/expose.js';
 import {
   ExposeAuthError,
   ExposeRunNotFoundError,
   ExposeValidationError,
 } from '../io/expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from '../io/proxy-consumer.js';
+import type { AuthContext, SentEvent } from '../io/types.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import { ChatEventName, RunEndName } from './event-names.js';
 import { ApprovalDecided, UserMessage } from './events.js';
@@ -25,6 +27,9 @@ import { isRunEnd } from './page-events.js';
 import type { StoredChat } from './stored-chat.js';
 
 type LayerDef = DependencyLayerDef<string, unknown, S.Constraint>;
+
+/** What starts a run of a chat. */
+const STARTS = [UserMessage, ApprovalDecided] as const;
 
 /** Whose chats a request is about, or that it is denied (default status 401). */
 export type ChatAuthResult =
@@ -47,8 +52,14 @@ export type ChatEndpointOptions = Omit<
      * read, continue, stop or decide in a chat of somebody else.
      *
      * Without `auth` all chats are everybody's: whoever knows the id of one can do all of that.
+     *
+     * To let only some decide, ask what is sent: `await event()` is the `UserMessage` or the
+     * `ApprovalDecided`, and `undefined` for a request that loads, goes on or stops.
      */
-    auth?: (request: Request) => ChatAuthResult | Promise<ChatAuthResult>;
+    auth?: (
+      request: Request,
+      context: AuthContext<SentEvent<[typeof UserMessage, typeof ApprovalDecided]>>,
+    ) => ChatAuthResult | Promise<ChatAuthResult>;
     /**
      * The chat a request is about (the `contextId` of its runs), e.g. from the path. Default: `chat`
      * in the query. A request without one is refused with a 400.
@@ -125,7 +136,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     const api = running.expose(
       registerSSEStream<TDeps>({
         ...stream,
-        triggerEvents: [UserMessage, ApprovalDecided],
+        triggerEvents: STARTS,
         auth: ({ request }) => ({
           allowed: true,
           principal: allowed.get(request as Request)?.chat.principal,
@@ -149,10 +160,10 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     return opened;
   };
 
-  const allow = async (request: Request): Promise<ChatRequest> => {
+  const allow = async (request: Request, sent: AuthContext): Promise<ChatRequest> => {
     let principal: Principal | undefined;
     if (auth) {
-      const result = await auth(request);
+      const result = await auth(request, sent as Parameters<typeof auth>[1]);
       if (!result.allowed) {
         throw new ExposeAuthError(result.message ?? 'Unauthorized', result.status ?? 401);
       }
@@ -175,10 +186,10 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     request: Request,
   ) => Promise<Response>;
   const route =
-    (answer: Answer): FetchHandler =>
-    async (request) => {
+    (answer: Answer, sentWith: (request: Request) => AuthContext = () => beginsNothing) =>
+    async (request: Request): Promise<Response> => {
       try {
-        return await answer(await allow(request), await once(), request);
+        return await answer(await allow(request, sentWith(request)), await once(), request);
       } catch (error) {
         return refusal(error);
       }
@@ -212,6 +223,12 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     return Response.json(body, { headers: headersWith(events[events.length - 1]) });
   });
 
+  /** A copy is read: the run reads the request itself. */
+  const sentWithPost = (request: Request): AuthContext =>
+    lastEventIdOf(request) === undefined
+      ? beginsWith(() => readStartEvent({ request: request.clone() }, STARTS))
+      : beginsNothing;
+
   const POST = route(async ({ chat, runId }, { running, streamRun }, request) => {
     const position = lastEventIdOf(request);
     if (position !== undefined) {
@@ -224,7 +241,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
       if (events.length > 0) return Response.json({ error: 'run_id_in_use' }, { status: 409 });
     }
     return streamRun(request);
-  });
+  }, sentWithPost);
 
   const DELETE = route(async ({ chat, runId }, { running }) => {
     const { events } = await running.history(chat).context({ names });

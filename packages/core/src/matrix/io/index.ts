@@ -41,6 +41,7 @@ export {
   type SseProxyHandle,
 } from './proxy-consumer.js';
 export type {
+  AuthContext,
   AuthResult,
   EventPlane,
   ExposedAPI,
@@ -48,6 +49,8 @@ export type {
   ExposeRequest,
   OnRequestContext,
   RunMeta,
+  SentEvent,
   StreamFactory,
+  TriggerEvents,
   UnboundEvent,
 } from './types.js';

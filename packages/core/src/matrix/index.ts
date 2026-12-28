@@ -308,6 +308,7 @@ export {
   type LayersFromDeps,
 } from './dependency-layer.js';
 export {
+  type AuthContext,
   type AuthResult,
   type BoundProxyPublisher,
   type ClientFailure,
@@ -344,12 +345,14 @@ export {
   type PublishTarget,
   registerCustomProxy,
   registerSSEStream,
+  type SentEvent,
   SSE_HEARTBEAT,
   type SseProxyConsumer,
   type SseProxyConsumerOptions,
   type SseProxyHandle,
   type StreamFactory,
   sseEventId,
+  type TriggerEvents,
   toSSEStream,
 } from './io/index.js';
 export { consoleNetworkLogger, type LoggedFailure, type NetworkLogger } from './logger.js';

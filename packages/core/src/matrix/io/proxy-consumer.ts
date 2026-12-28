@@ -1,11 +1,7 @@
 import { Effect, type Layer, Result, Schema as S } from 'effect';
 import type * as Duration from 'effect/Duration';
 import type { AgentNetwork } from '../agent-network/agent-network.js';
-import {
-  type AgentNetworkEventDef,
-  type EventMeta,
-  EventMetaSchema,
-} from '../agent-network/agent-network-event.js';
+import { type EventMeta, EventMetaSchema } from '../agent-network/agent-network-event.js';
 import {
   Proxy as ChannelProxy,
   channelHasProxy,
@@ -40,10 +36,13 @@ import type { ClientFailure } from './client-errors.js';
 import { openChannel } from './read-channel.js';
 import { ofChildRun } from './request-payload.js';
 import type {
+  AuthContext,
   AuthResult,
   ExposedAPI,
   ExposeRequest,
   OnRequestContext,
+  SentEvent,
+  TriggerEvents,
   UnboundEvent,
 } from './types.js';
 
@@ -53,6 +52,7 @@ import type {
  */
 export type SseProxyConsumerOptions<
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
+  TEvents extends TriggerEvents = TriggerEvents,
 > = {
   /**
    * Whose events to stream. Default: the channel with `proxy.sse()`, of which there has to be one
@@ -75,14 +75,20 @@ export type SseProxyConsumerOptions<
    * Whether a request is allowed, and whose it is: called before anything else is done with it, for
    * `cancel` and `authorize` too. A refusal is a 401, or the `status` it says. Without it everybody
    * is let in, and all requests share one anonymous history (see `AuthResult`).
+   *
+   * To let only some send an event, ask which one it is: `(req, { event }) => …`, where
+   * `await event()` is one of the `triggerEvents` (see `AuthContext`).
    */
-  auth?: (req: ExposeRequest) => AuthResult | Promise<AuthResult>;
+  auth?: (
+    req: ExposeRequest,
+    context: AuthContext<SentEvent<TEvents>>,
+  ) => AuthResult | Promise<AuthResult>;
   /**
    * Events that start a run. Without `onRequest`, the request payload is decoded with the trigger
    * event's schema before anything runs (a 400 `ExposeValidationError` otherwise). With one trigger
    * event the body is its payload; with several, the body names it: `{ name, payload }`.
    */
-  triggerEvents?: ReadonlyArray<AgentNetworkEventDef<string, S.Constraint>>;
+  triggerEvents?: TEvents;
   /**
    * Begins the run of a request itself, by `emitStartEvent`, before it returns: for a request whose
    * body is not the payload of a trigger event. A request it begins no run for is answered with a
@@ -249,8 +255,11 @@ export type BoundProxyPublisher = {
 
 export function registerSSEStream<
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
->(options: SseProxyConsumerOptions<TDeps> = {}): SseProxyConsumer<TDeps> {
-  return { _tag: 'BuiltinProxyConsumer', kind: 'sse', options };
+  const TEvents extends TriggerEvents = TriggerEvents,
+>(options: SseProxyConsumerOptions<TDeps, TEvents> = {}): SseProxyConsumer<TDeps> {
+  // Whoever exposes it hands `auth` only what these trigger events are.
+  const ofAny = options as unknown as SseProxyConsumerOptions<TDeps>;
+  return { _tag: 'BuiltinProxyConsumer', kind: 'sse', options: ofAny };
 }
 
 export const ProxyConsumer = {

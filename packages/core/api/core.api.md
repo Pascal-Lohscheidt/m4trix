@@ -504,6 +504,11 @@ export const AssistantStep: AgentNetworkEventDef<"chat.assistant-step", S.Struct
 }>>;
 
 // @public
+export type AuthContext<TEvent = SentEvent> = {
+    readonly event: () => Promise<TEvent | undefined>;
+};
+
+// @public
 export type AuthResult = {
     allowed: true;
     principal?: Principal;
@@ -580,7 +585,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(app: RunningNetwork
 
 // @public
 export type ChatEndpointOptions = Omit<SseProxyConsumerOptions, 'auth' | 'triggerEvents' | 'onRequest' | 'layers'> & Omit<FetchEndpointOptions, 'requestToContextId' | 'requestToRunId'> & {
-    auth?: (request: Request) => ChatAuthResult | Promise<ChatAuthResult>;
+    auth?: (request: Request, context: AuthContext<SentEvent<[typeof UserMessage, typeof ApprovalDecided]>>) => ChatAuthResult | Promise<ChatAuthResult>;
     chatId?: (request: Request) => string | null | undefined;
 };
 
@@ -2230,7 +2235,7 @@ export function registerCustomProxy<TDeps extends DependencyLayerDef<string, unk
 }): CustomProxyConsumer<TDeps, TOptions>;
 
 // @public (undocumented)
-export function registerSSEStream<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never>(options?: SseProxyConsumerOptions<TDeps>): SseProxyConsumer<TDeps>;
+export function registerSSEStream<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, const TEvents extends TriggerEvents = TriggerEvents>(options?: SseProxyConsumerOptions<TDeps, TEvents>): SseProxyConsumer<TDeps>;
 
 // @public
 export type RegistrableAgent = AnyAgent | {
@@ -2700,6 +2705,12 @@ export type SegmentOf<State extends AnySegmentedState> = State['segments'][numbe
 export type SegmentTagOf<Data> = Exclude<keyof Data, NonTagFields<Data>> & string;
 
 // @public
+export type SentEvent<TEvents extends TriggerEvents = TriggerEvents> = TEvents[number] extends infer Def ? Def extends AgentNetworkEventDef<infer Name, infer Payload> ? {
+    readonly name: Name;
+    readonly payload: S.Schema.Type<Payload>;
+} : never : never;
+
+// @public
 export type SerializedRunError = {
     name: string;
     message: string;
@@ -2776,12 +2787,12 @@ export type SseProxyConsumer<TDeps extends DependencyLayerDef<string, unknown, S
 };
 
 // @public
-export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> = {
+export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TEvents extends TriggerEvents = TriggerEvents> = {
     channel?: ChannelName | string;
     events?: string[];
     children?: boolean;
-    auth?: (req: ExposeRequest) => AuthResult | Promise<AuthResult>;
-    triggerEvents?: ReadonlyArray<AgentNetworkEventDef<string, S.Constraint>>;
+    auth?: (req: ExposeRequest, context: AuthContext<SentEvent<TEvents>>) => AuthResult | Promise<AuthResult>;
+    triggerEvents?: TEvents;
     onRequest?: <T = unknown>(ctx: OnRequestContext<T>) => void | Promise<void>;
     tracingLayer?: Layer.Layer<never>;
     networkTracer?: NetworkTracer;
@@ -3142,6 +3153,9 @@ export type TracedToolCall = {
 
 // @public (undocumented)
 export type TraceRunType = 'chain' | 'llm' | 'tool' | 'agent';
+
+// @public
+export type TriggerEvents = ReadonlyArray<AgentNetworkEventDef<string, S.Constraint>>;
 
 // @public
 export type UnboundEvent = {
