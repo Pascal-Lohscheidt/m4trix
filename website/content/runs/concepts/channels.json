@@ -37,7 +37,7 @@
         "publishesTo": ["client"]
       },
       {
-        "name": "auditLog",
+        "name": "audit-log",
         "listensTo": null,
         "emits": [],
         "subscribes": ["main", "work"],
@@ -56,7 +56,7 @@
       "payload": {
         "text": "Why did checkout get slower?"
       },
-      "deliveredTo": ["router", "auditLog"],
+      "deliveredTo": ["router", "audit-log"],
       "line": 52
     },
     {
@@ -68,7 +68,7 @@
       "payload": {
         "topic": "Why did checkout get slower?"
       },
-      "deliveredTo": ["worker", "auditLog"],
+      "deliveredTo": ["worker", "audit-log"],
       "line": 14
     },
     {
@@ -101,9 +101,9 @@
     "name": "m4trix:run.completed"
   },
   "walkthrough": [
-    "`user-message` is published on `main` from outside the network; `router` picks it up, and `auditLog`, which has no `listensTo` and so takes every event on `main`, gets a copy too.",
-    "`router` receives it and emits `task` on `work`, a channel that only carries `task`; `worker` takes it from there, and `auditLog` gets a copy too because it also subscribes to `work`.",
+    "`user-message` is published on `main` from outside the network; `router` picks it up, and `audit-log`, which has no `listensTo` and so takes every event on `main`, gets a copy too.",
+    "`router` receives it and emits `task` on `work`, a channel that only carries `task`; `worker` takes it from there, and `audit-log` gets a copy too because it also subscribes to `work`.",
     "`worker` receives it and emits `answer` on `client`, a channel that only carries `answer`; no agent subscribes to `client`, so `answer` leaves the network through its `sse` proxy and, as a terminal event, ends the run.",
-    "The runtime then publishes `m4trix:run.completed` on every channel (`main`, `work` and `client`) to close the run; runtime events never invoke agents, so not even `auditLog` receives it."
+    "The runtime then publishes `m4trix:run.completed` on every channel (`main`, `work` and `client`) to close the run; runtime events never invoke agents, so not even `audit-log` receives it."
   ]
 }
