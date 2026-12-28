@@ -110,7 +110,7 @@ For a task of one or two calls, give the agent the tools instead.
 <Snippet file="guides/loop-agent/sub-agents.ts" region="output" title="compare.ts" />
 
 - **Limits:** a task has those of the turn it is called in, and what it uses counts towards that turn. Set `maxTokens`, `maxCostUsd`, `maxDuration` and the like to give a task its own. `maxSteps` is 50 here too.
-- **When it stops early or fails,** the model reads why and what the sub-agent had said by then: `It stopped after 50 steps; this is what it had: …`. For an error of its model it only reads that there was one, because everybody in the chat can read results.
+- **When it stops early or fails,** the model reads why and what the sub-agent had said by then: `It stopped after 50 steps; this is what it had: …`. For an error of its model it only reads that there was one, because everybody in the chat can read results. The error itself is [in the log](observability.md#failures-that-are-logged).
 - **Nobody can be asked inside a sub-agent.** A tool that needs an approval does not run there. The sub-agent is told so, goes on without it, and says in its answer what is left to do. To ask about the whole task, give the sub-agent a `needsApproval` of its own.
 - **It has [guardrails](#guardrails-and-logs) of its own.** Those of the agent that calls it see the task and the result, and nothing in between.
 - **When the turn is stopped,** its sub-agents stop too.

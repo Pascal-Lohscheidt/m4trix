@@ -33,6 +33,7 @@ A client only reads [a general sentence](error-handling-observability.md#what-th
 
 - **A run failed** that a request began, or a `publish` of a handle or of the plane.
 - **An agent failed and the run goes on,** because of `onAgentError: 'continue'`, or because the agent that asked had stopped waiting.
+- **A [sub-agent](loop-agent.md#sub-agents) failed.** The model that called it only reads that there was an error.
 
 It is **not** logged when your code gets it: from `app.run`, from the `outcome()` of `app.start`, or in the agent that began the run or asked. Every run that failed, logged or not, is in the metrics and in the tracer.
 

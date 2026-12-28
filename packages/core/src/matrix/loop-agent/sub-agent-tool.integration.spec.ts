@@ -5,6 +5,7 @@ import { Agent } from '../agent.js';
 import { AgentNetwork, type RegistrableAgent } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import type { ConfiguredChannel } from '../agent-network/channel.js';
+import { childContextPrefix } from '../agent-network/child-context.js';
 import type { Envelope } from '../agent-network/envelope.js';
 import { type ChildStartedPayload, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import {
@@ -40,7 +41,9 @@ import { outputOf } from './typed-answer.js';
 const open = chats(afterEach);
 const says = (text: string) => UserMessage.make({ text });
 const warn = vi.fn();
-const quiet = { logger: { warn, error: vi.fn() } };
+const logged = vi.fn();
+const quiet = { logger: { warn, error: logged } };
+afterEach(() => logged.mockClear());
 
 /** A promise to wait for, and what resolves it. */
 const gate = <T>() => {
@@ -325,6 +328,7 @@ describe('a sub-agent that does not get to its answer', () => {
       toolName: 'research',
       output: `It stopped ${reason}; this is what it had: ${last}`,
     });
+    expect(logged).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -339,6 +343,11 @@ describe('a sub-agent that does not get to its answer', () => {
       isError: true,
       output: `It stopped ${reason}; this is what it had: Looking up a.\n\nLooking up b.`,
     });
+    expect(logged).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.any(Error),
+      expect.objectContaining({ kind: 'limit-exceeded' }),
+    );
   });
 
   test('says so when a tool of it ends its run', async () => {
@@ -389,6 +398,7 @@ describe('a sub-agent that does not get to its answer', () => {
       ],
     });
     await app.stop();
+    expect(logged).not.toHaveBeenCalled();
   });
 
   test('says so when it took too long', async () => {
@@ -408,6 +418,17 @@ describe('a sub-agent that does not get to its answer', () => {
       isError: true,
       output: 'It stopped because of an error; this is what it had: ' + 'Looking up a.',
     });
+    // Which one it was is in the log.
+    expect(logged).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/^\[m4trix\] run \S+ failed \(agent-error\) in agent "research":$/),
+      error,
+      {
+        runId: expect.any(String),
+        contextId: expect.stringContaining(`${childContextPrefix('chat')}${result?.toolCallId}/`),
+        agentId: 'research',
+        kind: 'agent-error',
+      },
+    );
   });
 
   test('says so at once in a network that goes on after errors', async () => {
@@ -425,6 +446,7 @@ describe('a sub-agent that does not get to its answer', () => {
       { isError: true, output: 'It stopped because of an error, without an answer' },
     ]);
     expect(run.outcome.status).toBe('completed');
+    expect(logged).toHaveBeenCalledTimes(1);
   });
 
   test('has no value where it should have had one', async () => {

@@ -49,8 +49,8 @@ type StartRequest = {
   readonly event: Pick<UnboundEvent, 'name' | 'payload'>;
   readonly options: StartRunOptions | undefined;
   /**
-   * The channels its event goes to. Without any that is the main one, on which an agent has to listen
-   * to it.
+   * The channels its event goes to, for agents that came with a tool. Without any that is the main
+   * one, on which an agent has to listen to it.
    */
   readonly to?: ReadonlyArray<ConfiguredChannel>;
   /** Told when it begins and ends. Default: the app's. */
@@ -258,7 +258,8 @@ export const createRunStarter = (own: {
           ...(begunBy?.within ? [[begunBy.within, 'parent-ended'] as const] : []),
         ],
         tracer: request.tracer ?? own.tracer,
-        isUnattended: byRequest,
+        // Of its agents a tool only says that they failed: what of, may not be for everybody.
+        isUnattended: byRequest || to.length > 0,
       };
     };
 
