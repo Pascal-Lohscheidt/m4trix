@@ -118,8 +118,7 @@ export type SseProxyConsumerOptions<
    * The message a client gets for a failure (in `m4trix:run.failed`, `m4trix:agent.error` and
    * `m4trix:child.ended`), live and when it resumes a stream. By default that is a general sentence
    * for the errors of agents, of the store and of the stream, whose messages may say anything, and
-   * the message itself for what the runtime writes (timeouts, limits, refused emits). The `kind` and
-   * `name` always come as they are.
+   * the message itself for timeouts and limits. The `kind` and `name` always come as they are.
    *
    * The store, `outcome()`, `run.events()`, logs and traces have the message in full.
    */

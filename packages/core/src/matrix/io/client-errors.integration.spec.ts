@@ -175,16 +175,26 @@ describe.each(hosts)('what a client is told of a run on %s', (host) => {
     }
   });
 
-  test('what the runtime says itself comes as it is', async () => {
+  test('an event that an agent may not emit: which one, but not what it may', async () => {
+    const network = await exposed(host);
+    for (const { events } of await read(network, 'wrong')) {
+      expect(payloadOf(events, RunLifecycleEvent.failed)).toEqual({
+        agentId: 'worker',
+        error: {
+          name: 'EmitValidationError',
+          message: GENERAL,
+          kind: 'invalid-emit',
+          event: 'done',
+        },
+      });
+    }
+  });
+
+  test('what the runtime says about a limit comes as it is', async () => {
     const network = await exposed(host, { maxEvents: 3 });
     for (const { events } of await read(network, 'many')) {
       expect(payloadOf(events, RunLifecycleEvent.failed)).toMatchObject({
         error: { kind: 'limit-exceeded', message: 'Run exceeded its maxEvents limit of 3', max: 3 },
-      });
-    }
-    for (const { events } of await read(network, 'wrong')) {
-      expect(payloadOf(events, RunLifecycleEvent.failed)).toMatchObject({
-        error: { kind: 'invalid-emit', message: expect.stringContaining('"done"'), event: 'done' },
       });
     }
   });

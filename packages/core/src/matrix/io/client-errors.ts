@@ -22,11 +22,16 @@ export type ClientFailure = {
 /** What a client gets for a message that was not written for it. */
 const GENERAL_MESSAGE = 'Something went wrong on the server';
 
-/** The kinds of failure whose message comes from somewhere else than the runtime. */
-const FOREIGN: ReadonlySet<RunErrorKind> = new Set(['agent-error', 'store-error', 'stream-error']);
+/** The kinds of failure whose message is for who wrote the app: from its code, or about it. */
+const INTERNAL: ReadonlySet<RunErrorKind> = new Set([
+  'agent-error',
+  'invalid-emit',
+  'store-error',
+  'stream-error',
+]);
 
 const messageByDefault = ({ kind, message }: ClientFailure): string =>
-  FOREIGN.has(kind) ? GENERAL_MESSAGE : message;
+  INTERNAL.has(kind) ? GENERAL_MESSAGE : message;
 
 /** @internal `errorMessage`, with the general sentence for what it fails to say. */
 export function safeErrorMessage(
