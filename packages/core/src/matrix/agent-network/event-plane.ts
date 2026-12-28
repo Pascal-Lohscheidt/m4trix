@@ -37,8 +37,10 @@ import { createInMemoryTransport, type EventTransport } from './event-transport.
 import { createEventHistory, type EventHistory, type HistoryScope, storeKeyOf } from './history.js';
 import { closeMailboxes, createMailboxes, type MailboxEntry } from './mailboxes.js';
 import {
+  type BeginRun,
   internalsOf,
   type PlaneInternals,
+  type RunSettings,
   setPlaneInternals,
   type TrackedRun,
 } from './plane-internals.js';
@@ -46,8 +48,6 @@ import { type AskTimeoutError, awaitReplyWithin } from './replies.js';
 import {
   type AgentErrorEnvelope,
   agentFailureOutcome,
-  DEFAULT_RUN_IDLE_TIMEOUT,
-  DEFAULT_RUN_MAX_DURATION,
   isReservedEventName,
   isRunLifecycleEnvelope,
   limitExceededOutcome,
@@ -73,7 +73,7 @@ import {
   type RunInTree,
   type RunRecord,
 } from './run-records.js';
-import { createRunStarter, type RunStarter } from './run-starter.js';
+import { createRunStarter, DEFAULT_TIMEOUTS, type RunStarter } from './run-starter.js';
 import { createRunStreams } from './run-streams.js';
 import { createSkipReporter } from './skipped-events.js';
 import type { NonJsonPayloadError } from './stored-payload.js';
@@ -84,21 +84,13 @@ export type { Envelope, RunMeta } from './envelope.js';
 export {
   acceptPublish,
   acceptWire,
-  claimRun,
-  closeToNewRuns,
-  completeRunOn,
   type EventPlaneStats,
   inspectEventPlane,
   inspectRun,
   isTransientEvent,
-  type ListenOptions,
-  listenToRun,
   type RunInfo,
-  type RunListener,
   runStreams,
-  setRunLimits,
   type TrackedRun,
-  trackRun,
   wireEnvelope,
 } from './plane-internals.js';
 
@@ -131,9 +123,11 @@ export type EventPlane = {
   /**
    * Publishes `envelope` to `channel` from outside the network. Its payload is a value, as
    * `Event.makeBound` takes it and agents receive it, and is checked against the schema the network
-   * knows for the event; one refused (see `PublishError`) is not published at all. Succeeds with
-   * `false` for an event nobody took: its channel does not accept it, or its run belongs to
-   * another principal, went over a limit or could not be stored.
+   * knows for the event; one refused (see `PublishError`) is not published at all. On a started
+   * network, the first event of a `runId` begins that run, as `app.start` would: with the app's
+   * limits and timeouts, traced, and ended by `app.stop()`. Succeeds with `false` for an event
+   * nobody took: its channel does not accept it, its run belongs to another principal or
+   * conversation, went over a limit or could not be stored, or the network was stopped.
    */
   readonly publish: (
     channel: ChannelName,
@@ -176,7 +170,7 @@ export type EventPlane = {
    * Returns `false` (and does nothing) when the run had already ended.
    */
   readonly endRun: (meta: RunMeta, outcome: RunOutcome) => Effect.Effect<boolean>;
-  /** Succeeds with the run's outcome once it has ended. */
+  /** Succeeds with the run's outcome once it has ended; one that is yet to begin is waited for. */
   readonly awaitRunEnd: (runId: string) => Effect.Effect<RunOutcome>;
   /**
    * The outcome of an ended run; `undefined` while the run is still going. The plane remembers
@@ -279,6 +273,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     let shutDown = false;
     /** See `closeToNewRuns`. */
     let closedToNewRuns = false;
+    /** See `beginRunsWith`. */
+    let beginRun: BeginRun | undefined;
 
     /** Puts a run into the network's registry once its owner and conversation are known. */
     const register = (runId: string, run: RunRecord): void => {
@@ -289,7 +285,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         plane,
         meta,
         principalId: owner.principalId,
-        run: trackRun(meta),
+        run: trackRun(meta, run),
         isChild: run.parent !== undefined,
       });
     };
@@ -464,13 +460,13 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         }
       });
 
-    /** True for an event its run was started to wait for (`completeOn`). */
+    /** True for an event its run was started to wait for (`RunClaim.until`). */
     const isAwaited = ({ name, meta }: Envelope): boolean => {
-      const until = runs.find(meta.runId)?.until;
-      return until?.names.has(name) === true && meta.eventId !== until.startId;
+      const run = runs.find(meta.runId);
+      return run?.until?.has(name) === true && meta.eventId !== run.start?.id;
     };
 
-    /** Completes the envelope's run when it is a terminal event (`endsOn`, `completeOn`). */
+    /** Completes the envelope's run when it is a terminal event (`endsOn`, or its own `until`). */
     const completeOnTerminal = (envelope: Envelope): Effect.Effect<void> =>
       isTerminal(envelope) || isAwaited(envelope)
         ? endRun(envelope.meta, {
@@ -500,20 +496,25 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       return undefined;
     };
 
+    /** True for a run somebody began: from then on it has an owner. */
+    const isClaimed = (runId: string): boolean => runs.find(runId)?.owner !== undefined;
+
     /**
-     * True when the run of `envelope` belongs to its `principalId` (or to nobody yet, in which
-     * case it now does). Runtime events are always the run's own.
+     * Whose the run of `envelope` is, when it is not the envelope's: an event's principal and
+     * conversation are those of its run. A run nobody has claimed becomes the envelope's. Runtime
+     * events are always the run's own.
      */
-    const isOwnRun = (envelope: Envelope): boolean => {
-      if (isReservedEventName(envelope.name)) return true;
-      const run = runs.record(envelope.meta.runId);
-      run.owner ??= { principalId: envelope.meta.principalId, principal: undefined };
-      run.contextId ??= envelope.meta.contextId;
-      register(envelope.meta.runId, run);
-      return run.owner.principalId === envelope.meta.principalId;
+    const otherOwnerOf = ({ name, meta }: Envelope): 'principal' | 'conversation' | undefined => {
+      if (isReservedEventName(name)) return undefined;
+      const run = runs.record(meta.runId);
+      run.owner ??= { principalId: meta.principalId, principal: undefined };
+      run.contextId ??= meta.contextId;
+      register(meta.runId, run);
+      if (run.owner.principalId !== meta.principalId) return 'principal';
+      return run.contextId === meta.contextId ? undefined : 'conversation';
     };
 
-    /** Tells who listens to the run, or to one it was begun in, about its event (`listenToRun`). */
+    /** Tells who listens to the run, or to one it was begun in, about its event. */
     const tellListeners = (envelope: Envelope, targets: readonly ChannelName[]): void => {
       const own = runs.record(envelope.meta.runId);
       for (const listener of own.listeners) listener(envelope, targets);
@@ -658,16 +659,21 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       readonly onStored?: () => void;
       /** Agents get the event. Default: `true`, but for the runtime's own. */
       readonly toAgents?: boolean;
+      /** Of the run, when the event begins one. */
+      readonly settings?: RunSettings;
     };
 
     const publishTo = (
       requested: readonly ChannelName[],
       published: Envelope,
-      { waitForRoom, onStored, toAgents = !isReservedEventName(published.name) }: PublishOptions,
+      options: PublishOptions,
     ): Effect.Effect<boolean> =>
       Effect.flatMap(Clock.currentTimeMillis, (now) => {
+        const { waitForRoom, onStored, toAgents = !isReservedEventName(published.name) } = options;
         const { runId } = published.meta;
-        if (closedToNewRuns && !runs.find(runId)) {
+        // Only an event from outside can be the first of its run here.
+        const isFirst = !isReservedEventName(published.name) && !isClaimed(runId);
+        if (closedToNewRuns && isFirst) {
           logger.warn(
             `[m4trix] refused ${published.name}: the network is stopping and takes no new run (${runId})`,
             { event: published.name, runId },
@@ -678,13 +684,33 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         // Refused by every channel it was meant for: not published at all.
         if (targets.length === 0 && requested.length > 0) return Effect.succeed(false);
         const envelope = stampEnvelope(published, now);
-        if (!isOwnRun(envelope)) {
+        if (isFirst && beginRun) {
+          return beginRun(envelope, publishTo(targets, envelope, options), options.settings ?? {});
+        }
+        const otherOwner = otherOwnerOf(envelope);
+        if (otherOwner) {
           // Keeps one principal's events out of another's run (and its history and streams).
           logger.warn(
-            `[m4trix] refused ${envelope.name} for run ${envelope.meta.runId}: the run belongs to another principal`,
+            `[m4trix] refused ${envelope.name} for run ${envelope.meta.runId}: the run belongs to another ${otherOwner}`,
             { event: envelope.name, runId: envelope.meta.runId },
           );
           return Effect.succeed(false);
+        }
+        const run = runs.record(runId);
+        if (!isReservedEventName(envelope.name)) {
+          // The run's end is its last event: nothing is added to one that is over.
+          if (run.outcome) return Effect.succeed(false);
+          const { start } = run;
+          if (
+            start &&
+            start.id !== envelope.meta.eventId &&
+            !Deferred.isDoneUnsafe(start.isStored)
+          ) {
+            return Effect.andThen(
+              Deferred.await(start.isStored),
+              publishTo(targets, envelope, options),
+            );
+          }
         }
         const exceeded = admit(envelope, now);
         if (exceeded) return failOnLimit(envelope.meta, exceeded).pipe(Effect.as(false));
@@ -715,6 +741,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         );
         const tell = Effect.sync(() => {
           if (!checkpoint) tellListeners(envelope, targets);
+          const { start } = run;
+          if (start && start.id === envelope.meta.eventId) {
+            Deferred.doneUnsafe(start.isStored, Exit.void);
+          }
         });
         // Transient events are streamed and traced, never stored (so never in history).
         if (transientEvents.has(envelope.name)) return Effect.andThen(tell, deliver);
@@ -734,8 +764,12 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         );
       });
 
-    const publish = (channel: ChannelName, envelope: Envelope): Effect.Effect<boolean> =>
-      publishTo([channel], envelope, { waitForRoom: true }).pipe(
+    const publish = (
+      channel: ChannelName,
+      envelope: Envelope,
+      settings?: RunSettings,
+    ): Effect.Effect<boolean> =>
+      publishTo([channel], envelope, { waitForRoom: true, settings }).pipe(
         Effect.withSpan('event.publish', {
           attributes: {
             'event.name': envelope.name,
@@ -793,7 +827,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     const shutdown = Effect.suspend(() => {
       shutDown = true;
       const active = [...runs.active()];
-      releaseRuns();
+      for (const run of active) dropUnstored(run);
+      // Where agents run, who started them still ends their runs.
+      if (!beginRun) releaseRuns();
       const queues = [...subscriberQueues];
       const outboxes = active.flatMap((run) => (run.outbox ? [run.outbox] : []));
       return Effect.all(
@@ -834,6 +870,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         // The run-end event reports the usage spent until now.
         const outcome = withRunUsage(requested, run.usage && snapshotUsage(run.usage));
         run.outcome = outcome;
+        if (run.start) Deferred.doneUnsafe(run.start.isStored, Exit.void);
         recordRunMetrics(metric, run, outcome, now);
         // Queued events will not run; publishers waiting for room go free.
         closeMailboxes(run);
@@ -884,8 +921,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       );
     }
 
-    const trackRun = (meta: RunMeta): TrackedRun => {
-      const run = runs.record(meta.runId);
+    const trackRun = (meta: RunMeta, run: RunRecord): TrackedRun => {
       const awaitConcluded = Deferred.await(run.concluded);
       return {
         outcome: () => run.outcome,
@@ -902,11 +938,16 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               ending ? Effect.as(awaitConcluded, true) : Effect.succeed(false),
             ),
           ),
+        listen: (listener, options) => {
+          const told = options?.children ? run.treeListeners : run.listeners;
+          told.add(listener);
+          return () => told.delete(listener);
+        },
       };
     };
 
     const awaitRunEnd = (runId: string): Effect.Effect<RunOutcome> =>
-      Effect.suspend(() => Deferred.await(runs.record(runId).ended));
+      Effect.flatMap(runs.whenSeen(runId), (run) => Deferred.await(run.ended));
 
     const getRunOutcome = (runId: string): RunOutcome | undefined => runs.find(runId)?.outcome;
 
@@ -1051,40 +1092,31 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           internals.enqueue(spending.run, failOnLimit(spending.meta, exceeded, agentId));
         }
       },
-      setRunLimits: (runId, limits) => {
-        const run = runs.record(runId);
+      claimRun: ({ meta, startId, principal, limits, until, child }) => {
+        const run = runs.record(meta.runId);
+        run.asChild = child;
+        run.parent = child?.parent;
+        run.owner = { principalId: principal?.id, principal };
+        run.contextId = meta.contextId;
         run.limits = resolveRunLimits(run.limits, limits);
+        run.start = { id: startId, isStored: Deferred.makeUnsafe<void>() };
+        run.until = until;
+        register(meta.runId, run);
+        return trackRun(meta, run);
       },
-      claimRun: ({ runId, contextId }, principal, child) => {
-        const run = runs.record(runId);
-        if (child) {
-          run.asChild = child;
-          run.parent = child.parent;
-        }
-        run.owner ??= { principalId: principal?.id, principal };
-        if (run.owner.principalId !== principal?.id) return false;
-        run.owner.principal ??= principal;
-        run.contextId ??= contextId;
-        register(runId, run);
-        return true;
+      publishOutside: publish,
+      beginRunsWith: (begin) => {
+        beginRun = begin;
       },
       transport,
       logger,
       metric,
       isTransient: (name) => transientEvents.has(name),
-      listen: (runId, listener, { children }) => {
-        const { listeners, treeListeners } = runs.record(runId);
-        const told = children ? treeListeners : listeners;
-        told.add(listener);
-        return () => told.delete(listener);
-      },
-      completeOn: (runId, until) => {
-        runs.record(runId).until = until;
-      },
       releaseRuns,
       closeToNewRuns: () => {
         closedToNewRuns = true;
       },
+      isClosedToNewRuns: () => closedToNewRuns,
       runStreams: createRunStreams(),
       foldCache,
       payloads,
@@ -1096,7 +1128,6 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         }
       },
       reportSkip: createSkipReporter(logger, metric),
-      trackRun,
       runInfo: (runId) => {
         const run = runs.find(runId);
         return (
@@ -1156,10 +1187,13 @@ export type RunOptions = {
   timeouts?: RunLimits;
 };
 
+/** @internal A plane whose agents are started, and what starts runs on it. */
+export type StartedPlane = { readonly plane: EventPlane; readonly starter: RunStarter };
+
 /**
  * Starts every registered agent on `plane` for as long as the current scope lives. Returns once
  * all agents are attached, so an event published afterwards reaches every agent, with what starts
- * runs on the plane.
+ * runs on the plane. From then on an event published from outside for a run nobody began begins it.
  *
  * Each agent gets one mailbox per run, merged across the channels it subscribes to, and handles
  * a run's events in order, one at a time or as many at once as it may (`parallel`); different runs
@@ -1183,10 +1217,7 @@ export const startAgents = (
     const starter = yield* createRunStarter({
       network,
       plane,
-      timeouts: options?.timeouts ?? {
-        idleTimeout: DEFAULT_RUN_IDLE_TIMEOUT,
-        maxDuration: DEFAULT_RUN_MAX_DURATION,
-      },
+      timeouts: options?.timeouts ?? DEFAULT_TIMEOUTS,
       tracer,
     });
 
@@ -1210,6 +1241,8 @@ export const startAgents = (
       internals.attach(attached);
       yield* Effect.addFinalizer(() => Effect.sync(() => internals.detach(attached)));
     }
+    internals.beginRunsWith(starter.begin);
+    yield* Effect.addFinalizer(() => Effect.sync(() => internals.beginRunsWith(undefined)));
     // Stopping the agents drops the runs' outboxes: emits still queued will not be stored.
     yield* Effect.addFinalizer(() => Effect.sync(internals.releaseRuns));
     return starter;

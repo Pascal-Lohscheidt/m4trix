@@ -280,7 +280,8 @@ describe('SSE adapters hardening', () => {
         expressReq(),
         offRes,
       );
-      await flush();
+      // Both stream: their run has begun.
+      while (!res.headers['content-type'] || !offRes.headers['content-type']) await flush();
 
       vi.advanceTimersByTime(15_000);
       await flush();

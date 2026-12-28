@@ -72,11 +72,11 @@ The run ended without the event you wait for. The message says how, and `error.c
 - **Was the server restarted?** The default store is in memory. It also forgets a conversation 30 minutes after its last event, and keeps 1000 at most. Use [Postgres](../guides/postgres-store.md), or [another store](../api-reference/agent-network.md#event-history-and-stores).
 - **Is the event transient?** Those are never stored.
 
-### Status 400, 401 or 403
+### Status 400, 401 or 409
 
 - **400:** the body does not fit the schema of the event. `issues` in the response says where.
 - **401:** your `auth` returned `{ allowed: false }`. The request is at `req.request`, so a header is `req.request?.headers.get('authorization')`.
-- **403:** the `runId` belongs to a run of another user.
+- **409:** a run with this `runId` goes on or has ended. Every run needs an id of its own.
 
 ## Questions
 

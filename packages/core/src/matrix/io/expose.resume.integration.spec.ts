@@ -12,7 +12,7 @@ import type { NetworkMetric } from '../metrics.js';
 import { type NetworkTracer, noopNetworkTracer } from '../tracing/network-tracer.js';
 import { ExpressEndpoint, type ExpressRequest } from './adapters/express-endpoint.js';
 import { FetchEndpoint } from './adapters/fetch-endpoint.js';
-import { ExposeRunNotFoundError, type ExposeRunNotFoundErrorBody } from './expose.js';
+import { ExposeRunNotFoundError, type ExposeRunNotFoundErrorBody } from './expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from './proxy-consumer.js';
 import type { AuthResult, ExposedStream, ExposeRequest } from './types.js';
 
@@ -649,41 +649,6 @@ describe('SSE resume (Last-Event-ID)', () => {
 
       expect(asBob).toBeInstanceOf(ExposeRunNotFoundError);
       expect(asAlice.at(-1)?.name).toBe(RunLifecycleEvent.completed);
-    });
-
-    test('a live run is resumed although another principal runs one under the same id', async () => {
-      const { network, release } = resumeNetwork();
-      const api = network.expose(registerSSEStream({ triggerEvents: [start], auth: headerAuth }));
-      const request = (user: string, lastEventId?: string): Request =>
-        new Request('http://test/api', {
-          method: lastEventId === undefined ? 'POST' : 'GET',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user': user,
-            ...(lastEventId !== undefined && { 'Last-Event-ID': lastEventId }),
-          },
-          ...(lastEventId === undefined && { body: '{}' }),
-        });
-      const [alice, bob, resumed] = [reader(), reader(), reader()];
-      const ids = { contextId: 'c', runId: 'r' };
-      const first = api.createStream({ request: request('alice'), ...ids }, alice.consume);
-      await vi.waitFor(() => expect(alice.seen).toHaveLength(4));
-      const second = api.createStream({ request: request('bob'), ...ids }, bob.consume);
-      await vi.waitFor(() => expect(bob.seen).toHaveLength(4));
-
-      const resuming = api.createStream(
-        { request: request('alice', alice.seen[0]?.id) },
-        resumed.consume,
-      );
-      await vi.waitFor(() => expect(resumed.seen).toHaveLength(1));
-      release.open();
-      await Promise.all([first, second, resuming]);
-
-      expect(resumed.seen.map((s) => s.name)).toEqual([
-        'progress',
-        'answer',
-        RunLifecycleEvent.completed,
-      ]);
     });
 
     test('a live run of another principal is not found either', async () => {

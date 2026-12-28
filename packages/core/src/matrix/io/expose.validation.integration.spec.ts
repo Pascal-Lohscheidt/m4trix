@@ -12,7 +12,7 @@ import { noopRunTraceScope } from '../tracing/network-tracer.js';
 import type { ValidationIssue } from '../validation.js';
 import { ExpressEndpoint, type ExpressRequest } from './adapters/express-endpoint.js';
 import { FetchEndpoint } from './adapters/fetch-endpoint.js';
-import { ExposeValidationError, type ExposeValidationErrorBody } from './expose.js';
+import { ExposeValidationError, type ExposeValidationErrorBody } from './expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from './proxy-consumer.js';
 import type { AuthResult, ExposedStream } from './types.js';
 
@@ -516,7 +516,8 @@ describe('inbound payload validation', () => {
             path: 'name',
             message:
               '"m4trix:fold.checkpoint:conversation@1" is reserved: names starting with "m4trix:" ' +
-              'belong to events the runtime publishes itself.',
+              'belong to events the runtime publishes itself, so they cannot be published from ' +
+              'outside the network.',
           },
         ],
       });

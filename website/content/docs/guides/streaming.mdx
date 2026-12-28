@@ -109,7 +109,9 @@ Go on reading after `stop()`: the stream ends with `m4trix:run.cancelled` and th
 
 ## Slow clients
 
-A client that reads slowly holds back the events of its own run. Other runs do not wait for it. `emit` does not wait either: the agent works on, and its events are sent in order as the client reads them.
+Nobody waits for a client that reads slowly: not the agents of its run, not the end of the run, not other clients. It gets the events in order as it reads them. All durable ones are kept for it, and the newest 1000 transient ones, so a very slow client may miss some tokens but never the message.
+
+A stream that starts no run, but reads what is published to a channel, is closed when 1000 events wait for it.
 
 ## WebSockets
 

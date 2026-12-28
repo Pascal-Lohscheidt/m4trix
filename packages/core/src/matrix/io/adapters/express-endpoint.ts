@@ -1,7 +1,6 @@
 import type * as Duration from 'effect/Duration';
 import { consoleNetworkLogger, type NetworkLogger, resolveLogger } from '../../logger.js';
-import { NetworkStoppedError } from '../../agent-network/run-errors.js';
-import { ExposeAuthError, ExposeRunNotFoundError, ExposeValidationError } from '../expose.js';
+import { refusalAnswer } from '../expose-errors.js';
 import type { ExposedAPI } from '../types.js';
 import { CANCELLED_BODY, cancelCapable, cancelRequestedRun } from './cancel-request.js';
 import { heartbeatMillis, pipeSSE } from './sse-writer.js';
@@ -126,9 +125,9 @@ export const ExpressEndpoint = {
     const heartbeatMs = heartbeatMillis(options.heartbeat);
     const logger = resolveLogger(options.logger ?? api.logger ?? consoleNetworkLogger);
 
-    const sendJson = (res: ExpressResponse, status: number, body: unknown): void => {
+    const sendJson = (res: ExpressResponse, status: number, body: string): void => {
       res.setHeader('Content-Type', 'application/json');
-      res.status(status).send(JSON.stringify(body));
+      res.status(status).send(body);
     };
     /**
      * Answers a request that failed before its response started. The error is never rethrown: an
@@ -140,14 +139,11 @@ export const ExpressEndpoint = {
       res: ExpressResponse,
       next?: (error?: unknown) => void,
     ): void => {
-      if (e instanceof ExposeAuthError) {
-        res.status(e.status).send(e.message);
-      } else if (
-        e instanceof ExposeValidationError ||
-        e instanceof ExposeRunNotFoundError ||
-        e instanceof NetworkStoppedError
-      ) {
-        sendJson(res, e.status, e.toJSON());
+      const refusal = refusalAnswer(e);
+      if (refusal?.isJson) {
+        sendJson(res, refusal.status, refusal.text);
+      } else if (refusal) {
+        res.status(refusal.status).send(refusal.text);
       } else if (next) {
         next(e);
       } else {
@@ -240,7 +236,7 @@ export const ExpressEndpoint = {
               { req, res, contextId: options.requestToContextId?.(req) },
               runIdOf && (() => runIdOf(req)),
             );
-            sendJson(res, 200, CANCELLED_BODY);
+            sendJson(res, 200, JSON.stringify(CANCELLED_BODY));
           } catch (e) {
             sendError(e, 'stop request', res, next);
           }

@@ -25,8 +25,9 @@ Nothing is published then.
 |-------|------|--------|
 | `RunEndedError` | `app.run`, and [`run`](agent.md#run) in an agent: the run ended without the event you wait for | `runId`, `outcome`, and as `cause` the error of a failed run |
 | `NoListenerError` | `app.start`, `app.run`, and `run` and `start` in an agent: no agent on the main channel listens to the event. No run was started | `eventName` |
-| `RunIdInUseError` | The same four: a run with this `runId` goes on or has just ended | `runId` |
+| `RunIdInUseError` | The same four, and a request: a run with this `runId` goes on or has ended | `runId`, `status` (409) |
 | `NetworkStoppedError` | `app.start`, `app.run`: after `app.stop()` | `status` (503) |
+| `SlowReaderError` | [`plane.subscribe`](types-advanced.md#the-event-plane), [`subscribeOutbound`](io-adapters.md#custom-proxies): you did not read fast enough, so you get no more events | `channel`, `waiting` |
 
 When an agent fails with the `RunEndedError` of a run it began, that error is the `cause` of the next one. The last `cause` is what went wrong first.
 
@@ -94,12 +95,13 @@ What a request is refused with. The [endpoints](io-adapters.md#request-validatio
 
 | Error | `status` | Body |
 |-------|----------|------|
-| `ExposeAuthError` | 401, or what `auth` returned. 403 for a run of somebody else | the `message`, as text |
+| `ExposeAuthError` | 401, or what `auth` returned | the `message`, as text |
 | `ExposeValidationError` | 400 | `{ error: 'invalid_request', issues }` |
 | `ExposeRunNotFoundError` | 404 | `{ error: 'run_not_found' }` |
+| `RunIdInUseError` | 409 | `{ error: 'run_id_in_use' }` |
 | `NetworkStoppedError` | 503 | `{ error: 'network_stopped' }` |
 
-The last three give their body with `toJSON()`, so `Response.json(error)` is enough. You can throw the first two yourself in [`onRequest`](io-adapters.md#onrequest): `throw new ExposeValidationError([{ path: 'link', message: 'Not a link' }])`.
+All but the first give their body with `toJSON()`, so `Response.json(error)` is enough. You can throw the first two yourself in [`onRequest`](io-adapters.md#onrequest): `throw new ExposeValidationError([{ path: 'link', message: 'Not a link' }])`.
 
 ## Stores
 

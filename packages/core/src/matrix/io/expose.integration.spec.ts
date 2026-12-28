@@ -3,7 +3,7 @@ import { describe, expect, test } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
-import { ExposeAuthError } from './expose.js';
+import { ExposeAuthError } from './expose-errors.js';
 import { registerSSEStream } from './proxy-consumer.js';
 
 async function takeFirst(stream: AsyncIterable<unknown>): Promise<unknown> {

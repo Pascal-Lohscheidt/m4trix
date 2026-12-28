@@ -43,16 +43,20 @@ export type AuthResult =
 
 /** Context passed to onRequest callback */
 export type OnRequestContext<T = unknown> = {
+  /** The run id of a start event that names none. Default: the request's (`requestToRunId`). */
   setRunId: (id: string) => void;
+  /** The same for the conversation. Default: the request's (`requestToContextId`). */
   setContextId: (id: string) => void;
   /**
-   * Emit the start event. Pass { contextId, runId, event } where event is the unbound version of
-   * one of triggerEvents: `MessageEvent.make(value)`, or `MessageEvent.fromJson(payload)` for the
+   * Emit the start event, which begins the run. `event` is the unbound version of one of
+   * triggerEvents: `MessageEvent.make(value)`, or `MessageEvent.fromJson(payload)` for the
    * request's payload. Its payload is checked against the event's schema (a trigger event, or one
    * the network's agents listen to or emit); an invalid one throws `ExposeValidationError` (a 400),
-   * so let it propagate out of `onRequest`.
+   * so let it propagate out of `onRequest`. A `runId` that a run has or had throws
+   * `RunIdInUseError` (a 409). The stream is about the first run a request begins; any other one it
+   * begins ends with it.
    */
-  emitStartEvent: (opts: { contextId: string; runId: string; event: UnboundEvent }) => void;
+  emitStartEvent: (opts: { contextId?: string; runId?: string; event: UnboundEvent }) => void;
   /** The raw request context */
   req: ExposeRequest;
   /**

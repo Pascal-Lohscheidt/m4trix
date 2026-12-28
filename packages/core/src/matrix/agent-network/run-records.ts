@@ -11,9 +11,10 @@ import type { ResolvedRunLimits, RunOutcome } from './run-lifecycle.js';
 
 /**
  * How many ended runs a plane remembers after releasing their state, so that late events for
- * them are still recognised (and dropped) and `getRunOutcome` still answers.
+ * them are still recognised (and dropped) and `getRunOutcome` still answers; and how many of their
+ * ids a network, so that no other run gets one.
  */
-const ENDED_RUNS_REMEMBERED = 1_000;
+export const ENDED_RUNS_REMEMBERED = 1_000;
 
 /** Effects a run's agents queued for publishing, run in order by one drain fiber. */
 export type Outbox = Queue.Queue<Effect.Effect<void>>;
@@ -77,12 +78,17 @@ export type RunRecord = {
    * not stored (see `handleEntry`): called for those left in the outbox when it is dropped.
    */
   readonly unstored: Set<(stored: boolean) => void>;
-  /** Told about every event of the run, in order: a durable one once it is stored (`listen`). */
+  /**
+   * Told about every event of the run, in order: a durable one once it is stored (see
+   * `TrackedRun.listen`).
+   */
   readonly listeners: Set<RunListener>;
   /** Told about those of the runs begun in it as well, and in those. */
   readonly treeListeners: Set<RunListener>;
-  /** The events that complete the run, on top of the network's `endsOn` (see `completeOn`). */
-  until: RunUntil | undefined;
+  /** The event it begins with, once somebody began it. */
+  start: RunStart | undefined;
+  /** The events that complete the run, on top of the network's `endsOn` (see `RunClaim`). */
+  until: ReadonlySet<string> | undefined;
   /** The asks its agents and tools made (see `failAsk`). */
   readonly asks: RunAsks;
   /** Takes the run out of the network's registry; unset while it is not in it. */
@@ -100,8 +106,8 @@ export type RunRecord = {
 /** A run in which others were begun. */
 export type RunInTree = { readonly meta: RunMeta; readonly run: RunRecord };
 
-/** Which events complete a run: any of `names`, except the start event itself. */
-export type RunUntil = { readonly names: ReadonlySet<string>; readonly startId: string };
+/** The event a run begins with. Whatever else is published in it waits until that is stored. */
+export type RunStart = { readonly id: string; readonly isStored: Deferred.Deferred<void> };
 
 export type RunOwner = {
   /** `undefined` for an anonymous run. */
@@ -116,6 +122,8 @@ export type RunRecords = {
   readonly record: (runId: string) => RunRecord;
   /** The run `runId`; `undefined` when the plane has not seen it, or has forgotten it. */
   readonly find: (runId: string) => RunRecord | undefined;
+  /** Succeeds with the run `runId`, once the plane sees it. */
+  readonly whenSeen: (runId: string) => Effect.Effect<RunRecord>;
   /** The runs seen and not yet ended (and released). */
   readonly active: () => Iterable<RunRecord>;
   /** Moves an ended run to the remembered ones. */
@@ -133,6 +141,8 @@ export function createRunRecords(limits: ResolvedRunLimits): RunRecords {
   const runs = new Map<string, RunRecord>();
   const endedRuns = new Map<string, RunRecord>();
   const find = (runId: string): RunRecord | undefined => runs.get(runId) ?? endedRuns.get(runId);
+  /** Who waits for a run the plane has not seen: that makes it no run, and takes no id. */
+  const expected = new Map<string, Set<(run: RunRecord) => void>>();
   return {
     find,
     record: (runId) => {
@@ -140,9 +150,23 @@ export function createRunRecords(limits: ResolvedRunLimits): RunRecords {
       if (!record) {
         record = newRunRecord(limits);
         runs.set(runId, record);
+        for (const seen of expected.get(runId) ?? []) seen(record);
+        expected.delete(runId);
       }
       return record;
     },
+    whenSeen: (runId) =>
+      Effect.callback((resume) => {
+        const run = find(runId);
+        if (run) return resume(Effect.succeed(run));
+        const waiting = expected.get(runId) ?? new Set();
+        const seen = (run: RunRecord): void => resume(Effect.succeed(run));
+        expected.set(runId, waiting.add(seen));
+        return Effect.sync(() => {
+          waiting.delete(seen);
+          if (waiting.size === 0) expected.delete(runId);
+        });
+      }),
     active: () => runs.values(),
     remember: (runId, run) => {
       if (runs.get(runId) !== run) return;
@@ -182,6 +206,7 @@ const newRunRecord = (limits: ResolvedRunLimits): RunRecord => ({
   unstored: new Set(),
   listeners: new Set(),
   treeListeners: new Set(),
+  start: undefined,
   until: undefined,
   asks: new Map(),
   unregister: undefined,

@@ -11,6 +11,7 @@ import {
   runEndEnvelope,
 } from '../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
+import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { pipeSSE } from './adapters/sse-writer.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from './proxy-consumer.js';
@@ -359,6 +360,53 @@ describe('a resumed stream with children', () => {
     await api.createStream(resume(seen[0]?.id), reading(after));
 
     expect(idsOf(after)).toEqual(idsOf(seen).slice(1));
+  });
+});
+
+describe('a client that comes back while the end of the run is being stored', () => {
+  test.each(HOSTS)('gets all that comes before it, and the end (%s)', async (host) => {
+    // Every event of the runtime takes its time, so the ends of both runs are on their way for long.
+    const store = createInMemoryNetworkStore();
+    const append: AgentNetworkStore['append'] = async (key, event) => {
+      if (event.name.startsWith('m4trix:')) await new Promise((stored) => setTimeout(stored, 30));
+      return store.append(key, event);
+    };
+    const network = AgentNetwork.setup(
+      ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
+        const client = createChannel('client').proxy(proxy.sse());
+        const agents = [
+          Agent.of('lead')
+            .listensTo([Go])
+            .emits([Research, Done])
+            .logic(async ({ start, emit }) => {
+              await start(Research.make({ topic: 'on its own' }));
+              emit(Done.make({ text: 'not waiting for it' }));
+            }),
+          Agent.of('researcher')
+            .listensTo([Research])
+            .logic(async ({ signal }) => {
+              await new Promise((ended) => signal.addEventListener('abort', ended));
+            }),
+        ];
+        for (const agent of agents) registerAgent(agent).subscribe(mainChannel).publishTo(client);
+        endsOn(Done);
+      },
+      { store: { ...store, append } },
+    );
+    const api = await exposeOn(host, network, { children: true });
+    const [seen, seenThen]: [Seen[], Seen[]] = [[], []];
+    const isAnswer = ({ name }: Envelope): boolean => name === 'done';
+    const first = api.createStream(post('x', 'r'), reading(seen, isAnswer));
+    await vi.waitFor(() => expect(seen.at(-1)?.event.name).toBe('done'));
+    await api.createStream(resume(seen.at(-1)?.id), reading(seenThen));
+    await first;
+
+    expect(labelsOf([...seen, ...seenThen]).slice(-4)).toEqual([
+      'go: done',
+      `research: ${RunLifecycleEvent.cancelled}`,
+      `go: ${childEnded}`,
+      `go: ${completed}`,
+    ]);
   });
 });
 

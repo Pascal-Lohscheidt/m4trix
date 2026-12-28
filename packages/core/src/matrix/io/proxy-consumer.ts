@@ -10,14 +10,14 @@ import {
 import {
   acceptPublish,
   acceptWire,
-  claimRun,
   type Envelope,
   type EventPlane,
-  inspectRun,
 } from '../agent-network/event-plane.js';
+import { publishOutside, type RunSettings } from '../agent-network/plane-internals.js';
 import {
   type ActingPrincipal,
-  publishIntoRuns,
+  findRunning,
+  publishIntoRun,
   type ReplyTarget,
 } from '../agent-network/run-control.js';
 import {
@@ -187,7 +187,8 @@ export type InteractiveProxyHandle = ExposedAPI & {
   readonly plane?: EventPlane;
   /**
    * Publishes an event from outside: into the run `meta.runId` names, when it is going on in this
-   * process, else (on an app only) as the first event of that run. The payload is a value, as
+   * process, else (on an app only) as the first event of that run, which it begins as `app.start`
+   * would, with the limits, timeouts and tracer the handle was given. The payload is a value, as
    * `Event.make` and `makeBound` hold it; make an event of JSON with `Event.fromJson`. Resolves
    * `false` when nobody took it (the run is over, or belongs to another principal); rejects with
    * `InvalidEventError`, `ReservedEventNameError` or `NonJsonPayloadError`, publishing nothing.
@@ -299,9 +300,11 @@ function assertChannelHasProxyKind(
 }
 
 export function createInboundPublisher(ctx: {
-  plane?: EventPlane;
+  plane: EventPlane | undefined;
   network: AgentNetwork;
   channels: ChannelNameType[];
+  /** What the runs it begins have of their own. */
+  settings?: RunSettings;
 }): Pick<InteractiveProxyHandle, 'publish' | 'withMeta'> {
   const publish = async (
     event: UnboundEvent | Envelope,
@@ -392,10 +395,10 @@ function resolvePublishTarget(
 /**
  * Publishes `event` with `meta` for `principal` (anonymously without one): a `principalId` in
  * `meta` is dropped, never trusted. It goes into the run `meta.runId` where that one is going on,
- * else to `plane`, where it may start one. `accept` says what form the payload has: a value
- * (`acceptPublish`) or JSON (`acceptWire`). Rejects, before it claims the run and publishing
- * nothing, with `ReservedEventNameError` for a reserved `m4trix:` name (an inbound event could
- * forge the runtime's own), and with `InvalidEventError` or `NonJsonPayloadError` for its payload.
+ * else to `plane`, where it begins one, with `settings`. `accept` says what form the payload has: a
+ * value (`acceptPublish`) or JSON (`acceptWire`). Rejects, publishing nothing, with
+ * `ReservedEventNameError` for a reserved `m4trix:` name (an inbound event could forge the
+ * runtime's own), and with `InvalidEventError` or `NonJsonPayloadError` for its payload.
  */
 async function publishAsPrincipal(input: {
   readonly network: AgentNetwork;
@@ -404,6 +407,7 @@ async function publishAsPrincipal(input: {
   readonly event: { readonly name: string; readonly payload: unknown };
   readonly meta: Partial<EventMeta>;
   readonly principal: Principal | undefined;
+  readonly settings?: RunSettings;
   readonly accept?: typeof acceptPublish;
 }): Promise<boolean> {
   const { network, plane, channel, event, principal, accept = acceptPublish } = input;
@@ -417,31 +421,24 @@ async function publishAsPrincipal(input: {
     );
   }
   if (runId !== undefined) {
-    const running = network
-      .getRunRegistry()
-      .find(runId, principal?.id)
-      .filter((run) => contextId === undefined || run.meta.contextId === contextId);
-    if (running.length > 0) return publishIntoRuns(running, channel, event, meta, accept);
+    const running = findRunning(network, { runId, contextId }, principal?.id);
+    if (running) return publishIntoRun(running, channel, event, meta, accept);
   }
   if (!plane) return false;
 
-  const run = {
-    runId: runId ?? crypto.randomUUID(),
-    contextId: contextId ?? crypto.randomUUID(),
-  };
   const accepted = accept(plane, {
     name: event.name,
-    meta: { ...meta, ...run, ...(principal !== undefined && { principalId: principal.id }) },
+    meta: {
+      ...meta,
+      runId: runId ?? crypto.randomUUID(),
+      contextId: contextId ?? crypto.randomUUID(),
+      ...(principal !== undefined && { principalId: principal.id }),
+    },
     payload: event.payload,
   });
   if (Result.isFailure(accepted)) throw accepted.failure;
-  // The run's end is its last event: nothing is added to one that is over. (Somebody else's run is
-  // refused below, or by the plane, which reports it.)
-  const known = inspectRun(plane, run.runId);
-  if (known?.outcome && known.principalId === principal?.id) return false;
-  // The full principal reaches the run's agents when this event starts the run.
-  if (principal !== undefined && !claimRun(plane, run, principal)) return false;
-  return Effect.runPromise(plane.publish(channel, accepted.success));
+  const settings = { ...input.settings, principal };
+  return Effect.runPromise(publishOutside(plane, channel, accepted.success, settings));
 }
 
 function isEnvelope(event: UnboundEvent | Envelope): event is Envelope {

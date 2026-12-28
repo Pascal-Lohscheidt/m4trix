@@ -1,5 +1,5 @@
 import { Effect, Queue, Schema as S } from 'effect';
-import { describe, expect, expectTypeOf, test } from 'vitest';
+import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { ChannelName } from '../identifiers/channel-name.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from '../io/proxy-consumer.js';
@@ -8,10 +8,10 @@ import { Tool } from '../tool.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
 import { AgentNetworkEvent, type EventMeta } from './agent-network-event.js';
 import type { Envelope, EventPlane } from './event-plane.js';
-import { trackRun } from './plane-internals.js';
 import {
   DEFAULT_RUN_MAX_DEPTH,
   DEFAULT_RUN_MAX_EVENTS,
+  isRunEndEnvelope,
   type RunFailedPayload,
   RunLifecycleEvent,
   type RunLimitName,
@@ -38,6 +38,16 @@ const byName = (events: readonly Envelope[], name: string): Envelope => {
   if (!found) throw new Error(`no ${name} event`);
   return found;
 };
+
+/** The events of the run, once the one that ends it is stored. */
+const storedRun = (plane: EventPlane, runId: string) =>
+  Effect.promise(() =>
+    vi.waitFor(async () => {
+      const events = await plane.history({ runId, contextId: 'ctx' }).run();
+      expect(events.some(isRunEndEnvelope)).toBe(true);
+      return events;
+    }),
+  );
 
 describe('event meta', () => {
   test('every published envelope gets an eventId, ts and depth; emits point to their cause', async () => {
@@ -80,10 +90,7 @@ describe('event meta', () => {
       Effect.gen(function* () {
         const { plane } = yield* network.startScoped();
         yield* plane.publish(main, start.makeBound(meta('run-1'), {}));
-        yield* trackRun(plane, meta('run-1')).awaitConcluded;
-        return yield* Effect.promise(() =>
-          plane.history({ runId: 'run-1', contextId: 'ctx' }).run(),
-        );
+        return yield* storedRun(plane, 'run-1');
       }).pipe(Effect.scoped),
     );
 
@@ -193,10 +200,7 @@ function runToEnd(plane: EventPlane, runId: string) {
   return Effect.gen(function* () {
     yield* plane.publish(main, start.makeBound(meta(runId), {}));
     const outcome = yield* plane.awaitRunEnd(runId);
-    // Its run-end event is stored by then.
-    yield* trackRun(plane, meta(runId)).awaitConcluded;
-    const events = yield* Effect.promise(() => plane.history({ runId, contextId: 'ctx' }).run());
-    return { outcome, events };
+    return { outcome, events: yield* storedRun(plane, runId) };
   });
 }
 

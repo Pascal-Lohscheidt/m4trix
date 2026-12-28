@@ -1,7 +1,6 @@
 import type * as Duration from 'effect/Duration';
 import { consoleNetworkLogger, type NetworkLogger, resolveLogger } from '../../logger.js';
-import { NetworkStoppedError } from '../../agent-network/run-errors.js';
-import { ExposeAuthError, ExposeRunNotFoundError, ExposeValidationError } from '../expose.js';
+import { refusalAnswer } from '../expose-errors.js';
 import type { ExposedAPI } from '../types.js';
 import { CANCELLED_BODY, cancelCapable, cancelRequestedRun } from './cancel-request.js';
 import { heartbeatMillis, pipeSSE } from './sse-writer.js';
@@ -35,17 +34,13 @@ const SSE_HEADERS = {
 
 /** @internal The response for a request `expose()` refused; rethrows any other error. */
 export function refusal(e: unknown): Response {
-  if (e instanceof ExposeAuthError) {
-    return new Response(e.message, { status: e.status });
-  }
-  if (
-    e instanceof ExposeValidationError ||
-    e instanceof ExposeRunNotFoundError ||
-    e instanceof NetworkStoppedError
-  ) {
-    return Response.json(e.toJSON(), { status: e.status });
-  }
-  throw e;
+  const answer = refusalAnswer(e);
+  if (!answer) throw e;
+  const { status, text, isJson } = answer;
+  return new Response(text, {
+    status,
+    ...(isJson && { headers: { 'Content-Type': 'application/json' } }),
+  });
 }
 
 /**

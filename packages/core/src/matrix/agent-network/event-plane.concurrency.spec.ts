@@ -541,6 +541,10 @@ describe('event plane concurrency', () => {
   });
 
   test('ended runs release their per-run state on a shared plane', async () => {
+    let goOn = (): void => {};
+    const allBegun = new Promise<void>((resolve) => {
+      goOn = resolve;
+    });
     const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent, endsOn }) => {
       const out = createChannel('client');
       registerAgent(
@@ -548,7 +552,7 @@ describe('event plane concurrency', () => {
           .listensTo([job])
           .emits([done])
           .logic(async ({ triggerEvent, emit }) => {
-            await sleep(5);
+            await allBegun;
             emit(done.make({ n: triggerEvent.payload.n }));
           }),
       )
@@ -563,6 +567,7 @@ describe('event plane concurrency', () => {
         yield* plane.publish(main, job.makeBound(meta(`run-${n}`), { n }));
       }
       const during = inspectEventPlane(plane);
+      goOn();
       yield* Effect.forEach(
         Array.from({ length: 10 }, (_, n) => `run-${n}`),
         (runId) => plane.awaitRunEnd(runId),

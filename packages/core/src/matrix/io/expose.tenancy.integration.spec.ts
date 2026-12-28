@@ -11,7 +11,6 @@ import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-net
 import { ChannelName } from '../identifiers/channel-name.js';
 import type { Principal } from '../principal.js';
 import { Tool } from '../tool.js';
-import { ExposeAuthError } from './expose.js';
 import { type PublishInboundOptions, registerSSEStream } from './proxy-consumer.js';
 import type { AuthResult, ExposedStream, ExposeRequest, OnRequestContext } from './types.js';
 
@@ -358,7 +357,7 @@ describe('expose tenancy', () => {
       );
     });
 
-    test("a request reusing another principal's runId is forbidden", async () => {
+    test("a request with the id of another principal's run gets no run, and is not told whose it is", async () => {
       const { network } = historyNetwork();
 
       const error = await withSharedPlane(network, async ({ app, plane }) => {
@@ -387,8 +386,7 @@ describe('expose tenancy', () => {
         );
       });
 
-      expect(error).toBeInstanceOf(ExposeAuthError);
-      expect((error as ExposeAuthError).status).toBe(403);
+      expect(error).toMatchObject({ _tag: 'RunIdInUseError', status: 409 });
     });
 
     test("a principal's passive stream never sees another principal's events", async () => {

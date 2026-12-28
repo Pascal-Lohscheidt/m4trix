@@ -9,13 +9,12 @@ import {
   type FetchHandler,
   refusal,
 } from '../io/adapters/fetch-endpoint.js';
+import { lastEventIdOf, sseEventId } from '../io/expose.js';
 import {
   ExposeAuthError,
   ExposeRunNotFoundError,
   ExposeValidationError,
-  lastEventIdOf,
-  sseEventId,
-} from '../io/expose.js';
+} from '../io/expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from '../io/proxy-consumer.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import { applyChatEvent } from './apply-chat-event.js';

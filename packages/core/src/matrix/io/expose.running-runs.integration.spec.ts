@@ -159,27 +159,15 @@ describe('runs of network.expose(), a plane per request', () => {
     expect(names(await run.done)).toContain('answered');
   });
 
-  test('two requests with one run id: an answer reaches the one whose conversation it names', async () => {
+  test('a request with the run id of another one is refused, and leaves that one alone', async () => {
     const { network } = askingNetwork();
     const api = network.expose(registerSSEStream({ triggerEvents: [Asked] }));
-    const asked: EventMeta[] = [];
-    const requests = ['c1', 'c2'].map((contextId) =>
-      api.createStream({ runId: 'r', contextId, ...post('') }, async (stream) => {
-        const seen: Envelope[] = [];
-        for await (const event of stream) {
-          seen.push(event);
-          if (event.name === 'request') asked.push(event.meta);
-        }
-        return names(seen);
-      }),
-    );
-    await vi.waitFor(() => expect(asked).toHaveLength(2));
-    const target = asked.find((meta) => meta.contextId === 'c2') as EventMeta;
+    const run = streamed(api, 'r');
+    const request = await run.asked;
 
-    expect(await api.reply(target, Granted.make({ at }))).toBe(true);
-    expect(await requests[1]).toEqual(['request', 'answered', RunLifecycleEvent.completed]);
-    expect(await api.cancel('r')).toBe(true);
-    expect(await requests[0]).toEqual(['request', RunLifecycleEvent.cancelled]);
+    await expect(streamed(api, 'r').done).rejects.toMatchObject({ status: 409 });
+    expect(await api.reply(request, Granted.make({ at }))).toBe(true);
+    expect(names(await run.done)).toEqual(['request', 'answered', RunLifecycleEvent.completed]);
   });
 
   test('an app of the network reaches them too', async () => {

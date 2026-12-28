@@ -1,4 +1,13 @@
-import { Effect, FiberSet, Result, type Schema as S, type Scope } from 'effect';
+import {
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  FiberSet,
+  Result,
+  type Schema as S,
+  type Scope,
+} from 'effect';
 import * as Duration from 'effect/Duration';
 import { assertPrincipal, type Principal } from '../principal.js';
 import type { NetworkTracer } from '../tracing/network-tracer.js';
@@ -10,19 +19,18 @@ import type { Envelope, RunMeta } from './envelope.js';
 import type { EventPlane, RunLimits } from './event-plane.js';
 import {
   acceptPublish,
+  assertOpen,
+  type BeginRun,
   claimRun,
-  completeRunOn,
-  inspectRun,
   internalsOf,
-  listenToRun,
-  setRunLimits,
   type TrackedRun,
-  trackRun,
 } from './plane-internals.js';
 import { type AwaitedEvents, type AwaitedResult, awaitedNames, awaitedResult } from './replies.js';
 import type { UnboundEvent } from './run-control.js';
 import { NoListenerError, RunEndedError, RunIdInUseError } from './run-errors.js';
 import {
+  DEFAULT_RUN_IDLE_TIMEOUT,
+  DEFAULT_RUN_MAX_DURATION,
   isReservedEventName,
   outcomeError,
   outcomeTraceStatus,
@@ -44,8 +52,15 @@ type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 type StartRequest = {
   /** Who starts the run, for messages: `app.start`. */
   readonly caller: string;
-  readonly event: UnboundEvent;
+  readonly event: Pick<UnboundEvent, 'name' | 'payload'>;
   readonly options: StartRunOptions | undefined;
+  /**
+   * The channel its event goes to. Without it that is the main one, on which an agent has to
+   * listen to it.
+   */
+  readonly to?: ConfiguredChannel;
+  /** Told when it begins and ends. Default: the app's. */
+  readonly tracer?: NetworkTracer;
   /** For a run begun in another one. */
   readonly begunBy?: {
     /** What its start event says of who emits it. */
@@ -62,23 +77,34 @@ export type CheckedRun = {
   readonly meta: RunMeta;
   /** The event it starts with, ready to be published. */
   readonly event: Envelope;
-  readonly publish: Effect.Effect<unknown, unknown>;
+  /** Publishes it; succeeds with whether it was taken. */
+  readonly publish: Effect.Effect<boolean, unknown>;
   readonly principal: Principal | undefined;
   readonly limits: RunLimitOptions;
   readonly timeouts: RunLimits;
   readonly until: AwaitedEvents | undefined;
   /** What cancels it, and with which reason. */
   readonly stops: ReadonlyArray<readonly [AbortSignal, 'client-abort' | 'parent-ended']>;
+  readonly tracer: NetworkTracer;
 };
 
 /** A run that has its id: from here on it ends, one way or the other. */
 export type ClaimedRun = {
   readonly meta: RunMeta;
+  /** The event it starts with. */
+  readonly event: Envelope;
   readonly run: TrackedRun;
   /** Publishes the start event, and takes the run through to its end, traced. */
   readonly carryOut: Effect.Effect<void>;
+  /** Succeeds once `carryOut` has come to its end. */
+  readonly carriedOut: Effect.Effect<void>;
   /** Resolves once the start event is stored, or the run was over before it could be. */
   readonly begun: () => Promise<unknown>;
+  /**
+   * Succeeds once the start event is delivered, with whether it was taken; with `false` when the run
+   * was over before.
+   */
+  readonly delivered: Effect.Effect<boolean, unknown>;
   readonly outcome: () => Promise<RunOutcome>;
   /** The event it was to run `until`, once that came. */
   readonly answer: () => Envelope | undefined;
@@ -86,16 +112,32 @@ export type ClaimedRun = {
   readonly follow: () => RunHandle;
 };
 
-/** Starts the runs of a plane: those of the app, and those its agents begin. */
+/**
+ * Starts the runs of a plane, all of them: those of the app, of requests, of events published from
+ * outside, and those its agents begin. Each is checked, claimed and carried out in the same way.
+ */
 export type RunStarter = {
   /** Throws for anything it cannot start a run with. */
   readonly check: (request: StartRequest) => CheckedRun;
-  /** Makes it a run, begun in another one with `child`. Throws `RunIdInUseError`. */
+  /**
+   * Makes it a run, begun in another one with `child`. Throws `RunIdInUseError`, and
+   * `NetworkStoppedError` on a plane that takes no new runs.
+   */
   readonly claim: (checked: CheckedRun, child?: ChildRun) => ClaimedRun;
+  /** Begins a run with an event from outside. */
+  readonly begin: BeginRun;
+  /** Of the runs that are started without their own. */
+  readonly timeouts: RunLimits;
   /** Runs `effect` until it is done or the agents of the plane are stopped. */
   readonly fork: (effect: Effect.Effect<void>) => void;
   /** Succeeds once nothing it was given to run is going on. */
   readonly awaitIdle: Effect.Effect<void>;
+};
+
+/** The timeouts of a run nobody gave any. */
+export const DEFAULT_TIMEOUTS: RunLimits = {
+  idleTimeout: DEFAULT_RUN_IDLE_TIMEOUT,
+  maxDuration: DEFAULT_RUN_MAX_DURATION,
 };
 
 /** `duration` in milliseconds; throws for what is none. */
@@ -147,7 +189,7 @@ function hasListener(network: AgentNetwork, main: ConfiguredChannel, event: stri
 }
 
 /** The starter of `plane`, for as long as the current scope lives. */
-export const createRunStarter = (options: {
+export const createRunStarter = (own: {
   readonly network: AgentNetwork;
   readonly plane: EventPlane;
   /** Of runs that are started without their own. */
@@ -155,7 +197,7 @@ export const createRunStarter = (options: {
   readonly tracer: NetworkTracer;
 }): Effect.Effect<RunStarter, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const { network, plane, timeouts, tracer } = options;
+    const { network, plane, timeouts } = own;
     const main = network.getMainChannel();
     const scope = yield* Effect.scope;
     const context = yield* Effect.context<never>();
@@ -163,7 +205,8 @@ export const createRunStarter = (options: {
     const runFork = Effect.runForkWith(context);
     const running = yield* FiberSet.make<void, never>();
 
-    const check = ({ caller, event, options = {}, begunBy }: StartRequest): CheckedRun => {
+    const check = (request: StartRequest): CheckedRun => {
+      const { caller, event, options = {}, begunBy, to } = request;
       const { principal, signal, until } = options;
       signal?.throwIfAborted();
       begunBy?.within?.throwIfAborted();
@@ -195,19 +238,23 @@ export const createRunStarter = (options: {
         if (Result.isFailure(accepted)) throw accepted.failure;
         start = accepted.success;
       }
-      if (!main || !channelAcceptsEvent(main, event.name)) {
+      const channel = to ?? main;
+      if (!channel || !channelAcceptsEvent(channel, event.name)) {
+        const [which, setup] =
+          channel === main
+            ? ['the main channel', 'mainChannel']
+            : [`channel "${channel?.name}"`, 'channel'];
         throw new Error(
-          `${caller}: the main channel does not accept ${JSON.stringify(event.name)} ` +
-            '(mainChannel.events([...]))',
+          `${caller}: ${which} does not accept ${JSON.stringify(event.name)} (${setup}.events([...]))`,
         );
       }
-      if (!hasListener(network, main, event.name)) throw new NoListenerError(event.name);
+      if (!to && !hasListener(network, channel, event.name)) throw new NoListenerError(event.name);
       return {
         meta,
         event: start,
         publish: begunBy
-          ? internalsOf(plane).publishFromRun([main], start, () => {})
-          : plane.publish(main.name, start),
+          ? internalsOf(plane).publishFromRun([channel], start, () => {})
+          : plane.publish(channel.name, start),
         principal,
         limits,
         timeouts: ownTimeouts,
@@ -216,33 +263,36 @@ export const createRunStarter = (options: {
           ...(signal ? [[signal, 'client-abort'] as const] : []),
           ...(begunBy?.within ? [[begunBy.within, 'parent-ended'] as const] : []),
         ],
+        tracer: request.tracer ?? own.tracer,
       };
     };
 
     const claim = (checked: CheckedRun, child?: ChildRun): ClaimedRun => {
-      const { meta, event, principal, until, stops } = checked;
+      const { meta, event, principal, limits, until, stops, tracer } = checked;
       const { runId } = meta;
       for (const [signal] of stops) signal.throwIfAborted();
-      if (network.getRunRegistry().has(runId) || inspectRun(plane, runId)) {
-        throw new RunIdInUseError(runId);
-      }
+      // While the network stops, the runs that go on may still begin others.
+      if (!child) assertOpen(plane);
+      if (network.getRunRegistry().isUsed(runId)) throw new RunIdInUseError(runId);
 
       // A run from here on. Claimed in the same tick as checked: no other call gets its id.
-      claimRun(plane, meta, principal, child);
-      setRunLimits(plane, runId, checked.limits);
       const startId = event.meta.eventId as string;
       const names = until && awaitedNames(until, 'until');
-      if (until && names) {
-        internalsOf(plane).expectEvents(until);
-        completeRunOn(plane, runId, { names, startId });
-      }
-      const run = trackRun(plane, meta);
+      if (until) internalsOf(plane).expectEvents(until);
+      const run = claimRun(plane, {
+        meta,
+        principal,
+        startId,
+        limits,
+        child,
+        until: names,
+      });
       let answer: Envelope | undefined;
       let hasBegun!: () => void;
       const stored = new Promise<void>((resolve) => {
         hasBegun = resolve;
       });
-      listenToRun(plane, runId, (envelope) => {
+      run.listen((envelope) => {
         if (envelope.meta.eventId === startId) hasBegun();
         else if (names?.has(envelope.name)) answer ??= envelope;
       });
@@ -263,15 +313,27 @@ export const createRunStarter = (options: {
         agentId: child.agentId,
         scope: child.scope,
       };
+      const delivered = Deferred.makeUnsafe<boolean, unknown>();
+      const carriedOut = Deferred.makeUnsafe<void>();
+      /** Publishes the start event; cut short when the plane's agents are stopped. */
+      const deliver = checked.publish.pipe(
+        Effect.onExit((exit) =>
+          Deferred.done(
+            delivered,
+            Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+              ? Exit.succeed(false)
+              : exit,
+          ),
+        ),
+      );
 
       const carryOut = Effect.gen(function* () {
         yield* Effect.forkChild(plane.superviseRun(meta, checked.timeouts));
         yield* Effect.promise(() => tracer.onRunStart(parent ? { ...meta, parent } : meta));
         // Cancelled before it began (a slow `onRunStart`): nothing may follow a run's end.
-        if (!run.outcome()) {
-          // On its own: a slow transport may take the event after the run is over.
-          yield* Effect.forkIn(checked.publish, scope);
-        }
+        if (run.outcome()) yield* Deferred.succeed(delivered, false);
+        // On its own: a slow transport may take the event after the run is over.
+        else yield* Effect.forkIn(deliver, scope);
         yield* run.awaitConcluded;
         const ended = run.outcome() as RunOutcome;
         for (const stopListening of listening) stopListening();
@@ -280,11 +342,12 @@ export const createRunStarter = (options: {
         );
         // A tree of runs is flushed as one, by its outermost.
         if (!parent) yield* Effect.promise(() => tracer.flush());
-      });
+      }).pipe(Effect.ensuring(Deferred.succeed(carriedOut, undefined)));
 
       const follow = (): RunHandle => {
         const { log } = recordRun(
           plane,
+          run,
           { ...meta, ...principalMeta(principal), ...(parent && { parentRunId: parent.runId }) },
           { children: true },
         );
@@ -311,21 +374,56 @@ export const createRunStarter = (options: {
 
       return {
         meta,
+        event,
         run,
         carryOut,
+        carriedOut: Deferred.await(carriedOut),
         begun: () => Promise.race([stored, outcome()]),
+        delivered: Deferred.await(delivered),
         outcome,
         answer: () => answer,
         follow,
       };
     };
 
+    const fork = (effect: Effect.Effect<void>): void => {
+      runFork(FiberSet.run(running, effect));
+    };
+
+    const begin: BeginRun = (event, publish, settings) =>
+      Effect.suspend(() => {
+        const { runId, contextId, principalId } = event.meta;
+        try {
+          const { carryOut, delivered } = claim({
+            meta: { runId, contextId },
+            event,
+            publish,
+            principal:
+              settings.principal ?? (principalId === undefined ? undefined : { id: principalId }),
+            limits: settings.limits ?? {},
+            timeouts: settings.timeouts ?? timeouts,
+            until: undefined,
+            stops: [],
+            tracer: settings.tracer ?? own.tracer,
+          });
+          fork(carryOut);
+          return Effect.orDie(delivered);
+        } catch (error) {
+          if (!(error instanceof RunIdInUseError)) throw error;
+          internalsOf(plane).logger.warn(`[m4trix] refused ${event.name}: ${error.message}`, {
+            event: event.name,
+            runId,
+          });
+          return Effect.succeed(false);
+        }
+      });
+
     return {
       check,
       claim,
-      fork: (effect) => {
-        runFork(FiberSet.run(running, effect));
-      },
+      begin,
+      timeouts,
+      fork,
       awaitIdle: FiberSet.awaitEmpty(running),
     };
   });

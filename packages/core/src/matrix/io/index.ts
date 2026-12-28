@@ -10,14 +10,14 @@ export {
   type FetchEndpointOptions,
   type FetchHandler,
 } from './adapters/fetch-endpoint.js';
+export { sseEventId } from './expose.js';
 export {
   ExposeAuthError,
   ExposeRunNotFoundError,
   type ExposeRunNotFoundErrorBody,
   ExposeValidationError,
   type ExposeValidationErrorBody,
-  sseEventId,
-} from './expose.js';
+} from './expose-errors.js';
 export { type FormatSSEOptions, formatSSE, SSE_HEARTBEAT, toSSEStream } from './protocols/sse.js';
 export {
   type BoundProxyPublisher,

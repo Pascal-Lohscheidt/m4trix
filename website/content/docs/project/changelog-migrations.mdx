@@ -338,9 +338,11 @@ The compiler does not find these. Go through the list once.
 
 ### Runs
 
-- **Runs have timeouts, also without HTTP.** `app.start` and `app.run` end a run after 60 seconds in which nothing happens, and after 10 minutes in all. Runs that you published to a plane had no limit. Set `idleTimeout` and `maxDuration` in `network.start()` or for one run; `Infinity` means none.
+- **Runs have timeouts, also without HTTP.** `app.start` and `app.run` end a run after 60 seconds in which nothing happens, and after 10 minutes in all. Set `idleTimeout` and `maxDuration` in `network.start()` or for one run; `Infinity` means none.
 - **A chain of agents may be 100 long,** not 25, before the run fails. For the old limit, set `maxDepth: 25` in the options of `AgentNetwork.setup`.
 - **`.concurrency(n)` counts over all requests** of the process. Before, each request had `n` of its own, so the same number now allows less. An agent that starts a run of its own network and waits for it should have no limit, or it can wait for itself.
+- **Runs that you publish to a plane have them too,** with the other limits of the network, and tracers see them begin and end.
+- **A run id is used once.** A request with the `runId` of another run gets a 409, whoever that belongs to. Before, it was a 403 for a run of somebody else.
 - **`m4trix:run.cancelled` has two more reasons:** `requested` for a stop button, and `shutdown` when the network stops.
 
 ### What you publish is checked
@@ -371,7 +373,7 @@ Events that 0.18 stored are read as before. But 0.18 cannot read the new ones: i
 ### If you still use Effect yourself
 
 - **`Effect.never` no longer keeps a process alive.** A worker that only waits needs something open: a server, the connection of its queue, or `NodeRuntime.runMain`.
-- **`plane.subscribe`** gives a `Queue.Dequeue` of Effect 4. `Queue.takeAll` waits for a first element; `Queue.clear` does not.
+- **`plane.subscribe`** gives a `Queue.Dequeue` of Effect 4. `Queue.takeAll` waits for a first element; `Queue.clear` does not. A full queue no longer holds up the runs: it gets no more events and fails with a `SlowReaderError`.
 - **Renamed:** `Effect.zipRight` → `andThen`, `either` → `result`, `catchAll` → `catch`, `fork` → `forkChild`, `forkDaemon` → `forkDetach`, `Scope.extend` → `Scope.provide`.
 
 ## 7. Check that nothing is left

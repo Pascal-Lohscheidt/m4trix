@@ -362,23 +362,6 @@ describe('cancel(runId)', () => {
       await streaming;
     });
 
-    test('runs of two principals under one id are told apart', async () => {
-      const { network, signals } = workingNetwork();
-      const api = network.expose(registerSSEStream({ triggerEvents: [start], auth: headerAuth }));
-      const [alice, bob] = [reader(), reader()];
-      // The later one must not hide the earlier one.
-      const first = api.createStream({ request: post('alice'), runId: 'r' }, alice.read);
-      await seenOne(alice);
-      const second = api.createStream({ request: post('bob'), runId: 'r' }, bob.read);
-      await seenOne(bob);
-
-      expect(await api.cancel('r', { principal: { id: 'alice' } })).toBe(true);
-      await first;
-      expect(signals.get('bob/r')?.aborted).toBe(false);
-      expect(await api.cancel('r', { principal: { id: 'bob' } })).toBe(true);
-      await second;
-    });
-
     test('a principal without an id is refused', async () => {
       const { network } = workingNetwork();
       const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
@@ -448,38 +431,6 @@ describe('cancel(runId)', () => {
       );
 
       expect(names(seen)).toEqual(['progress', RunLifecycleEvent.cancelled]);
-    });
-
-    test('stops a run two requests started together once, for both of them', async () => {
-      const { network } = workingNetwork();
-
-      const seen = await Effect.runPromise(
-        Effect.gen(function* () {
-          const app = yield* network.startScoped();
-          const api = app.expose(
-            registerSSEStream({
-              onRequest: ({ emitStartEvent }) =>
-                emitStartEvent({ runId: 'r', contextId: 'c', event: start.make({}) }),
-            }),
-          );
-          const readers = [reader(), reader()];
-          const streaming = readers.map((r) => api.createStream({ request: post() }, r.read));
-          // One invocation per start event; each stream carries the whole run.
-          yield* Effect.promise(() =>
-            vi.waitFor(() => {
-              for (const r of readers) expect(names(r.seen)).toContain('progress');
-            }),
-          );
-          expect(yield* Effect.promise(() => api.cancel('r'))).toBe(true);
-          yield* Effect.promise(() => Promise.all(streaming));
-          return readers.map((r) => names(r.seen));
-        }).pipe(Effect.scoped),
-      );
-
-      for (const events of seen) {
-        expect(events.filter((name) => name === RunLifecycleEvent.cancelled)).toHaveLength(1);
-        expect(events.at(-1)).toBe(RunLifecycleEvent.cancelled);
-      }
     });
   });
 

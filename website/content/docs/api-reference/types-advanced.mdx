@@ -73,8 +73,8 @@ The options `tracingLayer` and `consoleTracing` are something else: they are for
 
 | Member | |
 |--------|---|
-| `publish(channel, event)`, `publishToChannels(channels, event)` | Publish an event with its `meta`. `false` when nobody took it. Fail with a `PublishError`: one of the [errors of events](errors.md#events) |
-| `subscribe(channel, filter?)` | A queue with the events of the channel from now on. Read it: a full queue holds up the runs whose events it gets. `filter` keeps out what you do not need |
+| `publish(channel, event)`, `publishToChannels(channels, event)` | Publish an event with its `meta`. With the `runId` of no run yet, it begins one. `false` when nobody took it. Fail with a `PublishError`: one of the [errors of events](errors.md#events) |
+| `subscribe(channel, filter?)` | A queue with the events of the channel from now on. It holds up nobody: when 1000 events wait in it, it gets no more, and after those it fails with a `SlowReaderError`. `filter` keeps out what you do not need |
 | `publishAndAwait(channels, event, match, { timeout? })` | Publishes, and waits for the event that `match` returns `true` for. Fails with an [`AskTimeoutError`](errors.md#in-an-agent) after 30 seconds |
 | `history(scope)` | As [`app.history`](running-network.md#history-and-fold), with `{ runId, contextId, principalId? }` |
 | `getRunOutcome(runId)` | How a run ended. `undefined` while it goes on, and for runs from long ago |
@@ -83,7 +83,7 @@ The options `tracingLayer` and `consoleTracing` are something else: they are for
 | `superviseRun(meta, { idleTimeout, maxDuration })` | Watches the time limits of a run until it is over |
 | `shutdown` | Use [`app.stop()`](running-network.md#stop) instead |
 
-**A run that begins with `publish` has no time limits,** and tracers do not see it begin and end. `app.start` does both. If you need `publish` for it, add `superviseRun`.
+**A run that begins with `publish`** is like one that `app.start` began: it has the limits and timeouts of the app, tracers see it, and `app.stop()` ends it.
 
 ## Default values
 

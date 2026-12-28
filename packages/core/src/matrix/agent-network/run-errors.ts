@@ -17,13 +17,20 @@ export class NetworkStoppedError extends Error {
   }
 }
 
-/** A run was to start with the `runId` of one that goes on, or that just ended. */
+/** A run was to start with the `runId` of one that goes on, or that just ended, whoever's it is. */
 export class RunIdInUseError extends Error {
   readonly _tag = 'RunIdInUseError' as const;
+  /** What `FetchEndpoint` and `ExpressEndpoint` answer a request with that would start the run. */
+  readonly status = 409 as const;
 
   constructor(readonly runId: string) {
     super(`The run id ${JSON.stringify(runId)} is in use: every run needs its own`);
     this.name = 'RunIdInUseError';
+  }
+
+  /** The response body: `{ error: 'run_id_in_use' }`. */
+  toJSON(): { readonly error: 'run_id_in_use' } {
+    return { error: 'run_id_in_use' };
   }
 }
 

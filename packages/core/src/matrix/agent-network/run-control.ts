@@ -38,56 +38,55 @@ export type ActingPrincipal = {
 };
 
 /**
- * @internal Cancels the runs `runId` of `principal` (reason `requested`). Succeeds with `true` when
- * it ended one, `false` when none is going on here or it is somebody else's.
+ * @internal Cancels the run `runId` of `principal` (reason `requested`). Resolves `true` when it
+ * ended it, `false` when it is not going on here or somebody else's.
  */
-export async function cancelRunningRuns(
+export async function cancelRunningRun(
   network: AgentNetwork,
   runId: string,
   { principal }: ActingPrincipal = {},
 ): Promise<boolean> {
   if (principal !== undefined) assertPrincipal(principal, 'cancel');
-  const runs = network.getRunRegistry().find(runId, principal?.id);
-  const ended = await Promise.all(
-    runs.map(({ run }) => Effect.runPromise(run.cancel('requested'))),
-  );
-  return ended.includes(true);
+  const running = network.getRunRegistry().find(runId, principal?.id);
+  return running ? Effect.runPromise(running.run.cancel('requested')) : false;
+}
+
+/** @internal The run `runId` of `principalId` that is going on; with a `contextId`, only in that. */
+export function findRunning(
+  network: AgentNetwork,
+  { runId, contextId }: { readonly runId: string; readonly contextId: string | undefined },
+  principalId: string | undefined,
+): RunningRun | undefined {
+  const running = network.getRunRegistry().find(runId, principalId);
+  if (!running || running.run.outcome()) return undefined;
+  return contextId === undefined || running.meta.contextId === contextId ? running : undefined;
 }
 
 /**
- * @internal Publishes `event` to `channel` (without one, only to who waits for it) in each of
- * `runs`, with `meta` on top of the run's own. `accept` says what form its payload has (see
- * `acceptPublish`, `acceptWire`). Rejects, publishing nothing, for an event that is refused (see
- * `PublishError`). `false` when no run took it.
+ * @internal Publishes `event` to `channel` (without one, only to who waits for it) in the run, with
+ * `meta` on top of the run's own. `accept` says what form its payload has (see `acceptPublish`,
+ * `acceptWire`). Rejects, publishing nothing, for an event that is refused (see `PublishError`).
+ * `false` when the run did not take it.
  */
-export async function publishIntoRuns(
-  runs: readonly RunningRun[],
+export async function publishIntoRun(
+  { plane, meta: runMeta, principalId }: RunningRun,
   channel: ChannelName | undefined,
   event: Pick<Envelope, 'name' | 'payload'>,
   meta: Partial<EventMeta>,
   accept = acceptPublish,
 ): Promise<boolean> {
   if (isReservedEventName(event.name)) throw new ReservedEventNameError(event.name);
-  const events = runs.map(({ plane, meta: runMeta, principalId }) => {
-    const envelope: Envelope = {
-      name: event.name,
-      meta: { ...meta, ...runMeta, ...(principalId !== undefined && { principalId }) },
-      payload: event.payload,
-    };
-    const accepted = accept(plane, envelope);
-    if (Result.isFailure(accepted)) throw accepted.failure;
-    return { plane, accepted: accepted.success };
+  const accepted = accept(plane, {
+    name: event.name,
+    meta: { ...meta, ...runMeta, ...(principalId !== undefined && { principalId }) },
+    payload: event.payload,
   });
-  const published = await Promise.all(
-    events.map(({ plane, accepted }) =>
-      Effect.runPromise(
-        channel === undefined
-          ? plane.publishToChannels([], accepted)
-          : plane.publish(channel, accepted),
-      ),
-    ),
+  if (Result.isFailure(accepted)) throw accepted.failure;
+  return Effect.runPromise(
+    channel === undefined
+      ? plane.publishToChannels([], accepted.success)
+      : plane.publish(channel, accepted.success),
   );
-  return published.includes(true);
 }
 
 const stringOf = (value: unknown): string | undefined =>
@@ -105,13 +104,11 @@ export async function replyToRun(
   const contextId = stringOf(to.contextId);
   const correlationId = stringOf(to.correlationId);
   const causationId = stringOf(to.eventId);
-  const runs = network
-    .getRunRegistry()
-    .find(to.runId, principal?.id)
-    .filter((run) => contextId === undefined || run.meta.contextId === contextId);
+  const running = findRunning(network, { runId: to.runId, contextId }, principal?.id);
+  if (!running) return false;
   const main = network.getMainChannel();
-  return publishIntoRuns(
-    runs,
+  return publishIntoRun(
+    running,
     // The agent that asks gets its answer whether or not the main channel takes the event.
     main && channelAcceptsEvent(main, event.name) ? main.name : undefined,
     event,

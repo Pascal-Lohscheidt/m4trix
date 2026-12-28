@@ -12,9 +12,10 @@ import type { ChannelName, ConfiguredChannel } from './channel.js';
 import type { ChildRun } from './child-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { AcceptedPublish, EventPayloads } from './event-payloads.js';
-import type { EventPlane } from './event-plane.js';
+import type { EventPlane, RunLimits } from './event-plane.js';
 import type { EventTransport } from './event-transport.js';
 import type { AwaitedEvents } from './replies.js';
+import { NetworkStoppedError } from './run-errors.js';
 import type {
   RunCancelledPayload,
   RunLifecycleEnvelope,
@@ -22,7 +23,7 @@ import type {
   RunLimitOptions,
   RunOutcome,
 } from './run-lifecycle.js';
-import type { RunRecord, RunUntil } from './run-records.js';
+import type { RunRecord } from './run-records.js';
 import type { RunStreams } from './run-streams.js';
 
 /** What `startAgents` and agent invocations need from a plane beyond its public members. */
@@ -76,14 +77,19 @@ export type PlaneInternals = {
       scope: RunTraceScope;
     },
   ) => void;
-  /** Overrides the limits of one run; call before its first event is published. */
-  readonly setRunLimits: (runId: string, limits: RunLimitOptions) => void;
   /** See `claimRun`. */
-  readonly claimRun: (
-    meta: RunMeta,
-    principal: Principal | undefined,
-    child: ChildRun | undefined,
-  ) => boolean;
+  readonly claimRun: (claim: RunClaim) => TrackedRun;
+  /** See `publishOutside`. */
+  readonly publishOutside: (
+    channel: ChannelName,
+    accepted: Envelope,
+    settings: RunSettings,
+  ) => Effect.Effect<boolean>;
+  /**
+   * From now on an event from outside that names a run nobody has claimed begins it with `begin`;
+   * without one it is only published.
+   */
+  readonly beginRunsWith: (begin: BeginRun | undefined) => void;
   /** Carries the plane's channel events and replies (see `EventTransport`). */
   readonly transport: EventTransport;
   readonly stats: () => EventPlaneStats;
@@ -93,14 +99,8 @@ export type PlaneInternals = {
   readonly metric: NetworkMetricHandler | undefined;
   /** True for events of agents' transient event definitions (never stored). */
   readonly isTransient: (name: string) => boolean;
-  /** See `trackRun`. */
-  readonly trackRun: (meta: RunMeta) => TrackedRun;
   /** See `inspectRun`. */
   readonly runInfo: (runId: string) => RunInfo | undefined;
-  /** See `listenToRun`. */
-  readonly listen: (runId: string, listener: RunListener, options: ListenOptions) => () => void;
-  /** See `completeRunOn`. */
-  readonly completeOn: (runId: string, until: RunUntil) => void;
   /**
    * Called when the plane's agents stop: its runs go on nowhere any more. Their unstored emits
    * settle as not stored (their outboxes are gone), and they leave the network's registry.
@@ -108,6 +108,7 @@ export type PlaneInternals = {
   readonly releaseRuns: () => void;
   /** See `closeToNewRuns`. */
   readonly closeToNewRuns: () => void;
+  readonly isClosedToNewRuns: () => boolean;
   /** The streams that send the plane's events right now (see `runStreams`). */
   readonly runStreams: RunStreams;
   /** Folded state behind `ctx.folds`, shared by the plane's agents (see `FoldCacheOptions`). */
@@ -126,11 +127,40 @@ export type PlaneInternals = {
 /** @internal Is told about an event of a run, and the channels it was published to. */
 export type RunListener = (envelope: Envelope, channels: readonly ChannelName[]) => void;
 
-/** @internal Options of `listenToRun`. */
-export type ListenOptions = {
-  /** Also the events of the runs begun in it, and in those. */
-  readonly children?: boolean;
+/** @internal What makes an id a run's (see `claimRun`). */
+export type RunClaim = {
+  readonly meta: RunMeta;
+  /** The `eventId` of the event it begins with. */
+  readonly startId: string;
+  /** Whose run it is; anonymous without one. */
+  readonly principal: Principal | undefined;
+  /** Its limits, over those of the plane. */
+  readonly limits: RunLimitOptions;
+  /** The names of the events that complete it, as `endsOn` does; the one it begins with does not. */
+  readonly until?: ReadonlySet<string>;
+  /** For a run begun in another one. */
+  readonly child?: ChildRun;
 };
+
+/** @internal What a run has of its own, over what the app gives its runs. */
+export type RunSettings = {
+  /** The full principal; without it the run has the one its first event names. */
+  readonly principal?: Principal;
+  readonly limits?: RunLimitOptions;
+  readonly timeouts?: RunLimits;
+  /** Told when the run begins and ends. */
+  readonly tracer?: NetworkTracer;
+};
+
+/**
+ * @internal Begins a run with `event`, which `publish` publishes, and succeeds with whether it was
+ * taken, once it is delivered or the run is over.
+ */
+export type BeginRun = (
+  event: Envelope,
+  publish: Effect.Effect<boolean>,
+  settings: RunSettings,
+) => Effect.Effect<boolean>;
 
 /** @internal What a plane knows about a run (see `inspectRun`). */
 export type RunInfo = {
@@ -161,6 +191,14 @@ export type TrackedRun = {
    * when it had already ended.
    */
   readonly cancel: (reason: RunCancelledPayload['reason']) => Effect.Effect<boolean>;
+  /**
+   * Tells `listener` about every event of the run from now on, on any channel, up to its run-end
+   * event, with `children` also those of the runs begun in it, and in those: in the order they are
+   * published, a durable one as soon as it is stored. The listener is called in between, so it must
+   * be quick and must not throw. Fold checkpoints are the runtime's own and left out. Call what it
+   * returns to stop that before the run ends.
+   */
+  readonly listen: (listener: RunListener, options?: { readonly children: boolean }) => () => void;
 };
 
 const planeInternals = new WeakMap<EventPlane, PlaneInternals>();
@@ -238,52 +276,35 @@ export const acceptWire = (plane: EventPlane, envelope: Envelope): AcceptedPubli
 export const inspectRun = (plane: EventPlane, runId: string): RunInfo | undefined =>
   internalsOf(plane).runInfo(runId);
 
-/** @internal The run of `meta` on `plane`, to hold on to while it is streamed (or to cancel it). */
-export const trackRun = (plane: EventPlane, meta: RunMeta): TrackedRun =>
-  internalsOf(plane).trackRun(meta);
+/**
+ * @internal Makes `claim.meta` a run going on on `plane` (see `RunRegistry`), before its first event
+ * is published. Only the `RunStarter` does: it knows that the id is free, and sees the run through
+ * to its end.
+ */
+export const claimRun = (plane: EventPlane, claim: RunClaim): TrackedRun =>
+  internalsOf(plane).claimRun(claim);
 
 /**
- * @internal Overrides the limits of the run `runId` on `plane` (e.g. per exposed request). Call it
- * before the run's start event is published.
+ * @internal `plane.publish` of an event that is accepted (see `acceptPublish`). When it begins a run,
+ * that has `settings`.
  */
-export const setRunLimits = (plane: EventPlane, runId: string, limits: RunLimitOptions): void =>
-  internalsOf(plane).setRunLimits(runId, limits);
-
-/**
- * @internal Makes `principal` (or the anonymous namespace, without one) the owner of the run
- * `meta` on `plane`, before its first event is published; from then on it is a run going on (see
- * `RunRegistry`), and with `child` one begun in another run. Returns `false` when the run already
- * belongs to someone else: its events would be refused.
- */
-export const claimRun = (
+export const publishOutside = (
   plane: EventPlane,
-  meta: RunMeta,
-  principal: Principal | undefined,
-  child?: ChildRun,
-): boolean => internalsOf(plane).claimRun(meta, principal, child);
-
-/**
- * @internal Tells `listener` about every event of the run `runId` from now on, on any channel, up
- * to its run-end event: in the order they are published, a durable one as soon as it is stored.
- * The listener is called in between, so it must be quick and must not throw. Fold checkpoints are
- * the runtime's own and left out. Call what it returns to stop that before the run ends.
- */
-export const listenToRun = (
-  plane: EventPlane,
-  runId: string,
-  listener: RunListener,
-  options: ListenOptions = {},
-): (() => void) => internalsOf(plane).listen(runId, listener, options);
-
-/** @internal Lets the first of the events `until` complete the run `runId`, as `endsOn` does. */
-export const completeRunOn = (plane: EventPlane, runId: string, until: RunUntil): void =>
-  internalsOf(plane).completeOn(runId, until);
+  channel: ChannelName,
+  accepted: Envelope,
+  settings: RunSettings,
+): Effect.Effect<boolean> => internalsOf(plane).publishOutside(channel, accepted, settings);
 
 /**
  * @internal From now on `plane` refuses every event that would start a run on it; those going on
  * go on.
  */
 export const closeToNewRuns = (plane: EventPlane): void => internalsOf(plane).closeToNewRuns();
+
+/** @internal Throws `NetworkStoppedError` once `plane` was closed to new runs. */
+export const assertOpen = (plane: EventPlane): void => {
+  if (internalsOf(plane).isClosedToNewRuns()) throw new NetworkStoppedError();
+};
 
 /** @internal The streams that send events of `plane` to clients right now. */
 export const runStreams = (plane: EventPlane): RunStreams => internalsOf(plane).runStreams;

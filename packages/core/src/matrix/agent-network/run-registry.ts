@@ -1,6 +1,7 @@
 import type { RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import type { TrackedRun } from './plane-internals.js';
+import { ENDED_RUNS_REMEMBERED } from './run-records.js';
 
 /** A run going on in this process, and the plane it goes on. */
 export type RunningRun = {
@@ -16,43 +17,53 @@ export type RunningRun = {
 /**
  * The runs of one network going on in this process, on whichever of its planes (an app's, an
  * exposed request's). It is how a call that only knows a run id finds the run: a stop request, the
- * reply to an `ask`, an event published into a run.
+ * reply to an `ask`, an event published into a run, a client that comes back. And it knows which
+ * ids are taken.
  */
 export type RunRegistry = {
   /** Adds a run (its plane does, once it has an owner); call what it returns when the run is over. */
   readonly add: (run: RunningRun) => () => void;
   /**
-   * The runs `runId` of `principalId` that have not ended, oldest first. Usually one: a plane knows
-   * a run id once, but requests with a plane each may use the same one.
+   * The run `runId` of `principalId`, also when it is just ending (it has an outcome, but its
+   * run-end event is not stored yet).
    */
-  readonly find: (runId: string, principalId: string | undefined) => readonly RunningRun[];
-  /** The runs on `plane`, those just ending (their run-end event is not stored yet) included. */
+  readonly find: (runId: string, principalId: string | undefined) => RunningRun | undefined;
+  /** The runs on `plane`, those just ending included. */
   readonly on: (plane: EventPlane) => readonly RunningRun[];
-  /** True while a run `runId` goes on, whoever it belongs to. */
-  readonly has: (runId: string) => boolean;
+  /**
+   * True for the id of a run that goes on, or of one of those that ended last, whoever it belongs
+   * to: no other run gets it.
+   */
+  readonly isUsed: (runId: string) => boolean;
   /** How many runs are in it, those just ending included. */
   readonly size: () => number;
 };
 
 export function createRunRegistry(): RunRegistry {
-  const runs = new Map<string, Set<RunningRun>>();
-  const goingOn = (runId: string): RunningRun[] =>
-    [...(runs.get(runId) ?? [])].filter(({ run }) => !run.outcome());
+  const runs = new Map<string, RunningRun>();
+  const ended = new Set<string>();
   return {
     add: (running) => {
       const { runId } = running.meta;
-      const entry = { ...running };
-      const entries = runs.get(runId) ?? new Set();
-      runs.set(runId, entries.add(entry));
+      runs.set(runId, running);
       return () => {
-        entries.delete(entry);
-        if (entries.size === 0 && runs.get(runId) === entries) runs.delete(runId);
+        if (runs.get(runId) !== running) return;
+        runs.delete(runId);
+        ended.add(runId);
+        if (ended.size > ENDED_RUNS_REMEMBERED) {
+          for (const oldest of ended) {
+            ended.delete(oldest);
+            break;
+          }
+        }
       };
     },
-    find: (runId, principalId) => goingOn(runId).filter((run) => run.principalId === principalId),
-    on: (plane) =>
-      [...runs.values()].flatMap((entries) => [...entries]).filter((run) => run.plane === plane),
-    has: (runId) => goingOn(runId).length > 0,
-    size: () => [...runs.values()].reduce((n, entries) => n + entries.size, 0),
+    find: (runId, principalId) => {
+      const running = runs.get(runId);
+      return running?.principalId === principalId ? running : undefined;
+    },
+    on: (plane) => [...runs.values()].filter((run) => run.plane === plane),
+    isUsed: (runId) => runs.has(runId) || ended.has(runId),
+    size: () => runs.size,
   };
 }

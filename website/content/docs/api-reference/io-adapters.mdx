@@ -62,7 +62,7 @@ It gets `request` from `FetchEndpoint`, `req` and `res` from `ExpressEndpoint`, 
 | Option | Default | |
 |--------|---------|---|
 | `requestToContextId` | a new id | Which conversation a request belongs to |
-| `requestToRunId` | a new id | The id of the run, when the client chooses it. Every request needs its own: with the id of a run that is over, no run starts |
+| `requestToRunId` | a new id | The id of the run, when the client chooses it. Every request needs its own: with one that a run has or had, it gets a 409 |
 | `heartbeat` | `'15 seconds'` | How often a `: ping` is sent, so that proxies keep a silent stream open. `Infinity` turns it off |
 | `logger` | that of the network | Where a stream that breaks is logged |
 
@@ -74,7 +74,7 @@ The response has the headers `Content-Type: text/event-stream`, `Cache-Control: 
 
 - **Use `express.json()` before it.** It takes the payload from `req.body`.
 - **Unexpected errors go to `next`,** so your [error handler](../guides/express.md) sees them. The handler itself never rejects.
-- **A slow client** holds back its own stream, not the memory of the server.
+- **A slow client** holds back its own stream, and nobody else.
 
 ## Request validation
 
@@ -93,8 +93,8 @@ The payload is the [JSON form](#wire-format) of the event. Fields the schema doe
 |--------|------|------|
 | 400 | `{ "error": "invalid_request", "issues": [{ "path": "text", "message": "Missing key" }] }` | The payload does not match, or is not JSON |
 | 401, or what `auth` says | the `message`, as text | `auth` refused |
-| 403 | text | The run belongs to somebody else |
 | 404 | `{ "error": "run_not_found" }` | Nothing to [resume](#resuming-a-stream-last-event-id) or to [stop](#cancelhandler) |
+| 409 | `{ "error": "run_id_in_use" }` | A run with this `runId` goes on or has ended, whoever it belongs to |
 | 503 | `{ "error": "network_stopped" }` | After [`app.stop()`](running-network.md#stop) |
 
 Any other error goes to your server: the handler of `FetchEndpoint` rejects.
@@ -225,7 +225,7 @@ What `expose` returns goes into an endpoint, and has methods for your own server
 |--------|---|
 | `cancel(runId, { principal })` | As [`app.cancel`](running-network.md#cancel) |
 | `reply(to, event, { principal })` | As [`app.reply`](running-network.md#reply) |
-| `publish(event, { meta, principal, target })` | Puts an event into the run `meta.runId`. If it does not go on here, a handle of an app starts a run with it, but one [without time limits](types-advanced.md#the-event-plane): use `app.start` for that. `false` when nobody took it. `target` is `'main'`, or `'channel'` for the exposed one |
+| `publish(event, { meta, principal, target })` | Puts an event into the run `meta.runId`. If no run had this id yet, a handle of an app starts one with it, with the limits, timeouts and tracer of the handle. `false` when nobody took it. `target` is `'main'`, or `'channel'` for the exposed one |
 | `withMeta(meta, { principal })` | The same `publish(event, target?)`, with the meta filled in |
 | `authorize(request)` | Runs `auth`. Gives you the principal, or rejects with an `ExposeAuthError` |
 | `createStream(request, consumer)` | For [an endpoint of your own](#an-endpoint-of-your-own) |
@@ -257,7 +257,7 @@ The function gets:
 | Field | |
 |--------|---|
 | `options` | What you passed to `register`. `channel` can be left out when only one channel has the mark |
-| `subscribeOutbound(handler, signal?)` | Calls `handler` with each event of the channel, in its [JSON form](#wire-format) and one at a time. Ends when the app stops or `signal` aborts, and rejects when `handler` throws. Only on `app.expose` |
+| `subscribeOutbound(handler, signal?)` | Calls `handler` with each event of the channel, in its [JSON form](#wire-format) and one at a time. Ends when the app stops or `signal` aborts, and rejects when `handler` throws. It holds up no run: when 1000 events wait for it, it gets those and then rejects with a `SlowReaderError`. Only on `app.expose` |
 | `publishInbound(event, target?, { principal })` | Publishes an event that came in over your wire, as JSON. `target` is `'main'` or the name of a channel |
 | `publish`, `withMeta` | As [above](#the-handle), for events you made in code |
 | `createInteractiveStream(options)` | A whole handle, with the options of [`registerSSEStream`](#registerssestream-options). Return it, or spread it into your own |

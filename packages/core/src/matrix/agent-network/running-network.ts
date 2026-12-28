@@ -18,24 +18,18 @@ import type {
 import { assertPrincipal } from '../principal.js';
 import { guardNetworkTracer, tracerFailureLogger } from '../tracing/network-tracer.js';
 import type { AgentNetwork } from './agent-network.js';
-import { createEventPlane, type EventPlane, type RunLimits, startAgents } from './event-plane.js';
+import { createEventPlane, type EventPlane, startAgents } from './event-plane.js';
 import { type EventHistory, storeKeyOf } from './history.js';
-import { closeToNewRuns, internalsOf, runStreams } from './plane-internals.js';
+import { assertOpen, closeToNewRuns, internalsOf, runStreams } from './plane-internals.js';
 import type { AwaitedEvents, AwaitedResult } from './replies.js';
 import {
   type ActingPrincipal,
-  cancelRunningRuns,
+  cancelRunningRun,
   type ReplyTarget,
   replyToRun,
   type UnboundEvent,
 } from './run-control.js';
-import { NetworkStoppedError } from './run-errors.js';
-import {
-  DEFAULT_RUN_IDLE_TIMEOUT,
-  DEFAULT_RUN_MAX_DURATION,
-  pickRunLimits,
-  type RunLimitOptions,
-} from './run-lifecycle.js';
+import { pickRunLimits, type RunLimitOptions } from './run-lifecycle.js';
 import { foldReadReporter } from './run-metrics.js';
 import type {
   RunHandle,
@@ -46,6 +40,7 @@ import type {
 import {
   answerOf,
   type ClaimedRun,
+  DEFAULT_TIMEOUTS,
   millisOf,
   principalMeta,
   resolveTimeouts,
@@ -156,15 +151,6 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
   readonly plane: EventPlane;
 };
 
-/** What `expose()` needs of the app it exposes. */
-export type AppHost = {
-  readonly plane: EventPlane;
-  /** The app's timeouts, for the runs of requests. */
-  readonly timeouts: RunLimits;
-  /** Throws `NetworkStoppedError` once the app starts no new runs. */
-  readonly assertRunning: () => void;
-};
-
 /** How long `stop()` waits for traces and streams of runs that are over. */
 const STOP_GRACE = Duration.seconds(5);
 
@@ -180,11 +166,7 @@ export function startNetwork<TDeps extends LayerDef>(
   const layers = options?.layers as Record<string, unknown> | undefined;
   assertLayersProvided(network.getDependencyLayers(), layers);
   const limits = pickRunLimits(options, where);
-  const timeouts = resolveTimeouts(
-    options,
-    { idleTimeout: DEFAULT_RUN_IDLE_TIMEOUT, maxDuration: DEFAULT_RUN_MAX_DURATION },
-    where,
-  );
+  const timeouts = resolveTimeouts(options, DEFAULT_TIMEOUTS, where);
   const anyNetwork = network as unknown as AgentNetwork;
   const logger = network.getLogger();
   const networkTracer = guardNetworkTracer(network.getNetworkTracer(), tracerFailureLogger(logger));
@@ -211,11 +193,6 @@ export function startNetwork<TDeps extends LayerDef>(
     const runPromise = Effect.runPromiseWith(context);
     const runFork = Effect.runForkWith(context);
 
-    let stopped = false;
-    const assertRunning = (): void => {
-      if (stopped) throw new NetworkStoppedError();
-    };
-
     /** Starts a run with what `use` makes of it before anything happened in it. */
     const startRun = <A>(
       caller: string,
@@ -223,7 +200,8 @@ export function startNetwork<TDeps extends LayerDef>(
       runOptions: StartRunOptions | undefined,
       use: (claimed: ClaimedRun) => A,
     ): A => {
-      assertRunning();
+      // First of all: a stopped app checks nothing any more.
+      assertOpen(plane);
       const claimed = starter.claim(starter.check({ caller, event, options: runOptions }));
       const used = use(claimed);
       starter.fork(claimed.carryOut);
@@ -257,7 +235,6 @@ export function startNetwork<TDeps extends LayerDef>(
     let stopping: Promise<void> | undefined;
     const stop: RunningNetwork['stop'] = async ({ drain = 0 } = {}) => {
       const millis = millisOf(drain, 'app.stop: drain');
-      stopped = true;
       closeToNewRuns(plane);
       const timeUp = Deferred.succeed(drained, undefined);
       if (millis === 0) runFork(timeUp);
@@ -273,7 +250,6 @@ export function startNetwork<TDeps extends LayerDef>(
       if (principal !== undefined) assertPrincipal(principal, caller);
       return plane.history({ runId, contextId, ...principalMeta(principal) });
     };
-    const host: AppHost = { plane, timeouts, assertRunning };
 
     const app: RunningNetwork<TDeps> = {
       start: async (event, startOptions) => {
@@ -290,8 +266,9 @@ export function startNetwork<TDeps extends LayerDef>(
         return answerOf(claimed, runOptions.until, 'app.run');
       },
       reply: (to, event, replyOptions) => replyToRun(anyNetwork, to, event, replyOptions),
-      cancel: (runId, cancelOptions) => cancelRunningRuns(anyNetwork, runId, cancelOptions),
-      expose: (consumer: ProxyConsumer<TDeps>) => expose(network, consumer, host) as SseProxyHandle,
+      cancel: (runId, cancelOptions) => cancelRunningRun(anyNetwork, runId, cancelOptions),
+      expose: (consumer: ProxyConsumer<TDeps>) =>
+        expose(network, consumer, { plane, starter }) as SseProxyHandle,
       history: (scope: ConversationScope & { runId?: string }) => {
         const history = historyOf(scope, 'app.history');
         const { context: readContext, latest } = history;

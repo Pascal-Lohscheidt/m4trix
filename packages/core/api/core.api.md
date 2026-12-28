@@ -2009,8 +2009,8 @@ export type OnRequestContext<T = unknown> = {
     setRunId: (id: string) => void;
     setContextId: (id: string) => void;
     emitStartEvent: (opts: {
-        contextId: string;
-        runId: string;
+        contextId?: string;
+        runId?: string;
         event: UnboundEvent;
     }) => void;
     req: ExposeRequest;
@@ -2334,8 +2334,12 @@ export class RunIdInUseError extends Error {
     constructor(runId: string);
     // (undocumented)
     readonly runId: string;
+    readonly status: 409;
     // (undocumented)
     readonly _tag: "RunIdInUseError";
+    toJSON(): {
+        readonly error: 'run_id_in_use';
+    };
 }
 
 // @public

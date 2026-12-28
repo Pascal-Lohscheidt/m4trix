@@ -2,7 +2,7 @@ import { Effect } from 'effect';
 import type { EventMeta } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
-import { isTransientEvent, listenToRun, type RunListener, trackRun } from './plane-internals.js';
+import { isTransientEvent, type RunListener, type TrackedRun } from './plane-internals.js';
 import { isRunEndEnvelope, type RunOutcome, runEndEnvelope } from './run-lifecycle.js';
 
 /** How many transient events (token deltas, progress) a log holds; durable ones are all kept. */
@@ -126,13 +126,14 @@ export function createRunLog(runId: string, isTransient: (name: string) => boole
 }
 
 /**
- * Records a run that goes on on `plane` from now on, up to its run-end event: of its own events and,
+ * Records `run`, which goes on on `plane`, from now on, up to its run-end event: of its own events and,
  * with `children`, those of the runs begun in it, the ones `accepts` lets in (all without it).
  * `meta` is what its run-end event says of it when the store did not keep that in time. Call `stop`
  * when nobody reads the log any more.
  */
 export function recordRun(
   plane: EventPlane,
+  run: TrackedRun,
   meta: EventMeta,
   {
     children,
@@ -144,16 +145,13 @@ export function recordRun(
 ): { readonly log: RunLog; readonly stop: () => void } {
   const { runId } = meta;
   const log = createRunLog(runId, (name) => isTransientEvent(plane, name));
-  const stopListening = listenToRun(
-    plane,
-    runId,
+  const stopListening = run.listen(
     (envelope, channels) => {
       const isItsEnd = envelope.meta.runId === runId && isRunEndEnvelope(envelope);
       if (isItsEnd || !accepts || accepts(envelope, channels)) log.add(envelope);
     },
     { children },
   );
-  const run = trackRun(plane, meta);
   // Its run-end event is there by then, unless the store took too long to keep it.
   const ending = Effect.runFork(
     Effect.map(run.awaitConcluded, () =>

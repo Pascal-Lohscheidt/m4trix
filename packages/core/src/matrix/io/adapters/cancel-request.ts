@@ -1,11 +1,5 @@
-import {
-  ExposeRunNotFoundError,
-  ExposeValidationError,
-  extractPayload,
-  isJsonContentType,
-  parseJson,
-  queryParamOf,
-} from '../expose.js';
+import { ExposeRunNotFoundError, ExposeValidationError } from '../expose-errors.js';
+import { extractPayload, isJsonContentType, parseJson, queryParamOf } from '../request-payload.js';
 import type { ExposedAPI, ExposeRequest } from '../types.js';
 
 /** What a `cancelHandler()` needs of a handle (see `cancelCapable`). */

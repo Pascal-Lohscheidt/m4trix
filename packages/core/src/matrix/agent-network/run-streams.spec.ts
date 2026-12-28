@@ -1,5 +1,5 @@
 import { Effect } from 'effect';
-import { describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createRunStreams } from './run-streams.js';
 
 /** Whether `effect` succeeds right away. */
@@ -31,5 +31,54 @@ describe('the streams of a plane', () => {
     streams.finish();
     streams.finish();
     expect(await isDone(streams.finished)).toBe(true);
+  });
+
+  describe('awaitAbandoned', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Whether the run `r` counts as abandoned, once `streams` have waited `millis` for a stream. */
+    const watch = (streams: ReturnType<typeof createRunStreams>, millis: number) => {
+      const watched = { isAbandoned: false };
+      const fiber = Effect.runFork(
+        Effect.map(streams.awaitAbandoned('r', millis), () => {
+          watched.isAbandoned = true;
+        }),
+      );
+      return { watched, stop: () => fiber.interruptUnsafe() };
+    };
+
+    test('waits until the run had no stream for that long, all at once', async () => {
+      const streams = createRunStreams();
+      const { watched } = watch(streams, 100);
+      await vi.advanceTimersByTimeAsync(99);
+      const [close, closeOther] = [streams.open('r'), streams.open('r')];
+      await vi.advanceTimersByTimeAsync(1_000);
+      close();
+      await vi.advanceTimersByTimeAsync(1_000);
+      closeOther();
+      // The stream of another run, or of a channel, is none of its own.
+      streams.open('other');
+      streams.open();
+      await vi.advanceTimersByTimeAsync(99);
+      expect(watched.isAbandoned).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(watched.isAbandoned).toBe(true);
+    });
+
+    test('never ends for longer than a timer can wait, and leaves none when nobody waits', async () => {
+      const streams = createRunStreams();
+      const { watched, stop } = watch(streams, Number.POSITIVE_INFINITY);
+      await vi.advanceTimersByTimeAsync(2 ** 31);
+      expect(watched.isAbandoned).toBe(false);
+      expect(vi.getTimerCount()).toBe(1);
+      stop();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 });
