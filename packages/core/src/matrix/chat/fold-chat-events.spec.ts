@@ -143,14 +143,15 @@ describe('foldChatEvents', () => {
     });
   });
 
-  test('takes no more time for each event of a long chat than for one of a short one', () => {
-    const events = chatOf(8_000);
-    const times = [1, 2, 3].map(() => {
+  test('does not look at all messages for each event of a long chat', () => {
+    const events = chatOf(6_000);
+    const timeOf = (make: typeof oneByOne) => {
       const from = performance.now();
-      expect(foldChatEvents(events)).toHaveLength(16_000);
+      expect(make(events)).toHaveLength(12_000);
       return performance.now() - from;
-    });
-    // About 30 ms. One by one it is more than a second.
-    expect(Math.min(...times)).toBeLessThan(300);
+    };
+    // 30 times as fast on an idle machine. Side by side, so that a busy one slows down both.
+    const folded = Math.min(...[1, 2, 3].map(() => timeOf(foldChatEvents)));
+    expect(folded).toBeLessThan(timeOf(oneByOne) / 4);
   });
 });
