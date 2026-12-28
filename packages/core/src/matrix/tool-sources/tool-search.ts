@@ -4,7 +4,7 @@ import type { AnyToolDefinition } from '../tool.js';
 import { ToolDefinitionError } from '../tool-errors.js';
 import type { ToolJsonSchema } from '../tool-formatters.js';
 import type { ToolSource } from '../tool-source.js';
-import { toolOverTools, toolsOf } from './inner-tools.js';
+import { sourceOver, toolOverTools, toolsOf } from './inner-tools.js';
 
 /** How long the list of names in the description of `search_tools` may be. */
 const MAX_NAMES_CHARS = 2_000;
@@ -115,11 +115,11 @@ export function toolSearch(options: ToolSearchOptions): ToolSource {
       `toolSearch: limit must be a positive integer; got ${limit}`,
     );
   }
-  return async (ctx) => {
+  return sourceOver(options.tools, async (ctx) => {
     const tools = await toolsOf(options.tools, ctx);
     if (tools.length === 0) return [];
     return [searchTools(tools, limit), callTool(tools)];
-  };
+  });
 }
 
 const searchTools = (tools: ReadonlyArray<AnyToolDefinition>, limit: number): AnyToolDefinition =>

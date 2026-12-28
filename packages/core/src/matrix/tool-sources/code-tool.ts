@@ -3,7 +3,7 @@ import type { AnyToolDefinition } from '../tool.js';
 import { describeCause } from '../tool-errors.js';
 import type { ToolSource } from '../tool-source.js';
 import { abortable } from './abortable.js';
-import { toolOverTools, toolsOf } from './inner-tools.js';
+import { sourceOver, toolOverTools, toolsOf } from './inner-tools.js';
 import { signaturesOf } from './signatures.js';
 
 /** What the code may use from outside of its sandbox. */
@@ -78,7 +78,7 @@ cancelled. Count on nothing but JavaScript and \`tools\`: no imports, no network
  */
 export function codeTool(options: CodeToolOptions): ToolSource {
   const { run } = options;
-  return async (ctx) => {
+  return sourceOver(options.tools, async (ctx) => {
     const tools = await toolsOf(options.tools, ctx);
     if (tools.length === 0) return [];
     const tool = toolOverTools({
@@ -132,5 +132,5 @@ export function codeTool(options: CodeToolOptions): ToolSource {
       },
     });
     return [tool];
-  };
+  });
 }

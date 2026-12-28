@@ -2,6 +2,7 @@ import type { Schema as S } from 'effect';
 // A cycle (the builder makes agents), but only used when `Agent.of` is called.
 import { AgentBuilder } from './agent-builder.js';
 import { assertAgentName } from './agent-name.js';
+import type { AnyAgent } from './agent-network/agent-network.js';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
 import { type EventHistory, emptyEventHistory } from './agent-network/history.js';
 import type { AskFn, AskHandler } from './agent-network/replies.js';
@@ -280,6 +281,11 @@ export class Agent<
 
   getTools(): ReadonlyArray<TTools> {
     return this.#definition.tools;
+  }
+
+  /** The agents its tools bring (`ToolDefinition.agents`), for the network to register. */
+  getAgents(): ReadonlyArray<AnyAgent> {
+    return [...new Set(this.#definition.tools.flatMap((tool) => tool.agents ?? []))];
   }
 
   /**

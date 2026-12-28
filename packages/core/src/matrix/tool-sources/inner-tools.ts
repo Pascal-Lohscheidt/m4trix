@@ -37,6 +37,28 @@ export async function toolsOf(
   return tools;
 }
 
+const listed = new WeakMap<ToolSource, ReadonlyArray<AnyToolDefinition | ToolSource>>();
+
+/** `source`, which gets its tools out of `from`: `listedTools` finds them if that is a list. */
+export function sourceOver(
+  from: ToolSource | ReadonlyArray<AnyToolDefinition | ToolSource>,
+  source: ToolSource,
+): ToolSource {
+  if (typeof from !== 'function') listed.set(source, from);
+  return source;
+}
+
+/**
+ * The tools that are known before anybody asks: those in `items`, and in the lists of `toolSearch`
+ * and `codeTool` among them. What another source will return, nobody knows.
+ */
+export const listedTools = (
+  items: ReadonlyArray<AnyToolDefinition | ToolSource>,
+): ReadonlyArray<AnyToolDefinition> =>
+  items.flatMap((item) =>
+    typeof item === 'function' ? listedTools(listed.get(item) ?? []) : [item],
+  );
+
 /**
  * Runs one of the inner tools and gives its output as JSON. Rejects with an error whose message a
  * model can act on, and with the reason of the signal when the call is cancelled.
@@ -141,6 +163,7 @@ export function toolOverTools(options: {
     dependencyLayers: byName(tools.flatMap((tool) => tool.dependencyLayers)),
     emitEvents: byName(tools.flatMap((tool) => tool.emitEvents)),
     replyEvents: tools.flatMap((tool) => tool.replyEvents ?? []),
+    agents: [...new Set(tools.flatMap((tool) => tool.agents ?? []))],
     bind: (bindOptions: ToolBindOptions<never>) => {
       const all = tools.map((tool) => (tool as unknown as typeof definition).bind(bindOptions));
       const bound = new Map(all.map((tool) => [tool.schema.name, tool as BoundTool]));

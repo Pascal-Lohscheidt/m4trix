@@ -1,6 +1,7 @@
 import { Result, Schema as S, SchemaGetter } from 'effect';
 import * as Duration from 'effect/Duration';
 import type { EmitPayload, EmitsOptions } from './agent-builder.js';
+import type { AnyAgent } from './agent-network/agent-network.js';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
 import type { AskFn, AskHandler } from './agent-network/replies.js';
 import type { RunFn, RunHandler, StartFn, StartHandler } from './agent-network/run-options.js';
@@ -290,6 +291,11 @@ export type ToolDefinition<
   readonly emitEvents: ReadonlyArray<TEmits>;
   /** Names of the `emitEvents` declared with `{ reply: true }` (see `EmitsOptions.reply`). */
   readonly replyEvents?: ReadonlyArray<string>;
+  /**
+   * Agents that the tool runs with its `emits`. A network that gets an agent with this tool registers
+   * them too, so nobody has to do it by hand. See `subAgentTool`.
+   */
+  readonly agents?: ReadonlyArray<AnyAgent>;
   /** Provider-neutral JSON Schema of the tool (name, description, input parameters). */
   toJsonSchema(): ToolJsonSchema;
   bind(options: ToolBindOptions<LayersFromDeps<TDeps>, TEmits>): BoundTool<TInput, TOutput>;
@@ -564,7 +570,7 @@ export class AgentToolCollection<
     );
     const definitions = [...this.#definitions, ...added.flat()];
     const names = new Set<string>();
-    for (const { schema, dependencyLayers, emitEvents } of definitions) {
+    for (const { schema, dependencyLayers, emitEvents, agents = [] } of definitions) {
       const { name } = schema;
       const refuse = (reason: string) => new ToolDefinitionError(name, reason);
       if (names.has(name)) {
@@ -578,6 +584,14 @@ export class AgentToolCollection<
         );
       }
       const event = emits && emitEvents.find((emitted) => !emits.includes(emitted.name));
+      const agent = event && agents.find((one) => one.getListensTo?.().includes(event.name));
+      if (agent) {
+        throw refuse(
+          `Tool "${name}" brings the agent "${agent.getId()}", which this network does not know. ` +
+            'Put it into the .tools() of the agent, or into a list of tools (not a function) for ' +
+            'toolSearch, codeTool or LoopAgent',
+        );
+      }
       if (event) {
         throw refuse(`Tool "${name}" emits "${event.name}": declare it on the agent with .emits()`);
       }

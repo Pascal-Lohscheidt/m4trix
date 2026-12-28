@@ -23,6 +23,7 @@ export type ActingPrincipal = {
 export class Agent<TParams = unknown, TTriggerEvent = never, TEmitEvent = never, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
     // @internal
     static create<TParams, TTriggerEvent, TEmitEvent, TDeps extends DependencyLayerDef<string, unknown, S.Constraint>, TTools extends AnyToolDefinition, TFolds extends AnyContextFold>(definition: AgentDefinition<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>): Agent<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>;
+    getAgents(): ReadonlyArray<AnyAgent>;
     getConcurrency(): number;
     // (undocumented)
     getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
@@ -149,6 +150,8 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     getTracingLayer(): Layer.Layer<never> | undefined;
     getTransport(): EventTransport | undefined;
     getWiringOptions(): NetworkWiringOptions;
+    // @internal
+    registerAgentsOfTools(): void;
     // (undocumented)
     static setup(callback: (ctx: AgentNetworkSetupContext) => void, options?: AgentNetworkSetupOptions): AgentNetwork<never>;
     start(...input: StartArgs<TDeps>): Promise<RunningNetwork<TDeps>>;
@@ -214,7 +217,7 @@ export type AgentNetworkSetupContext = {
     createChannel: (name: string) => ConfiguredChannel;
     proxy: typeof Proxy_2;
     registerAgent: <TAgent extends AgentOrBuilder>(agent: TAgent & ParamsProvided<TAgent>) => AgentBinding;
-    endsOn: <E extends EventDef$5>(event: E, when?: (envelope: EventEnvelope<E>) => boolean) => void;
+    endsOn: <E extends EventDef$4>(event: E, when?: (envelope: EventEnvelope<E>) => boolean) => void;
 };
 
 // @public (undocumented)
@@ -338,13 +341,14 @@ export type AnthropicTool = {
 
 // @public
 export interface AnyAgent {
+    getAgents?(): ReadonlyArray<AnyAgent>;
     getConcurrency?(): number;
     getDependencyLayers?(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
-    getEmits?(): ReadonlyArray<EventDef$5>;
+    getEmits?(): ReadonlyArray<EventDef$4>;
     getFolds?(): ReadonlyArray<AnyContextFold>;
     getId(): string;
     getListensTo?(): readonly string[];
-    getListensToEvents?(): ReadonlyArray<EventDef$5>;
+    getListensToEvents?(): ReadonlyArray<EventDef$4>;
     getParallel?(): number;
     getReplyEvents?(): readonly string[];
     getTransientEvents?(): readonly string[];
@@ -508,10 +512,10 @@ export type AuthResult = {
 };
 
 // @public
-export type AwaitedEvents = EventDef$7 | ReadonlyArray<EventDef$7>;
+export type AwaitedEvents = EventDef$6 | ReadonlyArray<EventDef$6>;
 
 // @public
-export type AwaitedResult<TAwaited extends AwaitedEvents> = TAwaited extends ReadonlyArray<infer E extends EventDef$7> ? EventEnvelope<E> : TAwaited extends AgentNetworkEventDef<string, infer PS> ? S.Schema.Type<PS> : never;
+export type AwaitedResult<TAwaited extends AwaitedEvents> = TAwaited extends ReadonlyArray<infer E extends EventDef$6> ? EventEnvelope<E> : TAwaited extends AgentNetworkEventDef<string, infer PS> ? S.Schema.Type<PS> : never;
 
 // @public (undocumented)
 export type BoundProxyPublisher = {
@@ -753,9 +757,9 @@ export type CompleteOptions = {
 // @public
 export class ConfiguredChannel {
     constructor(name: ChannelName);
-    events(events: ReadonlyArray<EventDef$6>): this;
+    events(events: ReadonlyArray<EventDef$7>): this;
     // (undocumented)
-    getEvents(): ReadonlyArray<EventDef$6>;
+    getEvents(): ReadonlyArray<EventDef$7>;
     // (undocumented)
     getProxies(): ReadonlyArray<ProxyDef>;
     // (undocumented)
@@ -2276,7 +2280,7 @@ export type RunHandle = {
     outcome(): Promise<RunOutcome>;
     cancel(): Promise<boolean>;
     events(options?: RunEventsOptions): AsyncIterable<Envelope>;
-    events<const E extends EventDef$4>(only: ReadonlyArray<E>, options?: RunEventsOptions): AsyncIterable<EventEnvelope<E>>;
+    events<const E extends EventDef$5>(only: ReadonlyArray<E>, options?: RunEventsOptions): AsyncIterable<EventEnvelope<E>>;
 };
 
 // @public
@@ -2798,6 +2802,7 @@ export type ToolDefinition<TInput = unknown, TOutput = unknown, TDeps extends De
     readonly dependencyLayers: ReadonlyArray<TDeps>;
     readonly emitEvents: ReadonlyArray<TEmits>;
     readonly replyEvents?: ReadonlyArray<string>;
+    readonly agents?: ReadonlyArray<AnyAgent>;
     toJsonSchema(): ToolJsonSchema;
     bind(options: ToolBindOptions<LayersFromDeps<TDeps>, TEmits>): BoundTool<TInput, TOutput>;
 };
