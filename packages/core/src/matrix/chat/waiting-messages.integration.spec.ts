@@ -1,6 +1,7 @@
 // @vitest-environment node
 /** A chat in which messages wait for their turn: what the server says of it, and what pages show. */
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { ScriptedTurn } from '../../testing/scripted-model.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
@@ -11,7 +12,7 @@ import { ApprovalDecided, AssistantMessage } from './events.js';
 import { type FollowedEvent, followRun } from './follow-run.js';
 import { approvalDecided, type ChatStartEvent, userMessage } from './page-events.js';
 import type { StoredChat } from './stored-chat.js';
-import { gate, supportChat } from './support-chat.spec-helper.js';
+import { gate, refunds, supportChat } from './support-chat.spec-helper.js';
 import { lines, testPages } from './test-page.spec-helper.js';
 
 /** What the user said last. */
@@ -311,9 +312,9 @@ describe('createChat, with messages that wait', () => {
   const open = testPages(afterEach);
 
   /** Two pages of a chat, both loaded before the first one has sent something. */
-  const twoPages = async () => {
+  const twoPages = async (options?: ChatEndpointOptions) => {
     const { script, answer } = answersOnCue();
-    const server = await open(script);
+    const server = await open(script, options);
     const [one, two] = [server.openPage(), server.openPage()];
     await Promise.all([one.untilStatus('ready'), two.untilStatus('ready')]);
     await one.chat.send('First');
@@ -324,18 +325,124 @@ describe('createChat, with messages that wait', () => {
   const waits = ({ messages }: { messages: ReadonlyArray<ChatMessage> }) =>
     inShort(messages).join().includes('(waits)');
 
-  test('shows that a message waits for the run of another page, and then its answer', async () => {
-    const { two, answer, shown } = await twoPages();
+  test('shows that a message waits for the run of another page, then its answer, then all', async () => {
+    const { two, answer, shown, openPage } = await twoPages();
     // The server has it, so the text field of the page is free again.
     await two.chat.send('Second');
-    await two.until(waits);
+    const [waiting] = (await two.until(waits)).messages;
     expect(shown(two)).toEqual(['user: Second (waits)']);
     expect(two.chat.getSnapshot().status).toBe('running');
     answer('First');
     await two.untilSays('re: Second');
     expect(shown(two)).toEqual(['user: Second', 'assistant: re: Second']);
     answer('Second');
-    await two.untilStatus('ready');
+    const { messages } = await two.untilStatus('ready');
+    expect(shown(two)).toEqual([
+      'user: First',
+      'assistant: re: First',
+      'user: Second',
+      'assistant: re: Second',
+    ]);
+    // A page may use the id as a key: it is the same while the message waits, and after a reload.
+    expect(messages[2]?.id).toBe(waiting?.id);
+    expect((await openPage().untilStatus('ready')).messages).toEqual(messages);
+  });
+
+  /** `two` was loaded when a refund awaited its approval. The page of `one` has given it. */
+  const refundOfAnotherPage = async (last: ScriptedTurn) => {
+    const { opened, open: goOn } = gate();
+    const { openPage } = await open([
+      { toolCalls: [refunds(10)] },
+      { text: 'Refunded.', waitFor: opened },
+      last,
+    ]);
+    const one = openPage();
+    await one.untilStatus('ready');
+    await one.chat.send('My money back');
+    await one.untilStatus('awaiting-approval');
+    const two = openPage();
+    const { messages } = await two.untilStatus('awaiting-approval');
+    const call = messages[1]?.parts.find((part) => part.type === 'tool-call');
+    await one.chat.decide(call?.toolCallId ?? '', true);
+    await one.untilSays('Refunded.');
+    await two.chat.send('Never mind');
+    await two.until(waits);
+    goOn();
+    return { two, openPage };
+  };
+
+  test('shows what the run before its message did, once that is answered', async () => {
+    const { two } = await refundOfAnotherPage('Too late.');
+    const { messages } = await two.untilStatus('ready');
+    expect(inShort(messages)).toEqual([
+      'user: My money back',
+      'assistant: [done] Refunded.',
+      'user: Never mind',
+      'assistant: Too late.',
+    ]);
+  });
+
+  test('shows it as well when its own run fails, and says why that did', async () => {
+    const { two, openPage } = await refundOfAnotherPage({ error: new Error('boom') });
+    const { messages, error } = await two.untilStatus('failed');
+    expect(error).toMatchObject({ kind: 'failed', failure: { kind: 'agent-error' } });
+    expect(inShort(messages).slice(0, 3)).toEqual([
+      'user: My money back',
+      'assistant: [done] Refunded.',
+      'user: Never mind',
+    ]);
+    expect((await openPage().untilStatus('ready')).messages).toEqual(messages);
+  });
+
+  test('an answer that is interrupted is no error, and the page goes on with the chat', async () => {
+    const { one, two, answer, openPage } = await twoPages({ whenBusy: 'interrupt' });
+    const three = openPage();
+    await three.untilStatus('running');
+    await two.chat.send('Second');
+    for (const page of [one, three]) await page.untilSays('Second');
+    answer('Second');
+    for (const page of [one, two, three]) {
+      const { messages } = await page.untilStatus('ready');
+      expect(inShort(messages)).toEqual([
+        'user: First',
+        'assistant: re: First (cancelled)',
+        'user: Second',
+        'assistant: re: Second',
+      ]);
+      expect(page.history.map(({ status }) => status)).not.toContain('failed');
+      expect(page.history.some(({ error }) => error)).toBe(false);
+    }
+  });
+
+  test('says so when a message was interrupted before its turn: it is not in the chat', async () => {
+    const { one, two, answer, openPage, line } = await twoPages({
+      whenBusy: ({ payload }) =>
+        (payload as { text: string }).text === 'Third' ? 'interrupt' : 'queue',
+    });
+    await two.chat.send('Second');
+    await two.until(waits);
+    const three = openPage();
+    await three.until(waits);
+    const third = await line.fetch('/api/chat?chat=42&run=third', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(userMessage('Third')),
+    });
+    await third.body?.cancel();
+    const { error, messages } = await two.untilStatus('failed');
+    expect(error).toMatchObject({ kind: 'failed', message: 'The run was cancelled: interrupted' });
+    expect(inShort(messages)).toEqual([]);
+    answer('Third');
+    for (const page of [one, three]) {
+      await page.untilSays('Third');
+      expect(inShort((await page.untilStatus('ready')).messages)).toEqual([
+        'user: First',
+        'assistant: re: First (cancelled)',
+        'user: Third',
+        'assistant: re: Third',
+      ]);
+      expect(page.history.some(({ error }) => error)).toBe(false);
+    }
   });
 
   test('a page that is loaded now shows all of it, from one run to the next', async () => {
@@ -382,11 +489,15 @@ describe('createChat, with messages that wait', () => {
     await two.chat.send('Second');
     await two.until(waits);
     await two.chat.stop();
-    await two.untilStatus('ready');
-    expect(shown(two)).toEqual([]);
+    // What it waited for goes on, and now the page shows that.
+    await two.untilSays('First');
+    expect(shown(two)).toEqual(['user: First']);
+    expect(two.chat.getSnapshot().status).toBe('running');
     answer('First');
-    await one.untilStatus('ready');
-    expect(shown(one)).toEqual(['user: First', 'assistant: re: First']);
+    for (const page of [one, two]) {
+      await page.untilStatus('ready');
+      expect(shown(page)).toEqual(['user: First', 'assistant: re: First']);
+    }
     expect(model.requests).toHaveLength(1);
     await vi.waitFor(async () => {
       expect(await network.getRunPlaces().inspect()).toEqual({ open: 0, inLine: 0 });

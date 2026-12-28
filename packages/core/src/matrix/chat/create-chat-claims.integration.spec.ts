@@ -116,25 +116,43 @@ describe('a message that the server has', () => {
       history.length = 0;
       const sent = outcomeOf(chat.send('Hi'));
       await pass(2 * SECOND);
-      expect(sent.outcome).toBe('done');
+      expect(sent.outcome).toBe('open');
       expect(chat.getSnapshot().status).toBe('running');
       await pass(10 * SECOND);
+      expect(sent.outcome).toBe('done');
       expect(chat.getSnapshot().status).toBe('ready');
       expect(lines()).toEqual(['user: Hi', 'assistant: Hello.']);
       for (const { messages } of history) expect(messages[0]?.role).toBe('user');
       expect(line.starts()).toHaveLength(1);
     });
 
-    test('it says so when it never does', async () => {
+    test('it says so when it never does, and gives it back', async () => {
       const { chat, line } = await openPage([]);
       line.next('POST', inUse);
-      chat.send('Hi');
+      const sent = outcomeOf(chat.send('Hi'));
       await pass(2 * MINUTE);
       expect(chat.getSnapshot()).toMatchObject({
         messages: [],
         status: 'failed',
         error: { kind: 'disconnected', message: expect.stringContaining('the chat does not') },
       });
+      expect(sent).toEqual({ outcome: 'failed', error: chat.getSnapshot().error });
+    });
+
+    test('and also when its run was over before it had its turn, and another one goes on', async () => {
+      const { chat, line, server, lines } = await openPage([never]);
+      const other = server.openPage();
+      await settle();
+      await other.chat.send('First');
+      await settle();
+      // Nobody has read its stream for so long that the server gave up on it.
+      line.next('POST', inUse);
+      const sent = outcomeOf(chat.send('Hi'));
+      await pass(2 * MINUTE);
+      expect(sent).toMatchObject({ outcome: 'failed', error: { kind: 'disconnected' } });
+      expect(chat.getSnapshot()).toMatchObject({ status: 'running', error: sent.error });
+      expect(lines()).toEqual(['user: First']);
+      await other.chat.stop();
     });
   });
 });
@@ -578,13 +596,28 @@ describe('files', () => {
   });
 });
 
+test('an error goes when the page finds that the chat goes on', async () => {
+  const { chat, line } = await openPage([{ error: new Error('boom') }]);
+  await chat.send('Hi');
+  await settle();
+  const { status, messages } = chat.getSnapshot();
+  expect(status).toBe('failed');
+  // A run that has done nothing yet that a page shows, such as one with a decision.
+  line.next('GET', answers(200, { messages, lastEventId: '42/other/1' }));
+  line.next('POST', noAnswer);
+  focus();
+  await settle();
+  expect(chat.getSnapshot()).toEqual({ messages, status: 'running' });
+});
+
 test('an answer that is cut after its headers does not lose the message', async () => {
   const { chat, line, lines, history } = await openPage(['Hello.']);
   line.next('POST', cutAfter(0));
   line.next('GET', silentAfter(0));
   history.length = 0;
-  await chat.send('Hi');
+  const sent = outcomeOf(chat.send('Hi'));
   await pass(2 * MINUTE);
+  expect(sent.outcome).toBe('done');
   expect(lines()).toEqual(['user: Hi', 'assistant: Hello.']);
   for (const { messages } of history) expect(messages[0]?.role).toBe('user');
 });

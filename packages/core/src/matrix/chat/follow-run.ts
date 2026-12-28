@@ -1,5 +1,6 @@
 import { ChatError } from './chat-error.js';
 import { type ChatRequestOptions, parseJson, patience, piecesOf, request } from './chat-request.js';
+import { RunEndName } from './event-names.js';
 import { isRunEnd, type RunEndEvent } from './page-events.js';
 import { type SseFrame, sseParser } from './sse-parser.js';
 
@@ -173,7 +174,7 @@ export const isTheEnd = (event: FollowedEvent): event is FollowedEvent & RunEndE
 /** The server could not say how the run goes on. That ends its answer, but maybe not the run. */
 export const isCutOff = (event: FollowedEvent): boolean =>
   isTheEnd(event) &&
-  event.name === 'm4trix:run.failed' &&
+  event.name === RunEndName.failed &&
   ['run-unavailable', 'stream-error'].includes(event.payload.error.kind);
 
 /** The frames of an answer, as many at a time as came. */

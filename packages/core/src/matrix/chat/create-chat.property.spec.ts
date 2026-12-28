@@ -7,8 +7,8 @@
  * Whatever happened, a page claims nothing that is not so (`check`), and in the end all pages show
  * what the server has. Fixed seeds of a fixed generator, and a clock that the test moves.
  *
- * What one page sends while the run of another one goes on waits for its turn. Stopped before that,
- * or left by its page for too long, it is gone from the chat.
+ * What one page sends while the run of another one goes on waits for its turn, or interrupts it.
+ * Stopped or interrupted before its turn, or left by its page for too long, it is gone from the chat.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { ScriptedTurn } from '../../testing/scripted-model.js';
@@ -50,6 +50,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const sleep = (millis: number) => new Promise<void>((resolve) => setTimeout(resolve, millis));
@@ -158,6 +159,9 @@ function watchedPage({ line, openPage, isGone }: Server, problems: string[], nam
           found(`"${text}" (${outcome}) is not there, ${status}`);
       }
       if (status === 'failed' && !error) found('failed without an error');
+      if (error?.message.includes('interrupted') && !texts().some(isGone)) {
+        found('an answer that made way for another message is an error');
+      }
       if (error && status !== 'failed') {
         // Of what the user did since: a stop that did not work, one of several decisions.
         const isOwn = asked.some((it) => it.error === error && it.count === known);
@@ -232,6 +236,8 @@ async function randomPages(seed: number) {
   const pick = <T>(items: ReadonlyArray<T>): T => items[Math.floor(random() * items.length)] as T;
   // Of its own, so that the script does not depend on when the model is asked.
   const chance = generator(seed + 1_000);
+  // How long a page waits before it tries again has some chance in it, too.
+  vi.spyOn(Math, 'random').mockImplementation(generator(seed + 2_000));
   let calls = 0;
   const answer = (): ScriptedTurn => {
     const dice = chance();
@@ -243,7 +249,7 @@ async function randomPages(seed: number) {
     const toolCalls = Array.from({ length: chance() < 0.5 ? 1 : 2 }, () => refunds(++calls));
     return { text, toolCalls };
   };
-  const opened = await open(answer);
+  const opened = await open(answer, { whenBusy: seed % 3 === 0 ? 'interrupt' : 'queue' });
   const places = placesOf(opened);
   const isGone = (text: string) => {
     const all = places.get(text) ?? [];

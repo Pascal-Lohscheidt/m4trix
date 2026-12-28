@@ -2,7 +2,10 @@
 export type ChatMessage = ChatUserMessage | ChatAssistantMessage;
 
 export type ChatUserMessage = {
-  /** The id of its event, so it is the same after a reload: use it as a key. */
+  /**
+   * The id of its event, so it is the same after a reload: use it as a key. One that was just sent
+   * has another id until the server has it.
+   */
   readonly id: string;
   readonly role: 'user';
   /** The run that it started. */
@@ -13,7 +16,7 @@ export type ChatUserMessage = {
   /**
    * Its run waits until those before it are over (see `whenBusy`), so the agent has not read it.
    * Such messages are at the end of the chat, in the order in which they will be read. One that is
-   * stopped before its turn is gone from the chat.
+   * stopped or interrupted before its turn is gone from the chat.
    */
   readonly isWaiting?: true;
 };
@@ -39,7 +42,9 @@ export type ChatAssistantMessage = {
    * - `failed`: its run failed. Why is in the run's `m4trix:run.failed`, for those who follow it.
    * - `cancelled`: its run was cancelled, e.g. with a stop button. What the model had said by then
    *   is there; if it was in the middle of an answer, `stopped` is `cancelled` too.
-   * - `interrupted`: the user wrote before it had ended.
+   * - `interrupted`: the user wrote again before it had ended: instead of deciding a call, or after
+   *   the process had ended with it. One that a message stops (`whenBusy: 'interrupt'`) is
+   *   `cancelled`.
    */
   readonly status:
     | 'running'

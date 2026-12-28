@@ -196,6 +196,7 @@ In many chats a new message means "no, not that". Then let it stop the turn:
 <Snippet file="guides/loop-agent/interrupt.ts" region="route" title="app/api/chat/route.ts" />
 
 - **What was said so far stays,** as [after a stop](#when-the-user-stops-a-turn), and the model reads it before the new message. The new turn begins when the old one is over: at once, or after a few seconds when an agent of yours needs that long to stop.
+- **A page that shows the old turn** goes on with the new one, and `chat.error` stays empty.
 - **Only a message should do that.** Two [decisions](#ask-before-a-tool-runs) often come one right after the other. If the second one stopped the first, the first could be lost.
 
 All about it is in [When the conversation is busy](../api-reference/running-network.md#when-the-conversation-is-busy).

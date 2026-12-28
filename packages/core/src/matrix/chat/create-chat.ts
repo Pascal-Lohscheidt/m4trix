@@ -10,7 +10,7 @@ import {
   request,
   textOf,
 } from './chat-request.js';
-import { ChatEventName, RunEndName } from './event-names.js';
+import { ChatEventName, RUN_QUEUED, RunEndName } from './event-names.js';
 import { type FollowRunOptions, follow, isCutOff, isTheEnd } from './follow-run.js';
 import {
   approvalDecided,
@@ -43,7 +43,8 @@ export type ChatSnapshot = {
   readonly status: ChatStatus;
   /**
    * What went wrong with the chat, or with what was sent or stopped last. It goes when something is
-   * sent, stopped or loaded. With the status `running` it is about a `stop()` or a decision.
+   * sent, stopped or loaded. With the status `running` it is about a `stop()`, a decision or a
+   * message that did not work, while another run goes on.
    */
   readonly error?: ChatError;
 };
@@ -208,8 +209,9 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
 
   /** What the user sent, and of which nobody knows yet what comes of it. */
   const pending = (): ReadonlyArray<Sending> => sendings.filter(({ state }) => state !== 'arrived');
+  const isSending = (): boolean => pending().length > 0;
 
-  const isRunning = (): boolean => followed !== undefined || pending().length > 0;
+  const isRunning = (): boolean => followed !== undefined || isSending();
 
   const statusWith = (shown: ReadonlyArray<ChatMessage>): ChatStatus => {
     if (session && isRunning()) return 'running';
@@ -239,7 +241,7 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     isBehind = true;
     isLoading = false;
     // It says nothing about a message that is on its way.
-    if (pending().length === 0) error = reason;
+    if (!isSending()) error = reason;
   };
 
   const settle = (sending: Sending): void => {
@@ -264,7 +266,6 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
   const arrive = (sending: Sending): void => {
     clearTimeout(sending.timer);
     sending.state = 'arrived';
-    sending.resolve();
     followed = sending.runId;
     ring();
   };
@@ -293,6 +294,7 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
         const meta = { runId, contextId, eventId };
         messages = applyChatEvent(messages, { ...sending.event, meta });
         settle(sending);
+        sending.resolve();
         // What the user has sent is on its way also when the page is left, but only up to here.
         answering = sending.line;
         if (!session || isLoading) answering.abort();
@@ -301,6 +303,8 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
         ? // Nobody knows how the run ended: that takes back what was being written, no more.
           applyChatEvent(messages, { name: RunEndName.completed })
         : events.reduce(applyChatEvent, messages);
+      // What the run before it does is not among its events.
+      if (events.some(({ name }) => name === RUN_QUEUED)) isBehind = true;
       settleKnown();
       end = events.find(isTheEnd);
       if (!end) update();
@@ -308,11 +312,23 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     if (!end || how.signal.aborted) return;
     over.add(runId);
     ring();
-    const failure = failureOf(end);
+    const reason = end.name === RunEndName.cancelled ? end.payload.reason : undefined;
+    // Nor is what the run does that it had to make way for.
+    if (reason === 'interrupted') isBehind = true;
+    /** What was sent is not in the chat: its run ended before it had its turn. */
+    const isGone = sending !== undefined && !isIn(messages, sending);
+    // Somebody who stopped it knows. After an interruption the chat goes on.
+    const isKnown = reason === 'requested' || (reason === 'interrupted' && !isGone);
+    const failure = isKnown ? undefined : failureOf(end);
     // How it ended says nothing about a message that is on its way.
-    if (pending().length === 0) error = failure;
+    if (!isSending()) error = failure;
     // The run is over, but the turn may not be: the run of another tab may go on with it.
-    if (!failure && (isBehind || turnOf(messages) === 'running')) await load({ isQuiet: true });
+    const goesOn = !failure && turnOf(messages) === 'running';
+    // Whoever has to send something again is told that first.
+    if (!goesOn && (!isBehind || isSending() || (failure && isGone))) return;
+    await load({ isQuiet: true });
+    // Nothing else has happened since.
+    if (failure && followed === runId && !isSending()) error = failure;
   };
 
   /**
@@ -350,14 +366,14 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     const before = applyChatEvent(messages, { name: RunEndName.completed });
     messages =
       chat.messages && asLoaded(chat.messages) !== asLoaded(before) ? chat.messages : before;
-    if (isBehind || (isQuiet && messages !== before)) error = undefined;
+    const { lastEventId } = chat;
+    const runId = lastEventId === undefined ? undefined : partsOf(lastEventId)[1];
+    const isGoingOn = runId !== undefined && !(isQuiet && over.has(runId));
+    if (isBehind || (isQuiet && (isGoingOn || messages !== before))) error = undefined;
     isBehind = false;
     isLoading = false;
     settleKnown();
 
-    const { lastEventId } = chat;
-    const runId = lastEventId === undefined ? undefined : partsOf(lastEventId)[1];
-    const isGoingOn = runId !== undefined && !(isQuiet && over.has(runId));
     for (const sending of sendings) {
       // Nothing goes on any more that the user has stopped, and the chat does not have it.
       if (sending.state === 'lost') giveBack(sending, STOPPED());
@@ -393,10 +409,10 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
       }
       if (sending.state !== 'posted') return;
       if (lost.code === 'run_id_in_use') {
-        // It was only the answer that got lost.
+        // It was only the answer that got lost. If its run is gone since, the user has it back.
         arrive(sending);
         update();
-        return load();
+        return load().finally(sending.resolve);
       }
     } while (
       lost.kind === 'disconnected' &&
@@ -671,8 +687,15 @@ const newId = (): string =>
 const withRun = (url: string, runId: string): string =>
   `${url}${url.includes('?') ? '&' : '?'}run=${encodeURIComponent(runId)}`;
 
-/** What a position says: `<contextId>/<runId>/<eventId>`. */
-const partsOf = (lastEventId: string): string[] => lastEventId.split('/').map(decodeURIComponent);
+/**
+ * What a position says: `<contextId>/<runId>/<eventId>`. With a `~` before the last one it is the
+ * place before that event.
+ */
+const partsOf = (lastEventId: string): string[] =>
+  lastEventId
+    .replace(/\/~([^/]*)$/, '/$1')
+    .split('/')
+    .map(decodeURIComponent);
 
 const isEqual = (one: unknown, other: unknown): boolean =>
   JSON.stringify(one) === JSON.stringify(other);
@@ -688,13 +711,13 @@ function turnOf(messages: ReadonlyArray<ChatMessage>): string {
   return message.role === 'user' ? 'running' : message.status;
 }
 
-/** Why the run has no answer. Somebody who stopped it knows. */
+/** Why the run has no answer. */
 function failureOf(end: RunEndEvent): ChatError | undefined {
-  if (end.name === 'm4trix:run.failed') {
+  if (end.name === RunEndName.failed) {
     const { error: failure } = end.payload;
     return new ChatError('failed', `The run failed: ${failure.message}`, { failure });
   }
-  return end.name === 'm4trix:run.cancelled' && end.payload.reason !== 'requested'
+  return end.name === RunEndName.cancelled
     ? new ChatError('failed', `The run was cancelled: ${end.payload.reason}`)
     : undefined;
 }

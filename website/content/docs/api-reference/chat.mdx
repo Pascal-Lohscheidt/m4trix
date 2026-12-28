@@ -93,7 +93,7 @@ It makes no request before the first `subscribe` or `send`, so you can create it
 
 - **What is written during a reload or a lost connection** is not shown until the step of the model is done. Then the whole text comes.
 - **A run of another tab** is shown when the user comes back to the page, not while it goes on in the background.
-- **When two tabs send at the same moment,** one message waits until the other one is answered. Meanwhile it has `isWaiting: true` in `messages`, and `stop()` takes it back. The page it was written on shows the other message and its answer when the user comes back to it.
+- **When two tabs send at the same moment,** one message waits until the other one is answered. Meanwhile it has `isWaiting: true` in `messages`, and `stop()` takes it back. The page it was written on shows the other message and its answer once its own is answered or taken back.
 - **A chat is loaded as a whole.** There are no pages of older messages.
 - **What sub-agents do** (`children: true`) is shown live only.
 - **The browser has to read responses as a stream.** The `fetch` of React Native cannot: pass one that can as `fetch`.
