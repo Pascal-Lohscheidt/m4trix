@@ -3,7 +3,7 @@
 A chat in the terminal, built from the parts of `@m4trix/core`: you define the events and the
 agents, and bring your own agent loop, here the one of LangChain. The assistant searches the web,
 reads and writes files, remembers things, asks before it runs a shell command, and hands bigger
-tasks to a second agent in the background.
+tasks to sub-agents, several at once if it likes.
 
 For a chat in the browser with the ready-made `LoopAgent`, see [`core-example`](../core-example).
 
@@ -24,7 +24,8 @@ pnpm --filter assistant-app dev
 | `OPENAI_MODEL`   | Which model of OpenAI. Default: `gpt-5.4`           |
 | `TAVILY_API_KEY` | Needed to search the web, with <https://tavily.com> |
 
-Try `Run ls -la`, or `Let a sub-agent write a poem into poem.txt`. `/new` starts a new conversation,
+Try `Run ls -la`, or `Let a sub-agent write a poem into poem.txt`. What a sub-agent does is shown
+with its name in front: `sub-agent › writeTextFile`. `/new` starts a new conversation,
 `/exit` quits. `Ctrl+C` stops the answer that is being written, and quits at the prompt.
 
 Everything the assistant does happens in the directory `agent-tmp` of this example: its files, its
@@ -41,7 +42,7 @@ The CLI starts a server as a process of its own and talks to it over tRPC:
 ```
 src/cli.ts ── starts ──> src/server-entry.ts
 src/cli-chat.ts ── chat.send ──> src/server/router.ts ──> app.start(Prompt)
-                <── events ────                       <── run.events([...])
+                <── events ────                       <── run.events([...], { children: true })
                 ── chat.resolveCommandApproval ──>        app.reply(request.meta, …)
 ```
 
@@ -49,7 +50,7 @@ src/cli-chat.ts ── chat.send ──> src/server/router.ts ──> app.start(
 | -------------------------------- | ------------------------------------------------------------------ |
 | `src/network/events.ts`          | **Start here.** Everything the agents say to each other and to you |
 | `src/network/assistant-agent.ts` | The assistant                                                      |
-| `src/network/sub-agent.ts`       | The agent in the background                                        |
+| `src/network/sub-agent.ts`       | The sub-agent                                                      |
 | `src/network/network.ts`         | Puts the agents together. `startAssistant` starts them             |
 | `src/network/tools/`             | The tools                                                          |
 | `src/network/dependency-layers/` | What the tools need: files, memory, web search                     |
@@ -65,7 +66,12 @@ src/cli-chat.ts ── chat.send ──> src/server/router.ts ──> app.start(
   `await ask(CommandApprovalRequested.make(…), CommandApprovalResolved)` and waits. The request
   reaches the CLI like every other event, and the CLI sends your answer back with the `meta` of the
   request, so that `app.reply` finds the call that waits for it.
-- **The sub-agent.** `spawnSubAgent` uses the same `ask`. Here another agent answers.
+- **The sub-agents.** `spawnSubAgent` begins a run of its own for each task:
+  `await run(SubAgentTaskRequested.make(…), { until: SubAgentTaskCompleted, maxDuration: '1 minute' })`.
+  A sub-agent knows only its task, not your conversation, and the conversation holds only what it
+  answered. When it fails or takes longer than a minute, the tool call fails, the assistant reads
+  why, and the turn goes on. `children: true` is what brings the events of these runs to the CLI,
+  which knows them by their `meta.parentRunId`.
 - **What was said** is not kept in a list: the fold `Conversation` puts it together from the stored
   events. The store is in memory, so conversations are gone when you quit.
 

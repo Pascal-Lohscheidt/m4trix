@@ -21,20 +21,16 @@ export const ToolFinished = AgentNetworkEvent.of(
   S.Struct({ toolCallId: S.String, toolName: S.String, error: S.optional(S.String) }),
 );
 
-/** Asks the background sub-agent to do something. */
+/** Asks the background sub-agent to do something. It starts a run of its own. */
 export const SubAgentTaskRequested = AgentNetworkEvent.of(
   'sub-agent-task-requested',
   S.Struct({ prompt: S.String }),
 );
 
+/** What the sub-agent found out or did. It ends that run. */
 export const SubAgentTaskCompleted = AgentNetworkEvent.of(
   'sub-agent-task-completed',
   S.Struct({ result: S.String }),
-);
-
-export const SubAgentTaskFailed = AgentNetworkEvent.of(
-  'sub-agent-task-failed',
-  S.Struct({ error: S.String }),
 );
 
 /** Asks the user whether a shell command may run. */

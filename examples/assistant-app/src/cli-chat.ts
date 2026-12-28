@@ -106,8 +106,8 @@ function renderToolEvent(
   state: RenderState,
 ): void {
   const { toolCallId } = payload;
-  const toolName =
-    meta.agent === 'sub-agent' ? `sub-agent › ${payload.toolName}` : payload.toolName;
+  // Of a run that was begun in this turn, and those are the runs of the sub-agents.
+  const toolName = meta.parentRunId ? `sub-agent › ${payload.toolName}` : payload.toolName;
 
   ensureAssistantBlock(state);
   endAnswer(state);

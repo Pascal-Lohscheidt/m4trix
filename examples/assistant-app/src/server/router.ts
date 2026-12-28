@@ -28,7 +28,9 @@ export const appRouter = t.router({
           contextId: input.contextId,
           signal,
         });
-        yield* run.events([ReplyDelta, ToolStarted, ToolFinished, CommandApprovalRequested]);
+        yield* run.events([ReplyDelta, ToolStarted, ToolFinished, CommandApprovalRequested], {
+          children: true, // what the sub-agents do, too
+        });
 
         const outcome = await run.outcome();
         if (outcome.status === 'failed') throw new Error(outcome.payload.error.message);
