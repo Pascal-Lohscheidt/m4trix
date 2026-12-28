@@ -18,6 +18,8 @@ import { createPostgresStore } from '../agent-network/stores/postgres-store.js';
 import { serveStore } from '../agent-network/stores/remote-store.spec-helper.js';
 import { applyChatEvent } from '../chat/apply-chat-event.js';
 import type { ChatMessage, ChatToolPart } from '../chat/chat-message.js';
+import { createChat } from '../chat/create-chat.js';
+import { TaskFinished } from '../chat/events.js';
 import { ChatEventName, RUN_QUEUED, RUN_RECOVERED } from '../chat/event-names.js';
 import {
   type FollowedEvent,
@@ -45,7 +47,8 @@ const points = [
   'the last answer is on its way',
   'the turn is over, but nobody has heard of it',
 ] as const;
-type Point = (typeof points)[number];
+const inBackground = 'a task in the background is at work';
+type Point = (typeof points)[number] | typeof inBackground;
 
 /** A book shop, on a port of its own. `store`: the code that connects it to the store. */
 const shop = (store: string, standsStillAt: Point | undefined) => `
@@ -134,6 +137,12 @@ const shop = (store: string, standsStillAt: Point | undefined) => `
     model: speaking(() => 'A good one.', 'the run of a sub-agent is open'),
   });
 
+  const search = subAgentTool('search', {
+    description: 'Searches the shelves',
+    model: speaking(() => 'On shelf 7.', '${inBackground}'),
+    background: true,
+  });
+
   const refund = Tool.of({ name: 'refund', description: 'Gives money back' })
     .input(S.Struct({ amount: S.Number }))
     .needsApproval()
@@ -151,6 +160,12 @@ const shop = (store: string, standsStillAt: Point | undefined) => `
   ];
   let isDone = false;
   const answers = ({ messages }) => {
+    const said = JSON.stringify(messages);
+    if (said.includes('Search')) {
+      if (said.includes('On shelf 7.')) return 'It is on shelf 7.';
+      if (messages.length > 1) return 'I have somebody look.';
+      return { toolCalls: [{ toolName: 'search', input: { task: 'Dune' } }] };
+    }
     const [toolName, input] = calls[messages.filter(({ role }) => role === 'tool').length] ?? [];
     isDone = !toolName;
     if (isDone) return { text: ['That is ', 'all.'] };
@@ -161,7 +176,7 @@ const shop = (store: string, standsStillAt: Point | undefined) => `
   const clerk = LoopAgent.of('clerk', {
     model: speaking(answers, 'the model has been asked', () =>
       isDone ? 'the last answer is on its way' : 'the model is speaking'),
-    tools: [lookUp, pay, reader, refund],
+    tools: [lookUp, pay, reader, search, refund],
   });
 
   const network = AgentNetwork.setup(({ mainChannel, proxy, registerAgent, endsOn }) => {
@@ -302,7 +317,11 @@ describe.each(kinds)('a turn whose server is killed, with a store %s', (_, open)
     shared = await open();
   }, 60_000);
   afterAll(() => shared.close());
-  afterEach(killScripts);
+  const closing: Array<() => void> = [];
+  afterEach(() => {
+    for (const close of closing.splice(0)) close();
+    killScripts();
+  });
 
   /** A chat with one server after the other: each stands still at the next of `points`, and dies. */
   const openChat = (points: readonly Point[] = []) => {
@@ -328,6 +347,15 @@ describe.each(kinds)('a turn whose server is killed, with a store %s', (_, open)
       if (script.child.exitCode !== null) throw new Error(`It ended by itself: ${script.output()}`);
       return fetch(`http://127.0.0.1:${port}${url}`, init);
     };
+
+    // Another window, which shows whatever goes on in the chat.
+    const window = createChat({ url: path, follow: true, fetch: request as typeof fetch });
+    const errors = new Set<string | undefined>();
+    const look = (): void => {
+      const { error } = window.getSnapshot();
+      errors.add(error?.failure?.kind ?? error?.message);
+    };
+    closing.push(window.subscribe(look));
 
     const seen: FollowedEvent[] = [];
     let page: ReadonlyArray<ChatMessage> = [];
@@ -365,6 +393,9 @@ describe.each(kinds)('a turn whose server is killed, with a store %s', (_, open)
       },
       /** What the page shows, from the events that it was told of. */
       page: () => page,
+      window: () => window.getSnapshot(),
+      /** What it said of runs that did not end well: `undefined` most of the time. */
+      errors: () => [...errors],
       toldOf: () => seen.filter(isStored).map(({ lastEventId }) => lastEventId),
       /** What another page shows, which is opened now. */
       reload: async (): Promise<unknown> => (await (await request(path)).json()).messages,
@@ -386,6 +417,9 @@ describe.each(kinds)('a turn whose server is killed, with a store %s', (_, open)
     expect(log.filter((event) => !isTakeOver(event)).map(lineOf)).toEqual(wholeLog(refund));
     expect(chat.toldOf()).toEqual(log.map(({ meta }) => sseEventId(meta)));
     expect(await chat.reload()).toEqual(chat.page());
+    await expect.poll(chat.window, patient).toEqual({ messages: chat.page(), status: 'ready' });
+    // It says so when the next server takes its time, and shows the turn again when that has it.
+    expect([undefined, 'run-unavailable']).toEqual(expect.arrayContaining(chat.errors()));
     expect(chat.page()).toMatchObject([{ role: 'user' }, { role: 'assistant', status: 'done' }]);
     const state = refund === UNKNOWN ? 'failed' : 'done';
     expect(refundOf(chat)).toMatchObject({ state, approved: true, output: refund });
@@ -430,6 +464,25 @@ describe.each(kinds)('a turn whose server is killed, with a store %s', (_, open)
 
     expect(await expectWhole(chat, UNKNOWN)).toBeGreaterThanOrEqual(points.length - allSaid.length);
   }, 180_000);
+
+  it('goes on with a task in the background, and a window hears what came of it', async () => {
+    const chat = openChat([inBackground]);
+    await Promise.all([chat.send(userMessage('Search Dune')), chat.allDead]);
+    // The agent may be told in a run that nobody has asked for.
+    const lastPart = () => chat.window().messages.at(-1)?.parts.at(-1);
+    await expect.poll(lastPart, patient).toMatchObject({ text: 'It is on shelf 7.' });
+    await expect.poll(chat.window, patient).toMatchObject({ status: 'ready' });
+    expect(chat.window()).toEqual({ messages: await chat.reload(), status: 'ready' });
+    expect(chat.window().messages[1]?.parts[0]).toMatchObject({
+      toolName: 'search',
+      background: 'done',
+      output: 'On shelf 7.',
+    });
+    const names = (await chat.log()).map(({ name }) => name);
+    for (const name of ['m4trix:child.started', TaskFinished.name]) {
+      expect(names.filter((it) => it === name)).toHaveLength(1);
+    }
+  }, 90_000);
 
   it('hears a decision when the one that asked is gone, and the first one counts', async () => {
     const chat = openChat();
