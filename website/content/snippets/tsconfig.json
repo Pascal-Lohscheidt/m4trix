@@ -23,9 +23,11 @@
         "../../../packages/core/node_modules/@modelcontextprotocol/client"
       ],
       "ai": ["../../../packages/core/node_modules/ai"],
+      "cloudflare:workers": ["./cloudflare-workers.ts"],
       "effect": ["../../../packages/core/node_modules/effect/dist/index"],
       "effect/*": ["../../../packages/core/node_modules/effect/dist/*"],
-      "express": ["./express.ts"]
+      "express": ["./express.ts"],
+      "postgres": ["../../../packages/core/node_modules/postgres"]
     }
   },
   "include": ["**/*.ts", "**/*.tsx", "**/*.mts"]

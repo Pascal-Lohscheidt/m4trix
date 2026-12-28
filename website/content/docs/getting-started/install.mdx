@@ -32,7 +32,7 @@ npm install ai @ai-sdk/anthropic
 | | Version and settings |
 | --- | --- |
 | Node.js | 20 or newer. A CommonJS project (`require`) needs 20.19 or 22.12: Effect 4 has ES modules only |
-| Other runtimes | Bun, Deno, Cloudflare Workers, Vercel Edge: core uses nothing of Node ([Deployment](../guides/deployment.md#edge--serverless)) |
+| Other runtimes | Bun, Deno, Vercel Edge, Cloudflare Workers: core uses nothing of Node ([Deployment](../guides/deployment.md#edge--serverless)). On Cloudflare a chat needs a [Durable Object](../guides/deployment.md#cloudflare-workers) |
 | TypeScript | 5.7 or newer, with the [settings below](#typescript-settings) |
 | Effect | 4.2.2 or newer. Coming from `effect@3`? See the [migration guide](../project/changelog-migrations.md) |
 

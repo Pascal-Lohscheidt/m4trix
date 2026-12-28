@@ -51,7 +51,7 @@ A serverless platform may freeze a function once it has nothing to answer, and m
 - **After a reload in the middle, and for the stop button,** the request has to reach the same function. When it reaches another one, `createChat` says that it did not work. The user can write again.
 - **Set a `store`,** or the next function does not know the chat. Keep `maxDuration` below the limit of the platform.
 
-If your chat cannot live with that, run it on a server of its own.
+If your chat cannot live with that, run it on a server of its own. On Cloudflare, a [Durable Object](#cloudflare-workers) does the same.
 
 ## Scaling out
 
@@ -97,11 +97,33 @@ A run that sleeps and goes on after a restart does not exist.
 
 `@m4trix/core` needs Node.js 20 or later, or a runtime with web APIs: `ReadableStream`, `AbortSignal`, `Request`, `Response`, `crypto.randomUUID`. It imports nothing of Node.js. `FetchEndpoint` makes a function from `Request` to `Response`, which most of these platforms take as it is.
 
-- **Use `network.expose`,** not `network.start`. Agents then start with the request and end with it. `chatEndpoint` needs an app that goes on: see [Hosts for a chat](#hosts-for-a-chat).
+- **Use `network.expose`,** not `network.start`. Agents then start with the request and end with it. `chatEndpoint` needs an app that goes on: see [Hosts for a chat](#hosts-for-a-chat), and for Cloudflare [below](#cloudflare-workers).
 - **Set a `store`.** The next request may reach another process.
 - **Keep `maxDuration` below the limit of your platform.** Otherwise the platform cuts the response off, and the client gets no event that says why.
 - **A reconnect** gets the rest of a run live only when it reaches the same process.
 - **A stream of a [whole conversation](streaming.md#one-stream-for-a-whole-chat)** shows live only what happens in the same process. Run it on a server of your own.
+
+### Cloudflare Workers
+
+Cloudflare ties all work to the request that began it. So a Worker alone can stream a run to the client that started it, with `network.expose`, and no more than that. When this client leaves, the run stops in the middle, and nothing says so in its history. No other request can follow the run or stop it.
+
+For a chat, and for all that people come back to, use a [Durable Object](https://developers.cloudflare.com/durable-objects/). All requests of one chat go to the same object, which goes on between them:
+
+<Snippet file="guides/deployment/worker.ts" region="chat" title="worker.ts" />
+
+```jsonc title="wrangler.jsonc"
+{
+  "name": "support",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": { "bindings": [{ "name": "CHATS", "class_name": "Chat" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Chat"] }]
+}
+```
+
+- **It needs a `store`.** Cloudflare removes an object from memory soon after its last request, and the chat with it. Create the tables of the [Postgres store](postgres-store.md) in a migration.
+- **Open the connection in the object,** not at the top of the file. One that all objects share fails as soon as there are two chats. Keep `max` below six: Cloudflare opens no more connections at the same time.
+- **A deploy replaces the objects** and does not tell them before. So `app.stop()` cannot be called, and an answer that is being written may break off. The page then says that something went wrong, and the user can write again.
 
 ## Keys
 
