@@ -137,20 +137,15 @@ export async function answerOf<TUntil extends AwaitedEvents>(
   return awaitedResult(until, found) as AwaitedResult<TUntil>;
 }
 
-/** What may start a run: the events agents listen to on the main channel. */
-function startEventsOf(
-  network: AgentNetwork,
-  main: ConfiguredChannel | undefined,
-): (name: string) => boolean {
-  const names = new Set<string>();
+/** True when an agent listens to `event` on the channel `main`: only then it can start a run. */
+function hasListener(network: AgentNetwork, main: ConfiguredChannel, event: string): boolean {
   for (const { agent, subscribedTo } of network.getAgentRegistrations().values()) {
-    if (!subscribedTo.some((channel) => channel.name === main?.name)) continue;
     const listensTo = agent.getListensTo?.() ?? [];
     // Without `.listensTo(...)` it gets every event.
-    if (listensTo.length === 0) return () => true;
-    for (const name of listensTo) names.add(name);
+    const listens = listensTo.length === 0 || listensTo.includes(event);
+    if (listens && subscribedTo.some(({ name }) => name === main.name)) return true;
   }
-  return (name) => names.has(name);
+  return false;
 }
 
 /** The starter of `plane`, for as long as the current scope lives. */
@@ -164,7 +159,6 @@ export const createRunStarter = (options: {
   Effect.gen(function* () {
     const { network, plane, timeouts, tracer } = options;
     const main = network.getMainChannel();
-    const canStart = startEventsOf(network, main);
     const scope = yield* Effect.scope;
     const context = yield* Effect.context<never>();
     const runPromise = Effect.runPromiseWith(context);
@@ -209,7 +203,7 @@ export const createRunStarter = (options: {
             '(mainChannel.events([...]))',
         );
       }
-      if (!canStart(event.name)) throw new NoListenerError(event.name);
+      if (!hasListener(network, main, event.name)) throw new NoListenerError(event.name);
       return {
         meta,
         event: start,

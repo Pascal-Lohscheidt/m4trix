@@ -3,6 +3,7 @@ import {
   consoleNetworkTracer,
   guardNetworkTracer,
   type NetworkTraceEndOptions,
+  type NetworkRunStart,
   type NetworkTracer,
   type NetworkTraceStatus,
   noopNetworkTracer,
@@ -220,6 +221,32 @@ describe('guardNetworkTracer', () => {
     expect(onRunStart).toHaveBeenCalledWith(trigger.meta);
   });
 
+  it('hands over which invocation began a run, with the scope the tracer gave it', async () => {
+    const own = noopRunTraceScope();
+    const starts: NetworkRunStart[] = [];
+    const guarded = guardNetworkTracer(
+      {
+        ...noopNetworkTracer,
+        onRunStart: async (run) => void starts.push(run),
+        onAgentInvokeStart: async ({ agentId }) => {
+          if (agentId === 'broken') throw new Error('start failed');
+          return own;
+        },
+      },
+      () => {},
+    );
+    const child = { runId: 'run-2', contextId: 'ctx-2' };
+    const scope = await guarded.onAgentInvokeStart({ agentId: 'agent-1', trigger });
+    await guarded.onRunStart({ ...child, parent: { runId: 'run-1', agentId: 'agent-1', scope } });
+    // One it knows nothing of: it never made one for this invocation.
+    const fallback = await guarded.onAgentInvokeStart({ agentId: 'broken', trigger });
+    const parent = { runId: 'run-1', agentId: 'broken' };
+    await guarded.onRunStart({ ...child, parent: { ...parent, scope: fallback } });
+
+    expect(starts[0]?.parent?.scope).toBe(own);
+    expect(starts[1]).toEqual({ ...child, parent });
+  });
+
   it('does not wrap a tracer twice', () => {
     const guarded = guardNetworkTracer(noopNetworkTracer);
 
@@ -258,6 +285,22 @@ describe('trace end status', () => {
     }
   });
 
+  it('logs which run began another one', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await consoleNetworkTracer.onRunStart(trigger.meta);
+      const parent = { runId: 'run-0', agentId: 'agent-1' };
+      await consoleNetworkTracer.onRunStart({ ...trigger.meta, parent });
+
+      expect(log.mock.calls).toEqual([
+        ['[trace] run.start runId=run-1 contextId=ctx-1'],
+        ['[trace] run.start runId=run-1 contextId=ctx-1 parentRunId=run-0 agentId=agent-1'],
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('types the status option and keeps two-argument tracers assignable', () => {
     expectTypeOf<NetworkTraceStatus>().toEqualTypeOf<'ok' | 'error' | 'cancelled'>();
     expectTypeOf<NetworkTraceEndOptions>().toEqualTypeOf<{ status: NetworkTraceStatus }>();
@@ -270,6 +313,7 @@ describe('trace end status', () => {
     // Tracers written before the status option still satisfy the type.
     const legacy: NetworkTracer = {
       ...noopNetworkTracer,
+      onRunStart: async (_meta: { runId: string; contextId: string }) => {},
       onRunEnd: async (_meta, _error) => {},
       onAgentInvokeEnd: async (_scope, _error) => {},
     };

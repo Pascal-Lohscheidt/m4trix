@@ -205,6 +205,32 @@ describe('streams of a run that begins runs', () => {
     }
   });
 
+  test.each([
+    true,
+    false,
+  ])('nor with what came before their run (children: %s)', async (children) => {
+    const { network, report } = createNetwork();
+    report.open();
+    const app = await network.start();
+    apps.push(app);
+    const api = app.expose(
+      registerSSEStream({
+        children,
+        triggerEvents: [Go],
+        // Another run comes and goes while the request is still being looked at.
+        onRequest: async ({ emitStartEvent }) => {
+          await app.run(Go.make({ topic: 'dogs' }), { until: Done });
+          emitStartEvent({ runId: 'r', contextId: 'c', event: Go.make({ topic: 'cats' }) });
+        },
+      }),
+    );
+    const seen: Seen[] = [];
+    await api.createStream(post('cats', 'r'), reading(seen));
+
+    const own = WHOLE_TREE.filter((label) => label.startsWith('go: '));
+    expect(labelsOf(seen)).toEqual(children ? WHOLE_TREE : own);
+  });
+
   test('only carry the `events` asked for, and always the end of the run itself', async () => {
     const { network, report } = createNetwork();
     report.open();

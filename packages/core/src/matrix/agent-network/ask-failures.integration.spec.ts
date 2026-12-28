@@ -128,6 +128,12 @@ describe('an agent that fails while it handles an ask', () => {
     expect(names).toEqual(['go', 'draft', 'm4trix:agent.error', 'draft', 'text', 'done']);
   });
 
+  test('says what was thrown, also when that is no Error', () => {
+    const error = new AskFailedError('draft', 'writer', 'out of ideas');
+    expect(error.message).toBe('Agent "writer" failed on "draft": out of ideas');
+    expect(error.cause).toBe('out of ideas');
+  });
+
   test('a join survives the items that fail', async () => {
     const { result, reported } = await eventsOf([
       editor(async ({ ask }) => {

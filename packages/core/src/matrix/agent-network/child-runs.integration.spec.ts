@@ -10,9 +10,16 @@ import { ChildRunEnded } from './child-run-ended.js';
 import type { Envelope } from './envelope.js';
 import { inspectEventPlane } from './event-plane.js';
 import { NoListenerError, RunEndedError, RunIdInUseError } from './run-errors.js';
-import { AgentAbortedError, isRunEndEnvelope } from './run-lifecycle.js';
+import {
+  AgentAbortedError,
+  type ChildEndedPayload,
+  isRunEndEnvelope,
+  RunLifecycleEvent,
+  type SerializedRunError,
+} from './run-lifecycle.js';
 import type { RunHandle } from './run-options.js';
 import type { RunningNetwork } from './running-network.js';
+import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 const Go = AgentNetworkEvent.of('go', S.Struct({ n: S.Number }));
 const Done = AgentNetworkEvent.of('done', S.Struct({ result: S.String }));
@@ -52,6 +59,22 @@ const untilAborted = ({ signal }: { signal: AbortSignal }) =>
     if (signal.aborted) resolve();
     signal.addEventListener('abort', () => resolve());
   });
+
+function gate(): { readonly wait: Promise<void>; readonly open: () => void } {
+  let open = (): void => {};
+  const wait = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { wait, open };
+}
+
+/** `setImmediate` is Effect's: its fibers run as the faked clock is advanced. */
+const CLOCK: NonNullable<Parameters<typeof vi.useFakeTimers>[0]>['toFake'] = [
+  'setTimeout',
+  'clearTimeout',
+  'setImmediate',
+  'clearImmediate',
+];
 
 type AnyBuilder = AnyAgent | { produce: () => AnyAgent };
 const networkOf = (agents: AnyBuilder[], options?: AgentNetworkSetupOptions) =>
@@ -552,6 +575,24 @@ describe('a child run and its parent', () => {
     expect(namesOf(await eventsOf(run))).toEqual(['go', 'm4trix:run.cancelled']);
   });
 
+  test('nor does one whose agent has just ended it', async () => {
+    let error: unknown;
+    const app = await start([
+      Agent.of('lead')
+        .listensTo([Go])
+        .emits([Research])
+        .logic(async ({ start, complete }) => {
+          complete();
+          error = await errorOf(start(Research.make({ topic: 'x' })));
+        }),
+      researcher.logic(research),
+    ]);
+    const run = await app.start(Go.make({ n: 0 }));
+
+    expect(namesOf(await eventsOf(run))).toEqual(['go', 'm4trix:run.completed']);
+    await vi.waitFor(() => expect(error).toBeInstanceOf(AgentAbortedError));
+  });
+
   test('acts for the principal of its parent, and is reached like any run', async () => {
     const Asked = AgentNetworkEvent.of('asked', S.Struct({}));
     const Answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }));
@@ -766,6 +807,141 @@ describe('a tree of runs', () => {
   });
 });
 
+describe('a run whose end meets that of its children', () => {
+  /** Each run ended once, the children before their parent, which told of the end of each. */
+  const expectOneEndEach = (events: readonly Envelope[], children: number): void => {
+    const ends = events.filter(isRunEndEnvelope).map(({ meta }) => meta.runId);
+    expect(new Set(ends).size).toBe(children + 1);
+    expect(ends).toHaveLength(children + 1);
+    expect(ends.at(-1)).toBe(events.at(-1)?.meta.runId);
+    expect(namesOf(events).filter((name) => name === 'm4trix:child.ended')).toHaveLength(children);
+  };
+
+  test('its agent fails while three are going on', async () => {
+    let begun = 0;
+    const app = await start([
+      lead(async ({ run }) => {
+        const answers = ['a', 'b', 'c'].map((topic) =>
+          run(Research.make({ topic }), { until: Report }),
+        );
+        await vi.waitFor(() => expect(begun).toBe(3));
+        // One of them fails the invocation, and with it the others.
+        return (await Promise.all(answers)).join();
+      }),
+      researcher.logic(async (ctx) => {
+        if (++begun === 3) throw new Error('no such topic');
+        await untilAborted(ctx);
+      }),
+    ]);
+    const { events, end } = await go(app, { children: true });
+
+    expectOneEndEach(events, 3);
+    expect(
+      events
+        .filter(({ name }) => name === 'm4trix:child.ended')
+        .map(({ payload }) => (payload as { status: string }).status)
+        .sort(),
+    ).toEqual(['cancelled', 'cancelled', 'failed']);
+    expect(end).toMatchObject({ agentId: 'lead', error: { name: 'RunEndedError' } });
+  });
+
+  test.each([
+    ['the child first', ['child', 'parent']],
+    ['the parent first', ['parent', 'child']],
+  ])('both end in the same moment, %s', async (_, order) => {
+    const ends = new Map<string, () => void>();
+    const app = await start([
+      Agent.of('lead')
+        .listensTo([Go])
+        .emits([Research])
+        .logic(async ({ start, complete }) => {
+          await start(Research.make({ topic: 'x' }), { until: Report });
+          ends.set('parent', complete);
+        }),
+      researcher.logic(async (ctx) => {
+        ends.set('child', () => ctx.emit(Report.make({ text: 'just in time', on })));
+        await untilAborted(ctx);
+      }),
+    ]);
+    const run = await app.start(Go.make({ n: 0 }));
+    await vi.waitFor(() => expect(ends.size).toBe(2));
+    for (const which of order) ends.get(which)?.();
+    const events = await eventsOf(run, { children: true });
+
+    expectOneEndEach(events, 1);
+    expect(events.at(-1)).toMatchObject({
+      name: 'm4trix:run.completed',
+      meta: { runId: run.runId },
+    });
+    // However it ended, the parent says the same as the child itself.
+    const [childEnd] = events.filter(isRunEndEnvelope);
+    const told = events.find(({ name }) => name === 'm4trix:child.ended')?.payload;
+    expect(`m4trix:run.${(told as { status: string }).status}`).toBe(childEnd?.name);
+  });
+
+  test('the store hangs: the tree is over all the same, and complete once it answers', async () => {
+    const inner = createInMemoryNetworkStore();
+    const stored: Envelope[] = [];
+    const answers = gate();
+    let hangs = false;
+    let atWork = 0;
+    const app = await start(
+      [
+        lead(async ({ run }) => (await run(Research.make({ topic: 'x' }), { until: Report })).text),
+        Agent.of('researcher')
+          .listensTo([Research])
+          .emits([Nested, Report])
+          .logic(async ({ run }) => void (await run(Nested.make({ level: 2 }), { until: Report }))),
+        Agent.of('assistant')
+          .listensTo([Nested])
+          .logic(async (ctx) => {
+            atWork++;
+            await untilAborted(ctx);
+          }),
+      ],
+      {
+        logger: { warn: () => {}, error: () => {} },
+        store: {
+          ...inner,
+          append: async (key, event) => {
+            if (hangs && event.meta.parentRunId) await answers.wait;
+            stored.push(event);
+            await inner.append(key, event);
+          },
+        },
+      },
+    );
+    const run = await app.start(Go.make({ n: 0 }));
+    await vi.waitFor(() => expect(atWork).toBe(1));
+    hangs = true;
+    vi.useFakeTimers({ toFake: CLOCK });
+    try {
+      let isOver = false;
+      void run.cancel().then(() => {
+        isOver = true;
+      });
+      let seconds = 0;
+      for (; !isOver && seconds < 60; seconds++) await vi.advanceTimersByTimeAsync(1_000);
+      // Each of the two levels below waits for the store: for its own end, and for what it says of
+      // that of its child.
+      expect(seconds).toBeLessThanOrEqual(2 * 10);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await run.outcome()).toMatchObject({ payload: { reason: 'requested' } });
+    expect(namesOf(await eventsOf(run)).at(-1)).toBe('m4trix:run.cancelled');
+
+    answers.open();
+    await vi.waitFor(() => expect(inspectEventPlane(app.plane)).toMatchObject(NOTHING_LEFT));
+    const runs = [...new Set(stored.map(({ meta }) => meta.runId))];
+    expect(runs).toHaveLength(3);
+    for (const runId of runs) {
+      const own = stored.filter(({ meta }) => meta.runId === runId);
+      expect(own.filter(isRunEndEnvelope)).toEqual([own.at(-1)]);
+    }
+  });
+});
+
 describe('ChildRunEnded', () => {
   const Finished = AgentNetworkEvent.of('finished', S.Struct({ text: S.String }));
 
@@ -806,6 +982,79 @@ describe('ChildRunEnded', () => {
     expect(events.at(-2)?.payload).toEqual({ text: 'about started' });
     // Further from the start than the child: a loop of starts ends at `maxDepth`.
     expect(events.at(-2)?.meta.depth).toBe(3);
+  });
+
+  test.each([
+    ['is not lost on a run whose store takes long', false],
+    ['does not follow the end of a run that was cancelled meanwhile', true],
+  ])('%s', async (_, isCancelled) => {
+    const inner = createInMemoryNetworkStore();
+    const store = gate();
+    const report = gate();
+    let isStuck = false;
+    let ended: string | undefined;
+    const app = await start(
+      [
+        Agent.of('lead')
+          .listensTo([Go])
+          .emits([Research, Dropped])
+          .logic(async ({ start, emit }) => {
+            const child = await start(Research.make({ topic: 'x' }), { until: Report });
+            void child.outcome().then(({ status }) => {
+              ended = status;
+            });
+            emit(Dropped.make({ why: 'slow' }));
+          }),
+        researcher.logic(async (ctx) => {
+          await report.wait;
+          await research(ctx);
+        }),
+        Agent.of('collector')
+          .listensTo([ChildRunEnded])
+          .emits([Finished])
+          .logic(async ({ emit }) => emit(Finished.make({ text: 'told' }))),
+      ],
+      {
+        store: {
+          ...inner,
+          append: async (key, event) => {
+            isStuck ||= event.name === 'dropped';
+            if (event.name === 'dropped') await store.wait;
+            await inner.append(key, event);
+          },
+        },
+      },
+    );
+    const run = await app.start(Go.make({ n: 0 }), { until: Finished });
+    await vi.waitFor(() => expect(isStuck).toBe(true));
+    vi.useFakeTimers({ toFake: CLOCK });
+    try {
+      report.open();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(ended).toBe('completed');
+    } finally {
+      vi.useRealTimers();
+    }
+    const cancelled = isCancelled && run.cancel();
+    store.open();
+    await cancelled;
+
+    expect(namesOf(await eventsOf(run)).slice(3)).toEqual(
+      isCancelled
+        ? ['m4trix:run.cancelled']
+        : ['m4trix:child.ended', 'finished', 'm4trix:run.completed'],
+    );
+  });
+
+  test('its schema takes all that the runtime may say about a run', () => {
+    type Payload = typeof ChildRunEnded.payload.Type;
+    expectTypeOf<ChildEndedPayload>().toExtend<Payload>();
+    expectTypeOf<Payload['status']>().toEqualTypeOf<ChildEndedPayload['status']>();
+    expectTypeOf<Payload['usage']>().toExtend<ChildEndedPayload['usage']>();
+    expectTypeOf<NonNullable<Payload['error']>['kind']>().toEqualTypeOf<
+      SerializedRunError['kind']
+    >();
+    expect(ChildRunEnded.name).toBe(RunLifecycleEvent.childEnded);
   });
 
   test('one that starts the next run for ever ends at maxDepth', async () => {

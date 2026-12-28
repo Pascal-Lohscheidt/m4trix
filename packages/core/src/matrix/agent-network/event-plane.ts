@@ -342,17 +342,15 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       }
       let stamped = stampedEnvelopes.get(envelope);
       if (!stamped) {
-        const { parentRunId: _claimed, ...rest } = meta;
-        stamped = {
-          ...envelope,
-          meta: {
-            ...rest,
-            ...(parentRunId !== undefined && { parentRunId }),
-            eventId: meta.eventId ?? crypto.randomUUID(),
-            ts: Number.isFinite(meta.ts) ? meta.ts : now,
-            depth: Number.isFinite(meta.depth) ? meta.depth : 0,
-          },
+        const stampedMeta: { -readonly [K in keyof EventMeta]: EventMeta[K] } = {
+          ...meta,
+          eventId: meta.eventId ?? crypto.randomUUID(),
+          ts: Number.isFinite(meta.ts) ? meta.ts : now,
+          depth: Number.isFinite(meta.depth) ? meta.depth : 0,
         };
+        if (parentRunId !== undefined) stampedMeta.parentRunId = parentRunId;
+        else if (meta.parentRunId !== undefined) delete stampedMeta.parentRunId;
+        stamped = { ...envelope, meta: stampedMeta };
         stampedEnvelopes.set(envelope, stamped);
         payloads.sharePrepared(envelope, stamped);
       }
@@ -509,9 +507,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
 
     /** Tells who listens to the run, or to one it was begun in, about its event (`listenToRun`). */
     const tellListeners = (envelope: Envelope): void => {
-      const own = runs.find(envelope.meta.runId);
-      for (const listener of own?.listeners ?? []) listener(envelope);
-      for (let run = own; run; run = run.parent?.run) {
+      const own = runs.record(envelope.meta.runId);
+      for (const listener of own.listeners) listener(envelope);
+      for (let run: RunRecord | undefined = own; run; run = run.parent?.run) {
         for (const listener of run.treeListeners) listener(envelope);
       }
     };

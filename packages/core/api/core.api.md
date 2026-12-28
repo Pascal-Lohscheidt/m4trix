@@ -33,6 +33,7 @@ export class Agent<TParams = unknown, TTriggerEvent = never, TEmitEvent = never,
     getListensTo(): readonly string[];
     getListensToEvents(): ReadonlyArray<EventDef$1>;
     getName(): string;
+    getParallel(): number;
     getReplyEvents(): readonly string[];
     // (undocumented)
     getTools(): ReadonlyArray<TTools>;
@@ -42,6 +43,8 @@ export class Agent<TParams = unknown, TTriggerEvent = never, TEmitEvent = never,
         triggerEvent?: TTriggerEvent;
         emit?: (event: TEmitEvent) => void;
         ask?: AskHandler<TEmitEvent>;
+        run?: RunHandler<TEmitEvent>;
+        start?: StartHandler<TEmitEvent>;
         layers?: LayersFromDeps<TDeps>;
         history?: EventHistory;
         foldReader?: FoldReader;
@@ -89,6 +92,7 @@ export class AgentBuilder<TParams = unknown, TListensTo extends EventDef$2 = nev
     logic(fn: AgentLogic<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
     // @internal
     static named(name: string, where?: string): AgentBuilder;
+    parallel(limit: number): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
     params<TSchema extends BaseSchemaDefinition>(params: TSchema): AgentBuilder<TSchema['Type'], TListensTo, TEmits, TDeps, TTools, TFolds>;
     produce(...input: ProduceArgs<TParams>): Agent<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>;
     tools<const T extends ToolArgs>(...tools: T): AgentBuilder<TParams, TListensTo, TEmits, TDeps | ToolDeps<ToolsIn<T>>, TTools | ToolsIn<T>, TFolds>;
@@ -100,6 +104,8 @@ export type AgentContext<TParams = unknown, TTriggerEvent = never, TEmitEvent = 
     triggerEvent: TTriggerEvent;
     emit: (event: TEmitEvent) => void;
     ask: AskFn<TEmitEvent>;
+    run: RunFn<TEmitEvent>;
+    start: StartFn<TEmitEvent>;
     layers: LayersFromDeps<TDeps>;
     tools: AgentToolCollection<TTools, TDeps, TEmitEvent>;
     history: EventHistory;
@@ -223,7 +229,7 @@ export type AgentNetworkSetupContext = {
     createChannel: (name: string) => ConfiguredChannel;
     proxy: typeof Proxy_2;
     registerAgent: <TAgent extends RegistrableAgent>(agent: TAgent & ParamsProvided<TAgent>) => AgentBinding;
-    endsOn: <E extends EventDef$4>(event: E, when?: (envelope: EventEnvelope<E>) => boolean) => void;
+    endsOn: <E extends EventDef$5>(event: E, when?: (envelope: EventEnvelope<E>) => boolean) => void;
 };
 
 // @public (undocumented)
@@ -349,11 +355,12 @@ export type AnthropicTool = {
 export interface AnyAgent {
     getConcurrency?(): number;
     getDependencyLayers?(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
-    getEmits?(): ReadonlyArray<EventDef$4>;
+    getEmits?(): ReadonlyArray<EventDef$5>;
     getFolds?(): ReadonlyArray<AnyContextFold>;
     getId(): string;
     getListensTo?(): readonly string[];
-    getListensToEvents?(): ReadonlyArray<EventDef$4>;
+    getListensToEvents?(): ReadonlyArray<EventDef$5>;
+    getParallel?(): number;
     getReplyEvents?(): readonly string[];
     getTransientEvents?(): readonly string[];
     // (undocumented)
@@ -407,6 +414,19 @@ export const ApprovalRequested: AgentNetworkEventDef<"chat.approval-requested", 
 
 // @public
 export function approxTokenCount(value: unknown): number;
+
+// @public
+export class AskFailedError extends Error {
+    constructor(
+    eventName: string,
+    agent: string,
+    cause: unknown);
+    readonly agent: string;
+    readonly cause: unknown;
+    readonly eventName: string;
+    // (undocumented)
+    readonly _tag: "AskFailedError";
+}
 
 // @public
 export type AskFn<TRequest = never> = <const TAwaited extends AwaitedEvents>(request: TRequest, reply: TAwaited, options?: AskOptions<TAwaited>) => Promise<AwaitedResult<TAwaited>>;
@@ -602,6 +622,100 @@ export type ChatUserMessage = {
     readonly id: string;
     readonly role: 'user';
     readonly parts: ReadonlyArray<ChatTextPart | ChatFilePart>;
+};
+
+// @public (undocumented)
+export type ChildEndedEnvelope = {
+    name: typeof RunLifecycleEvent.childEnded;
+    meta: EventMeta;
+    payload: ChildEndedPayload;
+};
+
+// @public
+export type ChildEndedPayload = ChildStartedPayload & {
+    status: 'completed' | 'failed' | 'cancelled';
+    error?: SerializedRunError;
+    result?: Envelope;
+} & RunEndUsage;
+
+// @public
+export const ChildRunEnded: AgentNetworkEventDef<"m4trix:child.ended", S.Struct<{
+    readonly runId: S.String;
+    readonly contextId: S.String;
+    readonly event: S.String;
+    readonly agent: S.String;
+    readonly status: S.Literals<readonly ["completed", "failed", "cancelled"]>;
+    readonly usage: S.optional<S.Struct<{
+        readonly byModel: S.$Record<S.String, S.Struct<{
+            inputTokens: S.Number;
+            outputTokens: S.Number;
+            totalTokens: S.Number;
+            cacheReadTokens: S.Number;
+            cacheWriteTokens: S.Number;
+            costUsd: S.Number;
+        }>>;
+        readonly inputTokens: S.Number;
+        readonly outputTokens: S.Number;
+        readonly totalTokens: S.Number;
+        readonly cacheReadTokens: S.Number;
+        readonly cacheWriteTokens: S.Number;
+        readonly costUsd: S.Number;
+    }>>;
+    readonly error: S.optional<S.Union<readonly [S.Struct<{
+        readonly kind: S.Literal<"limit-exceeded">;
+        readonly limit: S.Literals<readonly ["depth", "events", "tokens", "cost"]>;
+        readonly max: S.Number;
+        readonly name: S.String;
+        readonly message: S.String;
+    }>, S.Struct<{
+        readonly kind: S.Literal<"invalid-emit">;
+        readonly event: S.String;
+        readonly name: S.String;
+        readonly message: S.String;
+    }>, S.Struct<{
+        readonly kind: S.Literals<readonly ["agent-error", "idle-timeout", "max-duration", "store-error", "run-unavailable", "stream-error"]>;
+        readonly name: S.String;
+        readonly message: S.String;
+    }>]>>;
+    readonly result: S.optional<S.Struct<{
+        readonly name: S.String;
+        readonly meta: S.Struct<{
+            readonly runId: S.String;
+            readonly contextId: S.String;
+            readonly eventId: S.optional<S.String>;
+            readonly correlationId: S.optional<S.String>;
+            readonly causationId: S.optional<S.String>;
+            readonly ts: S.optional<S.Number>;
+            readonly depth: S.optional<S.Number>;
+            readonly principalId: S.optional<S.String>;
+            readonly agent: S.optional<S.String>;
+            readonly parentRunId: S.optional<S.String>;
+        }>;
+        readonly payload: S.Unknown;
+    }>>;
+}>>;
+
+// @public
+export type ChildRunOptions = Omit<StartRunOptions, 'principal'>;
+
+// @public
+export type ChildRunUntilOptions<TUntil extends AwaitedEvents = AwaitedEvents> = Omit<ChildRunOptions, 'until'> & {
+    until: TUntil;
+};
+
+// @public (undocumented)
+export type ChildStartedEnvelope = {
+    name: typeof RunLifecycleEvent.childStarted;
+    meta: EventMeta;
+    payload: ChildStartedPayload;
+};
+
+// @public
+export type ChildStartedPayload = {
+    runId: string;
+    contextId: string;
+    event: string;
+    agent: string;
 };
 
 // @public (undocumented)
@@ -986,6 +1100,7 @@ export const EventMetaSchema: S.Struct<{
     readonly depth: S.optional<S.Number>;
     readonly principalId: S.optional<S.String>;
     readonly agent: S.optional<S.String>;
+    readonly parentRunId: S.optional<S.String>;
 }>;
 
 // @public
@@ -1040,6 +1155,7 @@ export type ExposedAPI = {
 
 // @public
 export type ExposedStream = AsyncIterable<Envelope> & {
+    readonly runId?: string;
     readonly idOf?: (envelope: Envelope) => string | undefined;
     readonly startId?: string;
 };
@@ -1689,6 +1805,17 @@ export type NetworkMetricHandler = (metric: NetworkMetric) => void;
 export type NetworkMetricName = NetworkMetric['name'];
 
 // @public
+export type NetworkRunStart = {
+    runId: string;
+    contextId: string;
+    parent?: {
+        runId: string;
+        agentId: string;
+        scope?: RunTraceScope;
+    };
+};
+
+// @public
 export type NetworkStartOptions<TDeps extends LayerDef = never> = ([TDeps] extends [never] ? {
     layers?: Record<string, never>;
 } : {
@@ -1726,10 +1853,7 @@ export type NetworkTraceEndOptions = {
 
 // @public (undocumented)
 export type NetworkTracer = {
-    onRunStart(meta: {
-        runId: string;
-        contextId: string;
-    }): Promise<void>;
+    onRunStart(run: NetworkRunStart): Promise<void>;
     onRunEnd(meta: {
         runId: string;
         contextId: string;
@@ -1786,6 +1910,15 @@ export class NetworkWiringError extends Error {
 export type NetworkWiringOptions = {
     readonly ignore?: ReadonlyArray<WiringWarningCode>;
 };
+
+// @public
+export class NoListenerError extends Error {
+    constructor(eventName: string);
+    // (undocumented)
+    readonly eventName: string;
+    // (undocumented)
+    readonly _tag: "NoListenerError";
+}
 
 // @public
 export class NonJsonPayloadError extends Error {
@@ -2040,7 +2173,7 @@ export class RunCancelledError extends Error {
 
 // @public (undocumented)
 export type RunCancelledPayload = {
-    reason: 'client-abort' | 'stream-closed' | 'requested' | 'shutdown';
+    reason: 'client-abort' | 'stream-closed' | 'requested' | 'shutdown' | 'parent-ended';
 } & RunEndUsage;
 
 // @public (undocumented)
@@ -2082,6 +2215,11 @@ export type RunEndUsage = {
 // @public
 export type RunErrorKind = 'agent-error' | 'idle-timeout' | 'max-duration' | 'limit-exceeded' | 'store-error' | 'invalid-emit' | 'run-unavailable' | 'stream-error';
 
+// @public
+export type RunEventsOptions = {
+    children?: boolean;
+};
+
 // @public (undocumented)
 export type RunFailedEnvelope = {
     name: typeof RunLifecycleEvent.failed;
@@ -2104,6 +2242,9 @@ export class RunFencedError extends Error {
 }
 
 // @public
+export type RunFn<TEvent = never> = <const TUntil extends AwaitedEvents>(event: TEvent, options: ChildRunUntilOptions<TUntil>) => Promise<AwaitedResult<TUntil>>;
+
+// @public
 export type RunGuard = {
     readonly runId: string;
     readonly epoch?: number;
@@ -2115,9 +2256,12 @@ export type RunHandle = {
     readonly contextId: string;
     outcome(): Promise<RunOutcome>;
     cancel(): Promise<boolean>;
-    events(): AsyncIterable<Envelope>;
-    events<const E extends EventDef$5>(only: ReadonlyArray<E>): AsyncIterable<EventEnvelope<E>>;
+    events(options?: RunEventsOptions): AsyncIterable<Envelope>;
+    events<const E extends EventDef$4>(only: ReadonlyArray<E>, options?: RunEventsOptions): AsyncIterable<EventEnvelope<E>>;
 };
+
+// @public
+export type RunHandler<TEvent> = (event: TEvent, options: ChildRunUntilOptions) => Promise<unknown>;
 
 // @public
 export class RunIdInUseError extends Error {
@@ -2162,7 +2306,7 @@ export interface RunLedger {
 }
 
 // @public
-export type RunLifecycleEnvelope = RunEndEnvelope | AgentErrorEnvelope;
+export type RunLifecycleEnvelope = RunEndEnvelope | AgentErrorEnvelope | ChildStartedEnvelope | ChildEndedEnvelope;
 
 // @public
 export const RunLifecycleEvent: {
@@ -2170,6 +2314,8 @@ export const RunLifecycleEvent: {
     readonly failed: "m4trix:run.failed";
     readonly cancelled: "m4trix:run.cancelled";
     readonly agentError: "m4trix:agent.error";
+    readonly childStarted: "m4trix:child.started";
+    readonly childEnded: "m4trix:child.ended";
 };
 
 // @public (undocumented)
@@ -2323,7 +2469,7 @@ export class RunUnavailableError extends Error {
 }
 
 // @public
-export type RunUntilOptions<TUntil extends AwaitedEvents> = StartRunOptions & {
+export type RunUntilOptions<TUntil extends AwaitedEvents> = Omit<StartRunOptions, 'until'> & {
     until: TUntil;
 };
 
@@ -2511,6 +2657,7 @@ export type SseProxyConsumer<TDeps extends DependencyLayerDef<string, unknown, S
 export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> = {
     channel?: ChannelName | string;
     events?: string[];
+    children?: boolean;
     auth?: (req: ExposeRequest) => AuthResult | Promise<AuthResult>;
     triggerEvents?: ReadonlyArray<AgentNetworkEventDef<string, S.Constraint>>;
     onRequest?: <T = unknown>(ctx: OnRequestContext<T>) => void | Promise<void>;
@@ -2526,7 +2673,14 @@ export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unk
 export type SseProxyHandle = InteractiveProxyHandle & Required<Pick<InteractiveProxyHandle, 'authorize' | 'cancel' | 'reply'>>;
 
 // @public
+export type StartFn<TEvent = never> = (event: TEvent, options?: ChildRunOptions) => Promise<RunHandle>;
+
+// @public
+export type StartHandler<TEvent> = (event: TEvent, options?: ChildRunOptions) => Promise<RunHandle>;
+
+// @public
 export type StartRunOptions = {
+    until?: AwaitedEvents;
     contextId?: string;
     runId?: string;
     principal?: Principal;
@@ -2606,6 +2760,8 @@ export type ToolBindOptions<TLayers, TEmits extends EventDef$3 = never> = {
     readonly layers: TLayers;
     readonly emit?: ToolEmitFn<EmitPayload<TEmits>>;
     readonly ask?: AskHandler<EmitPayload<TEmits>>;
+    readonly run?: RunHandler<EmitPayload<TEmits>>;
+    readonly start?: StartHandler<EmitPayload<TEmits>>;
     readonly signal?: AbortSignal;
     readonly complete?: () => void;
     readonly tracing?: RunTraceScope;
@@ -2653,6 +2809,8 @@ export type ToolExecutionContext<TInput, TLayers, TEmits extends EventDef$3 = ne
     readonly layers: TLayers;
     readonly emit: ToolEmitFn<EmitPayload<TEmits>>;
     readonly ask: AskFn<EmitPayload<TEmits>>;
+    readonly run: RunFn<EmitPayload<TEmits>>;
+    readonly start: StartFn<EmitPayload<TEmits>>;
     readonly toolCallId: string;
     readonly signal: AbortSignal;
     readonly complete: () => void;
@@ -2764,6 +2922,14 @@ export type ToolRunControls = {
     readonly runId?: string;
     readonly contextId?: string;
     readonly emits?: ReadonlyArray<string>;
+    readonly run?: RunHandler<{
+        name: string;
+        payload: unknown;
+    }>;
+    readonly start?: StartHandler<{
+        name: string;
+        payload: unknown;
+    }>;
 };
 
 // @public (undocumented)

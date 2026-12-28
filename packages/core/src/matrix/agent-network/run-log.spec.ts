@@ -67,4 +67,38 @@ describe('the log of a run', () => {
     expect(numbers(rest.slice(1, 3))).toEqual([6, 7]);
     expect(rest.at(-1)).toEqual(end);
   });
+
+  describe('with the runs begun in it', () => {
+    const ofChild = (name: string, n = 0): Envelope => ({
+      ...event(name, n),
+      meta: { runId: 'child', contextId: 'cc', parentRunId: 'r' },
+    });
+
+    test('gives their events to those who ask for them, in their place, and ends with its own run', async () => {
+      const log = createRunLog('r', isTransient);
+      const childEnd = ofChild(RunLifecycleEvent.failed);
+      const events = [event('a'), ofChild('a'), event('b'), childEnd, event('c'), end];
+      const live = drain(log.read(all, { children: true }));
+      for (const next of events) log.add(next);
+
+      expect(await live).toEqual(events);
+      expect(await drain(log.read(all))).toEqual([event('a'), event('b'), event('c'), end]);
+      expect(await drain(log.read(({ name }) => name === 'a', { children: true }))).toEqual([
+        event('a'),
+        ofChild('a'),
+      ]);
+    });
+
+    test('their transient events do not push out those of the run itself', async () => {
+      const log = createRunLog('r', isTransient);
+      log.add(event('token', -1));
+      for (let n = 0; n <= TRANSIENT_EVENTS_HELD; n++) log.add(ofChild('token', n));
+      log.add(end);
+
+      expect(await drain(log.read(all))).toEqual([event('token', -1), end]);
+      const both = numbers(await drain(log.read(all, { children: true })));
+      expect(both.slice(0, 2)).toEqual([-1, 1]);
+      expect(both).toHaveLength(TRANSIENT_EVENTS_HELD + 2);
+    });
+  });
 });

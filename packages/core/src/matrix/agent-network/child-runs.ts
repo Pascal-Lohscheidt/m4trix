@@ -63,7 +63,7 @@ type Beginner = {
   readonly attached: AttachedAgent;
   readonly parent: RunInTree;
   /** The meta of the invocation's emits. */
-  readonly emitMeta: EventMeta;
+  readonly emitMeta: EventMeta & { readonly depth: number };
   readonly principal: Principal | undefined;
   readonly scope: RunTraceScope;
   /** Its place among the agent's `concurrency(n)`, when that is limited. */
@@ -217,7 +217,7 @@ function linkOf(
         ...parentMeta,
         causationId: started.meta.eventId,
         // One hop on from the run's start: agents that go on starting runs come to `maxDepth`.
-        depth: (parentMeta.depth ?? 0) + 1,
+        depth: parentMeta.depth + 1,
         eventId: crypto.randomUUID(),
       },
       payload: {
@@ -239,13 +239,13 @@ function linkOf(
     const ended = endedEnvelope();
     // Who waits for the run is told by `ctx.run` itself.
     const isForAgents = !isAwaited && internals.isListenedTo(ended.name);
-    const isTooDeep = isForAgents && (ended.meta.depth ?? 0) > parent.run.limits.maxDepth;
+    const isTooDeep = isForAgents && parentMeta.depth + 1 > parent.run.limits.maxDepth;
     return Deferred.await(delivered).pipe(
       Effect.timeoutOption(DELIVERY_TIMEOUT),
       Effect.andThen(
         Effect.suspend(() =>
-          // Not after the parent's own run-end event: it did not wait that long.
-          parent.run.children.has(child)
+          // Not after the parent's own run-end event: it did not wait that long (see `settle`).
+          !parent.run.outcome || parent.run.children.has(child)
             ? internals.tellRun(ended, { toAgents: isForAgents && !isTooDeep })
             : Effect.void,
         ),
@@ -275,7 +275,10 @@ function linkOf(
     settled: Deferred.await(settled),
   };
 
-  /** Settles once the run is over: soon after, however long its tracer or the store may take. */
+  /**
+   * Settles once the run is over: soon after, however long its tracer or the store may take. A
+   * parent that goes on is still told then, if later.
+   */
   const settle = Effect.gen(function* () {
     yield* claimed().run.awaitConcluded;
     yield* Effect.andThen(Deferred.await(announced), Deferred.await(traced)).pipe(

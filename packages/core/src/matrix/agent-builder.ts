@@ -229,7 +229,8 @@ export class AgentBuilder<
    * within a provider's rate limit: every started app and every exposed request of the network
    * share the cap. It holds per network object in one process, so several processes (or networks)
    * multiply it. Invocations over the cap wait their turn; the wait counts toward the run's
-   * `maxDuration`, not its `idleTimeout`. An invocation keeps its place until it returns. How many
+   * `maxDuration`, not its `idleTimeout`. An invocation keeps its place until it returns, but for
+   * the time it waits for a run it began with `ctx.run`: so an agent may run itself. How many
    * events of one run are handled at once is another matter: see `.parallel(n)`. Default:
    * unbounded. `limit` must be a positive integer or `Infinity`.
    */

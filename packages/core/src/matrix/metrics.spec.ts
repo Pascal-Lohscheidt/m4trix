@@ -62,6 +62,35 @@ const byName = <N extends NetworkMetricName>(metrics: NetworkMetric[], name: N) 
   metrics.filter((m): m is Extract<NetworkMetric, { name: N }> => m.name === name);
 
 describe('metrics hook (onMetric)', () => {
+  test('a run reports its own usage, without that of the runs begun in it', async () => {
+    const metrics: NetworkMetric[] = [];
+    const network = AgentNetwork.setup(
+      ({ mainChannel, registerAgent }) => {
+        const agent = Agent.of('counter')
+          .listensTo([step])
+          .emits([step, answer])
+          .logic(async ({ triggerEvent, run, reportUsage, emit }) => {
+            const { n } = triggerEvent.payload;
+            reportUsage({ inputTokens: 10 ** n, costUsd: n });
+            if (n > 0) await run(step.make({ n: n - 1 }), { until: answer });
+            emit(answer.make({ text: 'done' }));
+          });
+        registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+      },
+      { onMetric: (metric) => metrics.push(metric), logger: quiet },
+    );
+    const app = await network.start();
+    const run = await app.start(step.make({ n: 1 }), { until: answer });
+    const outcome = await run.outcome();
+    await app.stop();
+
+    // What the runs add up to is what was used. The run itself speaks of both.
+    const input = byName(metrics, 'm4trix.run.tokens').filter((m) => m.attributes.type === 'input');
+    expect(input.map((m) => m.value)).toEqual([1, 10]);
+    expect(byName(metrics, 'm4trix.run.cost_usd').map((m) => m.value)).toEqual([0, 1]);
+    expect(outcome.payload.usage).toMatchObject({ inputTokens: 11, costUsd: 1 });
+  });
+
   test('a completed run reports its duration, events, usage, invocations, mailbox depth and store writes', async () => {
     const metrics: NetworkMetric[] = [];
     const network = metricsNetwork(
