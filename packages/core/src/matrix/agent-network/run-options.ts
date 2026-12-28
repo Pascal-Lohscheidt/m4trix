@@ -120,7 +120,10 @@ export type ChildRunUntilOptions<TUntil extends AwaitedEvents = AwaitedEvents> =
  *
  * Rejects with `RunEndedError` when the run ends without an answer, with `NoListenerError`,
  * `RunIdInUseError` or `EmitValidationError` when it cannot start, and with `AgentAbortedError` when
- * the run it is called in ends first.
+ * the run it is called in ends first: a moment after the agent's `signal` aborted, if the agent goes
+ * on until then. In a tool call that timed out or was aborted it rejects like this with the reason of
+ * the tool's `signal`. Await a join of several where you make it, or add `.catch(() => {})` to it
+ * right there (see `ask`).
  */
 export type RunFn<TEvent = never> = <const TUntil extends AwaitedEvents>(
   event: TEvent,

@@ -65,6 +65,18 @@ export type AskOptions<TAwaited extends AwaitedEvents = AwaitedEvents> = {
  * ```
  *
  * When several agents handle the request, the first answer or failure counts.
+ *
+ * When the run ends, the agent's `signal` aborts. A moment later each `ask` still open rejects with
+ * `AgentAbortedError`, if the agent goes on until then. A rejection that nobody handles ends a Node.js
+ * process, so await a join where you make it. When something else comes first that does not take the
+ * `signal`, handle its rejection at once:
+ *
+ * ```ts
+ * const texts = Promise.all(sections.map((s) => ask(Draft.make(s), Text)));
+ * texts.catch(() => {}); // awaited below, if the run lasts that long
+ * const outline = await writeOutline();
+ * return [outline, ...(await texts)];
+ * ```
  */
 export type AskFn<TRequest = never> = <const TAwaited extends AwaitedEvents>(
   request: TRequest,

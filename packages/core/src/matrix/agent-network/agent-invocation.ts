@@ -139,9 +139,6 @@ export function handleEntry(
   // The run's principal as it was claimed (e.g. from `auth`), else just its id.
   const principal: Principal | undefined =
     run.owner?.principal ?? (meta.principalId !== undefined ? { id: meta.principalId } : undefined);
-  const abortedByRunEnd = Deferred.await(run.ended).pipe(
-    Effect.flatMap((outcome) => Effect.fail(new AgentAbortedError(outcome.status))),
-  );
   const history = plane.history({
     runId: meta.runId,
     contextId: meta.contextId,
@@ -211,7 +208,8 @@ export function handleEntry(
           options: AskOptions = {},
         ): Promise<unknown> => {
           const targets = targetsFor(userEvent.name);
-          if (run.outcome) throw new AgentAbortedError(run.outcome.status);
+          // Too late: nobody would answer.
+          if (run.outcome) return openCalls.settle(Effect.never, invocation);
           internals.expectEvents(awaited);
           const correlationId = crypto.randomUUID();
           const request: Envelope = {
@@ -234,8 +232,7 @@ export function handleEntry(
                 around(publishForRun(targets, request, settle)),
               ),
           });
-          const reply = await Effect.runPromise(Effect.raceFirst(answer, abortedByRunEnd));
-          return awaitedResult(awaited, reply);
+          return awaitedResult(awaited, await openCalls.settle(answer, invocation));
         },
         ...childRunsOf({
           internals,
