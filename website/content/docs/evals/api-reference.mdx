@@ -64,7 +64,7 @@ Evaluator.use({
     tags: ['retrieval'],
   })
   .evaluate(async ({ input, output, ctx, meta, log, logDiff, createError }) => {
-    // return a score object or Error
+    // return a score object. An Error that you return or throw fails the case
   });
 ```
 
@@ -76,7 +76,7 @@ Evaluator callback arguments:
 - `meta`: run, dataset, test-case, repetition, experiment, and tag metadata.
 - `log(...)`: attach a log entry to the artifact.
 - `logDiff(...)`: attach an expected-vs-actual diff.
-- `createError(...)`: create a structured evaluator error.
+- `createError(...)`: create a structured evaluator error, to be returned or thrown.
 
 ## RunConfig
 

@@ -91,8 +91,9 @@ npx eval-agents-simple run --run-config support
 
 With `--ci`, the command fails when a case fails.
 
-- **Node.js 20.19, 22.12 or newer.** The runner loads your files with `require`, and Effect 4, which `@m4trix/core` needs, has ES modules only. An older Node says `Cannot use 'import.meta' outside a module`.
-- **Take `S` from `@m4trix/evals`** in these files, and not the one from `@m4trix/core`. The two packages use different versions of Effect.
+- **When the network fails, only the case does.** `run` rejects, the report has the error, and the other cases go on.
+- **Node.js 20.19 or later, or 22.12 or later** (not 21). The runner loads your files with `require`, and Effect 4, which `@m4trix/core` needs, has ES modules only. An older Node says `Cannot use 'import.meta' outside a module`.
+- **Take `S` from `@m4trix/evals`** in these files, and not the one from `@m4trix/core`. `@m4trix/evals` brings Effect 3 with it, core uses Effect 4, and both can be installed side by side. With the wrong `S`, TypeScript says that a `Struct` is missing `Context, annotations, [TypeId]`.
 
 ## A larger example
 

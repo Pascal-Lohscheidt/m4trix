@@ -74,7 +74,12 @@ Import the builders and helpers from `@m4trix/evals`:
 - `tokenCountMetric`, `latencyMetric`
 - `TagAndFilter`, `TagOrFilter`, `TagSet`
 - `defineConfig`, `createRunner`, `withRunnerConfig`
-- `S`, re-exported from Effect Schema
+- `S`, re-exported from Effect Schema (Effect 3)
+
+## What It Needs
+
+- **Node.js 20 or newer.** If your eval files import `@m4trix/core`, it has to be 20.19 or later, or 22.12 or later: [Eval harness](../examples/eval-harness.md#score-a-network) shows how to score a network.
+- **Nothing to install for Effect.** The package brings its own copy of Effect 3. `@m4trix/core` uses Effect 4, and your project can have both. Take `S` for eval files from `@m4trix/evals`, never from `@m4trix/core` or `effect`.
 
 ## Example Project
 
