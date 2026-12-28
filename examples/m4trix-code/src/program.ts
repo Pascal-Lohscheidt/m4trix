@@ -34,11 +34,6 @@ export async function runProgram({ args, model, input, output }: ProgramOptions)
     instructions: await loadInstructions(args.root),
     maxSteps: args.maxSteps,
     contextTokens: args.contextBudget,
-    onRetry: ({ error, delay }) => {
-      const reason = (error as Error).message.replace(/\.?$/, '.');
-      screen.note(`${reason} Asking again in ${(delay / 1000).toFixed(1)} s.`);
-    },
-    onSummary: () => screen.note('The conversation got long: summarizing its older part.'),
   });
   const network = LoopAgent.network(coder, {
     store: session.store,
@@ -90,7 +85,8 @@ export async function runProgram({ args, model, input, output }: ProgramOptions)
       while (!signal.aborted) {
         if (next) {
           const run = await app.start(next, { contextId: session.contextId, signal });
-          for await (const event of run.events()) screen.show(event);
+          // With those of the sub-agent, so that the terminal shows what it is waiting for.
+          for await (const event of run.events({ children: true })) screen.show(event);
           if ((await run.outcome()).status !== 'completed') return false;
         }
         const [call] = screen.waitingCalls();

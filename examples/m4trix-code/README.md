@@ -26,7 +26,7 @@ In the conversation: `/clear` starts a new one, `/help`, `/exit`. When there is 
 
 | File in `src/` | |
 | --- | --- |
-| `agent.ts` | The agent: its prompt, its tools, its limits, and a hook that refuses edits that cannot work |
+| `agent.ts` | The agent: its prompt, its tools, its limits, a hook that refuses edits that cannot work, and the sub-agent `explore` |
 | `tools.ts` | `read_file`, `list_files`, `grep`, `write_file`, `edit_file`, `bash`, all in the `Workspace` |
 | `model.ts` | The model: OpenAI's Chat Completions API over `fetch` |
 | `program.ts` | Starts the network and takes turns: a message, the events of its run, the decisions |
@@ -46,6 +46,7 @@ your message ─▶ run ─▶ the model answers ─▶ done
 ```
 
 - **Permissions.** `write_file`, `edit_file` and `bash` are marked with `.needsApproval()`. The run ends when a call waits, and each decision (`ApprovalDecided`) goes on in a run of its own. At the question, `y` allows the call and Enter refuses it. Anything else refuses it too, and the model gets it as the reason. With `--yes`, the terminal gives the same decision by itself.
+- **Searches.** For a question that takes many of them, the model has `explore`: a [sub-agent](https://m4trix.dev/docs/guides/loop-agent#sub-agents) that can read and search, but change nothing. The terminal shows its steps; only its answer gets into the conversation.
 - **A question left open** stays in the conversation. A session that was closed there asks again when it is opened. When you write a new message instead, the call is refused.
 - **The workspace** keeps the file tools inside its directory. A command can do whatever you can, so read it before you allow it.
 - **Ctrl+C** cancels the turn, with every process its command started. Without a turn it leaves, and so does a second one when the turn does not end.
@@ -53,7 +54,7 @@ your message ─▶ run ─▶ the model answers ─▶ done
 
 ## Long conversations
 
-When a request gets longer than `--context-budget`, core shortens old tool outputs, then replaces the older half of the conversation with a summary ([guide](https://m4trix.dev/docs/guides/loop-agent#long-chats)). The terminal says when the model writes one. The session keeps every event, and the summary too, so a restart goes on with the same context. To watch it, take a small budget such as `--context-budget 6000` and let it read some files.
+When a request gets longer than `--context-budget`, core shortens old tool outputs, then replaces the older half of the conversation with a summary ([guide](https://m4trix.dev/docs/guides/loop-agent#long-chats)). The terminal says when there is one. The session keeps every event, and the summary too, so a restart goes on with the same context. To watch it, take a small budget such as `--context-budget 6000` and let it read some files.
 
 ## Sessions
 
@@ -77,4 +78,4 @@ Sessions from before this example was built on `LoopAgent` hold other events. Op
 pnpm exec vitest run examples/m4trix-code   # from the root of the repository
 ```
 
-`program.spec.ts` runs the whole program with a `scriptedModel` and a terminal made of two streams: approvals, Ctrl+C, a restart in the middle of a conversation, a summary. The other specs cover one file each: the model against a local server, the tools in a real directory, the store with core's contract.
+`program.spec.ts` runs the whole program with a `scriptedModel` and a terminal made of two streams: approvals, Ctrl+C, a restart in the middle of a conversation, a summary, a search by the sub-agent. The other specs cover one file each: the model against a local server, the tools in a real directory, the store with core's contract.

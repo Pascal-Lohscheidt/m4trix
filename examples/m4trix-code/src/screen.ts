@@ -4,9 +4,11 @@ import {
   applyChatEvent,
   type ChatMessage,
   type ChatToolPart,
+  ConversationSummarized,
   type Envelope,
   isRunEndEnvelope,
   MessageDiscarded,
+  ModelRetried,
   ReasoningDelta,
   type RunEndEnvelope,
   RunLifecycleEvent,
@@ -64,10 +66,7 @@ export function createScreen(output: NodeJS.WritableStream & { isTTY?: boolean }
     topic = text;
   };
 
-  const calls = (): ChatToolPart[] =>
-    (messages[messages.length - 1]?.parts ?? []).flatMap((part) =>
-      part.type === 'tool-call' ? [part] : [],
-    );
+  const calls = (): ChatToolPart[] => callsIn(messages);
 
   /** The line above what is said about a call, unless it is there. */
   const headline = (toolCallId: string, toolName: string) => {
@@ -80,10 +79,23 @@ export function createScreen(output: NodeJS.WritableStream & { isTTY?: boolean }
     topic = toolCallId;
   };
 
+  /** What a sub-agent does, below the call that it works for. Of what it writes, the answer counts. */
+  const showInside = (event: Envelope) => {
+    if (!ToolStarted.is(event)) return;
+    const { toolCallId } = event.payload;
+    for (const call of calls()) {
+      const step = callsIn(call.messages).find((each) => each.toolCallId === toolCallId);
+      if (!step) continue;
+      headline(call.toolCallId, call.toolName);
+      line(`  ⎿  ${step.toolName}(${mainInputOf(step)})`, dim);
+      topic = call.toolCallId;
+    }
+  };
+
   /** A turn ended without an answer: says what is lost, and what may have happened. */
   const cutOff = (end: RunEndEnvelope, wasWriting: boolean) => {
     if (wasWriting) note('What it was writing is not kept: the model will not know of it.');
-    for (const { toolCallId, toolName } of calls().filter(({ state }) => state === 'running')) {
+    for (const { toolCallId, toolName } of calls().filter(({ state }) => state === 'interrupted')) {
       headline(toolCallId, toolName);
       line('  ⎿  Interrupted. It may have taken effect, and the model is told so.', yellow);
     }
@@ -105,7 +117,8 @@ export function createScreen(output: NodeJS.WritableStream & { isTTY?: boolean }
     /** Whether the newest turn has an answer, or waits for the user. */
     isSettled() {
       const newest = messages[messages.length - 1];
-      return !newest || (newest.role === 'assistant' && newest.status !== 'running');
+      if (!newest) return true;
+      return newest.role === 'assistant' && /^(done|awaiting-approval)$/.test(newest.status);
     },
 
     /** The calls that wait for the user to say yes or no. */
@@ -122,10 +135,16 @@ export function createScreen(output: NodeJS.WritableStream & { isTTY?: boolean }
       const wasWriting = messages[messages.length - 1]?.parts.some((part) => 'streaming' in part);
       messages = applyChatEvent(messages, event);
 
-      if (TextDelta.is(event)) stream('text', event.payload.text);
+      if (event.meta.parentRunId !== undefined) showInside(event);
+      else if (TextDelta.is(event)) stream('text', event.payload.text);
       else if (ReasoningDelta.is(event)) stream('reasoning', event.payload.text, dim);
       else if (MessageDiscarded.is(event)) note('It starts over: what it wrote so far is void.');
-      else if (AssistantStep.is(event)) endLine();
+      else if (ModelRetried.is(event)) {
+        const seconds = (event.payload.delay / 1000).toFixed(1);
+        note(`The model call failed. Asking again in ${seconds} s.`);
+      } else if (ConversationSummarized.is(event)) {
+        note('The conversation got long: a summary stands in for its older part.');
+      } else if (AssistantStep.is(event)) endLine();
       else if (ToolStarted.is(event)) headline(event.payload.toolCallId, event.payload.toolName);
       else if (ToolFinished.is(event)) {
         const { toolCallId, toolName, output: result, isError } = event.payload;
@@ -171,10 +190,16 @@ const OUT_OF_STEPS = 'Stopped at --max-steps: the model had to answer with what 
 const fieldsOf = (input: unknown): Record<string, unknown> =>
   typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {};
 
+/** The calls of the newest message. */
+const callsIn = (messages: ReadonlyArray<ChatMessage> = []): ChatToolPart[] =>
+  (messages[messages.length - 1]?.parts ?? []).flatMap((part) =>
+    part.type === 'tool-call' ? [part] : [],
+  );
+
 /** What a call is about, in one line. */
 function mainInputOf({ toolName, input }: ChatToolPart): string {
-  const { command, path, pattern } = fieldsOf(input);
-  const [first = ''] = String(command ?? pattern ?? path ?? '').split('\n');
+  const { command, path, pattern, task } = fieldsOf(input);
+  const [first = ''] = String(command ?? pattern ?? path ?? task ?? '').split('\n');
   return first.slice(0, 100) + (toolName === 'grep' && path ? ` in ${path}` : '');
 }
 

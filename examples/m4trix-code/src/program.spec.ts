@@ -199,12 +199,58 @@ describe('m4trix-code', () => {
     const program = start(model, ['-p', 'Review long.txt', '--context-budget', '4000']);
 
     expect(await program.exit).toBe(0);
-    expect(program.text()).toContain('⎿  The conversation got long: summarizing its older part.');
+    expect(program.text()).toContain(
+      '⎿  The conversation got long: a summary stands in for its older part.',
+    );
     expect(program.text()).toContain('It is dull.\n✓ done');
     expect(summaries.requests.length).toBeGreaterThan(0);
     expect(JSON.stringify(answers.requests.at(-1)?.messages[0])).toContain(
       'The user wants a review of long.txt.',
     );
+  });
+
+  test('a search is done by a sub-agent: the terminal shows its steps, the model gets the answer', async () => {
+    const model = scriptedModel(({ messages, tools = [] }) => {
+      const isDone = messages.at(-1)?.role === 'tool';
+      if (tools.some(({ name }) => name === 'bash')) {
+        if (isDone) return { text: 'It says hello.', usage: { inputTokens: 100, outputTokens: 5 } };
+        return {
+          toolCalls: [{ toolName: 'explore', input: { task: 'Who is greeted, and where?' } }],
+        };
+      }
+      const usage = { inputTokens: 400, outputTokens: 10 };
+      if (isDone) return { text: 'The world, in greeting.txt:1.', usage };
+      const list = { toolName: 'list_files', input: { pattern: '*.txt' } };
+      return {
+        toolCalls: [{ toolName: 'read_file', input: { path: 'greeting.txt' } }, list],
+        usage,
+      };
+    });
+    const program = start(model, ['-p', 'What does it say?']);
+
+    expect(await program.exit).toBe(0);
+    await program.until('⏺ explore(Who is greeted, and where?)');
+    await program.until('  ⎿  read_file(greeting.txt)');
+    await program.until('  ⎿  list_files(*.txt)');
+    await program.until('  ⎿  The world, in greeting.txt:1.');
+    // What it used counts too.
+    await program.until('It says hello.\n✓ done · 900 in / 25 out tokens');
+    // It knows its task only, and can change nothing.
+    expect(model.requests[1]?.messages).toEqual([
+      { role: 'user', content: 'Who is greeted, and where?' },
+    ]);
+    const names = model.requests[1]?.tools?.map(({ name }) => name);
+    expect(names).toEqual(['read_file', 'list_files', 'grep']);
+    expect(resultsIn(model, 3)).toMatchObject([{ output: 'The world, in greeting.txt:1.' }]);
+  });
+
+  test('a turn that was cut off is not settled when its session goes on', async () => {
+    const session = ['--session', join(root, 'session')];
+    const broken = scriptedModel([{ error: new Error('wrong key') }]);
+    expect(await start(broken, [...session, '-p', 'Hi']).exit).toBe(1);
+
+    const again = start(scriptedModel([]), session);
+    await again.until('The last turn was cut off.');
   });
 
   test('--max-steps: the last call has to answer', async () => {
@@ -281,8 +327,10 @@ describe('m4trix-code', () => {
     const program = start(model, ['-p', 'Hi']);
 
     expect(await program.exit).toBe(0);
-    expect(program.text()).toContain('⎿  Too many requests. Asking again in 0.0 s.');
-    expect(program.text()).toContain('It starts over: what it wrote so far is void.\nHello.\n');
+    expect(program.text()).toContain('⎿  The model call failed. Asking again in 0.0 s.');
+    expect(program.text()).toMatch(
+      /Hel\n {2}⎿ {2}It starts over: what it wrote so far is void\.\n {2}⎿ {2}The model call failed\. .*\nHello\.\n/,
+    );
   });
 
   test('spells out control characters that could hide what a call does', async () => {

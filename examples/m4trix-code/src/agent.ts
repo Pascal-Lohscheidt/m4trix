@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { type ChatModel, LoopAgent, type ModelRetry } from '@m4trix/core';
-import { codingTools, edited, editFileTool, writeFileTool } from './tools.js';
+import { type ChatModel, LoopAgent, subAgentTool } from '@m4trix/core';
+import { codingTools, edited, editFileTool, searchTools, writeFileTool } from './tools.js';
 
 /** What the project itself says about how to work in it. */
 export async function loadInstructions(root: string): Promise<string> {
@@ -22,7 +22,7 @@ const systemPrompt = (root: string, instructions: string): string =>
 Workspace root: ${root}. All tool paths are relative to it.
 
 How to work:
-- Explore before changing: use list_files, grep and read_file to understand the relevant code.
+- Explore before changing: use list_files, grep and read_file to understand the relevant code. When a question takes many searches, hand it to explore, several at once if they do not depend on each other.
 - Make focused, minimal changes with edit_file (read the file first; old_string must match exactly). Use write_file only for new files.
 - Match the surrounding code style. Do not add unrelated changes.
 - Verify your work with bash (typecheck, tests) when the project offers a way to.
@@ -41,35 +41,31 @@ export type CoderOptions = {
   maxSteps: number;
   /** How many tokens a request may take. */
   contextTokens: number;
-  /** The model did not answer, and is asked again. */
-  onRetry: (retry: ModelRetry) => void;
-  /** The conversation got too long: the model is asked to summarize its older part. */
-  onSummary: () => void;
 };
 
+const EXPLORER_PROMPT = `You answer questions about a code base for another agent, which cannot see what you see.
+Search with list_files and grep, read what matters with read_file, several calls in one step when you can. You cannot change anything.
+Answer in at most 20 lines: what you found, with paths and line numbers, and what you did not find. No long quotes of code.`;
+
+/** An agent of its own for searches: only what it found gets into the conversation. */
+const explorer = ({ model, contextTokens }: Pick<CoderOptions, 'model' | 'contextTokens'>) =>
+  subAgentTool('explore', {
+    description:
+      'Finds something out about the code in the workspace: where it is, how it works, who uses it. For questions that take many searches.',
+    model,
+    system: EXPLORER_PROMPT,
+    tools: searchTools,
+    maxSteps: 30,
+    contextTokens,
+  });
+
 /** The agent: a model that calls the coding tools until it has an answer. */
-export const createCoder = ({
-  model,
-  root,
-  instructions,
-  onRetry,
-  onSummary,
-  ...limits
-}: CoderOptions) =>
+export const createCoder = ({ model, root, instructions, ...limits }: CoderOptions) =>
   LoopAgent.of('coder', {
     model,
     system: systemPrompt(root, instructions),
-    tools: codingTools,
+    tools: [...codingTools, explorer({ model, ...limits })],
     ...limits,
-    retry: { onRetry },
-    // The model itself, but the terminal gets to know what it is waiting for.
-    summaryModel: {
-      id: model.id,
-      stream: (request, options) => {
-        onSummary();
-        return model.stream(request, options);
-      },
-    },
     // Nobody has to be asked about a change that cannot work: the model is told at once.
     beforeTool: (call, { layers }) => {
       const write = call.inputOf(writeFileTool);

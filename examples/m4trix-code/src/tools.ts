@@ -273,11 +273,7 @@ export const bashTool = Tool.of({
     return truncate([`exit code: ${status}`, ...printed.filter(Boolean)].join('\n'));
   });
 
-export const codingTools = [
-  readFileTool,
-  writeFileTool,
-  editFileTool,
-  listFilesTool,
-  grepTool,
-  bashTool,
-] as const;
+/** Those that change nothing. */
+export const searchTools = [readFileTool, listFilesTool, grepTool] as const;
+
+export const codingTools = [...searchTools, writeFileTool, editFileTool, bashTool] as const;
