@@ -898,6 +898,7 @@ export type ExpressResponse = {
     status(code: number): ExpressResponse;
     send(body: string): void;
     headersSent?: boolean;
+    destroyed?: boolean;
     once?(event: 'drain' | 'close', fn: () => void): unknown;
 };
 

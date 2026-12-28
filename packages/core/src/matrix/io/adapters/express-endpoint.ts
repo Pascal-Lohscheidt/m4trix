@@ -43,6 +43,9 @@ export type ExpressResponse = {
   send(body: string): void;
   /** Set by Express once the response started. */
   headersSent?: boolean;
+  /** Set by Node once the response is over or its client is gone. */
+  destroyed?: boolean;
+  /** `'close'` tells when the client disconnects; without `once`, the request's `'close'` does. */
   once?(event: 'drain' | 'close', fn: () => void): unknown;
 };
 
@@ -154,19 +157,18 @@ export const ExpressEndpoint = {
       handler(): ExpressHandler {
         return async (req, res, next) => {
           const controller = new AbortController();
-          req.on('close', () => controller.abort());
-
-          const lastEventId = lastEventIdOf(req);
-          const exposeReq = {
-            request: { signal: controller.signal } as Request,
-            req,
-            res,
-            contextId: requestToContextId(req),
-            runId: requestToRunId(req),
-            ...(lastEventId !== undefined && { lastEventId }),
-          };
-
           let streaming = false;
+          let ended = false;
+          // Closed before this handler ended it: the client is gone.
+          const onClose = (): void => {
+            if (!ended) controller.abort();
+          };
+          // Not the request's: Node closes that once its body has been read (`express.json()`).
+          if (res.once) res.once('close', onClose);
+          else req.on('close', onClose);
+          // Gone already, while earlier middleware ran: there is no `close` to come.
+          if (res.destroyed) onClose();
+
           const encoder = new TextEncoder();
           /** Resolves once `res` took the chunk, after `'drain'` when its buffer was full. */
           const write = (text: string): Promise<void> => {
@@ -185,6 +187,15 @@ export const ExpressEndpoint = {
           };
 
           try {
+            const lastEventId = lastEventIdOf(req);
+            const exposeReq = {
+              request: { signal: controller.signal } as Request,
+              req,
+              res,
+              contextId: requestToContextId(req),
+              runId: requestToRunId(req),
+              ...(lastEventId !== undefined && { lastEventId }),
+            };
             await api.createStream(exposeReq, async (stream) => {
               // Set SSE headers only after auth has passed
               res.setHeader('Content-Type', 'text/event-stream');
@@ -203,6 +214,7 @@ export const ExpressEndpoint = {
                   meta: { runId: exposeReq.runId, contextId: exposeReq.contextId },
                 });
               } finally {
+                ended = true;
                 res.end();
               }
             });
