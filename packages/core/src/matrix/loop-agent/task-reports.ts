@@ -1,9 +1,15 @@
 import { isReport } from '../agent-network/child-ended.js';
 import { ChildRunEnded } from '../agent-network/child-run-ended.js';
 import { readRunBeside } from '../agent-network/history.js';
-import type { ChildEndedPayload } from '../agent-network/run-lifecycle.js';
+import { type RunResult, resultOf } from '../agent-network/run-data.js';
+import {
+  abandonedOutcome,
+  type ChildEndedPayload,
+  type ChildStartedPayload,
+  RunLifecycleEvent,
+} from '../agent-network/run-lifecycle.js';
 import type { ConversationState } from '../chat/conversation.js';
-import { TaskFinished } from '../chat/events.js';
+import { AssistantMessage, TaskFinished } from '../chat/events.js';
 import type { BackgroundTool } from './background.js';
 import { contextOf, type LoopEvent, type LoopRun } from './loop-run.js';
 import type { LoopConfig } from './options.js';
@@ -47,8 +53,17 @@ export type TaskTeller = {
   readonly tellOthers: (conversation: ConversationState) => Promise<ReadonlyArray<EndedTask>>;
 };
 
-export function taskTeller(config: LoopConfig, run: LoopRun): TaskTeller {
-  const { inbox, history, triggerEvent } = run;
+/**
+ * `toldBefore`: the calls of the tasks that a process before this one has told of in the run. That is
+ * not said again, but it is as new to the run as the others.
+ */
+export function taskTeller(
+  config: LoopConfig,
+  run: LoopRun,
+  toldBefore: ReadonlySet<string> = new Set(),
+): TaskTeller {
+  const { inbox, history, triggerEvent, isForgotten } = run;
+  const isLeft = ({ ended }: EndedTask): boolean => !toldBefore.has(ended.toolCallId);
   let missed: ReadonlyArray<EndedTask> | undefined;
 
   const waiting = (): EndedTask[] =>
@@ -59,15 +74,28 @@ export function taskTeller(config: LoopConfig, run: LoopRun): TaskTeller {
    * it was stopped before that.
    */
   const missedBefore = async (): Promise<EndedTask[]> => {
-    const { events } = await history.context({ names: [ChildRunEnded.name, TaskFinished.name] });
+    const names: string[] = [ChildRunEnded.name, TaskFinished.name];
+    if (isForgotten) names.push(RunLifecycleEvent.childStarted);
+    const { events } = await history.context({ names });
     const told = new Set(
       events.flatMap(({ name, payload }) =>
         name === TaskFinished.name ? [(payload as Told).toolCallId] : [],
       ),
     );
-    return events
+    const ended = events
       .flatMap((event) => taskOf(config, event) ?? [])
-      .filter(({ ended }) => !told.has(ended.toolCallId));
+      .filter((task) => !told.has(task.ended.toolCallId) || !isLeft(task));
+    if (!isForgotten) return ended;
+    const forgotten = events
+      .filter(({ name }) => name === RunLifecycleEvent.childStarted)
+      .map(({ payload }) => payload as ChildStartedPayload)
+      .filter(({ runId, toolCallId = '' }) => {
+        const isKnown = told.has(toolCallId) || ended.some(({ id }) => id === runId);
+        return !isKnown && isForgotten(runId);
+      })
+      .filter((started) => taskOf(config, asEnded(started)));
+    const ends = await Promise.all(forgotten.map((started) => endOf(started, history)));
+    return [...ended, ...ends.flatMap((event) => taskOf(config, event) ?? [])];
   };
 
   /**
@@ -81,7 +109,7 @@ export function taskTeller(config: LoopConfig, run: LoopRun): TaskTeller {
   ): Promise<ReadonlyArray<EndedTask>> => {
     const outcomes = new Map<string, Outcome>();
     /** More may come while a hook is at work. */
-    const next = () => tasks().filter(({ id }) => !outcomes.has(id));
+    const next = () => tasks().filter((task) => !outcomes.has(task.id) && isLeft(task));
     for (let news = next(); news.length > 0; news = next()) {
       const known = await Promise.all(news.map((task) => outcomeOf(config, run, task, read)));
       run.signal.throwIfAborted();
@@ -90,7 +118,8 @@ export function taskTeller(config: LoopConfig, run: LoopRun): TaskTeller {
     const told = tasks();
     onKnown();
     for (const { id, tool, ended } of told) {
-      run.emit((outcomes.get(id) as Outcome).event);
+      const outcome = outcomes.get(id);
+      if (outcome) run.emit(outcome.event);
       tool.forget(ended);
     }
     const failed = [...outcomes.values()].find(({ failure }) => failure !== undefined);
@@ -125,6 +154,26 @@ export function taskTeller(config: LoopConfig, run: LoopRun): TaskTeller {
   };
 }
 
+const asEnded = (
+  started: ChildStartedPayload,
+  end: Pick<ChildEndedPayload, 'status' | 'error' | 'result'> = { status: 'failed' },
+) => ({ name: ChildRunEnded.name, payload: { ...started, ...end } });
+
+/** The end of a run that nobody has told of, by its own log. Without one, it was cut off. */
+async function endOf(started: ChildStartedPayload, history: object) {
+  const events = await readRunBeside(history, started);
+  const [end = abandonedOutcome() as RunResult] = events.flatMap((event) => resultOf(event) ?? []);
+  const { error } = end.payload as Pick<ChildEndedPayload, 'error'>;
+  const answer = events.find(({ name }) => name === AssistantMessage.name);
+  return asEnded(started, {
+    status: end.status,
+    ...(error && { error }),
+    ...(answer && {
+      result: { name: answer.name, meta: { eventId: answer.meta.eventId as string } },
+    }),
+  });
+}
+
 type Told = ReturnType<typeof TaskFinished.make>['payload'];
 
 type Outcome = {
@@ -139,14 +188,15 @@ const UNREAD: ConversationState = { segments: [] };
 async function outcomeOf(
   config: LoopConfig,
   run: LoopRun,
-  { tool: { schema, resultOf }, ended }: EndedTask,
+  { tool, ended }: EndedTask,
   read: () => Promise<ConversationState>,
 ): Promise<Outcome> {
   const { toolCallId } = ended;
+  const { schema } = tool;
   const finished = (result: { readonly output: unknown; readonly isError?: boolean }) =>
     TaskFinished.make({ toolCallId, toolName: schema.name, ...result });
   // When the store fails, so does this run, and the next one tells what came of the task.
-  const { input, result } = await resultOf(ended, () => readRunBeside(run.history, ended));
+  const { input, result } = await tool.resultOf(ended, () => readRunBeside(run.history, ended));
   try {
     const ctx = contextOf(run, config.afterTool ? await read() : UNREAD);
     const call = { toolCallId, tool: { schema }, input };

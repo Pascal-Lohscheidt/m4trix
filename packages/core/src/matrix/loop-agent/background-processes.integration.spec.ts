@@ -19,7 +19,7 @@ import {
 import type { ChatToolPart } from '../chat/chat-message.js';
 import { chatMessages } from '../chat/chat-messages.js';
 import { Conversation } from '../chat/conversation.js';
-import { TaskFinished, UserMessage } from '../chat/events.js';
+import { AssistantMessage, TaskFinished, UserMessage } from '../chat/events.js';
 import { gate } from '../chat/support-chat.spec-helper.js';
 import type { ModelRequest } from '../model/chat-model.js';
 import { Tool } from '../tool.js';
@@ -203,6 +203,14 @@ describe('a task that is over, which its own process did not get to tell of', ()
   });
 });
 
+/** Never comes to the end of what it says: the turn is at work as well. */
+const andGoesOn =
+  (says: Script): Script =>
+  (request) => {
+    const turn = says(request);
+    return typeof turn === 'string' ? { text: turn, waitFor: new Promise(() => {}) } : turn;
+  };
+
 test('a task that was at work when its process was gone has failed where nobody carries runs on, and the chat says so', async () => {
   const shared = sharedStore();
   const { store, cut } = breakableConnection(shared.store);
@@ -211,15 +219,10 @@ test('a task that was at work when its process was gone has failed where nobody 
     { waitFor: new Promise(() => {}) },
   ];
   const isAtWork = gate();
-  const says = begins('Whales?');
   const recovery = false;
   const its = await open(store, {
     recovery,
-    // The turn goes on as well.
-    says: (request) => {
-      const turn = says(request);
-      return typeof turn === 'string' ? { text: turn, waitFor: new Promise(() => {}) } : turn;
-    },
+    says: andGoesOn(begins('Whales?')),
     digs: () => {
       if (steps.length === 1) isAtWork.open();
       return steps.shift() as ScriptedTurn;
@@ -241,4 +244,91 @@ test('a task that was at work when its process was gone has failed where nobody 
   await vi.advanceTimersByTimeAsync(MINUTE);
   expect(other.notes()).toEqual([{ task: 'Whales?', error: output }]);
   expect(await toldIn(shared.store)).toHaveLength(1);
+});
+
+describe('a store without a record of runs, whose process is gone with a task at work', () => {
+  /** A chat of a process that is gone by now, with one who comes after it. */
+  const afterwards = async (
+    go: (its: Awaited<ReturnType<typeof open>>, cut: () => void) => Promise<unknown>,
+    digs: Script,
+  ) => {
+    const { store: events } = sharedStore();
+    const { runs: _, ...withoutRuns } = events;
+    const { store, cut } = breakableConnection(withoutRuns);
+    const its = await open(store, { says: begins('Whales?'), digs });
+    await outcomeOf(await its.send('What about whales?'));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await soon(go(its, cut));
+    const other = await open(withoutRuns, { says: notes, digs: never });
+    expect(await other.call()).toMatchObject({ background: 'running' });
+    return { other, store: withoutRuns, its };
+  };
+  const looksFirst = (): Script => {
+    const steps: ScriptedTurn[] = [
+      { text: 'Looking.', toolCalls: [{ toolName: 'look_up', input: {} }] },
+    ];
+    return () => steps.shift() ?? { waitFor: new Promise(() => {}) };
+  };
+
+  test('is told of it with the next message, when the app was stopped', async () => {
+    const { other, store } = await afterwards(({ app }) => app.stop(), looksFirst());
+    await outcomeOf(await other.send('And?'));
+    const output = 'It stopped because it was cancelled; this is what it had: Looking.';
+    expect(other.notes()).toEqual([{ task: 'Whales?', error: output }]);
+    expect(await other.call()).toMatchObject({ background: 'failed', output });
+    await outcomeOf(await other.send('Thanks'));
+    expect(await toldIn(store)).toHaveLength(1);
+  });
+
+  test('is told of it when it crashed, too', async () => {
+    const { other, store } = await afterwards(async (_, cut) => cut(), looksFirst());
+    await outcomeOf(await other.send('And?'));
+    const output = 'It stopped because of an error; this is what it had: Looking.';
+    expect(other.notes()).toEqual([{ task: 'Whales?', error: output }]);
+    expect(await other.call()).toMatchObject({ background: 'failed', output });
+    await outcomeOf(await other.send('Thanks'));
+    expect(await toldIn(store)).toHaveLength(1);
+  });
+
+  test('hears nothing of one that is still at work here', async () => {
+    const { runs: _, ...store } = sharedStore().store;
+    const done = gate();
+    const digs: Script = () => ({ text: answer, waitFor: done.opened });
+    const its = await open(store, { says: begins('Whales?'), digs });
+    await outcomeOf(await its.send('What about whales?'));
+    await outcomeOf(await its.send('And?'));
+    expect(await toldIn(store)).toEqual([]);
+    done.open();
+    await soon(vi.waitFor(async () => expect(await toldIn(store)).toHaveLength(1)));
+    expect(await its.call()).toMatchObject({ background: 'done', output: answer });
+  });
+});
+
+test('a task whose answer was stored is done, also where nobody could say so before its process was gone', async () => {
+  const shared = sharedStore();
+  const { store, cut } = breakableConnection(shared.store);
+  const recovery = false;
+  const later = gate();
+  const its = await open(
+    connectionTo(store, async (call, goOn, [of, event]) => {
+      const done = await goOn();
+      const isOfTask = call === 'append' && (of as typeof key).contextId !== contextId;
+      if (isOfTask && (event as { name: string }).name === AssistantMessage.name) cut();
+      return done;
+    }),
+    {
+      recovery,
+      says: andGoesOn(begins('Whales?')),
+      digs: () => ({ text: answer, waitFor: later.opened }),
+    },
+  );
+  await its.send('What about whales?');
+  await vi.advanceTimersByTimeAsync(1_000);
+  later.open();
+  await vi.advanceTimersByTimeAsync(3 * MINUTE);
+
+  const other = await open(shared.store, { says: notes, digs: never, recovery });
+  await outcomeOf(await other.send('And?'));
+  await soon(vi.waitFor(async () => expect(await toldIn(shared.store)).toHaveLength(1)));
+  expect(await other.call()).toMatchObject({ background: 'done', output: answer });
 });

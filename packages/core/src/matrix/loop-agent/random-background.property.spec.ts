@@ -263,7 +263,12 @@ async function randomChat(seed: number, hasListener: boolean) {
   const entries = (await chat.app.fold(Conversation, { contextId: 'chat' })).segments.map(
     ({ data }) => data,
   );
-  return { chat, page, entries, asked, refused, lost, ran, allowed, outcomes, waited };
+  const { events } = await chat.app
+    .history({ contextId: 'chat' })
+    .context({ names: ['m4trix:run.cancelled'] });
+  /** The runs that the user stopped, or that a message has interrupted. */
+  const stopped = new Set(events.map(({ meta }) => meta.runId));
+  return { chat, page, entries, asked, refused, lost, ran, allowed, outcomes, waited, stopped };
 }
 
 /** The texts since the model was asked last. */
@@ -286,7 +291,7 @@ test.each([
   async (_, hasListener) => {
     const count = { inTurns: 0, onTheirOwn: 0, waited: 0, failed: 0, stopped: 0, lost: 0 };
     for (let seed = 1; seed <= 40; seed++) {
-      const { chat, page, entries, asked, refused, lost, ran, allowed, outcomes, waited } =
+      const { chat, page, entries, asked, refused, lost, ran, allowed, outcomes, waited, stopped } =
         await randomChat(seed, hasListener);
       expect({ seed, refused }).toEqual({ seed, refused: [] });
       for (const outcome of await Promise.all(outcomes)) {
@@ -320,13 +325,15 @@ test.each([
         const newest = newestIn(request);
         return [...notesIn(newest).map(({ task }) => task), ...saidIn(newest)];
       });
-      const written = entries.flatMap((entry) =>
-        entry.kind === 'user' ? [Number(/\d+/.exec(entry.text)?.[0])] : [],
-      );
+      const users = entries.filter((entry) => entry.kind === 'user');
+      const numberIn = ({ text }: { readonly text: string }) => Number(/\d+/.exec(text)?.[0]);
+      const written = users.map(numberIn);
+      // With another listener a message is stored before the agent has time for it.
+      const unread = new Set(users.filter(({ runId }) => stopped.has(runId)).map(numberIn));
       for (const one of [...ids.map((id) => given.get(id)), ...written]) {
         const at = news.flatMap((items, index) => (items.includes(one) ? [index] : []));
         const what = `seed ${seed}, ${one}, requests ${at}`;
-        if (hasListener && typeof one === 'number' && at.length === 0) continue;
+        if (hasListener && unread.has(one as number) && at.length === 0) continue;
         expect(at.length, what).toBeGreaterThan(0);
         // Again only when no answer came of it, and until one does.
         expect(at, what).toEqual(at.map((_, index) => Number(at[0]) + index));

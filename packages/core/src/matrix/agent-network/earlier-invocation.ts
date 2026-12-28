@@ -58,6 +58,8 @@ export type EarlierInvocation = {
   readonly differences: () => readonly Difference[];
   /** The correlations of all that it has asked. */
   readonly asks: readonly string[];
+  /** The run that the call of a tool waited for. */
+  readonly awaited: (toolCallId: string) => EarlierChild | undefined;
   /** The runs it waited for, and has not come to again. */
   readonly unclaimed: () => readonly EarlierChild[];
 };
@@ -151,6 +153,8 @@ export function createEarlierInvocation(of: {
       return found;
     },
     asks,
+    awaited: (toolCallId) =>
+      own.find(({ started, isAwaited }) => isAwaited && started.meta.toolCallId === toolCallId),
     unclaimed: () => own.filter((child) => child.isAwaited && !isClaimed.has(child)),
   };
 }

@@ -1,3 +1,4 @@
+import type { StoredEvent } from './agent-network/stores/agent-network-store.js';
 import type { Once } from './once.js';
 
 /**
@@ -18,11 +19,21 @@ export type InvocationLink = {
    * some of it never gets there, as the run is over.
    */
   readonly stored: () => Promise<void>;
+  /**
+   * What the store has by now of the run that the call of a tool had begun with `ctx.run` in a process
+   * before this one. `undefined` when there was none.
+   */
+  readonly begunBefore: (toolCallId: string) => Promise<ReadonlyArray<StoredEvent>> | undefined;
+  /**
+   * Whether nobody will ever say that the detached run `runId` is over, if it is, as it was begun by a
+   * process that is gone. Only there for a store without a record of runs: with one, others say it.
+   */
+  readonly isForgotten: ((runId: string) => boolean) | undefined;
 };
 
 const links = new WeakMap<object, InvocationLink>();
-/** Of the `emit` that the logic of an agent gets. */
-const ofLogic = new WeakMap<object, InvocationLink>();
+/** By what the logic of an agent or of a tool gets. */
+const behind = new WeakMap<object, InvocationLink>();
 
 /**
  * @internal `fn`, an `emit` or `ask` of the runtime's own. A tool that uses it passes on for which
@@ -36,15 +47,15 @@ export function linkedTo<F extends object>(fn: F, link: InvocationLink): F {
 /** @internal The invocation that `fn` was made for by the runtime, if it was. */
 export const linkOf = (fn: object | undefined): InvocationLink | undefined => fn && links.get(fn);
 
-/** @internal `emit` as the logic gets it: made from `raw`, that of the runtime. */
-export function forLogic<F extends object>(emit: F, raw: object): F {
+/** @internal `fn` as the logic of an agent or a tool gets it, which has the invocation of `raw`. */
+export function madeFrom<F extends object>(raw: object | undefined, fn: F): F {
   const link = linkOf(raw);
-  if (link) ofLogic.set(emit, link);
-  return emit;
+  if (link) behind.set(fn, link);
+  return fn;
 }
 
 /**
- * @internal The invocation of an agent, by the `emit` that its logic has. It is not `linkOf`, so that a
- * tool which somebody binds with that `emit` gets no more than they pass on.
+ * @internal The invocation behind what the logic of an agent or a tool has got. It is not `linkOf`, so
+ * that a tool which somebody binds with that gets no more than they pass on.
  */
-export const linkOfLogic = (emit: object): InvocationLink | undefined => ofLogic.get(emit);
+export const linkBehind = (fn: object): InvocationLink | undefined => behind.get(fn);

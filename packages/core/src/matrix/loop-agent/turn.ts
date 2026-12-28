@@ -30,7 +30,7 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
   const { name, meta } = run.triggerEvent;
   /** What a process that is gone has done for the same event. */
   const before = await doneBefore(config, run);
-  const { tellTrigger, tellOthers } = taskTeller(config, run);
+  const { tellTrigger, tellOthers } = taskTeller(config, run, before?.told);
   const isReport = name === ChildRunEnded.name;
   const ended = isReport ? await tellTrigger() : undefined;
   // Something else that the agent has begun is over.

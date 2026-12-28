@@ -3,6 +3,7 @@ import type { EventHistory } from '../agent-network/history.js';
 import type { ConversationEntry, ConversationState } from '../chat/conversation.js';
 import type { SegmentedFoldCompact } from '../context/fold-compaction.js';
 import type { OpenInbox } from '../inbox.js';
+import type { InvocationLink } from '../invocation-link.js';
 import type { ModelAssistantMessage } from '../model/chat-model.js';
 import type { Principal } from '../principal.js';
 import type { AgentToolCollection } from '../tool.js';
@@ -30,6 +31,8 @@ export type LoopRun = {
   readonly emit: (event: { readonly name: string; readonly payload: unknown }) => void;
   /** Resolves when all that it has emitted is in the store. Rejects when the run is over instead. */
   readonly stored: () => Promise<void>;
+  /** See `InvocationLink`. */
+  readonly isForgotten?: InvocationLink['isForgotten'];
   /** Reads the conversation, with what the run has added to it. */
   readonly conversation: (() => Promise<ConversationState>) & {
     readonly compact: SegmentedFoldCompact<ConversationEntry, string>;

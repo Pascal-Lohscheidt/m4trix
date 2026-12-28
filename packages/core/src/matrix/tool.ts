@@ -17,7 +17,7 @@ import {
   layersIn,
 } from './dependency-layer.js';
 import { LONGEST_TIMER, toMillis } from './duration.js';
-import { linkOf } from './invocation-link.js';
+import { linkOf, madeFrom } from './invocation-link.js';
 import type { ItemArgs, ItemsIn } from './item-args.js';
 import { decodeWire, jsonCodecOf } from './json-codec.js';
 import type { ModelMessage } from './model/chat-model.js';
@@ -1146,7 +1146,7 @@ export class Tool<
                   layers: options.layers,
                   emit,
                   ask,
-                  run: guardRun(rawRun, guard, attempt, calling),
+                  run: madeFrom(options.emit, guardRun(rawRun, guard, attempt, calling)),
                   start: guardStart(rawStart, guard, calling),
                   once: once.within({ signal: attemptSignal, tool: traced }),
                   toolCallId,

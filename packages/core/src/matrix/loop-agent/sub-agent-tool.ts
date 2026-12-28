@@ -13,6 +13,7 @@ import type { RunTimeouts } from '../agent-network/run-options.js';
 import { pickTimeouts } from '../agent-network/run-starter.js';
 import { AssistantMessage, AssistantStep, UserMessage } from '../chat/events.js';
 import type { LayersFromDeps } from '../dependency-layer.js';
+import { linkBehind } from '../invocation-link.js';
 import {
   type AnyToolDefinition,
   Tool,
@@ -107,6 +108,7 @@ const MOST_TASKS = 1_000;
  *   about what is done for it. Give both the same hooks where one rule is for both.
  * - It has the limits of the turn it is called in, and what it uses counts towards that one too.
  *   `maxTokens`, `maxCostUsd`, `maxDuration` and the like are limits of its own, for one task.
+ * - When the server dies, the next one goes on with the task, as it does with the turn.
  * - For a page that shows what it does meanwhile, see `ChatToolPart.messages`.
  *
  * It also works for an agent you write yourself (`.tools([research])`), and behind `toolSearch` and
@@ -123,7 +125,7 @@ const MOST_TASKS = 1_000;
  * - A page has to follow the conversation (`app.events`), not only the runs it has started, to see
  *   the end of a task. `ChatToolPart.background` says how it goes.
  * - The agent needs a network that is started: in `network.expose(...)` the call fails. `app.stop()`
- *   ends the tasks, too.
+ *   ends the tasks, too. The next app on the store says so in the chat.
  * - Its limits are its own: a task does not count towards the turn it is begun in.
  * - Where nobody would hear of the end, the call waits as without this option: in another sub-agent,
  *   in a run that an agent has begun with `ctx.run`, in code (`codeTool`), and in an agent you write
@@ -197,14 +199,19 @@ export function subAgentTool<
     // A call that is made again goes on with the run that it had begun.
     .rerun(true);
   const asking = needsApproval ? tool.needsApproval(needsApproval as never) : tool;
-  const waits = asking.define(async ({ input, run }) => {
+  const waits = asking.define(async ({ input, run, toolCallId }) => {
     const { runId, own, event } = begun(input);
+    /** With what it has said in a process that is gone. */
+    const said = async (): Promise<TaskSoFar> => {
+      const events = linkBehind(run)?.begunBefore(toolCallId);
+      return events ? taskIn(await events) : own;
+    };
     try {
-      return answerOf(await run(event, { ...both, until, runId }), own);
+      return answerOf(await run(event, { ...both, until, runId }), await said());
     } catch (error) {
       if (!(error instanceof RunEndedError)) throw error;
       const { status, payload } = error.outcome;
-      const why = failureOf({ status, ...payload }, own);
+      const why = failureOf({ status, ...payload }, await said());
       throw Object.assign(new Error(why), { cause: error });
     } finally {
       tasks.delete(runId);
@@ -215,26 +222,33 @@ export function subAgentTool<
 
   const begins = tool.output(S.String).define(async ({ input, start }) => {
     const { runId, event } = begun(input);
+    let begunAs: string | undefined;
     try {
-      await start(event, { ...both, until, runId, detached: true });
-    } catch (error) {
-      tasks.delete(runId);
-      throw error;
+      ({ runId: begunAs } = await start(event, { ...both, until, runId, detached: true }));
+    } finally {
+      // A process that is gone had begun it before, as another run: the store has what that said.
+      if (begunAs !== runId) tasks.delete(runId);
     }
     return HAS_BEGUN;
   });
   return inBackground(withAgent(waits), withAgent(begins), {
     begunWith: task.name,
     resultOf: async (ended, events): Promise<FinishedTask> => {
-      const own = tasks.get(ended.runId) ?? taskIn(await events());
+      const isDone = ended.status === 'completed' && ended.result !== undefined;
+      // Only the agent that is told at once gets it from the runtime.
+      const told = ended.result?.payload as Answer | undefined;
+      const heard = tasks.get(ended.runId);
+      // Another process has gone on with it, so this one has not heard it all.
+      const isPart = isDone && !told && !heard?.answer;
+      const own = heard && !isPart ? heard : taskIn(await events());
       const failed = (message: string): FinishedTask => ({
         input: own.input,
         result: { ok: false, error: { kind: 'execution_error', message } },
       });
-      const isAnswered = ended.status === 'completed' && ended.result !== undefined;
-      if (!isAnswered) return failed(failureOf(ended, own));
-      // Only the agent that is told at once gets it from the runtime.
-      const answer = (ended.result?.payload as Answer | undefined) ?? own.answer;
+      const answer = told ?? own.answer;
+      // Its process was gone right after the answer, and before the end of the run.
+      const wasDone = ended.error?.kind === 'abandoned' && answer !== undefined;
+      if (!isDone && !wasDone) return failed(failureOf(ended, own));
       if (!answer) return failed(LOST_ANSWER);
       try {
         return { input: own.input, result: { ok: true, output: answerOf(answer, own) } };

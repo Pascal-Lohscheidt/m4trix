@@ -23,7 +23,7 @@ import type { Envelope } from './envelope.js';
 import { payloadForSpan } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
 import { isAbortOf, logFailure } from './failure-log.js';
-import { type HistoryScope, storeKeyOf } from './history.js';
+import { type HistoryScope, readRunBeside, storeKeyOf } from './history.js';
 import { finishedInTime, finishOf, takesLastWords } from './last-words.js';
 import { type MailboxEntry, type Turn, takeFromMailbox, waitingInMailbox } from './mailboxes.js';
 import { createOpenCalls, type OpenCalls } from './open-calls.js';
@@ -379,6 +379,13 @@ export function handleEntry(
         callIdOf,
         once: onceOf(() => openCalls.settle(Effect.never, invocation)),
         stored: awaitOwnEmits,
+        begunBefore: (toolCallId: string) => {
+          const child = earlier?.awaited(toolCallId);
+          return child && readRunBeside(history, child.started.payload);
+        },
+        isForgotten: internals.hasLedger
+          ? undefined
+          : (runId: string) => internals.runInfo(runId) === undefined,
       };
       return agent.invoke({
         triggerEvent: triggerOf(envelope),

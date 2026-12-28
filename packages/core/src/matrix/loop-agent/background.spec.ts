@@ -11,12 +11,15 @@ const description = 'Looks into a question';
 const model = strictModel([]);
 const research = subAgentTool('research', { description, model, background: true });
 
-/** The tool as an agent has it, with the runs that it has begun. */
-const boundOf = (tool: AnyToolDefinition) => {
+/**
+ * The tool as an agent has it, with the runs that it has begun. `earlier`: the one that it had begun
+ * in a process that is gone.
+ */
+const boundOf = (tool: AnyToolDefinition, earlier?: string) => {
   const begun: string[] = [];
   const start = vi.fn(async (_event: unknown, options?: { readonly runId?: string }) => {
     begun.push(options?.runId as string);
-    return {} as never;
+    return { runId: earlier ?? options?.runId } as never;
   });
   return { bound: tool.bind({ layers: {} as never, start }) as BoundTool, begun, start };
 };
@@ -119,6 +122,23 @@ describe('what came of a task', () => {
       throw new Error('the store is down');
     };
     await expect(about.resultOf(ended('r', { result: named }), down)).rejects.toThrow('is down');
+  });
+
+  test('is what the store has when another process has gone on with the task', async () => {
+    const { bound, begun } = boundOf(research);
+    await (beginnerOf(bound, tools, 'chat') as BoundTool).execute({ task: 'Here' });
+    expect(await resultOf(begun[0] as string, { result: named }, inStore)).toEqual({
+      input: { task: 'Whales?' },
+      result: { ok: true, output: 'Found.' },
+    });
+  });
+
+  test('is not known here when the run was begun before a crash', async () => {
+    const { bound, begun } = boundOf(research, 'earlier');
+    await (beginnerOf(bound, tools, 'chat') as BoundTool).execute({ task: 'Here' });
+    for (const id of ['earlier', begun[0] as string]) {
+      expect((await resultOf(id, answers('Found.'), inStore)).input).toEqual({ task: 'Whales?' });
+    }
   });
 
   test('is known without the store for the newest thousand', async () => {

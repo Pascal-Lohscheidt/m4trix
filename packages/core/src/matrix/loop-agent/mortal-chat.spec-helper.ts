@@ -12,6 +12,7 @@ import {
   type StoreCall,
 } from '../agent-network/recovery.spec-helper.js';
 import type { OpenRun } from '../agent-network/stores/run-ledger.js';
+import type { RunData } from '../agent-network/run-data.js';
 import type { RunOutcome } from '../agent-network/run-lifecycle.js';
 import type { BusyPolicy } from '../agent-network/when-busy.js';
 import { applyChatEvent } from '../chat/apply-chat-event.js';
@@ -139,7 +140,8 @@ export async function mortalChat(processOf: (n: number) => Mortal) {
   const records = async () => {
     const { runs } = servers.store;
     const all = await Promise.all(begun.map(({ key, runId }) => runs?.get(key, runId)));
-    return all.filter((run) => run !== undefined);
+    const known = all.filter((run) => run !== undefined);
+    return [...new Map(known.map((run) => [run.runId, run])).values()];
   };
   let messages = 0;
 
@@ -206,9 +208,11 @@ export async function mortalChat(processOf: (n: number) => Mortal) {
       });
     },
     /** How many runs there were, in all conversations. */
-    async begun(): Promise<number> {
-      const known = await records();
-      return new Set(known.map((run) => run.runId)).size;
+    begun: async (): Promise<number> => (await records()).length,
+    /** How many tasks the sub-agent `name` was given: runs that began, whatever became of them. */
+    async tasksOf(name: string): Promise<number> {
+      const events = (await records()).map(({ data }) => (data as RunData).start.name);
+      return events.filter((event) => event === `chat.task.${name}`).length;
     },
     /** How many processes there were. */
     started: () => started,
