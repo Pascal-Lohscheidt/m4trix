@@ -110,6 +110,14 @@ describe('foldChatEvents', () => {
       expect(messages).toEqual(oneByOne(chatOf(60)));
     });
 
+    test('the end of a run has nothing to say of it', () => {
+      const messages = lateIn60Turns(inLateRun(UserMessage.make({ text: 'Again' })), {
+        name: 'm4trix:run.failed',
+        meta: { runId: 'r1' },
+      });
+      expect(messages.at(-1)).toMatchObject({ role: 'assistant', status: 'failed', parts: [] });
+    });
+
     test('the newest call with an id is meant', () => {
       const step = AssistantStep.make({ messageId: 'again', message: says('', call('c1')) });
       const result = ToolFinished.make({ toolCallId: 'c1', toolName: 'refund', output: 'new' });
