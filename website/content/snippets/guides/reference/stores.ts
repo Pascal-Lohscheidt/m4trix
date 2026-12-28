@@ -55,3 +55,15 @@ await network.getStore().deleteContext?.({
   contextId,
 });
 // #endregion delete
+
+// #region stop-detached
+import { type ChildStartedPayload, RunLifecycleEvent } from '@m4trix/core';
+
+const begun = await app.history({ contextId, principal: user }).context({
+  names: [RunLifecycleEvent.childStarted],
+});
+for (const { payload } of begun.events) {
+  const { runId, detached } = payload as ChildStartedPayload;
+  if (detached) await app.cancel(runId, { principal: user }); // `false` when it was over
+}
+// #endregion stop-detached

@@ -103,7 +103,7 @@ Then send the second message with `whenBusy: 'steer'`. It goes into the run of t
 - **Each message is handled once.** An agent that does not look gets it as its next event. When the run ends before that, a new run starts with it.
 - **It is in the history from where it was read.** While it waits, agents do not see it there.
 
-A [`LoopAgent`](../guides/loop-agent.md) does not look into its inbox: its run ends with the answer, and the message starts the next one. The rest is in the reference: [steer a run](../api-reference/running-network.md#steer-a-run), [`inbox`](../api-reference/agent.md#inbox).
+A [`LoopAgent`](../guides/loop-agent.md) does this for you: it looks before each call of its model. See [A message during a turn](../guides/loop-agent.md#a-message-during-a-turn). The rest is in the reference: [steer a run](../api-reference/running-network.md#steer-a-run), [`inbox`](../api-reference/agent.md#inbox).
 
 ## How a run ends
 

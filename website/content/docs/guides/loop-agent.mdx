@@ -131,9 +131,30 @@ For a task of one or two calls, give the agent the tools instead.
 - **When it stops early or fails,** the model reads why and what the sub-agent had said by then: `It stopped after 50 steps; this is what it had: …`. For an error of its model it only reads that there was one, because everybody in the chat can read results. The error itself is [in the log](observability.md#failures-that-are-logged).
 - **Nobody can be asked inside a sub-agent.** A tool that needs an approval does not run there. The sub-agent is told so, goes on without it, and says in its answer what is left to do. To ask about the whole task, give the sub-agent a `needsApproval` of its own, and take it off the tools inside: a yes to the task is none to them.
 - **It has [guardrails](#guardrails-and-logs) of its own.** Those of the agent that calls it see the task and the result, and nothing in between.
-- **When the turn is stopped,** its sub-agents stop too. What they had said stays in their own conversations.
+- **When the turn is stopped,** its sub-agents stop too, but for those [in the background](#sub-agents-in-the-background). What they had said stays in their own conversations.
 - **Behind [`toolSearch`](tool-sources.md#many-tools-search) and [`codeTool`](tool-sources.md#code-that-calls-tools)** it works when their `tools` are a list. Name the layers its tools need in `dependsOn` of the agent that has it. A function that returns it is an error: the network has to know its agents when it starts.
 - **In an agent you write yourself** it is a tool like any other: `.tools([research])`.
+
+### Sub-agents in the background
+
+A turn waits for its sub-agents. When a task takes minutes, let it go on without the turn:
+
+<Snippet file="guides/loop-agent/background.ts" region="background" title="support.ts" />
+
+1. The model is told at once that the task has begun. It says so to the user, or does something else, and the turn ends.
+2. When the task is over, the agent emits a `TaskFinished` with the `output`. The model reads that as a note of your app, not as words of the user.
+3. The model tells the user what came of it: in the turn that goes on, or in one of its own when nobody has written.
+
+- **On the page** the call has `background: 'running'`, and then `'done'` or `'failed'` with the `output`. `createChat` shows what the agent says about it when the user comes back to the page. To show it at once, [follow the whole chat](streaming.md#one-stream-for-a-whole-chat).
+- **While an approval is open,** what came of a task is only stored. The model reads it once the user has decided.
+- **"Stop" stops the turn, and not the task.** For that there is a stop of its own. The model says nothing about a task that was stopped, and reads it with the next message:
+
+<Snippet file="guides/loop-agent/background.ts" region="stop" title="chat.ts" />
+
+- **It has limits of its own.** What it uses does not count for the turn. Without a `maxDuration` it may take 10 minutes.
+- **It goes on in this process only.** When the app stops, its tasks end. The agent then says nothing about them, and the page shows them as `'running'`.
+- **Without anybody to tell, the turn waits** as if there were no `background`: in a sub-agent, in [code](tool-sources.md#code-that-calls-tools), and in an agent you write yourself. That one can [begin the work itself](sub-agents.md#work-that-outlives-the-run).
+- **Before you delete a chat,** [stop its tasks](../api-reference/stores.md#delete-a-conversation).
 
 ### Show what a sub-agent does
 
@@ -176,7 +197,7 @@ Four functions around the model and the tools. All are optional and may be async
 - **`afterModel` comes after the text was streamed.** What it returns replaces the text on the page, but the user may have seen it. A changed answer loses what the model thought, because that led to the old one.
 - **`afterModel` also gets half an answer,** when the user [stops the turn](#when-the-user-stops-a-turn) in the middle of one. `signal` is aborted then. When it throws, the half is not kept.
 - **`beforeTool` is not asked again** about a call that a person has approved.
-- **`beforeTool` and `afterTool` see every tool that runs,** by its own name, also behind `toolSearch` and `codeTool`. The tools of a [sub-agent](#sub-agents) only go through the functions of that one. Give it the same functions when a rule is for both.
+- **`beforeTool` and `afterTool` see every tool that runs,** by its own name, also behind `toolSearch` and `codeTool`. The tools of a [sub-agent](#sub-agents) only go through the functions of that one. Give it the same functions when a rule is for both. For a task [in the background](#sub-agents-in-the-background), `afterTool` is asked when it is over.
 - **Whoever may read the chat may read tool results,** and the messages of errors that your tools throw. Take out in `afterTool` what is not for them. The [trace](observability.md#traces) has what the tool returned.
 
 Every function gets a context with `principal`, `layers`, `conversation`, `runId`, `contextId` and `signal`.
@@ -193,9 +214,27 @@ An answer that does not fit goes back to the model with what is wrong. After thr
 
 ## A message during a turn
 
-`createChat` lets the user write only when the turn is over, or stopped. A message can come sooner all the same: from another tab, or from a client of your own. By default it waits, and the model reads it once the answer before it is whole.
+`createChat` lets the user write only when the turn is over, or stopped. A message can come sooner all the same: from another tab, or from a client of your own. `whenBusy` says what happens then:
 
-In many chats a new message means "no, not that". Then let it stop the turn:
+| `whenBusy` | The agent | For a chat in which |
+| --- | --- | --- |
+| `'queue'` (default) | finishes its turn, and reads the message in the next one | each message is a task of its own |
+| `'steer'` | reads the message before its next model call, and answers both in one turn | the user adds something or corrects the agent. Most chat products want this |
+| `'interrupt'` | stops, and begins a new turn with the message | a new message means "no, not that" |
+| `'reject'` | gets nothing. The server answers with a 409 | nobody may write meanwhile |
+
+### Let it read the message in its turn
+
+<Snippet file="guides/loop-agent/steer.ts" region="route" title="app/api/chat/route.ts" />
+
+- **Nothing is cut off.** The tools that run finish first. The model reads their results, then the message.
+- **When the model is writing its answer,** it writes to the end, and then goes on with the message. On the page the message stands after this answer.
+- **Until the agent has read it,** the message has `isWaiting: true` on the page, and `stop()` takes it back.
+- **`maxSteps`** counts from the newest message.
+- **A tool that [asks first](#ask-before-a-tool-runs)** does not ask when a message came in the same step. The call is refused, as when the user writes instead of deciding.
+- **When it comes after the last look** of the agent, it starts the next turn.
+
+### Let it stop the turn
 
 <Snippet file="guides/loop-agent/interrupt.ts" region="route" title="app/api/chat/route.ts" />
 
@@ -213,6 +252,7 @@ What the model has said so far becomes the answer of the turn, with `stopped: 'c
 - **The model** reads it in the next turn, with a note that it was cut off. So the user can write "go on", or "no, the other one".
 - **Tools** that were running have no result, and the agent does not wait for them: an event that one of them emits after the stop is dropped. The model is told that they [may have done something](#when-something-fails). A call that the model was still writing never runs.
 - **When the model had only begun to think,** there is no answer. Then the message has the steps before it, or nothing.
+- **[Tasks in the background](#sub-agents-in-the-background)** go on. The agent still tells what came of them.
 
 It is the same when the client leaves for good, and when the server stops with `app.stop()`. When the process is killed, the half answer is lost.
 
@@ -241,6 +281,7 @@ The events work without `LoopAgent`. Emit them from an agent you write yourself,
 | `ConversationSummarized` | A summary has replaced the older part of a [long chat](#long-chats), for the model (not stored) |
 | `AssistantStep` | What the model said and which tools it called; the turn goes on |
 | `ToolStarted`, `ToolFinished` | A tool runs; its result |
+| `TaskFinished` | A task [in the background](#sub-agents-in-the-background) is over; what came of it |
 | `ApprovalRequested` | Calls wait for a yes; ends the turn |
 | `ApprovalDecided` | Yes or no to one of them; starts a turn |
 | `AssistantMessage` | The answer; ends the turn |

@@ -63,6 +63,7 @@ const DEFAULT_CONTEXT_TOKENS = 100_000;
  * and `ApprovalDecided`, and speaks the other chat events. What it knows of a chat is the stored
  * conversation, so a turn that was cut off, by an error or by the user, does no harm to the next.
  * When the user stops it, what the model has said so far is its answer (`stopped: 'cancelled'`).
+ * With `whenBusy: 'steer'` it reads what the user writes meanwhile before it asks the model again.
  *
  * ```ts
  * const support = LoopAgent.of('support', {

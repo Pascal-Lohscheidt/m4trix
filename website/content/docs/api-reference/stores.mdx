@@ -97,6 +97,12 @@ If your store sometimes needs more than 10 seconds and that is fine for your use
 
 What its sub-agents and other child runs said goes with it: they have conversations that belong to this one. A child run that was given a `contextId` keeps its history.
 
+[Detached runs](agent.md#detached-runs), such as [sub-agents in the background](../guides/loop-agent.md#sub-agents-in-the-background), do not stop with the run they were begun in, nor when you delete the conversation. When such a run is over, an agent is told, and the conversation begins again. So stop them before the other runs:
+
+<Snippet file="guides/reference/stores.ts" region="stop-detached" title="clear-chat.ts" />
+
+The end of a stopped one is told too, in a run that is over at once. Delete the conversation after that run, or the few events of it remain.
+
 ## Writing a store adapter
 
 For Redis, DynamoDB or your own database, implement `AgentNetworkStore` and pass it as `store`:

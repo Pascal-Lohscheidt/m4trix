@@ -12,8 +12,9 @@ An agent can hand out work to other agents. There are a few ways to do that. The
 | Parts for others to do, and one result made of all of them | [A join](#a-pool-and-a-join) | `ask`, `Promise.allSettled` |
 | A long task of which you only need the result | [A child run](#a-run-of-its-own) | `run` |
 | Tasks that a model hands out as it sees fit | [A sub-agent as a tool](#as-a-tool-of-a-model) | `subAgentTool` |
+| The same, when a task takes longer than the answer to the user | [A sub-agent in the background](loop-agent.md#sub-agents-in-the-background) | `subAgentTool` with `background: true` |
 | A long task, and something else to do meanwhile | [A run in the background](#work-in-the-background) | `start`, `ChildRunEnded` |
-| A task that takes longer than the answer to the user | [A detached run](#work-that-outlives-the-run) | `start` with `detached: true`, `ChildRunEnded` |
+| The same, when it takes longer than the answer to the user | [A detached run](#work-that-outlives-the-run) | `start` with `detached: true`, `ChildRunEnded` |
 
 Fixed steps in a row, or several agents that react to the same event, need none of this. You only [wire them](patterns.md).
 
@@ -70,7 +71,7 @@ In a [loop agent](loop-agent.md) the model decides what to hand out, and when. `
 
 <Snippet file="guides/loop-agent/sub-agents.ts" region="sub-agent" title="support.ts" />
 
-Each call is a child run like the one above, but there is nothing to register: the task goes to the sub-agent alone. The result is what it answers. When its run fails, the model reads that it did, and goes on. The options are in the guide to the [loop agent](loop-agent.md#sub-agents).
+Each call is a child run like the one above, but there is nothing to register: the task goes to the sub-agent alone. The result is what it answers. When its run fails, the model reads that it did, and goes on. With `background: true` the turn does not wait for the result: the model is told when the task is over. The options are in the guide to the [loop agent](loop-agent.md#sub-agents).
 
 ### `ask` or `run`
 
@@ -99,7 +100,7 @@ For work that should go on after the answer, see the next section.
 
 ## Work that outlives the run
 
-A build takes ten minutes. The user should not wait for it: the assistant says that it has begun, and the turn is over. With `detached: true` the build goes on, and its end is told in the same chat:
+A build takes ten minutes. The user should not wait for it: the assistant says that it has begun, and the turn is over. With `detached: true` the build goes on, and its end is told in the same chat. (When another [loop agent](loop-agent.md) does the work, [`background: true`](loop-agent.md#sub-agents-in-the-background) does all of this for you.)
 
 <Snippet file="guides/sub-agents/detached.mts" region="agents" title="agents.ts" />
 
