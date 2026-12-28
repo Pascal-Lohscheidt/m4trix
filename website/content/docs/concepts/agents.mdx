@@ -36,7 +36,7 @@ An agent does nothing until it is [registered in a network](networks.md).
 
 ## How it runs
 
-- **One event at a time, per run.** While the logic is at work on one event, the next of the same run waits, in order. Two runs do not wait for each other. With [`.parallel(5)`](../guides/sub-agents.md#a-pool-and-a-join) the agent works on up to five events of a run at once.
+- **One event at a time, per run.** While the logic is at work on one event, the next of the same run waits, in order. Runs of different conversations do not wait for each other, those of one conversation [take turns](networks.md#one-run-at-a-time). With [`.parallel(5)`](../guides/sub-agents.md#a-pool-and-a-join) the agent works on up to five events of a run at once.
 - **Different agents run at the same time,** also on the same event.
 - **Emits keep their order.** They are published in the order of the calls.
 - **`.concurrency(5)`** lets at most five invocations of the agent run at once, over all runs of the process. That helps with the rate limit of a provider.

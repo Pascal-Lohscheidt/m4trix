@@ -67,13 +67,13 @@ What happens when a request reaches another instance:
 
 | Request | What it gets |
 |---------|--------------|
-| A new message | A new run. With a shared store it has the whole history |
+| A new message | A new run. With a shared store it has the whole history. It does not wait for a run that goes on in the conversation elsewhere |
 | A reconnect | The stored events of the run, then `m4trix:run.failed` with the kind `run-unavailable`, for this stream only. The run itself goes on |
 | A stream of a [whole conversation](streaming.md#one-stream-for-a-whole-chat) | What is stored, but not live: events of a run on another instance come with the next event of a run on this one |
 | A request to stop | A 404 |
 | An answer to an `ask` | `reply` resolves `false` |
 
-[`.concurrency(n)`](../api-reference/agent.md#concurrencylimit) of an agent is counted per process, so three instances call a model up to three times `n` at once. And nothing keeps two runs from working on the same conversation at the same time, on one instance or on several.
+[`.concurrency(n)`](../api-reference/agent.md#concurrencylimit) of an agent is counted per process, so three instances call a model up to three times `n` at once. And that a conversation has [one run at a time](../concepts/networks.md#one-run-at-a-time) holds for each instance alone.
 
 Live events can travel between instances through the [`transport`](../api-reference/stores.md#event-transport) option. m4trix has only one for a single process, so you would have to write it. It would not change the rest of the table: the agents of a run stay where they are.
 

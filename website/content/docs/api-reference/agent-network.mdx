@@ -44,6 +44,7 @@ An agent can also end its run with `complete()`. A run that waits for an event o
 | `onAgentError` | `'fail'` | What an agent that throws does to the run. `'continue'` [lets it go on](../guides/error-handling-observability.md#go-on-without-the-agent). An agent at work on an [`ask`](agent.md#ask) never ends the run by throwing |
 | `maxDepth`, `maxEvents`, `maxRuns` | `100`, `1000`, `1000` | [Limits of every run](../guides/error-handling-observability.md#run-limits-usage-and-budgets) |
 | `maxTokens`, `maxCostUsd` | off | The same, for what was reported with `reportUsage` |
+| `whenBusy` | `'queue'` | What happens to a run that is started while another one goes on in its conversation: [it waits](running-network.md#when-the-conversation-is-busy), unless you say otherwise |
 | `store` | in memory | Where the [history](stores.md) is kept |
 | `storeTimeout` | `'10 seconds'` | How long the network waits for [each answer of the store](stores.md#when-the-store-is-slow) |
 | `foldCache` | 1000 states, 30 minutes | `{ maxEntries, ttl }` of the [state of folds](../concepts/context.md#caching-and-consistency) in memory |
@@ -92,7 +93,7 @@ A warning you expect can be turned off with `{ wiring: { ignore: ['unconsumed-ev
 ## Concurrency model
 
 - **One at a time in a run.** An agent handles the events of a run one after the other, in the order they were published, over all its channels. With [`.parallel(n)`](agent.md#parallellimit) it begins them in that order, and works on up to `n` at once.
-- **Runs do not wait for each other.** A slow model call in one run holds up no other. To limit that, there is [`.concurrency(n)`](agent.md#concurrencylimit).
+- **Conversations do not wait for each other.** A slow model call in one holds up no other. To limit that, there is [`.concurrency(n)`](agent.md#concurrencylimit). The runs of one conversation [take turns](running-network.md#when-the-conversation-is-busy).
 - **Emits keep their order.** What an agent emits is published in that order. A durable event is stored before anybody gets it.
 - **A waiting agent handles nothing else.** While it waits in `ask`, the events that come for it in this run have to wait. So it cannot answer itself. `.parallel(n)` leaves room for `n - 1` more.
 - **Too many events.** Up to `capacity` events (default 16) wait for an agent in a run. When it is full, events from outside have to wait. Agents never do: their events queue up, and `maxEvents` is the limit. A transient event then takes the place of the oldest transient one, or is dropped.
@@ -113,7 +114,7 @@ For tools of your own, such as a diagram:
 | `getTerminalEvents()` | The events of `endsOn` |
 | `getDependencyLayers()` | The layers it needs |
 | `getStore()` | The store, for example to [delete a conversation](stores.md#delete-a-conversation) |
-| `getRunLimits()`, `getAgentErrorPolicy()`, `getLogger()`, `getWiringOptions()`, `getFoldCacheOptions()`, `getTransport()`, `getNetworkTracer()`, `getTracingLayer()` | The options it was set up with, defaults filled in |
+| `getRunLimits()`, `getAgentErrorPolicy()`, `getWhenBusy()`, `getLogger()`, `getWiringOptions()`, `getFoldCacheOptions()`, `getTransport()`, `getNetworkTracer()`, `getTracingLayer()` | The options it was set up with, defaults filled in |
 
 ## See also
 

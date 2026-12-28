@@ -65,6 +65,10 @@ The log says that an event was dropped, because the logic of its agent had retur
 
 The agent publishes to a channel that clients do not get. Clients see the channel with `proxy.sse()`: `registerAgent(agent).subscribe(mainChannel).publishTo(client)`.
 
+### The stream says m4trix:run.queued, and then nothing
+
+Another run goes on in the same conversation, and [this one waits for it](../concepts/networks.md#one-run-at-a-time). To let it begin at once, set `whenBusy` to `'interrupt'` or `'parallel'`. A run that hangs is in the way until its `maxDuration` is over, 10 minutes by default. Or [stop it](../api-reference/running-network.md#cancel).
+
 ### Everything arrives at once
 
 Something between server and browser collects the response before it sends it: a proxy, compression, or a platform without streaming. See [Behind a proxy](../guides/deployment.md#behind-a-proxy-or-load-balancer).
@@ -84,7 +88,7 @@ The run ended without the event you wait for. The message says how, and `error.c
 
 - **400:** the body does not fit the schema of the event, or was not sent as JSON. `issues` in the response says where.
 - **401:** your `auth` returned `{ allowed: false }`. The request is at `req.request`, so a header is `req.request?.headers.get('authorization')`.
-- **409:** a run with this `runId` goes on or has ended. Every run needs an id of its own.
+- **409:** `run_id_in_use` says that a run with this `runId` goes on or has ended. Every run needs an id of its own. `conversation_busy` says that another run goes on in the conversation, and `whenBusy` is `'reject'`, or [100 runs wait](../api-reference/running-network.md#when-the-conversation-is-busy) already.
 
 ## Questions
 

@@ -82,7 +82,7 @@ If your store sometimes needs more than 10 seconds and that is fine for your use
 | Option | Default | |
 |--------|---------|---|
 | `ttl` | `'30 minutes'` | How long a conversation is kept after its last event. Reading does not count |
-| `maxContexts` | `1000` | How many conversations are kept. One more pushes out the one that was not used for the longest time, one of a [child run](agent.md#run) before any other |
+| `maxContexts` | `1000` | How many conversations are kept. One more pushes out the one that was not used for the longest time: first those of [child runs](agent.md#run) that are over, last those of child runs that go on |
 | `clock` | | For tests: an object with `currentTimeMillisUnsafe()` |
 | `durable` | `false` | Only for tests of [`runs`](#a-record-of-runs) |
 
@@ -92,7 +92,7 @@ If your store sometimes needs more than 10 seconds and that is fine for your use
 
 <Snippet file="guides/reference/stores.ts" region="delete" title="clear-chat.ts" />
 
-`principalNamespace()` is the namespace of users who are not logged in, also exported as `ANONYMOUS_NAMESPACE`. Every folded state of the conversation is made anew at its next read. Stop a run that is going on in it first: what it still writes begins the conversation again.
+`principalNamespace()` is the namespace of users who are not logged in, also exported as `ANONYMOUS_NAMESPACE`. Every folded state of the conversation is made anew at its next read. Stop the runs that go on or [wait](running-network.md#when-the-conversation-is-busy) in it first: what they still write begins the conversation again.
 
 What its sub-agents and other child runs said goes with it: they have conversations that belong to this one. A child run that was given a `contextId` keeps its history.
 
@@ -147,7 +147,7 @@ A small and complete example is the store of the coding agent in the repository,
 
 A store can also keep a record of runs, `store.runs`, with which several processes share the work: a request sent twice starts one run, a conversation has one run at a time, a message reaches a run in another process, and another process takes over when one dies.
 
-**Networks do not use it yet.** The store in memory and the [Postgres store](../guides/postgres-store.md#runs) have it. You need it only to build that yourself.
+**Networks do not use it yet:** that [a conversation has one run at a time](running-network.md#when-the-conversation-is-busy) holds within a process, whatever the store. The store in memory and the [Postgres store](../guides/postgres-store.md#runs) have it. You need it only to build that yourself.
 
 | Method | |
 |--------|---|

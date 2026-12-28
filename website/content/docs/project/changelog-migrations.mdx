@@ -352,7 +352,9 @@ The compiler does not find these. Go through the list once.
 - **An `onRequest` that begins no run answers 204.** Before, the response stayed open. `emitStartEvent` throws once `onRequest` has returned: return the promise of what it waits for.
 - **A `POST` without `content-type: application/json`** gets a 400 that says so, also when no field of the event is required.
 - **A request with `Accept: application/json`** and no other type gets no stream any more, but a [202](../api-reference/io-adapters.md#start-without-a-stream), and from `network.expose` a 406. Clients that read the stream send `Accept: text/event-stream`, or leave the header out.
-- **`m4trix:run.cancelled` has two more reasons:** `requested` for a stop button, and `shutdown` when the network stops.
+- **A conversation has one run at a time.** A run that is started while another one goes on in the same conversation (`contextId`, of one principal) waits until that is over. Before, both went on at once. If runs of yours share a `contextId` on purpose, set `whenBusy: 'parallel'` in the options of `AgentNetwork.setup`. `'reject'` and `'interrupt'` are the other [choices](../api-reference/running-network.md#when-the-conversation-is-busy).
+- **An agent that calls `app.run` with its own `contextId`** waits for itself now, until `maxDuration`. Use `run`, which every agent [gets](../api-reference/agent.md#run).
+- **`m4trix:run.cancelled` has three more reasons:** `requested` for a stop button, `shutdown` when the network stops, and `interrupted` when another run took its place.
 
 ### What you publish is checked
 

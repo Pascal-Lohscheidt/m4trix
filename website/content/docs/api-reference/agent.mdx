@@ -70,7 +70,7 @@ A function, usually async, that is called once for each event. It returns nothin
 | `reportUsage(usage)` | Adds tokens and cost to the run, see [Usage](types-advanced.md#usage) |
 | `tracing` | Adds [spans](../guides/observability.md#your-own-spans) to the trace |
 
-In one run an agent handles **one event at a time**, in the order they were published, or as many as [`.parallel()`](#parallellimit) allows. Different runs do not wait for each other.
+In one run an agent handles **one event at a time**, in the order they were published, or as many as [`.parallel()`](#parallellimit) allows. Runs of different conversations do not wait for each other, those of one conversation [take turns](running-network.md#when-the-conversation-is-busy).
 
 When the function throws, the run fails. When it was at work on an [`ask`](#ask) of another agent, that `ask` fails instead. See [Errors](../guides/error-handling-observability.md#error-handling-in-agents).
 
@@ -165,7 +165,7 @@ See [Ask and wait](../guides/patterns.md#ask-and-wait) for a run you can step th
 - **What it gives you.** As for `ask`: the payload of `until`, or for a list the event.
 - **`event`** is one of `.emits()`. It is published on the main channel, whatever the agent publishes to, and an agent has to listen there.
 - **Options** are those of [`app.start`](running-network.md#start), but for the `principal`: that is always the one of this run. Limits you leave out, and `maxDuration`, are those of this run. An `idleTimeout` you leave out is the one of the app. To wait only so long, set a `maxDuration`.
-- **Its conversation** is a new one that belongs to the one of this run, and is [deleted with it](stores.md#delete-a-conversation). With the `contextId` of an earlier run, it goes on with that conversation instead.
+- **Its conversation** is a new one that belongs to the one of this run, and is [deleted with it](stores.md#delete-a-conversation). With the `contextId` of an earlier run, it goes on with that conversation instead. When another run goes on there, [`whenBusy`](running-network.md#when-the-conversation-is-busy) says what happens. The run it is begun in is never in its way.
 - **It ends with the call.** When the agent returns, fails or is aborted, or the tool that called `run` is over or timed out, the child run is cancelled with the reason `parent-ended`.
 - **Its usage counts here too,** budgets included. `maxDepth` counts from the outermost start, and is never higher than the one of this run.
 
@@ -174,11 +174,12 @@ It rejects with
 - a `RunEndedError` when the run ends without the answer. `outcome` says how it ended, `cause` is the error of a failed one,
 - a `NoListenerError` when no agent on the main channel listens to `event`,
 - an `AgentAbortedError` when this run ends first,
+- a `ConversationBusyError` when another run goes on in the conversation, and `whenBusy` is `'reject'` or the wait would never end: when that run waits for this one,
 - a `RunIdInUseError` for a `runId` that is taken, and an `EmitValidationError`, as `emit` throws it.
 
 ## `start`
 
-`await start(event, options?)` begins a child run as well, but only waits until it has begun. It gives you [the handle](running-network.md#the-handle) that `app.start` does, and rejects like `run` when the run cannot begin.
+`await start(event, options?)` begins a child run as well, but only waits until it has begun, or has to [wait for its turn](running-network.md#when-the-conversation-is-busy). It gives you [the handle](running-network.md#the-handle) that `app.start` does, and rejects like `run` when the run cannot begin.
 
 <Snippet file="guides/reference/agent.ts" region="start" title="report.ts" />
 

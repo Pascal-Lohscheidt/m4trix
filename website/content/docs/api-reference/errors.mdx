@@ -26,6 +26,7 @@ Nothing is published then.
 | `RunEndedError` | `app.run`, and [`run`](agent.md#run) in an agent: the run ended without the event you wait for | `runId`, `outcome`, and as `cause` the error of a failed run |
 | `NoListenerError` | `app.start`, `app.run`, and `run` and `start` in an agent: no agent on the main channel listens to the event. No run was started | `eventName` |
 | `RunIdInUseError` | The same four, and a request: a run with this `runId` goes on or has ended | `runId`, `status` (409) |
+| `ConversationBusyError` | The same four, a request and `publish`: another run goes on in the conversation, and this one [may not wait](running-network.md#when-the-conversation-is-busy). `whenBusy` is `'reject'`, 100 runs wait already, or the wait would never end. The message says which | `contextId`, `runId`: the run that goes on, `status` (409) |
 | `NetworkStoppedError` | `app.start`, `app.run`: after `app.stop()` | `status` (503) |
 | `PositionNotFoundError` | [`app.events`](running-network.md#follow-a-conversation), and a request that [follows a conversation](io-adapters.md#conversationhandler): the conversation does not have the event to go on after, or not any more. Load it again | `contextId`, `status` (404) |
 | `SlowReaderError` | [`plane.subscribe`](types-advanced.md#the-event-plane), [`subscribeOutbound`](io-adapters.md#custom-proxies): you did not read fast enough, so you get no more events | `channel`, `waiting` |
@@ -104,6 +105,7 @@ What a request is refused with. The [endpoints](io-adapters.md#request-validatio
 | `PositionNotFoundError` | 404 | `{ error: 'position_not_found' }` |
 | `ExposeNotAcceptableError` | 406 | `{ error: 'not_acceptable', message }` |
 | `RunIdInUseError` | 409 | `{ error: 'run_id_in_use' }` |
+| `ConversationBusyError` | 409 | `{ error: 'conversation_busy', runId }` |
 | `NetworkStoppedError` | 503 | `{ error: 'network_stopped' }` |
 
 All but the first give their body with `toJSON()`, so `Response.json(error)` is enough. You can throw an `ExposeAuthError` and an `ExposeValidationError` yourself in [`onRequest`](io-adapters.md#onrequest): `throw new ExposeValidationError([{ path: 'link', message: 'Not a link' }])`.

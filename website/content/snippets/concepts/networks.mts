@@ -59,6 +59,18 @@ const outcome = await run.outcome();
 console.log(outcome.status); // 'completed', 'failed' or 'cancelled'
 // #endregion follow
 
+// #region queue
+const chat = { contextId: 'article-8' };
+const first = await app.start(Topic.make({ text: 'typed events' }), chat);
+const second = await app.start(Topic.make({ text: 'typed runs' }), chat); // waits for the first
+
+const urgent = await app.start(Topic.make({ text: 'only the title' }), {
+  ...chat,
+  whenBusy: 'interrupt', // stops the first, and the second never begins
+});
+// #endregion queue
+console.log(first.runId, second.runId, urgent.runId);
+
 // #region history
 const { events } = await app.history({ contextId: 'article-7' }).context({ limit: 50 });
 console.log(events.map((event) => event.name)); // Progress is transient: not stored

@@ -44,6 +44,7 @@ data: {"name":"m4trix:run.completed","meta":{…},"payload":{"reason":"terminal-
 ```
 
 - **Every frame has the name of its event,** and `data` is the whole event with `name`, `meta` and `payload`.
+- **`m4trix:run.queued` comes first** when another run goes on in the conversation. This one [waits for its turn](../concepts/networks.md#one-run-at-a-time), and the stream goes on when that has come. A client that does not know this event can ignore it.
 - **The last event says how the run ended:** `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled`. Then the response closes. See [Run lifecycle](../api-reference/io-adapters.md#run-lifecycle).
 - **Payloads are JSON.** A `Date` arrives as an ISO string. Decode the event with its definition when you need the value: `Answer.decode(event)`. See [Wire format](../api-reference/io-adapters.md#wire-format).
 
@@ -100,7 +101,7 @@ Go on reading after `stop()`: the stream ends with `m4trix:run.cancelled` and th
 | Answer | When |
 |--------|------|
 | 200 `{ "cancelled": true }` | This request stopped the run |
-| 404 `{ "error": "run_not_found" }` | No such run is going on here: it is unknown, not started yet, over, or it belongs to somebody else |
+| 404 `{ "error": "run_not_found" }` | No such run is going on here: it is unknown, its request has not arrived yet, it is over, or it belongs to somebody else |
 | 400 | The request names no run, or two different ones in body and query |
 | 401, 403 | `auth` refused it, as it would refuse a stream |
 
@@ -132,6 +133,7 @@ When you need that, let each page open one stream for the whole chat, and send t
 <Snippet file="guides/streaming/conversation-client.ts" region="send" title="chat.ts" />
 
 - **`accept: application/json`** says that the page wants no stream for this run. The answer is a 202, as soon as the run has begun. Without this header the page gets the events twice: from the run, and from the chat.
+- **A question that comes while an answer is written** [waits for its turn](../concepts/networks.md#one-run-at-a-time). The 202 comes at once, and the stream says `m4trix:run.queued`. To stop the old answer instead, set `whenBusy: 'interrupt'` in `registerSSEStream`.
 - **`meta.runId`** of an event says which run it is from. `m4trix:run.completed` ends that run, but not the stream.
 - **Call `follow` when the page opens,** before the user can send something.
 

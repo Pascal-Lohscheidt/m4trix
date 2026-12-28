@@ -14,7 +14,7 @@ Only `model` is needed. It is a [`ChatModel`](models.md): one of the AI SDK, one
 
 `LoopAgent.network` puts the agent into a network of its own. To use it next to other agents, register it like any agent in `AgentNetwork.setup`, and call `endsOn` for `AssistantMessage` and for `ApprovalRequested`. Set `maxEvents: Infinity` there as well: a long turn stores more than the 1,000 events a run may have by default, and `maxSteps` limits it already.
 
-**A run is a turn.** A `UserMessage` starts it, and an `AssistantMessage` with the answer ends it. All turns with the same `contextId` are one chat. Two messages at the same time are two turns, and neither answer knows of the other message. So wait for the end of a turn before you send the next message, or stop the turn first. `createChat`, [below](#stream-it-to-a-browser), sees to that.
+**A run is a turn.** A `UserMessage` starts it, and an `AssistantMessage` with the answer ends it. All turns with the same `contextId` are one chat. A chat has one turn at a time: [A message during a turn](#a-message-during-a-turn).
 
 ## Tools
 
@@ -52,7 +52,7 @@ With React, that is `useSyncExternalStore`:
 - **A lost connection** is taken up again where it was. When the server cannot be reached for about a minute, the status is `failed`, and `chat.reload()` tries again.
 - **After a reload** in the middle of an answer the page goes on with it. It shows what is written from then on, and the whole text once the answer is there.
 - **When a run has failed,** `error` says so as long as the page is open. After a reload it is only in the last message, as its `status`.
-- **A second tab** shows what happened in the first when the user comes back to it.
+- **A second tab** shows what happened in the first when the user comes back to it. A message that is sent there while the first still waits for its answer has `isWaiting: true` until its turn comes. Show the user that it is not read yet.
 - **The login** goes along as a cookie. For a token, pass a function. A 401 is a `failed` with the `error.status`; after the login call `chat.reload()`:
 
 <Snippet file="guides/loop-agent/client.ts" region="token" title="chat.ts" />
@@ -186,6 +186,19 @@ With `output`, the answer is a value of a schema instead of text:
 <Snippet file="guides/loop-agent/output.ts" region="read" title="show.ts" />
 
 An answer that does not fit goes back to the model with what is wrong. After three of them the run fails with a `LoopAgentOutputError`.
+
+## A message during a turn
+
+`createChat` lets the user write only when the turn is over, or stopped. A message can come sooner all the same: from another tab, or from a client of your own. By default it waits, and the model reads it once the answer before it is whole.
+
+In many chats a new message means "no, not that". Then let it stop the turn:
+
+<Snippet file="guides/loop-agent/interrupt.ts" region="route" title="app/api/chat/route.ts" />
+
+- **What was said so far stays,** as [after a stop](#when-the-user-stops-a-turn), and the model reads it before the new message. The new turn begins when the old one is over: at once, or after a few seconds when an agent of yours needs that long to stop.
+- **Only a message should do that.** Two [decisions](#ask-before-a-tool-runs) often come one right after the other. If the second one stopped the first, the first could be lost.
+
+All about it is in [When the conversation is busy](../api-reference/running-network.md#when-the-conversation-is-busy).
 
 ## When the user stops a turn
 

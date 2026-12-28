@@ -48,7 +48,7 @@ There are two ways, and one network can be used in both.
 
 <Snippet file="concepts/networks.mts" region="follow" />
 
-- **`contextId`** is the conversation. Agents see the history of all runs with the same id. Without one, each run is a conversation of its own.
+- **`contextId`** is the conversation. Agents see the history of all runs with the same id, and these [take turns](#one-run-at-a-time). Without one, each run is a conversation of its own.
 - **`principal: { id }`** is the user the run acts for. The same `contextId` of another user is another conversation.
 - **`signal`** cancels the run when it aborts, and `run.cancel()` does it by hand.
 
@@ -74,6 +74,21 @@ Whoever has the answer sends it with `app.reply`, with the `meta` of the questio
 
 **The run has to stay alive for as long as the person thinks.** When that may take hours, end the run with the question instead, and start a new one with the answer. A [`LoopAgent`](../guides/loop-agent.md#ask-before-a-tool-runs) does that for its tools.
 
+## One run at a time
+
+The runs of a conversation share one history. So only one of them goes on at a time, and the next one waits until it is over. The option `whenBusy` changes that:
+
+<Snippet file="concepts/networks.mts" region="queue" />
+
+| `whenBusy` | A run that is started while another one goes on |
+| --- | --- |
+| `'queue'` (default) | waits for its turn |
+| `'interrupt'` | stops the other one, and begins when that is over |
+| `'reject'` | is refused with a `ConversationBusyError` |
+| `'parallel'` | begins at once, next to the other one |
+
+Set it for the whole network, for a route, or for one run. Take `'parallel'` when runs share a `contextId` but have nothing to do with each other. Runs without a `contextId` never wait. What a client sees of a run that waits, and what counts for sub-agents, is in the [reference](../api-reference/running-network.md#when-the-conversation-is-busy).
+
 ## How a run ends
 
 A run ends once. The first of these counts:
@@ -91,6 +106,7 @@ A run ends once. The first of these counts:
 | It uses more than `maxTokens` or `maxCostUsd`, together with the [runs begun in it](../guides/sub-agents.md#limits-and-usage) | failed, no limit by default |
 | `run.cancel()`, `app.cancel(runId)`, a stop button, an aborted `signal` | cancelled |
 | Its client leaves, and does not come back within 30 seconds | cancelled |
+| Another run is started in its conversation, with [`whenBusy: 'interrupt'`](#one-run-at-a-time) | cancelled |
 | `app.stop()` | cancelled |
 | An agent began it with [`run` or `start`](../guides/sub-agents.md#a-run-of-its-own), and the run of that agent ends first | cancelled |
 

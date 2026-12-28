@@ -133,7 +133,7 @@ What is more specific wins:
 
 ## Cancellation
 
-A run is cancelled when somebody [stops](streaming.md#stop-button) it, when its client is gone and does not come back in time, or when the app stops. The [runs its agents began](sub-agents.md#limits-and-usage) are cancelled with it, and also when it completes or fails. Its `signal` then aborts in every agent and every tool. Pass it on, or your calls go on unseen and cost money:
+A run is cancelled when somebody [stops](streaming.md#stop-button) it, when its client is gone and does not come back in time, when another run [takes its place](../concepts/networks.md#one-run-at-a-time), or when the app stops. The [runs its agents began](sub-agents.md#limits-and-usage) are cancelled with it, and also when it completes or fails. Its `signal` then aborts in every agent and every tool. Pass it on, or your calls go on unseen and cost money:
 
 ```ts
 const response = await fetch(url, { signal });

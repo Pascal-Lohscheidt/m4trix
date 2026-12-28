@@ -48,7 +48,7 @@ It rejects with a [`RunEndedError`](errors.md#runs) when the run ends without su
 
 ## `start`
 
-Starts a run and gives you a handle, as soon as the event is stored:
+Starts a run and gives you a handle, as soon as the event is stored, or as soon as the run [has to wait](#when-the-conversation-is-busy):
 
 <Snippet file="guides/reference/running.ts" region="follow" title="story.ts" />
 
@@ -56,6 +56,7 @@ Starts a run and gives you a handle, as soon as the event is stored:
 |--------|---|
 | `until` | The event that ends the run, as in [`run`](#run). It counts besides those of [`endsOn`](agent-network.md#endson) |
 | `contextId` | The conversation. Agents see what happened in it before. Default: a new one |
+| `whenBusy` | What to do while another run goes on in the conversation: by default [wait for it](#when-the-conversation-is-busy) |
 | `runId` | Default: a new one. Give your own to be able to stop the run from elsewhere |
 | `principal` | Who the run is for: `{ id }` and anything else you want agents to see. The conversation then belongs to them, and nobody else can read it |
 | `signal` | Aborting it cancels the run |
@@ -66,6 +67,7 @@ It rejects, and no run starts, with
 - an `InvalidEventError` or a `NonJsonPayloadError` for an event that is not valid,
 - a `NoListenerError` when no agent on the main channel listens to the event,
 - a `RunIdInUseError` for a `runId` that is taken,
+- a `ConversationBusyError` when another run goes on in the conversation and it [may not wait](#when-the-conversation-is-busy),
 - a `NetworkStoppedError` after `stop()`,
 - an `Error` when `mainChannel` does not [take the event](channel-api.md#events), or an id is empty or longer than 255 characters.
 
@@ -88,6 +90,35 @@ All stored events are there. Of the [transient](agent-network-event.md#transient
 
 `run.events({ children: true })` also gives you the events of the [runs that agents began in it](agent.md#run), and in those, at the time they happen. `meta.runId` says which run an event is from, and `meta.parentRunId` where that one was begun. It ends with the run itself.
 
+## When the conversation is busy
+
+**One run goes on in a conversation at a time.** A conversation is a `contextId` of one `principal`. What happens to a run that is started in it meanwhile is up to `whenBusy`:
+
+| `whenBusy` | The new run |
+|--------|---|
+| `'queue'` (default) | Waits. Runs begin in the order they came, each when the end of the one before is stored. Up to 100 may wait in a conversation. One more is refused, as with `'reject'` |
+| `'reject'` | Is refused with a [`ConversationBusyError`](errors.md#runs), a request with a [409](io-adapters.md#request-validation) |
+| `'interrupt'` | Cancels the run that goes on, and all that wait, with the reason `interrupted`. It begins when the old run is over. That takes as long as the agents of that one need to [stop](../guides/error-handling-observability.md#finish-after-a-stop), 5 seconds at most. What they emit until then is in the history that the new run reads |
+| `'parallel'` | Begins at once, next to the others. Their events alternate in the history. So take it when agents do not need to know what the other run does |
+
+You can set it for all runs in the [setup options](agent-network.md#setup-options), for a route in [`registerSSEStream`](io-adapters.md#registerssestream-options) or [`chatEndpoint`](chat.md#chatendpoint), and for one run in `app.start` and `app.run`, or in [`run`](agent.md#run) and [`start`](agent.md#start) of an agent. The one closest to the run counts. It can be a function that looks at the event the run begins with. That has to answer at once, and when it throws, the run is refused with its error:
+
+<Snippet file="guides/reference/running.ts" region="busy" title="chat.ts" />
+
+**While a run waits**
+
+- `app.start` gives you its handle at once, and `app.run` waits for the answer. The first event of the run is [`m4trix:run.queued`](io-adapters.md#run-lifecycle), with its `position` in the line: 1 is next.
+- No agent begins, and nothing is stored. The time counts towards no limit: `maxDuration` begins when the run does.
+- You stop it like any other, with `cancel()`, its `signal` or [`app.cancel`](#cancel). It is then `cancelled` and leaves nothing in the history. [`app.stop()`](#stop) cancels it at once, also with a `drain`.
+- When a request began it, its client can lose the stream and [come back](io-adapters.md#resuming-a-stream-last-event-id), as for any run. Without a reader it is cancelled after the `reconnectWindow`.
+
+**What never waits**
+
+- A run without a `contextId`. It has a conversation of its own.
+- A run that an agent begins in the conversation of its own run. For that, take [`run`](agent.md#run) of the agent. `app.run` would wait for the run it is called in, and that one for it, until the `maxDuration`.
+
+Only the runs of this process take turns. With several servers, send the requests of a conversation [to the same one](../guides/deployment.md#scaling-out).
+
 ## `reply`
 
 Answers an agent that waits in [`ask`](agent.md#ask):
@@ -100,7 +131,7 @@ Pass the `principal` that your own login gave you, and never one from the reques
 
 ## `cancel`
 
-`await app.cancel(runId, { principal })` stops a run: the `signal` of its agents aborts, they may [finish](../guides/error-handling-observability.md#finish-after-a-stop), and it ends as `cancelled` with the reason `requested`. `false` means that there is no such run in this process, that it is over or being stopped already, or that it belongs to somebody else.
+`await app.cancel(runId, { principal })` stops a run: the `signal` of its agents aborts, they may [finish](../guides/error-handling-observability.md#finish-after-a-stop), and it ends as `cancelled` with the reason `requested`. `false` means that there is no such run in this process, that it is over or being stopped already, or that it belongs to somebody else. A run that [waits for its turn](#when-the-conversation-is-busy) is found as well.
 
 For a stop button there is a [ready handler](io-adapters.md#cancelhandler).
 
@@ -126,7 +157,7 @@ For a stop button there is a [ready handler](io-adapters.md#cancelhandler).
 
 - **Each stored event comes once,** in the order of the store, also when several runs go on at the same time. Of the [transient](agent-network-event.md#transient-events) ones you get those that are published while you read.
 - **It goes on between runs.** It ends when you stop reading, for example with `break`, or when the app stops.
-- **To go on later,** keep the `meta` of the last stored event you had, and pass it as `after`.
+- **To go on later,** keep the `meta` of the last stored event you had, and pass it as `after`. An event of a run that has [not begun](#when-the-conversation-is-busy) is not stored: neither `m4trix:run.queued`, nor the `m4trix:run.cancelled` of one that is stopped while it waits.
 - **Payloads are values,** as agents get them. Those of the history are in their JSON form.
 - **Reading slowly holds up no run.** The newest 1000 transient events are kept for you.
 - **While you read, the runs in the conversation have a reader.** None is cancelled because its client has left, see [`reconnectWindow`](io-adapters.md#resuming-a-stream-last-event-id).
@@ -146,7 +177,7 @@ Starts no more runs, waits for those that are going on, and frees everything:
 
 <Snippet file="guides/reference/running.ts" region="stop" title="server.ts" />
 
-- **`drain`** is how long to wait for runs. By default not at all: they are cancelled, with the reason `shutdown`. Agents then have up to 5 seconds to [finish](../guides/error-handling-observability.md#finish-after-a-stop).
+- **`drain`** is how long to wait for the runs that go on. By default not at all: they are cancelled, with the reason `shutdown`. Agents then have up to 5 seconds to [finish](../guides/error-handling-observability.md#finish-after-a-stop).
 - **After the runs** it waits up to 5 seconds more until their traces are written and their streams are sent.
 - **A second call** returns the same promise. With a shorter `drain` it ends the first one sooner.
 

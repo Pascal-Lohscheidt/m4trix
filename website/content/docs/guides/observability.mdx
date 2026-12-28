@@ -50,6 +50,7 @@ The handler is called while the network works, so hand the value on and do nothi
 | Name | Kind, unit | Attributes | When |
 |------|------------|------------|------|
 | `m4trix.run.duration_ms` | histogram, `ms` | `status`, `reason` | A run ended |
+| `m4trix.run.wait.duration_ms` | histogram, `ms` | `whenBusy`: `queue` or `interrupt` | A run began that had to [wait for its turn](../api-reference/running-network.md#when-the-conversation-is-busy): how long. The time is not in its `duration_ms` |
 | `m4trix.run.events` | histogram, `{event}` | `status`, `durability` | A run ended: how many durable and transient events it had |
 | `m4trix.run.tokens` | histogram, `{token}` | `status`, `type` | A run ended that [reported usage](error-handling-observability.md#run-limits-usage-and-budgets) |
 | `m4trix.run.cost_usd` | histogram, `USD` | `status` | A run ended that reported usage |

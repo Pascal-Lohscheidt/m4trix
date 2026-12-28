@@ -34,6 +34,7 @@ const network = AgentNetwork.dependsOn(Db).setup(({ mainChannel, registerAgent, 
 declare const request: { meta: EventMeta };
 declare const principal: Principal;
 declare const contextId: string;
+declare const wireChat: Parameters<typeof AgentNetwork.setup>[0];
 
 // #region start
 export const app = await network.start({
@@ -57,6 +58,17 @@ for await (const { payload } of run.events([Token])) process.stdout.write(payloa
 const outcome = await run.outcome();
 if (outcome.status === 'failed') console.error(outcome.error);
 // #endregion follow
+
+// #region busy
+// A question of the user stops what goes on. Everything else waits.
+const chat = AgentNetwork.setup(wireChat, {
+  whenBusy: (event) => (Question.is(event) ? 'interrupt' : 'queue'),
+});
+
+// This run does not wait, whatever the network says.
+await app.start(Question.make({ text: 'Hi' }), { contextId, principal, whenBusy: 'parallel' });
+// #endregion busy
+console.log(chat);
 
 // #region reply
 await app.reply(request.meta, Approved.make({ by: 'Kim' }), { principal });

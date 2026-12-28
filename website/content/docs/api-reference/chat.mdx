@@ -14,6 +14,7 @@ sidebarTitle: "Chat Endpoint and Client"
 |--------|---------|---|
 | `auth(request, { event })` | everybody | Who a request is from: `{ allowed: true, principal }` or `{ allowed: false, status?, message? }`. Asked first, once for every request. The chats are those of the `principal`. **Without `auth`, whoever knows the id of a chat can read it, write in it, stop it and decide in it.** `await event()` is [what is sent](io-adapters.md#what-is-sent): the `UserMessage` or the `ApprovalDecided`, or `undefined` |
 | `chatId(request)` | `chat` in the query | Which chat it is about |
+| `whenBusy` | that of the network | What happens to a message that comes while a run goes on in the chat, from another tab for example. By default it [waits for its turn](running-network.md#when-the-conversation-is-busy). For `'interrupt'`, see [A message during a turn](../guides/loop-agent.md#a-message-during-a-turn) |
 | `children` | `false` | Also send what [sub-agents](../guides/loop-agent.md#show-what-a-sub-agent-does) do |
 | `maxDuration`, `idleTimeout`, `maxTokens`, `reconnectWindow`, … | | As for [`registerSSEStream`](io-adapters.md#registerssestream-options) |
 | `heartbeat`, `logger`, `waitUntil` | | As for [`FetchEndpoint`](io-adapters.md#fetchendpoint) |
@@ -22,10 +23,10 @@ It returns `GET`, `POST` and `DELETE` for a route file of Next.js, and `fetch`, 
 
 | Request | Answer |
 |---------|--------|
-| `GET ?chat=42` | The chat, a `StoredChat`: `{ messages, lastEventId? }`. With `lastEventId` a run is going on, and this is where to go on from. Has an `ETag`: with that as `If-None-Match`, the answer is a 304 without a body when nothing has happened since |
+| `GET ?chat=42` | The chat, a `StoredChat`: `{ messages, lastEventId? }`. With `lastEventId` a run is going on, and this is where to go on from. Messages that wait for their turn are the last ones, with `isWaiting: true`. Has an `ETag`: with that as `If-None-Match`, the answer is a 304 without a body when nothing has happened since |
 | `POST ?chat=42` with an event | Starts a run with a [`UserMessage` or an `ApprovalDecided`](../guides/loop-agent.md#an-agent-of-your-own), and [streams](io-adapters.md#wire-format) it. `run` in the query is an id for the run that the page has chosen |
 | `POST ?chat=42` with `Last-Event-ID` | [Goes on](io-adapters.md#resuming-a-stream-last-event-id) with a run |
-| `DELETE ?chat=42` | Stops what goes on in the chat, or only the run named by `run` |
+| `DELETE ?chat=42` | Stops what goes on and what waits in the chat, or only the run named by `run` |
 
 | Status | Body | When |
 |--------|------|------|
@@ -33,7 +34,8 @@ It returns `GET`, `POST` and `DELETE` for a route file of Next.js, and `fetch`, 
 | 401, or what `auth` says | the `message`, as text | `auth` refused |
 | 403 | `{ "error": "cross_origin", "message": … }` | It came from a [page on another origin](io-adapters.md#pages-on-another-origin), and not as JSON |
 | 404 | `{ "error": "run_not_found" }` | Nothing to go on with or to stop, for this user |
-| 409 | `{ "error": "run_id_in_use" }` | A run with this `run` has begun already: the message has arrived |
+| 409 | `{ "error": "run_id_in_use" }` | A run with this `run` has begun or waits already: the message has arrived |
+| 409 | `{ "error": "conversation_busy", "runId": … }` | A run goes on, and `whenBusy` is `'reject'`, or [100 messages wait](running-network.md#when-the-conversation-is-busy) already |
 | 503 | `{ "error": "network_stopped" }` | The app is stopping |
 
 Any other error goes to your server. How large a request may be is up to your server as well: m4trix sets no limit.
@@ -91,7 +93,7 @@ It makes no request before the first `subscribe` or `send`, so you can create it
 
 - **What is written during a reload or a lost connection** is not shown until the step of the model is done. Then the whole text comes.
 - **A run of another tab** is shown when the user comes back to the page, not while it goes on in the background.
-- **Two tabs that send at the same moment** start two runs. A page that is loaded then follows the one that said something last.
+- **When two tabs send at the same moment,** one message waits until the other one is answered. Meanwhile it has `isWaiting: true` in `messages`, and `stop()` takes it back. The page it was written on shows the other message and its answer when the user comes back to it.
 - **A chat is loaded as a whole.** There are no pages of older messages.
 - **What sub-agents do** (`children: true`) is shown live only.
 - **The browser has to read responses as a stream.** The `fetch` of React Native cannot: pass one that can as `fetch`.
@@ -113,7 +115,7 @@ It connects again up to 10 times and for about a minute, waiting from a quarter 
 
 ## `applyChatEvent`
 
-`applyChatEvent(messages, event)` returns the messages one event later. It is pure, so it fits a reducer or a setter of React. Start with the `messages` of a `GET`, or with `[]`. Events that change nothing return the same array. What you send with `userMessage` or `approvalDecided` you can apply at once, before the server has it.
+`applyChatEvent(messages, event)` returns the messages one event later. It is pure, so it fits a reducer or a setter of React. Start with the `messages` of a `GET`, or with `[]`. Events that change nothing return the same array. A message whose run waits (`m4trix:run.queued`) gets `isWaiting: true` and stays at the end until its turn. When the run is stopped before that, the message is gone. What you send with `userMessage` or `approvalDecided` you can apply at once, before the server has it.
 
 ## `ChatError`
 
