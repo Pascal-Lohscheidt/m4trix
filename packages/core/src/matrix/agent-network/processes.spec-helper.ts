@@ -144,7 +144,11 @@ export function listen(events: AsyncIterable<Envelope>) {
 }
 
 /** The stream of a client that begins a run with `go`, or what `headers` say in place of that. */
-export function open(app: RunningNetwork, headers: Record<string, string> = {}, run?: string) {
+export function open(
+  app: Pick<RunningNetwork, 'expose'>,
+  headers: Record<string, string> = {},
+  run?: string,
+) {
   const api = app.expose(registerSSEStream({ triggerEvents: [Go] }));
   const post = FetchEndpoint.from(api, {
     requestToContextId: () => contextId,

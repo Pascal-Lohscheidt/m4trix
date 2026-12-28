@@ -509,6 +509,54 @@ describe('with several processes', () => {
     ]);
   });
 
+  it('starts at the same time, with one id: none takes the other for the first run', async () => {
+    const shared = sharedStore();
+    const { logic, begun, answer } = worker();
+    const here = await startProcess(shared, logic);
+    const start = { contextId, idempotencyKey, runId: 'r1' };
+    const first = await here.app.start(Go.make({}), start);
+    answer();
+    await soon(first.outcome());
+    const { opened, open } = createDoor();
+    const store = connectionTo(shared.store, async (call, goOn) => {
+      if (call === 'runs.open') await opened;
+      return goOn();
+    });
+    const there = await startProcess({ ...shared, store }, logic);
+    const asked = Array.from({ length: 3 }, () => there.app.start(Go.make({}), start));
+    await vi.advanceTimersByTimeAsync(100);
+    open();
+    for (const again of await soon(Promise.all(asked))) {
+      expect(await soon(again.outcome())).toEqual(await soon(first.outcome()));
+      const events = listen(again.events());
+      await soon(events.done);
+      expect(events.names()).toEqual(allOf);
+    }
+    expect(begun).toHaveLength(1);
+  });
+
+  it('one that waits says nothing of the run that another process has with its id', async () => {
+    const { here, there, begun, answer } = await two();
+    const start = { contextId, idempotencyKey, runId: 'r1' };
+    const busy = await here.app.start(Go.make({}), { contextId });
+    await soon(there.app.start(Go.make({}), { contextId }));
+    // Behind another one, so it does not ask whether somebody else had its turn.
+    const waiting = await soon(there.app.start(Go.make({}), start));
+    const first = await soon(here.app.start(Go.make({}), start));
+    await soon(busy.cancel());
+    await soon(vi.waitFor(() => expect(begun).toHaveLength(2)));
+
+    const second = await soon(there.app.start(Go.make({}), start));
+    const events = listen(second.events());
+    await vi.advanceTimersByTimeAsync(100);
+    await soon(waiting.cancel());
+    await soon(events.done);
+    expect(events.names()).toEqual(['m4trix:run.queued', 'm4trix:run.cancelled']);
+    expect(await soon(second.outcome())).toMatchObject({ status: 'cancelled' });
+    answer();
+    expect(await soon(first.outcome())).toMatchObject({ status: 'completed' });
+  });
+
   it('the first run may be one of a process that is gone', async () => {
     const { shared, here, there, begun } = await two();
     await here.app.start(Go.make({}), { contextId, idempotencyKey });

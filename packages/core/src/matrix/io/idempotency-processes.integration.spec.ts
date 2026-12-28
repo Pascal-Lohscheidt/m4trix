@@ -12,6 +12,7 @@ import {
   startProcess,
   useFakeProcesses,
 } from '../agent-network/processes.spec-helper.js';
+import { connectionTo } from '../agent-network/stores/connection.spec-helper.js';
 import type { Page } from './page.spec-helper.js';
 import type { AcceptedRun } from './types.js';
 
@@ -102,6 +103,32 @@ describe('a request that is sent again to another process', () => {
     expect(await shared.stored()).toEqual([...allOf, ...allOf]);
     expect(begun).toHaveLength(2);
     expect(there.error).not.toHaveBeenCalled();
+  });
+
+  it('a position is not one of a run that only asks whether it may have the same id', async () => {
+    const { shared, here, begun, answer } = await two();
+    const first = open(here.app, again, 'r1');
+    await vi.waitFor(() => expect(first.names()).toEqual(['go', 'step']));
+    const door = createDoor();
+    const store = connectionTo(shared.store, async (call, goOn) => {
+      if (call === 'runs.open') await door.opened;
+      return goOn();
+    });
+    const there = await startProcess({ ...shared, store }, async () => {});
+    const second = open(there.app, again, 'r1');
+    await vi.advanceTimersByTimeAsync(100);
+    const back = open(there.app, { 'last-event-id': first.lastEventId() });
+    await vi.advanceTimersByTimeAsync(100);
+    door.open();
+    // As if nobody asked: nothing here says how that run goes on.
+    await soon(back.done);
+    expect(back.events()).toMatchObject([
+      { name: 'm4trix:run.failed', payload: { error: { kind: 'run-unavailable' } } },
+    ]);
+    answer();
+    await soon(second.done);
+    expect(second.names()).toEqual(allOf);
+    expect(begun).toHaveLength(1);
   });
 
   it('a position of a run that waits in one process is not known in another', async () => {

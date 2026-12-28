@@ -39,15 +39,20 @@ export const ledgerKeyOf = (
   return `${contextId?.length ?? ''}${place}:${contextId ?? ''}${idempotencyKey}`;
 };
 
-/** `earlier`, which `running` is when it goes on in this process, for the start `again`. */
+/**
+ * `earlier`, for a start that came later. `sameId` is what goes on in this process with its id: it,
+ * or another start with the id that is asking for its place just now, to be told the same.
+ */
 export function joinRun(
   plane: EventPlane,
   { runId, contextId, startId }: EarlierRun,
-  running: RunningRun | undefined,
+  sameId: RunningRun | undefined,
   { principal, until, stops = [] }: Pick<CheckedRun, 'principal'> & Partial<CheckedRun>,
 ): FirstRun {
   const meta = { runId, contextId };
   const owned = { ...meta, ...(principal && { principalId: principal.id }) };
+  const isIt = sameId && inspectRun(sameId.plane, runId)?.startId === startId;
+  const running = isIt ? sameId : undefined;
   // What an event of the run is, its own plane knows best.
   const home = running?.plane ?? plane;
   const run: TrackedRun | undefined = running?.run;
@@ -78,13 +83,16 @@ export function joinRun(
         cancel: async () => false,
         askers: createAskers(),
       };
-  const record = (options: RecordOptions): Recording =>
-    run
-      ? recordRun(home, run, owned, {
-          ...options,
-          before: { stored, queuedAs: inspectRun(home, runId)?.queuedAs },
-        })
-      : recordElsewhere(plane, stored, owned, options);
+  const record = (options: RecordOptions): Recording => {
+    if (!run) return recordElsewhere(plane, stored, owned, options);
+    // Nothing is stored of one that has not begun. What the store has under its id is another run's.
+    const hasBegun = !running?.place || running.place.hasBegun() === true;
+    const queuedAs = inspectRun(home, runId)?.queuedAs;
+    return recordRun(home, run, owned, {
+      ...options,
+      before: { stored: hasBegun ? stored : undefined, queuedAs },
+    });
+  };
   return {
     meta,
     run,

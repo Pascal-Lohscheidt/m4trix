@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FAKED } from './fake-clock.spec-helper.js';
 import { createOwnership, type NewRun } from './ownership.js';
+import { createDoor } from './processes.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
-import type { RunLedger, RunRef } from './stores/run-ledger.js';
+import type { RunLedger, RunRecord } from './stores/run-ledger.js';
 
 const SECOND = 1_000;
 const key = { namespace: 'anonymous', contextId: 'c' };
@@ -43,7 +44,7 @@ function create({
     owned,
     release,
     lost,
-    open: async (runId: string): Promise<RunRef> =>
+    open: async (runId: string): Promise<RunRecord> =>
       (await ownership.open(newRun(runId), () => void lost.push(runId))).run,
     /** Somebody else takes over all there is, as if this process had been silent for a minute. */
     takeOver: () => {
@@ -344,6 +345,49 @@ describe('a stopped app', () => {
     await open('a');
     await ownership.stop();
     expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('a run that is given up while the ledger is asked for it', () => {
+  it('leaves nothing behind once it is closed', async () => {
+    const answer = createDoor();
+    const { ownership, heartbeat, inner } = create({
+      wrap: ({ open }) => ({
+        open: async (run) => {
+          await answer.opened;
+          return open(run);
+        },
+      }),
+    });
+    const opening = ownership.open(newRun('a'), () => {});
+    ownership.forget(newRun('a'));
+    answer.open();
+    const { run } = await opening;
+    expect(ownership.isStray(run)).toBe(false);
+    await vi.advanceTimersByTimeAsync(3 * SECOND);
+    expect(heartbeat).toHaveBeenCalledTimes(1);
+
+    await ownership.close(run);
+    expect((await inner.get(run.key, 'a'))?.open).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('has no timer when it was closed while somebody tried in vain to close it', async () => {
+    const { ownership, inner } = create({
+      wrap: ({ open }) => ({
+        open: async (run) => {
+          await open(run);
+          throw new Error('the answer was lost');
+        },
+      }),
+    });
+    await expect(ownership.open(newRun('a'), () => {})).rejects.toThrow('the answer was lost');
+    await ownership.settle(newRun('a'), async () => {
+      await ownership.close({ ...newRun('a'), epoch: 1 });
+      throw new Error('the answer was lost');
+    });
+    expect((await inner.get(newRun('a').key, 'a'))?.open).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
   });
 });

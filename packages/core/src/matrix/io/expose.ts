@@ -814,7 +814,13 @@ export function createInteractiveStream<
       }
       // On whichever plane it goes on, also while its end is being stored.
       const found = registry.find(runId, principalId);
-      const running = found?.meta.contextId === contextId ? found : undefined;
+      // One that has not begun has no position but its start: else it is another start with the id of
+      // a run elsewhere, which is about to be told so.
+      const isBegun = !found?.place || found.place.hasBegun() === true;
+      const isIt =
+        found?.meta.contextId === contextId &&
+        (isBegun || inspectRun(found.plane, runId)?.startId === target.eventId);
+      const running = isIt ? found : undefined;
       // Recorded before reading the store, so nothing published in between is missed.
       const ofRun = running && (yield* streamOf(running.plane, running.run, meta));
       const { queuedAs, startId } = (running && inspectRun(running.plane, runId)) ?? {};

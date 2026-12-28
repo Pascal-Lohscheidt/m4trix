@@ -1,5 +1,6 @@
 import { letGoOfTimer } from '../duration.js';
 import type { NetworkLogger } from '../logger.js';
+import { startIdOf } from './run-data.js';
 import {
   type CloseRun,
   isFencedError,
@@ -13,7 +14,10 @@ import {
 /** A run to open; whose it is, the ledger is told here. */
 export type NewRun = Omit<OpenRun, 'owner' | 'leaseMs' | 'group'>;
 
-type RunId = Pick<RunRef, 'key' | 'runId'>;
+/** A run as this process began it: `data` says what it starts with. */
+export type OwnedRun = RunRef & Pick<RunRecord, 'data'>;
+
+type RunId = Omit<OwnedRun, 'epoch'>;
 
 /**
  * Those runs in the ledger that are of one started app, or of all requests that a network serves
@@ -25,7 +29,7 @@ type RunId = Pick<RunRef, 'key' | 'runId'>;
 export type Ownership = {
   /** `onLost` is called when another process has the run: this one was silent for too long. */
   readonly open: (run: NewRun, onLost: () => void) => Promise<OpenRunResult>;
-  readonly close: (run: RunRef, end?: CloseRun) => Promise<void>;
+  readonly close: (run: OwnedRun, end?: CloseRun) => Promise<void>;
   /** Knows nothing of the run any more, whatever the ledger has of it. */
   readonly forget: (run: RunId) => void;
   /**
@@ -65,7 +69,7 @@ type OwnershipOptions = {
 /** What this process has to do with a run. */
 type Entry = {
   /** How the ledger knows it, once it has said so. */
-  ref: RunRef | undefined;
+  ref: OwnedRun | undefined;
   onLost: () => void;
   /** It is being closed: that the ledger has it no more says nothing then. */
   isClosing: boolean;
@@ -81,7 +85,9 @@ type Entry = {
 /** How often this process looks at what it has with others, in milliseconds. */
 export const beatOf = (leaseMs: number): number => Math.min(2_000, leaseMs / 5);
 
-const idOf = ({ key, runId }: RunId): string => JSON.stringify([key.namespace, runId]);
+/** Another run may be started with the same id when the first one never came into the ledger. */
+const idOf = ({ key, runId, data }: RunId): string =>
+  JSON.stringify([key.namespace, runId, startIdOf(data)]);
 
 export function createOwnership(options: OwnershipOptions): Ownership {
   const { ledger, group, leaseMs, logger } = options;
@@ -138,7 +144,7 @@ export function createOwnership(options: OwnershipOptions): Ownership {
       (await ledger.owned(owner())).map((run) => JSON.stringify([idOf(run), run.epoch])),
     );
     for (const entry of held) {
-      const ref = entry.ref as RunRef;
+      const ref = entry.ref as OwnedRun;
       const isHeld = entries.get(idOf(ref)) === entry && !entry.isClosing && !entry.end;
       if (!isHeld || left.has(JSON.stringify([idOf(ref), ref.epoch]))) continue;
       forget(ref);
@@ -191,7 +197,9 @@ export function createOwnership(options: OwnershipOptions): Ownership {
    * lives no longer than the request that has set it. None keeps a process from its end.
    */
   const beatFor = (run: RunId, entry: Entry): void => {
-    if (!ledger.durable || isStopped || entry.timer !== undefined) return;
+    // Somebody else may be through with the run by now, such as a late answer to `open`.
+    const isGone = entries.get(idOf(run)) !== entry;
+    if (!ledger.durable || isStopped || isGone || entry.timer !== undefined) return;
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
       beatFor(run, entry);
@@ -231,8 +239,11 @@ export function createOwnership(options: OwnershipOptions): Ownership {
 
   return {
     open: async (run, onLost) => {
-      const entry = entryOf(run);
+      // From now on it is no stray.
+      entryOf(run);
       const answer = await ledger.open({ ...run, owner: owner(), leaseMs, group: group() });
+      // It may have been given up meanwhile, and the ledger has it all the same.
+      const entry = entryOf(run);
       if (answer.status === 'opened') {
         entry.ref = answer.run;
         entry.onLost = onLost;

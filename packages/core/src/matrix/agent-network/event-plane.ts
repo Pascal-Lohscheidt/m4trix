@@ -737,14 +737,12 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
      * waits to steer goes to the next one then.
      */
     const writeToStore = (
-      run: RunRecord,
+      place: RunPlace | undefined,
       envelope: Envelope,
       targets: readonly ChannelName[],
     ): Effect.Effect<void, NetworkStoreError> =>
       writeCopy(envelope, targets, (stored, key) =>
-        store.runs && run.place
-          ? store.append(key, stored, run.place.guard())
-          : store.append(key, stored),
+        store.runs && place ? store.append(key, stored, place.guard()) : store.append(key, stored),
       ).pipe(
         Effect.catch((error) =>
           isRunLifecycleEnvelope(envelope) && !isReport(envelope) && !isRefused(error)
@@ -864,16 +862,19 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       envelope: Envelope,
       targets: readonly ChannelName[],
       onStored: () => void,
-    ): Effect.Effect<void, NetworkStoreError> =>
-      inOrder(
+    ): Effect.Effect<void, NetworkStoreError> => {
+      // The run forgets it when it is over here, and a write may still be on its way then.
+      const { place } = run;
+      return inOrder(
         run,
         Effect.suspend(() => {
           run.writing = envelope.meta.eventId;
-          return run.place && isRunEndEnvelope(envelope)
-            ? closeRun(run, run.place, envelope, targets, onStored)
-            : Effect.map(writeToStore(run, envelope, targets), onStored);
+          return place && isRunEndEnvelope(envelope)
+            ? closeRun(run, place, envelope, targets, onStored)
+            : Effect.map(writeToStore(place, envelope, targets), onStored);
         }),
       );
+    };
 
     /* ─── The place of a run ─── */
 

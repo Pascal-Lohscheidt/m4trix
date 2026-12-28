@@ -361,7 +361,32 @@ describe('an end that the store did not take', () => {
     expect(Date.now() - startedAt).toBeLessThan(12 * SECOND);
   });
 
-  it('is written for a run that the store began after nobody waited for it any more', async () => {
+  it('has nothing to do with a run that a request starts with its id again', async () => {
+    const shared = sharedStore();
+    const reads = failing(shared, 'get');
+    const writes = failing(reads.shared, 'open');
+    const { network } = await startProcess(writes.shared, silent);
+    const first = open(network, {}, 'mine');
+    await soon(first.done);
+    expect(first.names()).toEqual(['m4trix:run.failed']);
+
+    writes.state.isDown = false;
+    const second = open(network, {}, 'mine');
+    await vi.waitFor(() => expect(second.names()).toEqual(['go', 'step']));
+    reads.state.isDown = false;
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(second.names()).toEqual(['go', 'step']);
+    expect(await shared.runs.get(key, 'mine')).toMatchObject({ open: true, abandoned: false });
+    second.leave();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(await shared.stored()).toEqual(['go', 'step', 'm4trix:run.cancelled']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    'says so',
+    'fails to say so',
+  ])('is written for a run that the store begins when nobody waits any more, and %s', async (what) => {
     const shared = sharedStore();
     const arrive = createDoor();
     let isFirst = true;
@@ -370,7 +395,9 @@ describe('an end that the store did not take', () => {
       if (!isFirst) throw new Error('no connection');
       isFirst = false;
       await arrive.opened;
-      return goOn();
+      const answer = await goOn();
+      if (what === 'says so') return answer;
+      throw new Error('connection lost');
     });
     const { app } = await startProcess({ ...shared, store }, quick);
     const events = listen((await soon(app.start(Go.make({}), { contextId }))).events());

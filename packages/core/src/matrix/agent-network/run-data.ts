@@ -38,6 +38,10 @@ export type RunData = {
   };
 };
 
+/** The id of the event that a run starts with, from the `data` of its record. */
+export const startIdOf = (data: unknown): string | undefined =>
+  (data as Partial<RunData> | undefined)?.start?.eventId;
+
 type RunFacts = {
   readonly event: Envelope;
   readonly principalId: string | undefined;

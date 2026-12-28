@@ -16,6 +16,7 @@ import {
   stubbornWorker,
   useFakeProcesses,
 } from './processes.spec-helper.js';
+import { connectionTo } from './stores/connection.spec-helper.js';
 import type { RunRecord } from './stores/run-ledger.js';
 import { names } from './when-busy.spec-helper.js';
 
@@ -194,6 +195,30 @@ describe('a run that another process has taken over', () => {
     await soon(events.done);
     expect(events.names()).toEqual(['go', 'step', 'm4trix:run.completed']);
     expect(traced).toEqual([expect.objectContaining({ status: 'cancelled' })]);
+  });
+
+  it('gets nothing from a write that is tried again when the run is over here', async () => {
+    const shared = sharedStore();
+    const answer = createDoor();
+    let appends = 0;
+    const store = connectionTo(shared.store, async (call, goOn) => {
+      if (call !== 'append' || ++appends !== 2) return goOn();
+      await answer.opened;
+      throw new Error('connection lost');
+    });
+    const worker = stubbornWorker();
+    const { app, network } = await startProcess({ ...shared, store }, worker.logic);
+    await app.start(Go.make({}), { contextId });
+    await vi.waitFor(async () => expect(await shared.stored()).toEqual(['go', 'step']));
+    const [theirs] = (await shared.takeOver()) as [RunRecord];
+    worker.goOn();
+    await soon(vi.waitFor(() => expect([...network.getRunRegistry().all()]).toEqual([])));
+    await shared.end(theirs, 'completed', { reason: 'settled' });
+
+    answer.open();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(appends).toBeGreaterThan(2);
+    expect(await shared.stored()).toEqual(['go', 'step', 'm4trix:run.completed']);
   });
 
   it('takes the runs begun in it along, whichever is refused first', async () => {

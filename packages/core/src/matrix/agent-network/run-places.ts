@@ -4,8 +4,8 @@ import { createAbandonedRuns, interruptedEnd } from './abandoned-runs.js';
 import { isReport } from './child-ended.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { storeKeyOf } from './history.js';
-import { beatOf, createOwnership, type Ownership } from './ownership.js';
-import { type RunData, resultOf } from './run-data.js';
+import { beatOf, createOwnership, type OwnedRun, type Ownership } from './ownership.js';
+import { type RunData, resultOf, startIdOf } from './run-data.js';
 import {
   ConversationBusyError,
   DuplicateRunError,
@@ -469,7 +469,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
   const earlierRunOf = ({ runId, key, data }: RunRecord): EarlierRun => ({
     runId,
     contextId: key.contextId,
-    startId: (data as RunData).start.eventId,
+    startId: startIdOf(data) as string,
   });
 
   const findStarted: RunPlaces['findStarted'] = async (idempotencyKey, principalId) => {
@@ -566,7 +566,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     const { runId } = meta;
     const key = storeKeyOf({ contextId: meta.contextId, principalId });
     const slot = slotOf(request);
-    let ref: RunRef | undefined;
+    const self = { key, runId, data };
+    let ref: OwnedRun | undefined;
     /** The ledger was asked, and has not answered: the run may be open all the same. */
     let isUnanswered = false;
     let isOpen = false;
@@ -581,11 +582,11 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     /**
      * How the ledger knows the run, also when it has not answered: another run may have the same id.
      */
-    const findOpened = async (): Promise<RunRef | undefined> => {
+    const findOpened = async (): Promise<OwnedRun | undefined> => {
       if (ref || !isUnanswered) return ref;
       const record = await ledger.get(key, runId);
-      const isThis = (record?.data as RunData | undefined)?.start.eventId === data.start.eventId;
-      return ref ?? (isThis ? { key, runId, epoch: 1 } : undefined);
+      const isThis = startIdOf(record?.data) === data.start.eventId;
+      return ref ?? (isThis ? { ...self, epoch: 1 } : undefined);
     };
 
     /** Closes the run where it may be open. It never was, when the ledger does not know it. */
@@ -593,7 +594,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       if (!isOpen && !isUnanswered) return;
       ref = await findOpened();
       if (ref) await ownership.close(ref, event && { event, result: resultOf(event) });
-      else ownership.forget({ key, runId });
+      else ownership.forget(self);
       isOpen = false;
       isUnanswered = false;
     };
@@ -608,9 +609,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         );
       }
       // Without others that have to know, what counts is that the place is free.
-      return ownership.settle({ key, runId }, () =>
-        closeWith(ledger.durable ? endedWith : undefined),
-      );
+      return ownership.settle(self, () => closeWith(ledger.durable ? endedWith : undefined));
     };
 
     /** The ledger says after all that it opened the run, when nobody waited for that any more. */
@@ -621,6 +620,13 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       // It is over here, and everybody was told that it never began.
       isOpen = true;
       void settle();
+    };
+
+    /** That call has failed in the end: the ledger may have opened the run since it was asked. */
+    const lookAgain = (): void => {
+      if (ref) return;
+      isUnanswered = true;
+      if (place.request.isOver()) void settle();
     };
 
     const place: Place = {
@@ -686,10 +692,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
           if (isOpen) ref = answer.run;
           return answer;
         } catch (error) {
-          lateAnswerTo(error)?.then(
-            (answer) => learnLate(answer as OpenRunResult),
-            () => {},
-          );
+          lateAnswerTo(error)?.then((answer) => learnLate(answer as OpenRunResult), lookAgain);
           // It had the place for a moment.
           goOnWith(key);
           throw error;
@@ -719,12 +722,12 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         goOnWith(key);
       },
 
-      settled: () => ownership.settled({ key, runId }),
+      settled: () => ownership.settled(self),
       isDeleted: async () => (await ledger.get(key, runId)) === undefined,
       lose: () => {
         isOpen = false;
         isUnanswered = false;
-        ownership.forget({ key, runId });
+        ownership.forget(self);
         goOnWith(key);
       },
     };

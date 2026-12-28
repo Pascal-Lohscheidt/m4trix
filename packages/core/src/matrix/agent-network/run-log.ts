@@ -262,13 +262,16 @@ export function recordRun(
     before,
     ...options
   }: RecordOptions & {
-    readonly before?: { readonly stored: RunElsewhere; readonly queuedAs: Envelope | undefined };
+    readonly before?: {
+      readonly stored: RunElsewhere | undefined;
+      readonly queuedAs: Envelope | undefined;
+    };
   },
 ): Recording {
   const recorder = createRecorder({ plane, meta }, options);
   const { log, add, addStored, recorded, goOnIn, goOnElsewhere } = recorder;
   /** What has happened meanwhile, until the log has what was before. */
-  let meanwhile: Array<() => void> | undefined = before && [];
+  let meanwhile: Array<() => void> | undefined = before?.stored && [];
   const inTurn = (step: () => void): void => {
     if (meanwhile) meanwhile.push(step);
     else step();
@@ -316,8 +319,9 @@ export function recordRun(
   listenTo(run, () => true);
   // Before anything that is stored: while it waits, nothing of it is.
   if (before?.queuedAs) add(before.queuedAs, undefined);
-  const looking = before?.stored.look(async () => {
-    await addStored(before.stored, seen);
+  const stored = before?.stored;
+  const looking = stored?.look(async () => {
+    await addStored(stored, seen);
     looking?.pause();
     const steps = meanwhile;
     meanwhile = undefined;
