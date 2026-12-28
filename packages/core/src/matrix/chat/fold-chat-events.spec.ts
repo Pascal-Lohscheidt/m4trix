@@ -1,5 +1,5 @@
 /** A whole chat at once is the same as one event after the other, only faster. */
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { childContextPrefix } from '../agent-network/child-context.js';
 import { applyChatEvent, type ChatEventLike } from './apply-chat-event.js';
 import { call, historyOf, inChild, inRun, says } from './chat-history.spec-helper.js';
@@ -15,6 +15,17 @@ import {
 } from './events.js';
 import { foldChatEvents } from './fold-chat-events.js';
 import { generator, randomHistory } from './random-history.spec-helper.js';
+
+/** The most messages that `applyChatEvent` was given: they are the work an event makes. */
+const applied = vi.hoisted(() => ({ toMost: 0 }));
+vi.mock('./apply-chat-event.js', async (original) => {
+  const real = await original<typeof import('./apply-chat-event.js')>();
+  const applyChatEvent: typeof real.applyChatEvent = (messages, event) => {
+    applied.toMost = Math.max(applied.toMost, messages.length);
+    return real.applyChatEvent(messages, event);
+  };
+  return { ...real, applyChatEvent };
+});
 
 const oneByOne = (events: ReadonlyArray<ChatEventLike>) =>
   events.reduce<ReadonlyArray<ChatMessage>>(applyChatEvent, []);
@@ -158,15 +169,12 @@ describe('foldChatEvents', () => {
     });
   });
 
-  test('does not look at all messages for each event of a long chat', () => {
-    const events = chatOf(6_000);
-    const timeOf = (make: typeof oneByOne) => {
-      const from = performance.now();
-      expect(make(events)).toHaveLength(12_000);
-      return performance.now() - from;
-    };
-    // 30 times as fast on an idle machine. Side by side, so that a busy one slows down both.
-    const folded = Math.min(...[1, 2, 3].map(() => timeOf(foldChatEvents)));
-    expect(folded).toBeLessThan(timeOf(oneByOne) / 4);
+  test('applies each event of a long chat to the last few messages only', () => {
+    const events = chatOf(1_000);
+    applied.toMost = 0;
+    expect(foldChatEvents(events)).toHaveLength(2_000);
+    expect(applied.toMost).toBeLessThan(40);
+    oneByOne(events);
+    expect(applied.toMost).toBe(2_000);
   });
 });

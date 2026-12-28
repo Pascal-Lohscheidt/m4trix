@@ -293,6 +293,11 @@ describe('followRun', () => {
       const { fetch } = answering(page.response);
       expect((await read({ start, fetch })).error).toMatchObject({ kind: 'refused', status: 200 });
       expect(page.isClosed()).toBe(true);
+      // Also when its connection is lost at the same time.
+      const broken = openAnswer('text/html');
+      broken.cut();
+      const { error } = await read({ start, ...answering(broken.response) });
+      expect(error).toMatchObject({ kind: 'refused', status: 200 });
       const nothing = answering(new Response(null));
       expect((await read({ start, fetch: nothing.fetch })).error).toMatchObject({
         kind: 'refused',
