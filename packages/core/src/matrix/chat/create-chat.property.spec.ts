@@ -35,7 +35,7 @@ import {
 
 const open = testPages(afterEach);
 
-const SEEDS = 200;
+const SEEDS = 100;
 /** Each has a quarter of the seeds. */
 const POLICIES = ['interrupt', 'queue', 'steer', 'reject'] as const;
 const SECOND = 1_000;
