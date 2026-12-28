@@ -20,6 +20,7 @@ import {
   type Conduct,
   connectionTo,
 } from './stores/connection.spec-helper.js';
+import type { RunRecord } from './stores/run-ledger.js';
 import { Said, say } from './when-busy.spec-helper.js';
 
 /**
@@ -70,18 +71,20 @@ const slowBell = Agent.of('slow-bell')
 const ordered = ['order a', 'child.started', 'ordered a', 'run.completed'];
 
 describe('a detached run whose process is gone', () => {
-  /** A process that has begun a build, and maybe another run `beside` it, and is cut off then. */
+  /** A process that has begun a build, and maybe other runs `beside` it, and is cut off then. */
   async function goneBuild(
     shared: ReturnType<typeof sharedStore>,
     how: Options['how'] = {},
-    beside?: ReturnType<typeof build>,
+    beside: Record<string, ReturnType<typeof build>> = {},
   ) {
     const { store, cut } = breakableConnection(shared.store);
     const gone = await open(store, { how: { contextId: 'yard', ...how } });
     const run = await gone.app.start(order('a'), { contextId });
     await soon(run.outcome());
     const { runId } = await gone.buildOf('a');
-    if (beside) await gone.app.start(beside, { contextId: 'lane' });
+    for (const [contextId, event] of Object.entries(beside)) {
+      await gone.app.start(event, { contextId });
+    }
     cut();
     await vi.advanceTimersByTimeAsync(MINUTE);
     return { ...gone, runId };
@@ -113,6 +116,28 @@ describe('a detached run whose process is gone', () => {
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(await logOf(shared.store)).toHaveLength(7);
     expect(other.warned).toHaveBeenCalledTimes(1);
+  });
+
+  it('is told of for the user it was begun for, of whom the store has the id', async () => {
+    const shared = sharedStore();
+    const { store, cut } = breakableConnection(shared.store);
+    const [ada, seen] = [{ id: 'ada', claims: { role: 'admin' } }, [] as unknown[]];
+    const gone = await open(store, { how: { contextId: 'yard' } });
+    await soon((await gone.app.start(order('a'), { contextId, principal: ada })).outcome());
+    await gone.buildOf('a');
+    cut();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    const listener = Agent.of('listener')
+      .listensTo([ChildRunEnded])
+      .logic(async ({ principal }) => void seen.push(principal));
+    const other = await open(shared.store, { agents: [listener] });
+    const inYard = { contextId: 'yard', principal: ada };
+    const next = await soon(other.app.start(build('b'), inYard));
+    await soon(vi.waitFor(() => expect(seen).toEqual([{ id: 'ada' }])));
+    const { events } = await other.app.history(inYard).context();
+    expect(events.map(({ meta }) => meta.principalId)).toEqual(events.map(() => 'ada'));
+    expect(events.map(({ name }) => name)).toContain('m4trix:run.failed');
+    await soon(next.cancel());
   });
 
   it('is told of, too, when nobody heard that this process has taken it over', async () => {
@@ -167,15 +192,16 @@ describe('a detached run whose process is gone', () => {
   });
 
   /**
-   * A request that finds another run in its way, and takes over the build with it. The store takes the
-   * end of the build only `later`, when all else is done.
+   * A request that finds another run in its way, and takes over the build with it, and one that is
+   * not detached. The store takes the ends of those only `later`, when all else is done.
    */
   async function openBeside(later: number) {
     const shared = sharedStore();
-    const { runId } = await goneBuild(shared, {}, build('c'));
+    const { runId } = await goneBuild(shared, {}, { lane: build('c'), field: build('d') });
     const from = Date.now();
     const store = connectionTo(shared.store, async (call, goOn, [of]) => {
-      const isEnd = call === 'runs.close' && (of as { runId: string }).runId === runId;
+      const { contextId } = (of as RunRecord).key ?? {};
+      const isEnd = call === 'runs.close' && ['yard', 'field'].includes(contextId);
       if (isEnd && Date.now() < from + later) throw new Error('not now');
       return goOn();
     });
@@ -203,7 +229,10 @@ describe('a detached run whose process is gone', () => {
     await vi.advanceTimersByTimeAsync(2 * MINUTE);
     expect((await logOf(shared.store)).slice(4)).toEqual([]);
     expect(await logOf(shared.store, 'yard')).toEqual(['build a', 'run.failed']);
-    expect(warned).toHaveBeenLastCalledWith(
+    expect(await logOf(shared.store, 'field')).toEqual(['build d', 'run.failed']);
+    const untold = warned.mock.calls.filter(([text]) => String(text).includes('no agent was told'));
+    expect(untold).toHaveLength(1);
+    expect(warned).toHaveBeenCalledWith(
       `[m4trix] no agent was told that the detached run ${runId} is over (failed): the network has ` +
         'stopped, or the store has failed',
       { runId, contextId: 'yard', begunIn: contextId },

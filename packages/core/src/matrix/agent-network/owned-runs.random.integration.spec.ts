@@ -12,6 +12,7 @@ import { type Finish, withLastWords } from './last-words.spec-helper.js';
 import { inspectEventPlane } from './plane-internals.js';
 import { type Random, randomFrom } from './random.spec-helper.js';
 import { type RunData, startIdOf, takerIdOf } from './run-data.js';
+import { ConversationBusyError } from './run-errors.js';
 import { isRunEndEnvelope, type RunOutcome } from './run-lifecycle.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
@@ -190,6 +191,8 @@ async function startProcess(truth: Truth, random: Random, options: { failures: n
   let untold = 0;
   /** The runs of which it said that nobody had them. */
   const ended: string[] = [];
+  /** The work for which it began no detached run, as the conversation was busy. */
+  const refused: string[] = [];
   const bell = Agent.of('bell')
     .listensTo([ChildRunEnded])
     .emits([Rang])
@@ -223,7 +226,9 @@ async function startProcess(truth: Truth, random: Random, options: { failures: n
       for (const { plan: work, contextId, detached } of plan.children) {
         const [event, options] = [Work.make({ plan: work }), { until: Worked, contextId }];
         const begun = detached ? start(event, { ...options, detached }) : run(event, options);
-        await begun.catch(() => {});
+        await begun.catch((error) => {
+          if (detached && error instanceof ConversationBusyError) refused.push(work.id);
+        });
       }
       if (plan.end === 'throw') throw new Error('failed on purpose');
       if (plan.end === 'complete') complete();
@@ -262,7 +267,7 @@ async function startProcess(truth: Truth, random: Random, options: { failures: n
   const app = await network.start();
   const api = network.expose(registerSSEStream({ triggerEvents: [Work], reconnectWindow: 50 }));
   const counts = () => ({ lost, untold });
-  return { ...line, storeTimeout, network, app, api, said, got, ended, counts };
+  return { ...line, storeTimeout, network, app, api, said, got, ended, refused, counts };
 }
 type Process = Awaited<ReturnType<typeof startProcess>>;
 
@@ -632,7 +637,12 @@ describe('random runs of two processes with one store', () => {
     // The end of a detached run is told once, where that was begun.
     const reported = logs.flat().flatMap((event) => reportedIn(event) ?? []);
     expect(reported.length, 'reports').toBe(new Set(reported).size);
-    const detached = [...truth.opened.values()].filter(({ data }) => (data as RunData).origin);
+    // The store may have opened one after all that was refused.
+    const refused = [...here.refused, ...there.refused];
+    const detached = [...truth.opened.values()].filter(
+      ({ data, start }) =>
+        (data as RunData).origin && !refused.includes(start ? (workOf(start) ?? '') : ''),
+    );
     const untold = here.counts().untold + there.counts().untold;
     expect(reported.length + untold, 'detached runs').toBeGreaterThanOrEqual(detached.length);
     if (isPatient) expect(untold).toBe(0);

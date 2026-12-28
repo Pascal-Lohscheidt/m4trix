@@ -1,9 +1,10 @@
 import { Effect } from 'effect';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { AgentNetwork } from './agent-network.js';
 import { createAskers } from './askers.js';
 import type { Envelope } from './envelope.js';
 import { createEventPlane } from './event-plane.js';
+import { FAKED } from './fake-clock.spec-helper.js';
 import type { TrackedRun } from './plane-internals.js';
 import { runDataOf } from './run-data.js';
 import { ConversationBusyError, RunIdInUseError } from './run-errors.js';
@@ -508,6 +509,53 @@ test('a run begun in another one may wait behind one that is about to be gone', 
   expect(await taking).toBe(true);
   await child.close();
   expect(await places.inspect()).toEqual(nothingLeft);
+});
+
+test('one that is interrupted, and takes its time to end, interrupts nobody any more', async () => {
+  vi.useFakeTimers({ toFake: [...FAKED] });
+  const [asked, stopped] = [gate(), gate()];
+  const { ledger, run } = createPlaces((ledger) => ({
+    open: async (input) => {
+      if (input.runId === 'b') await asked.opened;
+      return ledger.open(input);
+    },
+  }));
+  // Of another process, so it looks again and again.
+  const key = { namespace: 'anonymous', contextId };
+  const other = { key, runId: 'other', owner: 'other', leaseMs: 60_000, group: 'network' };
+  await ledger.open({ ...other, slot: 'exclusive', data: { start: { eventId: 'o', name: 'go' } } });
+  const b = run('b', { policy: 'interrupt', untilCancelled: stopped.opened });
+  const interrupted = b.take();
+  const c = run('c', { policy: 'interrupt' });
+  const taking = c.take();
+  expect(b.cancelled).toEqual(['interrupted']);
+  asked.open();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(c.cancelled).toEqual([]);
+  stopped.open();
+  expect(await interrupted).toBe(false);
+  c.end();
+  expect(await taking).toBe(false);
+  vi.useRealTimers();
+});
+
+test('one that this process has lost begins no other one, and takes no event', async () => {
+  const { places, run, stored } = createPlaces();
+  const a = run('a');
+  await a.take();
+  const above = {
+    meta: { runId: 'a', contextId: 'other' },
+    run: { place: a.place } as RunInTree['run'],
+  };
+  const child = run('child', { parent: above, isAlone: true, policy: 'parallel' });
+  const waiting = run('waiting', { policy: 'steer' });
+  a.place.lose();
+  await expect(child.take()).rejects.toThrow(RunFencedError);
+  await expect(a.place.takeFrom(waiting.place, eventOf('waiting'))).rejects.toThrow(RunFencedError);
+  expect(stored).toEqual(['a go']);
+  for (const it of [child, waiting]) it.end();
+  await waiting.place.abandon();
+  expect((await places.inspect()).inLine).toBe(0);
 });
 
 test('a position never goes up', async () => {

@@ -143,6 +143,51 @@ describe('a run that another process has taken over', () => {
     );
   });
 
+  it('ends as abandoned when the other process has closed it without a word', async () => {
+    const { shared, worker, run, events, theirs } = await lostRun();
+    worker.goOn();
+    await vi.waitFor(() => expect(worker.state.isAborted).toBe(true));
+    await shared.runs.close(theirs);
+    expect(await soon(run.outcome())).toMatchObject({
+      status: 'failed',
+      payload: { error: { kind: 'abandoned' } },
+    });
+    await soon(events.done);
+    expect(events.names().at(-1)).toBe('m4trix:run.failed');
+  });
+
+  it('is lost also when the store does not say why it takes nothing for it', async () => {
+    const shared = sharedStore();
+    let isDown = false;
+    const store = connectionTo(shared.store, async (call, goOn) => {
+      if (isDown && call === 'runs.get') throw new Error('no connection');
+      return goOn();
+    });
+    const worker = stubbornWorker();
+    const { app, error } = await startProcess({ ...shared, store }, worker.logic);
+    const run = await app.start(Go.make({}), { contextId });
+    await vi.waitFor(async () => expect(await shared.stored()).toEqual(['go', 'step']));
+    const [theirs] = (await shared.takeOver()) as [RunRecord];
+    isDown = true;
+    worker.goOn();
+    await vi.waitFor(() => expect(worker.state.isAborted).toBe(true));
+    expect(error.mock.calls[0]?.[0]).toContain(`lost run ${run.runId}:`);
+    isDown = false;
+    await shared.end(theirs, 'completed', { reason: 'settled' });
+    expect((await soon(run.outcome())).status).toBe('completed');
+  });
+
+  it('says how it ended also when the app has stopped', async () => {
+    const { shared, worker, process, run, theirs } = await lostRun();
+    worker.goOn();
+    await vi.waitFor(() => expect(worker.state.isAborted).toBe(true));
+    await soon(process.app.stop());
+    const outcome = run.outcome();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await shared.end(theirs, 'completed', { reason: 'settled' });
+    expect((await soon(outcome)).status).toBe('completed');
+  });
+
   it('gives `app.run` the answer that is in the log', async () => {
     const shared = sharedStore();
     const worker = stubbornWorker();

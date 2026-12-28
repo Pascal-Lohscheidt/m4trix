@@ -96,6 +96,23 @@ describe.each([
     expect(await logOf(shared)).toEqual(whole);
   });
 
+  it('while the first one still waits, and is in the run that takes that', async () => {
+    const shared = sharedStore({ durable });
+    const { app, network, release, heard } = await startTalk(shared);
+    const run = await app.start(say('1'), { contextId });
+    const both = [app.start(say('2'), once), app.start(say('2'), once)];
+    await vi.waitFor(() => expect(network.getRunPlaces().areSteered()).toBe(true));
+    release('1');
+    const handles = await soon(Promise.all(both));
+    release('2');
+    for (const handle of handles) await soon(handle.outcome());
+    expect(handles.map(({ runId, duplicate }) => [runId, duplicate])).toEqual([
+      [run.runId, false],
+      [run.runId, true],
+    ]);
+    expect(heard).toEqual(['1', '2']);
+  });
+
   it('and has the same answer, for which it does not wait until the run is over', async () => {
     const shared = sharedStore({ durable });
     const { app, end, heard } = await taken(shared);
@@ -370,12 +387,18 @@ describe('what the store has of a message that steered', () => {
   });
 
   it.each([
-    ['says so much later', 100_000],
-    ['has no answer that arrives', undefined],
-  ])('is of no run of its own when the store %s, however often it is asked', async (_, millis) => {
+    ['says so much later', 100_000, false],
+    ['says so much later, and cannot close it until then', 100_000, true],
+    ['has no answer that arrives', undefined, false],
+  ])('is of no run of its own when the store %s', async (_, millis, staysOpen) => {
     const shared = sharedStore();
     let calls = 0;
-    const talk = await onItsWay(shared, async (call, goOn) => {
+    const until = Date.now() + 130_000;
+    const talk = await onItsWay(shared, async (call, goOn, [of]) => {
+      const isOfIt = (of as { readonly runId?: string }).runId === 'r2';
+      if (staysOpen && isOfIt && call === 'runs.close' && Date.now() < until) {
+        throw new Error('no connection');
+      }
       // Three times for the run that was to take it, and three times for its own.
       if (call === 'append') calls = 6;
       const answer = await goOn();

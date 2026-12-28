@@ -54,6 +54,13 @@ function create({
   };
 }
 
+it('asks the ledger nothing before its first run', async () => {
+  const { ownership, owned } = create();
+  expect(await ownership.strays()).toEqual([]);
+  expect(await ownership.count()).toBe(0);
+  expect(owned).not.toHaveBeenCalled();
+});
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: [...FAKED] });
 });
