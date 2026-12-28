@@ -5,12 +5,15 @@ import { createAskers } from './askers.js';
 import type { Envelope } from './envelope.js';
 import { createEventPlane } from './event-plane.js';
 import type { TrackedRun } from './plane-internals.js';
+import { runDataOf } from './run-data.js';
 import { ConversationBusyError, RunIdInUseError } from './run-errors.js';
+import { resolveRunLimits } from './run-lifecycle.js';
 import { createRunPlaces, type PlaceRequest } from './run-places.js';
 import type { RunInTree } from './run-records.js';
 import { createRunRegistry } from './run-registry.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
-import { createProcessRunLedger, type ProcessRunLedger } from './stores/process-run-ledger.js';
+import { createProcessRunLedger } from './stores/process-run-ledger.js';
+import type { RunLedger } from './stores/run-ledger.js';
 
 /** What a test says of a run. */
 type RunOptions = Partial<PlaceRequest> & {
@@ -40,13 +43,17 @@ function gate() {
   return { opened, open };
 }
 
-function createPlaces(wrap: (ledger: ProcessRunLedger) => Partial<ProcessRunLedger> = () => ({})) {
+function createPlaces(wrap: (ledger: RunLedger) => Partial<RunLedger> = () => ({})) {
   const stored: string[] = [];
   const ledger = createProcessRunLedger({
     append: async (_, { meta, name }) => void stored.push(`${meta.runId} ${name}`),
   });
   const registry = createRunRegistry();
-  const places = createRunPlaces({ ...ledger, ...wrap(ledger) }, registry);
+  const places = createRunPlaces({
+    ledger: { ...ledger, ...wrap(ledger) },
+    registry,
+    group: () => 'network',
+  });
 
   /** A run that asks for its place when `take` is called, and is over once it is cancelled. */
   function run(runId: string, { untilCancelled, ...options }: RunOptions = {}) {
@@ -62,6 +69,14 @@ function createPlaces(wrap: (ledger: ProcessRunLedger) => Partial<ProcessRunLedg
       meta: { runId, contextId },
       principalId: undefined,
       event: eventOf(runId),
+      data: runDataOf({
+        event: eventOf(runId),
+        principalId: undefined,
+        until: undefined,
+        limits: resolveRunLimits(),
+        timeouts: {},
+        begunBy: undefined,
+      }),
       policy: 'queue',
       isAlone: false,
       isIdGiven: false,

@@ -152,14 +152,12 @@ describe('the process of a network', () => {
     const inner = createInMemoryNetworkStore();
     let ask;
     const isAsked = new Promise((resolve) => { ask = resolve; });
-    const store = {
-      ...inner,
-      append: (key, event) => {
-        if (event.name !== 'asked') return inner.append(key, event);
-        ask();
-        return new Promise(() => {});
-      },
+    const open = (run) => {
+      if (run.start?.name !== 'asked') return inner.runs.open(run);
+      ask();
+      return new Promise(() => {});
     };
+    const store = { ...inner, runs: { ...inner.runs, open } };
     const silent = (storeTimeout) =>
       AgentNetwork.setup(({ mainChannel, registerAgent }) => {
         registerAgent(Agent.of('a').listensTo([Asked]).emits([Answered]).logic(async () => {}))

@@ -11,6 +11,7 @@ import { createInMemoryTransport } from './event-transport.js';
 import { inspectEventPlane } from './plane-internals.js';
 import { RunLifecycleEvent } from './run-lifecycle.js';
 import type { NetworkStartOptions, RunningNetwork } from './running-network.js';
+import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 /**
@@ -85,16 +86,11 @@ const storedOf = async (app: RunningNetwork, of: { runId: string; contextId: str
   (await app.history(of).run()).map(({ name }) => name);
 
 /** A store that waits at the gate before it keeps the event `name`. */
-const storeWaitingFor = (name: string, { wait }: Gate) => {
-  const store = createInMemoryNetworkStore();
-  return {
-    ...store,
-    append: async (...[key, event]: Parameters<typeof store.append>) => {
-      if (event.name === name) await wait();
-      return store.append(key, event);
-    },
-  };
-};
+const storeWaitingFor = (name: string, { wait }: Gate) =>
+  onEachWrite(createInMemoryNetworkStore(), async (event, goOn) => {
+    if (event.name === name) await wait();
+    await goOn();
+  });
 
 const goer = (
   logic: (emit: (event: ReturnType<typeof Last.make>) => void) => Promise<void> | void,

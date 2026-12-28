@@ -11,6 +11,7 @@ import { type ChildStartedPayload, isRunEndEnvelope, RunLifecycleEvent } from '.
 import type { RunHandle } from './run-options.js';
 import type { RunningNetwork } from './running-network.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
+import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import type { BusyPolicy } from './when-busy.js';
 
@@ -68,13 +69,12 @@ function createStore(random: Random) {
     return result;
   };
   const store: AgentNetworkStore = {
-    ...inner,
-    append: async (where, event) => {
+    ...onEachWrite(inner, async (_event, goOn) => {
       if (random.chance(0.4)) await sleep(random.upTo(4));
-      await inner.append(where, event);
+      await goOn();
       // It is there for everybody by now.
       if (random.chance(0.4)) await sleep(random.upTo(4));
-    },
+    }),
     readContext: (where, options) => late(() => inner.readContext(where, options)),
     readRun: (where, runId) => late(() => inner.readRun(where, runId)),
   };

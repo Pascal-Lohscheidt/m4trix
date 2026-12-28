@@ -149,6 +149,18 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
     return run?.key.contextId === key.contextId ? run : undefined;
   };
 
+  /** The run that has the idempotency key; failing that, the one that has the id. */
+  const findNamed = (
+    namespace: string,
+    group: string,
+    idempotencyKey: string | undefined,
+    runId: string | undefined,
+  ): Run | undefined =>
+    (idempotencyKey === undefined
+      ? undefined
+      : byIdempotencyKey.get(idOf(namespace, group, idempotencyKey))) ??
+    (runId === undefined ? undefined : byRunId.get(idOf(namespace, runId)));
+
   /** The run of `ref` if its holder may write to it; throws otherwise. */
   const writable = (key: AgentNetworkStoreKey, { runId, epoch }: RunGuard): Run => {
     const run = find(key, runId);
@@ -196,17 +208,18 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
         input.parent && writable({ ...input.parent.key, namespace: key.namespace }, input.parent);
       const id = idOf(key.namespace, runId);
       const conversation = conversationOf(key);
-      const startEventId = start.meta.eventId;
+      const startEventId = start?.meta.eventId;
+      const data = toJson(input.data);
       const idempotencyId =
         idempotencyKey === undefined ? undefined : idOf(key.namespace, group, idempotencyKey);
-      const known =
-        (idempotencyId === undefined ? undefined : byIdempotencyKey.get(idempotencyId)) ??
-        byRunId.get(id);
+      const known = findNamed(key.namespace, group, idempotencyKey, runId);
       if (known) {
+        const isSameStart = start
+          ? startEventId !== undefined && known.startEventId === startEventId
+          : known.data === data;
         const isRepeated =
           known.runId === runId &&
-          known.startEventId !== undefined &&
-          known.startEventId === startEventId &&
+          isSameStart &&
           !known.closed &&
           known.tree.owner === owner &&
           epochOf(known) === 1;
@@ -233,7 +246,7 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
         idempotencyKey,
         holdsPlace: slot !== 'none',
         startEventId,
-        data: toJson(input.data),
+        data,
         notes: new Map(),
         messages: new Map(),
         closed: undefined,
@@ -251,6 +264,12 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
 
     get: async (key, runId) => {
       const run = find(key, runId);
+      return run && recordOf(run);
+    },
+
+    find: async ({ namespace, group, idempotencyKey, runId }) => {
+      host.sweep();
+      const run = findNamed(namespace, group, idempotencyKey, runId);
       return run && recordOf(run);
     },
 

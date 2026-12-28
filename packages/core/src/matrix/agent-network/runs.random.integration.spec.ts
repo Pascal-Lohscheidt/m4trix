@@ -11,7 +11,8 @@ import { NetworkStoppedError, RunEndedError } from './run-errors.js';
 import { isRunEndEnvelope, type RunOutcome } from './run-lifecycle.js';
 import type { RunHandle } from './run-options.js';
 import type { RunningNetwork } from './running-network.js';
-import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
+import type { StoredEvent } from './stores/agent-network-store.js';
+import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 /**
@@ -72,15 +73,12 @@ const checker = Agent.of('checker')
 function createNetwork(random: Random) {
   const inner = createInMemoryNetworkStore();
   const stored = new Map<string, StoredEvent[]>();
-  const store: AgentNetworkStore = {
-    ...inner,
-    append: async (key, event) => {
-      if (random.chance(0.3)) await sleep(random.upTo(3));
-      await inner.append(key, event);
-      const { runId } = event.meta;
-      stored.set(runId, [...(stored.get(runId) ?? []), event]);
-    },
-  };
+  const store = onEachWrite(inner, async (event, goOn) => {
+    if (random.chance(0.3)) await sleep(random.upTo(3));
+    if (!(await goOn())) return;
+    const { runId } = event.meta;
+    stored.set(runId, [...(stored.get(runId) ?? []), event]);
+  });
   const network = AgentNetwork.setup(
     ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
       const client = createChannel('client').proxy(proxy.sse());

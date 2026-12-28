@@ -1,30 +1,12 @@
 import type { AgentNetworkStore, AgentNetworkStoreKey } from './agent-network-store.js';
 import { createInMemoryRunLedger } from './inmemory-run-ledger.js';
-import {
-  type OpenRun,
-  type OpenRunResult,
-  RunFencedError,
-  type RunLedger,
-  type RunRecord,
-} from './run-ledger.js';
+import { RunFencedError, type RunLedger, type RunRecord } from './run-ledger.js';
 
 /**
  * How many closed runs are remembered, so that no other run gets the id of one. Those begun in
  * others are counted apart: one run may begin hundreds of them, whose ids nobody has chosen.
  */
 export const CLOSED_RUNS_REMEMBERED = { outermost: 5_000, begunInOthers: 1_000 };
-
-/** A run to open. One that starts with a transient event has no start event in the store. */
-export type OpenProcessRun = OpenRun & {
-  /** Whether `start` is appended. Default `true`. */
-  readonly isStartStored?: boolean;
-};
-
-export type ProcessRunLedger = Omit<RunLedger, 'open'> & {
-  readonly open: (run: OpenProcessRun) => Promise<OpenRunResult>;
-  /** The run that has the id, whatever its conversation: no other one gets it. */
-  readonly find: (runId: string) => Promise<RunRecord | undefined>;
-};
 
 /** Where a run is that the ledger knows, and with which others it is remembered. */
 type Place = {
@@ -47,7 +29,7 @@ type Opening = { inFlight: number; isStored: boolean };
  *
  * It says nothing about `append` with a guard or `deleteContext`: those are the store's.
  */
-export function createProcessRunLedger(store: Pick<AgentNetworkStore, 'append'>): ProcessRunLedger {
+export function createProcessRunLedger(store: Pick<AgentNetworkStore, 'append'>): RunLedger {
   const {
     runs: known,
     forgetRun,
@@ -109,20 +91,23 @@ export function createProcessRunLedger(store: Pick<AgentNetworkStore, 'append'>)
     return left;
   };
 
-  const find = async (runId: string): Promise<RunRecord | undefined> => {
+  /** The run that has the id, whatever its namespace: no other one gets it. */
+  const findById = async (runId: string): Promise<RunRecord | undefined> => {
     const place = places.get(runId);
     return place && known.get(place.key, runId);
   };
 
   return {
     ...known,
-    find,
+
+    find: async ({ runId, ...names }) =>
+      (await known.find(names)) ?? (runId === undefined ? undefined : findById(runId)),
 
     open: async (run) => {
       const { key, runId } = run;
       const place = places.get(runId);
       if (place && place.key.namespace !== key.namespace) {
-        return { status: 'duplicate', run: (await find(runId)) as RunRecord };
+        return { status: 'duplicate', run: (await findById(runId)) as RunRecord };
       }
       const answer = await known.open(run);
       if (answer.status !== 'opened') return answer;
@@ -134,7 +119,7 @@ export function createProcessRunLedger(store: Pick<AgentNetworkStore, 'append'>)
       openings.set(runId, opening);
       opening.inFlight++;
       try {
-        if (run.isStartStored !== false) await store.append(key, run.start);
+        if (run.start) await store.append(key, run.start);
         opening.isStored = true;
       } finally {
         // Of several calls, one that comes back late does not take away what another one got.

@@ -7,6 +7,7 @@ import type { Envelope } from '../agent-network/event-plane.js';
 import { storeKeyOf } from '../agent-network/history.js';
 import { type RunErrorKind, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
+import { onEachWrite } from '../agent-network/stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { pipeSSE } from './adapters/sse-writer.js';
 import type { ClientFailure } from './client-errors.js';
@@ -43,12 +44,10 @@ afterEach(async () => {
 });
 
 async function exposed(host: Host, options: Options = {}, onAgentError?: 'continue') {
-  const store = createInMemoryNetworkStore();
-  const { append } = store;
-  store.append = async (key, event) => {
-    if ((event.payload as { lost?: boolean }).lost) throw new Error(SECRET);
-    return append.call(store, key, event);
-  };
+  const store = onEachWrite(createInMemoryNetworkStore(), async ({ payload }, goOn) => {
+    if ((payload as { lost?: boolean }).lost) throw new Error(SECRET);
+    await goOn();
+  });
   const errors: unknown[] = [];
   const network = AgentNetwork.setup(
     ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {

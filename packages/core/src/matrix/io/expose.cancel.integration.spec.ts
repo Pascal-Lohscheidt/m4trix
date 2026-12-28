@@ -8,6 +8,7 @@ import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import type { Envelope } from '../agent-network/event-plane.js';
 import { type RunCancelledPayload, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
+import { onEachWrite } from '../agent-network/stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { ChannelName } from '../identifiers/channel-name.js';
 import type { NetworkMetric } from '../metrics.js';
@@ -171,15 +172,11 @@ describe('cancel(runId)', () => {
   });
 
   test('resumed streams end with run.cancelled, live or later', async () => {
-    const inner = createInMemoryNetworkStore();
     // A slow store: the run-end event reaches streams well after the run's outcome is known.
-    const store: AgentNetworkStore = {
-      ...inner,
-      append: async (key, event) => {
-        await sleep(15);
-        return inner.append(key, event);
-      },
-    };
+    const store = onEachWrite(createInMemoryNetworkStore(), async (_event, goOn) => {
+      await sleep(15);
+      await goOn();
+    });
     const { network } = workingNetwork({ store });
     const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
     const first = reader((seen) => seen.length === 1);
@@ -468,16 +465,10 @@ describe('cancel(runId)', () => {
 
   describe('a store that hangs on the end of a run', () => {
     /** Never answers a write of a run-end event. */
-    const hangingStore = (): AgentNetworkStore => {
-      const inner = createInMemoryNetworkStore();
-      return {
-        ...inner,
-        append: (key, event) =>
-          event.name.startsWith('m4trix:run.')
-            ? new Promise<never>(() => {})
-            : inner.append(key, event),
-      };
-    };
+    const hangingStore = (): AgentNetworkStore =>
+      onEachWrite(createInMemoryNetworkStore(), ({ name }, goOn) =>
+        name.startsWith('m4trix:run.') ? new Promise<never>(() => {}) : goOn(),
+      );
     /** Lets the promises and timers of the next `ms` run. */
     const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
     const settledWithin = async (promise: Promise<unknown>, ms: number): Promise<boolean> => {

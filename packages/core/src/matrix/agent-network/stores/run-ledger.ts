@@ -67,8 +67,11 @@ export type OpenRun = {
    * conversation was deleted, a second run with the id could be written to by the first one.
    */
   readonly runId: string;
-  /** The run's first event, appended to the conversation in the same step. */
-  readonly start: StoredEvent;
+  /**
+   * The run's first event, appended to the conversation in the same step. Left out for a run that
+   * starts with a transient event, which is never stored.
+   */
+  readonly start?: StoredEvent;
   /**
    * The process that runs it: an id made at its start and never used again, not a host name. A
    * restarted process with its old id would keep the runs it lost alive without running them.
@@ -95,14 +98,18 @@ export type OpenRun = {
    * could still start work under it.
    */
   readonly parent?: RunRef;
-  /** Anything the runtime needs to carry the run on elsewhere: opaque JSON. */
+  /**
+   * Anything the runtime needs to carry the run on elsewhere: opaque JSON. When there is no `start`,
+   * it has to say something that no other run has (see `RunLedger.open`).
+   */
   readonly data: unknown;
 };
 
 /**
  * The answer of `open`:
  *
- * - `opened`: the run is recorded, its start event is in the log, the caller owns it.
+ * - `opened`: the run is recorded, its start event (if it has one) is in the log, the caller owns
+ *   it.
  * - `duplicate`: nothing happened; `run` is the run that has the same idempotency key or, failing
  *   that, the same run id. It may be closed, and with the same run id it may be in another
  *   conversation of the namespace (see its `key`).
@@ -179,7 +186,8 @@ export interface RunLedger {
    *
    * Repeated by the owner that opened the run (same `runId`, same start `eventId`, the run open
    * and not claimed since), it answers `opened` again. A `duplicate` would tell the caller that
-   * the run is in good hands, when those hands are its own and it never got the first answer.
+   * the run is in good hands, when those hands are its own and it never got the first answer. A run
+   * without a start event is known by its `data`: the same JSON, and again no start event.
    *
    * A start event whose `eventId` the conversation already has is not stored a second time (see
    * `AgentNetworkStore.append`): give the start event an id of its own.
@@ -191,6 +199,18 @@ export interface RunLedger {
    * run the conversation does not have.
    */
   get(key: AgentNetworkStoreKey, runId: string): Promise<RunRecord | undefined>;
+
+  /**
+   * The run that `open` would answer with as a `duplicate`, for a caller that must not open one yet:
+   * the one that has the idempotency key in the group or, failing that, the one that has the run id,
+   * whatever its conversation (see its `key`). `undefined` when there is neither.
+   */
+  find(names: {
+    readonly namespace: string;
+    readonly group: string;
+    readonly idempotencyKey?: string;
+    readonly runId?: string;
+  }): Promise<RunRecord | undefined>;
 
   /**
    * Ends a run: appends its run-end event and closes the record in one step, so nothing is ever

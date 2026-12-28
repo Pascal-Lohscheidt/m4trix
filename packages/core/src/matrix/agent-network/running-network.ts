@@ -233,6 +233,7 @@ export function startNetwork<TDeps extends LayerDef>(
       networkTracer,
       limits,
       isApp: true,
+      ownership: anyNetwork.getRunPlaces().createOwnership(),
     });
     const starter = yield* startAgents(anyNetwork, plane, { networkTracer, layers, timeouts }).pipe(
       Scope.provide(scope),

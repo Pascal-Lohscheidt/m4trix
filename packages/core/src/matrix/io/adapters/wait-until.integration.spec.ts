@@ -6,6 +6,7 @@ import { AgentNetwork, type AgentNetworkSetupOptions } from '../../agent-network
 import { AgentNetworkEvent } from '../../agent-network/agent-network-event.js';
 import type { RunningNetwork } from '../../agent-network/running-network.js';
 import type { AgentNetworkStore } from '../../agent-network/stores/agent-network-store.js';
+import { onEachWrite } from '../../agent-network/stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from '../../agent-network/stores/inmemory-network-store.js';
 import { chatEndpoint } from '../../chat/chat-endpoint.js';
 import { UserMessage } from '../../chat/events.js';
@@ -27,16 +28,11 @@ const Answer = AgentNetworkEvent.of('answer', S.Struct({}));
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** A store that needs a moment for each event, as one behind a network does. */
-function slowStore(): AgentNetworkStore {
-  const store = createInMemoryNetworkStore();
-  return {
-    ...store,
-    append: async (key, event) => {
-      await sleep(5);
-      return store.append(key, event);
-    },
-  };
-}
+const slowStore = (): AgentNetworkStore =>
+  onEachWrite(createInMemoryNetworkStore(), async (_event, goOn) => {
+    await sleep(5);
+    await goOn();
+  });
 
 /** Works until `letGo` is called, or says `left` when it is stopped before. */
 function createNetwork(options: AgentNetworkSetupOptions = {}) {
@@ -199,10 +195,9 @@ describe('waitUntil', () => {
     const logger = { warn: vi.fn(), error: vi.fn() };
     const { network } = createNetwork({
       logger,
-      store: {
-        ...createInMemoryNetworkStore(),
-        append: () => Promise.reject(new Error('disk full')),
-      },
+      store: onEachWrite(createInMemoryNetworkStore(), async () => {
+        throw new Error('disk full');
+      }),
     });
     const denied = network.expose(exposing({ auth: () => ({ allowed: false }) }));
     const refused = await FetchEndpoint.from(denied, { ...ids, ...host }).handler()(post());

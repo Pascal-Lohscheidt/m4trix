@@ -7,7 +7,7 @@ import { AgentNetworkEvent } from '../../agent-network/agent-network-event.js';
 import type { Envelope } from '../../agent-network/envelope.js';
 import { RunLifecycleEvent } from '../../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../../agent-network/running-network.js';
-import type { AgentNetworkStore } from '../../agent-network/stores/agent-network-store.js';
+import { onEachWrite } from '../../agent-network/stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from '../../agent-network/stores/inmemory-network-store.js';
 import { ExposeNotAcceptableError } from '../expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from '../proxy-consumer.js';
@@ -247,11 +247,10 @@ describe.each([
   });
 
   test('fails when what the run was to begin with could not be stored', async () => {
-    const store = createInMemoryNetworkStore();
-    const append = async (): Promise<never> => {
+    const store = onEachWrite(createInMemoryNetworkStore(), async () => {
       throw new Error('the store is away');
-    };
-    const { api } = await start({}, { store: { ...store, append }, logger: silent });
+    });
+    const { api } = await start({}, { store, logger: silent });
     const answer = send(api, JSON_ONLY);
     // Fetch: the server answers it. Express: `next` does.
     if (send === toFetch) await expect(answer).rejects.toThrow('Could not write');
@@ -263,19 +262,20 @@ describe.each([
     ['is stored in the end', true],
     ['is not', false],
   ])('is told what became of its run when the app stops meanwhile: its event %s', async (_, isStored) => {
-    const store = createInMemoryNetworkStore();
     let decide = (): void => {};
     const decided = new Promise<void>((resolve) => {
       decide = resolve;
     });
-    const append = vi.fn<AgentNetworkStore['append']>(async (...args) => {
+    const isAsked = vi.fn();
+    const store = onEachWrite(createInMemoryNetworkStore(), async (_event, goOn) => {
+      isAsked();
       await decided;
       if (!isStored) throw new Error('the store is away');
-      return store.append(...args);
+      await goOn();
     });
-    const { app, api, eventsIn } = await start({}, { store: { ...store, append }, logger: silent });
+    const { app, api, eventsIn } = await start({}, { store, logger: silent });
     const answer = send(api, JSON_ONLY);
-    await vi.waitFor(() => expect(append).toHaveBeenCalled());
+    await vi.waitFor(() => expect(isAsked).toHaveBeenCalled());
     const stopping = app.stop();
     await sleep(20);
     decide();

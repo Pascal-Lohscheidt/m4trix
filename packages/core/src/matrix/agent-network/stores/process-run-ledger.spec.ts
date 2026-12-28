@@ -105,13 +105,15 @@ describe('the runs of a process', () => {
 
   it('finds a run by its id, whatever its conversation, until the id is free', async () => {
     const { ledger, held } = heldStore();
-    expect(await ledger.find('r1')).toBeUndefined();
+    // Whoever looks for it: it is taken in every namespace.
+    const find = (runId: string) => ledger.find({ namespace: 'somebody', group: 'n', runId });
+    expect(await find('r1')).toBeUndefined();
     const failing = ledger.open(input('r1'));
     await expect.poll(() => held.length).toBe(1);
-    expect(await ledger.find('r1')).toMatchObject({ key, open: true });
+    expect(await find('r1')).toMatchObject({ key, open: true });
     held[0]?.(down);
     await expect(failing).rejects.toBe(down);
-    expect(await ledger.find('r1')).toBeUndefined();
+    expect(await find('r1')).toBeUndefined();
 
     const elsewhere = { namespace: 'anonymous', contextId: 'other' };
     const opening = ledger.open(input('r1', { key: elsewhere }));
@@ -119,7 +121,7 @@ describe('the runs of a process', () => {
     held[1]?.();
     const { run } = await opening;
     await ledger.close(run);
-    expect(await ledger.find('r1')).toMatchObject({ key: elsewhere, open: false });
+    expect(await find('r1')).toMatchObject({ key: elsewhere, open: false });
   });
 
   it('a run is closed also while its start event is on its way', async () => {

@@ -15,7 +15,7 @@ import {
 import { AgentNetworkEvent } from './agent-network/agent-network-event.js';
 import type { Envelope } from './agent-network/event-plane.js';
 import { RunLifecycleEvent } from './agent-network/run-lifecycle.js';
-import type { AgentNetworkStore } from './agent-network/stores/agent-network-store.js';
+import { onEachWrite } from './agent-network/stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './agent-network/stores/inmemory-network-store.js';
 import { registerSSEStream } from './io/proxy-consumer.js';
 import type { ExposedStream } from './io/types.js';
@@ -113,14 +113,10 @@ describe('injectable logger', () => {
 
   test('a lifecycle event the store cannot keep is reported to logger.error', async () => {
     const logger = recordingLogger();
-    const inner = createInMemoryNetworkStore();
-    const store: AgentNetworkStore = {
-      ...inner,
-      append: async (key, event) => {
-        if (event.name.startsWith('m4trix:')) throw new Error('db down');
-        return inner.append(key, event);
-      },
-    };
+    const store = onEachWrite(createInMemoryNetworkStore(), async ({ name }, goOn) => {
+      if (name.startsWith('m4trix:')) throw new Error('db down');
+      await goOn();
+    });
     const net = network(
       async ({ emit }) => {
         emit(answer.make({ text: 'a' }));
@@ -226,14 +222,10 @@ describe('injectable logger', () => {
 
   test('a logger with only warn gets errors as warnings', async () => {
     const warn = vi.fn();
-    const inner = createInMemoryNetworkStore();
-    const store: AgentNetworkStore = {
-      ...inner,
-      append: async (key, event) => {
-        if (event.name.startsWith('m4trix:')) throw new Error('db down');
-        return inner.append(key, event);
-      },
-    };
+    const store = onEachWrite(createInMemoryNetworkStore(), async ({ name }, goOn) => {
+      if (name.startsWith('m4trix:')) throw new Error('db down');
+      await goOn();
+    });
     const net = network(
       async ({ emit }) => {
         emit(answer.make({ text: 'a' }));

@@ -31,6 +31,7 @@ import type { AgentNetworkEventDef } from './agent-network-event.js';
 import { ChannelName, Proxy as ChannelProxy, ConfiguredChannel } from './channel.js';
 import type { Envelope } from './envelope.js';
 import type { EventTransport } from './event-transport.js';
+import { assertId } from './given-ids.js';
 import {
   type AgentErrorPolicy,
   pickRunLimits,
@@ -45,6 +46,7 @@ import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import { boundStore, DEFAULT_STORE_TIMEOUT } from './stores/bounded-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import { createProcessRunLedger } from './stores/process-run-ledger.js';
+import type { RunLedger } from './stores/run-ledger.js';
 import { pickWhenBusy, type WhenBusy } from './when-busy.js';
 import {
   assertWiring,
@@ -124,6 +126,14 @@ export type AgentNetworkSetupOptions = {
    * (`start()`, `expose()`). Defaults to a bounded in-memory store (`createInMemoryNetworkStore`).
    */
   store?: AgentNetworkStore;
+  /**
+   * Names the network in a store that several processes share, such as `createPostgresStore`, and is
+   * required with one: setup throws without it. Give every process of this network the same name, and
+   * every other network on the same database another one. By the name its processes know which runs
+   * they have together: one run at a time in a conversation, one run for a request that comes twice.
+   * It has 1 to 255 characters. Another name later is another network: no run may be going on then.
+   */
+  name?: string;
   /**
    * How long the network waits for one answer of the store: more than 0, default `'10 seconds'`,
    * `Infinity` for as long as it takes. A read that takes longer rejects with a `StoreTimeoutError`.
@@ -207,6 +217,26 @@ type WithParams<TAgent> = TAgent extends { produce(...args: never): AnyAgent }
 type ParamsProvided<TAgent> = [WithParams<TAgent>] extends [never]
   ? unknown
   : 'This agent takes params: pass agent.produce(params) to registerAgent';
+
+/**
+ * How `options` name the network. Throws for one that has to have a name and has none: two networks on
+ * one database would end each other's runs, and nobody would know why.
+ */
+function pickName(
+  options: AgentNetworkSetupOptions | undefined,
+  runs: RunLedger | undefined,
+): string | undefined {
+  const name = options?.name;
+  if (name !== undefined) assertId(name, 'AgentNetwork.setup: name');
+  else if (runs?.durable) {
+    throw new Error(
+      'AgentNetwork.setup: the store is shared by several processes, so the network needs a name: ' +
+        "AgentNetwork.setup(callback, { store, name: 'support-chat' }). Give every process of this " +
+        'network the same name, and every other network on the same database another one.',
+    );
+  }
+  return name;
+}
 
 function resolveSetupTracing(options?: AgentNetworkSetupOptions): {
   networkTracer: NetworkTracer;
@@ -336,6 +366,8 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
   private _foldCache: FoldCacheOptions;
   private readonly _runRegistry: RunRegistry = createRunRegistry();
   private readonly _runPlaces = new WeakMap<AgentNetworkStore, RunPlaces>();
+  /** How the ledger knows it: made up with the first run when it was given none. */
+  private _name: string | undefined;
   private readonly _whenBusy: WhenBusy;
 
   constructor(
@@ -344,6 +376,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
   ) {
     this._store = options?.store ?? createInMemoryNetworkStore();
     this._boundedStore = boundStore(this._store, options?.storeTimeout ?? DEFAULT_STORE_TIMEOUT);
+    this._name = pickName(options, this._store.runs);
     const tracing = resolveSetupTracing(options);
     this._networkTracer = tracing.networkTracer;
     this._tracingLayer = tracing.tracingLayer;
@@ -541,7 +574,15 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     const bounded = store === this._store ? this._boundedStore : store;
     let places = this._runPlaces.get(bounded);
     if (!places) {
-      places = createRunPlaces(createProcessRunLedger(bounded), this._runRegistry);
+      places = createRunPlaces({
+        ledger: bounded.runs ?? createProcessRunLedger(bounded),
+        registry: this._runRegistry,
+        group: () => {
+          // Without a name it is a network of its own, whoever else has the store.
+          this._name ??= crypto.randomUUID();
+          return this._name;
+        },
+      });
       this._runPlaces.set(bounded, places);
     }
     return places;

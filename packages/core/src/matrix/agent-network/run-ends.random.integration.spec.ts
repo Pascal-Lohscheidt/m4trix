@@ -14,7 +14,7 @@ import { drawFinish, FINISHES, type Finish, withLastWords } from './last-words.s
 import { inspectEventPlane, inspectRun } from './plane-internals.js';
 import { type Random, randomFrom } from './random.spec-helper.js';
 import { isRunEndEnvelope } from './run-lifecycle.js';
-import type { AgentNetworkStore } from './stores/agent-network-store.js';
+import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 /**
@@ -80,18 +80,15 @@ function createNetwork(random: Random) {
     else if (random.chance(0.5)) await new Promise((resolve) => setImmediate(resolve));
   };
   const inner = createInMemoryNetworkStore();
-  const store: AgentNetworkStore = {
-    ...inner,
-    append: async (key, event) => {
-      await dawdle();
-      await inner.append(key, event);
-      const { runId } = event.meta;
-      const { reason } = event.payload as { reason?: string };
-      const { text } = event.payload as { text?: string };
-      if (isRunEndEnvelope(event)) log.push({ what: 'ended', runId, id: String(reason) });
-      else log.push({ what: 'stored', runId, id: text ?? event.name });
-    },
-  };
+  const store = onEachWrite(inner, async (event, goOn) => {
+    await dawdle();
+    if (!(await goOn())) return;
+    const { runId } = event.meta;
+    const { reason } = event.payload as { reason?: string };
+    const { text } = event.payload as { text?: string };
+    if (isRunEndEnvelope(event)) log.push({ what: 'ended', runId, id: String(reason) });
+    else log.push({ what: 'stored', runId, id: text ?? event.name });
+  });
   const worker = Agent.of('worker')
     .listensTo([Work, Asked, Handed])
     .emits([Work, Asked, Handed, Answered, Farewell, Progress])

@@ -7,6 +7,7 @@ import { inspectEventPlane } from '../agent-network/event-plane.js';
 import { createInMemoryTransport } from '../agent-network/event-transport.js';
 import { RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
+import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { ContextFold } from '../context/context-fold.js';
 import { ChannelName } from '../identifiers/channel-name.js';
 import { type NetworkTracer, noopNetworkTracer } from '../tracing/network-tracer.js';
@@ -330,8 +331,15 @@ test('the tracing layer of a handle holds on planes of its requests; an app has 
 });
 
 describe('the id of a run', () => {
-  test('of a plane per request, is used once too, whosever run it is', async () => {
-    const api = network().expose(
+  test.each([
+    ['is used once by each principal: their runs are apart in the store', undefined, true],
+    [
+      'is used once by all, with a store that has no record of runs',
+      { ...createInMemoryNetworkStore(), runs: undefined },
+      false,
+    ],
+  ])('of a plane per request, %s', async (_, store, isTheirOwn) => {
+    const api = network(undefined, { store }).expose(
       registerSSEStream({
         auth: (req) => ({
           allowed: true,
@@ -347,6 +355,7 @@ describe('the id of a run', () => {
     };
     await ask('ada');
     await expect(ask('ada')).rejects.toMatchObject({ status: 409 });
+    if (isTheirOwn) await ask('bob');
     await expect(ask('bob')).rejects.toMatchObject({ status: 409 });
   });
 

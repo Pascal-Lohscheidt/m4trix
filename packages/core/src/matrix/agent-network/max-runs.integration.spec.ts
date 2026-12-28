@@ -13,6 +13,7 @@ import { inspectEventPlane } from './event-plane.js';
 import { RunEndedError } from './run-errors.js';
 import { isRunEndEnvelope } from './run-lifecycle.js';
 import type { RunningNetwork } from './running-network.js';
+import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 const Go = AgentNetworkEvent.of('go', S.Struct({}));
@@ -51,13 +52,10 @@ async function startWatched(
     },
     {
       ...options,
-      store: {
-        ...inner,
-        append: async (key, event) => {
-          stored.push(event);
-          await inner.append(key, event);
-        },
-      },
+      store: onEachWrite(inner, async (event, goOn) => {
+        stored.push(event);
+        await goOn();
+      }),
       networkTracer: {
         ...noopNetworkTracer,
         onRunStart: async (run) => void begun.push(run),

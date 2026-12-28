@@ -9,6 +9,7 @@ import { AgentNetworkEvent } from './agent-network-event.js';
 import { ChildRunEnded } from './child-run-ended.js';
 import type { RunHandle } from './run-options.js';
 import type { RunningNetwork } from './running-network.js';
+import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 /**
@@ -180,14 +181,13 @@ describe('app.start: a failure is logged that nobody has asked about', () => {
   });
 
   describe('of a run that is over before its event is stored', () => {
-    const slow = () => {
-      const store = createInMemoryNetworkStore();
-      const append: typeof store.append = async (...args) => {
-        await aWhile();
-        return store.append(...args);
-      };
-      return begin(undefined, { store: { ...store, append } });
-    };
+    const slow = () =>
+      begin(undefined, {
+        store: onEachWrite(createInMemoryNetworkStore(), async (_event, goOn) => {
+          await aWhile();
+          await goOn();
+        }),
+      });
 
     test('logged', async () => {
       await slow();

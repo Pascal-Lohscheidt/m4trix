@@ -25,7 +25,7 @@ const counting = (port: number) => `
         }),
     ).subscribe(mainChannel).publishTo(mainChannel);
     endsOn(Counted);
-  }, { store });
+  }, { store, name: 'counting' });
 
   const app = await network.start();
   const run = await app.start(Step.make({ n: 0 }), { contextId: 'chat', runId: 'run-1' });

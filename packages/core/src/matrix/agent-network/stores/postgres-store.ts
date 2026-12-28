@@ -422,7 +422,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     RETURNING c.id, c.seq
   ), stored AS (
     INSERT INTO ${t.events} ${EVENT_COLUMNS}
-    SELECT numbered.id, numbered.seq, ${eventValues(4)} FROM numbered
+    SELECT numbered.id, numbered.seq, ${eventValues(4)} FROM numbered WHERE $7::text IS NOT NULL
     ON CONFLICT (context, event_id) DO NOTHING
   ), lease AS (
     ${renewLease('$8', '$9', 'FROM run')}
@@ -447,10 +447,14 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
       SELECT ${RECORD} FROM ${RECORDS} WHERE r.namespace = $1 AND r.run_id = $3
     )),
     'isRepeated', EXISTS (
-      SELECT 1 FROM ${RECORDS} JOIN ${t.events} e ON e.context = c.id AND e.event_id = $4
-      WHERE r.namespace = $1 AND r.run_id = $3 AND c.context_id = $2 AND e.run_id = r.run_id
+      SELECT 1 FROM ${RECORDS}
+      WHERE r.namespace = $1 AND r.run_id = $3 AND c.context_id = $2
         AND r.open AND t.owner = $5 AND ${EPOCH} = 1
         AND r.idempotency_key IS NOT DISTINCT FROM $8
+        AND CASE WHEN $12::text IS NULL THEN EXISTS (
+          SELECT 1 FROM ${t.events} e
+          WHERE e.context = c.id AND e.event_id = $4 AND e.run_id = r.run_id
+        ) ELSE r.data::text = $12 END
     ),
     'holder', CASE WHEN $7::text = 'exclusive' THEN (
       SELECT ${RECORD} FROM ${RECORDS}
@@ -508,12 +512,13 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
       }>(
         WHY_NOT_OPENED,
         ...run,
-        start.meta.eventId,
+        start?.meta.eventId,
         owner,
         group,
         slot,
         idempotencyKey,
         ...parentRef,
+        start ? undefined : data,
       );
       if (parent && why.fenced) throw new RunFencedError(parent.runId);
       if (why.taken) {
@@ -533,6 +538,15 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
 
   const GET = `SELECT ${RECORD}::text AS r FROM ${RECORDS}
     WHERE r.namespace = $1 AND r.run_id = $3 AND c.context_id = $2`;
+
+  /** The run that has the idempotency key `$3` in the network `$2`, or else the run id `$4`. */
+  const NAMED = `coalesce((
+      SELECT ${RECORD} FROM ${RECORDS}
+      WHERE r.namespace = $1 AND r.network = $2 AND r.idempotency_key = $3
+    ), (
+      SELECT ${RECORD} FROM ${RECORDS} WHERE r.namespace = $1 AND r.run_id = $4
+    ))`;
+  const FIND = `SELECT json_build_object('found', ${NAMED})::text AS r`;
 
   const CLOSE = `WITH ctx AS MATERIALIZED (
     SELECT id FROM ${t.contexts} WHERE namespace = $1 AND context_id = $2 FOR UPDATE
@@ -721,6 +735,12 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     get: async (key, runId) => {
       const [found] = await rows<RecordRow>(GET, key.namespace, key.contextId, runId);
       return found && recordOf(found);
+    },
+
+    find: async ({ namespace, group, idempotencyKey, runId }) => {
+      const names = [namespace, group, idempotencyKey, runId] as const;
+      const { found } = await row<{ found: RecordRow | null }>(FIND, ...names);
+      return found ? recordOf(found) : undefined;
     },
 
     note: async (ref, id, value) => {

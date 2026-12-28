@@ -281,6 +281,39 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       expect(await eventsOf(store, first.key)).toEqual(['start', 'end']);
     });
 
+    it('find knows the run that has a key or an id, wherever it is, also when it is closed', async ({
+      runs,
+      open,
+    }) => {
+      const keyed = await open({ idempotencyKey: 'order-1' });
+      const { namespace } = keyed.key;
+      const { group } = keyed;
+      const other = await open({ key: { namespace, contextId: unique('c') }, group });
+      const names = { namespace, group };
+      const byKey = { ...names, idempotencyKey: 'order-1' };
+
+      expect(await runs.find(byKey)).toEqual(keyed);
+      expect(await runs.find({ ...names, runId: other.runId })).toEqual(other);
+      // An id is one run's in every group.
+      expect(await runs.find({ namespace, group: 'another', runId: other.runId })).toEqual(other);
+      // As for `open`, the key comes first.
+      expect(await runs.find({ ...byKey, runId: other.runId })).toEqual(keyed);
+      const unknownKey = { ...names, idempotencyKey: 'order-2' };
+      expect(await runs.find({ ...unknownKey, runId: other.runId })).toEqual(other);
+
+      await runs.close(keyed, { result: 'done' });
+      expect(await runs.find(byKey)).toEqual({ ...keyed, open: false, result: 'done' });
+
+      const strangers = [
+        names,
+        unknownKey,
+        { ...byKey, group: unique('network') },
+        { ...byKey, namespace: unique('principal:other') },
+        { ...names, runId: unique('run') },
+      ];
+      for (const stranger of strangers) expect(await runs.find(stranger)).toEqual(undefined);
+    });
+
     it('a used run id is a duplicate, also from another conversation', async ({
       store,
       runs,
@@ -326,6 +359,37 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
 
       expect(answers.map(({ status }) => status)).toEqual(answers.map(() => 'opened'));
       expect(await eventsOf(store, run.key)).toEqual(['start']);
+    });
+
+    it('a run without a start event leaves nothing in the log', async ({
+      store,
+      runs,
+      input,
+      takeOver,
+    }) => {
+      const run = input({ slot: 'exclusive', start: undefined, data: { start: unique('evt') } });
+      const first = await runs.open(run);
+
+      expect(first).toEqual({ status: 'opened', run: await runs.get(run.key, run.runId) });
+      expect(await eventsOf(store, run.key)).toEqual([]);
+      const other = input({ key: run.key, slot: 'exclusive' });
+      expect((await runs.open(other)).status).toEqual('busy');
+
+      // Sent again it is known by its data, as it has no event to be known by.
+      expect(await runs.open(run)).toEqual(first);
+      const answers = [
+        await runs.open({ ...run, data: { start: unique('evt') } }),
+        await runs.open({ ...run, owner: unique('process') }),
+        await runs.open({ ...run, start: makeEvent(run.key, run.runId, 'start') }),
+      ];
+      expect(answers).toEqual(answers.map(() => ({ status: 'duplicate', run: first.run })));
+      const { claimed } = await takeOver(run.owner);
+      expect(await runs.open(run)).toEqual({ status: 'duplicate', run: claimed[0] });
+
+      const [mine] = claimed;
+      if (!mine) return;
+      await runs.close(mine, { event: makeEvent(run.key, run.runId, 'end') });
+      expect(await eventsOf(store, run.key)).toEqual(['end']);
     });
 
     it('two networks on one store do not see each other', async ({ store, runs, open }) => {
@@ -380,6 +444,8 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
 
       await runs.close(alice);
       expect(await runs.get(bob.key, runId)).toEqual(bob);
+      const { namespace } = bob.key;
+      expect(await runs.find({ namespace, group: bob.group, runId })).toEqual(bob);
       if (!store.deleteContext) return;
       await store.deleteContext(alice.key);
       expect(await eventsOf(store, bob.key)).toEqual(['start']);

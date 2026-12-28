@@ -4,6 +4,7 @@ import type { AgentNetwork } from '../agent-network/agent-network.js';
 import { storeKeyOf } from '../agent-network/history.js';
 import type { RunHandle } from '../agent-network/run-options.js';
 import type { RunOutcome } from '../agent-network/run-lifecycle.js';
+import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import type { BusyPolicy } from '../agent-network/when-busy.js';
 import { applyChatEvent } from '../chat/apply-chat-event.js';
 import {
@@ -45,6 +46,9 @@ type SendOptions = {
   readonly whenBusy?: BusyPolicy;
 };
 
+/** How many runs were started with a store, in whichever network: each has an id of its own. */
+const runsWith = new WeakMap<AgentNetworkStore, number>();
+
 /** A chat with a started network. */
 export async function openChat<TDeps extends AnyLayer = never>(
   network: AgentNetwork<TDeps>,
@@ -55,7 +59,6 @@ export async function openChat<TDeps extends AnyLayer = never>(
   const followed = new Map<string, StoredChatEvent[]>();
   /** The runs, by id. Several messages may be in one. */
   const followedRuns = new Map<string, Promise<ChatRun>>();
-  let runs = 0;
 
   const eventsOf = (contextId: string) =>
     (followed.get(contextId) ?? []).filter(({ meta }) => meta.contextId === contextId);
@@ -91,7 +94,10 @@ export async function openChat<TDeps extends AnyLayer = never>(
    * run that has it, once all is over.
    */
   const start = (event: Unbound, options: SendOptions = {}) => {
-    const { runId = `run-${++runs}`, contextId = 'chat', principalId, ...more } = options;
+    const store = network.getStore();
+    const count = (runsWith.get(store) ?? 0) + 1;
+    runsWith.set(store, count);
+    const { runId = `run-${count}`, contextId = 'chat', principalId, ...more } = options;
     const principal = principalId === undefined ? undefined : { id: principalId };
     const started = app.start(event, { runId, contextId, principal, ...more });
     const ended = started.then((run): Promise<ChatRun> => {

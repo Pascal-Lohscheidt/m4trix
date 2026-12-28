@@ -5,6 +5,7 @@ import { AgentNetwork } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import type { Envelope } from '../agent-network/event-plane.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
+import { onEachWrite } from '../agent-network/stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { ChannelName } from '../identifiers/channel-name.js';
 import type { NetworkTracer } from '../tracing/network-tracer.js';
@@ -231,13 +232,10 @@ describe('inbound payload validation', () => {
       },
       {
         logger: { warn: vi.fn() },
-        store: {
-          ...inner,
-          append: (key, event) => {
-            appends.push(event.name);
-            return inner.append(key, event);
-          },
-        },
+        store: onEachWrite(inner, async (event, goOn) => {
+          appends.push(event.name);
+          await goOn();
+        }),
       },
     );
     const api = network.expose(registerSSEStream({ triggerEvents: [StampIn] }));

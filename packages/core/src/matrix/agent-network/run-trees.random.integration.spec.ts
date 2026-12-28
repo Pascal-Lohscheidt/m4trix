@@ -20,7 +20,8 @@ import {
   isRunEndEnvelope,
   RunLifecycleEvent,
 } from './run-lifecycle.js';
-import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
+import type { StoredEvent } from './stores/agent-network-store.js';
+import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 /**
@@ -87,14 +88,10 @@ type AtWork = (millis: number, stopped?: AbortSignal) => Promise<void>;
 function createNetwork(random: Random) {
   const inner = createInMemoryNetworkStore();
   const stored: StoredEvent[] = [];
-  const store: AgentNetworkStore = {
-    ...inner,
-    append: async (key, event) => {
-      if (random.chance(0.3)) await sleep(random.upTo(3));
-      await inner.append(key, event);
-      stored.push(event);
-    },
-  };
+  const store = onEachWrite(inner, async (event, goOn) => {
+    if (random.chance(0.3)) await sleep(random.upTo(3));
+    if (await goOn()) stored.push(event);
+  });
   /**
    * Invocations that do anything but wait for runs, as they see it themselves. Each counts once,
    * however many of its tools are at work, and not at all once its run is over.

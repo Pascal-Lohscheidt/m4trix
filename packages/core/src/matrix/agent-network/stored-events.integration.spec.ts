@@ -25,6 +25,7 @@ import {
 } from './run-lifecycle.js';
 import { NonJsonPayloadError } from './stored-payload.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
+import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 const Start = AgentNetworkEvent.of('start', S.Struct({ text: S.String }));
@@ -600,14 +601,10 @@ describe('a payload published from outside that JSON cannot hold: the publish it
   /** Records the notes it gets; ends the run on start. */
   const fixture = () => {
     const appended: string[] = [];
-    const inner = createInMemoryNetworkStore();
-    const store: AgentNetworkStore = {
-      ...inner,
-      append: (storeKey, event) => {
-        appended.push(event.name);
-        return inner.append(storeKey, event);
-      },
-    };
+    const store = onEachWrite(createInMemoryNetworkStore(), async ({ name }, goOn) => {
+      appended.push(name);
+      await goOn();
+    });
     const logger = quietLogger();
     const notes: unknown[] = [];
     const agent = Agent.of('agent')

@@ -174,7 +174,7 @@ export type RunClaim = {
   readonly principal: Principal | undefined;
   /** Its limits, over those of the plane. */
   readonly limits: RunLimitOptions;
-  readonly maxDuration: RunTimeouts['maxDuration'];
+  readonly timeouts: RunTimeouts;
   /** The names of the events that complete it, as `endsOn` does; the one it begins with does not. */
   readonly until?: ReadonlySet<string>;
   /** For a run that agents began. */

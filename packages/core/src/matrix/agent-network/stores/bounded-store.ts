@@ -26,6 +26,16 @@ export class StoreTimeoutError extends Error {
   }
 }
 
+/** What the store may still answer to the calls that were given up. */
+const late = new WeakMap<StoreTimeoutError, Promise<unknown>>();
+
+/**
+ * The answer to the call that `error` gave up, for who has to know what came of it; `undefined` for
+ * any other error. It may never come.
+ */
+export const lateAnswerTo = (error: unknown): Promise<unknown> | undefined =>
+  error instanceof StoreTimeoutError ? late.get(error) : undefined;
+
 /**
  * `store`, for the runtime: a call that takes longer than `timeout` rejects with a
  * `StoreTimeoutError`, and what the store answers later is ignored. Its own errors pass as they are,
@@ -40,13 +50,18 @@ export function boundStore(store: AgentNetworkStore, timeout: Duration.Input): A
     <Args extends unknown[], Answer>(call: string, ask: (...args: Args) => Promise<Answer>) =>
     async (...args: Args): Promise<Answer> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
+      const answer = ask(...args);
       const tooLate = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new StoreTimeoutError(call, timeoutMillis)), timeoutMillis);
+        timer = setTimeout(() => {
+          const error = new StoreTimeoutError(call, timeoutMillis);
+          late.set(error, answer);
+          reject(error);
+        }, timeoutMillis);
         // A run keeps the process alive while it goes on. When it is over, nobody waits for these.
         if (call === 'append' || call.startsWith('runs.')) letGoOfTimer(timer);
       });
       try {
-        return await Promise.race([ask(...args), tooLate]);
+        return await Promise.race([answer, tooLate]);
       } finally {
         clearTimeout(timer);
       }
@@ -56,6 +71,7 @@ export function boundStore(store: AgentNetworkStore, timeout: Duration.Input): A
     durable: runs.durable,
     open: bounded('runs.open', (...args) => runs.open(...args)),
     get: bounded('runs.get', (...args) => runs.get(...args)),
+    find: bounded('runs.find', (...args) => runs.find(...args)),
     close: bounded('runs.close', (...args) => runs.close(...args)),
     note: bounded('runs.note', (...args) => runs.note(...args)),
     notes: bounded('runs.notes', (...args) => runs.notes(...args)),

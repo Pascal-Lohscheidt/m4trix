@@ -7,7 +7,8 @@ import { AgentNetwork, type AgentNetworkSetupOptions, type AnyAgent } from './ag
 import { AgentNetworkEvent, type AgentNetworkEventDef } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
 import { isRunEndEnvelope } from './run-lifecycle.js';
-import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
+import type { StoredEvent } from './stores/agent-network-store.js';
+import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 export const Say = AgentNetworkEvent.of('say', S.Struct({ text: S.String }));
@@ -45,14 +46,10 @@ export function createTalk({
   const inner = createInMemoryNetworkStore();
   /** What the store has, over all conversations, in its order. */
   const stored: StoredEvent[] = [];
-  const store: AgentNetworkStore = {
-    ...inner,
-    append: async (key, event) => {
-      await beforeAppend?.(event);
-      await inner.append(key, event);
-      stored.push(event);
-    },
-  };
+  const store = onEachWrite(inner, async (event, goOn) => {
+    await beforeAppend?.(event);
+    if (await goOn()) stored.push(event);
+  });
   const doors = new Map<string, { readonly opened: Promise<void>; readonly open: () => void }>();
   let areAllOpen = false;
   const doorOf = (text: string) => {

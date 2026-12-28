@@ -16,6 +16,7 @@ import { inspectEventPlane } from './plane-internals.js';
 import { RunEndedError } from './run-errors.js';
 import { AgentAbortedError } from './run-lifecycle.js';
 import type { NetworkStartOptions, RunningNetwork } from './running-network.js';
+import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 /**
@@ -412,14 +413,10 @@ describe('the last words of a cancelled run', () => {
 
   test('come after what was emitted before the stop and is not stored yet', async () => {
     const held = gate();
-    const inner = createInMemoryNetworkStore();
-    const store = {
-      ...inner,
-      append: async (...[key, event]: Parameters<typeof inner.append>) => {
-        if (event.name === 'begun') await held.wait();
-        return inner.append(key, event);
-      },
-    };
+    const store = onEachWrite(createInMemoryNetworkStore(), async ({ name }, goOn) => {
+      if (name === 'begun') await held.wait();
+      await goOn();
+    });
     const eager = reporterBuilder().logic(async ({ emit }) => {
       emit(Begun.make({}));
       emit(Report.make({ text: 'before' }));
@@ -621,14 +618,10 @@ describe('nothing comes of last words', () => {
   });
 
   test('one that cannot be stored is logged, and the run ends as it would', async () => {
-    const inner = createInMemoryNetworkStore();
-    const store = {
-      ...inner,
-      append: async (...[key, event]: Parameters<typeof inner.append>) => {
-        if (event.name === 'report') throw new Error('disk full');
-        return inner.append(key, event);
-      },
-    };
+    const store = onEachWrite(createInMemoryNetworkStore(), async ({ name }, goOn) => {
+      if (name === 'report') throw new Error('disk full');
+      await goOn();
+    });
     const { app, logged } = await start([lastReport], { store });
     const { run, events } = await begun(app);
 
@@ -640,15 +633,11 @@ describe('nothing comes of last words', () => {
 
   test('nor is one lost unseen that was on its way to the store when the run was cancelled', async () => {
     const held = gate();
-    const inner = createInMemoryNetworkStore();
-    const store = {
-      ...inner,
-      append: async (...[key, event]: Parameters<typeof inner.append>) => {
-        if (event.name !== 'report') return inner.append(key, event);
-        await held.wait();
-        throw new Error('disk full');
-      },
-    };
+    const store = onEachWrite(createInMemoryNetworkStore(), async ({ name }, goOn) => {
+      if (name !== 'report') return goOn();
+      await held.wait();
+      throw new Error('disk full');
+    });
     const early = reporterBuilder().logic(async ({ emit }) => {
       emit(Report.make({ text: 'before the stop' }));
     });
@@ -666,14 +655,10 @@ describe('nothing comes of last words', () => {
 
   test('the request of an ask that was still to be published is dropped', async () => {
     const held = gate();
-    const inner = createInMemoryNetworkStore();
-    const store = {
-      ...inner,
-      append: async (...[key, event]: Parameters<typeof inner.append>) => {
-        if (event.name === 'begun') await held.wait();
-        return inner.append(key, event);
-      },
-    };
+    const store = onEachWrite(createInMemoryNetworkStore(), async ({ name }, goOn) => {
+      if (name === 'begun') await held.wait();
+      await goOn();
+    });
     const asker = reporterBuilder().logic(async ({ emit, ask }) => {
       emit(Begun.make({}));
       await ask(Work.make({}), Heard).catch(() => {});
@@ -829,12 +814,9 @@ describe('nobody waits longer for a stop', () => {
 
   test('than for the store to keep the end, when it never answers', async () => {
     vi.useFakeTimers({ toFake: [...FAKED] });
-    const inner = createInMemoryNetworkStore();
-    const store = {
-      ...inner,
-      append: (...[key, event]: Parameters<typeof inner.append>) =>
-        event.name === 'report' ? new Promise<never>(() => {}) : inner.append(key, event),
-    };
+    const store = onEachWrite(createInMemoryNetworkStore(), ({ name }, goOn) =>
+      name === 'report' ? new Promise<never>(() => {}) : goOn(),
+    );
     const { app } = await start([lastReport], { store });
     const run = await app.start(Go.make({}), ids);
     const events = namesOf(run.events());

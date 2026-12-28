@@ -6,6 +6,7 @@ import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import type { Envelope } from '../agent-network/event-plane.js';
 import { DEFAULT_RECONNECT_WINDOW, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
+import { onEachWrite } from '../agent-network/stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { followRun } from '../chat/follow-run.js';
 import { ContextFold } from '../context/context-fold.js';
@@ -52,13 +53,10 @@ function resumeNetwork(options: AgentNetworkSetupOptions = {}) {
   const release = gate();
   const counts = { invocations: 0, appends: [] as string[], runStarts: 0 };
   const inner = createInMemoryNetworkStore();
-  const store: AgentNetworkStore = {
-    ...inner,
-    append: (key, event) => {
-      counts.appends.push(event.name);
-      return inner.append(key, event);
-    },
-  };
+  const store = onEachWrite(inner, async (event, goOn) => {
+    counts.appends.push(event.name);
+    await goOn();
+  });
   const networkTracer: NetworkTracer = {
     ...noopNetworkTracer,
     onRunStart: async () => {
@@ -244,6 +242,7 @@ describe('SSE resume (Last-Event-ID)', () => {
     // A store that loses `channels`: a resume falls back to the event's name and depth.
     const store: AgentNetworkStore = {
       ...inner,
+      runs: undefined,
       append: (key, { channels: _dropped, ...event }) => inner.append(key, event),
     };
     const network = AgentNetwork.setup(
@@ -438,12 +437,15 @@ describe('SSE resume (Last-Event-ID)', () => {
 
     test('what the run emits while its store is read comes once', async () => {
       const [next, release] = [gate(), gate()];
-      const store = createInMemoryNetworkStore();
-      const append = vi.spyOn(store, 'append');
+      const isStored = vi.fn();
+      const store = onEachWrite(createInMemoryNetworkStore(), async ({ name }, goOn) => {
+        await goOn();
+        isStored(name);
+      });
       const { readRun } = store;
       store.readRun = async (key, runId) => {
         next.open();
-        await vi.waitFor(() => expect(append).toHaveBeenCalledTimes(3));
+        await vi.waitFor(() => expect(isStored).toHaveBeenCalledTimes(3));
         return readRun(key, runId);
       };
       const network = AgentNetwork.setup(
@@ -485,19 +487,12 @@ describe('SSE resume (Last-Event-ID)', () => {
 
     test('an event comes once to who comes back at it before its write has settled', async () => {
       const [written, settled] = [gate(), gate()];
-      const inner = createInMemoryNetworkStore();
-      const store: AgentNetworkStore = {
-        ...inner,
-        append: async (key, event) => {
-          const result = await inner.append(key, event);
-          if (event.name !== 'progress' || (event.payload as { step: number }).step !== 2) {
-            return result;
-          }
-          written.open();
-          await settled.wait;
-          return result;
-        },
-      };
+      const store = onEachWrite(createInMemoryNetworkStore(), async ({ name, payload }, goOn) => {
+        await goOn();
+        if (name !== 'progress' || (payload as { step: number }).step !== 2) return;
+        written.open();
+        await settled.wait;
+      });
       const { network, release } = resumeNetwork({ store });
       const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
       const first = reader();
@@ -652,14 +647,10 @@ describe('SSE resume (Last-Event-ID)', () => {
     });
 
     test('a run that ends within the window is stored to its end before its request is over', async () => {
-      const inner = createInMemoryNetworkStore();
-      const store: AgentNetworkStore = {
-        ...inner,
-        append: async (key, event) => {
-          await new Promise((resolve) => setTimeout(resolve, 15));
-          return inner.append(key, event);
-        },
-      };
+      const store = onEachWrite(createInMemoryNetworkStore(), async (_event, goOn) => {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        await goOn();
+      });
       const { network, release } = resumeNetwork({ store });
       const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
       const first = reader((seen) => seen.length === 1);
@@ -671,7 +662,7 @@ describe('SSE resume (Last-Event-ID)', () => {
       release.open();
       await running;
 
-      const stored = await inner.readRun({ namespace: 'anonymous', contextId: 'ctx' }, 'run-1');
+      const stored = await store.readRun({ namespace: 'anonymous', contextId: 'ctx' }, 'run-1');
       expect(stored.at(-1)?.name).toBe(RunLifecycleEvent.completed);
     });
 
@@ -884,12 +875,10 @@ describe('SSE resume (Last-Event-ID)', () => {
   });
 
   test('an app knows how a run ended, also when the store could not keep that', async () => {
-    const store = createInMemoryNetworkStore();
-    const { append } = store;
-    store.append = async (key, event) => {
-      if (event.name === RunLifecycleEvent.completed) throw new Error('db down');
-      return append(key, event);
-    };
+    const store = onEachWrite(createInMemoryNetworkStore(), async ({ name }, goOn) => {
+      if (name === RunLifecycleEvent.completed) throw new Error('db down');
+      await goOn();
+    });
     const { network, release } = resumeNetwork({ store, logger: { warn: () => {} } });
     release.open();
     const app = await network.start();

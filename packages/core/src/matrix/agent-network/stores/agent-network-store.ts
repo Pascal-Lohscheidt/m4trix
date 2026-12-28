@@ -165,9 +165,11 @@ export interface AgentNetworkStore {
    */
   deleteContext?(key: AgentNetworkStoreKey): Promise<void>;
   /**
-   * Optional: the record of runs, by which several processes on one store will behave like one (see
-   * `RunLedger`). Networks do not use it yet: whether a run is going on, and stopping or answering
-   * it, are matters of the process that runs it, with a `runs` or without.
+   * Optional: the record of runs, by which several processes on one store behave like one (see
+   * `RunLedger`). With it the first and the last event of a run come with `runs.open` and
+   * `runs.close`, those in between with `append`: who wraps a store to see or change every write has
+   * to wrap all three, or leave out `runs`. Without it a network knows the runs of its own process
+   * only.
    */
   readonly runs?: RunLedger;
 }

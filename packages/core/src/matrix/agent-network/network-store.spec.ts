@@ -10,7 +10,7 @@ import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js'
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { EventAggregator } from './event-aggregator.js';
 import type { Envelope } from './event-plane.js';
-import type { EventHistory } from './history.js';
+import { type EventHistory, storeKeyOf } from './history.js';
 import type { SlowReaderError } from './run-errors.js';
 import { isRunEndEnvelope, type RunFailedEnvelope, RunLifecycleEvent } from './run-lifecycle.js';
 import type {
@@ -19,6 +19,7 @@ import type {
   EventPage,
   StoredEvent,
 } from './stores/agent-network-store.js';
+import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 const requestEvent = AgentNetworkEvent.of('request', S.Struct({ text: S.String }));
@@ -38,15 +39,11 @@ function recordingStore(): {
   store: AgentNetworkStore;
   appended: Array<{ key: AgentNetworkStoreKey; name: string }>;
 } {
-  const inner = createInMemoryNetworkStore();
   const appended: Array<{ key: AgentNetworkStoreKey; name: string }> = [];
-  const store: AgentNetworkStore = {
-    ...inner,
-    append: async (key, event) => {
-      appended.push({ key, name: event.name });
-      await inner.append(key, event);
-    },
-  };
+  const store = onEachWrite(createInMemoryNetworkStore(), async ({ name, meta }, goOn) => {
+    appended.push({ key: storeKeyOf(meta), name });
+    await goOn();
+  });
   return { store, appended };
 }
 
@@ -592,19 +589,16 @@ describe('network store', () => {
       const inner = createInMemoryNetworkStore();
       const attempts: string[] = [];
       const failed = new Map<string, number>();
-      const store: AgentNetworkStore = {
-        ...inner,
-        append: async (key, event) => {
-          attempts.push(event.name);
-          const id = event.meta.eventId ?? event.name;
-          const count = failed.get(id) ?? 0;
-          if (failing(event) && count < failures) {
-            failed.set(id, count + 1);
-            throw new Error('connect ECONNREFUSED 10.0.0.7:5432');
-          }
-          await inner.append(key, event);
-        },
-      };
+      const store = onEachWrite(inner, async (event, goOn) => {
+        attempts.push(event.name);
+        const id = event.meta.eventId ?? event.name;
+        const count = failed.get(id) ?? 0;
+        if (failing(event) && count < failures) {
+          failed.set(id, count + 1);
+          throw new Error('connect ECONNREFUSED 10.0.0.7:5432');
+        }
+        await goOn();
+      });
       return { store, attempts };
     }
 
@@ -726,8 +720,9 @@ describe('network store', () => {
           }),
         },
       ]);
-      // The run never began, so there is no end of it to store. Its failure is logged.
+      // The store may have taken the start although it said no: so it gets the end, too.
       expect(error.mock.calls.map(([message]) => message)).toEqual([
+        '[m4trix] could not store m4trix:run.failed of run run-x:',
         expect.stringContaining('run run-x failed (store-error)'),
       ]);
     });
@@ -737,16 +732,13 @@ describe('network store', () => {
       const inner = createInMemoryNetworkStore();
       const committed: string[] = [];
       let calls = 0;
-      const store: AgentNetworkStore = {
-        ...inner,
-        append: async (key, event) => {
-          // Each write is faster than the one before it.
-          const delay = 30 - 5 * calls++;
-          await new Promise((resolve) => setTimeout(resolve, Math.max(delay, 0)));
-          committed.push(event.name);
-          await inner.append(key, event);
-        },
-      };
+      const store = onEachWrite(inner, async (event, goOn) => {
+        // Each write is faster than the one before it.
+        const delay = 30 - 5 * calls++;
+        await new Promise((resolve) => setTimeout(resolve, Math.max(delay, 0)));
+        committed.push(event.name);
+        await goOn();
+      });
       const network = AgentNetwork.setup(() => {}, { store });
       const names = ['e0', 'e1', 'e2', 'e3', 'e4', 'e5'];
 
@@ -779,13 +771,10 @@ describe('network store', () => {
       const gate = new Promise<void>((resolve) => {
         release = resolve;
       });
-      const store: AgentNetworkStore = {
-        ...inner,
-        append: async (key, event) => {
-          if (event.meta.runId === 'slow') await gate;
-          await inner.append(key, event);
-        },
-      };
+      const store = onEachWrite(inner, async (event, goOn) => {
+        if (event.meta.runId === 'slow') await gate;
+        await goOn();
+      });
       const network = AgentNetwork.setup(() => {}, { store });
 
       const order = await Effect.runPromise(

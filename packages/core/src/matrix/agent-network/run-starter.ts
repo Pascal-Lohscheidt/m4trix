@@ -428,7 +428,7 @@ export const createRunStarter = (own: {
         together: checked.together,
         trace: traceStart,
         limits,
-        maxDuration: checked.timeouts.maxDuration,
+        timeouts: checked.timeouts,
         begun,
         until: names,
       });

@@ -10,7 +10,7 @@ import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js'
 import { AgentNetworkEvent } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
 import { FAKED, letTimePass } from './fake-clock.spec-helper.js';
-import type { EventHistory } from './history.js';
+import { type EventHistory, storeKeyOf } from './history.js';
 import type { RunningNetwork } from './running-network.js';
 import {
   type AgentNetworkStore,
@@ -18,6 +18,7 @@ import {
   type StoredEvent,
 } from './stores/agent-network-store.js';
 import { StoreTimeoutError } from './stores/bounded-store.js';
+import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 /**
@@ -43,16 +44,22 @@ const never = (): Promise<never> => new Promise(() => {});
 const sleep = (millis: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, millis));
 
-type Append = AgentNetworkStore['append'];
+type Write = Parameters<typeof onEachWrite>[1];
 type LogError = Required<NetworkLogger>['error'];
-/** A store in memory whose calls go as `changed` says; it gets the one of the store in memory. */
-function storeWith(changed: (inner: AgentNetworkStore) => Partial<AgentNetworkStore>): {
+/**
+ * A store in memory whose calls go as `changed` says; it gets the one of the store in memory. What
+ * it is to keep passes `write`.
+ */
+function storeWith(
+  changed: (inner: AgentNetworkStore) => Partial<AgentNetworkStore>,
+  write: Write = (_event, goOn) => goOn(),
+): {
   store: AgentNetworkStore;
   names: () => Promise<string[]>;
 } {
   const inner = createInMemoryNetworkStore();
   return {
-    store: { ...inner, ...changed(inner) },
+    store: onEachWrite({ ...inner, ...changed(inner) }, write),
     names: async () => (await inner.readRun(key, ids.runId)).map(({ name }) => name),
   };
 }
@@ -136,18 +143,18 @@ const collect = async (events: AsyncIterable<Envelope>): Promise<Envelope[]> => 
 
 describe('a store that does not take an event', () => {
   test('fails the run after three tries of 10 seconds, and nobody gets the event', async () => {
-    const append = vi.fn<Append>(never);
+    const write = vi.fn<Write>(never);
     const logic = vi.fn<Logic>();
     const { outcome, took } = await play(
-      await begin({ store: storeWith(() => ({ append })).store }, logic),
+      await begin({ store: storeWith(() => ({}), write).store }, logic),
     );
 
     expect(outcome).toMatchObject({
       status: 'failed',
-      error: { _tag: 'NetworkStoreError', eventName: 'go', cause: timedOut('append') },
+      error: { _tag: 'NetworkStoreError', eventName: 'go', cause: timedOut('runs.open') },
       payload: { error: { kind: 'store-error' } },
     });
-    expect(append.mock.calls.filter(([, { name }]) => name === 'go')).toHaveLength(3);
+    expect(write.mock.calls.filter(([{ name }]) => name === 'go')).toHaveLength(3);
     expect(logic).not.toHaveBeenCalled();
     // And no more than 5 seconds for its end, which cannot be stored either.
     expect(took).toBeGreaterThanOrEqual(30 * SECOND);
@@ -155,9 +162,10 @@ describe('a store that does not take an event', () => {
   });
 
   test('says so to its stream, which ends although its end cannot be stored', async () => {
-    const { store } = storeWith(({ append }) => ({
-      append: (...args) => (args[1].name === 'go' ? append(...args) : never()),
-    }));
+    const { store } = storeWith(
+      () => ({}),
+      ({ name }, goOn) => (name === 'go' ? goOn() : never()),
+    );
     const api = (await begin({ store, storeTimeout: '2 seconds' })).expose(
       registerSSEStream({ triggerEvents: [Go] }),
     );
@@ -169,15 +177,16 @@ describe('a store that does not take an event', () => {
     const isLogged = (): void =>
       expect(error).toHaveBeenCalledWith(
         `[m4trix] could not store ${failed} of run r:`,
-        timedOut('append', 2 * SECOND),
+        timedOut('runs.close', 2 * SECOND),
       );
     await soon(vi.waitFor(isLogged));
   });
 
   test('ends the stream of a run that is stopped, too', async () => {
-    const { store } = storeWith(({ append }) => ({
-      append: (...args) => (args[1].name === 'go' ? append(...args) : never()),
-    }));
+    const { store } = storeWith(
+      () => ({}),
+      ({ name }, goOn) => (name === 'go' ? goOn() : never()),
+    );
     const isWorking = vi.fn();
     const api = (
       await begin({ store, storeTimeout: '2 seconds' }, () => {
@@ -195,14 +204,15 @@ describe('a store that does not take an event', () => {
 
   test('is asked again: the run goes on when it takes the event in the end', async () => {
     let calls = 0;
-    const { store, names } = storeWith(({ append }) => ({
-      append: async (...args) => {
+    const { store, names } = storeWith(
+      () => ({}),
+      async (_event, goOn) => {
         calls++;
         if (calls === 1) return never();
         if (calls === 2) throw new Error('the database is starting up');
-        return append(...args);
+        return goOn();
       },
-    }));
+    );
     const metrics: NetworkMetric[] = [];
     const onMetric = (metric: NetworkMetric): void => {
       metrics.push(metric);
@@ -220,10 +230,12 @@ describe('a store that does not take an event', () => {
 
 test('a store that comes back has what is said from then on', async () => {
   let isDown = true;
-  const { store } = storeWith(({ append, readContext }) => ({
-    append: (...args) => (isDown ? never() : append(...args)),
-    readContext: (...args) => (isDown ? never() : readContext(...args)),
-  }));
+  const { store } = storeWith(
+    ({ readContext }) => ({
+      readContext: (...args) => (isDown ? never() : readContext(...args)),
+    }),
+    (_event, goOn) => (isDown ? never() : goOn()),
+  );
   const running = await begin({ store, storeTimeout: '1 second' });
   expect((await play(running)).outcome.status).toBe('failed');
   isDown = false;
@@ -237,37 +249,37 @@ test('a store that comes back has what is said from then on', async () => {
 
 describe('a store that takes an event and says so too late', () => {
   /** The first try to store an event goes as `answer` says, the next one as it should. */
-  const lateStore = (answer: (append: () => Promise<void>) => Promise<void>) => {
+  const lateStore = (answer: (store: () => Promise<unknown>) => Promise<void>) => {
     const seen = new Set<string | undefined>();
-    return storeWith(({ append }) => ({
-      append: (...args) => {
-        const { eventId } = args[1].meta;
-        if (seen.has(eventId)) return append(...args);
+    return storeWith(
+      () => ({}),
+      ({ meta: { eventId } }, goOn) => {
+        if (seen.has(eventId)) return goOn();
         seen.add(eventId);
-        return answer(() => append(...args));
+        return answer(goOn);
       },
-    }));
+    );
   };
 
-  const ways: Array<[string, (append: () => Promise<void>) => Promise<void>]> = [
+  const ways: Array<[string, (store: () => Promise<unknown>) => Promise<void>]> = [
     [
       'its answer was lost',
-      async (append) => {
-        await append();
+      async (store) => {
+        await store();
         await sleep(1.5 * SECOND);
       },
     ],
     [
       'the event arrived after the next try',
-      async (append) => {
+      async (store) => {
         await sleep(1.5 * SECOND);
-        await append();
+        await store();
       },
     ],
     [
       'it says that it failed',
-      async (append) => {
-        await append();
+      async (store) => {
+        await store();
         await sleep(1.5 * SECOND);
         throw new Error('connection reset');
       },
@@ -285,13 +297,14 @@ describe('a store that takes an event and says so too late', () => {
 
   test('an answer in time is one, however slow the store is', async () => {
     const tries: string[] = [];
-    const { store } = storeWith(({ append }) => ({
-      append: async (...args) => {
-        tries.push(args[1].name);
+    const { store } = storeWith(
+      () => ({}),
+      async ({ name }, goOn) => {
+        tries.push(name);
         await sleep(0.9 * SECOND);
-        await append(...args);
+        await goOn();
       },
-    }));
+    );
     const { outcome } = await play(await begin({ store, storeTimeout: '1 second' }));
     expect(outcome.status).toBe('completed');
     expect(tries).toEqual(['go', 'answer', completed]);
@@ -400,12 +413,13 @@ describe('storeTimeout', () => {
     Number.POSITIVE_INFINITY,
     '60 days',
   ] as const)('of %s waits for as long as the store takes', async (storeTimeout) => {
-    const { store, names } = storeWith(({ append }) => ({
-      append: async (...args) => {
+    const { store, names } = storeWith(
+      () => ({}),
+      async (_event, goOn) => {
         await sleep(3 * 60 * SECOND);
-        await append(...args);
+        await goOn();
       },
-    }));
+    );
     const running = await begin({ store, storeTimeout });
     const starting = running.start(Go.make({}), ids);
     for (let minute = 0; minute < 10; minute++) await vi.advanceTimersByTimeAsync(60 * SECOND);
@@ -436,22 +450,23 @@ describe('storeTimeout', () => {
     expectTypeOf<AgentNetworkSetupOptions['storeTimeout']>().toEqualTypeOf<
       Duration.Input | undefined
     >();
-    const appended: Array<Parameters<Append>> = [];
-    const { store } = storeWith(({ append }) => ({
-      append: (...args) => {
-        appended.push(args);
-        return append(...args);
+    const stored: StoredEvent[] = [];
+    const { store } = storeWith(
+      () => ({}),
+      (event, goOn) => {
+        stored.push(event);
+        return goOn();
       },
-    }));
+    );
     const network = networkOf({ store });
     // What is given out is the store itself, with whatever else it can do.
     expect(network.getStore()).toBe(store);
     app = await network.start();
     await play(app);
-    expect(appended.map(([where, event]) => [where, (event as StoredEvent).name])).toEqual([
-      [key, 'go'],
-      [key, 'answer'],
-      [key, completed],
+    expect(stored.map(({ name, meta }) => [name, storeKeyOf(meta)])).toEqual([
+      ['go', key],
+      ['answer', key],
+      [completed, key],
     ]);
   });
 });

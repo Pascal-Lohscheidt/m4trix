@@ -11,6 +11,7 @@ import { sseEventId } from '../../agent-network/event-position.js';
 import { RunLifecycleEvent } from '../../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../../agent-network/running-network.js';
 import type { AgentNetworkStore } from '../../agent-network/stores/agent-network-store.js';
+import { onEachWrite } from '../../agent-network/stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from '../../agent-network/stores/inmemory-network-store.js';
 import { noopNetworkTracer } from '../../tracing/network-tracer.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from '../proxy-consumer.js';
@@ -340,14 +341,12 @@ describe.each([
   });
 
   test('has each event once, whatever the store says about it when', async () => {
-    const store = createInMemoryNetworkStore();
     // It has the event a while before it says so.
-    const append: AgentNetworkStore['append'] = async (...args) => {
-      const result = await store.append(...args);
+    const store = onEachWrite(createInMemoryNetworkStore(), async (_event, goOn) => {
+      await goOn();
       await new Promise((resolve) => setTimeout(resolve, 2));
-      return result;
-    };
-    const { api } = await start({}, { store: { ...store, append } });
+    });
+    const { api } = await start({}, { store });
     const client = await serve(api);
     const followers = [read(await client.follow())];
     const sent = Promise.all(['one', 'two', 'three'].map((text) => client.send(text)));

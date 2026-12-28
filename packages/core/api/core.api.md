@@ -247,6 +247,7 @@ export type AgentNetworkSetupOptions = {
     tracingLayer?: Layer.Layer<never>;
     onAgentError?: AgentErrorPolicy;
     store?: AgentNetworkStore;
+    name?: string;
     storeTimeout?: Duration.Input;
     logger?: NetworkLogger;
     transport?: EventTransport;
@@ -2188,7 +2189,7 @@ export type OpenAIFunctionTool = {
 export type OpenRun = {
     readonly key: AgentNetworkStoreKey;
     readonly runId: string;
-    readonly start: StoredEvent;
+    readonly start?: StoredEvent;
     readonly owner: string;
     readonly leaseMs: number;
     readonly group: string;

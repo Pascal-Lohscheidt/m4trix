@@ -59,6 +59,7 @@ import {
   openLastWords,
 } from './last-words.js';
 import { closeMailboxes, createMailboxes, ensureOutbox, type MailboxEntry } from './mailboxes.js';
+import type { Ownership } from './ownership.js';
 import {
   type BeginRun,
   internalsOf,
@@ -68,6 +69,7 @@ import {
   type TrackedRun,
 } from './plane-internals.js';
 import { type AskTimeoutError, awaitReplyWithin } from './replies.js';
+import { runDataOf } from './run-data.js';
 import {
   ConversationBusyError,
   NetworkStoppedError,
@@ -279,6 +281,8 @@ type CreateEventPlaneOptions = {
    * that go on when everything else is over. Default `false`: it ends with a request.
    */
   isApp?: boolean;
+  /** Whose its runs are in the ledger. Default: that of the network, as for a plane per request. */
+  ownership?: Ownership;
 };
 
 /**
@@ -634,33 +638,20 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       logger.error(`[m4trix] could not store ${name} of run ${meta.runId}:`, cause);
 
     /**
-     * Has `write` store a durable event's stored copy (`storedCopyOf`), and tries that again when it
-     * fails (`STORE_WRITE_ATTEMPTS`), as long as `isWanted`. Not for an event whose copy is not
-     * JSON-compatible: payloads were checked before publishing and typed meta is JSON once stamped,
-     * so this is meta fields an untyped caller added.
+     * Has `write` tell the store of an event, and tries that again when it fails
+     * (`STORE_WRITE_ATTEMPTS`), as long as `isWanted`.
      */
-    const writeCopy = <A>(
-      envelope: Envelope,
-      targets: readonly ChannelName[],
-      write: (stored: StoredEvent, key: AgentNetworkStoreKey) => Promise<A>,
-      isWanted: () => boolean = () => true,
+    const persist = <A>(
+      eventName: string,
+      write: () => Promise<A>,
+      isWanted: () => boolean,
     ): Effect.Effect<A, NetworkStoreError> =>
       Effect.suspend(() => {
-        const copy = payloads.storedCopyOf(envelope, targets);
-        if (Result.isFailure(copy)) {
-          // Nothing to retry: the event cannot be stored as it is.
-          logger.error(
-            `[m4trix] could not store ${envelope.name} of run ${envelope.meta.runId}: ` +
-              copy.failure.message,
-          );
-          return Effect.fail(new NetworkStoreError(envelope.name, copy.failure));
-        }
-        const stored = copy.success;
         let failures = 0;
         let failure: NetworkStoreError | undefined;
         const attempt = Effect.tryPromise({
-          try: () => write(stored, storeKeyOf(envelope.meta)),
-          catch: (cause) => new NetworkStoreError(envelope.name, cause),
+          try: write,
+          catch: (cause) => new NetworkStoreError(eventName, cause),
         }).pipe(
           Effect.tapError((error) =>
             Effect.sync(() => {
@@ -700,6 +691,31 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             ),
           ),
         );
+      });
+
+    /**
+     * Has `write` store a durable event's stored copy (`storedCopyOf`), see `persist`. Not for an
+     * event whose copy is not JSON-compatible: payloads were checked before publishing and typed
+     * meta is JSON once stamped, so this is meta fields an untyped caller added.
+     */
+    const writeCopy = <A>(
+      envelope: Envelope,
+      targets: readonly ChannelName[],
+      write: (stored: StoredEvent, key: AgentNetworkStoreKey) => Promise<A>,
+      isWanted: () => boolean = () => true,
+    ): Effect.Effect<A, NetworkStoreError> =>
+      Effect.suspend(() => {
+        const copy = payloads.storedCopyOf(envelope, targets);
+        if (Result.isFailure(copy)) {
+          // Nothing to retry: the event cannot be stored as it is.
+          logger.error(
+            `[m4trix] could not store ${envelope.name} of run ${envelope.meta.runId}: ` +
+              copy.failure.message,
+          );
+          return Effect.fail(new NetworkStoreError(envelope.name, copy.failure));
+        }
+        const stored = copy.success;
+        return persist(envelope.name, () => write(stored, storeKeyOf(envelope.meta)), isWanted);
       });
 
     /** For a lifecycle event that could not be stored, and is published all the same. */
@@ -847,27 +863,24 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       targets: readonly ChannelName[],
       onStored: () => void,
     ): Effect.Effect<boolean, unknown> => {
-      const ask = async (): Promise<PlaceAnswer> => {
-        if (closedToNewRuns && place.isReport) {
-          // It goes to a run that has its time to drain, or to none: no other one begins.
-          const goingOn = place.busyWith();
-          if (!goingOn) throw new NetworkStoppedError();
-          return { status: 'busy', run: goingOn };
-        }
+      const askStore = async (): Promise<PlaceAnswer> => {
         stopWaiting(run);
         run.writing = envelope.meta.eventId;
+        // Not again for one that is over by now: others may have had their turn since.
+        const isWanted = (): boolean => !run.outcome;
         const answer = await Effect.runPromise(
           transientEvents.has(envelope.name)
-            ? Effect.promise(() => place.open({ ...envelope, payload: null }, { isStored: false }))
-            : // Not again for one that is over by now: others may have had their turn since.
-              writeCopy(
-                envelope,
-                targets,
-                (stored) => place.open(stored),
-                () => !run.outcome,
-              ),
+            ? persist(envelope.name, () => place.open(), isWanted)
+            : writeCopy(envelope, targets, place.open, isWanted),
         );
         if (answer.status !== 'opened') run.writing = undefined;
+        return answer;
+      };
+      const ask = async (): Promise<PlaceAnswer> => {
+        const goingOn = place.busyWith();
+        // It goes to a run that has its time to drain, or to none: no other one begins.
+        if (!goingOn && closedToNewRuns && place.isReport) throw new NetworkStoppedError();
+        const answer = goingOn ? { status: 'busy' as const, run: goingOn } : await askStore();
         if (answer.status === 'busy') {
           run.waiting ??= Deferred.makeUnsafe();
           // A run may have begun there meanwhile.
@@ -1607,14 +1620,14 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         if (source?.checkLater) source.checkLater(check);
         else queueMicrotask(check);
       },
-      claimRun: ({ meta, principal, limits, maxDuration, until, begun, ...claim }) => {
+      claimRun: ({ meta, principal, limits, timeouts, until, begun, ...claim }) => {
         const run = runs.record(meta.runId);
         run.begunAs = begun;
         run.parent = begun?.parent;
         run.owner = { principalId: principal?.id, principal };
         run.contextId = meta.contextId;
         run.limits = resolveRunLimits(run.limits, limits);
-        run.maxDuration = maxDuration;
+        run.maxDuration = timeouts.maxDuration;
         const event = stampEnvelope(claim.event, Date.now());
         const start: RunStart = {
           id: event.meta.eventId as string,
@@ -1649,6 +1662,15 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           meta,
           principalId: principal?.id,
           event,
+          data: runDataOf({
+            event,
+            principalId: principal?.id,
+            until,
+            limits: run.limits,
+            timeouts,
+            begunBy: begun?.trace.parent,
+          }),
+          ownership: options.ownership,
           policy: claim.policy,
           isAlone: claim.isAlone,
           isIdGiven: claim.isIdGiven,

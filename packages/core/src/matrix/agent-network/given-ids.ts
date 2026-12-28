@@ -33,6 +33,12 @@ export const idProblems = (
     return message === undefined ? [] : [{ name, message }];
   });
 
+/** Throws when `id`, which `what` says, is none that a store can have in an index. */
+export function assertId(id: unknown, what: string): void {
+  const problem = problemOf(id);
+  if (problem) throw new Error(`${what} ${problem}`);
+}
+
 /** Throws when one of `ids` is none. `where`: who starts the run, for the message. */
 export function assertGivenIds(ids: GivenIds, where: string): void {
   const [problem] = idProblems(ids);

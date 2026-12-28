@@ -12,7 +12,7 @@ import {
   runEndEnvelope,
 } from '../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
-import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
+import { onEachWrite } from '../agent-network/stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { pipeSSE } from './adapters/sse-writer.js';
 import { sseEventId } from './expose.js';
@@ -502,11 +502,10 @@ describe('the conversation of a run that was begun in another one', () => {
 describe('a client that comes back while the end of the run is being stored', () => {
   test.each(HOSTS)('gets all that comes before it, and the end (%s)', async (host) => {
     // Every event of the runtime takes its time, so the ends of both runs are on their way for long.
-    const store = createInMemoryNetworkStore();
-    const append: AgentNetworkStore['append'] = async (key, event) => {
-      if (event.name.startsWith('m4trix:')) await new Promise((stored) => setTimeout(stored, 30));
-      return store.append(key, event);
-    };
+    const store = onEachWrite(createInMemoryNetworkStore(), async ({ name }, goOn) => {
+      if (name.startsWith('m4trix:')) await new Promise((stored) => setTimeout(stored, 30));
+      await goOn();
+    });
     const network = AgentNetwork.setup(
       ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
         const client = createChannel('client').proxy(proxy.sse());
@@ -527,7 +526,7 @@ describe('a client that comes back while the end of the run is being stored', ()
         for (const agent of agents) registerAgent(agent).subscribe(mainChannel).publishTo(client);
         endsOn(Done);
       },
-      { store: { ...store, append } },
+      { store: store },
     );
     const api = await exposeOn(host, network, { children: true });
     const [seen, seenThen]: [Seen[], Seen[]] = [[], []];

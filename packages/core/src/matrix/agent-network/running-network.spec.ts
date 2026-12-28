@@ -21,6 +21,7 @@ import { ReservedEventNameError, RunLifecycleEvent, type RunOutcome } from './ru
 import { TRANSIENT_EVENTS_HELD } from './run-log.js';
 import type { RunHandle } from './run-options.js';
 import type { NetworkStartOptions, RunningNetwork } from './running-network.js';
+import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 const Task = S.Literals(['answer', 'refuse', 'stream', 'wait', 'throw', 'complete', 'approve']);
@@ -562,12 +563,10 @@ describe('app.start', () => {
   });
 
   test('a run whose start event cannot be stored resolves with its failure', async () => {
-    const store = createInMemoryNetworkStore();
-    const append = store.append.bind(store);
-    store.append = async (key, event) => {
-      if (event.name === 'asked') throw new Error('disk full');
-      return append(key, event);
-    };
+    const store = onEachWrite(createInMemoryNetworkStore(), async ({ name }, goOn) => {
+      if (name === 'asked') throw new Error('disk full');
+      await goOn();
+    });
     await withApp(
       async (app) => {
         const run = await app.start(ask('answer'));
@@ -1040,13 +1039,9 @@ describe('app.stop', () => {
       const inner = createInMemoryNetworkStore();
       const app = await started(
         createNetwork({
-          store: {
-            ...inner,
-            append: (key, event) =>
-              event.name === RunLifecycleEvent.cancelled
-                ? new Promise<never>(() => {})
-                : inner.append(key, event),
-          },
+          store: onEachWrite(inner, ({ name }, goOn) =>
+            name === RunLifecycleEvent.cancelled ? new Promise<never>(() => {}) : goOn(),
+          ),
         }).start(),
       );
       const run = await started(app.start(ask('wait')));

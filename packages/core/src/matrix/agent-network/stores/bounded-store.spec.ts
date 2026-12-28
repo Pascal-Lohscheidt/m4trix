@@ -18,6 +18,7 @@ const silentRuns: RunLedger = {
   durable: true,
   open: never,
   get: never,
+  find: never,
   close: never,
   note: never,
   notes: never,
@@ -69,7 +70,7 @@ describe('a store that does not answer', () => {
   it('is asked all that it can do, and nothing that it cannot', () => {
     const names = (store: AgentNetworkStore) => callsOf(store).map(([name]) => name);
     expect(names(boundStore(silent, 1))).toEqual(names(silent));
-    expect(names(silent)).toHaveLength(15);
+    expect(names(silent)).toHaveLength(16);
     const { append, readRun, readContext } = silent;
     const small = { append, readRun, readContext };
     expect(boundStore(small, 1)).toEqual({

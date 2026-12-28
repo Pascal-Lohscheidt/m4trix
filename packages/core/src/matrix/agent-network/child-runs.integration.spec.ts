@@ -11,6 +11,7 @@ import { childContextPrefix, toolCallOfContext } from './child-context.js';
 import { ChildRunEnded } from './child-run-ended.js';
 import type { Envelope } from './envelope.js';
 import { inspectEventPlane } from './event-plane.js';
+import { storeKeyOf } from './history.js';
 import { NoListenerError, RunEndedError, RunIdInUseError } from './run-errors.js';
 import {
   AgentAbortedError,
@@ -22,6 +23,7 @@ import {
 import type { RunHandle } from './run-options.js';
 import type { RunningNetwork } from './running-network.js';
 import type { AgentNetworkStoreKey } from './stores/agent-network-store.js';
+import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 const Go = AgentNetworkEvent.of('go', S.Struct({ n: S.Number }));
@@ -947,14 +949,11 @@ describe('a run whose end meets that of its children', () => {
       ],
       {
         logger: { warn: () => {}, error: () => {} },
-        store: {
-          ...inner,
-          append: async (key, event) => {
-            if (hangs && event.meta.parentRunId) await answers.wait;
-            keys.set(event.meta.runId, key);
-            await inner.append(key, event);
-          },
-        },
+        store: onEachWrite(inner, async ({ meta }, goOn) => {
+          if (hangs && meta.parentRunId) await answers.wait;
+          keys.set(meta.runId, storeKeyOf(meta));
+          await goOn();
+        }),
       },
     );
     const run = await app.start(Go.make({ n: 0 }));
@@ -1063,14 +1062,11 @@ describe('ChildRunEnded', () => {
           .logic(async ({ emit }) => emit(Finished.make({ text: 'told' }))),
       ],
       {
-        store: {
-          ...inner,
-          append: async (key, event) => {
-            isStuck ||= event.name === 'dropped';
-            if (event.name === 'dropped') await store.wait;
-            await inner.append(key, event);
-          },
-        },
+        store: onEachWrite(inner, async ({ name }, goOn) => {
+          isStuck ||= name === 'dropped';
+          if (name === 'dropped') await store.wait;
+          await goOn();
+        }),
       },
     );
     const run = await app.start(Go.make({ n: 0 }), { until: Finished });
@@ -1154,13 +1150,10 @@ describe('ChildRunEnded', () => {
             return noopNetworkTracer.onAgentInvokeStart(invocation);
           },
         },
-        store: {
-          ...store,
-          append: async (key, event) => {
-            stored.push(event);
-            await store.append(key, event);
-          },
-        },
+        store: onEachWrite(store, async (event, goOn) => {
+          stored.push(event);
+          await goOn();
+        }),
       },
     );
     const app = await network.start();

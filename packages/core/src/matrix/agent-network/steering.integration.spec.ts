@@ -355,7 +355,11 @@ describe("whenBusy: 'steer'", () => {
         if (isFirst) await gate('asked');
         return answer;
       };
-      return Object.assign(place, { open: askSlowly });
+      // It has to ask: it does not know that a run goes on here.
+      return Object.assign(place, {
+        open: askSlowly,
+        ...(isFirst && { busyWith: () => undefined }),
+      });
     });
     const principal = { id: 'ann' };
     const first = await talk.app.start(note('0'), { contextId, principal });

@@ -111,6 +111,7 @@ export function connectStore(port: number): SharedStore & { readonly disconnect:
       durable: true,
       open: call('runs.open'),
       get: call('runs.get'),
+      find: call('runs.find'),
       close: call('runs.close'),
       note: call('runs.note'),
       notes: call('runs.notes'),

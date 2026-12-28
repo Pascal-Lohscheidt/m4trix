@@ -11,7 +11,8 @@ import { type Random, randomFrom } from './random.spec-helper.js';
 import { ConversationBusyError, NetworkStoppedError, RunIdInUseError } from './run-errors.js';
 import { isRunEndEnvelope, type RunOutcome } from './run-lifecycle.js';
 import type { RunPlace } from './run-places.js';
-import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
+import type { StoredEvent } from './stores/agent-network-store.js';
+import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import type { BusyPolicy } from './when-busy.js';
 
@@ -84,18 +85,14 @@ function createWorld(random: Random, { failures }: { readonly failures: number }
   const stored: StoredEvent[] = [];
   let storeErrors = 0;
   let isCalm = false;
-  const store: AgentNetworkStore = {
-    ...inner,
-    append: async (key, event) => {
-      if (random.chance(0.4)) await sleep(random.upTo(4));
-      if (!isCalm && random.chance(failures)) {
-        storeErrors += 1;
-        throw new Error('the store is down');
-      }
-      await inner.append(key, event);
-      stored.push(event);
-    },
-  };
+  const store = onEachWrite(inner, async (event, goOn) => {
+    if (random.chance(0.4)) await sleep(random.upTo(4));
+    if (!isCalm && random.chance(failures)) {
+      storeErrors += 1;
+      throw new Error('the store is down');
+    }
+    if (await goOn()) stored.push(event);
+  });
   /** Called with the run of an agent that waits for ever: only an end from outside helps. */
   let onStuck = (_runId: string): void => {};
   /** What became of the runs that others began. */

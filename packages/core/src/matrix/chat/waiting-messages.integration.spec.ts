@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { ScriptedTurn } from '../../testing/scripted-model.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
+import { onEachWrite } from '../agent-network/stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import type { ModelRequest } from '../model/chat-model.js';
 import { type ChatEndpointOptions, chatEndpoint } from './chat-endpoint.js';
@@ -169,16 +170,12 @@ describe('chatEndpoint, with messages that wait', () => {
 
   test('says how to follow the next one when none goes on yet', async () => {
     const { opened, open } = gate();
-    const inner = createInMemoryNetworkStore();
     let isSlow = true;
-    const store: AgentNetworkStore = {
-      ...inner,
-      append: async (key, event) => {
-        if (isSlow) await opened;
-        isSlow = false;
-        await inner.append(key, event);
-      },
-    };
+    const store = onEachWrite(createInMemoryNetworkStore(), async (_event, goOn) => {
+      if (isSlow) await opened;
+      isSlow = false;
+      await goOn();
+    });
     const { network, load, follow, answer } = await serve({}, store);
     const first = follow({ run: 'First', text: 'First' });
     await vi.waitFor(() => expect(network.getRunRegistry().size()).toBe(1));
