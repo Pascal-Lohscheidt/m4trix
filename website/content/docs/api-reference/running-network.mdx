@@ -104,6 +104,7 @@ A webhook may call you twice, and a job may be tried again. Name what it is abou
 - **The event of the second start** is checked, but not used. Of its options only `signal` and `until` are.
 - **Which starts have the same key.** Only those of the same principal and the same `contextId`. Starts without a `contextId` share their keys with each other.
 - **Use a new key for everything that is to happen.** A key can be used again when its conversation was deleted, or when the first start was refused or stopped before it began. After a run that failed it cannot: you get the failed run.
+- **How long a key counts:** as long as the store has the conversation of the run. The default store forgets it 30 minutes after its last event, and with a restart. A webhook may come again much later: use a store that lasts, such as [Postgres](../guides/postgres-store.md).
 - **With several servers,** it holds for all of them when they [share a store](#with-several-servers). A run in another process has its `outcome()` and its stored events, which come up to 2 seconds late. `cancel()` is `false` there.
 
 For requests there is the header [`Idempotency-Key`](io-adapters.md#send-a-request-again).

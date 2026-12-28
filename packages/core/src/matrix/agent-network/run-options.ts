@@ -77,7 +77,8 @@ export type StartRunOptions = {
    *
    * Use a new key for everything that is to happen (1 to 255 characters). It counts for one principal
    * and for the `contextId` that you give; without one, for the starts that name none. It is free
-   * again when the conversation is deleted, or when the first start came to nothing.
+   * again when the first start came to nothing, or when the store does not have the conversation of
+   * the run any more: it was deleted, or the default store forgot it, 30 minutes after its last event.
    */
   idempotencyKey?: string;
   /** Who the run acts for (`ctx.principal`): its events and history are only theirs. */

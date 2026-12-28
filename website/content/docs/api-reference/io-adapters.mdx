@@ -177,6 +177,7 @@ Idempotency-Key: 5f1e6c0a-3b0d-4c5e-9d56-0c1f2a7b8e21
 - **Whose key it is.** A key counts among the requests of one [principal](#auth) in one conversation. Requests without a conversation share their keys. So without `auth`, use keys that nobody can guess, such as `crypto.randomUUID()`.
 - **The payload of the first request counts.** That of the second one is checked, and then dropped. An [`onRequest`](#onrequest) is called for both.
 - **After a run that failed,** the same key gives you the failed run. To try the work again, take a new key.
+- **How long a key counts:** as long as the [store](running-network.md#start-once) has the conversation. With the default one that is 30 minutes.
 - **With several servers** it holds for all that [share a store](running-network.md#with-several-servers). On another server than that of the run, the stream has the stored events, up to 2 seconds late, and no transient ones.
 
 When the event itself says what it is about, take the key from there:
