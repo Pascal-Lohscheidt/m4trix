@@ -9,6 +9,7 @@ import {
   AgentNetwork,
   type AgentNetworkSetupOptions,
   consoleNetworkLogger,
+  type LoggedFailure,
   type NetworkLogger,
 } from './agent-network/agent-network.js';
 import { AgentNetworkEvent } from './agent-network/agent-network-event.js';
@@ -18,6 +19,7 @@ import type { AgentNetworkStore } from './agent-network/stores/agent-network-sto
 import { createInMemoryNetworkStore } from './agent-network/stores/inmemory-network-store.js';
 import { registerSSEStream } from './io/proxy-consumer.js';
 import type { ExposedStream } from './io/types.js';
+import { resolveLogger } from './logger.js';
 import type { NetworkTracer } from './tracing/network-tracer.js';
 import { noopNetworkTracer } from './tracing/network-tracer.js';
 
@@ -273,11 +275,22 @@ describe('injectable logger', () => {
     expect(events.map((e) => e.name)).toEqual(['answer', RunLifecycleEvent.failed]);
   });
 
+  test('a logger with only warn also gets where a failure happened', () => {
+    const warn = vi.fn();
+    const failure = new Error('401');
+    const about: LoggedFailure = { runId: 'r', contextId: 'c', kind: 'agent-error' };
+    resolveLogger({ warn }).error('failed', failure, about);
+    expect(warn).toHaveBeenCalledExactlyOnceWith('failed', failure, about);
+  });
+
   test('the default logger writes to console', () => {
+    const about: LoggedFailure = { runId: 'r', contextId: 'c', kind: 'agent-error' };
     consoleNetworkLogger.warn('w', { a: 1 });
-    consoleNetworkLogger.error?.('e');
+    consoleNetworkLogger.error('e');
+    consoleNetworkLogger.error('f', 'why', about);
     expect(console.warn).toHaveBeenCalledWith('w', { a: 1 });
-    expect(console.error).toHaveBeenCalledWith('e');
+    expect(console.error).toHaveBeenNthCalledWith(1, 'e');
+    expect(console.error).toHaveBeenNthCalledWith(2, 'f', 'why', about);
   });
 
   test('runtime code logs only through the logger (console only in the default logger and console tracers)', () => {

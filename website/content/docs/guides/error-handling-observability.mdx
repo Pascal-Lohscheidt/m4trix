@@ -40,7 +40,7 @@ An error then becomes an event, `m4trix:agent.error`, and the run goes on. Think
 
 **The client does not get the message of an error that an agent threw.** It could say more than a user should read, such as the address of a database. In its place stands `Something went wrong on the server`. The `name` of the error, its `kind` and the `agentId` come as they are, and so do the messages that m4trix writes itself, about limits and timeouts.
 
-The full message stays on the server: in your logs and traces, in the store, and in the `outcome()` of a run.
+The full message stays on the server: in your traces, in the store, and in the `outcome()` of a run. When none of your code gets the error, because a request or a `publish` began the run or the run goes on without the agent, it is [logged](observability.md#failures-that-are-logged) with its stack.
 
 To tell the client more, say so with `errorMessage`. It gets the `kind`, `name`, `message` and `agentId` of every failure and returns the message for the client:
 

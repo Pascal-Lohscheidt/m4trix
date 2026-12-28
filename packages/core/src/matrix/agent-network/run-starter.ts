@@ -17,6 +17,7 @@ import { type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
 import type { ChildRun } from './child-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
+import { logFailure } from './failure-log.js';
 import {
   acceptPublish,
   assertOpen,
@@ -54,6 +55,8 @@ type StartRequest = {
   readonly to?: ConfiguredChannel;
   /** Told when it begins and ends. Default: the app's. */
   readonly tracer?: NetworkTracer;
+  /** Nobody who starts it is told how it ends: when it fails, that is logged. */
+  readonly isUnattended?: boolean;
   /** For a run begun in another one. */
   readonly begunBy?: {
     /** What its start event says of who emits it. */
@@ -79,6 +82,8 @@ export type CheckedRun = {
   /** What cancels it, and with which reason. */
   readonly stops: ReadonlyArray<readonly [AbortSignal, 'client-abort' | 'parent-ended']>;
   readonly tracer: NetworkTracer;
+  /** See `StartRequest`. */
+  readonly isUnattended: boolean;
 };
 
 /** A run that has its id: from here on it ends, one way or the other. */
@@ -246,6 +251,7 @@ export const createRunStarter = (own: {
           ...(begunBy?.within ? [[begunBy.within, 'parent-ended'] as const] : []),
         ],
         tracer: request.tracer ?? own.tracer,
+        isUnattended: request.isUnattended ?? false,
       };
     };
 
@@ -326,6 +332,9 @@ export const createRunStarter = (own: {
         yield* run.awaitConcluded;
         const ended = run.outcome() as RunOutcome;
         for (const stopListening of listening) stopListening();
+        if (checked.isUnattended && ended.status === 'failed') {
+          logFailure(internalsOf(plane).logger, meta, ended);
+        }
         yield* Effect.promise(() =>
           tracer.onRunEnd(meta, outcomeError(ended), { status: outcomeTraceStatus(ended) }),
         );
@@ -394,6 +403,7 @@ export const createRunStarter = (own: {
             until: undefined,
             stops: [],
             tracer: settings.tracer ?? own.tracer,
+            isUnattended: true,
           });
           fork(carryOut);
           return Effect.orDie(delivered);

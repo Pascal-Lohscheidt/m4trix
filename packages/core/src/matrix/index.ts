@@ -349,7 +349,7 @@ export {
   sseEventId,
   toSSEStream,
 } from './io/index.js';
-export { consoleNetworkLogger, type NetworkLogger } from './logger.js';
+export { consoleNetworkLogger, type LoggedFailure, type NetworkLogger } from './logger.js';
 export { LoopAgent } from './loop-agent/loop-agent.js';
 export type {
   LoopAgentContext,

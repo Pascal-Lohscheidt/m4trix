@@ -25,7 +25,7 @@ const setup: Parameters<typeof AgentNetwork.setup>[0] = () => {};
 export const logged = AgentNetwork.setup(setup, {
   logger: {
     warn: (message, data) => log.warn({ data }, message),
-    error: (message, data) => log.error({ err: data }, message),
+    error: (message, data, about) => log.error({ err: data, ...about }, message),
   },
 });
 // #endregion logger

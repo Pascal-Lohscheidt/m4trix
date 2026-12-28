@@ -180,6 +180,7 @@ export {
   type LayerInstancesFromDeps,
   LayerName,
   type LayersFromDeps,
+  type LoggedFailure,
   LoopAgent,
   type LoopAgentContext,
   type LoopAgentHooks,

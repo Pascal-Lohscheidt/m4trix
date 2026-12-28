@@ -393,6 +393,9 @@ export type RunOutcome =
   | { status: 'failed'; payload: RunFailedPayload; error: unknown }
   | { status: 'cancelled'; payload: RunCancelledPayload };
 
+/** @internal */
+export type FailedOutcome = Extract<RunOutcome, { status: 'failed' }>;
+
 /**
  * Nothing was left to do in a run for `idleTimeout`, and none of the events came that end it; or it
  * ran longer than `maxDuration`.
@@ -557,7 +560,7 @@ export function limitExceededOutcome(
  * @internal The outcome of a run failed by `agentId` with `error` (thrown, or passed to `fail()`):
  * kind `invalid-emit` for an `EmitValidationError`, `agent-error` otherwise.
  */
-export function agentFailureOutcome(agentId: string, error: unknown): RunOutcome {
+export function agentFailureOutcome(agentId: string, error: unknown): FailedOutcome {
   return { status: 'failed', error, payload: { agentId, error: serializeAgentError(error) } };
 }
 

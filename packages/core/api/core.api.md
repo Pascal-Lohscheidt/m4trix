@@ -1538,6 +1538,14 @@ T
 ] extends [never] ? Record<string, never> : UnionToIntersection<DependenciesToLayers<T>>;
 
 // @public
+export type LoggedFailure = {
+    readonly runId: string;
+    readonly contextId: string;
+    readonly agentId?: string;
+    readonly kind: RunErrorKind;
+};
+
+// @public
 export interface LoopAgent<TDeps extends AnyLayer = never, TOutput = never> extends AnyAgent {
     getDependencyLayers(): ReadonlyArray<TDeps>;
     readonly outputSchema: S.Schema<TOutput> | undefined;
@@ -1845,7 +1853,7 @@ export type NetworkLogger = {
     debug?(message: string, data?: unknown): void;
     info?(message: string, data?: unknown): void;
     warn(message: string, data?: unknown): void;
-    error?(message: string, data?: unknown): void;
+    error?(message: string, data?: unknown, about?: LoggedFailure): void;
 };
 
 // @public

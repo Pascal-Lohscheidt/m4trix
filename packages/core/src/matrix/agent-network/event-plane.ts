@@ -35,6 +35,7 @@ import { endChildren } from './child-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { createEventPayloads, payloadForSpan } from './event-payloads.js';
 import { createInMemoryTransport, type EventTransport } from './event-transport.js';
+import { logFailure } from './failure-log.js';
 import { createEventHistory, type EventHistory, type HistoryScope, storeKeyOf } from './history.js';
 import { closeMailboxes, createMailboxes, type MailboxEntry } from './mailboxes.js';
 import {
@@ -990,8 +991,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         const run = runs.record(meta.runId);
         if (run.outcome) return Effect.void;
         // First of all, so that a slow store or stream does not hold up who asked.
-        const isAnswer = failAsk(run.asks, trigger, agentId, error);
-        if (isAnswer || agentErrorPolicy === 'continue') {
+        const asker = failAsk(run.asks, trigger, agentId, error);
+        const failure = agentFailureOutcome(agentId, error);
+        if (asker || agentErrorPolicy === 'continue') {
+          if (asker !== 'told') logFailure(logger, meta, failure, { goesOn: true });
           const envelope: AgentErrorEnvelope = {
             name: RunLifecycleEvent.agentError,
             meta: ownedMeta(meta),
@@ -999,7 +1002,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           };
           return publishToChannels(allChannels, envelope).pipe(Effect.asVoid);
         }
-        return endRun(meta, agentFailureOutcome(agentId, error)).pipe(Effect.asVoid);
+        return endRun(meta, failure).pipe(Effect.asVoid);
       });
 
     /**

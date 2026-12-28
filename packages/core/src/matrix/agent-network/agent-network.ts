@@ -48,7 +48,7 @@ import {
   validateWiring,
 } from './wiring.js';
 
-export { consoleNetworkLogger, type NetworkLogger } from '../logger.js';
+export { consoleNetworkLogger, type LoggedFailure, type NetworkLogger } from '../logger.js';
 
 /* ─── Helper Types ─── */
 
@@ -121,8 +121,9 @@ export type AgentNetworkSetupOptions = {
    */
   store?: AgentNetworkStore;
   /**
-   * Receives what the network reports without failing on it: wiring warnings, refused publishes,
-   * store and tracer failures, stream errors (see `NetworkLogger`). Defaults to `console`.
+   * Receives what your code is not told otherwise: wiring warnings, refused publishes, store and
+   * tracer failures, stream errors, failures of runs that nobody waits for (see `NetworkLogger`).
+   * Defaults to `console`.
    */
   logger?: NetworkLogger;
   /**

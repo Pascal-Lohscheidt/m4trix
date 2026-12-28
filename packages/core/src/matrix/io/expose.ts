@@ -516,6 +516,7 @@ export function createInteractiveStream<
         options: { ...meta, ...limits, ...timeouts, principal },
         to: startChannel,
         tracer,
+        isUnattended: true,
       });
     } catch (error) {
       throw invalidStart(error, at);

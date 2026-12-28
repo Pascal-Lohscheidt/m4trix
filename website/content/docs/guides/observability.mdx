@@ -8,7 +8,7 @@ A network reports three things. None of them can break it: a logger, a metrics h
 
 | Option | You get |
 |--------|---------|
-| `logger` | What went wrong without failing a run |
+| `logger` | What went wrong and your code is not told otherwise |
 | `onMetric` | Numbers: how long, how many, how much |
 | `networkTracer` | Every run with its agents, tools and model calls |
 
@@ -16,7 +16,7 @@ All of them are options of `AgentNetwork.setup`.
 
 ## Logger
 
-By default a network writes to the `console`. To use your own logger, adapt it to `(message, data?)`:
+By default a network writes to the `console`. To use your own logger, adapt it to `(message, data?)`. `error` also gets the ids of the run and of the agent that failed:
 
 <Snippet file="guides/observability/network.ts" region="logger" title="network.ts" />
 
@@ -25,9 +25,16 @@ Only `warn` is required. `error` falls back to `warn`; `debug` and `info` are dr
 | Level | What |
 |-------|------|
 | `warn` | A wiring that looks wrong, an event that a channel refused, an `endsOn` condition that threw, a usage report with invalid numbers, a tracer or a metrics handler that failed |
-| `error` | An event the store could not keep, a stream that broke after the response had started, a channel subscriber that failed |
+| `error` | A failure that [no code of yours gets](#failures-that-are-logged), an event the store could not keep, a stream that broke after the response had started, a channel subscriber that failed |
 
-A run that fails is **not** logged. It is a normal end of a run, and you find it in the metrics, in the tracer and in `await run.outcome()`.
+### Failures that are logged
+
+A client only reads [a general sentence](error-handling-observability.md#what-the-client-sees) when an agent failed. So the error itself, with its stack and its `cause`, is logged once when no code of yours gets it:
+
+- **A run failed** that a request began, or a `publish` of a handle or of the plane.
+- **An agent failed and the run goes on,** because of `onAgentError: 'continue'`, or because the agent that asked had stopped waiting.
+
+It is **not** logged when your code gets it: from `app.run`, from the `outcome()` of `app.start`, or in the agent that began the run or asked. Every run that failed, logged or not, is in the metrics and in the tracer.
 
 ## Metrics
 
