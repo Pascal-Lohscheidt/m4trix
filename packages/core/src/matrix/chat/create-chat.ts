@@ -364,7 +364,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
       }
     }
     if (isRunEnd(event)) end(event);
-    else if (name === RUN_QUEUED) goesOn(runId, meta.causationId ?? '');
+    else if (name === RUN_QUEUED) goesOn(runId, meta.causationId as string);
     else if (!over.has(runId)) goesOn(runId, true);
   };
 
@@ -468,8 +468,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
   /** Asks how the chat stands; `undefined` when that is not known, and nobody is told. */
   const ask = async (isQuiet: boolean) => {
     const line = new AbortController();
-    const own = { line, isQuiet };
-    asking = own;
+    asking = { line, isQuiet };
     const isAborted = (): boolean => line.signal.aborted;
     try {
       return await insist(
@@ -482,7 +481,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
         return undefined;
       throw reason;
     } finally {
-      if (asking === own) asking = undefined;
+      asking = undefined;
     }
   };
 

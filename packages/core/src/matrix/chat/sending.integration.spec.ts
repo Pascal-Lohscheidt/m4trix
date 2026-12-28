@@ -365,6 +365,37 @@ test('a message that is sent again and arrives stays there when the chat cannot 
   expect(shown()).toEqual([...cancelled, ...second]);
 });
 
+test('something in between says that all is well: it has not arrived', async () => {
+  const { chat, spoil, shown } = await midAnswer(false);
+  await chat.stop();
+  spoil('POST', async () => new Response(null, { status: 204 }));
+  await expect(chat.send('Second')).rejects.toMatchObject({ kind: 'refused' });
+  expect(shown()).toEqual(cancelled);
+});
+
+test('a page that is closed as soon as its message waits asks for nothing more', async () => {
+  const { openPage, line, answer } = await midAnswer(false);
+  // It was loaded before, and does not know of the run.
+  const { server: before } = line;
+  line.server = async () => Response.json({ messages: [], after: 'x//' });
+  const { chat } = openPage();
+  await settle();
+  line.server = before;
+  chat.subscribe(() => {
+    if (inShort(chat.getSnapshot()).includes('user: Second (waits)')) chat.close();
+  });
+  const sent = outcomeOf(chat.send('Second'));
+  const asked = line.asked.length;
+  await settle();
+  expect(sent.outcome).toBe('done');
+  expect(line.asked.slice(asked).map(({ method }) => method)).toEqual(['POST']);
+  for (const text of ['First', 'Second']) answer(text);
+  await settle();
+  const later = openPage();
+  await settle();
+  expect(inShort(later.chat.getSnapshot())).toEqual([...first, ...second]);
+});
+
 test('what was stopped is given back before the next message is sent', async () => {
   const { script } = answersOnCue();
   const { openPage, line } = await open(script);

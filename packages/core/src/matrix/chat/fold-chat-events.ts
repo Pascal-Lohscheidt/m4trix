@@ -48,10 +48,8 @@ export function foldChatEvents(events: ReadonlyArray<ChatEventLike>): ReadonlyAr
   /** Whether `applyChatEvent` would have to look at the settled messages, too. */
   const isAboutSettled = ({ name, payload, meta }: ChatEventLike): boolean => {
     const last = recent[recent.length - 1];
-    // What it takes out of the chat may be all there is of it here.
-    if (name === RUN_QUEUED && (payload || recent[1] === undefined || isWaiting(recent[1]))) {
-      return true;
-    }
+    // It takes a message out of the chat, or puts one at its end.
+    if (name === RUN_QUEUED) return true;
     const { contextId = '' } = meta ?? {};
     const isPart = meta?.parentRunId !== undefined;
     const isBelow = isChildContext(contextId);

@@ -80,7 +80,7 @@ export function chatStreams(
     const { runId } = parseSseEventId(position ?? '') ?? {};
     if (runId === undefined || here.some((it) => it.runId === runId)) return undefined;
     const events = await app.history({ ...chat, runId }).run();
-    return goingOn(events).includes(runId) ? events[0]?.meta : undefined;
+    return goingOn(events).includes(runId) ? (events[0] as StoredEvent).meta : undefined;
   };
 
   async function* tell(stream: ExposedStream, chat: ChatScope): AsyncIterableIterator<Envelope> {
