@@ -188,6 +188,8 @@ async function startProcess(truth: Truth, random: Random, options: { failures: n
     [];
   let lost = 0;
   let untold = 0;
+  /** The runs of which it said that nobody had them. */
+  const ended: string[] = [];
   const bell = Agent.of('bell')
     .listensTo([ChildRunEnded])
     .emits([Rang])
@@ -249,6 +251,7 @@ async function startProcess(truth: Truth, random: Random, options: { failures: n
       logger: {
         warn: (message) => {
           if (String(message).includes('no agent was told')) untold += 1;
+          ended.push(...(/ended run (\S+) as failed/.exec(String(message))?.slice(1) ?? []));
         },
         error: (message) => {
           if (String(message).includes('lost run')) lost += 1;
@@ -259,7 +262,7 @@ async function startProcess(truth: Truth, random: Random, options: { failures: n
   const app = await network.start();
   const api = network.expose(registerSSEStream({ triggerEvents: [Work], reconnectWindow: 50 }));
   const counts = () => ({ lost, untold });
-  return { ...line, storeTimeout, network, app, api, said, got, counts };
+  return { ...line, storeTimeout, network, app, api, said, got, ended, counts };
 }
 type Process = Awaited<ReturnType<typeof startProcess>>;
 
@@ -283,6 +286,8 @@ type Told = {
   /** A client that left, for good, or came back to one of the processes. */
   readonly hasLeft?: boolean;
   readonly isBack?: boolean;
+  /** What that one was told before it left. */
+  readonly before?: readonly Envelope[];
 };
 
 /** Begins a run in `process`, in one way or another, and follows it to its end. */
@@ -338,6 +343,7 @@ async function begin(
     const told = { process, start, runId: last?.meta.runId, events };
     if (!gone.signal.aborted || !last) return { ...told, hasLeft: gone.signal.aborted };
     if (isRunEndEnvelope(last) || random.chance(0.4)) return { ...told, hasLeft: true };
+    const before = [...events];
     await sleep(random.upTo(400));
     const lastEventId = sseEventId(last.meta) as string;
     const back = new Request('http://test/', { headers: { 'last-event-id': lastEventId } });
@@ -345,7 +351,7 @@ async function begin(
     await next.api.createStream({ contextId, request: back }, async (stream) => {
       for await (const it of stream) events.push(it);
     });
-    return { ...told, process: next, isBack: true };
+    return { ...told, process: next, isBack: true, before };
   } catch (error) {
     return { process, start, events, error: error as Error };
   }
@@ -411,7 +417,7 @@ function expectLog(
  * process waits.
  */
 function expectTold(
-  { events, runId, hasLeft, isBack, outcome, start }: Told,
+  { events, runId, hasLeft, isBack, before = events, outcome, start }: Told,
   own: readonly StoredEvent[],
   {
     known,
@@ -441,9 +447,14 @@ function expectTold(
     ? others
     : others.filter((it) => !it.name.startsWith('m4trix:') && !isLate(it));
   const places = kept.map(({ meta }) => inLog.indexOf(meta.eventId));
-  // An event that the store has, and did not say so, is told late: once its reader looks there.
-  expect(places, `what was told of ${runId}`).toEqual(
-    isPatient ? places.map((_, i) => from + i) : [...new Set(places)],
+  // An event that the store has, and did not say so, is told late: once its reader looks there. Who
+  // leaves right after that one, and comes back, is told once more what the log has after it.
+  const told = kept.filter((event) => before.includes(event)).length;
+  const parts = [places.slice(0, told), places.slice(told)];
+  expect(parts, `what was told of ${runId}`).toEqual(
+    isPatient
+      ? parts.map((part, i) => part.map((_, j) => from + i * told + j))
+      : parts.map((part) => [...new Set(part)]),
   );
   const unknown = kept.filter((_, i) => places[i] === -1);
   expect(unknown, `what was told of ${runId} and is not in its log`).toEqual([]);
@@ -639,9 +650,11 @@ describe('random runs of two processes with one store', () => {
     }
 
     const ends = logs.flat().filter(isRunEndEnvelope);
+    const abandoned = ends.filter(isAbandoned).map(({ meta }) => meta.runId);
+    expect(abandoned).toEqual(expect.arrayContaining([...here.ended, ...there.ended]));
     seen.lost += here.counts().lost + there.counts().lost;
     seen.refused += truth.refusals.count;
-    seen.abandoned += ends.filter(isAbandoned).length;
+    seen.abandoned += abandoned.length;
     seen.steered += [...byRun.values()].flatMap((own) =>
       own.slice(1).filter((event) => workOf(event) ?? reportedIn(event)),
     ).length;

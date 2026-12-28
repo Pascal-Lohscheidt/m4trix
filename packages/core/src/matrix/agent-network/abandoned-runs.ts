@@ -74,15 +74,6 @@ export function createAbandonedRuns(options: {
     foundBy: FoundBy | undefined,
   ): Promise<void> => {
     const ids = new Set(records.map(({ runId }) => runId));
-    for (const { runId, parentRunId, data } of records) {
-      // Those begun in another one go with it.
-      if (parentRunId !== undefined && ids.has(parentRunId)) continue;
-      if (takerIdOf(data) !== undefined) continue;
-      logger.warn(
-        `[m4trix] ended run ${runId} as failed (abandoned): the process that had it is gone, or ` +
-          'was silent for longer than its lease.',
-      );
-    }
     // A parent comes before the runs begun in it, and is closed after them.
     for (const record of [...records].reverse()) {
       const { principalId } = record.data as Partial<RunData>;
@@ -93,8 +84,17 @@ export function createAbandonedRuns(options: {
       const end = isRun ? { event, result: resultOf(event) } : undefined;
       // What became of a run that it began itself, this process has said already.
       const isNews = isRun && record.epoch > 1;
+      const { runId, parentRunId } = record;
+      const isInAnother = parentRunId !== undefined && ids.has(parentRunId);
       const settling = ownership.settle(record, async () => {
+        // Rejects for one that has ended since it was found: a store may take its time to answer.
         await ownership.close(record, end);
+        if (isRun && !isInAnother) {
+          logger.warn(
+            `[m4trix] ended run ${runId} as failed (abandoned): the process that had it is gone, ` +
+              'or was silent for longer than its lease.',
+          );
+        }
         if (isNews) foundBy?.onEnded(record);
       });
       // The store may take it only later, and somebody may have to hear of it then.

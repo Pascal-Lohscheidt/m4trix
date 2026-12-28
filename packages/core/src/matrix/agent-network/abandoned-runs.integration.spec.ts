@@ -285,6 +285,54 @@ describe('a process with a run', () => {
   });
 });
 
+describe('a process whose store takes its time to answer', () => {
+  it('says of no run that nobody has it when that has just ended', async () => {
+    const shared = sharedStore();
+    const [closing, asked, closed, looked, thirdOver] = [0, 0, 0, 0, 0].map(createDoor);
+    let isFirstTime = true;
+    const store = connectionTo(shared.store, async (call, goOn, [run]) => {
+      const { runId } = run as { readonly runId?: string };
+      if (call === 'runs.close' && runId === 'first') {
+        closing?.open();
+        await asked?.opened;
+      }
+      const answer = await goOn();
+      if (call === 'runs.open' && runId === 'second' && isFirstTime) {
+        isFirstTime = false;
+        asked?.open();
+        await closed?.opened;
+      }
+      if (call === 'runs.owned') {
+        looked?.open();
+        await thirdOver?.opened;
+      }
+      return answer;
+    });
+    const isDone = createDoor();
+    const { app, warn, error } = await startProcess({ ...shared, store }, quick, {
+      digs: () => isDone.opened,
+    });
+    const third = await app.start(Dig.make({}), { contextId: 'other', runId: 'third' });
+    const first = await app.start(Go.make({}), { contextId, runId: 'first' });
+    // It is over here by then, so the store is asked, for which it is not.
+    await closing?.opened;
+    const second = app.start(Go.make({}), { contextId, runId: 'second' });
+    expect(await soon(first.outcome())).toMatchObject({ status: 'completed' });
+    closed?.open();
+    await looked?.opened;
+    isDone.open();
+    expect(await soon(third.outcome())).toMatchObject({ status: 'completed' });
+    thirdOver?.open();
+
+    expect(await soon((await soon(second)).outcome())).toMatchObject({ status: 'completed' });
+    expect(warn).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(await shared.runs.get({ ...key, contextId: 'other' }, 'third')).toMatchObject({
+      result: { status: 'completed' },
+    });
+  });
+});
+
 describe('an end that the store did not take', () => {
   /** A store that fails `calls` while it is down. */
   function failing(shared: ReturnType<typeof sharedStore>, ...calls: Array<keyof RunLedger>) {
