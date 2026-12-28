@@ -86,6 +86,8 @@ When the setup function returns, the network checks whether every event gets som
 | `event-schema-mismatch` | There are two definitions of one event, with different schemas. Define it once and import it |
 | `event-not-storable` | The schema of an event allows a value that does not fit into JSON, such as a `bigint` or an instance of a class. Storing such a value will fail |
 
+**No warning does not mean that all is right.** What arrives on `main`, or on a channel with an `'inbound'` or `'bidirectional'` proxy, may come from outside, so an agent there counts as reachable. What goes to `main`, to a channel that clients read, or to one named `client` counts as read. And an agent without `listensTo` gets everything on its channels, so nothing there counts as unconsumed.
+
 A warning you expect can be turned off with `{ wiring: { ignore: ['unconsumed-event'] } }`, for the whole network. Errors cannot.
 
 `network.validate()` does the same check and returns the result, which is good for a [test](../guides/testing.md#the-wiring). Each entry has a `code` and a `message`, and `agentId`, `event` and `channels` where they apply.

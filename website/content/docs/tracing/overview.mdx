@@ -1,8 +1,9 @@
 ---
 title: "Overview"
+description: "Record the runs of agent networks, LangGraph and your own code, look at them in a viewer, and make training data of them."
 ---
 
-`@m4trix/tracing` records LangGraph, LangChain-style, and custom application runs into a portable trace store, with built-in capture hygiene and a fine-tuning curation pipeline. Pair it with `@m4trix/trace-viewer` to inspect traces in a browser, review and label examples, export guarded training datasets, or let coding agents query traces over MCP.
+`@m4trix/tracing` records the runs of m4trix agent networks, of LangGraph and LangChain, and of your own code into a portable trace store, with built-in capture hygiene and a fine-tuning curation pipeline. Pair it with `@m4trix/trace-viewer` to inspect traces in a browser, review and label examples, export guarded training datasets, or let coding agents query traces over MCP.
 
 Use it when you want to:
 
@@ -17,38 +18,16 @@ Use it when you want to:
 
 Tracing is made of four pieces:
 
-1. **Tracer** implements callback handlers (plus `startRun` for custom spans), applies redaction, media blob extraction, and per-trace part deduplication, and turns start/end/error events into trace runs.
+1. **Tracer** connects to an agent network (`toM4trixTracer`) or to LangGraph (`toLangGraph`), has `startRun` for spans of your own, applies redaction, media blob extraction, and per-trace part deduplication, and turns start/end/error events into trace runs.
 2. **TraceStore** persists trace structure separately from larger JSON payloads and content-addressed blobs, and manages atomic annotations, scores, labels, corrections, tag groups, and retention pinning.
 3. **Adapters** decide where trace metadata and payloads are stored (local filesystem, DynamoDB + S3 via `@m4trix/tracing/aws`, or custom stores).
 4. **TraceViewerApi** reads stored traces, builds run trees, extracts provider-neutral `ModelCall`s, and exposes curation mutations for the browser UI and MCP server.
 
-```ts
-import {
-  FsPayloadStoreAdapter,
-  FsStructureStoreAdapter,
-  TraceStore,
-  Tracer,
-  toLangGraph,
-} from '@m4trix/tracing';
+For an agent network, the first three look like this:
 
-const traceStore = TraceStore.of({
-  structureStoreAdapter: new FsStructureStoreAdapter({ path: './tmp/traces' }),
-  payloadStoreAdapter: new FsPayloadStoreAdapter({ path: './tmp/traces' }),
-});
+<Snippet file="tracing/quick-start.mts" region="tracer" title="network.ts" />
 
-const tracer = Tracer.from(traceStore);
-const lgTracer = tracer.adapt(toLangGraph);
-
-await graph.invoke(input, {
-  callbacks: [lgTracer],
-  metadata: {
-    projectId: 'support-agent',
-    env: 'dev',
-  },
-});
-
-await lgTracer.flush();
-```
+The [quick start](quick-start.md) has the whole program, and the same for LangGraph.
 
 ## Fine-Tuning Curation Workflow
 

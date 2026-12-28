@@ -19,7 +19,7 @@ What has a page of its own is only linked here:
 | handle errors, and show them in the UI | [Error handling](../guides/error-handling-observability.md#error-handling-in-agents) |
 | end a run, limit it, or let the user stop it | [Networks: how a run ends](../concepts/networks.md#how-a-run-ends), [Stop button](../guides/streaming.md#stop-button) |
 | keep half an answer when the user stops it | [Finish after a stop](../guides/error-handling-observability.md#finish-after-a-stop) |
-| see what a run did | [Observability](../guides/error-handling-observability.md#observability-hooks), [Tracing](../tracing/overview.md) |
+| see what a run did | [Observability](../guides/observability.md), [Tracing](../tracing/quick-start.md) |
 | fit a long conversation into a model's window | [Context](../concepts/context.md), or a [loop agent](../guides/loop-agent.md#long-chats), which does it for you |
 
 ## How to add tools to an agent
@@ -60,7 +60,7 @@ const messages: OpenAI.ChatCompletionMessageParam[] = [
 
 while (true) {
   const { choices } = await openai.chat.completions.create(
-    { model: 'gpt-5', messages, tools: tools.toOpenAI() },
+    { model: 'gpt-6.3-astra', messages, tools: tools.toOpenAI() },
     { signal },
   );
   const { message } = choices[0];
@@ -146,15 +146,23 @@ A test passes something small:
 - **Name a layer everywhere it is used:** on the agent or tool that uses it, and in `AgentNetwork.dependsOn(…)`. If one is missing, that is a type error, and `start()` throws.
 - **Several layers:** `.dependsOn(Orders, Mail)`.
 - **With `expose()`** and no app, the layers go into `registerSSEStream({ layers })`.
-- **Settings with a schema:** `DependencyLayer.of({ name: 'Llm', config: S.Struct({ model: S.String }) })` adds a checked `config`: `Llm.make({ config: { model: 'gpt-5' }, client })`. The value is then a copy of what you passed, so `make` refuses an instance of a class that would lose its methods. Put the instance into a field, like `client`.
+- **Settings with a schema:** `DependencyLayer.of({ name: 'Llm', config: S.Struct({ model: S.String }) })` adds a checked `config`: `Llm.make({ config: { model: 'gpt-6.3-astra' }, client })`. The value is then a copy of what you passed, so `make` refuses an instance of a class that would lose its methods. Put the instance into a field, like `client`.
 
 ## How to start a network once, for the whole server
 
-`network.expose()` runs the network for each request by itself. That is right for serverless functions, and fine for most routes. Start it once instead when something besides requests uses it: a cron job, a queue, a second route that waits for the answer.
+`network.expose()` needs no start: every request gets agents of its own, which end with its run. That is enough for a route that answers questions, and it is what serverless functions need.
+
+Start the network once instead when
+
+- **something besides requests uses it:** a cron job, a queue, a second route that waits for the answer
+- **a page follows a whole chat** and only sends its questions: [One stream for a whole chat](../guides/streaming.md#one-stream-for-a-whole-chat)
+- **answers should be finished when you deploy:** `app.stop({ drain })` waits for them
 
 <Snippet file="getting-started/how-to/server.mts" region="server" title="server.ts" />
 
-`app.expose` takes the same options as `network.expose`, without `layers`: those went to `start()`. After `app.stop()`, new requests get status 503.
+- **`app.expose`** takes the same options as `network.expose`, without `layers`: those went to `start()`.
+- **After `app.stop()`,** new requests get status 503.
+- **In a route file of Next.js, start it in a function.** At the top of the file it would already start while Next.js builds your app. `FetchEndpoint.from` takes [such a function](../api-reference/io-adapters.md#fetchendpoint), and calls it for the first request.
 
 ## How to use the conversation in an agent
 
@@ -174,9 +182,9 @@ For state that is made of many events, use a [fold](../concepts/context.md): it 
 
 An `EventAggregator` watches events and emits another one when there is something to say. It is an agent in two parts: when, and what.
 
-<Snippet file="getting-started/how-to/stream.ts" region="aggregator" title="network.ts" />
+<Snippet file="getting-started/how-to/stream.ts" region="aggregator" title="join-chunks.ts" />
 
-`history` has only stored events, so the `Chunk` here must not be transient. To wait for several different events, see [Patterns: Join](../guides/patterns.md#join-multiple-inputs).
+Register it like any other agent. `history` has only stored events, so the `Chunk` here must not be transient. To wait for several different events, see [Patterns: Join](../guides/patterns.md#join-multiple-inputs).
 
 ## How to reuse streaming logic
 

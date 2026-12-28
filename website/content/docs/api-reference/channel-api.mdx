@@ -23,7 +23,7 @@ Says which events the channel carries. Without it, it carries all.
 - **`publish` from outside** resolves with `false` for an event that the channel does not take, and the network's `logger` warns. The run goes on.
 - **`app.reply`** reaches the agent that asked in any case. Other agents get the reply only when `mainChannel` takes it.
 - **`app.start`** rejects when `mainChannel` does not take the event.
-- **Events of the network** (`m4trix:…`) always pass.
+- **Events of the runtime** (`m4trix:…`) always pass. How a run ended is on every channel, and so are `m4trix:agent.error`, when an agent failed and the run goes on, and `m4trix:child.started` and `m4trix:child.ended` of [child runs](../guides/sub-agents.md). No agent gets them, except [`ChildRunEnded`](agent.md#start) when it listens to that.
 
 Most mistakes show up before that: [`AgentNetwork.setup`](agent-network.md#wiring-check) throws when an agent emits something that none of its channels takes, or listens for something that never comes.
 

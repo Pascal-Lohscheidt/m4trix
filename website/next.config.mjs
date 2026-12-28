@@ -53,6 +53,26 @@ const nextConfig = {
         destination: '/docs/api-reference/agent.md',
         permanent: true,
       },
+      {
+        source: '/docs/concepts/streaming-sinks-adapters',
+        destination: '/docs/guides/streaming',
+        permanent: true,
+      },
+      {
+        source: '/docs/concepts/streaming-sinks-adapters.md',
+        destination: '/docs/guides/streaming.md',
+        permanent: true,
+      },
+      {
+        source: '/docs/concepts/package-structure',
+        destination: '/docs/getting-started/install',
+        permanent: true,
+      },
+      {
+        source: '/docs/concepts/package-structure.md',
+        destination: '/docs/getting-started/install.md',
+        permanent: true,
+      },
       { source: '/docs/README', destination: '/docs', permanent: true },
       { source: '/docs/index', destination: '/docs', permanent: true },
     ];

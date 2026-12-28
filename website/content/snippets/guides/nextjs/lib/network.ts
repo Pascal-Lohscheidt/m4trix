@@ -1,4 +1,3 @@
-// #region network
 import { Agent, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core';
 
 export const Question = AgentNetworkEvent.of('question', S.Struct({ text: S.String }));
@@ -18,4 +17,3 @@ export const network = AgentNetwork.setup(
     endsOn(Answer); // the answer ends the run, and with it the response
   },
 );
-// #endregion network

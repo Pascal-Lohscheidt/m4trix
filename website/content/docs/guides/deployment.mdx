@@ -32,7 +32,7 @@ A run is in the memory of its process. When the process ends, the run ends. Let 
 
 Give your platform a longer grace period than `drain`, or it kills the process in the middle. Ten seconds more are enough: agents that are stopped may take five to [finish](error-handling-observability.md#finish-after-a-stop), and traces and streams five more.
 
-This needs a network that you started with `network.start()`. With `network.expose` a run belongs to its request, and closing the HTTP server waits for the responses that are open.
+This needs a network that you started with `network.start()`. With `network.expose` there is nothing to stop: close the HTTP server, which waits for the responses that are open.
 
 For a chat, `chatEndpoint` takes the app that you have started, so you can stop it. In a route file of Next.js, start it in a function, or it would already start while Next.js builds your app:
 

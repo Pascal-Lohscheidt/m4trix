@@ -50,7 +50,7 @@ An agent does nothing until it is [registered in a network](networks.md).
 `ask` resolves with the payload of the reply. The runtime finds the right one by itself, also when several questions are open: whatever an agent emits while it handles your request belongs to that request.
 
 - **Several possible replies:** `ask(Order.make(order), [Accepted, Refused])` resolves with the event, and `reply.name` says which one it is.
-- **`{ reply: true }`** tells the [check of the wiring](channels.md#setup-time-check) that nobody has to listen to `Found`.
+- **`{ reply: true }`** tells the [check of the wiring](../api-reference/agent-network.md#wiring-check) that nobody has to listen to `Found`.
 - **`timeout`** rejects with an `AskTimeoutError`. Without one, the wait ends with the run.
 - **It can fail.** When an agent throws while it works on your request, `ask` rejects with an `AskFailedError`, and `error.cause` is what it threw. Catch it to go on without the answer.
 - **Tools can ask too:** `ask` is in what a tool gets.

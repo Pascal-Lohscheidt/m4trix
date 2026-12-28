@@ -46,6 +46,7 @@ data: {"name":"m4trix:run.completed","meta":{…},"payload":{"reason":"terminal-
 - **Every frame has the name of its event,** and `data` is the whole event with `name`, `meta` and `payload`.
 - **`m4trix:run.queued` comes first** when another run goes on in the conversation. This one [waits for its turn](../concepts/networks.md#one-run-at-a-time), and the stream goes on when that has come. A client that does not know this event can ignore it.
 - **The last event says how the run ended:** `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled`. Then the response closes. See [Run lifecycle](../api-reference/io-adapters.md#run-lifecycle).
+- **Lines that begin with a colon** mean nothing. `: open` comes first, and `: ping` every 8 seconds, so that nobody closes a silent connection.
 - **Payloads are JSON.** A `Date` arrives as an ISO string. Decode the event with its definition when you need the value: `Answer.decode(event)`. See [Wire format](../api-reference/io-adapters.md#wire-format).
 
 ## Read it with followRun
@@ -124,7 +125,7 @@ When you need that, let each page open one stream for the whole chat, and send t
 
 - **The stream has what is on the channel.** Questions are published to `mainChannel`. A second tab should show them too, so here this is the channel that clients read.
 - **`conversationHandler()`** follows the conversation that `requestToContextId` names. It never begins a run.
-- **Start the network once,** with `network.start()`. These runs go on after the request that began them, and `network.expose` ends a run with its request. In Next.js, give `FetchEndpoint.from` [a function that starts it](../api-reference/io-adapters.md#fetchendpoint), or it would already start while Next.js builds your app.
+- **The network is started once,** with `network.start()`, because the request that begins a run has no stream: `network.expose` cannot do that. `getApp` starts it with the first request. At the top of the file it would already start while Next.js builds your app.
 
 ### The page
 
@@ -164,6 +165,15 @@ Nobody waits for a client that reads slowly: not the agents of its run, not the 
 
 A stream that starts no run, but reads what is published to a channel, is closed when 1000 events wait for it.
 
-## WebSockets
+## WebSockets and queues
 
 m4trix streams server-sent events only. For a WebSocket, start the run yourself and send what `run.events()` gives you, or `app.events()` for a whole conversation. See [the running network](../api-reference/running-network.md#events). Messages from the client become `app.start(…)`, `app.reply(…)` and `app.cancel(…)`.
+
+To hand what is on a channel to something else, such as a queue, write a [proxy of your own](../api-reference/io-adapters.md#custom-proxies).
+
+## What goes wrong
+
+- **Everything arrives at once, at the end.** Something between server and browser collects the response: a proxy, compression, or a platform without streaming. See [Behind a proxy](deployment.md#behind-a-proxy-or-load-balancer).
+- **The stream ends with `m4trix:run.failed` after a minute.** The event that [ends the run](../concepts/networks.md#how-a-run-ends) never came. The message names it.
+- **Only the last event arrives.** The agent publishes to another channel than the one with `proxy.sse()`.
+- **The agents go on when the page is closed,** for the `reconnectWindow`, since the page may come back. To end the run, send a [request to stop](#stop-button).

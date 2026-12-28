@@ -31,7 +31,7 @@ Only `model` is needed. It is a [`ChatModel`](models.md): one of the AI SDK, one
 
 <Snippet file="guides/loop-agent/agent.ts" region="route" title="app/api/chat/route.ts" />
 
-This is the whole server of a chat. `GET` gives the page the chat, `POST` takes what the user did and streams what the agent does, `DELETE` is the stop button. In Next.js this is a route file; elsewhere pass requests to the `fetch` of what `chatEndpoint` returns.
+This is the whole server of a chat. `GET` gives the page the chat, `POST` takes what the user did and streams what the agent does, `DELETE` is the stop button. In Next.js this is a route file, and the [Next.js guide](nextjs.md) has all other files of such an app. Elsewhere pass requests to the `fetch` of what `chatEndpoint` returns, for example in [Express](express.md#a-chat).
 
 - **The chat belongs to the user `auth` names.** Another user with the same chat id has a chat of their own. **Without `auth` all chats are everybody's:** whoever knows the id of one can read it, write in it and decide in it.
 - **The first request starts the network,** and all later ones share it. So take a host whose process goes on between requests: see [Hosts for a chat](deployment.md#hosts-for-a-chat).
@@ -42,7 +42,9 @@ On the page, `createChat` does the rest. It loads the messages, sends, and follo
 
 With React, that is `useSyncExternalStore`:
 
-<Snippet file="guides/loop-agent/chat.tsx" region="component" title="chat.tsx" twoslash={false} />
+<Snippet file="guides/nextjs/app/chat.tsx" region="component" title="chat.tsx" twoslash={false} />
+
+**You choose the `id`:** any new one is a new chat, for example `crypto.randomUUID()`. Keep it [in the address](nextjs.md#4-the-page), and a reload shows the same chat.
 
 `createChat` is about one chat for good. That is what the `key` is for: for another `id`, React makes a new `OneChat`. Without it the page would stay in the first chat, and send to it.
 
@@ -56,6 +58,8 @@ With React, that is `useSyncExternalStore`:
 - **The login** goes along as a cookie. For a token, pass a function. A 401 is a `failed` with the `error.status`; after the login call `chat.reload()`:
 
 <Snippet file="guides/loop-agent/client.ts" region="token" title="chat.ts" />
+
+- **A page on another origin** than the server, also `localhost` with another port, gets nothing until the server [lets it in](../api-reference/io-adapters.md#pages-on-another-origin).
 
 - **Files** go along as `files`, straight from an `<input type="file">`:
 

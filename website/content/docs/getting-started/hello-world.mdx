@@ -26,11 +26,11 @@ The model reads the question, calls `find_order`, gets `{ status: 'shipped' }` b
 
 ### Without an API key
 
-`scriptedModel` answers with what you tell it to. It is made for tests, and good for a first try:
+`scriptedModel` answers with what you tell it to. It is made for tests, and good for a first try. This is the same program with it, and it needs neither `ai` nor `@ai-sdk/anthropic`:
 
-<Snippet file="getting-started/scripted-chat.mts" region="model" title="chat.mts" />
+<Snippet file="getting-started/scripted-chat.mts" title="chat.mts" />
 
-[Loop agent](../guides/loop-agent.md) goes on from here: approvals, long chats, guardrails, typed answers.
+Next, [put it into a web app](../guides/nextjs.md): four files, from an empty folder to a chat in the browser. [Loop agent](../guides/loop-agent.md) has the rest: approvals, long chats, guardrails, typed answers.
 
 ## A network of your own agents
 

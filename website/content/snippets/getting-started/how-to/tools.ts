@@ -42,7 +42,7 @@ export const researcher = Agent.of('researcher')
   .tools(webSearch)
   .logic(async ({ triggerEvent, tools, emit, signal }) => {
     const { text } = await generateText({
-      model: openai('gpt-5'),
+      model: openai('gpt-6.3-astra'),
       prompt: triggerEvent.payload.text,
       tools: tools.toAiSdk({ jsonSchema }),
       stopWhen: stepCountIs(5),

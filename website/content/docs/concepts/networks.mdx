@@ -19,7 +19,7 @@ A topic comes in on `main`, the planner makes an outline, the writer makes a dra
 | `mainChannel` | The channel where the first event of every run arrives |
 | `createChannel(name)` | Another [channel](channels.md) |
 | `registerAgent(agent)` | Puts an agent in the network. `.subscribe(channel)` is where it listens, `.publishTo(channel)` where its events go |
-| `proxy` | Lets events [leave the network](channels.md#proxies): `proxy.sse()` |
+| `proxy` | Lets events [leave the network](channels.md#leave-the-network): `proxy.sse()` |
 | `endsOn(Event, when?)` | Ends the run on this event |
 
 `AgentNetwork.setup` checks the wiring, and throws when an agent could never emit or receive what it declares. The second argument has the [options](../api-reference/agent-network.md#setup-options): a store, limits, a logger, a tracer.

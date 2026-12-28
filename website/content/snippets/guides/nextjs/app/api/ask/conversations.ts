@@ -1,16 +1,13 @@
-/** Your sign-in: who sent the request. */
-declare function getUser(request?: Request): Promise<{ id: string } | undefined>;
-
-// #region route
 import { FetchEndpoint, registerSSEStream } from '@m4trix/core';
-import { network, Question } from '@/lib/chat-network';
+import { network, Question } from '@/lib/network';
+import { userOf } from '@/lib/session'; // your sign-in
 
 const api = network.expose(
   registerSSEStream({
     channel: 'client',
     triggerEvents: [Question],
     auth: async ({ request }) => {
-      const user = await getUser(request);
+      const user = await userOf(request);
       return user
         ? { allowed: true, principal: { id: user.id } }
         : { allowed: false, status: 401, message: 'Sign in first' };
@@ -25,4 +22,3 @@ const endpoint = FetchEndpoint.from(api, {
 
 export const POST = endpoint.handler();
 export const DELETE = endpoint.cancelHandler();
-// #endregion route

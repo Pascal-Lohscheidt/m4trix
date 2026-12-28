@@ -14,8 +14,10 @@ For a chat with a loop agent there is [`chatEndpoint`](chat.md), which does all 
 
 | On | |
 |---|---|
-| `app.expose(…)` | On a [started network](running-network.md). All requests share it, so `app.reply`, `app.cancel` and `app.stop` reach their runs. The usual way |
+| `app.expose(…)` | On a [started network](running-network.md). All requests share it, so `app.reply`, `app.cancel` and `app.stop` reach their runs |
 | `network.expose(…)` | Without `start()`. Every request gets agents of its own, which end with its run. Give the [layers](agent.md#dependency-layers) as `layers` |
+
+Which of the two is right for you: [How to start a network once](../getting-started/how-to.md#how-to-start-a-network-once-for-the-whole-server).
 
 ## `registerSSEStream` options
 
@@ -153,7 +155,7 @@ Content-Type: application/json
 ```
 
 - **The answer comes as soon as the run has begun,** when its first event is stored. `lastEventId` is the position of this event. For a run that [waits for its turn](running-network.md#when-the-conversation-is-busy) the answer comes at once, and it is the position before its first event.
-- **It needs an app:** `network.start()`, then `app.expose`. With `network.expose` a run ends with its request, so the answer is a 406 that says so.
+- **It needs an app:** `network.start()`, then `app.expose`. The agents of `network.expose` are only there for the stream of a request, so without one the answer is a 406 that says so.
 - **The run still needs a reader:** somebody who follows its conversation or [resumes](#resuming-a-stream-last-event-id) its stream. Without one it is cancelled after the `reconnectWindow`. With `reconnectWindow: Infinity` it finishes in any case. When [`onRequest`](#onrequest) begins several, each needs a reader, and the answer names the first one.
 - **Any other `Accept`** gets the stream: `text/event-stream`, `*/*`, or no such header.
 

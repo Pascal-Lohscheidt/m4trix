@@ -12,7 +12,7 @@
     "jsx": "react-jsx",
     "baseUrl": ".",
     "paths": {
-      "@/lib/chat-network": ["./guides/nextjs/chat-network.ts"],
+      "@/*": ["./guides/nextjs/*"],
       "@ai-sdk/anthropic": ["./ai-sdk-providers.ts"],
       "@ai-sdk/openai": ["./ai-sdk-providers.ts"],
       "@m4trix/core": ["../../../packages/core/src/index.ts"],

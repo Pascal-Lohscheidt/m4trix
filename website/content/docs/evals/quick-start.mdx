@@ -133,7 +133,7 @@ export const smokeRun = RunConfig.define({
 ## Run It
 
 ```bash
-eval-agents-simple run --run-config smoke
+npx eval-agents-simple run --run-config smoke
 ```
 
 Useful options:
@@ -143,4 +143,6 @@ Useful options:
 - `--ci` exits with code `1` when any test case fails.
 
 Results are written to `.eval-results` unless you override the artifact directory.
+
+To score the answers of an agent network, see [Eval harness](../examples/eval-harness.md).
 

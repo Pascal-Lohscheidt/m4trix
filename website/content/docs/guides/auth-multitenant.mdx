@@ -8,12 +8,18 @@ A client says which conversation it is in. It must not be able to say whose. So 
 
 ## Name the user
 
-<Snippet file="guides/auth/route.ts" region="auth" title="app/api/chat/route.ts" />
+For a [chat](loop-agent.md#stream-it-to-a-browser), `auth` is an option of `chatEndpoint`. It gets the request:
+
+<Snippet file="guides/auth/chat.ts" region="auth" title="app/api/chat/route.ts" />
+
+For a network of your own, it is an option of `registerSSEStream`. **It gets an object with the request in it,** because Express has another kind of request:
+
+<Snippet file="guides/auth/route.ts" region="auth" title="app/api/ask/route.ts" />
 
 - **Take the principal from something the client cannot forge:** a verified session or token, not a header such as `x-user-id`.
 - **`id`** must be a non-empty string; otherwise the request fails. All other fields are yours.
 - **When `auth` refuses,** the response has your `status` (401 by default) and your `message` as text. No run starts, and the payload is not looked at.
-- **`auth` gets** the `request` with `FetchEndpoint`, or `req` and `res` with `ExpressEndpoint`, and the `contextId` and `runId` that your `requestTo…` functions made of it.
+- **In `registerSSEStream`,** `auth` gets the `request` with `FetchEndpoint`, or `req` and `res` with `ExpressEndpoint`, and the `contextId` and `runId` that your `requestTo…` functions made of it.
 - **To let only some send an event,** ask which one it is: [What is sent](../api-reference/io-adapters.md#what-is-sent).
 - **An open stream is not checked again,** also when the user has logged out meanwhile. The stream of a whole chat can be open for days: [Ask `auth` again](../api-reference/io-adapters.md#ask-auth-again).
 - **A cookie also comes with requests that other sites make.** m4trix refuses those that could start a run: [Pages on another origin](../api-reference/io-adapters.md#pages-on-another-origin).
@@ -40,7 +46,7 @@ Agents are registered once, for all tenants. What differs between tenants, such 
 
 An agent that calls [`ask`](patterns.md#ask-and-wait) can get its answer from a person. The client got the request over its stream, as an event such as `approval-requested`. It sends the `meta` of that event back with the answer:
 
-<Snippet file="guides/auth/route.ts" region="answer" title="app/api/chat/route.ts" />
+<Snippet file="guides/auth/route.ts" region="answer" title="app/api/ask/route.ts" />
 
 - **You vouch for the principal here.** `reply` does not call `auth`, so check the session first, as above.
 - **`false`** means that nobody waits for this answer in this process: there was one already, the run is over, or it belongs to somebody else. Nothing was published then.
@@ -50,7 +56,7 @@ The approvals of the [loop agent](loop-agent.md#ask-before-a-tool-runs) work wit
 
 ## Read a conversation
 
-`app.history` gives your own code the stored events, for example to show a chat again:
+The `GET` of `chatEndpoint` gives a page its chat. For everything else, a network that you have [started](../getting-started/how-to.md#how-to-start-a-network-once-for-the-whole-server) has the stored events in `app.history`:
 
 <Snippet file="guides/auth/route.ts" region="history" title="read-chat.ts" />
 

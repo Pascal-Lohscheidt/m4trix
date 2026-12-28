@@ -1,6 +1,6 @@
 ---
 title: "Install"
-description: "Install @m4trix/core and its one peer dependency, and check what your project needs."
+description: "Install @m4trix/core and its one peer dependency, check what your project needs, and see what to import from where."
 ---
 
 <CodeGroup>
@@ -42,13 +42,17 @@ npm install ai @ai-sdk/anthropic
 {
   "compilerOptions": {
     "strict": true,
+    "target": "es2022",
     "module": "esnext",
-    "moduleResolution": "bundler"
+    "moduleResolution": "bundler",
+    "skipLibCheck": true
   }
 }
 ```
 
-That is for code that a bundler, `tsx` or Bun runs. When Node.js runs what `tsc` writes, use `"module": "nodenext"` instead of both lines.
+- **They are for code that a bundler, `tsx` or Bun runs.** When Node.js runs what `tsc` writes, use `"module": "nodenext"` instead of `module` and `moduleResolution`.
+- **`skipLibCheck`** is for the AI SDK: its types have errors of their own. With these settings it hides nothing of m4trix.
+- **To `await` outside of functions,** as the programs on these pages do, name the file `.mts`, or put `"type": "module"` into your `package.json`.
 
 **Do not use `"moduleResolution": "node"`** (or `"node10"`), which TypeScript 5 also takes when you only set `"module": "commonjs"`. It cannot find the types of Effect 4, and with `skipLibCheck` TypeScript does not say so: the payloads of your events are `any`, and mistakes in them compile.
 
@@ -57,10 +61,22 @@ That is for code that a bundler, `tsx` or Bun runs. When Node.js runs what `tsc`
 | From | What |
 | --- | --- |
 | `@m4trix/core` | Everything you build with: agents, networks, events, tools, models, stores, endpoints |
-| `@m4trix/core/chat` | What a page needs: a chat (`createChat`), or the events of a run (`followRun`). No server code comes along |
+| `@m4trix/core/chat` | What a page needs: a chat (`createChat`), or the events of a run (`followRun`) |
 | `@m4trix/core/testing` | A model that plays a script, and checks for your own store or transport |
 
-The other packages are in [Package structure](../concepts/package-structure.md).
+**In the browser,** import from `@m4trix/core/chat` only. The main entry would bring the whole runtime into your bundle. Types are fine from anywhere, with `import type`.
+
+## Other packages
+
+Core needs none of them. Each has version numbers of its own: see the [Changelog](../project/changelog.mdx).
+
+| Package | What it is |
+| --- | --- |
+| [`@m4trix/tracing`](../tracing/overview.md) | Records what runs did: model calls, tools, tokens. For m4trix, LangChain and LangGraph |
+| `@m4trix/trace-viewer` | Shows those traces, in a browser on your machine |
+| [`@m4trix/evals`](../evals/overview.md) | Runs datasets against your agents and scores the answers. It has a version of Effect of its own, 3 |
+| `@m4trix/stream` | `Pump`: `map`, `filter`, `batch` and more for a stream of chunks |
+| `@m4trix/react`, `@m4trix/ui` | Hooks for voice conversations, and an AI cursor. Experimental |
 
 ## Next
 

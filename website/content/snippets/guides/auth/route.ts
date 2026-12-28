@@ -1,3 +1,4 @@
+import type { RunningNetwork } from '@m4trix/core';
 import { ApprovalGiven, network, Question, Search } from './network';
 
 /** Your sign-in: who sent the request, from a session or a token you verified. */
@@ -9,12 +10,11 @@ const search = Search.make({ query: async () => [] });
 // #region auth
 import { FetchEndpoint, registerSSEStream } from '@m4trix/core';
 
-const app = await network.start({ layers: { Search: search } });
-
-const api = app.expose(
+const api = network.expose(
   registerSSEStream({
     channel: 'client',
     triggerEvents: [Question],
+    layers: { Search: search },
     auth: async ({ request }) => {
       const session = await getSession(request);
       if (!session) return { allowed: false, status: 401, message: 'Sign in first' };
@@ -48,6 +48,7 @@ export async function PUT(request: Request): Promise<Response> {
 }
 // #endregion answer
 
+declare const app: RunningNetwork;
 declare const session: { userId: string; tenant: string };
 
 // #region history

@@ -69,10 +69,7 @@ export const network = AgentNetwork.setup(
       .proxy(proxy.sse());
     // #endregion client
     registerAgent(thinker).subscribe(mainChannel).publishTo(client).publishTo(mainChannel);
-    // #region aggregator
-
     registerAgent(joinChunks).subscribe(mainChannel).publishTo(mainChannel);
-    // #endregion aggregator
     registerAgent(chunker).subscribe(mainChannel).publishTo(mainChannel);
   },
 );

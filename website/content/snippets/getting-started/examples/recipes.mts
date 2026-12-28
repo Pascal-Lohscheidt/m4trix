@@ -5,6 +5,7 @@ import {
   InvalidEventError,
   type RegistrableAgent,
   RunEndedError,
+  type RunningNetwork,
   S,
 } from '@m4trix/core';
 
@@ -12,7 +13,8 @@ const Question = AgentNetworkEvent.of('question', S.Struct({ text: S.String }));
 const Answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }));
 
 /** Stands for a call of a model. */
-const askModel = async (prompt: string, _options?: { signal: AbortSignal }) => `(${prompt})`;
+const askModel = async (prompt: string, _options?: { signal: AbortSignal }) =>
+  prompt.startsWith('One word') ? 'Billing' : `(${prompt})`;
 
 // #region router
 const Billing = AgentNetworkEvent.of('billing', S.Struct({ text: S.String }));
@@ -23,8 +25,8 @@ const router = Agent.of('router')
   .emits([Billing, Technical])
   .logic(async ({ triggerEvent, emit, signal }) => {
     const { text } = triggerEvent.payload;
-    const topic = await askModel(`Is this about billing? ${text}`, { signal });
-    emit(topic.includes('invoice') ? Billing.make({ text }) : Technical.make({ text }));
+    const topic = await askModel(`One word, billing or technical? ${text}`, { signal });
+    emit(/billing/i.test(topic) ? Billing.make({ text }) : Technical.make({ text }));
   });
 
 const billing = Agent.of('billing')
@@ -145,12 +147,16 @@ const networks = {
 
 const support = networks.router;
 // #region json-route
-const app = await support.start();
+let app: Promise<RunningNetwork> | undefined;
+
+/** Starts the network with the first request. */
+const getApp = () => (app ??= support.start());
 
 export async function POST(request: Request): Promise<Response> {
   try {
     const question = Question.fromJson(await request.json());
-    const answer = await app.run(question, { until: Answer, signal: request.signal });
+    const running = await getApp();
+    const answer = await running.run(question, { until: Answer, signal: request.signal });
     return Response.json(answer);
   } catch (error) {
     if (error instanceof InvalidEventError) {
@@ -178,4 +184,4 @@ const post = (body: unknown) =>
 for (const response of [await post({ text: 'invoice' }), await post({ txt: 1 })]) {
   console.log(response.status, await response.text());
 }
-await app.stop();
+await (await getApp()).stop();

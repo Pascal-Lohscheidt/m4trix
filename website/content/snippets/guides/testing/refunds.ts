@@ -1,3 +1,4 @@
+// #region code
 import {
   Agent,
   AgentNetwork,
@@ -8,7 +9,6 @@ import {
   Tool,
 } from '@m4trix/core';
 
-// #region code
 export const RefundWanted = AgentNetworkEvent.of('refund-wanted', S.Struct({ order: S.String }));
 export const ApprovalRequested = AgentNetworkEvent.of(
   'approval-requested',

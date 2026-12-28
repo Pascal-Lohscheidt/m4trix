@@ -1,29 +1,84 @@
 ---
 title: "Next.js"
-description: "Stream an agent network from a Next.js route, show the answer in a client component, and keep conversations apart by user."
+description: "A chat with an agent in a Next.js app, from an empty folder to the browser: agent, route, component and page. Then a route for a network of your own."
 ---
 
-`FetchEndpoint` makes a route handler of a network: a function from `Request` to `Response`, as the App Router of Next.js takes it. Three files give you a page that asks an agent and shows its answer.
+A chat is four files: the agent, a route, a component and a page. For agents that are no chat, go to [A network of your own](#a-network-of-your-own).
 
-For a chat with a model and tools you need less: see [A chat with a loop agent](#a-chat-with-a-loop-agent) at the end.
+## A chat
 
-## Install
+In your app, or in a new one:
 
 ```bash
-pnpm add @m4trix/core effect
+npx create-next-app@latest shop --yes
+cd shop
+npm install @m4trix/core effect@4 ai @ai-sdk/anthropic
 ```
 
-## 1. The network
+### 1. The agent
 
-<Snippet file="guides/nextjs/chat-network.ts" region="network" title="lib/chat-network.ts" />
+<Snippet file="guides/nextjs/lib/support.ts" title="lib/support.ts" />
 
-## 2. The route
+A model and a tool. What else an agent can do is in [Loop agent](loop-agent.md), and other providers are in [Models](models.md).
 
-<Snippet file="guides/nextjs/route.ts" region="route" title="app/api/chat/route.ts" />
+### 2. The route
+
+<Snippet file="guides/nextjs/app/api/chat/route.ts" title="app/api/chat/route.ts" />
+
+`GET` loads a chat, `POST` sends a message and streams the answer, `DELETE` is the stop button. The first request starts the network, and all later ones share it.
+
+### 3. The component
+
+<Snippet file="guides/nextjs/app/chat.tsx" region="component" title="app/chat.tsx" twoslash={false} />
+
+`createChat` loads the messages, sends, streams, stops, and comes back after a lost connection. All that it gives you is in [Stream it to a browser](loop-agent.md#stream-it-to-a-browser).
+
+### 4. The page
+
+<Snippet file="guides/nextjs/app/page.tsx" title="app/page.tsx" twoslash={false} />
+
+**You choose the id of a chat.** Any new id is a new chat, which begins with its first message. Here the id is in the address: a reload shows the same chat, and a link to `/` opens a new one.
+
+### Try it
+
+Put `ANTHROPIC_API_KEY=…` into `.env.local`, and start the app:
+
+```bash
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000) and ask: Where is my order 1042? You see the call of the tool, and then the answer. Without a key, [a script can play the model](../getting-started/hello-world.md#without-an-api-key).
+
+### Before others use it
+
+Say who the user is, and keep the chats. This is the route with both:
+
+<Snippet file="guides/nextjs/app/api/chat/with-users.ts" title="app/api/chat/route.ts" />
+
+- **Without `auth`, whoever knows the id of a chat can read it,** write in it and decide in it. With `auth`, every user has chats of their own. See [Auth and tenants](auth-multitenant.md).
+- **Without a `store`, the chats are in memory.** They are gone after a restart, 30 minutes after their last message, and in `next dev` when you edit the agent. See [Postgres store](postgres-store.md).
+- **A list of the chats of a user,** for a sidebar, is yours to keep: m4trix has the chats, but no list of them. Make a table with the id, the user and a title, and add a row when the first message is sent, for example in a server action.
+- **On Vercel and other serverless hosts,** set `waitUntil` too. Otherwise an answer may stop when its page is closed: see [Hosts for a chat](deployment.md#hosts-for-a-chat).
+- **On your own server,** let answers finish when you deploy: see [Restarts and deploys](deployment.md#restarts-and-deploys).
+- **If you write the component yourself,** give it the id as its `key`. When only the query changes, Next.js keeps your components and their state. A chat made with `useState` would still be the first one, and the next message would go there.
+
+The [example app](../examples/minimal-starter.md) is a chat that you can run and read, with approvals and reasoning.
+
+## A network of your own
+
+`FetchEndpoint` makes a route handler of a network: a function from `Request` to `Response`, as the App Router takes it. These three files are a page that asks an agent and shows its answer. They need no more than `npm install @m4trix/core effect@4`.
+
+### The network
+
+<Snippet file="guides/nextjs/lib/network.ts" title="lib/network.ts" />
+
+### Its route
+
+<Snippet file="guides/nextjs/app/api/ask/route.ts" title="app/api/ask/route.ts" />
 
 - **`POST`** takes the payload of `question` as JSON, starts a run and streams its events until the run is over.
 - **`DELETE`** stops a run, see [Stop button](streaming.md#stop-button). Export it from the same file: another route file may get its own copy of the network, which does not know the run.
-- **`network.expose`** starts agents for each request and ends them with it, which suits serverless functions.
+- **`network.expose`** needs no start. Every request gets agents of its own, which end with its run. When something else uses the network too, [start it once](../getting-started/how-to.md#how-to-start-a-network-once-for-the-whole-server).
 
 A payload that does not fit the event gets a 400 before anything runs, with what is wrong in the body:
 
@@ -33,19 +88,19 @@ A payload that does not fit the event gets a 400 before anything runs, with what
 
 **A correct body gets a 400 too when the request has no `content-type: application/json`.** The message says so.
 
-## 3. The page
+### Its component
 
-<Snippet file="guides/nextjs/chat.tsx" region="component" title="app/chat.tsx" twoslash={false} />
+<Snippet file="guides/nextjs/app/ask.tsx" title="app/ask.tsx" twoslash={false} />
 
 `followRun` sends the question and gives you the events of the run. When the connection is lost it goes on where it was.
 
-Put `<Chat />` into a page, start `next dev` and ask something. [Streaming to a Browser](streaming.md) goes on from here: text while it is written, reloads, a stop button.
+Put `<Ask />` into a page, start `next dev` and ask something. [Streaming to a Browser](streaming.md) goes on from here: text while it is written, reloads, a stop button.
 
-## Conversations and users
+### Conversations and users
 
 Runs with the same `contextId` are one conversation, and agents can read its [history](../concepts/context.md). The client says which one it is in, and `auth` says who the client is:
 
-<Snippet file="guides/nextjs/conversations.ts" region="route" title="app/api/chat/route.ts" />
+<Snippet file="guides/nextjs/app/api/ask/conversations.ts" title="app/api/ask/route.ts" />
 
 The conversation is looked up among those of this user, so an id of somebody else's finds nothing. Without `auth`, everybody who knows an id can read the conversation. See [Auth and tenants](auth-multitenant.md).
 
@@ -57,23 +112,7 @@ To show in every open tab what happens in a conversation, see [One stream for a 
 
 The shorter of two limits counts:
 
-- **m4trix** ends a run after 10 minutes. Set `maxDuration: '20 minutes'` in `registerSSEStream` for another limit.
+- **m4trix** ends a run after 10 minutes. Set `maxDuration: '20 minutes'` in `chatEndpoint` or `registerSSEStream` for another limit.
 - **Your host** ends the request. On Vercel, Next.js reads the limit in seconds from the route file: `export const maxDuration = 300`. What a plan allows is in [their documentation](https://vercel.com/docs/functions/configuring-functions/duration).
 
 When the host is first, the client gets no `m4trix:run.failed`, only the end of the response. So keep the limit of m4trix below that of the host.
-
-## Edge runtime
-
-`@m4trix/core` uses web APIs only and runs on the Edge runtime as well. See [Edge and serverless](deployment.md#edge--serverless).
-
-## A chat with a loop agent
-
-The route is a few lines, for a [loop agent](loop-agent.md) from `lib/support.ts`:
-
-<Snippet file="guides/nextjs/loop-agent-route.ts" region="route" title="app/api/chat/route.ts" />
-
-The page has one call, `createChat`, which loads, sends, streams, stops and connects again. [Stream it to a browser](loop-agent.md#stream-it-to-a-browser) has the component, and `auth` for the route: **without it, whoever knows the id of a chat can read it.** The [example app](../examples/minimal-starter.md) is a whole chat that you can run.
-
-- **Give the component of a chat the id as its `key`,** if you write your own. When only the query changes, as from `?id=one` to `?id=two`, Next.js keeps your components and their state. A chat made with `useState` would still be the first one, and the next message would go there. The component of the guide does this inside.
-- **On Vercel and other serverless hosts,** set `waitUntil`. Otherwise an answer may stop when its page is closed: see [Hosts for a chat](deployment.md#hosts-for-a-chat).
-- **On your own server,** let answers finish when you deploy: see [Restarts and deploys](deployment.md#restarts-and-deploys).

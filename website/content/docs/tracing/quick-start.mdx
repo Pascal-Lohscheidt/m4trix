@@ -1,12 +1,32 @@
 ---
 title: "Quick Start"
+description: "Record what your agents do, and look at it in the viewer: for an agent network of m4trix, and for LangGraph and LangChain."
 ---
 
 Install the packages:
 
 ```bash
-pnpm add @m4trix/tracing @m4trix/trace-viewer
+npm install @m4trix/tracing @m4trix/trace-viewer
 ```
+
+## Trace an Agent Network
+
+A network takes a `networkTracer`. This is a whole program that records one run into files. Save it as `chat.mts`:
+
+<Snippet file="tracing/quick-start.mts" title="chat.mts" />
+
+```bash
+npx tsx chat.mts
+# Your order 1042 has shipped.
+```
+
+Now [look at the trace](#run-the-viewer). It has the agent, its two model calls and the tool in between.
+
+- **`AgentNetwork.setup` takes the same option,** for agents you write yourself: `AgentNetwork.setup(setup, { networkTracer })`.
+- **Each run is one trace,** and the runs of one conversation are one session. There is nothing to flush: a trace is written while its run goes on, and `app.stop()` waits for the rest.
+- **Spans and usage of your own agents,** and other tracers, are in [Observability](../guides/observability.md#traces).
+
+## Trace LangGraph or LangChain
 
 Create a filesystem-backed trace store:
 
@@ -30,9 +50,7 @@ export function createTracer(path = './tmp/traces'): Tracer {
 }
 ```
 
-## Attach the Tracer
-
-Pass the tracer through LangGraph or LangChain callback options:
+Pass the tracer through the callback options of LangGraph or LangChain:
 
 ```ts
 import { createTracer } from './tracing';
@@ -62,7 +80,7 @@ await lgTracer.flush();
 Start the local viewer against the same trace root:
 
 ```bash
-pnpm exec m4trix-trace-viewer --adapter fs --path ./tmp/traces --port 4319
+npx m4trix-trace-viewer --adapter fs --path ./tmp/traces --port 4319
 ```
 
 Open `http://127.0.0.1:4319`.

@@ -5,17 +5,28 @@ description: "Serve an agent network from Express: stream answers, stop runs, an
 
 `ExpressEndpoint` makes an Express handler of a network. It works with Express 4 and 5.
 
-For a chat with a model and tools, take [`chatEndpoint`](loop-agent.md#stream-it-to-a-browser) instead. It answers a `Request`, and [`@hono/node-server`](https://github.com/honojs/node-server) makes one of what Express has. Put it before `express.json()`:
+## A chat
 
-```ts
-app.all('/api/chat', getRequestListener(chat.fetch));
-```
-
-## Install
+For a chat with a model and tools, take [`chatEndpoint`](loop-agent.md#stream-it-to-a-browser). It answers a `Request`, and [`@hono/node-server`](https://github.com/honojs/node-server) makes one of what Express has:
 
 ```bash
-pnpm add @m4trix/core effect express
+npm install @m4trix/core effect@4 express @hono/node-server
 ```
+
+```ts title="server.ts"
+import { getRequestListener } from '@hono/node-server';
+import { chatEndpoint, LoopAgent } from '@m4trix/core';
+import express from 'express';
+import { support } from './support'; // your loop agent
+
+const chat = chatEndpoint(() => LoopAgent.network(support).start());
+
+const server = express();
+server.all('/api/chat', getRequestListener(chat.fetch)); // before express.json()
+server.listen(3000);
+```
+
+The rest of this page is about networks of your own. They need `npm install @m4trix/core effect@4 express`.
 
 ## The network
 
