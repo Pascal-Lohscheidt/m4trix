@@ -188,13 +188,13 @@ describe('SSE adapters hardening', () => {
       expect(response.headers.get('Content-Type')).toBe('text/event-stream');
     });
 
-    test('writes a heartbeat comment every 15 seconds by default', async () => {
+    test('writes a heartbeat comment every 8 seconds by default', async () => {
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
       const { api, release } = slowNetwork();
       const body = bodyReader(await FetchEndpoint.from(api, ids).handler()(post()));
       await flush();
 
-      vi.advanceTimersByTime(14_999);
+      vi.advanceTimersByTime(7_999);
       await flush();
       expect(body.text()).not.toContain(': ping');
       vi.advanceTimersByTime(1);
@@ -204,6 +204,21 @@ describe('SSE adapters hardening', () => {
       release();
       await body.finished;
       expect(body.text()).toContain(`event: ${RunLifecycleEvent.completed}`);
+    });
+
+    test('begins with a comment, whatever the heartbeat, and when it goes on with a run', async () => {
+      const { api, release } = slowNetwork();
+      const handler = FetchEndpoint.from(api, { ...ids, heartbeat: Infinity }).handler();
+      const first = bodyReader(await handler(post()));
+      await vi.waitFor(() => expect(first.text()).toMatch(/^: open\n\nid: ctx\/run\/.+\n\n$/));
+      const [, position = ''] = /^id: (.+)$/m.exec(first.text()) ?? [];
+
+      const headers = { 'Last-Event-ID': position };
+      const again = bodyReader(await handler(new Request('http://test/api', { headers })));
+      await vi.waitFor(() => expect(again.text()).toBe(': open\n\n'));
+      release();
+      await Promise.all([first.finished, again.finished]);
+      expect(again.text()).toContain(`event: ${RunLifecycleEvent.completed}`);
     });
 
     test('the heartbeat is configurable; Infinity disables it', async () => {
@@ -273,7 +288,7 @@ describe('SSE adapters hardening', () => {
       expect(res.headers['content-type']).toBe('text/event-stream');
     });
 
-    test('writes a heartbeat comment every 15 seconds by default; configurable', async () => {
+    test('writes a heartbeat comment every 8 seconds by default; configurable', async () => {
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
       const byDefault = slowNetwork();
       const off = slowNetwork();
@@ -287,7 +302,7 @@ describe('SSE adapters hardening', () => {
       // Both stream: their run has begun.
       while (!res.headers['content-type'] || !offRes.headers['content-type']) await flush();
 
-      vi.advanceTimersByTime(15_000);
+      vi.advanceTimersByTime(8_000);
       await flush();
 
       expect(res.writes).toContain(': ping\n\n');
@@ -295,6 +310,18 @@ describe('SSE adapters hardening', () => {
       byDefault.release();
       off.release();
       await Promise.all([done, offDone]);
+    });
+
+    test('begins with a comment, whatever the heartbeat', async () => {
+      const { api, release } = slowNetwork();
+      const res = expressRes();
+      const done = ExpressEndpoint.from(api, { ...ids, heartbeat: Infinity }).handler()(
+        expressReq(),
+        res,
+      );
+      await vi.waitFor(() => expect(res.writes[0]).toMatch(/^: open\n\nid: ctx\/run\/.+\n\n$/));
+      release();
+      await done;
     });
 
     test("respects back-pressure: waits for 'drain' when write returns false", async () => {
@@ -309,7 +336,7 @@ describe('SSE adapters hardening', () => {
       release();
       await new Promise((resolve) => setTimeout(resolve, 20));
 
-      // The start id was written and refused (buffer full): nothing more until drain.
+      // The first bytes were written and refused (buffer full): nothing more until drain.
       expect(res.writes).toHaveLength(1);
       expect(res.ended).toBe(false);
 

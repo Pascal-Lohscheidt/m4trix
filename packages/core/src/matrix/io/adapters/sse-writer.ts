@@ -7,8 +7,17 @@ import { tellClient } from '../client-errors.js';
 import { formatSSE, SSE_HEARTBEAT } from '../protocols/sse.js';
 import type { ExposedStream } from '../types.js';
 
-/** Default interval of the SSE heartbeat comment (`: ping`). */
-export const DEFAULT_SSE_HEARTBEAT = '15 seconds';
+/**
+ * Default interval of the SSE heartbeat comment (`: ping`). Below what the servers and proxies in
+ * between wait for: Bun closes a response that is silent for 10 seconds.
+ */
+export const DEFAULT_SSE_HEARTBEAT = '8 seconds';
+
+/**
+ * The first bytes of a stream, so that nobody waits for them: one that goes on with a run may have
+ * no event to send for minutes.
+ */
+const SSE_OPEN = ': open\n\n';
 
 /** The heartbeat interval in milliseconds; `undefined` when disabled (`Infinity`). */
 export function heartbeatMillis(
@@ -26,8 +35,8 @@ export function heartbeatMillis(
 
 /**
  * @internal Writes `stream` as SSE through `write` (which resolves once the transport took the
- * chunk: back-pressure): its start id first, then each event with its id, and a heartbeat comment
- * every `heartbeatMs` while no write is pending. Never throws: a failure while streaming is logged
+ * chunk: back-pressure): a comment and its start id first, then each event with its id, and a
+ * heartbeat comment every `heartbeatMs` while no write is pending. Never throws: a failure while streaming is logged
  * and, unless the client is gone or the run already ended, the stream ends with a client-safe
  * `m4trix:run.failed` (kind `stream-error`).
  */
@@ -62,8 +71,9 @@ export async function pipeSSE(
           if (pending === 0) send(SSE_HEARTBEAT).catch(() => {});
         }, heartbeatMs);
   try {
-    if (stream.startId !== undefined)
-      await send(`id: ${stream.startId.replace(/[\r\n\0]/g, ' ')}\n\n`);
+    const { startId } = stream;
+    const position = startId === undefined ? '' : `id: ${startId.replace(/[\r\n\0]/g, ' ')}\n\n`;
+    await send(SSE_OPEN + position);
     for await (const envelope of stream as AsyncIterable<Envelope>) {
       if (signal?.aborted) break;
       // Of its own run, not of one begun in it.

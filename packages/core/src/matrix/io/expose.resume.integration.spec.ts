@@ -171,7 +171,8 @@ describe('SSE resume (Last-Event-ID)', () => {
     const text = await (await handler(post())).text();
 
     const messages = text.split('\n\n').filter(Boolean);
-    expect(messages[0]).toMatch(/^id: ctx\/run-1\/[\w-]+$/);
+    expect(messages[0]).toBe(': open');
+    expect(messages[1]).toMatch(/^id: ctx\/run-1\/[\w-]+$/);
     const deltas = messages.filter((m) => m.includes('event: delta'));
     expect(deltas).toHaveLength(2);
     for (const m of deltas) expect(m).not.toMatch(/^id:/m);

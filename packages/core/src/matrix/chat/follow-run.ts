@@ -123,6 +123,7 @@ export async function* follow(
         requests,
       );
       if (response.status === 204) return;
+      let isFirst = true;
       for await (const frames of framesOf(response, signal)) {
         const events: FollowedEvent[] = [];
         for (const { id, data } of frames) {
@@ -134,7 +135,9 @@ export async function* follow(
           if (isCutOff(event)) cutOff = { events: [event], lastEventId: position };
           else events.push(event);
         }
-        if (!cutOff) patient.reset();
+        // A server begins with a comment. That says that it is there, not that it gets any further.
+        if (!cutOff && (!isFirst || frames.length > 0)) patient.reset();
+        isFirst = false;
         if (events.length > 0) {
           misses = 0;
           yield { events, lastEventId: position };

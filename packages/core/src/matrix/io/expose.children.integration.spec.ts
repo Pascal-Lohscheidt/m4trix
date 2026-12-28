@@ -548,7 +548,9 @@ describe('SSE of a run and those begun in it', () => {
       logger,
       meta,
     });
-    return chunks.map((chunk) => JSON.parse(chunk.slice(chunk.indexOf('data: ') + 6)) as Envelope);
+    return chunks
+      .filter((chunk) => chunk.includes('data: '))
+      .map((chunk) => JSON.parse(chunk.slice(chunk.indexOf('data: ') + 6)) as Envelope);
   };
 
   test('that breaks after the end of a child still says how the run itself ended', async () => {

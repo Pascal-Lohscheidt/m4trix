@@ -24,7 +24,7 @@ export type ExpressEndpointOptions = {
   requestToRunId?: (req: ExpressRequest) => string;
   /**
    * Interval of the heartbeat comment (`: ping`) that keeps idle streams open through proxies and
-   * load balancers. Default `'15 seconds'`; `Infinity` disables it.
+   * load balancers. Default `'8 seconds'`; `Infinity` disables it.
    */
   heartbeat?: Duration.Input;
   /** Where stream failures are logged. Defaults to the network's logger (`logger` at setup). */

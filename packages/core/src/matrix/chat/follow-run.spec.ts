@@ -182,7 +182,7 @@ describe('followRun', () => {
       const lost = Array.from({ length: 8 }, () => new TypeError('offline'));
       const { fetch } = answering(
         ...lost,
-        stream(': ping\n\n'),
+        stream(': open\n\n', ': ping\n\n'),
         ...lost,
         stream(durable(one)),
         ...lost,
@@ -191,6 +191,13 @@ describe('followRun', () => {
       const { names, error } = await read({ lastEventId: 'chat/run-1/start', fetch });
       expect(error).toBeUndefined();
       expect(names).toEqual(['one', completed.name]);
+    });
+
+    test('gives up on a server that says it is there, and nothing else', async () => {
+      const { fetch, asked } = answering(...Array.from({ length: 20 }, () => stream(': open\n\n')));
+      const { error } = await read({ lastEventId: positionOf(one), fetch });
+      expect(error).toMatchObject({ kind: 'disconnected' });
+      expect(asked).toHaveLength(11);
     });
 
     test('takes a line without a heartbeat for dead', async () => {
