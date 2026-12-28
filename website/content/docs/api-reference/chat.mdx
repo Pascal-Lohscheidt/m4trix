@@ -16,7 +16,7 @@ sidebarTitle: "Chat Endpoint and Client"
 | `chatId(request)` | `chat` in the query | Which chat it is about |
 | `children` | `false` | Also send what [sub-agents](../guides/loop-agent.md#show-what-a-sub-agent-does) do |
 | `maxDuration`, `idleTimeout`, `maxTokens`, `reconnectWindow`, … | | As for [`registerSSEStream`](io-adapters.md#registerssestream-options) |
-| `heartbeat`, `logger` | | As for [`FetchEndpoint`](io-adapters.md#fetchendpoint) |
+| `heartbeat`, `logger`, `waitUntil` | | As for [`FetchEndpoint`](io-adapters.md#fetchendpoint) |
 
 It returns `GET`, `POST` and `DELETE` for a route file of Next.js, and `fetch`, which is all three, for every other server: `app.all('/api/chat', (c) => chat.fetch(c.req.raw))` in Hono, or `Bun.serve({ fetch: chat.fetch, idleTimeout: 60 })`. Without `idleTimeout`, Bun closes a connection that is silent for 10 seconds. A stream says something every 8, but until it begins, your sign-in, the start of the app or a store may take longer. On Cloudflare it belongs in a [Durable Object](../guides/deployment.md#cloudflare-workers).
 

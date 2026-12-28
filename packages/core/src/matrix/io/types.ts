@@ -34,6 +34,11 @@ export type ExposeRequest = {
    * with one resumes its run instead of starting one (see `ExposedStream.idOf`).
    */
   lastEventId?: string;
+  /**
+   * Is given what goes on after the request has its answer (see `FetchEndpointOptions`). Called
+   * before a run begins: when it throws, none does.
+   */
+  waitUntil?: (work: Promise<unknown>) => void;
 };
 
 /**

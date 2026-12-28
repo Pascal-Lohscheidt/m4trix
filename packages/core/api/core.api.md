@@ -1305,6 +1305,7 @@ export type ExposeRequest = {
     runId?: string;
     signal?: AbortSignal;
     lastEventId?: string;
+    waitUntil?: (work: Promise<unknown>) => void;
 };
 
 // @public
@@ -1403,6 +1404,7 @@ export type FetchEndpointOptions = {
     requestToRunId?: (request: Request) => string;
     heartbeat?: Duration.Input;
     logger?: NetworkLogger;
+    waitUntil?: (work: Promise<unknown>) => void;
 };
 
 // @public

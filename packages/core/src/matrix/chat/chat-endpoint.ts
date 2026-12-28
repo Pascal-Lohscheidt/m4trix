@@ -122,7 +122,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
   app: RunningNetwork<TDeps> | (() => RunningNetwork<TDeps> | Promise<RunningNetwork<TDeps>>),
   options: ChatEndpointOptions = {},
 ): ChatEndpoint {
-  const { auth, chatId = chatInQuery, heartbeat, logger, ...stream } = options;
+  const { auth, chatId = chatInQuery, heartbeat, logger, waitUntil, ...stream } = options;
   const { events: only } = stream;
   const names = [
     ...Object.values(ChatEventName).filter((name) => !only?.length || only.includes(name)),
@@ -146,6 +146,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     const streamRun = FetchEndpoint.from(api, {
       heartbeat,
       logger,
+      waitUntil,
       requestToContextId: (request) => (allowed.get(request) as ChatRequest).chat.contextId,
       requestToRunId: (request) => allowed.get(request)?.runId ?? crypto.randomUUID(),
     }).handler();

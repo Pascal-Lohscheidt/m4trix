@@ -24,6 +24,18 @@ export type FetchEndpointOptions = {
   heartbeat?: Duration.Input;
   /** Where stream failures are logged. Defaults to the network's logger (`logger` at setup). */
   logger?: NetworkLogger;
+  /**
+   * For a host that may stop a function once it has answered (serverless): it is given a promise for
+   * what goes on after that, and has to keep the function alive until that is resolved. That is the
+   * run, when its client has left or was answered with a 202, until it is over and its end is stored
+   * and traced. The promise never rejects. A server that goes on by itself needs none.
+   *
+   * ```ts
+   * waitUntil: (work) => after(() => work), // `after` of `next/server`
+   * waitUntil, // of `@vercel/functions` or `cloudflare:workers`
+   * ```
+   */
+  waitUntil?: (work: Promise<unknown>) => void;
 };
 
 /** Response headers of an SSE stream. */
@@ -126,6 +138,7 @@ export const FetchEndpoint = {
     const {
       requestToContextId = (): string => crypto.randomUUID(),
       requestToRunId = (): string => crypto.randomUUID(),
+      waitUntil,
     } = options;
     const heartbeatMs = heartbeatMillis(options.heartbeat);
     const handle = handleOf(source, 'FetchEndpoint', options.logger);
@@ -144,7 +157,7 @@ export const FetchEndpoint = {
         else request.signal?.addEventListener('abort', leave, { once: true });
 
         try {
-          const req = { request, signal: client.signal, ...what(request) };
+          const req = { request, signal: client.signal, waitUntil, ...what(request) };
           const source = await prepared();
           const begun = await startWithoutStream(source, req);
           if (begun?.status === 202) return Response.json(begun.run, { status: 202 });

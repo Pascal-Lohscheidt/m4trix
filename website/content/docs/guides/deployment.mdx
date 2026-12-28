@@ -44,12 +44,14 @@ Without it, a run that is cut off never gets an end: the page says each time it 
 
 [`chatEndpoint`](../api-reference/chat.md#chatendpoint) keeps one app for all requests. A run goes on when its page is gone for a moment, and a later request finds it again: after a lost connection, after a reload, for the stop button. So the process has to go on between requests. That is what a container, a virtual machine, `next start` or any other server of your own does.
 
-A serverless platform may freeze a function once it has nothing to answer, and may send the next request to another one. What happens there:
+A serverless platform may freeze a function once it has answered, and may send the next request to another one. Tell it what is still going on, with `waitUntil`. In Next.js that is `after`:
 
-- **An answer streams as usual,** as long as the page stays connected, and up to the time limit of the platform.
-- **When the page is left in the middle,** the function may be frozen, and the run with it. It goes on when the function is used again, or never.
+<Snippet file="guides/deployment/serverless.ts" region="route" title="app/api/chat/route.ts" />
+
+- **An answer streams as usual,** up to the time limit of the platform. Keep `maxDuration` below it.
+- **When the page is left in the middle,** the answer is finished and stored. The page has it when it is opened again. Without `waitUntil`, the function may be frozen, and the run with it.
 - **After a reload in the middle, and for the stop button,** the request has to reach the same function. When it reaches another one, `createChat` says that it did not work. The user can write again.
-- **Set a `store`,** or the next function does not know the chat. Keep `maxDuration` below the limit of the platform.
+- **Set a `store`,** or the next function does not know the chat.
 
 If your chat cannot live with that, run it on a server of its own. On Cloudflare, a [Durable Object](#cloudflare-workers) does the same.
 
@@ -99,13 +101,14 @@ A run that sleeps and goes on after a restart does not exist.
 
 - **Use `network.expose`,** not `network.start`. Agents then start with the request and end with it. `chatEndpoint` needs an app that goes on: see [Hosts for a chat](#hosts-for-a-chat), and for Cloudflare [below](#cloudflare-workers).
 - **Set a `store`.** The next request may reach another process.
+- **Set `waitUntil`,** so that the function goes on after its response: `FetchEndpoint.from(api, { waitUntil })`. When a client has left, its run is cancelled after the [`reconnectWindow`](../api-reference/io-adapters.md#resuming-a-stream-last-event-id), and that is stored and traced. `waitUntil` comes from `@vercel/functions` or `cloudflare:workers`. In Next.js, use [`after`](#hosts-for-a-chat).
 - **Keep `maxDuration` below the limit of your platform.** Otherwise the platform cuts the response off, and the client gets no event that says why.
 - **A reconnect** gets the rest of a run live only when it reaches the same process.
 - **A stream of a [whole conversation](streaming.md#one-stream-for-a-whole-chat)** shows live only what happens in the same process. Run it on a server of your own.
 
 ### Cloudflare Workers
 
-Cloudflare ties all work to the request that began it. So a Worker alone can stream a run to the client that started it, with `network.expose`, and no more than that. When this client leaves, the run stops in the middle, and nothing says so in its history. No other request can follow the run or stop it.
+Cloudflare ties all work to the request that began it. So a Worker alone can stream a run to the client that started it, with `network.expose`, and no more than that. No other request can follow the run or stop it. Set `waitUntil` of the endpoint, and `reconnectWindow: 0`: when the client leaves, the run is cancelled and its history says so. Otherwise it stops in the middle, and nothing is stored of that.
 
 For a chat, and for all that people come back to, use a [Durable Object](https://developers.cloudflare.com/durable-objects/). All requests of one chat go to the same object, which goes on between them:
 

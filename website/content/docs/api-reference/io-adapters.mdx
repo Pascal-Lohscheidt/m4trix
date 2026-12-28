@@ -78,6 +78,7 @@ To let only some send an event, ask for it with the second argument:
 | `requestToRunId` | a new id | The id of the run, when the client chooses it. Every request needs its own: with one that a run has or had, it gets a 409 |
 | `heartbeat` | `'8 seconds'` | How often a `: ping` is sent, so that proxies keep a silent stream open, and Bun, which waits for 10 seconds. `Infinity` turns it off |
 | `logger` | that of the network | Where a stream that breaks is logged |
+| `waitUntil(work)` | | For a [host that may stop a function](../guides/deployment.md#hosts-for-a-chat) once it has answered. `work` is a promise for what goes on after that: the run without its client, until its end is stored and traced. It never rejects |
 
 `api` can also be a function that returns the handle, or a promise of it, for example `async () => (await startApp()).expose(…)`. It is called for the first request, and what it returns is kept. When it fails, that request fails, and the next one tries again.
 
@@ -355,7 +356,7 @@ For a server that has neither `Request` handlers nor Express, read the stream yo
 - **Read it inside the function you pass.** When that returns, nobody reads the run any more, and the `reconnectWindow` begins.
 - **`events.runId`** is the run it is about. With `children: true` the stream has the ends of other runs in it too.
 - **`events.isEmpty`** is `true` when [`onRequest`](#onrequest) began no run. Answer with a 204.
-- **`{ request }` is a `Request`.** Instead of one you can pass `{ req }` as Express has it. `contextId`, `runId` and `lastEventId` can be given too.
+- **`{ request }` is a `Request`.** Instead of one you can pass `{ req }` as Express has it. `contextId`, `runId`, `lastEventId` and `waitUntil` can be given too.
 - **`api.createConversationStream`** is the same for a [conversation](#conversationhandler), the `contextId` of the request. It can also reject with a `PositionNotFoundError` or an `ExposeConversationNotFoundError`. When reading fails later, close the response without an event: the client comes back.
 - **`api.startRun({ request })`** begins a run [without a stream](#start-without-a-stream). It resolves with what goes into the 202, or with `undefined` for a 204.
 - **The stream ends when the client is gone,** which the `signal` of the `Request` says. If your server tells you in another way, pass a `signal` of your own: `{ request, signal }`.

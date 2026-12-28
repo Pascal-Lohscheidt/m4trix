@@ -530,7 +530,7 @@ export function createInteractiveStream<
 
     // An app has its own.
     const runnable = tracingLayer && !app ? Effect.provide(program, tracingLayer) : program;
-    return runRequest(runnable);
+    return runRequest(req, runnable);
   };
 
   const createStream = (
@@ -645,12 +645,23 @@ export function createInteractiveStream<
       });
       return yield* runOwn(() => consumer(stream));
     });
-    return runRequest(program);
+    return runRequest(req, program);
   };
 
   /** Runs what answers a request; rejects with why it was refused, as the typed error it is. */
-  const runRequest = async (program: Effect.Effect<unknown, unknown, Scope.Scope>) => {
+  const runRequest = async (
+    { waitUntil }: ExposeRequest,
+    program: Effect.Effect<unknown, unknown, Scope.Scope>,
+  ) => {
+    let finish = (): void => {};
+    // Before anything begins: what it throws refuses the request.
+    waitUntil?.(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
     const exit = await Effect.runPromiseExit(Effect.scoped(program));
+    finish();
     if (Exit.isSuccess(exit)) return exit.value;
     throw requestErrorIn(exit.cause);
   };
