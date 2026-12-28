@@ -4,14 +4,8 @@
  * itself (nothing the network started keeps it alive), and it stays up while a run is open. Each
  * script is bundled from the sources and runs in a Node process of its own.
  */
-import { type ChildProcess, spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
 import { afterEach, describe, expect, test } from 'vitest';
-
-const SRC = dirname(fileURLToPath(import.meta.url));
+import { killScripts, startScript } from './script.spec-helper.js';
 
 /** `asked` with 1 is answered; with 0 the agent waits until its run ends. */
 const NETWORK = `
@@ -49,11 +43,7 @@ const NETWORK = `
   };
 `;
 
-const children: ChildProcess[] = [];
-
-afterEach(() => {
-  for (const child of children.splice(0)) child.kill('SIGKILL');
-});
+afterEach(killScripts);
 
 /** The example at the top of the docs, as readers copy it (see `quick-start.spec.ts`). */
 const QUICK_START = `
@@ -78,45 +68,12 @@ const { text } = await app.run(Question.make({ text: 'Hi' }), { until: Answer })
 await app.stop();
 `;
 
-/** Starts `script`, a module of its own, in its own Node process. */
-async function start(script: string) {
-  const bundle = await build({
-    stdin: {
-      contents: script,
-      loader: 'ts',
-      resolveDir: SRC,
-    },
-    alias: { '@m4trix/core': join(SRC, 'index.ts') },
-    bundle: true,
-    write: false,
-    platform: 'node',
-    format: 'esm',
-    logLevel: 'silent',
-  });
-  const child = spawn(process.execPath, ['--input-type=module', '-']);
-  children.push(child);
-  let output = '';
-  child.stdout.on('data', (chunk) => {
-    output += chunk;
-  });
-  child.stderr.on('data', (chunk) => {
-    output += chunk;
-  });
-  child.stdin.end(bundle.outputFiles[0]?.text);
-  return {
-    child,
-    output: () => output,
-    /** The exit code, once the process has ended by itself. */
-    exited: once(child, 'exit').then(([code]) => code as number | null),
-  };
-}
-
-/** `start`, for a script that uses the network above. */
-const startWithNetwork = (script: string) => start(`${NETWORK}\n${script}`);
+/** `startScript`, for a script that uses the network above. */
+const startWithNetwork = (script: string) => startScript(`${NETWORK}\n${script}`);
 
 describe('the process of a network', () => {
   test('the first example of the docs runs as a script, and exits', async () => {
-    const { exited, output } = await start(`${QUICK_START}\nconsole.log(text);`);
+    const { exited, output } = await startScript(`${QUICK_START}\nconsole.log(text);`);
 
     expect(await exited).toBe(0);
     expect(output()).toBe('You asked: Hi\n');
