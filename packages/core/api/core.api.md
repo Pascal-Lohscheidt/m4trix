@@ -765,6 +765,7 @@ export const ChildRunEnded: AgentNetworkEventDef<"m4trix:child.ended", S.Struct<
             readonly depth: S.optional<S.Number>;
             readonly principalId: S.optional<S.String>;
             readonly agent: S.optional<S.String>;
+            readonly toolCallId: S.optional<S.String>;
             readonly parentRunId: S.optional<S.String>;
         }>;
         readonly payload: S.optional<S.Unknown>;
@@ -1227,6 +1228,7 @@ export const EventMetaSchema: S.Struct<{
     readonly depth: S.optional<S.Number>;
     readonly principalId: S.optional<S.String>;
     readonly agent: S.optional<S.String>;
+    readonly toolCallId: S.optional<S.String>;
     readonly parentRunId: S.optional<S.String>;
 }>;
 
@@ -2050,6 +2052,7 @@ export type NetworkStartOptions<TDeps extends LayerDef$1 = never> = ([TDeps] ext
     layers: LayerInstancesFromDeps<TDeps>;
 }) & {
     capacity?: number;
+    recovery?: false | RecoveryOptions;
 } & RunTimeouts & RunLimitOptions;
 
 // @public
@@ -2351,6 +2354,13 @@ export const ReasoningDelta: AgentNetworkEventDef<"chat.reasoning-delta", S.Stru
     readonly text: S.String;
 }>>;
 
+// @public
+export type RecoveryOptions = {
+    readonly principal?: (id: string) => Principal | undefined | Promise<Principal | undefined>;
+    readonly poll?: Duration.Input;
+    readonly maxAttempts?: number;
+};
+
 // @public (undocumented)
 export function registerCustomProxy<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TOptions extends {
     channel?: ChannelName | string;
@@ -2398,7 +2408,7 @@ export type RetryOptions = {
 
 // @public
 export class RunAbandonedError extends Error {
-    constructor();
+    constructor(reason?: string);
     // (undocumented)
     readonly _tag = "RunAbandonedError";
 }
@@ -2567,7 +2577,7 @@ export interface RunLedger {
 }
 
 // @public
-export type RunLifecycleEnvelope = RunEndEnvelope | RunQueuedEnvelope | AgentErrorEnvelope | ChildStartedEnvelope | ChildEndedEnvelope;
+export type RunLifecycleEnvelope = RunEndEnvelope | RunQueuedEnvelope | AgentErrorEnvelope | RunRecoveredEnvelope | ChildStartedEnvelope | ChildEndedEnvelope;
 
 // @public
 export const RunLifecycleEvent: {
@@ -2578,6 +2588,7 @@ export const RunLifecycleEvent: {
     readonly agentError: "m4trix:agent.error";
     readonly childStarted: "m4trix:child.started";
     readonly childEnded: "m4trix:child.ended";
+    readonly recovered: "m4trix:run.recovered";
 };
 
 // @public (undocumented)
@@ -2686,6 +2697,18 @@ export type RunRecord = RunRef & {
     readonly idempotencyKey?: string;
     readonly data: unknown;
     readonly result?: unknown;
+};
+
+// @public (undocumented)
+export type RunRecoveredEnvelope = {
+    name: typeof RunLifecycleEvent.recovered;
+    meta: EventMeta;
+    payload: RunRecoveredPayload;
+};
+
+// @public
+export type RunRecoveredPayload = {
+    attempt: number;
 };
 
 // @public

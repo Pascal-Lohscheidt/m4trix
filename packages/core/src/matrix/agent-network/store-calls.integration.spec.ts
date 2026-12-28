@@ -58,7 +58,7 @@ async function callsOfOneRun(
     },
     { store, name: 'counted' },
   );
-  const app = await network.start();
+  const app = await network.start({ recovery: false });
   const run = await app.start(Go.make({}), { contextId });
   expect((await run.outcome()).status).toBe('completed');
   await app.stop();
@@ -134,7 +134,7 @@ async function callsOfThreeAgents(inner: AgentNetworkStore): Promise<string[]> {
     },
     { store, name: 'counted' },
   );
-  const app = await network.start();
+  const app = await network.start({ recovery: false });
   const run = await app.start(Go.make({}), { contextId: unique('chat') });
   expect((await run.outcome()).status).toBe('completed');
   await app.stop();
@@ -164,7 +164,7 @@ test('a run that waits for another one of its process asks the store only when i
     },
     { store, name: 'counted' },
   );
-  const app = await network.start();
+  const app = await network.start({ recovery: false });
   const contextId = unique('chat');
   const runs = [
     await app.start(Go.make({}), { contextId }),
@@ -188,7 +188,7 @@ test.each([
 ])('a message that steers %s', async (_, options, calls) => {
   const counting = counted(createInMemoryNetworkStore({ durable: true }));
   const talk = createTalk({ setup: { store: counting.store, name: 'counted' } });
-  const app = await talk.network.start();
+  const app = await talk.network.start({ recovery: false });
   const contextId = unique('chat');
   const run = await app.start(say('1'), { contextId });
   await vi.waitFor(() => expect(talk.heard).toEqual(['1']));
@@ -205,18 +205,23 @@ test.each([
 
 test('who tells of the end of a detached run looks first whether its conversation is still there', async () => {
   const { store, calls } = counted(createInMemoryNetworkStore({ durable: true }));
-  const shop = await createWorkshop({ setup: { store, name: 'counted' } });
+  const shop = await createWorkshop({
+    setup: { store, name: 'counted' },
+    start: { recovery: false },
+  });
   const run = await shop.app.start(order('a'), { contextId: 'c' });
   await run.outcome();
   const child = await shop.buildOf('a');
   calls.length = 0;
   shop.doors.open('a');
   await child.outcome();
-  await vi.waitFor(() => expect(calls.filter((name) => name === 'runs.close')).toHaveLength(2));
+  await vi.waitFor(() => expect(calls.filter((name) => name === 'runs.close')).toHaveLength(3));
   await shop.app.stop();
+  // What says that its end is to be told is there before that is stored, until it is told.
   const [built, told] = [
-    ['append', 'runs.close'],
-    ['runs.open', 'append', 'runs.close'],
+    ['append', 'runs.open', 'runs.close'],
+    // With the first one of its run the report is told.
+    ['runs.open', 'runs.close', 'append', 'runs.close'],
   ];
   expect(calls).toEqual([...built, 'runs.get', ...told]);
 });

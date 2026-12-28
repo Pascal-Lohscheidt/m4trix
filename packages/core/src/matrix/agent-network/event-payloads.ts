@@ -69,11 +69,18 @@ export type EventPayloads = {
   ) => Result.Result<StoredEvent, NotJsonCompatibleError>;
   /** See `wireEnvelope`. */
   readonly wire: (envelope: Envelope) => Envelope;
+  /** Whether there is a schema for the event `name`. */
+  readonly isKnown: (name: string) => boolean;
   /**
    * The payload of a stored event as agents get it: decoded with the event's schema, or with that of
    * `def` when the network knows none. The failure says why it does not decode.
    */
   readonly readStored: (event: Envelope, def?: EventDef) => Result.Result<unknown, string>;
+  /**
+   * Where in its payload the stored event is not what its schema says, for a message that everybody
+   * may see: `" (at items[0].price)"`, without what is there. Empty when nothing says so.
+   */
+  readonly whereUnreadable: (event: Envelope) => string;
 };
 
 /** An event from outside as it is published, or why it is refused (see `acceptPublish`). */
@@ -206,6 +213,18 @@ export function createEventPayloads(
       // A transient event may hold a secret (S.Redacted): it is sent as "<redacted>".
       const payload = wirePayloadOf(schema, envelope.payload);
       return payload === envelope.payload ? envelope : { ...envelope, payload };
+    },
+
+    isKnown: (name) => schemaOf(name) !== undefined,
+
+    whereUnreadable: ({ name, payload }) => {
+      const schema = schemaOf(name);
+      const read =
+        schema &&
+        readNested(() => Result.mapError(decodeJson(schema, payload), toValidationIssues));
+      if (!read || Result.isSuccess(read)) return '';
+      const [path = ''] = read.failure.map((issue) => issue.path);
+      return path === '' ? '' : ` (at ${path})`;
     },
 
     readStored: ({ name, payload }, def) => {

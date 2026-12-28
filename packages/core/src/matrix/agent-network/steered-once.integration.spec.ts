@@ -36,7 +36,7 @@ const Ping = AgentNetworkEvent.of('ping', S.Struct({}), { transient: true });
 
 async function startTalk({ store }: Shared, options?: Pick<TalkOptions, 'agents'>) {
   const talk = createTalk({ ...options, setup: { store, name: 'support' } });
-  const app = await talk.network.start();
+  const app = await talk.network.start({ recovery: false });
   stopAfterwards(app);
   return { ...talk, app };
 }

@@ -43,7 +43,12 @@ const lookUp = Tool.of({ name: 'look_up', description: 'Looks up' })
 /** A process with the whole chat: a support agent that hands out `research`, which works on its own. */
 async function open(
   store: AgentNetworkStore,
-  { says: script, digs, ...hooks }: { says: Script; digs: Script } & LoopAgentHooks,
+  {
+    says: script,
+    digs,
+    recovery,
+    ...hooks
+  }: { says: Script; digs: Script; recovery?: false } & LoopAgentHooks,
 ) {
   const model = strictModel(script);
   const research = subAgentTool('research', {
@@ -54,7 +59,9 @@ async function open(
   });
   const support = LoopAgent.of('support', { model, retry: false, tools: [research], ...hooks });
   const logger = { warn: vi.fn(), error: vi.fn() };
-  const app = await LoopAgent.network(support, { store, name: 'support', logger }).start();
+  const app = await LoopAgent.network(support, { store, name: 'support', logger }).start({
+    recovery,
+  });
   stopAfterwards(app);
   return {
     app,
@@ -196,7 +203,7 @@ describe('a task that is over, which its own process did not get to tell of', ()
   });
 });
 
-test('a task that was at work when its process was gone has failed, and the chat says so', async () => {
+test('a task that was at work when its process was gone has failed where nobody carries runs on, and the chat says so', async () => {
   const shared = sharedStore();
   const { store, cut } = breakableConnection(shared.store);
   const steps: ScriptedTurn[] = [
@@ -205,7 +212,9 @@ test('a task that was at work when its process was gone has failed, and the chat
   ];
   const isAtWork = gate();
   const says = begins('Whales?');
+  const recovery = false;
   const its = await open(store, {
+    recovery,
     // The turn goes on as well.
     says: (request) => {
       const turn = says(request);
@@ -216,7 +225,7 @@ test('a task that was at work when its process was gone has failed, and the chat
       return steps.shift() as ScriptedTurn;
     },
   });
-  const other = await open(shared.store, { says: notes, digs: never });
+  const other = await open(shared.store, { says: notes, digs: never, recovery });
   await its.send('What about whales?');
   await soon(isAtWork.opened);
   expect(await other.call()).toMatchObject({ background: 'running' });

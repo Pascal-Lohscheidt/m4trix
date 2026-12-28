@@ -26,6 +26,8 @@ export type HandledNote = {
   readonly usage?: RunUsage;
   /** It failed, and the run went on: with an `m4trix:agent.error`, which comes after this. */
   readonly error?: { readonly name: string; readonly message: string };
+  /** The correlation of the `ask` that was told of the failure. */
+  readonly ask?: string;
   /** The ids of the events that it took from its inbox meanwhile: it is done with those as well. */
   readonly took?: readonly string[];
 };
@@ -34,19 +36,51 @@ export type HandledNote = {
 export type Handling = { readonly agentId: string; readonly trigger: Envelope };
 
 /** The id of a note says what it is about: whoever reads all of a run finds its way by them. */
+const HANDLED = 'handled';
 const handledId = ({ agentId, trigger }: Handling): string =>
-  JSON.stringify(['handled', agentId, trigger.meta.eventId]);
+  JSON.stringify([HANDLED, agentId, trigger.meta.eventId]);
+
+/** What an earlier process has noted of a run. */
+export type EarlierNotes = {
+  readonly handled: ReadonlyArray<
+    HandledNote & { readonly agentId: string; readonly eventId: string }
+  >;
+};
+
+/** Reads the notes of a run. Of those that another version wrote, it leaves out what it does not know. */
+export function readNotes(
+  notes: ReadonlyArray<{ readonly id: string; readonly value: unknown }>,
+): EarlierNotes {
+  const handled: Array<EarlierNotes['handled'][number]> = [];
+  for (const { id, value } of notes) {
+    const [kind, agentId, eventId] = partsOf(id);
+    if (kind === HANDLED && agentId !== undefined && eventId !== undefined) {
+      handled.push({ ...(value as HandledNote), agentId, eventId });
+    }
+  }
+  return { handled };
+}
+
+const partsOf = (id: string): readonly string[] => {
+  try {
+    const parts: unknown = JSON.parse(id);
+    return Array.isArray(parts) ? parts : [];
+  } catch {
+    return [];
+  }
+};
 
 /** What is known of an invocation once it is over. */
 export type Handled = {
   readonly usage?: RunUsage | undefined;
   readonly took: readonly string[];
-  /** What it threw. */
-  readonly failure?: { readonly error: unknown };
+  /** What it threw, and the `ask` that is told of it. */
+  readonly failure?: { readonly error: unknown; readonly ask: string | undefined };
 };
 
 const handledNote = ({ usage, took, failure }: Handled): HandledNote => ({
   ...(failure && { error: serializeError(failure.error) }),
+  ...(failure?.ask !== undefined && { ask: failure.ask }),
   ...(usage && { usage: snapshotUsage(usage) }),
   ...(took.length > 0 && { took }),
 });

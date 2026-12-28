@@ -11,7 +11,7 @@ import { FAKED, letTimePass } from './fake-clock.spec-helper.js';
 import { type Finish, withLastWords } from './last-words.spec-helper.js';
 import { inspectEventPlane } from './plane-internals.js';
 import { type Random, randomFrom } from './random.spec-helper.js';
-import { type RunData, startIdOf, takerIdOf } from './run-data.js';
+import { type RunData, reportIn, startIdOf, takerIdOf } from './run-data.js';
 import { ConversationBusyError } from './run-errors.js';
 import { isRunEndEnvelope, type RunOutcome } from './run-lifecycle.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
@@ -118,7 +118,8 @@ function createTruth() {
   const refusals = { count: 0 };
   const open: RunLedger['open'] = async (run) => {
     const answer = await inner.runs.open(run);
-    if (answer.status !== 'opened') return answer;
+    // What says that the end of a run is to be told is no run.
+    if (answer.status !== 'opened' || reportIn(answer.run.data)) return answer;
     // Asked again, the store may say that another run has taken the event before.
     const by = takerIdOf(answer.run.data);
     if (by === undefined) opened.set(run.runId, run);
@@ -264,7 +265,7 @@ async function startProcess(truth: Truth, random: Random, options: { failures: n
       },
     },
   );
-  const app = await network.start();
+  const app = await network.start({ recovery: false });
   const api = network.expose(registerSSEStream({ triggerEvents: [Work], reconnectWindow: 50 }));
   const counts = () => ({ lost, untold });
   return { ...line, storeTimeout, network, app, api, said, got, ended, refused, counts };

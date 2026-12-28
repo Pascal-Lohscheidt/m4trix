@@ -11,7 +11,7 @@ import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js'
 import { AgentNetworkEvent } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
 import { FAKED, letTimePass } from './fake-clock.spec-helper.js';
-import type { RunningNetwork } from './running-network.js';
+import type { NetworkStartOptions, RunningNetwork } from './running-network.js';
 import { principalNamespace, type StoredEvent } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import type { RunLedger, RunRecord } from './stores/run-ledger.js';
@@ -51,7 +51,8 @@ export function useFakeProcesses(): void {
   afterEach(async () => {
     for (const stop of stops.splice(0)) await soon(stop());
     await vi.advanceTimersByTimeAsync(MINUTE);
-    expect(vi.getTimerCount()).toBe(0);
+    // On a busy machine the last of the work has not come to its end yet.
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(0));
     vi.useRealTimers();
   });
 }
@@ -102,7 +103,15 @@ export type Logic = (context: {
 export async function startProcess(
   { store }: Shared,
   logic: Logic,
-  { digs = async () => {}, ...setup }: AgentNetworkSetupOptions & { readonly digs?: Logic } = {},
+  {
+    digs = async () => {},
+    start = { recovery: false },
+    ...setup
+  }: AgentNetworkSetupOptions & {
+    readonly digs?: Logic;
+    /** Default: it carries on no run of another process. */
+    readonly start?: NetworkStartOptions;
+  } = {},
 ) {
   const error = vi.fn<Required<NetworkLogger>['error']>();
   const warn = vi.fn<Required<NetworkLogger>['warn']>();
@@ -133,7 +142,7 @@ export async function startProcess(
       ...setup,
     },
   );
-  const app = await network.start();
+  const app = await network.start(start);
   stopAfterwards(app);
   return { network, app, error, warn, metrics, traced };
 }

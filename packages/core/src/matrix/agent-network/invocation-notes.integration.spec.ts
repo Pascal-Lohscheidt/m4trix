@@ -230,7 +230,7 @@ describe('the note of an invocation', () => {
   });
 
   test('says so too when it has failed for an ask', async () => {
-    const { app, notes, written } = await startWith([
+    const { app, notes, written, stored } = await startWith([
       Agent.of('asker')
         .listensTo([Go])
         .emits([Question, Done])
@@ -247,12 +247,17 @@ describe('the note of an invocation', () => {
         })
         .produce({}),
     ]);
-    await (await app.start(Go.make({}))).outcome();
+    const run = await app.start(Go.make({}));
+    await run.outcome();
 
+    const events = await stored(run.contextId);
+    const ask = events[1]?.meta.correlationId;
+    expect(ask).toEqual(expect.any(String));
     expect(notes()[0]).toEqual({
-      id: ['handled', 'expert', expect.any(String)],
-      value: { error: { name: 'Error', message: 'no idea' } },
+      id: ['handled', 'expert', events[1]?.meta.eventId],
+      value: { error: { name: 'Error', message: 'no idea' }, ask },
     });
+    expect(events[2]).toMatchObject({ name: 'm4trix:agent.error', meta: { correlationId: ask } });
     expect(written().slice(0, 5)).toEqual(['go', 'question', 'note', 'm4trix:agent.error', 'done']);
   });
 

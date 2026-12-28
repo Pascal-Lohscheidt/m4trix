@@ -71,7 +71,7 @@ import {
   type TrackedRun,
 } from './plane-internals.js';
 import { type AskTimeoutError, awaitReplyWithin } from './replies.js';
-import { type RunData, runDataOf } from './run-data.js';
+import { outcomeOf, type RunData, runDataOf } from './run-data.js';
 import {
   ConversationBusyError,
   ConversationDeletedError,
@@ -83,7 +83,6 @@ import {
 } from './run-errors.js';
 import {
   type AgentErrorEnvelope,
-  abandonedOutcome,
   agentFailureOutcome,
   isReservedEventName,
   isRunEndEnvelope,
@@ -1551,12 +1550,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     /** What it does when one of its runs finds one whose process is gone. */
     const foundBy: FoundBy = {
       stayFor: (work) => starter?.stayFor(work),
-      onEnded: (record) => {
-        if (starter && !shutDown) return starter.onEnded(record);
-        const { key, runId, data } = record;
-        const { origin } = data as RunData;
-        if (!origin) return;
-        warnOfUntold(logger, { runId, contextId: key.contextId }, abandonedOutcome(), origin);
+      tellEnd: (owed) => {
+        if (starter && !shutDown) return starter.tellEnd(owed);
+        const { run, result, data } = owed;
+        const isLeft = internals.reports.leave(run.runId);
+        if (data.origin && !isLeft) warnOfUntold(logger, run, outcomeOf(result), data.origin);
       },
     };
     const elsewhereOf: PlaneInternals['elsewhere'] = (run) =>
@@ -1580,6 +1578,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         },
         isDuplicate: () => run.earlier !== undefined,
         accepted: run.start ? Deferred.await(run.start.accepted) : Effect.void,
+        awaitStored: run.start ? Deferred.await(run.start.isStored) : Effect.void,
         steerer: run.steerer,
         askers: run.askers,
         neverBegan: () => run.neverBegan,
@@ -1647,15 +1646,16 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       trigger: Envelope,
       agentId: string,
       error: unknown,
-      noted?: Effect.Effect<void>,
+      note?: (ask: string | undefined) => Effect.Effect<void>,
     ): Effect.Effect<void> =>
       Effect.suspend(() => {
         const meta = { runId: trigger.meta.runId, contextId: trigger.meta.contextId };
         const run = runs.record(meta.runId);
         if (run.outcome) return Effect.void;
         // Whoever carries the run on has to know of it before anybody here goes on with that.
-        if (noted && (agentErrorPolicy === 'continue' || askBehind(run.asks, trigger))) {
-          return Effect.andThen(noted, reportAgentError(trigger, agentId, error));
+        const ask = askBehind(run.asks, trigger);
+        if (note && (agentErrorPolicy === 'continue' || ask)) {
+          return Effect.andThen(note(ask?.id), reportAgentError(trigger, agentId, error));
         }
         // First of all, so that a slow stream does not hold up who asked.
         const asker = failAsk(run.asks, trigger, agentId, error);
@@ -1664,7 +1664,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           if (asker !== 'told') logFailure(logger, meta, failure, { andRun: 'goes on' });
           const envelope: AgentErrorEnvelope = {
             name: RunLifecycleEvent.agentError,
-            meta: { ...ownedMeta(meta), causationId: trigger.meta.eventId },
+            meta: {
+              ...ownedMeta(meta),
+              causationId: trigger.meta.eventId,
+              ...(ask && { correlationId: ask.id }),
+            },
             payload: { agentId, trigger: trigger.name, error: serializeError(error) },
           };
           return publishToChannelsWith(allChannels, envelope, { waitForRoom: true }).pipe(
@@ -1772,6 +1776,34 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         );
       },
       isApp: options.isApp ?? false,
+      agentOf: (wanted) => [...agents].find(({ agentId }) => agentId === wanted),
+      listenersOf: ({ name, channels: targets = [] }) =>
+        [...agents]
+          .filter((agent) => {
+            const isOnOne = targets.some((it) => agent.subscribedTo.has(it as ChannelName));
+            return isOnOne && hears(agent, name);
+          })
+          .map(({ agentId }) => agentId),
+      deliverAgain: (envelope, targets = [], isFor) => {
+        for (const agent of agents) if (!isFor(agent.agentId)) agent.delivered.add(envelope);
+        return deliverToAgents(targets as readonly ChannelName[], envelope, false);
+      },
+      isUpToDate: (run) => {
+        if (run.start) hasDelivered(run, run.start);
+      },
+      isEnding: (envelope) => isTerminal(envelope) || isAwaited(envelope),
+      budgetSpent: exceededBudget,
+      runOf: ({ runId, contextId }) => ({
+        meta: { runId, contextId },
+        run: runs.record(runId),
+      }),
+      forgetLost: (runId) => {
+        const run = runs.find(runId);
+        if (!run) return true;
+        if (!run.isLost || !runs.isRemembered(runId)) return false;
+        runs.forget(runId);
+        return true;
+      },
       hasAgent: (wanted) => [...agents].some(({ agent }) => agent === wanted),
       tasksOf: (wanted, event) =>
         [...agents]
@@ -1781,6 +1813,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           .map(({ tasks }) => tasks),
       failOnLimit,
       reportAgentError,
+      get reports() {
+        return network.getRunPlaces(store).reports;
+      },
       notes: createRunNotes({
         ledger: store.runs,
         attempts: STORE_WRITE_ATTEMPTS,
@@ -1822,7 +1857,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         else queueMicrotask(check);
         return usage;
       },
-      claimRun: ({ meta, principal, limits, timeouts, until, begun, ...claim }) => {
+      claimRun: ({ meta, principal, limits, timeouts, until, begun, resumed, ...claim }) => {
         const run = runs.record(meta.runId);
         run.begunAs = begun;
         run.parent = begun?.parent;
@@ -1841,6 +1876,16 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         run.start = start;
         run.isForReports = isReport(event);
         run.until = until;
+        if (resumed) {
+          const { work, usage, begunRuns } = resumed;
+          run.startedAt = work.log[0]?.meta.ts;
+          run.durableEvents = work.durableEvents;
+          run.usage = usage && snapshotUsage(usage);
+          run.ownUsage = work.usage && snapshotUsage(work.usage);
+          run.begunRuns = begunRuns;
+          Deferred.doneUnsafe(start.accepted, Exit.void);
+          Deferred.doneUnsafe(start.isStored, Exit.void);
+        }
         if (claim.policy === 'steer') {
           const here = ownedMeta(meta);
           /** Why it can neither steer nor begin a run any more. */
@@ -1882,15 +1927,20 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           meta,
           principalId: principal?.id,
           event,
-          data: runDataOf({
-            event,
-            principalId: principal?.id,
-            until,
-            limits: run.limits,
-            timeouts,
-            begunBy: begun?.trace.parent,
-            origin: begun?.origin,
-          }),
+          data:
+            (resumed?.record.data as RunData | undefined) ??
+            runDataOf({
+              event,
+              principalId: principal?.id,
+              until,
+              limits: run.limits,
+              timeouts,
+              begun,
+            }),
+          held: resumed?.record,
+          owesReport:
+            begun?.origin !== undefined &&
+            internals.isListenedTo(RunLifecycleEvent.childEnded, begun.origin.tasks),
           ownership: options.ownership,
           plane: foundBy,
           policy: claim.policy,
@@ -2101,5 +2151,6 @@ export const startAgents = (
     yield* Effect.addFinalizer(() => Effect.sync(() => internals.beginRunsWith(undefined)));
     // Stopping the agents drops the runs' outboxes: emits still queued will not be stored.
     yield* Effect.addFinalizer(() => Effect.sync(internals.releaseRuns));
+    for (const owed of internals.reports.pickUp()) starter.tellEnd(owed);
     return starter;
   });

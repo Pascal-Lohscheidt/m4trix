@@ -36,7 +36,7 @@ async function startProcess(
   options: ProcessOptions,
 ): Promise<{ readonly app: RunningNetwork; readonly talk: Talk }> {
   const talk = createTalk({ setup: options });
-  const app = await talk.network.start();
+  const app = await talk.network.start({ recovery: false });
   stops.push(() => app.stop());
   return { app, talk };
 }
@@ -100,7 +100,7 @@ describe('the name of a network', () => {
       },
       { store, name: 'support', logger: { warn, error: vi.fn() } },
     );
-    const other = await network.start();
+    const other = await network.start({ recovery: false });
     stops.push(() => other.stop());
 
     const run = await other.start(Other.make({ count: 1 }), { contextId, idempotencyKey: 'k' });
@@ -197,7 +197,7 @@ describe('a run in another process', () => {
           }),
       ],
     });
-    const app = await network.start();
+    const app = await network.start({ recovery: false });
     stops.push(() => app.stop());
 
     const parent = await app.start(Ask.make({}), { contextId });
@@ -242,7 +242,7 @@ describe('a run in another process', () => {
       },
       { store, name: 'support' },
     );
-    const app = await network.start();
+    const app = await network.start({ recovery: false });
     stops.push(() => app.stop());
     const run = await app.start(Nudge.make({}), { contextId });
 

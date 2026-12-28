@@ -211,6 +211,8 @@ export function handleEntry(
   const isNoted = !entry.transient && internals.notes.areKept(run);
   const handling = { agentId, trigger: envelope };
   const took: string[] = [];
+  /** What waits until the store has the runs that it has begun: before that nobody else finds them. */
+  const opening: Array<Effect.Effect<void>> = [];
   let usage: RunUsage | undefined;
   /** How often each tool was called without an id. */
   const unnamedCalls = new Map<string, number>();
@@ -368,6 +370,9 @@ export function handleEntry(
           place,
           invocation,
           openCalls,
+          onBegun: ({ run }) => {
+            if (isNoted) opening.push(run.awaitStored);
+          },
         }),
         layers,
         history,
@@ -457,7 +462,16 @@ export function handleEntry(
         );
         // Behind what it emitted: once that is stored, and not when it has ended the run.
         if (isNoted) {
-          enqueue(Effect.sync(() => internals.notes.handledSoon(run, handling, { usage, took })));
+          const note = Effect.sync(() =>
+            internals.notes.handledSoon(run, handling, { usage, took }),
+          );
+          enqueue(
+            Effect.sync(() => {
+              if (opening.length === 0) Effect.runSync(note);
+              // One may wait in line for its conversation, and holds up nothing else here.
+              else Effect.runFork(Effect.andThen(Effect.all(opening, { discard: true }), note));
+            }),
+          );
         }
         return;
       case 'threw':
@@ -468,17 +482,9 @@ export function handleEntry(
           result.error,
           Effect.suspend(() => {
             const { error } = result;
-            const noted = internals.notes.handled(run, handling, {
-              usage,
-              took,
-              failure: { error },
-            });
-            return internals.reportAgentError(
-              envelope,
-              agentId,
-              error,
-              isNoted ? noted : undefined,
-            );
+            const note = (ask: string | undefined): Effect.Effect<void> =>
+              internals.notes.handled(run, handling, { usage, took, failure: { error, ask } });
+            return internals.reportAgentError(envelope, agentId, error, isNoted ? note : undefined);
           }),
         );
         return;

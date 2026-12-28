@@ -1,0 +1,150 @@
+import { Schema as S } from 'effect';
+import { describe, expect, it, vi } from 'vitest';
+import { Agent } from '../agent.js';
+import { AgentNetworkEvent } from './agent-network-event.js';
+import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
+import { deployment, SECOND, untilOver } from './recovery.spec-helper.js';
+
+/** Another process carries on the runs of one that is gone (`network.start({ recovery })`). */
+
+useFakeProcesses();
+
+const Go = AgentNetworkEvent.of('go', S.Struct({}));
+const Draft = AgentNetworkEvent.of('draft', S.Struct({ by: S.String }));
+const Done = AgentNetworkEvent.of('done', S.Struct({ by: S.String }));
+const Tick = AgentNetworkEvent.of('tick', S.Struct({}), { transient: true });
+
+type Work = (step: string) => Promise<void> | void;
+
+/** Three agents that hand on work: `go` to the writer, `draft` to the editor and to the clerk. */
+const chain = (name: string, work: Work) => [
+  Agent.of('writer')
+    .listensTo([Go])
+    .emits([Draft])
+    .logic(async ({ emit }) => {
+      await work('writer');
+      emit(Draft.make({ by: name }));
+    }),
+  Agent.of('editor')
+    .listensTo([Draft])
+    .emits([Done])
+    .logic(async ({ emit }) => {
+      await work('editor');
+      emit(Done.make({ by: name }));
+    }),
+  Agent.of('clerk')
+    .listensTo([Draft])
+    .emits([Tick])
+    .logic(async () => {
+      await work('clerk');
+    }),
+];
+
+/** Notes what is done, and stops for good at `at`. */
+const until = (at?: string) => {
+  const did: string[] = [];
+  const work: Work = (step) => {
+    did.push(step);
+    return step === at ? new Promise(() => {}) : undefined;
+  };
+  return { did, work };
+};
+
+describe('a run whose process is killed', () => {
+  it('goes on in another one, where only what was not done is done', async () => {
+    const servers = deployment();
+    const [a, b] = [until('editor'), until()];
+    const first = await servers.start(chain('a', a.work));
+    const second = await servers.start(chain('b', b.work));
+    await first.app.start(Go.make({}), { contextId, runId: 'r' });
+    await soon(vi.waitFor(() => expect(a.did).toEqual(['writer', 'editor', 'clerk'])));
+    await vi.advanceTimersByTimeAsync(SECOND);
+    first.kill();
+
+    await untilOver(servers, 'r');
+    expect(b.did).toEqual(['editor']);
+    expect(await servers.log()).toEqual([
+      ...['go', 'draft', 'run.recovered', 'done', 'run.completed'],
+    ]);
+    expect(await servers.events()).toMatchObject([
+      {},
+      { payload: { by: 'a' } },
+      { payload: { attempt: 2 }, meta: { runId: 'r', contextId, depth: 0 } },
+      { payload: { by: 'b' } },
+      { payload: { reason: 'settled' } },
+    ]);
+    expect(second.error).not.toHaveBeenCalled();
+    expect(second.warn).not.toHaveBeenCalled();
+  });
+
+  it('is left alone for as long as its lease', async () => {
+    const servers = deployment();
+    const [a, b] = [until('writer'), until()];
+    const first = await servers.start(chain('a', a.work), { lease: '10 seconds' });
+    await servers.start(chain('b', b.work), { lease: '10 seconds' });
+    await first.app.start(Go.make({}), { contextId, runId: 'r' });
+    await vi.advanceTimersByTimeAsync(60 * SECOND);
+    expect(b.did).toEqual([]);
+
+    first.kill();
+    await vi.advanceTimersByTimeAsync(7 * SECOND);
+    expect(b.did).toEqual([]);
+    await vi.advanceTimersByTimeAsync(6 * SECOND);
+    expect(b.did).toEqual(['writer', 'editor', 'clerk']);
+    await untilOver(servers, 'r');
+  });
+
+  it('goes on in the same process when that comes back too late', async () => {
+    const servers = deployment();
+    const a = until('writer');
+    const { app, kill, resume, error } = await servers.start(chain('a', a.work));
+    await app.start(Go.make({}), { contextId, runId: 'r' });
+    const other = await servers.start(chain('b', until('writer').work));
+    kill();
+    await vi.advanceTimersByTimeAsync(40 * SECOND);
+    other.kill();
+    resume();
+    await vi.advanceTimersByTimeAsync(40 * SECOND);
+    // Twice in the hands of this process, and once in those of the other one.
+    expect(a.did).toEqual(['writer', 'writer']);
+    expect(error.mock.calls.join()).toContain('lost run r');
+    expect(await servers.record('r')).toMatchObject({ open: true, epoch: 3, crashes: 2 });
+  });
+
+  it('is only ended when its log says that it is complete', async () => {
+    const servers = deployment();
+    const a = until();
+    const first = await servers.start(chain('a', a.work), { endsOn: Done });
+    const { close } = servers.store.runs as NonNullable<typeof servers.store.runs>;
+    const closing = vi
+      .spyOn(servers.store.runs as { close: typeof close }, 'close')
+      .mockImplementation(() => new Promise(() => {}));
+    await first.app.start(Go.make({}), { contextId, runId: 'r' });
+    await vi.waitFor(async () => expect(await servers.log()).toContain('done'));
+    first.kill();
+    closing.mockRestore();
+    const b = until();
+    await servers.start(chain('b', b.work), { endsOn: Done });
+    await untilOver(servers, 'r');
+    expect(b.did).toEqual([]);
+    expect(await servers.log()).toEqual(['go', 'draft', 'done', 'run.completed']);
+  });
+
+  it('is taken over by an app that starts later, and by one alone', async () => {
+    const servers = deployment();
+    const first = await servers.start(chain('a', until('editor').work));
+    await first.app.start(Go.make({}), { contextId, runId: 'r' });
+    await vi.waitFor(async () => expect(await servers.log()).toContain('draft'));
+    first.kill();
+    await vi.advanceTimersByTimeAsync(60 * SECOND);
+    const others = [until(), until(), until()];
+    await Promise.all(others.map(({ work }) => servers.start(chain('b', work))));
+    await untilOver(servers, 'r');
+    expect(others.flatMap(({ did }) => did).filter((step) => step === 'editor')).toEqual([
+      'editor',
+    ]);
+    expect(await servers.log()).toEqual([
+      ...['go', 'draft', 'run.recovered', 'done', 'run.completed'],
+    ]);
+  });
+});

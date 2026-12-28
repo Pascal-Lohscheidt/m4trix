@@ -33,7 +33,7 @@ const working = (port: number, then: string) => `
         }),
     ).subscribe(mainChannel).publishTo(mainChannel);
   }, { store, name: 'work', lease: ${LEASE} });
-  const app = await network.start();
+  const app = await network.start({ recovery: false });
   const work = (steps, options) =>
     app.start(Work.make({ steps }), { contextId: 'chat', ...options });
   const endOf = async (run) => {

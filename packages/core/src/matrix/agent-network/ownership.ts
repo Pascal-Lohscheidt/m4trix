@@ -46,6 +46,11 @@ export type Ownership = {
   /** Takes over runs whose process is gone. They are to be settled. */
   readonly claim: (limit: number) => Promise<readonly RunRecord[]>;
   /**
+   * Has the run as one of its own from now on, as if it had opened it: one that it has claimed, to
+   * carry it on. Called again, it only changes who is told of its loss.
+   */
+  readonly hold: (record: RunRecord, onLost: () => void) => void;
+  /**
    * Whether an open run is of this process and nobody here knows of it: it was told of a run that it
    * asked for too late, or never.
    */
@@ -304,6 +309,12 @@ export function createOwnership(options: OwnershipOptions): Ownership {
 
     claim: async (limit) =>
       isStopped ? [] : ledger.claim({ owner: owner(), leaseMs, group: group(), limit }),
+    hold: (record, onLost) => {
+      const entry = entryOf(record);
+      entry.ref = record;
+      entry.onLost = onLost;
+      beatFor(record, entry);
+    },
     isStray,
     strays,
 

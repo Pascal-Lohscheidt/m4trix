@@ -13,6 +13,8 @@ import {
 
 /** An `ask` made in a run. */
 export type Ask = {
+  /** The correlation of its request, which is its own. */
+  readonly id: string;
   /** Name of its request. */
   readonly eventName: string;
   /** Names of the events that may answer it. */
@@ -140,6 +142,7 @@ export function askInRun({
   if (timeout !== undefined) assertDuration(timeout, 'ask: timeout');
   const { runId, principalId, agent, causationId } = request.meta;
   const ask: Ask = {
+    id: correlationId,
     eventName: request.name,
     answers: names,
     agentId: agent,

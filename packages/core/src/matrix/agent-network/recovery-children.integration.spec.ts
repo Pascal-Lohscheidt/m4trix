@@ -1,0 +1,245 @@
+import { Schema as S } from 'effect';
+import { describe, expect, it, vi } from 'vitest';
+import { Agent } from '../agent.js';
+import { AgentNetworkEvent } from './agent-network-event.js';
+import { ChildRunEnded } from './child-run-ended.js';
+import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
+import {
+  type DieAt,
+  type Deployment,
+  deployment,
+  type ProcessOptions,
+  SECOND,
+  storeCall,
+  untilOver,
+  wait,
+} from './recovery.spec-helper.js';
+import type { RunData } from './run-data.js';
+import { connectionTo } from './stores/connection.spec-helper.js';
+import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
+import type { RunRecord } from './stores/run-ledger.js';
+
+/** The runs that agents began in a run are carried on with it, as they are a part of it. */
+
+useFakeProcesses();
+
+const Go = AgentNetworkEvent.of('go', S.Struct({}));
+const Dig = AgentNetworkEvent.of('dig', S.Struct({ job: S.String }));
+const Dug = AgentNetworkEvent.of('dug', S.Struct({ job: S.String, by: S.String }));
+const Heard = AgentNetworkEvent.of('heard', S.Struct({ what: S.String }));
+
+/** Where a process stops for good, and what it did until then. */
+const until = (at?: string) => {
+  const did: string[] = [];
+  const work = (step: string): Promise<void> | void => {
+    did.push(step);
+    return step === at ? new Promise(() => {}) : undefined;
+  };
+  return { did, work };
+};
+type Work = ReturnType<typeof until>['work'];
+
+/** A boss who begins `jobs` and goes on, diggers for them, and somebody who hears what came of it. */
+const team = (by: string, work: Work, jobs: readonly string[] = ['a']) => [
+  Agent.of('boss')
+    .listensTo([Go])
+    .emits([Dig])
+    .logic(async ({ start }) => {
+      for (const job of jobs) await start(Dig.make({ job }), { until: Dug, contextId: job });
+      await work('boss');
+    }),
+  Agent.of('digger')
+    .listensTo([Dig])
+    .emits([Dug])
+    .logic(async ({ triggerEvent, emit }) => {
+      const { job } = triggerEvent.payload;
+      await work(`dig ${job}`);
+      if (job.startsWith('bad')) throw new Error('hard rock');
+      emit(Dug.make({ job, by }));
+    }),
+  Agent.of('ear')
+    .listensTo([ChildRunEnded])
+    .emits([Heard])
+    .logic(async ({ triggerEvent, emit }) => {
+      const { status, result, contextId, error } = triggerEvent.payload;
+      const answer = result && Dug.decode(result).payload;
+      await work(`hear ${contextId}`);
+      emit(Heard.make({ what: `${status} ${contextId} ${answer?.by ?? error?.message}` }));
+    }),
+];
+
+const start = async (
+  servers: Deployment,
+  agents: ReturnType<typeof team>,
+  options?: ProcessOptions,
+) => {
+  const process = await servers.start(agents, options);
+  await process.app.start(Go.make({}), { contextId, runId: 'r' });
+  return process;
+};
+const heardIn = async (servers: Deployment): Promise<string[]> =>
+  (await servers.events())
+    .filter(({ name }) => name === 'heard')
+    .map(({ payload }) => (payload as { what: string }).what);
+
+describe('a run that was begun in one that is carried on', () => {
+  it('goes on as well, and an agent is told of its answer', async () => {
+    const servers = deployment();
+    const [a, b] = [until('dig a'), until()];
+    const first = await start(servers, team('a', a.work));
+    await soon(vi.waitFor(() => expect(a.did).toEqual(['boss', 'dig a'])));
+    await wait(SECOND);
+    first.kill();
+    await servers.start(team('b', b.work));
+    await untilOver(servers, 'r');
+
+    expect(b.did).toEqual(['dig a', 'hear a']);
+    expect(await servers.log('a')).toEqual(['dig', 'run.recovered', 'dug', 'run.completed']);
+    expect(await servers.log()).toEqual([
+      ...['go', 'child.started', 'run.recovered', 'child.ended', 'heard', 'run.completed'],
+    ]);
+    expect(await heardIn(servers)).toEqual(['completed a b']);
+  });
+
+  it('is told of when it ended in the process that is gone, with its answer from its log', async () => {
+    const servers = deployment();
+    const [a, b] = [until('hear a'), until()];
+    const first = await start(servers, team('a', a.work));
+    await soon(vi.waitFor(() => expect(a.did).toEqual(['boss', 'dig a', 'hear a'])));
+    first.kill();
+    await servers.start(team('b', b.work));
+    await untilOver(servers, 'r');
+    expect(b.did).toEqual(['hear a']);
+    expect(await heardIn(servers)).toEqual(['completed a a']);
+  });
+
+  it.each([
+    ['completed', 'a', 'completed a a'],
+    ['failed', 'bad', 'failed bad hard rock'],
+  ])('is told of when it %s and the process was gone before it could say so', async (status, job, what) => {
+    const servers = deployment();
+    const dieAt: DieAt = ({ event }) => (event === 'child.ended' ? 'before' : undefined);
+    const first = await start(servers, team('a', until().work, [job]), { dieAt });
+    await first.dead();
+    expect((await servers.log(job)).at(-1)).toBe(`run.${status}`);
+
+    const b = until();
+    await servers.start(team('b', b.work, [job]));
+    await untilOver(servers, 'r');
+    expect(b.did).toEqual([`hear ${job}`]);
+    expect(await heardIn(servers)).toEqual([what]);
+    expect(await servers.log()).toEqual([
+      ...['go', 'child.started', 'run.recovered', 'child.ended', 'heard', 'run.completed'],
+    ]);
+  });
+
+  it('is introduced when the process was gone before it could say that it began', async () => {
+    const servers = deployment();
+    const dieAt: DieAt = ({ event }) => (event === 'child.started' ? 'before' : undefined);
+    const first = await start(servers, team('a', until().work), { dieAt });
+    await first.dead();
+    expect(await servers.log('a')).toEqual(['dig']);
+    const second = await servers.start(team('b', until('boss').work));
+    await wait(20 * SECOND);
+    const events = await servers.events();
+    expect(events.map(({ name }) => name).slice(0, 3)).toEqual([
+      ...['go', 'm4trix:run.recovered', 'm4trix:child.started'],
+    ]);
+    const [go, , started] = events;
+    const ended = events.find(({ meta }) => meta.causationId === started?.meta.eventId);
+
+    const [dig] = await servers.events('a');
+    expect(started).toMatchObject({
+      meta: { runId: 'r', causationId: go?.meta.eventId, depth: 1 },
+      payload: { runId: dig?.meta.runId, contextId: 'a', event: 'dig', agent: 'boss' },
+    });
+    expect(ended).toMatchObject({ meta: { causationId: started?.meta.eventId, depth: 0 } });
+    expect(second.error).not.toHaveBeenCalled();
+  });
+
+  it('ends with the one it was begun in when only that is over', async () => {
+    let child = '';
+    // The store does not take the end of the child.
+    const store = connectionTo(
+      createInMemoryNetworkStore({ durable: true }),
+      (name, goOn, args) => {
+        const { runId } = storeCall(name, args);
+        return name === 'runs.close' && runId === child ? new Promise(() => {}) : goOn();
+      },
+    );
+    const servers = deployment(store);
+    const a = until('dig a');
+    const first = await start(servers, team('a', a.work), {
+      dieAt: ({ name, runId }) => (name === 'runs.close' && runId === 'r' ? 'after' : undefined),
+    });
+    await soon(vi.waitFor(() => expect(a.did).toContain('dig a')));
+    child = (await servers.events('a'))[0]?.meta.runId as string;
+    const runId = child;
+    first.app.cancel('r');
+    await first.dead();
+    expect(await servers.record('r')).toMatchObject({ open: false });
+    expect(await servers.record(runId, 'a')).toMatchObject({ open: true });
+
+    child = '';
+    const b = until();
+    await servers.start(team('b', b.work));
+    await untilOver(servers, runId, 'a');
+    expect(b.did).toEqual([]);
+    const events = await servers.events('a');
+    expect(events.map(({ name }) => name)).toEqual(['dig', 'm4trix:run.cancelled']);
+    expect(events[1]?.payload).toEqual({ reason: 'parent-ended' });
+  });
+
+  it('that waited in line for its conversation is begun again by the agent that wanted it', async () => {
+    const servers = deployment();
+    const [a, b] = [until('dig a'), until()];
+    const first = await servers.start(team('a', a.work));
+    // In the way of the child.
+    await first.app.start(Dig.make({ job: 'a' }), { contextId: 'a', runId: 'before' });
+    await first.app.start(Go.make({}), { contextId, runId: 'r' });
+    await soon(vi.waitFor(() => expect(a.did).toEqual(['dig a', 'boss'])));
+    await wait(SECOND);
+    const record = (await servers.record('r')) as RunRecord;
+    expect(await servers.store.runs?.notes(record)).toEqual([]);
+    first.kill();
+    await servers.start(team('b', b.work));
+    await untilOver(servers, 'before', 'a');
+    await untilOver(servers, 'r');
+    expect(b.did.filter((step) => step === 'dig a')).toHaveLength(2);
+    expect(await heardIn(servers)).toEqual(['completed a b']);
+  });
+
+  it('counts for the limits of the one it was begun in, with what it used', async () => {
+    const servers = deployment();
+    const agents = (work: Work) => [
+      ...team('x', work, ['a', 'b']),
+      Agent.of('counter')
+        .listensTo([Dig])
+        .logic(async ({ reportUsage }) => reportUsage({ inputTokens: 5, outputTokens: 1 })),
+    ];
+    const a = until('hear b');
+    const first = await servers.start(agents(a.work) as never);
+    await first.app.start(Go.make({}), { contextId, runId: 'r' });
+    await soon(vi.waitFor(() => expect(a.did).toContain('hear b')));
+    await wait(SECOND);
+    first.kill();
+    await servers.start(agents(until().work) as never);
+    const { result } = (await untilOver(servers, 'r')) ?? {};
+    expect((result as { payload: { usage: unknown } }).payload.usage).toMatchObject({
+      inputTokens: 10,
+      outputTokens: 2,
+    });
+  });
+});
+
+describe('the record of a run', () => {
+  it('says which agent began it, and that nobody waits for it', async () => {
+    const servers = deployment();
+    await start(servers, team('a', until('dig a').work));
+    await soon(vi.waitFor(async () => expect(await servers.log('a')).toEqual(['dig'])));
+    const [dig] = await servers.events('a');
+    const record = await servers.record(dig?.meta.runId as string, 'a');
+    expect((record?.data as RunData).begunBy).toMatchObject({ agentId: 'boss' });
+    expect((record?.data as RunData).begunBy?.isAwaited).toBeUndefined();
+  });
+});

@@ -1,0 +1,173 @@
+import { Schema as S } from 'effect';
+import { describe, expect, it } from 'vitest';
+import { Agent } from '../agent.js';
+import { AgentNetworkEvent } from './agent-network-event.js';
+import { ChildRunEnded } from './child-run-ended.js';
+import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
+import {
+  type DieAt,
+  type Deployment,
+  deployment,
+  type ProcessOptions,
+  SECOND,
+  untilOver,
+  wait,
+} from './recovery.spec-helper.js';
+
+/**
+ * A detached run is carried on by itself, and its end is told where it was begun, once, whenever a
+ * process dies.
+ */
+
+useFakeProcesses();
+
+const Order = AgentNetworkEvent.of('order', S.Struct({}));
+const Build = AgentNetworkEvent.of('build', S.Struct({ fails: S.Boolean }));
+const Built = AgentNetworkEvent.of('built', S.Struct({ by: S.String }));
+const Rang = AgentNetworkEvent.of('rang', S.Struct({ what: S.String }));
+
+/** The builder needs a second. */
+const shop = (by: string, { fails = false, hasBell = true } = {}) => [
+  Agent.of('clerk')
+    .listensTo([Order])
+    .emits([Build])
+    .logic(async ({ start }) => {
+      await start(Build.make({ fails }), { until: Built, detached: true, contextId: 'yard' });
+    }),
+  Agent.of('builder')
+    .listensTo([Build])
+    .emits([Built])
+    .logic(async ({ triggerEvent, emit }) => {
+      await new Promise((resolve) => setTimeout(resolve, SECOND));
+      if (triggerEvent.payload.fails) throw new Error('no bricks');
+      emit(Built.make({ by }));
+    }),
+  ...(hasBell
+    ? [
+        Agent.of('bell')
+          .listensTo([ChildRunEnded])
+          .emits([Rang])
+          .logic(async ({ triggerEvent, emit }) => {
+            const { status, result, error } = triggerEvent.payload;
+            const by = result && Built.decode(result).payload.by;
+            emit(Rang.make({ what: `${status} ${by ?? error?.message}` }));
+          }),
+      ]
+    : []),
+];
+
+/** Begins a build, and waits until the run that began it is over. */
+async function order(servers: Deployment, options?: ProcessOptions, how = {}) {
+  const process = await servers.start(shop('a', how), options);
+  const run = await process.app.start(Order.make({}), { contextId });
+  await soon(run.outcome());
+  await wait(100);
+  return process;
+}
+const buildIn = async (servers: Deployment): Promise<string> =>
+  (await servers.events('yard'))[0]?.meta.runId as string;
+const started = ['order', 'child.started', 'run.completed'];
+
+describe('a detached run whose process is killed', () => {
+  it('goes on elsewhere, and is told of where it was begun', async () => {
+    const servers = deployment();
+    const first = await order(servers);
+    first.kill();
+    const next = await servers.start(shop('b'));
+    await untilOver(servers, await buildIn(servers), 'yard');
+    await wait(SECOND);
+    expect(await servers.log('yard')).toEqual(['build', 'run.recovered', 'built', 'run.completed']);
+    expect(await servers.log()).toEqual([...started, 'child.ended', 'rang', 'run.completed']);
+    expect((await servers.events()).at(-2)?.payload).toEqual({ what: 'completed b' });
+    expect(next.warn).not.toHaveBeenCalled();
+    expect(next.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [false, 'completed a'],
+    [true, 'failed no bricks'],
+  ])(
+    'is told of once, at whichever call to the store that was (it fails: %s)',
+    async (fails, what) => {
+      /** Kills the process at the `n`-th call of its last second. */
+      const dying = (n: number, when: 'before' | 'after') => {
+        let calls = 0;
+        const names: string[] = [];
+        const state = { isOn: false, names };
+        const dieAt: DieAt = ({ name, event }) => {
+          if (!state.isOn || name === 'runs.claim' || name === 'runs.heartbeat') return undefined;
+          names.push([name, event].filter(Boolean).join(' '));
+          return ++calls === n ? when : undefined;
+        };
+        return { dieAt, state };
+      };
+      let isThrough = false;
+      const seen: string[] = [];
+      for (let n = 1; !isThrough; n++) {
+        for (const when of ['before', 'after'] as const) {
+          const servers = deployment();
+          const { dieAt, state } = dying(n, when);
+          const first = await order(servers, { dieAt }, { fails });
+          state.isOn = true;
+          await wait(2 * SECOND);
+          isThrough = !first.isDead();
+          if (isThrough) seen.push(...state.names);
+          first.kill();
+          const next = await servers.start(shop('b', { fails }));
+          await wait(60 * SECOND);
+          const where = `${when} ${state.names.at(-1)}`;
+          expect(
+            (await servers.log('yard')).filter((name) => name.startsWith('run.')),
+            where,
+          ).toEqual([
+            ...((await servers.log('yard')).includes('run.recovered') ? ['run.recovered'] : []),
+            fails ? 'run.failed' : 'run.completed',
+          ]);
+          const log = (await servers.log()).filter((name) => name !== 'run.recovered');
+          expect([...log.slice(0, 2), ...new Set(log.slice(2))], where).toEqual([
+            ...[...started, 'child.ended', 'rang'],
+          ]);
+          const rang = (await servers.events()).find(({ name }) => name === 'rang');
+          expect([what, 'completed b'], where).toContain((rang?.payload as { what: string }).what);
+          expect(next.error.mock.calls.join(), where).not.toContain('store');
+          // Nothing is left of it.
+          const claim = { owner: 'x', leaseMs: SECOND, group: 'support', limit: 100 };
+          await next.app.stop();
+          expect(await servers.store.runs?.claim(claim), where).toEqual([]);
+          if (isThrough) break;
+        }
+      }
+      expect([...new Set(seen)]).toEqual([
+        ...(fails ? [] : ['append built']),
+        // What says that it is to be told, and then the end itself.
+        ...['runs.open', `runs.close run.${fails ? 'failed' : 'completed'}`],
+        ...['runs.get', 'runs.open child.ended', 'runs.close'],
+        ...['append rang', ...(fails ? ['runs.close run.completed'] : [])],
+      ]);
+    },
+    60_000,
+  );
+
+  it('is not told of when no agent listens to that', async () => {
+    const servers = deployment();
+    const first = await order(servers, undefined, { hasBell: false });
+    first.kill();
+    const next = await servers.start(shop('b', { hasBell: false }));
+    await untilOver(servers, await buildIn(servers), 'yard');
+    await wait(SECOND);
+    expect(await servers.log()).toEqual(started);
+    expect(next.warn).not.toHaveBeenCalled();
+  });
+
+  it('is told of as failed when it is given to nobody any more', async () => {
+    const servers = deployment();
+    const start = { recovery: { maxAttempts: 1 } };
+    const first = await order(servers, { start });
+    first.kill();
+    await servers.start(shop('b'), { start });
+    await untilOver(servers, await buildIn(servers), 'yard');
+    await wait(SECOND);
+    const rang = (await servers.events()).find(({ name }) => name === 'rang');
+    expect((rang?.payload as { what: string }).what).toContain('1 processes in a row');
+  });
+});

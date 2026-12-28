@@ -6,6 +6,7 @@ import {
   RunLifecycleEvent,
   type RunOutcome,
 } from './run-lifecycle.js';
+import type { StoredEvent } from './stores/agent-network-store.js';
 
 /** What agents are told of the end of a run that one of them has begun (`m4trix:child.ended`). */
 
@@ -35,6 +36,12 @@ export function endedPayload(
   };
   if (answer) answers.set(payload, payloads.wire(answer));
   return payload;
+}
+
+/** Gives `triggerOf` the `answer` of a run that ended in another process, as the store has it. */
+export function rememberAnswer(ended: object, answer: StoredEvent): void {
+  const { channels: _channels, ...envelope } = answer;
+  answers.set(ended, envelope);
 }
 
 /**

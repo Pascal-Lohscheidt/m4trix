@@ -6,18 +6,20 @@ import type { NetworkLogger } from '../logger.js';
 import type { NetworkMetricHandler } from '../metrics.js';
 import type { Principal } from '../principal.js';
 import type { NetworkTracer, RunTraceScope } from '../tracing/network-tracer.js';
-import type { ReportDetails, UsageReport } from '../usage.js';
+import type { ReportDetails, RunUsage, UsageReport } from '../usage.js';
 import type { FoundBy } from './abandoned-runs.js';
 import type { AnyAgent } from './agent-network.js';
 import type { Askers } from './askers.js';
 import type { AttachedAgent } from './attached-agent.js';
 import type { ChannelName, ConfiguredChannel } from './channel.js';
 import type { BegunRun } from './child-runs.js';
+import type { EarlierWork } from './earlier-work.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { AcceptedPublish, EventPayloads } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
 import type { EventTransport } from './event-transport.js';
 import type { EventHistory, HistoryScope } from './history.js';
+import type { OwedReports } from './owed-reports.js';
 import type { AwaitedEvents } from './replies.js';
 import { type ConversationBusyError, type EarlierRun, NetworkStoppedError } from './run-errors.js';
 import type {
@@ -30,12 +32,13 @@ import type {
 } from './run-lifecycle.js';
 import type { RunNotes } from './run-notes.js';
 import type { RunTimeouts } from './run-options.js';
-import type { RunRecord, RunRefusal } from './run-records.js';
+import type { RunInTree, RunRecord, RunRefusal } from './run-records.js';
 import type { Conversation, RunRegistry } from './run-registry.js';
 import type { RunStreams } from './run-streams.js';
 import type { RunElsewhere } from './runs-elsewhere.js';
 import type { PlaneSteering, Steerer } from './steering.js';
-import type { AgentNetworkStoreKey } from './stores/agent-network-store.js';
+import type { AgentNetworkStoreKey, StoredEvent } from './stores/agent-network-store.js';
+import type { RunRecord as LedgerRecord } from './stores/run-ledger.js';
 import type { BusyPolicy, WhenBusy } from './when-busy.js';
 
 /** What `startAgents` and agent invocations need from a plane beyond its public members. */
@@ -85,6 +88,32 @@ export type PlaneInternals = {
     agents: ReadonlyArray<AnyAgent>,
     event: string,
   ) => ReadonlyArray<ConfiguredChannel>;
+  /** The agent of this name, if the plane has it. */
+  readonly agentOf: (agentId: string) => AttachedAgent | undefined;
+  /** The ids of the agents that get such an event. */
+  readonly listenersOf: (event: Pick<StoredEvent, 'name' | 'channels'>) => readonly string[];
+  /**
+   * Gives an event that the store has already to the agents that `isFor` says: nobody else is told
+   * of it again.
+   */
+  readonly deliverAgain: (
+    envelope: Envelope,
+    channels: StoredEvent['channels'],
+    isFor: (agentId: string) => boolean,
+  ) => Effect.Effect<void>;
+  /** The agents of the run have all that came before: what steers has its turn now. */
+  readonly isUpToDate: (run: RunRecord) => void;
+  /** Whether the event completes its run. */
+  readonly isEnding: (envelope: Envelope) => boolean;
+  /** The budget that the run has spent more than. */
+  readonly budgetSpent: (run: RunRecord) => RunLimitName | undefined;
+  /** The run that the plane knows by this id, and what it holds of it. */
+  readonly runOf: (meta: RunMeta) => RunInTree;
+  /**
+   * Forgets a run that this process has lost, so that it can be carried on here. `false`: it still
+   * goes on here, or something of it.
+   */
+  readonly forgetLost: (runId: string) => boolean;
   /** Fails the run of `meta` for going over `limit`, by the hand of `agentId`. */
   readonly failOnLimit: (
     meta: RunMeta,
@@ -109,15 +138,17 @@ export type PlaneInternals = {
     },
   ) => UsageReport;
   /**
-   * `EventPlane.reportAgentError`. When the run goes on, what the ledger is to know of the failure is
-   * `noted` first.
+   * `EventPlane.reportAgentError`. When the run goes on, `note` has the ledger know of the failure
+   * first, and of the `ask` that is told of it.
    */
   readonly reportAgentError: (
     trigger: Envelope,
     agentId: string,
     error: unknown,
-    noted?: Effect.Effect<void>,
+    note?: (ask: string | undefined) => Effect.Effect<void>,
   ) => Effect.Effect<void>;
+  /** The ends of detached runs that are still to be told. */
+  readonly reports: OwedReports;
   /** What the ledger keeps for the process that carries on a run of this one. */
   readonly notes: RunNotes;
   /** See `claimRun`. */
@@ -232,6 +263,18 @@ export type RunClaim = {
   readonly idempotencyKey?: string | undefined;
   /** Tells its tracer that it begins, the first time only: not before it has its place. */
   readonly trace: Effect.Effect<void>;
+  /** For a run that began in another process. */
+  readonly resumed?: ResumedRun | undefined;
+};
+
+/** @internal A run that this process has taken over, and what it has to know of it to carry it on. */
+export type ResumedRun = {
+  readonly record: LedgerRecord;
+  readonly work: EarlierWork;
+  /** What it has spent so far, with the runs begun in it. */
+  readonly usage: RunUsage | undefined;
+  /** How many runs were begun in it, in those too, and so on. */
+  readonly begunRuns: number;
 };
 
 /** @internal What a run has of its own, over what the app gives its runs. */
@@ -323,6 +366,8 @@ export type TrackedRun = {
    * yet, that is tried again. Not for longer than the `lease`: then others end it.
    */
   readonly awaitSettled: Effect.Effect<void>;
+  /** Waits until the store has the event that the run begins with, or never will. */
+  readonly awaitStored: Effect.Effect<void>;
   /**
    * Cancels the run. Succeeds with `true` once it is over (`awaitConcluded`), with `false` at once
    * when it had already ended.

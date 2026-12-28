@@ -217,6 +217,8 @@ export type RunRecords = {
   readonly remember: (runId: string, run: RunRecord) => void;
   /** Drops a run that never began, as if the plane had never seen it. */
   readonly forget: (runId: string) => void;
+  /** Whether it has ended, and its state is released. */
+  readonly isRemembered: (runId: string) => boolean;
   readonly activeCount: () => number;
   readonly rememberedCount: () => number;
   /** All of them, going on and remembered. */
@@ -270,6 +272,7 @@ export function createRunRecords(limits: ResolvedRunLimits): RunRecords {
       runs.delete(runId);
       endedRuns.delete(runId);
     },
+    isRemembered: (runId) => endedRuns.has(runId),
     activeCount: () => runs.size,
     rememberedCount: () => endedRuns.size,
     all: () => [...runs.values(), ...endedRuns.values()],

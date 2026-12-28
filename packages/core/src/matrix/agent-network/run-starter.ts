@@ -8,7 +8,13 @@ import type { Askers } from './askers.js';
 import { type ChannelName, type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
 import { isReport } from './child-ended.js';
 import type { BegunRun } from './child-runs.js';
-import { type DetachedOrigin, type EndedRun, isDeleted, reportEnd } from './detached-runs.js';
+import {
+  type DetachedOrigin,
+  type EndedRun,
+  isDeleted,
+  reportEnd,
+  warnOfUntold,
+} from './detached-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import { logFailure } from './failure-log.js';
@@ -20,13 +26,14 @@ import {
   type BeginRun,
   claimRun,
   internalsOf,
+  type ResumedRun,
   type RunBeginner,
   type TrackedRun,
 } from './plane-internals.js';
 import { type AwaitedEvents, awaitedNames } from './replies.js';
 import { type AwaitedRun, findStoredAnswer, findTaker } from './run-answers.js';
 import type { UnboundEvent } from './run-control.js';
-import type { RunData } from './run-data.js';
+import { outcomeOf as outcomeIn, type RunData, settingsIn } from './run-data.js';
 import {
   ConversationBusyError,
   DuplicateRunError,
@@ -35,7 +42,6 @@ import {
 } from './run-errors.js';
 import { createHandleReader, createRunHandle, handledRun, outcomeOf } from './run-handle.js';
 import {
-  abandonedOutcome,
   isReservedEventName,
   outcomeError,
   outcomeTraceStatus,
@@ -97,6 +103,8 @@ export type CheckedRun = {
   readonly limits: RunLimitOptions;
   readonly timeouts: RunTimeouts;
   readonly until: AwaitedEvents | undefined;
+  /** Their names, when that is all there is of them. */
+  readonly untilNames?: ReadonlySet<string> | undefined;
   /** What to do when its conversation is busy. */
   readonly policy: BusyPolicy;
   /** See `RunClaim`. */
@@ -154,10 +162,25 @@ export type RunStarter = RunBeginner & {
    * (`TrackedRun.accepted`).
    */
   readonly claim: (checked: CheckedRun, begun?: BegunRun) => ClaimedRun;
+  /**
+   * Carries on a run that this process has taken over. `replay` gives its agents what they have not
+   * done yet. Throws like `claim`.
+   */
+  readonly resume: (run: TakenRun) => ClaimedRun;
   /** Runs `effect` until it is done or the agents of the plane are stopped. */
   readonly fork: (effect: Effect.Effect<void>) => void;
   /** Succeeds once nothing it was given to run is going on. */
   readonly awaitIdle: Effect.Effect<void>;
+};
+
+/** A run of another process, for `RunStarter.resume`. */
+export type TakenRun = ResumedRun & {
+  readonly meta: RunMeta;
+  /** The event it began with. */
+  readonly event: Envelope;
+  readonly principal: Principal | undefined;
+  readonly begun: BegunRun | undefined;
+  readonly replay: Effect.Effect<void>;
 };
 
 /** The timeouts set in `options` (others left out); throws for what is no duration. */
@@ -175,6 +198,10 @@ export function pickTimeouts(options: RunTimeouts | undefined, where: string): R
 /** The meta of an event of `principal` (none for an anonymous one). */
 export const principalMeta = (principal: Principal | undefined): { principalId?: string } =>
   principal === undefined ? {} : { principalId: principal.id };
+
+/** The same from the record of a run. */
+const principalIdOf = ({ principalId }: RunData): { principalId?: string } =>
+  principalId === undefined ? {} : { principalId };
 
 /** True when an agent listens to `event` on the channel `main`: only then it can start a run. */
 function hasListener(network: AgentNetwork, main: ConfiguredChannel, event: string): boolean {
@@ -327,7 +354,7 @@ export const createRunStarter = (own: {
       };
     };
 
-    const claim = (checked: CheckedRun, begun?: BegunRun): ClaimedRun => {
+    const claim = (checked: CheckedRun, begun?: BegunRun, resumed?: ResumedRun): ClaimedRun => {
       const { meta, event, principal, limits, until, stops, tracer } = checked;
       const { runId } = meta;
       for (const [signal] of stops) signal.throwIfAborted();
@@ -346,7 +373,7 @@ export const createRunStarter = (own: {
 
       // Claimed in the same tick as checked: no other call gets its id.
       const startId = event.meta.eventId as string;
-      const names = until && awaitedNames(until, 'until');
+      const names = checked.untilNames ?? (until && awaitedNames(until, 'until'));
       if (until) internalsOf(plane).expectEvents(until);
       let onRunStart: Promise<void> | undefined;
       const traceStart = Effect.promise(() => {
@@ -370,14 +397,22 @@ export const createRunStarter = (own: {
         timeouts: checked.timeouts,
         begun,
         until: names,
+        resumed,
       });
       let answer: Envelope | undefined;
-      if (names) {
+      const isAnswer = ({ name, meta }: Envelope): boolean =>
+        names?.has(name) === true && meta.eventId !== startId;
+      /** That of a process before this one. */
+      const stored = resumed?.work.log.find(isAnswer);
+      if (names && !stored) {
         run.listen((envelope) => {
-          const isStart = envelope.meta.eventId === startId;
-          if (!isStart && names.has(envelope.name) && !isLastWord(envelope)) answer ??= envelope;
+          if (isAnswer(envelope) && !isLastWord(envelope)) answer ??= envelope;
         });
       }
+      const answerNow = (): Envelope | undefined => {
+        answer ??= stored && readStored(stored);
+        return answer;
+      };
       const storedAnswer: ClaimedRun['storedAnswer'] = async (ended) => {
         const elsewhere = run.elsewhere();
         return elsewhere && until && findStoredAnswer(elsewhere, { plane, ended, until, startId });
@@ -423,7 +458,13 @@ export const createRunStarter = (own: {
         // One that was refused is no run, and of one that was lost the process that has it tells.
         const isRun = !isLost && Exit.isSuccess(yield* Effect.exit(run.accepted));
         if (origin && isRun && !isDeleted(ended)) {
-          report(origin, { meta, principal, event: event.name, outcome: ended, answer });
+          report(origin, {
+            meta,
+            principal,
+            event: event.name,
+            outcome: ended,
+            answer: answerNow(),
+          });
         }
         if (run.neverBegan()) return;
         yield* traceStart;
@@ -465,7 +506,7 @@ export const createRunStarter = (own: {
         carriedOut: Deferred.await(carriedOut),
         delivered: Deferred.await(delivered),
         outcome: () => outcomeOf(run),
-        answer: () => answer,
+        answer: answerNow,
         storedAnswer,
         taker,
         follow,
@@ -473,25 +514,78 @@ export const createRunStarter = (own: {
       };
     };
 
+    const resume: RunStarter['resume'] = (run) => {
+      const { meta, event, principal, begun, replay, record } = run;
+      const data = record.data as RunData;
+      const checked: CheckedRun = {
+        meta,
+        event,
+        publish: Effect.as(replay, true),
+        channels: [],
+        to: [],
+        principal,
+        ...settingsIn(data),
+        until: undefined,
+        untilNames: data.until && new Set(data.until),
+        policy: 'queue',
+        isAlone: true,
+        isIdGiven: false,
+        idempotencyKey: record.idempotencyKey,
+        stops: [],
+        tracer: own.tracer,
+        isUnattended: begun?.parent === undefined,
+      };
+      return claim(checked, begun, run);
+    };
+
     const fork = (effect: Effect.Effect<void>): void => {
       runFork(FiberSet.run(running, effect));
     };
 
     /** On its own: what goes on there may take long. */
-    const report = (origin: DetachedOrigin, ended: EndedRun): void =>
-      fork(reportEnd({ network, internals: internalsOf(plane), begin }, origin, ended));
+    const report = (origin: DetachedOrigin, ended: EndedRun): void => {
+      const { meta, outcome } = ended;
+      const internals = internalsOf(plane);
+      const { reports } = internals;
+      const told = Effect.flatMap(
+        reportEnd({ network, internals, begin }, origin, ended),
+        (isTold) => {
+          if (isTold) return Effect.promise(() => reports.told(meta.runId));
+          if (reports.leave(meta.runId)) return Effect.void;
+          return Effect.sync(() => warnOfUntold(internals.logger, meta, outcome, origin));
+        },
+      );
+      fork(
+        Effect.ensuring(
+          told,
+          Effect.sync(() => reports.leave(meta.runId)),
+        ),
+      );
+    };
 
-    const onEnded: RunStarter['onEnded'] = ({ key, runId, data }) => {
-      const { origin, start, principalId } = data as RunData;
+    const tellEnd: RunStarter['tellEnd'] = ({ run: meta, result, data }) => {
+      const { origin, start, principalId, until = [] } = data;
       if (!origin) return;
-      report(origin, {
-        meta: { runId, contextId: key.contextId },
-        event: start.name,
-        // All that the record says of them.
-        principal: principalId === undefined ? undefined : { id: principalId },
-        outcome: abandonedOutcome(),
-        answer: undefined,
-      });
+      const outcome = outcomeIn(result);
+      const readAnswer = async (): Promise<Envelope | undefined> => {
+        if (outcome.status !== 'completed' || until.length === 0) return undefined;
+        const events = await plane.history({ ...meta, ...principalIdOf(data) }).run();
+        const answer = events.find(
+          ({ name, meta }) => until.includes(name) && meta.eventId !== start.eventId,
+        );
+        return answer && readStored(answer);
+      };
+      const tell = (answer?: Envelope): void =>
+        report(origin, {
+          meta,
+          event: start.name,
+          // All that the record says of them.
+          principal: principalId === undefined ? undefined : { id: principalId },
+          outcome,
+          answer,
+        });
+      // Without it is better than not at all.
+      readAnswer().then(tell, () => tell());
     };
 
     /** Tells who published `event` that it began no run. One of a run that is over gets no error. */
@@ -548,6 +642,7 @@ export const createRunStarter = (own: {
     return {
       check,
       claim,
+      resume,
       begin,
       stayFor: (work) =>
         fork(
@@ -556,7 +651,7 @@ export const createRunStarter = (own: {
             Effect.asVoid,
           ),
         ),
-      onEnded,
+      tellEnd,
       fork,
       awaitIdle: FiberSet.awaitEmpty(running),
     };

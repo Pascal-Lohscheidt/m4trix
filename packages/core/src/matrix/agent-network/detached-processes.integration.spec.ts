@@ -32,8 +32,14 @@ useFakeProcesses();
 
 type Options = NonNullable<Parameters<typeof createWorkshop>[0]>;
 
+/** A process. It ends the runs of one that is gone: `recovery.*.spec.ts` have them carried on. */
 async function open(store: AgentNetworkStore, { setup, ...options }: Options = {}) {
-  const shop = await createWorkshop({ ...options, setup: { store, name: 'support', ...setup } });
+  const start = { recovery: false } as const;
+  const shop = await createWorkshop({
+    start,
+    ...options,
+    setup: { store, name: 'support', ...setup },
+  });
   stopAfterwards(shop.app);
   return shop;
 }
@@ -197,7 +203,7 @@ describe('a detached run whose process is gone', () => {
    */
   async function openBeside(later: number) {
     const shared = sharedStore();
-    const { runId } = await goneBuild(shared, {}, { lane: build('c'), field: build('d') });
+    await goneBuild(shared, {}, { lane: build('c'), field: build('d') });
     const from = Date.now();
     const store = connectionTo(shared.store, async (call, goOn, [of]) => {
       const { contextId } = (of as RunRecord).key ?? {};
@@ -211,7 +217,7 @@ describe('a detached run whose process is gone', () => {
     await soon(page.done);
     expect(page.names().at(-1)).toBe('m4trix:run.completed');
     expect((await logOf(shared.store)).slice(4)).toEqual([]);
-    return { shared, work, warned, runId };
+    return { shared, network, work, warned };
   }
 
   it('is told of by a request also when the store takes its end only after that is answered', async () => {
@@ -223,20 +229,21 @@ describe('a detached run whose process is gone', () => {
     expect(warned.mock.calls.flat().join()).not.toContain('no agent was told');
   });
 
-  it('is not told of by a request when the store takes that even later, and a warning says so', async () => {
-    const { shared, work, warned, runId } = await openBeside(2 * MINUTE);
+  it('is told of by the next request when the store takes that even later', async () => {
+    const { shared, network, work, warned } = await openBeside(2 * MINUTE);
     await soon(Promise.all(work));
     await vi.advanceTimersByTimeAsync(2 * MINUTE);
     expect((await logOf(shared.store)).slice(4)).toEqual([]);
     expect(await logOf(shared.store, 'yard')).toEqual(['build a', 'run.failed']);
     expect(await logOf(shared.store, 'field')).toEqual(['build d', 'run.failed']);
-    const untold = warned.mock.calls.filter(([text]) => String(text).includes('no agent was told'));
-    expect(untold).toHaveLength(1);
-    expect(warned).toHaveBeenCalledWith(
-      `[m4trix] no agent was told that the detached run ${runId} is over (failed): the network has ` +
-        'stopped, or the store has failed',
-      { runId, contextId: 'yard', begunIn: contextId },
-    );
+    expect(warned.mock.calls.flat().join()).not.toContain('no agent was told');
+
+    const next = openBuild(network, 'b', 'lane');
+    await soon(next.page.done);
+    await soon(Promise.all(next.work));
+    expect((await logOf(shared.store)).slice(4)).toEqual([
+      ...['child.ended failed', 'rang failed', 'run.completed'],
+    ]);
   });
 
   it('is told of once when its own process could say so as well', async () => {

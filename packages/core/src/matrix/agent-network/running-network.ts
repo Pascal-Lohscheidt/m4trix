@@ -32,6 +32,7 @@ import { createEventPlane, type EventPlane, startAgents } from './event-plane.js
 import { assertContextId } from './given-ids.js';
 import { type EventHistory, storeKeyOf } from './history.js';
 import { assertOpen, closeToNewRuns, internalsOf, runStreams } from './plane-internals.js';
+import { createRecovery, pickRecovery, type RecoveryOptions } from './recovery.js';
 import type { AwaitedEvents, AwaitedResult } from './replies.js';
 import { answerOf } from './run-answers.js';
 import {
@@ -63,6 +64,20 @@ export type NetworkStartOptions<TDeps extends LayerDef = never> = ([TDeps] exten
    * stream): readers hold back nobody.
    */
   capacity?: number;
+  /**
+   * Carries on the runs of a process that is gone: it crashed, was killed, or was silent for longer
+   * than its `lease` (see `AgentNetwork.setup`). On by default, in every app whose store other
+   * processes share. An agent that had not finished handles its event again: see
+   * `AgentBuilder.afterCrash` and `ctx.once` for what must not happen twice. `false`: this app takes
+   * none over. A run that is in its way it ends as failed, with the kind `abandoned`.
+   *
+   * ```ts
+   * const app = await network.start({
+   *   recovery: { principal: async (id) => ({ id, claims: await loadClaims(id) }) },
+   * });
+   * ```
+   */
+  recovery?: false | RecoveryOptions;
 } & RunTimeouts &
   RunLimitOptions;
 
@@ -236,6 +251,7 @@ export function startNetwork<TDeps extends LayerDef>(
   assertLayersProvided(network.getDependencyLayers(), layers);
   const limits = pickRunLimits(options, where);
   const timeouts = pickTimeouts(options, where);
+  const recovering = pickRecovery(options?.recovery, where);
   const anyNetwork = network as unknown as AgentNetwork;
   const logger = network.getLogger();
   const networkTracer = guardNetworkTracer(network.getNetworkTracer(), tracerFailureLogger(logger));
@@ -249,10 +265,11 @@ export function startNetwork<TDeps extends LayerDef>(
       tracingLayer ? yield* Layer.buildWithScope(tracingLayer, scope) : Context.empty(),
     );
     const ownership = anyNetwork.getRunPlaces().createOwnership();
+    const store = network.getBoundedStore();
     const plane = yield* createEventPlane({
       network: anyNetwork,
       capacity: options?.capacity,
-      store: network.getBoundedStore(),
+      store,
       networkTracer,
       limits,
       isApp: true,
@@ -262,6 +279,16 @@ export function startNetwork<TDeps extends LayerDef>(
       Scope.provide(scope),
       Effect.provideContext(context),
     );
+    const { runs } = store;
+    const recovery =
+      recovering && runs?.durable
+        ? createRecovery({
+            ...{ network: anyNetwork, plane, starter, ownership, store },
+            ledger: runs,
+            settings: recovering,
+          })
+        : undefined;
+    recovery?.begin();
     const runPromise = Effect.runPromiseWith(context);
     const runFork = Effect.runForkWith(context);
 
@@ -324,6 +351,7 @@ export function startNetwork<TDeps extends LayerDef>(
     const stop: RunningNetwork['stop'] = async ({ drain = 0 } = {}) => {
       const millis = millisOf(drain, 'app.stop: drain');
       closeToNewRuns(plane);
+      recovery?.stop();
       const timeUp = Deferred.succeed(drained, undefined);
       if (millis === 0) runFork(timeUp);
       else if (Number.isFinite(millis)) {

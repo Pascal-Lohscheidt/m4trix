@@ -15,7 +15,9 @@ export { isReservedEventName, RESERVED_EVENT_PREFIX } from './reserved-events.js
  * before that: see `AgentRunControls.signal`.) `agentError` reports an agent failure the run survives:
  * the policy is `onAgentError: 'continue'`, or the agent failed while it handled an `ask`.
  * `childStarted` and `childEnded` say that a run began in this one (`ctx.run`, `ctx.start`) and that
- * it is over. `queued` says that the run has not begun yet, as its conversation is busy (see
+ * it is over. `recovered` says that another process carries the run on, as the one that had it is gone
+ * (see `NetworkStartOptions.recovery`): agents that were at work begin again, so what they had streamed
+ * and not stored comes once more. `queued` says that the run has not begun yet, as its conversation is busy (see
  * `WhenBusy`): the only one that is never stored. Its `meta.causationId` is the `eventId` of the event
  * that waits: with `whenBusy: 'steer'` that may come in another run, and this one never begins.
  */
@@ -27,6 +29,7 @@ export const RunLifecycleEvent = {
   agentError: 'm4trix:agent.error',
   childStarted: 'm4trix:child.started',
   childEnded: 'm4trix:child.ended',
+  recovered: 'm4trix:run.recovered',
 } as const;
 
 export type RunLifecycleEventName = (typeof RunLifecycleEvent)[keyof typeof RunLifecycleEvent];
@@ -304,6 +307,12 @@ export type RunQueuedPayload = {
   position: number;
 };
 
+/** Another process carries the run on (see `RunLifecycleEvent`). */
+export type RunRecoveredPayload = {
+  /** Which process has it now: 2 for the first one after that it began in. */
+  attempt: number;
+};
+
 export type AgentErrorPayload = {
   agentId: string;
   /** Name of the event the agent was handling. */
@@ -385,6 +394,12 @@ export type AgentErrorEnvelope = {
   payload: AgentErrorPayload;
 };
 
+export type RunRecoveredEnvelope = {
+  name: typeof RunLifecycleEvent.recovered;
+  meta: EventMeta;
+  payload: RunRecoveredPayload;
+};
+
 export type ChildStartedEnvelope = {
   name: typeof RunLifecycleEvent.childStarted;
   meta: EventMeta;
@@ -405,6 +420,7 @@ export type RunLifecycleEnvelope =
   | RunEndEnvelope
   | RunQueuedEnvelope
   | AgentErrorEnvelope
+  | RunRecoveredEnvelope
   | ChildStartedEnvelope
   | ChildEndedEnvelope;
 
@@ -480,20 +496,21 @@ export class NetworkStoreError extends Error {
 
 /**
  * The process that had the run is gone, or was silent for longer than its `lease`: it crashed, was
- * killed, or was paused. Another process of the network has ended the run.
+ * killed, or was paused. Another process of the network has ended the run, as it could not carry it
+ * on; its message says why.
  */
 export class RunAbandonedError extends Error {
   readonly _tag = 'RunAbandonedError';
 
-  constructor() {
-    super('The run was abandoned: the server it was on stopped, or was silent for too long');
+  constructor(reason = 'the server it was on stopped, or was silent for too long') {
+    super(`The run was abandoned: ${reason}`);
     this.name = 'RunAbandonedError';
   }
 }
 
 /** @internal The outcome of a run that nobody carries on. */
-export function abandonedOutcome(): RunOutcome {
-  const error = new RunAbandonedError();
+export function abandonedOutcome(reason?: string): RunOutcome {
+  const error = new RunAbandonedError(reason);
   return {
     status: 'failed',
     error,

@@ -1,5 +1,9 @@
+import { Effect } from 'effect';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { outcomeOf, resultOf, runDataOf } from './run-data.js';
+import { noopRunTraceScope } from '../tracing/network-tracer.js';
+import { ChannelName, ConfiguredChannel } from './channel.js';
+import type { BegunRun } from './child-runs.js';
+import { outcomeOf, resultOf, runDataOf, settingsIn } from './run-data.js';
 import { type RunOutcome, resolveRunLimits, runEndEnvelope } from './run-lifecycle.js';
 
 const event = {
@@ -13,8 +17,16 @@ const plain = {
   until: undefined,
   limits: resolveRunLimits(),
   timeouts: {},
-  begunBy: undefined,
+  begun: undefined,
 };
+
+const channel = (name: string) => new ConfiguredChannel(ChannelName(name));
+const begunBy = (tool?: { name: string; toolCallId: string }): BegunRun => ({
+  trace: { parent: { runId: 'r0', agentId: 'writer', tool, scope: noopRunTraceScope() } },
+  publishesTo: [],
+  tasks: [],
+  introduced: Effect.void,
+});
 
 describe('what the record of a run says of it', () => {
   it('has the ids, never what is in the event', () => {
@@ -33,7 +45,7 @@ describe('what the record of a run says of it', () => {
       until: new Set(['answer', 'refusal']),
       limits: resolveRunLimits({ maxDepth: Number.POSITIVE_INFINITY, maxCostUsd: 0.5 }),
       timeouts: { idleTimeout: Number.POSITIVE_INFINITY, maxDuration: '2 minutes' },
-      begunBy: { agentId: 'writer', tool: { name: 'research', toolCallId: 't1' } },
+      begun: begunBy({ name: 'research', toolCallId: 't1' }),
     });
 
     expect(JSON.parse(JSON.stringify(data))).toEqual({
@@ -53,10 +65,24 @@ describe('what the record of a run says of it', () => {
 
   it('names the agent alone when no tool and no event led to the run', () => {
     const { causationId: _none, ...meta } = event.meta;
-    const begunBy = { agentId: 'writer', tool: undefined };
-    expect(runDataOf({ ...plain, event: { ...event, meta }, begunBy }).begunBy).toEqual({
-      agentId: 'writer',
+    const run = { ...plain, event: { ...event, meta }, begun: begunBy() };
+    expect(runDataOf(run).begunBy).toEqual({ agentId: 'writer' });
+  });
+
+  it('says where agents publish in it, and which are at work', () => {
+    const [notes, tasks] = [channel('notes'), channel('tasks')];
+    const begun = { ...begunBy(), publishesTo: [notes], tasks: [tasks], isAwaited: true };
+    expect(runDataOf({ ...plain, begun })).toMatchObject({
+      begunBy: { agentId: 'writer', isAwaited: true },
+      within: { publishesTo: ['notes'], tasks: ['tasks'] },
     });
+  });
+
+  it('gives its limits and timeouts back', () => {
+    const limits = resolveRunLimits({ maxDepth: Number.POSITIVE_INFINITY, maxTokens: 7 });
+    const timeouts = { idleTimeout: Number.POSITIVE_INFINITY, maxDuration: 120_000 };
+    expect(settingsIn(runDataOf({ ...plain, limits, timeouts }))).toEqual({ limits, timeouts });
+    expect(settingsIn(runDataOf(plain)).timeouts).toEqual({});
   });
 });
 

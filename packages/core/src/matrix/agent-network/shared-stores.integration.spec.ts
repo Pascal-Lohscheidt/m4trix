@@ -32,7 +32,11 @@ describe.each(sharedStores)('processes that have one store, %s', (_, create) => 
     const { store, cut, mend } = breakableConnection(shared.store);
     const [one, other] = await Promise.all(
       [store, shared.store].map((own) =>
-        createWorkshop({ how, setup: { store: own, name, lease: '1 second' } }),
+        createWorkshop({
+          how,
+          setup: { store: own, name, lease: '1 second' },
+          start: { recovery: false },
+        }),
       ),
     );
     if (!one || !other) throw new Error('there are two');

@@ -109,7 +109,8 @@ export type EndedRun = {
 
 /**
  * Tells the conversation a detached run was begun in that it is over, when an agent listens to that.
- * Succeeds once one has it, or none ever will.
+ * Succeeds with `true` once one has it, or nobody wants it; with `false` when none ever will have it
+ * from this process.
  */
 export function reportEnd(
   own: {
@@ -119,10 +120,12 @@ export function reportEnd(
   },
   origin: DetachedOrigin,
   ended: EndedRun,
-): Effect.Effect<void> {
+): Effect.Effect<boolean> {
   const { network, internals, begin } = own;
   const { meta, principal, outcome, answer } = ended;
-  if (!internals.isListenedTo(RunLifecycleEvent.childEnded, origin.tasks)) return Effect.void;
+  if (!internals.isListenedTo(RunLifecycleEvent.childEnded, origin.tasks)) {
+    return Effect.succeed(true);
+  }
   const known = network.getChannels();
   const named = (names: readonly ChannelName[]): ConfiguredChannel[] =>
     names.map((name) => known.get(name) ?? new ConfiguredChannel(name));
@@ -167,11 +170,7 @@ export function reportEnd(
     },
   ).pipe(
     Effect.orDie,
-    Effect.flatMap((isTold) =>
-      isTold || isDeleted(internals.runInfo(report.meta.runId)?.outcome)
-        ? Effect.void
-        : Effect.sync(() => warnOfUntold(internals.logger, meta, outcome, origin)),
-    ),
+    Effect.map((isTold) => isTold || isDeleted(internals.runInfo(report.meta.runId)?.outcome)),
   );
 }
 

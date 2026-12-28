@@ -10,7 +10,7 @@ import type { ConfiguredChannel } from './channel.js';
 import { newChildContext } from './child-context.js';
 import { endedPayload } from './child-ended.js';
 import { type DetachedOrigin, detachedLinkOf, namesOf } from './detached-runs.js';
-import type { RunMeta } from './envelope.js';
+import type { Envelope, RunMeta } from './envelope.js';
 import type { OpenCalls } from './open-calls.js';
 import { awaitTurn, type Place, placeCallsOf } from './place.js';
 import type { PlaneInternals } from './plane-internals.js';
@@ -42,6 +42,8 @@ export type BegunRun = {
   readonly publishesTo: readonly ConfiguredChannel[];
   /** The channels of the agents that a tool began it for; none for any other run. */
   readonly tasks: readonly ConfiguredChannel[];
+  /** `ctx.run` waits for its answer. */
+  readonly isAwaited?: boolean;
   /** Succeeds once the events of the run it was begun in say so: its own end comes after that. */
   readonly introduced: Effect.Effect<void>;
   /** What its tracer is told of where it was begun. */
@@ -97,6 +99,8 @@ export type Beginner = {
   /** What it is made in, and what it waits for there. */
   readonly invocation: CallScope;
   readonly openCalls: OpenCalls;
+  /** Told of every run that it begins. */
+  readonly onBegun: (run: ClaimedRun) => void;
 };
 
 /** `ctx.run` and `ctx.start` of an invocation, before they are checked and typed. */
@@ -170,7 +174,10 @@ export const channelsOf = (
  * Whether an agent is told in the run when one that was begun in it is over. Those that came with a
  * tool hear only of the runs that go on where they are at work.
  */
-const isTold = ({ internals, parent: { run } }: Pick<Beginner, 'internals' | 'parent'>): boolean =>
+export const isTold = ({
+  internals,
+  parent: { run },
+}: Pick<Beginner, 'internals' | 'parent'>): boolean =>
   internals.isListenedTo(RunLifecycleEvent.childEnded, namesOf(run.begunAs?.tasks));
 
 /** What an agent gets that began a run too late. */
@@ -305,6 +312,7 @@ function beginRun<A>(
       }
       for (const { run } of line) run.begunRuns++;
       link.hold();
+      beginner.onBegun(claimed);
       // Whoever has it is told by it when it is refused.
       Deferred.doneUnsafe(begun, Exit.succeed(use(claimed)));
       const carryOut = Effect.sync(() =>
@@ -312,7 +320,8 @@ function beginRun<A>(
       );
       // Said first: who reads the parent's events knows the run before the first of its events.
       const introduce = internals.tellRun(link.started, { toAgents: false });
-      if (!claimed.mayBeRefused) {
+      // Of one that others may have to carry on, only once they would find it.
+      if (!claimed.mayBeRefused && !internals.notes.areKept(parent.run)) {
         return introduce.pipe(
           Effect.ensuring(Effect.sync(link.introduced)),
           Effect.ensuring(carryOut),
@@ -345,16 +354,82 @@ function childLinkOf(
 ): Link {
   const { agentId } = attached;
   const { agent: _agent, ...parentMeta } = emitMeta;
-  const about: ChildStartedPayload = { ...meta, event: event.name, agent: agentId };
-  const started: ChildStartedEnvelope = {
-    name: RunLifecycleEvent.childStarted,
+  return linkChild(
+    {
+      internals,
+      parent,
+      started: childStarted(
+        { ...parentMeta, ...(by && { toolCallId: by.toolCallId }) },
+        { ...meta, event: event.name, agent: agentId },
+      ),
+      isAwaited,
+      by,
+      publishesTo: channelsOf(attached, parent.run),
+      tasks: to,
+      scope,
+    },
+    claimed,
+  );
+}
+
+/** What a run says of one that is begun in it. `meta`: that of what the agent emits. */
+export const childStarted = (
+  meta: EventMeta,
+  payload: ChildStartedPayload,
+): ChildStartedEnvelope => ({
+  name: RunLifecycleEvent.childStarted,
+  meta: { ...meta, eventId: crypto.randomUUID() },
+  payload,
+});
+
+/**
+ * What a run says of the end of the one that it said `started` of. With its `answer`, for agents (see
+ * `triggerOf`).
+ */
+export function childEnded(
+  { meta, payload }: ChildStartedEnvelope,
+  outcome: RunOutcome,
+  answer: Envelope | undefined,
+  payloads: PlaneInternals['payloads'],
+): ChildEndedEnvelope {
+  const { eventId: startedId, toolCallId: _call, ts: _ts, depth = 1, ...parentMeta } = meta;
+  return {
+    name: RunLifecycleEvent.childEnded,
     meta: {
       ...parentMeta,
-      ...(by && { toolCallId: by.toolCallId }),
+      causationId: startedId as string,
+      // That of the event the agent was handling: an agent that begins the next run whenever one
+      // is over gets no deeper. What never comes to an end that way ends at `maxRuns`.
+      depth: depth - 1,
       eventId: crypto.randomUUID(),
     },
-    payload: about,
+    payload: endedPayload(payload, outcome, answer, payloads),
   };
+}
+
+/** A run that is begun in `parent`, or was begun in it when that was in another process. */
+export type ChildFacts = {
+  readonly internals: PlaneInternals;
+  readonly parent: RunInTree;
+  readonly started: ChildStartedEnvelope;
+  /** By `ctx.run`, which waits for its answer. */
+  readonly isAwaited: boolean;
+  /** The call of the tool that has begun it; none when the agent itself did. */
+  readonly by: TracedToolCall | undefined;
+  /** See `BegunRun`. */
+  readonly publishesTo: readonly ConfiguredChannel[];
+  readonly tasks: readonly ConfiguredChannel[];
+  /** Where its tracer is to look for the invocation that it was begun in. */
+  readonly scope: RunTraceScope;
+};
+
+/** Ties a child run to its parent. */
+export function linkChild(
+  { internals, parent, started, isAwaited, by, publishesTo, tasks, scope }: ChildFacts,
+  claimed: () => ClaimedRun,
+): Link {
+  const { runId, contextId, agent: agentId } = started.payload;
+  const meta: RunMeta = { runId, contextId };
   const introduced = Deferred.makeUnsafe<void>();
   const delivered = Deferred.makeUnsafe<void>();
   const announced = Deferred.makeUnsafe<void>();
@@ -364,29 +439,14 @@ function childLinkOf(
     Deferred.doneUnsafe(deferred, Exit.void);
   };
 
-  const endedEnvelope = (): ChildEndedEnvelope => {
-    const outcome = claimed().run.outcome() as RunOutcome;
-    return {
-      name: RunLifecycleEvent.childEnded,
-      meta: {
-        ...parentMeta,
-        causationId: started.meta.eventId,
-        // That of the event the agent was handling: an agent that begins the next run whenever one
-        // is over gets no deeper. What never comes to an end that way ends at `maxRuns`.
-        depth: parentMeta.depth - 1,
-        eventId: crypto.randomUUID(),
-      },
-      payload: endedPayload(about, outcome, claimed().answer(), internals.payloads),
-    };
-  };
-
   let isConcluded = false;
   let isAnnouncing = false;
   const announce = Effect.suspend(() => {
     // Queued in the parent's outbox and, once that ends, carried out at once: whichever is first.
     if (isAnnouncing) return Effect.void;
     isAnnouncing = true;
-    const ended = endedEnvelope();
+    const outcome = claimed().run.outcome() as RunOutcome;
+    const ended = childEnded(started, outcome, claimed().answer(), internals.payloads);
     // Who waits for the run is told by `ctx.run` itself.
     const isForAgents = !isAwaited && isTold({ internals, parent });
     return Deferred.await(delivered).pipe(
@@ -407,8 +467,9 @@ function childLinkOf(
     meta,
     parent,
     trace: { parent: { runId: parent.meta.runId, agentId, ...(by && { tool: by }), scope } },
-    publishesTo: channelsOf(attached, parent.run),
-    tasks: to,
+    publishesTo,
+    tasks,
+    isAwaited,
     introduced: Deferred.await(introduced),
     onConcluded: () => {
       if (isConcluded) return;

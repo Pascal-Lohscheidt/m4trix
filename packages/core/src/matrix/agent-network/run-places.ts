@@ -1,9 +1,15 @@
 import { Effect } from 'effect';
 import type { NetworkLogger } from '../logger.js';
-import { abandonedEnd, createAbandonedRuns, type FoundBy } from './abandoned-runs.js';
+import {
+  type AbandonedRuns,
+  abandonedEnd,
+  createAbandonedRuns,
+  type FoundBy,
+} from './abandoned-runs.js';
 import { isReport } from './child-ended.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { storeKeyOf } from './history.js';
+import { createOwedReports, type OwedReports } from './owed-reports.js';
 import { beatOf, createOwnership, type OwnedRun, type Ownership } from './ownership.js';
 import { type RunData, resultOf, startIdOf, takerIdOf } from './run-data.js';
 import {
@@ -73,6 +79,10 @@ export type PlaceRequest = {
   readonly steerer: Steerer | undefined;
   /** Told when it turns out that another process has the run. */
   readonly onLost: () => void;
+  /** For a run that this process has taken over: it has its place already. */
+  readonly held?: RunRecord | undefined;
+  /** Its end is to be told where it was begun (see `OwedReports`). */
+  readonly owesReport?: boolean;
 };
 
 /** What the ledger says when it is asked for a place, or who knows the answer without it. */
@@ -181,6 +191,10 @@ export type RunPlaces = {
   readonly areSteered: () => boolean;
   /** For the runs of one started app, which stay together when the process is gone. */
   readonly createOwnership: () => Ownership;
+  /** The runs that nobody works on. */
+  readonly abandoned: AbandonedRuns;
+  /** The ends of detached runs that are still to be told. */
+  readonly reports: OwedReports;
   /**
    * A run that is not in this process, or not any more, as an app knows it until that `isStopped`.
    */
@@ -254,7 +268,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     return ownership;
   };
   const ownershipOfNetwork = newOwnership();
-  const abandoned = createAbandonedRuns({ ownerships, channels, logger });
+  const reports = createOwedReports();
+  const abandoned = createAbandonedRuns({ ownerships, channels, reports, logger });
   const lines = new Map<string, Line>();
   const entries = new WeakMap<RunPlace, Entry>();
   /** The last turn that was given to somebody. */
@@ -600,27 +615,27 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     return policy === 'parallel' ? 'shared' : 'exclusive';
   };
 
-  const claim = ({ event, data, ...request }: PlaceRequest): RunPlace => {
+  const claim = ({ event, data, held, ...request }: PlaceRequest): RunPlace => {
     const { meta, principalId, parent, together = [], idempotencyKey } = request;
     const { ownership = ownershipOfNetwork } = request;
     const { runId } = meta;
     const key = storeKeyOf({ contextId: meta.contextId, principalId });
     const slot = slotOf(request);
     const self = { key, runId, data };
-    let ref: OwnedRun | undefined;
+    let ref: OwnedRun | undefined = held;
     /** The ledger was asked, and has not answered: the run may be open all the same. */
     let isUnanswered = false;
     /** How many of its answers were lost for good. */
     let unknowns = 0;
-    let isOpen = false;
+    let isOpen = held !== undefined;
     let isAbandoned = false;
     let isLost = false;
-    let isPending = true;
+    let isPending = held === undefined;
     /** The event that ends it, as soon as there is one: no other one may be stored then. */
     let endedWith: StoredEvent | undefined;
     let since: number | undefined;
     /** The event it starts with, until it takes its place. */
-    let notTaken: Envelope | undefined = event;
+    let notTaken: Envelope | undefined = held ? undefined : event;
 
     /** Whether the record is of this run. Another one may have its id, or have taken its event. */
     const isOwn = (record: RunRecord): boolean =>
@@ -644,7 +659,11 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         known = unknowns;
         ref = await findOpened();
       } while (!ref && known !== unknowns);
-      if (ref) await ownership.close(ref, event && { event, result: resultOf(event) });
+      const result = event && resultOf(event);
+      if (ref && result && request.owesReport && ledger.durable) {
+        await reports.owe(ownership, { ...ref, data }, result);
+      }
+      if (ref) await ownership.close(ref, event && { event, result });
       else ownership.forget(self);
       isOpen = false;
       isUnanswered = false;
@@ -698,7 +717,10 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       slot,
       policy: request.policy,
       isReport: isReport(event),
-      turn: together.find((other) => other.isPending() || other.ref())?.turn ?? ++turns,
+      // One that began in another process was there before all that began here.
+      turn: held
+        ? 0
+        : (together.find((other) => other.isPending() || other.ref())?.turn ?? ++turns),
       ref: () => (isOpen ? ref : undefined),
       guard: () => ({ runId, epoch: ref?.epoch ?? 1 }),
       hasBegun: () => ref !== undefined || (isUnanswered ? undefined : false),
@@ -839,7 +861,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         }
       },
     };
-    if (slot === 'exclusive' && !request.isAlone && !isCovered(place)) lineUp(place, event);
+    if (held) ownership.hold(held, request.onLost);
+    else if (slot === 'exclusive' && !request.isAlone && !isCovered(place)) lineUp(place, event);
     return place;
   };
 
@@ -849,6 +872,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
 
   return {
     claim,
+    abandoned,
+    reports,
     findStarted,
     waitingIn: (key) =>
       entriesIn(key)
@@ -864,14 +889,16 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     areSteered: () => steerers > 0,
     createOwnership: () => {
       const ownership = newOwnership();
-      return {
+      const ofApp: Ownership = {
         ...ownership,
         stop: async () => {
           await ownership.stop();
           // What is left is for whoever finds it.
           ownerships.delete(ownership);
+          reports.release(ofApp);
         },
       };
+      return ofApp;
     },
     elsewhere: (run, { ownership = ownershipOfNetwork, plane, isStopped }) =>
       createRunElsewhere({

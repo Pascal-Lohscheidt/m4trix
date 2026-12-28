@@ -120,6 +120,18 @@ export function addUsage(runUsage: RunUsage | undefined, usage: UsageReport): Ru
   return next;
 }
 
+/** Adds what was reported elsewhere to a run's usage, in place. */
+export function mergeUsage(runUsage: RunUsage | undefined, more: RunUsage): RunUsage {
+  const next = runUsage ?? { ...emptyTotals(), byModel: {} };
+  addTotals(next, more);
+  for (const [model, totals] of Object.entries(more.byModel)) {
+    const perModel = next.byModel[model] ?? emptyTotals();
+    addTotals(perModel, totals);
+    next.byModel[model] = perModel;
+  }
+  return next;
+}
+
 /** A copy of `usage` that later reports do not change. */
 export function snapshotUsage(usage: RunUsage): RunUsage {
   const byModel: Record<string, UsageTotals> = {};

@@ -34,6 +34,7 @@ describe('run lifecycle events', () => {
       agentError: 'm4trix:agent.error',
       childStarted: 'm4trix:child.started',
       childEnded: 'm4trix:child.ended',
+      recovered: 'm4trix:run.recovered',
     });
     for (const name of Object.values(RunLifecycleEvent)) {
       expect(isReservedEventName(name)).toBe(true);

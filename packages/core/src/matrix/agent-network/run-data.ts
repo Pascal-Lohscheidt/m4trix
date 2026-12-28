@@ -1,6 +1,8 @@
 import * as Duration from 'effect/Duration';
-import type { DetachedOrigin } from './detached-runs.js';
-import type { Envelope } from './envelope.js';
+import type { ChannelName } from './channel.js';
+import type { BegunRun } from './child-runs.js';
+import { type DetachedOrigin, namesOf } from './detached-runs.js';
+import type { Envelope, RunMeta } from './envelope.js';
 import {
   isRunEndEnvelope,
   type ResolvedRunLimits,
@@ -36,6 +38,16 @@ export type RunData = {
     /** The event that the agent was handling. */
     readonly causationId?: string;
     readonly tool?: { readonly name: string; readonly toolCallId: string };
+    /** `ctx.run` waits for its answer: no agent is told of its end. */
+    readonly isAwaited?: true;
+  };
+  /**
+   * For a run that agents began: the names of the channels on which an agent publishes in it that came
+   * with a tool, and of those of the agents that a tool began it for.
+   */
+  readonly within?: {
+    readonly publishesTo: readonly ChannelName[];
+    readonly tasks: readonly ChannelName[];
   };
   /** For a detached run: where it was begun. Whoever ends it reports that there. */
   readonly origin?: DetachedOrigin;
@@ -44,6 +56,20 @@ export type RunData = {
    * record is only there for who sends the event again, and is closed at once.
    */
   readonly takenBy?: string;
+  /** This is no run either, but says that the end of one is still to be told (see `OwedReport`). */
+  readonly report?: OwedReport;
+};
+
+/**
+ * A detached run that is over, whose end nobody has told yet where it was begun. The ledger has this
+ * from right before it closes that run until its report is in the log there: so somebody tells it,
+ * whichever process dies.
+ */
+export type OwedReport = {
+  readonly run: RunMeta;
+  readonly result: RunResult;
+  /** What the record of the run says. */
+  readonly data: RunData;
 };
 
 /** The id of the event that a run starts with, from the `data` of its record. */
@@ -54,25 +80,47 @@ export const startIdOf = (data: unknown): string | undefined =>
 export const takerIdOf = (data: unknown): string | undefined =>
   (data as Partial<RunData> | undefined)?.takenBy;
 
+/** The run whose end is still to be told, when the record is there for that. */
+export const reportIn = (data: unknown): OwedReport | undefined =>
+  (data as Partial<RunData> | undefined)?.report;
+
 type RunFacts = {
   readonly event: Envelope;
   readonly principalId: string | undefined;
   readonly until: Iterable<string> | undefined;
   readonly limits: ResolvedRunLimits;
   readonly timeouts: RunTimeouts;
-  readonly begunBy:
-    | {
-        readonly agentId: string;
-        readonly tool?: { readonly name: string; readonly toolCallId: string } | undefined;
-      }
-    | undefined;
-  readonly origin?: DetachedOrigin | undefined;
+  readonly begun: BegunRun | undefined;
 };
 
 const limitOf = (value: number): Limit => (Number.isFinite(value) ? value : null);
+const numberOf = (limit: Limit): number => limit ?? Number.POSITIVE_INFINITY;
+
+/** The limits and timeouts of a run, from the `data` of its record. */
+export function settingsIn({ limits, timeouts }: RunData): {
+  readonly limits: ResolvedRunLimits;
+  readonly timeouts: RunTimeouts;
+} {
+  const { idleTimeout, maxDuration } = timeouts;
+  return {
+    limits: {
+      maxDepth: numberOf(limits.maxDepth),
+      maxEvents: numberOf(limits.maxEvents),
+      maxRuns: numberOf(limits.maxRuns),
+      maxTokens: numberOf(limits.maxTokens),
+      maxCostUsd: numberOf(limits.maxCostUsd),
+    },
+    timeouts: {
+      ...(idleTimeout !== undefined && { idleTimeout: numberOf(idleTimeout) }),
+      ...(maxDuration !== undefined && { maxDuration: numberOf(maxDuration) }),
+    },
+  };
+}
 
 export function runDataOf(run: RunFacts): RunData {
-  const { event, principalId, until, limits, timeouts, begunBy, origin } = run;
+  const { event, principalId, until, limits, timeouts, begun } = run;
+  const { origin, trace, isAwaited, publishesTo, tasks } = begun ?? {};
+  const begunBy = trace?.parent;
   const { eventId, causationId } = event.meta;
   const { idleTimeout, maxDuration } = timeouts;
   return {
@@ -98,7 +146,11 @@ export function runDataOf(run: RunFacts): RunData {
         ...(begunBy.tool && {
           tool: { name: begunBy.tool.name, toolCallId: begunBy.tool.toolCallId },
         }),
+        ...(isAwaited && { isAwaited }),
       },
+    }),
+    ...((publishesTo?.length || tasks?.length) && {
+      within: { publishesTo: namesOf(publishesTo), tasks: namesOf(tasks) },
     }),
     ...(origin && { origin }),
   };

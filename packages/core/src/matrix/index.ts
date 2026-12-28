@@ -105,6 +105,8 @@ export {
   type RunOutcome,
   type RunQueuedEnvelope,
   type RunQueuedPayload,
+  type RunRecoveredEnvelope,
+  type RunRecoveredPayload,
   RunTimeoutError,
   RunUnavailableError,
   type SerializedRunError,
@@ -122,6 +124,7 @@ export type {
   StartHandler,
   StartRunOptions,
 } from './agent-network/run-options.js';
+export type { RecoveryOptions } from './agent-network/recovery.js';
 export type {
   ConversationHistory,
   NetworkStartOptions,
