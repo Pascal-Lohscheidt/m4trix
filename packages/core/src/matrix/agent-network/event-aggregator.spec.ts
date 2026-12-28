@@ -5,9 +5,16 @@ import { ContextFold, ContextFoldDefinitionError } from '../context/context-fold
 import type { FoldAccessors, FoldReader } from '../context/fold-reader.js';
 import { DependencyLayer } from '../dependency-layer.js';
 import { Tool } from '../tool.js';
+import {
+  type NetworkTracer,
+  noopNetworkTracer,
+  noopRunTraceScope,
+} from '../tracing/network-tracer.js';
+import { AgentNetwork } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { EventAggregator } from './event-aggregator.js';
 import { createEventHistory, type EventHistory } from './history.js';
+import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 describe('EventAggregator', () => {
@@ -229,6 +236,87 @@ describe('EventAggregator', () => {
           expectTypeOf<keyof typeof ctx>().toEqualTypeOf<keyof AgentContext<unknown>>();
           expectTypeOf(ctx.layers.Model.id).toEqualTypeOf<string>();
         });
+    });
+  });
+
+  describe('joins several events into one', () => {
+    const Start = AgentNetworkEvent.of('start', S.Struct({}));
+    const PartDone = AgentNetworkEvent.of('part-done', S.Struct({ part: S.Number }));
+    const AllDone = AgentNetworkEvent.of('all-done', S.Struct({ parts: S.Array(S.Number) }));
+
+    // The example of `EventAggregator`.
+    const collector = EventAggregator.of('collector')
+      .listensTo([PartDone])
+      .emits([AllDone])
+      .emitWhen(async ({ history, triggerEvent }) => {
+        const parts = (await history.run()).filter(PartDone.is);
+        return parts[2]?.meta.eventId === triggerEvent.meta.eventId;
+      })
+      .mapToEmit(async ({ history, emit }) => {
+        const parts = (await history.run()).filter(PartDone.is);
+        emit(AllDone.make({ parts: parts.map((event) => event.payload.part) }));
+      });
+
+    /** A store that takes so long to read a run that all parts are in it by then. */
+    const slowStore = (): AgentNetworkStore => {
+      const inner = createInMemoryNetworkStore();
+      let parts = 0;
+      let allStored = () => {};
+      const stored = new Promise<void>((resolve) => {
+        allStored = resolve;
+      });
+      return {
+        ...inner,
+        append: async (...args) => {
+          await inner.append(...args);
+          parts += args[1].name === PartDone.name ? 1 : 0;
+          if (parts === 3) allStored();
+        },
+        readRun: async (...args) => {
+          await stored;
+          return inner.readRun(...args);
+        },
+      };
+    };
+
+    test.each([
+      ['in memory', createInMemoryNetworkStore],
+      ['slow', slowStore],
+    ])('once, with a store that is %s', async (_, createStore) => {
+      const splitter = Agent.of('splitter')
+        .listensTo([Start])
+        .emits([PartDone])
+        .logic(({ emit }) => {
+          for (const part of [1, 2, 3]) emit(PartDone.make({ part }));
+        });
+      let handled = 0;
+      const ofCollector = new Set<unknown>();
+      const networkTracer: NetworkTracer = {
+        ...noopNetworkTracer,
+        onAgentInvokeStart: async ({ agentId, trigger }) => {
+          const scope = noopRunTraceScope(trigger.meta);
+          if (agentId === collector.getId()) ofCollector.add(scope);
+          return scope;
+        },
+        onAgentInvokeEnd: async (scope) => {
+          if (ofCollector.has(scope)) handled++;
+        },
+      };
+      const app = await AgentNetwork.setup(
+        ({ mainChannel, registerAgent }) => {
+          for (const agent of [splitter, collector]) {
+            registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+          }
+        },
+        { store: createStore(), networkTracer },
+      ).start();
+
+      const { contextId } = await app.start(Start.make({}));
+      await vitest.waitFor(() => expect(handled).toBe(3));
+      const { events } = await app.history({ contextId }).context({ events: [AllDone] });
+      await app.stop();
+
+      expect(events.map((event) => event.payload.parts)).toEqual([[1, 2, 3]]);
     });
   });
 

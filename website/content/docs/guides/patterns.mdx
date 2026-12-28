@@ -68,7 +68,9 @@ All options are in the [reference](../api-reference/agent.md#ask).
 
 ## Join (Multiple Inputs)
 
-To make one event of several, use an `EventAggregator`: an agent that emits once a condition is true. Here it emits when the run's history has every part.
+When one agent hands out the work, it can wait for all of it: `Promise.all` over several `ask` calls, as in [Ask several agents at once](../examples/common-recipes.md#ask-several-agents-at-once). That is the simpler way.
+
+When nobody asks, use an `EventAggregator` to make one event of several: an agent that emits once a condition is true. Here it emits when the run's history has every part.
 
 <RunPlayer run="guides/patterns/join" region="join,wiring" />
 

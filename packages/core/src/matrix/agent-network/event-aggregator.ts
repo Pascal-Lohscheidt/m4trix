@@ -35,9 +35,19 @@ type AnyEmitWhen = (ctx: any) => boolean | Promise<boolean>;
  * const collector = EventAggregator.of('collector')
  *   .listensTo([PartDone])
  *   .emits([AllDone])
- *   .emitWhen(async ({ history }) => (await history.run()).filter(isPartDone).length === 3)
+ *   .emitWhen(async ({ history, triggerEvent }) => {
+ *     const parts = (await history.run()).filter(PartDone.is);
+ *     return parts[2]?.meta.eventId === triggerEvent.meta.eventId; // this one is the third
+ *   })
  *   .mapToEmit(({ emit }) => emit(AllDone.make({})));
  * ```
+ *
+ * Ask whether *this* event completes the set, not whether the set is complete: events are stored
+ * before they are delivered, so all three may be in the history when the aggregator gets the first.
+ * It would say yes to each of them.
+ *
+ * When one agent hands out the work, it needs no aggregator to collect it:
+ * `await Promise.all(parts.map((part) => ask(PartWanted.make(part), PartDone)))`.
  */
 export class EventAggregator<
   TListensTo extends EventDef = never,
