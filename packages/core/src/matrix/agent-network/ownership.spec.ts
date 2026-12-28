@@ -259,6 +259,20 @@ describe('something the store has to be told of a run that is over', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('is settled once all that is to be done then is done', async () => {
+    const { ownership, open } = create();
+    const run = await open('a');
+    const said: string[] = [];
+    const settling = ownership.settle(run, async () => {
+      await ownership.close(run);
+      await vi.advanceTimersByTimeAsync(10);
+      said.push('told');
+    });
+    await ownership.settled(run).then(() => said.push('settled'));
+    await settling;
+    expect(said).toEqual(['told', 'settled']);
+  });
+
   it('is closed also when somebody has found nothing of it', async () => {
     const { ownership, open } = create();
     const run = await open('a');

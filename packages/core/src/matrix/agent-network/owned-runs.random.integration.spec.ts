@@ -391,13 +391,14 @@ function expectLog(
       mayLack ? expect.arrayContaining(stored) : stored,
     );
     const [from, to] = [own[0], own.at(-1)].map((event) => at.get(event as StoredEvent) as number);
-    return { runId, slot, from: from as number, to: to as number };
+    return { runId, slot, from: from as number, to: to as number, hasStart: start === own[0] };
   });
   const placed = spans.filter(({ slot }) => slot !== 'none').sort((a, b) => a.from - b.from);
   for (const [i, run] of placed.entries()) {
     for (const later of placed.slice(i + 1)) {
-      // One that goes beside others begins at once, but it is in the way of who comes later.
-      if (later.slot === 'shared') continue;
+      // One that goes beside others begins at once, but it is in the way of who comes later. And when
+      // one began whose first event is elsewhere, the log does not say.
+      if (later.slot === 'shared' || !later.hasStart) continue;
       expect(later.from, `${later.runId} begins after ${run.runId}`).toBeGreaterThan(run.to);
     }
   }

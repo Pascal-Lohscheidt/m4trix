@@ -550,7 +550,13 @@ export const createRunStarter = (own: {
       check,
       claim,
       begin,
-      stayFor: (work) => fork(Effect.promise(() => work)),
+      stayFor: (work) =>
+        fork(
+          Effect.promise(() => work).pipe(
+            Effect.timeoutOption(network.getLeaseMillis()),
+            Effect.asVoid,
+          ),
+        ),
       onEnded,
       fork,
       awaitIdle: FiberSet.awaitEmpty(running),

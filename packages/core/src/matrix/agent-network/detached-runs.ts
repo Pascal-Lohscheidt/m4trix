@@ -1,4 +1,5 @@
 import { Deferred, Effect, Exit } from 'effect';
+import type { NetworkLogger } from '../logger.js';
 import type { Principal } from '../principal.js';
 import type { TracedToolCall } from '../tracing/network-tracer.js';
 import type { AgentNetwork } from './agent-network.js';
@@ -171,13 +172,21 @@ export function reportEnd(
     Effect.flatMap((isTold) =>
       isTold || isGone
         ? Effect.void
-        : Effect.sync(() =>
-            internals.logger.warn(
-              `[m4trix] no agent was told that the detached run ${meta.runId} is over (${outcome.status}): ` +
-                'the network has stopped, or the store has failed',
-              { ...meta, begunIn: origin.contextId },
-            ),
-          ),
+        : Effect.sync(() => warnOfUntold(internals.logger, meta, outcome, origin)),
     ),
+  );
+}
+
+/** Says that nobody will tell the end of a run where it was begun. */
+export function warnOfUntold(
+  logger: Pick<Required<NetworkLogger>, 'warn'>,
+  meta: RunMeta,
+  { status }: RunOutcome,
+  { contextId: begunIn }: DetachedOrigin,
+): void {
+  logger.warn(
+    `[m4trix] no agent was told that the detached run ${meta.runId} is over (${status}): the ` +
+      'network has stopped, or the store has failed',
+    { ...meta, begunIn },
   );
 }

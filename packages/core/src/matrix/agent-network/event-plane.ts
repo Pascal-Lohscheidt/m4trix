@@ -46,6 +46,7 @@ import {
 } from './channel.js';
 import { isReport } from './child-ended.js';
 import { endChildren } from './child-runs.js';
+import { warnOfUntold } from './detached-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { createEventPayloads, payloadForSpan } from './event-payloads.js';
 import { createInMemoryTransport, type EventTransport } from './event-transport.js';
@@ -70,7 +71,7 @@ import {
   type TrackedRun,
 } from './plane-internals.js';
 import { type AskTimeoutError, awaitReplyWithin } from './replies.js';
-import { runDataOf } from './run-data.js';
+import { type RunData, runDataOf } from './run-data.js';
 import {
   ConversationBusyError,
   ConversationDeletedError,
@@ -82,6 +83,7 @@ import {
 } from './run-errors.js';
 import {
   type AgentErrorEnvelope,
+  abandonedOutcome,
   agentFailureOutcome,
   isReservedEventName,
   isRunEndEnvelope,
@@ -1522,7 +1524,13 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     /** What it does when one of its runs finds one whose process is gone. */
     const foundBy: FoundBy = {
       stayFor: (work) => starter?.stayFor(work),
-      onEnded: (record) => starter?.onEnded(record),
+      onEnded: (record) => {
+        if (starter && !shutDown) return starter.onEnded(record);
+        const { key, runId, data } = record;
+        const { origin } = data as RunData;
+        if (!origin) return;
+        warnOfUntold(logger, { runId, contextId: key.contextId }, abandonedOutcome(), origin);
+      },
     };
     const elsewhereOf: PlaneInternals['elsewhere'] = (run) =>
       network.getRunPlaces(store).elsewhere(run, {

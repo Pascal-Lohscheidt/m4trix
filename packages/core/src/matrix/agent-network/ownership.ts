@@ -127,7 +127,12 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     if (!entry || entries.get(runId) !== entry) return;
     entries.delete(runId);
     clearTimeout(entry.timer);
-    for (const tell of entry.onGone) tell();
+    const tellAll = (): void => {
+      for (const tell of entry.onGone) tell();
+    };
+    // Who closes it may have more to do when that is done.
+    if (entry.ending) entry.ending.then(tellAll);
+    else tellAll();
   };
   const forget = (run: RunId): void => {
     // What is still to do for it is dropped by who does it.

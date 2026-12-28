@@ -30,7 +30,7 @@ export function abandonedEnd(
 
 /** The plane whose run, or whose reader, has found one that nobody works on. */
 export type FoundBy = {
-  /** Its agents are there until `work` is done, unless the app stops. */
+  /** Its agents are there until `work` is done, for as long as a lease, unless the app stops. */
   readonly stayFor: (work: Promise<unknown>) => void;
   /** Called for each run that was taken over from another process, once the ledger has its end. */
   readonly onEnded: (run: RunRecord) => void;
@@ -71,7 +71,7 @@ export function createAbandonedRuns(options: {
   const endAll = async (
     records: readonly RunRecord[],
     ownership: Ownership,
-    onEnded: FoundBy['onEnded'] = () => {},
+    foundBy: FoundBy | undefined,
   ): Promise<void> => {
     const ids = new Set(records.map(({ runId }) => runId));
     for (const { runId, parentRunId, data } of records) {
@@ -92,11 +92,14 @@ export function createAbandonedRuns(options: {
       const isRun = takerIdOf(record.data) === undefined;
       const end = isRun ? { event, result: resultOf(event) } : undefined;
       // What became of a run that it began itself, this process has said already.
-      const isClaimed = record.epoch > 1;
-      await ownership.settle(record, async () => {
+      const isNews = isRun && record.epoch > 1;
+      const settling = ownership.settle(record, async () => {
         await ownership.close(record, end);
-        if (isRun && isClaimed) onEnded(record);
+        if (isNews) foundBy?.onEnded(record);
       });
+      // The store may take it only later, and somebody may have to hear of it then.
+      if (isNews) foundBy?.stayFor(ownership.settled(record));
+      await settling;
     }
   };
 
@@ -108,7 +111,7 @@ export function createAbandonedRuns(options: {
     const owner = ownerOf(record);
     if (owner?.isOver(record)) return owner.settleNow(record);
     const records = owner ? await owner.strays() : await ownership.claim(AT_ONCE);
-    await endAll(records, owner ?? ownership, foundBy?.onEnded);
+    await endAll(records, owner ?? ownership, foundBy);
     return records.length > 0;
   };
 
