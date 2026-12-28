@@ -52,7 +52,7 @@ An agent that calls [`ask`](patterns.md#ask-and-wait) can get its answer from a 
 - **`false`** means that nobody waits for this answer in this process: there was one already, the run is over, or it belongs to somebody else. Nothing was published then.
 - **`fromJson`** throws an `InvalidEventError` when the answer does not fit its event.
 
-The approvals of the [loop agent](loop-agent.md#ask-before-a-tool-runs) work without this route: there a decision starts a new run, and may come days later.
+For an answer that may come days later there is another way, without this route: [Approvals](approvals.md).
 
 ## Read a conversation
 

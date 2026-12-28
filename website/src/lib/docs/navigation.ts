@@ -51,6 +51,7 @@ export const DOCS_TABS: DocsTab[] = [
           'guides/express',
           'guides/patterns',
           'guides/sub-agents',
+          'guides/approvals',
           'guides/models',
           'guides/tool-sources',
           'concepts/context',

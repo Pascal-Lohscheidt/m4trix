@@ -94,7 +94,7 @@ Options of a call: `toolCallId`, a `signal` for this call alone, and `approved: 
 
 `.needsApproval()` asks each time. With a function it depends on the call: `.needsApproval((input, { principal }) => input.amount > 100)`. It may be async. **Anything but `false` means yes,** also an error, so a mistake in it lets nothing through.
 
-A [loop agent](../guides/loop-agent.md#ask-before-a-tool-runs) asks the user by itself. In an agent of your own, ask `needsApproval(input)` first and run the call with `{ approved: true }` once it is allowed. Without that, both ways to call it reject with a `ToolApprovalError`, and the tool does not run.
+A [loop agent](../guides/loop-agent.md#ask-before-a-tool-runs) asks the user by itself. In an agent of your own, ask `needsApproval(input)` first, [let a person decide](../guides/approvals.md#with-agents-of-your-own), and run the call with `{ approved: true }` once it is allowed. Without that, both ways to call it reject with a `ToolApprovalError`, and the tool does not run.
 
 ## Errors
 

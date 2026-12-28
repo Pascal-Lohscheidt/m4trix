@@ -1,6 +1,6 @@
 ---
 title: "Deployment"
-description: "Run agent networks in production: proxies, deploys without broken answers, several instances, long waits for a person, Edge and serverless."
+description: "Run agent networks in production: proxies, deploys without broken answers, several instances, Edge and serverless."
 sidebarTitle: "Deployment"
 ---
 
@@ -80,21 +80,7 @@ Live events can travel between instances through the [`transport`](../api-refere
 
 ## Long human waits
 
-For a chat with tools, the [loop agent](loop-agent.md#ask-before-a-tool-runs) does all of this: its approvals may take days and survive a deploy. Read on when you write the agents yourself.
-
-`ask` keeps its question in memory, and its run is open as long as it waits. That is fine for an answer that comes within minutes. For one that takes longer, **end the run with the question, and let the answer start a new run in the same conversation.** The history connects the two.
-
-<Snippet file="guides/deployment/waits.ts" region="events" title="events.ts" />
-
-<Snippet file="guides/deployment/waits.ts" region="agents" title="agents.ts" />
-
-<Snippet file="guides/deployment/waits.ts" region="wiring" title="network.ts" />
-
-- **The client** shows `approval-requested` and later sends `approval-given` as a new request with the same conversation id.
-- **Return a principal from `auth`.** Then only the user who got the question can answer it.
-- **An answer may come twice,** from two tabs or a repeated request. Only the first one in the history counts here.
-
-A run that sleeps and goes on after a restart does not exist.
+A run that waits for a person ends with its process. So end it with the question, and let the decision start a new one: [Approvals](approvals.md).
 
 ## Edge / Serverless
 

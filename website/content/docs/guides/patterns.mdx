@@ -65,7 +65,7 @@ Events flow through a series of agents. Each agent subscribes to the channel the
 - **Several possible answers:** `const reply = await ask(Task.make(…), [TaskResult, TaskRefused])` gives you the event, and `reply.name` says which one it is.
 - **There is no timeout by default.** The run ends the wait, after 10 minutes at the latest (`maxDuration`), and `ask` rejects with an `AgentAbortedError`. With `{ timeout: '30 seconds' }` it rejects with an `AskTimeoutError` after that time, and the agent can go on without the answer.
 
-An answer can also come from outside the network, for example from a person who clicks a button: `app.reply(request.meta, Approved.make({ … }))`. See [Answer an agent from outside](auth-multitenant.md#answer-an-agent-from-outside). The question is kept in memory, so this is for answers that come within minutes. For longer ones, end the run and [go on in a new one](deployment.md#long-human-waits).
+An answer can also come from outside the network, for example from a person who clicks a button: `app.reply(request.meta, Approved.make({ … }))`. See [Answer an agent from outside](auth-multitenant.md#answer-an-agent-from-outside). The question is kept in memory, so this is for answers that come within minutes. For longer ones, end the run with the question, and [go on in a new one](approvals.md).
 
 All options are in the [reference](../api-reference/agent.md#ask).
 

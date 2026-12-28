@@ -58,7 +58,7 @@ Servers that share a store answer the messages of a chat [one after the other](r
 | `getSnapshot()` | `{ messages, status, error? }`, a new object after each change |
 | `subscribe(listener)` | Calls `listener` after each change, until you call what it returns. The first one opens the chat, and when the last one is gone it is closed |
 | `send(text, { files? })` | Sends a message. Resolves when the server has it. **Throws a `ChatError` (`busy`) while a run goes on**, unless you called `stop()` |
-| `decide(toolCallId, approved, reason?)` | Answers a tool call that awaits an approval. Does nothing for any other. When somebody else was first, the page shows their decision |
+| `decide(toolCallId, approved, reason?)` | Answers a tool call that awaits an approval. Does nothing for any other. When somebody else was first, the page shows their decision. A decision can also come [from another place](../guides/approvals.md#with-the-loop-agent) |
 | `stop()` | Stops the run that goes on, also one that another tab has begun. [What the model has said so far stays](../guides/loop-agent.md#when-the-user-stops-a-turn). A message that has not arrived yet is not sent any more. Rejects when the server cannot be reached: the run may go on then |
 | `stop({ toolCallId })` | Stops the task that this call has begun [in the background](../guides/loop-agent.md#sub-agents-in-the-background), and nothing else. The call then has `background: 'failed'`. Does nothing when no task is at work |
 | `reload()` | Loads the chat again, after it `failed` |

@@ -1,0 +1,106 @@
+---
+title: "Approvals: Ask a Person First"
+description: "An agent asks before it does something, and a person decides a minute or a month later. With the loop agent, and with agents of your own: the question, the decision, who may decide, and what a restart changes."
+sidebarTitle: "Approvals: Ask a Person First"
+---
+
+Some things should not happen before a person says yes: paying money back, a deploy, a mail to a customer. That person may decide next week, and the process that asked may be gone by then. So nothing waits for the answer. **The question ends the run, and the decision starts a new one,** in whichever process it reaches.
+
+| You have | Take |
+| --- | --- |
+| A chat in which a model calls tools | [The loop agent](#with-the-loop-agent), which does all of this |
+| Agents of your own | [Two runs](#with-agents-of-your-own), as in the example below |
+| Agents of your own, and an answer that comes within minutes | [`ask` and `app.reply`](auth-multitenant.md#answer-an-agent-from-outside). That is less code: the agent waits and goes on. But its run goes on as long as it waits, and ends with its process |
+
+## With the loop agent
+
+Say which tool needs a yes:
+
+<Snippet file="guides/approvals/chat.ts" region="chat" title="app/api/chat/route.ts" />
+
+On the page, the call has the `state: 'awaiting-approval'`, and `chat.decide(toolCallId, true)` allows it. The tool then runs once, however many tabs and servers there are. How to ask only for some calls, and who may decide, is in [Ask before a tool runs](loop-agent.md#ask-before-a-tool-runs).
+
+**The decision can come from another place,** such as a link in a mail or a button in Slack. Check who sent it, and start the run yourself:
+
+<Snippet file="guides/approvals/mail.ts" region="mail" title="mail.ts" />
+
+`app` is the network you have [started](../api-reference/running-network.md), and `chatEndpoint` takes it too. The key is the one that `chatEndpoint` gives each decision. So one on the page and one in the mail count once.
+
+## With agents of your own
+
+In this example a team asks for a deploy, and somebody who may do so decides.
+
+### The events
+
+<Snippet file="guides/approvals/deploys.ts" region="events" title="deploys.ts" />
+
+- **Each question has a new `id`,** and the decision names it.
+- **The decision says yes or no, and nothing else.** What runs is taken from the question. Otherwise a client could allow something that nobody was shown.
+
+### A fold that knows what is open
+
+<Snippet file="guides/approvals/deploys.ts" region="fold" title="deploys.ts" />
+
+A [fold](../concepts/context.md) makes a state of the stored events. This one has every question of the conversation and, once it is decided, the event that was the first to do so.
+
+### One agent asks, one does it
+
+<Snippet file="guides/approvals/deploys.ts" region="agents" title="deploys.ts" />
+
+- **To tell a person who is not on the page,** send your mail or message in the `planner`, before it emits the question. After that the run is over.
+- **If what you run is a tool with `needsApproval`,** pass `{ approved: true }` in the `deployer`: [Needs approval](../api-reference/tools.md#needs-approval).
+
+### The question ends the run
+
+<Snippet file="guides/approvals/deploys.ts" region="network" title="deploys.ts" />
+
+In production, take a store that lasts, such as [Postgres](postgres-store.md). All processes have the same `store` and `name`.
+
+### The route
+
+<Snippet file="guides/approvals/route.ts" region="route" title="app/api/deploys/route.ts" twoslash={false} />
+
+- **The question and its decision belong to one conversation.** That is the `contextId`, here the project, together with the `id` of the `principal`. So `auth` returns the same `id` for everybody who may ask or decide.
+- **Who decided** is `principal.name` in the `deployer`. Do not take it from the payload: a client can write anything there.
+
+### The page
+
+`GET` gives the page the open questions. Show them with all they have, and send what the user decides:
+
+<Snippet file="guides/approvals/page.ts" region="page" title="page.ts" />
+
+### Try it with a restart
+
+<Snippet file="guides/approvals/run.mts" region="run" title="run.ts" twoslash={false} />
+
+```text
+May I deploy web?
+deploying web
+{ text: 'web is deployed.' }
+{ text: 'web is deployed.' }
+```
+
+There were two decisions, and one deploy.
+
+### When a decision comes twice, or something fails
+
+- **A second decision** has the same key, so it starts nothing. It gets the run of the first one, whatever it says. That is also how a second tab learns what was decided.
+- **A second decision without the key,** for example from a script that forgot it, starts a run. But the fold knows that the question is decided, and nothing is deployed.
+- **A decision that nobody asked for,** or one from another team, finds no such question in its conversation. Nothing is deployed.
+- **When the deploy fails,** the run fails, and the question stays decided. The same key gives you the failed run from then on. To try again, ask again: that is a question with a new `id`.
+- **When the process dies in the middle of the deploy,** no other one begins it again. Look at how far it came, then ask again.
+
+## How long a question stays
+
+**As long as its conversation.** The question, the decision and its key are in the store and go together. A decision that comes later finds no question, and nothing runs.
+
+- **Postgres** keeps a conversation until you delete it. A regular [`store.purge({ olderThan })`](postgres-store.md#delete-conversations) also deletes those with an open question. So choose a time that is longer than a person may need.
+- **[The store in memory](../api-reference/stores.md#the-store-in-memory),** which is the default, forgets a conversation 30 minutes after its last event, and everything with a restart. Take it for tests only.
+
+## When the app has changed since
+
+The decision may reach a new version of your app.
+
+- **The loop agent** does not run the call when the tool is gone, or when it would get another input than the one that was shown. The model is told so. It can call the tool again, and the user is asked again.
+- **In agents of your own,** a question that no longer fits the schema of its event is not in the fold, so nothing runs. How to change a schema without that: [Stored events are decoded](../concepts/context.md#stored-events-are-decoded).
+- **Nobody notices a new meaning,** such as an `amount` that was in euros and is in cents now. Then give the tool, or the event, a new name.
