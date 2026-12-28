@@ -206,6 +206,199 @@ describe('the JSON form: written as JSON, read back to an equal value', () => {
   });
 });
 
+describe('bytes, durations and results as parts of something', () => {
+  // Their readers know what 0.18 wrote as well, which must not make them optional parts.
+  test.each<[string, S.Constraint, unknown, unknown]>([
+    [
+      'values of a record',
+      S.Record(S.String, S.Uint8Array),
+      { a: new Uint8Array([1]) },
+      { a: 'AQ==' },
+    ],
+    [
+      'keys of a map',
+      S.ReadonlyMap(S.Duration, S.Number),
+      new Map([[Duration.millis(5), 1]]),
+      [[{ _tag: 'Millis', value: 5 }, 1]],
+    ],
+    [
+      'the first item of a tuple',
+      S.Tuple([S.Result(S.String, S.String), S.Boolean]),
+      [Result.succeed('a'), true],
+      [{ _tag: 'Success', success: 'a' }, true],
+    ],
+  ])('%s', (_name, schema, value, json) => {
+    expect(written(schema, value)).toEqual(json);
+    expect(read(schema, json)).toEqual(value);
+  });
+});
+
+describe('a union: a value comes back as the member it was', () => {
+  const bytes = new Uint8Array([1, 2, 255]);
+
+  test.each<[string, S.Constraint]>([
+    ['text first', S.Union([S.String, S.Uint8Array])],
+    ['bytes first', S.Union([S.Uint8Array, S.String])],
+    ['in a union of its own', S.Union([S.String, S.NullOr(S.Uint8Array)])],
+  ])('bytes next to text are the list of them, any text stays text (%s)', (_name, schema) => {
+    expect(written(schema, bytes)).toEqual([1, 2, 255]);
+    expect(read(schema, [1, 2, 255])).toEqual(bytes);
+    // All of these are base64.
+    for (const text of ['', 'test', 'AQL/']) {
+      expect(read(schema, written(schema, text))).toBe(text);
+    }
+  });
+
+  test('bytes next to anything else stay base64', () => {
+    for (const other of [S.Null, S.ReadonlyMap(S.String, S.String), S.Struct({ a: S.String })]) {
+      const schema = S.Union([other, S.Uint8Array]);
+      expect(written(schema, bytes)).toBe('AQL/');
+      expect(read(schema, 'AQL/')).toEqual(bytes);
+    }
+  });
+
+  test.each<[string, S.Constraint]>([
+    ['text first', S.Union([S.String, S.Date])],
+    ['the date first', S.Union([S.Date, S.String])],
+    ['in a union of its own', S.Union([S.String, S.NullOr(S.Date)])],
+  ])('next to text only what a Date writes is read as one (%s)', (_name, schema) => {
+    expect(read(schema, written(schema, at))).toEqual(at);
+    // `new Date()` takes all of these.
+    for (const text of ['7', '2026-01-02', 'March 7', 'invoice 12']) {
+      expect(read(schema, written(schema, text))).toBe(text);
+    }
+  });
+
+  test('without text next to it a Date is read from any date', () => {
+    expect(read(S.NullOr(S.Date), '2026-01-02')).toEqual(new Date('2026-01-02'));
+    // Also when the same schema stands next to text elsewhere.
+    const schema = S.Struct({ mixed: S.Union([S.Date, S.String]), at: S.Date });
+    expect(read(schema, { mixed: '2026-01-02', at: '2026-01-02' })).toEqual({
+      mixed: '2026-01-02',
+      at: new Date('2026-01-02'),
+    });
+  });
+
+  test('a secret next to text is still read as a secret', () => {
+    const schema = S.Union([S.Redacted(S.String), S.String]);
+    expect(read(schema, 'hunter2')).toEqual(Redacted.make('hunter2'));
+  });
+
+  test('a number keeps its text form next to what is never text, and only there', () => {
+    const Id = S.Union([S.Number, S.Null]);
+    const schema = S.Struct({ alone: Id, mixed: S.Union([Id, S.String]) });
+    expect(written(schema, { alone: Number.NaN, mixed: 'NaN' })).toEqual({
+      alone: 'NaN',
+      mixed: 'NaN',
+    });
+    expect(read(schema, { alone: 'NaN', mixed: 'NaN' })).toEqual({
+      alone: Number.NaN,
+      mixed: 'NaN',
+    });
+    expect(written(S.Union([S.Number, S.Option(S.String)]), Number.NaN)).toBe('NaN');
+  });
+
+  test.each<[string, S.Constraint]>([
+    ['a field that may be undefined', S.Struct({ error: S.UndefinedOr(S.String) })],
+    ['an open field', S.Struct({ error: S.Unknown })],
+    ['bytes', S.Struct({ error: S.Uint8Array })],
+    ['a duration', S.Struct({ error: S.Duration })],
+  ])('a member with %s does not take a value without the field', (_name, first) => {
+    const schema = S.Struct({ outcome: S.Union([first, S.Struct({ at: S.Date })]) });
+    expect(written(schema, { outcome: { at } })).toEqual({ outcome: { at: iso } });
+    expect(read(schema, { outcome: { at: iso } })).toEqual({ outcome: { at } });
+  });
+
+  const Outcome = S.Union([
+    S.Struct({ value: S.Unknown }),
+    S.Struct({ error: S.String, hint: S.UndefinedOr(S.String) }),
+  ]);
+
+  test.each<[string, unknown, unknown]>([
+    ['nothing', { value: undefined }, {}],
+    ['all of it', { error: 'no', hint: 'ask' }, { error: 'no', hint: 'ask' }],
+    ['but a key of its own', { error: 'no', hint: undefined }, { error: 'no' }],
+  ])('what a member left out does not make it another one (written: %s)', (_name, value, json) => {
+    // Alone, in a list with others, and inside of a member that leaves something out as well.
+    const Nested = S.Union([S.Struct({ of: Outcome, n: S.Unknown }), S.Struct({ of: Outcome })]);
+    expect(written(Outcome, value)).toEqual(json);
+    expect(read(Outcome, json)).toEqual(value);
+    expect(read(S.Array(Outcome), [{}, json, { value: 1 }])).toEqual([
+      { value: undefined },
+      value,
+      { value: 1 },
+    ]);
+    expect(read(Nested, { of: json })).toEqual(
+      Object.keys(json as object).length === 2 ? { of: value } : { of: value, n: undefined },
+    );
+    expect(read(Nested, { of: json, n: 1 })).toEqual({ of: value, n: 1 });
+  });
+
+  test('a field the schema no longer has does not make it another one', () => {
+    const before = { error: 'no', hint: 'ask', code: 5 };
+    expect(read(Outcome, before)).toEqual({ error: 'no', hint: 'ask' });
+    expect(read(Outcome, { value: 1, code: 5 })).toEqual({ value: 1 });
+    expect(read(Outcome, { code: 5 })).toEqual({ value: undefined });
+  });
+
+  test('a list of small numbers is not taken for the bytes of 0.18', () => {
+    const schema = S.Union([S.Uint8Array, S.Array(S.Int)]);
+    expect(read(schema, written(schema, [4, 2]))).toEqual([4, 2]);
+    expect(read(schema, written(schema, bytes))).toEqual(bytes);
+    expect(read(S.Union([S.Uint8Array, S.Array(S.String)]), [1, 2, 255])).toEqual(bytes);
+  });
+
+  test('null for an optional argument is no reason to take another member', () => {
+    const note = S.optional(S.String);
+    const schema = S.Union([
+      S.Struct({ value: S.Unknown, note }),
+      S.Struct({ error: S.String, note }),
+    ]);
+    expect(read(schema, { error: 'no', note: null })).toEqual({ error: 'no' });
+  });
+
+  test('in a recursive union', () => {
+    type Tree = { readonly value: unknown } | { readonly left: Tree; readonly right: Tree };
+    const Tree: S.Codec<Tree> = S.suspend(() =>
+      S.Union([S.Struct({ value: S.Unknown }), S.Struct({ left: Tree, right: Tree })]),
+    );
+    const tree: Tree = {
+      left: { value: undefined },
+      right: { left: { value: 1 }, right: { value: 2 } },
+    };
+    expect(written(Tree, tree)).toEqual({
+      left: {},
+      right: { left: { value: 1 }, right: { value: 2 } },
+    });
+    expect(read(Tree, written(Tree, tree))).toEqual(tree);
+  });
+
+  test('a model is told of each member once', () => {
+    const { schema } = S.toJsonSchemaDocument(describedJson(Outcome));
+    expect(schema).toMatchObject({
+      anyOf: [
+        { properties: { value: {} } },
+        {
+          properties: { error: { type: 'string' }, hint: { type: 'string' } },
+          required: ['error'],
+        },
+      ],
+    });
+    expect(schema.anyOf).toHaveLength(2);
+  });
+
+  test('a tagged union names the field that is wrong once', () => {
+    const Part = S.Union([
+      S.Struct({ type: S.Literal('call'), n: S.Number, input: S.Unknown }),
+      S.Struct({ type: S.Literal('text'), text: S.String }),
+    ]);
+    const failed = decodeWire(S.Array(Part), [{ type: 'call', n: 'x' }], { errors: 'all' });
+    expect(Result.isFailure(failed) && failed.failure.message).toBe(
+      'Expected number\n  at [0]["n"]',
+    );
+  });
+});
+
 describe('fields that may be absent', () => {
   const Optional = S.Struct({
     a: S.optional(S.Number),
@@ -255,6 +448,28 @@ describe('fields that may be absent', () => {
       w: undefined,
       x: undefined,
     });
+  });
+
+  type Linked = { readonly n: number; readonly next?: Linked };
+  const Linked: S.Codec<Linked> = S.Struct({
+    n: S.Number,
+    next: S.optionalKey(S.suspend(() => Linked)),
+  });
+  type Chain = { readonly n: number; readonly next: Chain | undefined };
+  const Chain: S.Codec<Chain> = S.Struct({
+    n: S.Number,
+    next: S.suspend(() => S.UndefinedOr(Chain)),
+  });
+
+  test.each<[string, S.Constraint, unknown]>([
+    ['an optional key', Linked, { n: 1, next: { n: 2 } }],
+    ['undefined', Chain, { n: 1, next: { n: 2, next: undefined } }],
+  ])('a recursive schema that ends with %s', (_name, schema, value) => {
+    expect(written(schema, value)).toEqual({ n: 1, next: { n: 2 } });
+    expect(read(schema, { n: 1, next: { n: 2 } })).toStrictEqual(value);
+    expect(unstorableIn(schema)).toBeUndefined();
+    const { definitions } = S.toJsonSchemaDocument(describedJson(schema));
+    expect(Object.values(definitions)).toEqual([expect.objectContaining({ required: ['n'] })]);
   });
 
   test('an optional item of a tuple may be missing', () => {
