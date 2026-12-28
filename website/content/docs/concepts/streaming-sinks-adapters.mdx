@@ -75,6 +75,6 @@ SSE goes in one direction: the client starts a run and listens. For anything els
 ## What goes wrong
 
 - **Everything arrives at once, at the end.** Something between server and browser collects the response: a proxy, compression, a serverless platform without streaming. See [Behind a proxy](../guides/deployment.md#behind-a-proxy-or-load-balancer).
-- **The stream ends with `m4trix:run.failed` after a minute.** Nothing ended the run: [name the last event with `endsOn`](networks.md#how-a-run-ends).
+- **The stream ends with `m4trix:run.failed` after a minute.** The event that [ends the run](networks.md#how-a-run-ends) never came. The message names it.
 - **Nothing but the last event arrives.** The agent publishes to another channel than the one with `proxy.sse()`.
 - **Closing the page does not stop the agents** at once, since the page may come back. Send a [stop request](../guides/streaming.md#stop-button).

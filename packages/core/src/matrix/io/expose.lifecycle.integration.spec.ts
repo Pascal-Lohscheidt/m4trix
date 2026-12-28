@@ -346,7 +346,7 @@ describe('expose run lifecycle', () => {
 
   describe('safety net', () => {
     test('idle timeout fails a run whose agents are done but which never ended', async () => {
-      const network = singleAgentNetwork(async () => {});
+      const network = singleAgentNetwork(async () => {}, { endsOnAnswer: true });
       const api = network.expose(
         registerSSEStream({ triggerEvents: [requestEvent], idleTimeout: '40 millis' }),
       );
@@ -382,9 +382,12 @@ describe('expose run lifecycle', () => {
     });
 
     test('idle time counts from when the last invocation settled', async () => {
-      const network = singleAgentNetwork(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 60));
-      });
+      const network = singleAgentNetwork(
+        async () => {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+        },
+        { endsOnAnswer: true },
+      );
       const api = network.expose(
         registerSSEStream({ triggerEvents: [requestEvent], idleTimeout: '30 millis' }),
       );

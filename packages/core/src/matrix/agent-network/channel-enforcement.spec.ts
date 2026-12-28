@@ -34,7 +34,8 @@ function onPlane<A>(
 ): Promise<A> {
   return Effect.runPromise(
     Effect.gen(function* () {
-      const { plane } = yield* network.startScoped();
+      // Its runs stay open for more than one event.
+      const { plane } = yield* network.startScoped({ idleTimeout: '1 minute' });
       return yield* body({
         plane,
         main: yield* plane.subscribe(main),

@@ -50,7 +50,7 @@ The handler is called while the network works, so hand the value on and do nothi
 | `m4trix.fold.read.events` | histogram, `{event}` | `fold`, `start` | A [fold](../concepts/context.md) was read: how many events that took |
 | `m4trix.fold.read.skipped` | counter, `{event}` | `fold`, `reason` | A fold left out a stored event that it cannot read |
 
-`status` of a run is `completed`, `failed` or `cancelled`. `reason` is then what ended it: `terminal-event` or `agent`, the [kind of the error](error-handling-observability.md#what-the-client-sees), or why it was cancelled.
+`status` of a run is `completed`, `failed` or `cancelled`. `reason` is then what ended it: `terminal-event`, `agent` or `settled`, the [kind of the error](error-handling-observability.md#what-the-client-sees), or why it was cancelled.
 
 A [run that an agent began](sub-agents.md#a-run-of-its-own) is measured by itself, and its tokens are not in those of the run around it. So nothing is counted twice when you add them up. The `usage` in the event that ends a run is different: it includes the runs begun in it.
 

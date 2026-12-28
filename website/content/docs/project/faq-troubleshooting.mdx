@@ -51,7 +51,15 @@ Most names of `@m4trix/core` changed in the release after 0.18, and the old ones
 
 ### The answer arrives, but the run fails after a minute
 
-The stream ends with `m4trix:run.failed`, 60 seconds after the last event: nothing told the run that it was done. Name the last event with [`endsOn`](../concepts/networks.md#how-a-run-ends).
+The stream ends with `m4trix:run.failed`, 60 seconds after the last event: the run waited for an event of [`endsOn`](../concepts/networks.md#how-a-run-ends) that never came. The message names it. Emit it when the run is done, or take the `endsOn` away: then the run is complete when nothing is left to do.
+
+### The run is complete before everything was emitted
+
+The log says that an event was dropped, because the logic of its agent had returned. An agent has to wait for what it does: `await` every call in its logic, also in callbacks.
+
+### An event from outside does nothing
+
+`publish` resolves with `false`: the run was already complete. A run without `endsOn` ends when nothing is left to do in it. To keep it open for a while, give it an [`idleTimeout`](../guides/error-handling-observability.md#timeouts).
 
 ### The stream only has m4trix:run.completed
 

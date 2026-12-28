@@ -31,20 +31,8 @@ import {
 } from './run-control.js';
 import { pickRunLimits, type RunLimitOptions } from './run-lifecycle.js';
 import { foldReadReporter } from './run-metrics.js';
-import type {
-  RunHandle,
-  RunTimeoutOptions,
-  RunUntilOptions,
-  StartRunOptions,
-} from './run-options.js';
-import {
-  answerOf,
-  type ClaimedRun,
-  DEFAULT_TIMEOUTS,
-  millisOf,
-  principalMeta,
-  resolveTimeouts,
-} from './run-starter.js';
+import type { RunHandle, RunTimeouts, RunUntilOptions, StartRunOptions } from './run-options.js';
+import { answerOf, type ClaimedRun, millisOf, principalMeta, pickTimeouts } from './run-starter.js';
 
 type LayerDef = DependencyLayerDef<string, unknown, S.Constraint>;
 
@@ -61,7 +49,7 @@ export type NetworkStartOptions<TDeps extends LayerDef = never> = ([TDeps] exten
    * stream): readers hold back nobody.
    */
   capacity?: number;
-} & RunTimeoutOptions &
+} & RunTimeouts &
   RunLimitOptions;
 
 /** Which conversation to read, and whose: without a `principal`, an anonymous one. */
@@ -166,7 +154,7 @@ export function startNetwork<TDeps extends LayerDef>(
   const layers = options?.layers as Record<string, unknown> | undefined;
   assertLayersProvided(network.getDependencyLayers(), layers);
   const limits = pickRunLimits(options, where);
-  const timeouts = resolveTimeouts(options, DEFAULT_TIMEOUTS, where);
+  const timeouts = pickTimeouts(options, where);
   const anyNetwork = network as unknown as AgentNetwork;
   const logger = network.getLogger();
   const networkTracer = guardNetworkTracer(network.getNetworkTracer(), tracerFailureLogger(logger));

@@ -53,7 +53,10 @@ export class ReservedEventNameError extends Error {
 
 /* ─── Safety Net Defaults ─── */
 
-/** Default `idleTimeout` of a run: fail it after 60 seconds without events. */
+/**
+ * Default `idleTimeout` of a run that waits for an event to end it (`endsOn`, `until`): it fails
+ * after 60 seconds in which nothing was left to do.
+ */
 export const DEFAULT_RUN_IDLE_TIMEOUT = '60 seconds';
 
 /** Default `maxDuration` of a run: fail it after 10 minutes. */
@@ -241,9 +244,14 @@ export type RunEndUsage = {
   usage?: RunUsage;
 };
 
+/**
+ * `terminal-event`: the event came that ends the run (`endsOn`, `until`). `agent`: an agent called
+ * `complete()`. `settled`: nothing was left to do in it, and it had no event to wait for.
+ */
 export type RunCompletedPayload = (
   | { reason: 'terminal-event'; event: string }
   | { reason: 'agent'; agentId: string }
+  | { reason: 'settled' }
 ) &
   RunEndUsage;
 
@@ -384,17 +392,23 @@ export type RunOutcome =
   | { status: 'failed'; payload: RunFailedPayload; error: unknown }
   | { status: 'cancelled'; payload: RunCancelledPayload };
 
-/** A run went without events for `idleTimeout`, or ran longer than `maxDuration`. */
+/**
+ * Nothing was left to do in a run for `idleTimeout`, and none of the events came that end it; or it
+ * ran longer than `maxDuration`.
+ */
 export class RunTimeoutError extends Error {
   readonly _tag = 'RunTimeoutError';
 
   constructor(
     readonly kind: 'idle-timeout' | 'max-duration',
     readonly timeoutMillis: number,
+    /** Names of the events that would have ended a run that timed out idle. */
+    readonly awaited: readonly string[] = [],
   ) {
+    const events = awaited.map((name) => JSON.stringify(name)).join(' or ');
     super(
       kind === 'idle-timeout'
-        ? `Run received no events for ${timeoutMillis}ms`
+        ? `Nothing was left to do in the run for ${timeoutMillis}ms, and no ${events} had come to end it`
         : `Run exceeded its maximum duration of ${timeoutMillis}ms`,
     );
     this.name = 'RunTimeoutError';

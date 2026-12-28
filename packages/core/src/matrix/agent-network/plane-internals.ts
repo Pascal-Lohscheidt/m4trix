@@ -12,7 +12,7 @@ import type { ChannelName, ConfiguredChannel } from './channel.js';
 import type { ChildRun } from './child-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { AcceptedPublish, EventPayloads } from './event-payloads.js';
-import type { EventPlane, RunLimits } from './event-plane.js';
+import type { EventPlane } from './event-plane.js';
 import type { EventTransport } from './event-transport.js';
 import type { AwaitedEvents } from './replies.js';
 import { NetworkStoppedError } from './run-errors.js';
@@ -23,6 +23,7 @@ import type {
   RunLimitOptions,
   RunOutcome,
 } from './run-lifecycle.js';
+import type { RunTimeouts } from './run-options.js';
 import type { RunRecord } from './run-records.js';
 import type { RunStreams } from './run-streams.js';
 
@@ -136,6 +137,7 @@ export type RunClaim = {
   readonly principal: Principal | undefined;
   /** Its limits, over those of the plane. */
   readonly limits: RunLimitOptions;
+  readonly maxDuration: RunTimeouts['maxDuration'];
   /** The names of the events that complete it, as `endsOn` does; the one it begins with does not. */
   readonly until?: ReadonlySet<string>;
   /** For a run begun in another one. */
@@ -147,7 +149,7 @@ export type RunSettings = {
   /** The full principal; without it the run has the one its first event names. */
   readonly principal?: Principal;
   readonly limits?: RunLimitOptions;
-  readonly timeouts?: RunLimits;
+  readonly timeouts?: RunTimeouts;
   /** Told when the run begins and ends. */
   readonly tracer?: NetworkTracer;
 };
@@ -199,6 +201,10 @@ export type TrackedRun = {
    * returns to stop that before the run ends.
    */
   readonly listen: (listener: RunListener, options?: { readonly children: boolean }) => () => void;
+  /** Something is left to do in the run until what it returns is called, once. */
+  readonly hold: () => () => void;
+  /** Ends the run when nothing is left to do in it, or it takes too long (see `superviseRun`). */
+  readonly supervise: (timeouts: RunTimeouts) => Effect.Effect<void>;
 };
 
 const planeInternals = new WeakMap<EventPlane, PlaneInternals>();
@@ -223,7 +229,7 @@ export type EventPlaneStats = {
   mailboxes: number;
   /** Per-run outboxes with a drain fiber. */
   outboxes: number;
-  /** Events queued for or being handled by agents, across active runs, and runs begun in them. */
+  /** Events on their way in the active runs, and whatever else is left to do (`RunRecord.pending`). */
   pendingEvents: number;
   /** Runs begun in another one that is still to be told of their end. */
   childRuns: number;

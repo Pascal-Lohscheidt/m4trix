@@ -180,7 +180,7 @@ describe('event plane run lifecycle', () => {
     );
 
     const program = Effect.gen(function* () {
-      const { plane } = yield* network.startScoped();
+      const { plane } = yield* network.startScoped({ idleTimeout: '1 minute' });
       const queue = yield* plane.subscribe(ChannelName('main'));
       yield* plane.publish(ChannelName('main'), boom.makeBound(meta, {}));
       // The runtime reports the failure on main; the run is still active.

@@ -396,7 +396,7 @@ describe('expose tenancy', () => {
 
       const received = await Effect.runPromise(
         Effect.gen(function* () {
-          const app = yield* passive.startScoped();
+          const app = yield* passive.startScoped({ idleTimeout: '1 minute' });
           const { plane } = app;
           const api = app.expose(registerSSEStream({ auth: headerAuth }));
           const abort = new AbortController();

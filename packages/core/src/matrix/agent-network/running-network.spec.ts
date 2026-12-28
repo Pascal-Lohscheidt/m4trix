@@ -419,9 +419,12 @@ describe('app.start', () => {
       await expect(app.start(ask('answer'), { until: [] })).rejects.toThrow(
         'app.start: name at least one event to wait for',
       );
-      // Only this run: another one goes on after it.
-      const without = await app.start(ask('refuse', 'no'), { idleTimeout: '10 millis' });
-      expect((await without.outcome()).status).toBe('failed');
+      // Only this run: it is nothing special to another one.
+      const without = await app.start(ask('refuse', 'no'));
+      expect(await without.outcome()).toEqual({
+        status: 'completed',
+        payload: { reason: 'settled' },
+      });
     });
   });
 
@@ -493,9 +496,9 @@ describe('app.start', () => {
     );
   });
 
-  test('a run nobody is at work in fails after idleTimeout', async () => {
+  test('a run nobody is at work in fails after idleTimeout, when it waits for its end', async () => {
     await withApp(async (app) => {
-      const run = await app.start(ask('refuse'), { idleTimeout: '10 millis' });
+      const run = await app.start(ask('refuse'), { until: Answered, idleTimeout: '10 millis' });
 
       expect(await run.outcome()).toMatchObject({ payload: { error: { kind: 'idle-timeout' } } });
     });

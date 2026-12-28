@@ -1176,7 +1176,6 @@ export type EventPlane = {
     readonly awaitRunEnd: (runId: string) => Effect.Effect<RunOutcome>;
     readonly getRunOutcome: (runId: string) => RunOutcome | undefined;
     readonly reportAgentError: (trigger: Envelope, agentId: string, error: unknown) => Effect.Effect<void>;
-    readonly superviseRun: (meta: RunMeta, limits: RunLimits) => Effect.Effect<void>;
 };
 
 // @public
@@ -1885,7 +1884,7 @@ export type NetworkStartOptions<TDeps extends LayerDef$1 = never> = ([TDeps] ext
     layers: LayerInstancesFromDeps<TDeps>;
 }) & {
     capacity?: number;
-} & RunTimeoutOptions & RunLimitOptions;
+} & RunTimeouts & RunLimitOptions;
 
 // @public
 export class NetworkStoppedError extends Error {
@@ -2249,13 +2248,15 @@ export type RunCompletedEnvelope = {
     payload: RunCompletedPayload;
 };
 
-// @public (undocumented)
+// @public
 export type RunCompletedPayload = ({
     reason: 'terminal-event';
     event: string;
 } | {
     reason: 'agent';
     agentId: string;
+} | {
+    reason: 'settled';
 }) & RunEndUsage;
 
 // @public
@@ -2415,12 +2416,6 @@ export type RunLimitOptions = {
 };
 
 // @public
-export type RunLimits = {
-    idleTimeout: Duration.Input;
-    maxDuration: Duration.Input;
-};
-
-// @public
 export type RunMessage = {
     readonly run: RunRef;
     readonly id: string;
@@ -2509,7 +2504,9 @@ export type RunTerminalEvent = {
 
 // @public
 export class RunTimeoutError extends Error {
-    constructor(kind: 'idle-timeout' | 'max-duration', timeoutMillis: number);
+    constructor(kind: 'idle-timeout' | 'max-duration', timeoutMillis: number,
+    awaited?: readonly string[]);
+    readonly awaited: readonly string[];
     // (undocumented)
     readonly kind: 'idle-timeout' | 'max-duration';
     // (undocumented)
@@ -2519,7 +2516,7 @@ export class RunTimeoutError extends Error {
 }
 
 // @public
-export type RunTimeoutOptions = {
+export type RunTimeouts = {
     idleTimeout?: Duration.Input;
     maxDuration?: Duration.Input;
 };
@@ -2746,10 +2743,8 @@ export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unk
     tracingLayer?: Layer.Layer<never>;
     networkTracer?: NetworkTracer;
     layers?: [TDeps] extends [never] ? Record<string, never> : LayerInstancesFromDeps<TDeps>;
-    idleTimeout?: Duration.Input;
-    maxDuration?: Duration.Input;
     reconnectWindow?: Duration.Input;
-} & RunLimitOptions;
+} & RunTimeouts & RunLimitOptions;
 
 // @public
 export type SseProxyHandle = InteractiveProxyHandle & Required<Pick<InteractiveProxyHandle, 'authorize' | 'cancel' | 'reply'>>;
@@ -2767,7 +2762,7 @@ export type StartRunOptions = {
     runId?: string;
     principal?: Principal;
     signal?: AbortSignal;
-} & RunTimeoutOptions & RunLimitOptions;
+} & RunTimeouts & RunLimitOptions;
 
 // @public
 export type StateViewOptions<State> = {
@@ -2804,7 +2799,7 @@ export type SubAgentOptions<TLayer extends AnyLayer$1 = never, TTools extends Lo
     readonly needsApproval?: (input: {
         readonly task: string;
     }, ctx: ToolApprovalContext<LayersFromDeps<LoopAgentDeps<TLayer, TTools>>>) => boolean | Promise<boolean>;
-} & RunTimeoutOptions & RunLimitOptions;
+} & RunTimeouts & RunLimitOptions;
 
 // @public
 export type SubAgentTool<TDeps extends AnyLayer$1 = never, TOutput = string> = ToolDefinition<{

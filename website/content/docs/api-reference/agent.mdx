@@ -180,7 +180,7 @@ It rejects with
 
 <Snippet file="guides/reference/agent.ts" region="start" title="report.ts" />
 
-The child run goes on when the agent is done, until this run ends. This run is not idle as long.
+The child run goes on when the agent is done, until this run ends. This run is not idle as long. Without an `until` or an `endsOn`, the child run is complete as soon as [nothing is left to do](../concepts/networks.md#how-a-run-ends) in it, also when the app has an `idleTimeout`: give it one of its own to keep it open.
 
 **`ChildRunEnded`** is the event `m4trix:child.ended`, to use in `.listensTo()`. Agents that list it are told of every run that was begun with `start` in this one, and not of those of `run`. Others never get it, also not without `.listensTo()`. Its payload:
 

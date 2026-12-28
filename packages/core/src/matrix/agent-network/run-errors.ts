@@ -1,4 +1,4 @@
-import type { RunOutcome } from './run-lifecycle.js';
+import type { RunCompletedPayload, RunOutcome } from './run-lifecycle.js';
 
 /** The network was stopped (`app.stop()`): it starts no new runs. */
 export class NetworkStoppedError extends Error {
@@ -71,13 +71,22 @@ export class SlowReaderError extends Error {
   }
 }
 
+function describeCompletion(payload: RunCompletedPayload): string {
+  switch (payload.reason) {
+    case 'agent':
+      return `agent "${payload.agentId}" completed it`;
+    case 'terminal-event':
+      return `"${payload.event}" ends every run of this network (endsOn)`;
+    case 'settled':
+      return 'nothing was left to do in it';
+  }
+}
+
 /** How the run ended, in the words of `RunEndedError`. */
 function describeEnd(outcome: RunOutcome): string {
   switch (outcome.status) {
     case 'completed':
-      return outcome.payload.reason === 'agent'
-        ? `agent "${outcome.payload.agentId}" completed it`
-        : `"${outcome.payload.event}" ends every run of this network (endsOn)`;
+      return describeCompletion(outcome.payload);
     case 'failed': {
       const { agentId, error } = outcome.payload;
       const who = agentId === undefined ? '' : `agent "${agentId}": `;

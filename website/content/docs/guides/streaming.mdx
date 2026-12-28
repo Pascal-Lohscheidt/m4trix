@@ -17,7 +17,7 @@ Two events: `token` for each piece, and `answer` with all of the text. `token` i
 <Snippet file="guides/streaming/route.ts" region="agent" title="network.ts" />
 
 - **Always emit the whole answer too.** A client that was away for a moment has missed some tokens. `answer` makes up for it, and only `answer` is in the history of the conversation.
-- **`endsOn(Answer)`** ends the run, and with it the response. Without it the client waits until the run has been [idle](error-handling-observability.md#timeouts) for 60 seconds.
+- **`endsOn(Answer)`** ends the run, and with it the response. If no answer comes, the run [fails](error-handling-observability.md#timeouts), and the client is told.
 - **`signal`** ends the call of the model when the run is stopped.
 
 The route:

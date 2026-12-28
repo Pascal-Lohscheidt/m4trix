@@ -1,9 +1,9 @@
-import type { Envelope, EventPlane, RunLimits, RunMeta } from '../agent-network/event-plane.js';
+import type { Envelope, EventPlane, RunMeta } from '../agent-network/event-plane.js';
 import type { UnboundEvent } from '../agent-network/run-control.js';
 import type { NetworkLogger } from '../logger.js';
 import type { Principal } from '../principal.js';
 
-export type { EventPlane, RunLimits, RunMeta, UnboundEvent };
+export type { EventPlane, RunMeta, UnboundEvent };
 
 /** Request context passed to auth and used by adapters */
 export type ExposeRequest = {

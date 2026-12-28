@@ -28,11 +28,10 @@ import {
 import { recordRun } from '../agent-network/run-log.js';
 import {
   type ClaimedRun,
-  DEFAULT_TIMEOUTS,
   millisOf,
+  pickTimeouts,
   principalMeta,
   type RunStarter,
-  resolveTimeouts,
 } from '../agent-network/run-starter.js';
 import { NonJsonPayloadError } from '../agent-network/stored-payload.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
@@ -261,7 +260,7 @@ export function createInteractiveStream<
   /** What the runs have of their own that the handle starts. */
   const settings = {
     limits: pickRunLimits(options, caller),
-    timeouts: resolveTimeouts(options, app?.starter.timeouts ?? DEFAULT_TIMEOUTS, caller),
+    timeouts: pickTimeouts(options, caller),
     tracer:
       options.networkTracer &&
       guardNetworkTracer(options.networkTracer, tracerFailureLogger(logger)),
@@ -370,10 +369,13 @@ export function createInteractiveStream<
       const streaming = Effect.gen(function* () {
         const scope = yield* Effect.scope;
         let ofRun: Effect.Success<ReturnType<typeof streamOf>> | undefined;
+        /** The runs go on for as long as `onRequest` does: it may have more for them. */
+        const letGo: Array<() => void> = [];
         /** Begins a run, or throws; `at`: the place of the event's payload in the request. */
         const start = (event: UnboundEvent, meta: typeof ids, at: string): void => {
           const run = starter.claim(checkStart(starter, event, meta, principal, at));
           runs.push(run);
+          letGo.push(run.run.hold());
           ofRun ??= Effect.runSync(
             Scope.provide(
               streamOf(plane, run.run, { ...run.meta, ...principalMeta(principal) }),
@@ -400,6 +402,7 @@ export function createInteractiveStream<
             }),
           );
         }
+        for (const release of letGo) release();
 
         const [run] = runs;
         // From here on the client may come back to it: its start event can be found.

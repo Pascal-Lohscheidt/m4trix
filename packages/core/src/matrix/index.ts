@@ -36,7 +36,6 @@ export type {
   Envelope,
   EventPlane,
   PublishError,
-  RunLimits,
   RunMeta,
 } from './agent-network/event-plane.js';
 export { createInMemoryTransport, type EventTransport } from './agent-network/event-transport.js';
@@ -116,7 +115,7 @@ export type {
   RunFn,
   RunHandle,
   RunHandler,
-  RunTimeoutOptions,
+  RunTimeouts,
   RunUntilOptions,
   StartFn,
   StartHandler,

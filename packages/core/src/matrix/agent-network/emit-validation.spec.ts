@@ -40,7 +40,7 @@ async function runOnce(
 ): Promise<{ events: Envelope[]; outcome: RunOutcome | undefined }> {
   return Effect.runPromise(
     Effect.gen(function* () {
-      const { plane } = yield* network.startScoped();
+      const { plane } = yield* network.startScoped({ idleTimeout: '1 minute' });
       const seen = yield* plane.subscribe(main);
       yield* plane.publish(main, start.makeBound(meta, {}));
       const events: Envelope[] = [];

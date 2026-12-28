@@ -488,4 +488,44 @@ describe('runs begun in a request with a plane of its own', () => {
       text: 'idle-timeout',
     });
   });
+
+  test('may take as long as the endpoint says', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const network = AgentNetwork.setup(
+        ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
+          const client = createChannel('client').proxy(proxy.sse());
+          const agents = [
+            Agent.of('lead')
+              .listensTo([Go])
+              .emits([Research, Done])
+              .logic(async ({ run, emit }) => {
+                const { text } = await run(Research.make({ topic: 'x' }), { until: Report });
+                emit(Done.make({ text }));
+              }),
+            Agent.of('slow')
+              .listensTo([Research])
+              .emits([Report])
+              .logic(async ({ emit }) => {
+                await new Promise((resolve) => setTimeout(resolve, 11 * 60_000));
+                emit(Report.make({ text: 'at last' }));
+              }),
+          ];
+          for (const agent of agents) registerAgent(agent).subscribe(mainChannel).publishTo(client);
+          endsOn(Done);
+        },
+      );
+      const api = network.expose(registerSSEStream({ triggerEvents: [Go], maxDuration: '1 hour' }));
+      const seen: Seen[] = [];
+      const read = api.createStream(post('cats', 'r'), reading(seen));
+      const names = () => seen.map(({ event }) => event.name);
+      await vi.waitFor(() => expect(names()).toContain(childStarted));
+      await vi.advanceTimersByTimeAsync(11 * 60_000);
+      await read;
+
+      expect(names().slice(-2)).toEqual(['done', completed]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -5,8 +5,8 @@ import {
 } from '../agent-network/agent-network-event.js';
 import { RunEndedError } from '../agent-network/run-errors.js';
 import { pickRunLimits, type RunLimitOptions } from '../agent-network/run-lifecycle.js';
-import type { RunTimeoutOptions } from '../agent-network/run-options.js';
-import { resolveTimeouts } from '../agent-network/run-starter.js';
+import type { RunTimeouts } from '../agent-network/run-options.js';
+import { pickTimeouts } from '../agent-network/run-starter.js';
 import { AssistantMessage, AssistantStep, UserMessage } from '../chat/events.js';
 import type { LayersFromDeps } from '../dependency-layer.js';
 import { Tool, type ToolApprovalContext, type ToolDefinition } from '../tool.js';
@@ -35,7 +35,7 @@ export type SubAgentOptions<
     input: { readonly task: string },
     ctx: ToolApprovalContext<LayersFromDeps<LoopAgentDeps<TLayer, TTools>>>,
   ) => boolean | Promise<boolean>;
-} & RunTimeoutOptions &
+} & RunTimeouts &
   RunLimitOptions;
 
 /** The tool that {@link subAgentTool} makes. */
@@ -177,8 +177,7 @@ function failedReason({ outcome }: RunEndedError): string | undefined {
 }
 
 /** Throws for limits and timeouts that are none, now instead of in the first call. */
-function assertRunOptions(options: RunTimeoutOptions & RunLimitOptions, where: string): void {
+function assertRunOptions(options: RunTimeouts & RunLimitOptions, where: string): void {
   pickRunLimits(options, where);
-  const none = Number.POSITIVE_INFINITY;
-  resolveTimeouts(options, { idleTimeout: none, maxDuration: none }, where);
+  pickTimeouts(options, where);
 }

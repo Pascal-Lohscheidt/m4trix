@@ -1,4 +1,4 @@
-import { Clock, Deferred, Effect, Exit, Queue } from 'effect';
+import { Deferred, Effect, Exit, Queue } from 'effect';
 import type * as Duration from 'effect/Duration';
 import type { Principal } from '../principal.js';
 import type { RunUsage } from '../usage.js';
@@ -25,22 +25,27 @@ export type RunRecord = {
   /** See `TrackedRun.awaitConcluded`. */
   readonly concluded: Deferred.Deferred<void>;
   outcome: RunOutcome | undefined;
-  /** Clock time of the run's last activity: an event published, or its agents going quiet. */
-  lastActivity: number;
+  /** Its run-end event is on its way to the store: nothing follows it. */
+  isClosed: boolean;
   /** Invocations `endRun` waits for (each settles once its tracing is done). */
   readonly invocations: Set<Deferred.Deferred<void>>;
   /**
-   * Events accepted into the run's mailboxes and not yet handled (queued or in flight), and runs
-   * begun in it that go on.
+   * How much is going on in the run, or on its way (see `beginWork`): the event it begins with until
+   * that is delivered, the request it was begun by, events in mailboxes and those agents are
+   * handling, effects in its outbox, events being published from outside, and runs begun in it.
+   * With none of it nothing is left to do: nothing will happen in the run any more, unless an event
+   * comes from outside.
    */
   pending: number;
-  /** Resolves when `pending` drops back to zero. */
+  /** While `pending` is not zero; done when it is again. */
   quiet: Deferred.Deferred<void> | undefined;
+  /** Done when something begins in the quiet run (see `superviseRun`, which waits for it). */
+  stirred: Deferred.Deferred<void> | undefined;
   /** Mailboxes by agent id; only agents with pending events have one. */
   readonly mailboxes: Map<string, Mailbox>;
   /** The run's limits: the plane's, plus any set for this run (`setRunLimits`). */
   limits: ResolvedRunLimits;
-  /** The run's `maxDuration`, once it is timed (`superviseRun`): runs begun in it have it too. */
+  /** The run's `maxDuration`; `undefined`: the default. Runs begun in it have it too. */
   maxDuration: Duration.Input | undefined;
   /** Durable events published in the run so far, counted against `limits.maxEvents`. */
   durableEvents: number;
@@ -187,10 +192,11 @@ const newRunRecord = (limits: ResolvedRunLimits): RunRecord => ({
   ended: Deferred.makeUnsafe<RunOutcome>(),
   concluded: Deferred.makeUnsafe<void>(),
   outcome: undefined,
-  lastActivity: 0,
+  isClosed: false,
   invocations: new Set(),
   pending: 0,
   quiet: undefined,
+  stirred: undefined,
   mailboxes: new Map(),
   limits,
   maxDuration: undefined,
@@ -221,23 +227,37 @@ export function dropUnstored(run: RunRecord): void {
   for (const settle of [...run.unstored]) settle(false);
 }
 
-/** Counts an event accepted into one of the run's mailboxes. */
+/**
+ * Counts something that is going on in the run, or on its way: until `finishWork` the run is not
+ * over for lack of anything to do. Call it before what is counted could be missed, so in the same
+ * tick as it begins, and while that which causes it still counts.
+ */
 export function beginWork(run: RunRecord): void {
-  if (run.pending++ === 0) run.quiet = Deferred.makeUnsafe<void>();
+  if (run.pending++ > 0) return;
+  run.quiet = Deferred.makeUnsafe<void>();
+  const { stirred } = run;
+  run.stirred = undefined;
+  if (stirred) Deferred.doneUnsafe(stirred, Exit.void);
 }
 
-/** Counts an event of the run's mailboxes as handled. */
-export const finishWork = (run: RunRecord): Effect.Effect<void> =>
-  Effect.flatMap(Clock.currentTimeMillis, (now) =>
-    Effect.sync(() => {
-      run.pending = Math.max(0, run.pending - 1);
-      if (run.pending === 0 && run.quiet) {
-        // Idle time starts once the run's agents have nothing left to do.
-        run.lastActivity = Math.max(run.lastActivity, now);
-        Deferred.doneUnsafe(run.quiet, Exit.void);
-        run.quiet = undefined;
-      }
-    }),
+/** Counts it as done. */
+export const finishWork = (run: RunRecord): Effect.Effect<void> => Effect.sync(() => endWork(run));
+
+/** `finishWork`, at once. */
+export function endWork(run: RunRecord): void {
+  run.pending = Math.max(0, run.pending - 1);
+  const { quiet } = run;
+  if (run.pending > 0 || !quiet) return;
+  run.quiet = undefined;
+  Deferred.doneUnsafe(quiet, Exit.void);
+}
+
+/** `effect`, counted while it is going on, however it ends. */
+export const asWork = <A, E>(run: RunRecord, effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => beginWork(run)),
+    () => effect,
+    () => finishWork(run),
   );
 
 /** Shuts the run's outbox down; what is still queued in it is dropped. */

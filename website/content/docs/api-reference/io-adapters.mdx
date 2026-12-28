@@ -155,6 +155,7 @@ A run ends once, and its stream ends with it. The last event says how:
 |-------|---------|------|
 | `m4trix:run.completed` | `{ reason: 'terminal-event', event }` | An event of [`endsOn`](agent-network.md#endson) was published |
 | | `{ reason: 'agent', agentId }` | An agent called `complete()` |
+| | `{ reason: 'settled' }` | [Nothing was left to do](../concepts/networks.md#how-a-run-ends), and there was no `endsOn` to wait for |
 | `m4trix:run.failed` | `{ error: { name, message, kind }, agentId? }` | See the kinds below |
 | `m4trix:run.cancelled` | `{ reason }` | `requested`: somebody stopped it. `client-abort`, `stream-closed`: nobody reads it any more. `shutdown`: the app stopped. `parent-ended`: it is a [child run](#child-runs), and the run it was begun in ended, or no longer waits for it |
 
@@ -172,7 +173,7 @@ The `kind` of the error in `m4trix:run.failed` says why the run failed:
 |--------|---|
 | `agent-error` | An agent threw, or called `fail()` |
 | `invalid-emit` | An agent emitted what it may not. `error.event` is the name |
-| `idle-timeout`, `max-duration` | It took too long |
+| `idle-timeout`, `max-duration` | The event that ends it did not come, or it took too long |
 | `limit-exceeded` | `error.limit` is `depth`, `events`, `runs`, `tokens` or `cost`, and `error.max` the limit |
 | `store-error` | An event could not be stored |
 | `run-unavailable`, `stream-error` | Only this stream ended: there is nothing to [resume](#resuming-a-stream-last-event-id) here, or the server could not go on writing it |

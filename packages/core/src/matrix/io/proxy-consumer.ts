@@ -25,6 +25,7 @@ import {
   ReservedEventNameError,
   type RunLimitOptions,
 } from '../agent-network/run-lifecycle.js';
+import type { RunTimeouts } from '../agent-network/run-options.js';
 import type { DependencyLayerDef, LayerInstancesFromDeps } from '../dependency-layer.js';
 import { ChannelName, type ChannelName as ChannelNameType } from '../identifiers/channel-name.js';
 import { assertPrincipal, type Principal } from '../principal.js';
@@ -39,9 +40,8 @@ import type {
 } from './types.js';
 
 /**
- * Options of `registerSSEStream()`. The run limits (`maxDepth`, `maxEvents`, `maxRuns`, `maxTokens`,
- * `maxCostUsd`) apply to each exposed run and override those of the network, and of the app it is
- * exposed on (`app.expose`).
+ * Options of `registerSSEStream()`. The timeouts and limits are those of each run it starts, over
+ * those of the network, and of the app it is exposed on (`app.expose`).
  */
 export type SseProxyConsumerOptions<
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
@@ -75,23 +75,14 @@ export type SseProxyConsumerOptions<
    */
   layers?: [TDeps] extends [never] ? Record<string, never> : LayerInstancesFromDeps<TDeps>;
   /**
-   * Fail the run (`m4trix:run.failed`, kind `idle-timeout`) when no event is published for it
-   * within this window. Default: the app's, else `'60 seconds'`; `Infinity` disables it.
-   */
-  idleTimeout?: Duration.Input;
-  /**
-   * Fail the run (`m4trix:run.failed`, kind `max-duration`) when it is still going after this
-   * long. Default: the app's, else `'10 minutes'`; `Infinity` disables it.
-   */
-  maxDuration?: Duration.Input;
-  /**
    * How long a run whose stream dropped (client gone) keeps going for a reconnect to resume it
    * (`Last-Event-ID`). Default `'30 seconds'`. Within the window, a resumed stream continues the
    * run live; when none is read by the end of it, the run is cancelled (`m4trix:run.cancelled`)
    * and its agents abort. `0` cancels the run as soon as its stream closes.
    */
   reconnectWindow?: Duration.Input;
-} & RunLimitOptions;
+} & RunTimeouts &
+  RunLimitOptions;
 
 export type SseProxyConsumer<
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,

@@ -43,7 +43,6 @@ export type {
   ExposedStream,
   ExposeRequest,
   OnRequestContext,
-  RunLimits,
   RunMeta,
   StreamFactory,
   UnboundEvent,

@@ -31,7 +31,7 @@ It takes what `.logic()` returned, or what [`.produce()`](agent.md#produceparams
 
 When `event` is published and `when` says yes, the run is completed: agents that are still at work are aborted, and streams close. Call it once for each such event. `when` gets the event and must be quick; if it throws, the event does not end the run, and the `logger` warns.
 
-An agent can also end its run with `complete()`. Without any of that a run ends when it is [idle for too long](../guides/error-handling-observability.md#timeouts), as failed.
+An agent can also end its run with `complete()`. A run that waits for an event of `endsOn` which never comes [fails after a while](../guides/error-handling-observability.md#timeouts). Without any `endsOn` it is complete as soon as [nothing is left to do](../concepts/networks.md#how-a-run-ends).
 
 ## Setup options
 

@@ -187,8 +187,10 @@ function takeTurn(mailbox: Mailbox): Turn {
 }
 
 function wakeWaiting(mailbox: Mailbox): void {
-  for (const room of mailbox.waiting) Deferred.doneUnsafe(room, Exit.void);
+  const waiting = [...mailbox.waiting];
+  // First: who finds no room goes on at once, and waits again.
   mailbox.waiting.clear();
+  for (const room of waiting) Deferred.doneUnsafe(room, Exit.void);
 }
 
 /** Runs queued effects in order. A defect in one is logged and does not stop the drain. */

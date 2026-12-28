@@ -1,10 +1,12 @@
-import { Schema as S } from 'effect';
+import { Effect, Fiber, Schema as S } from 'effect';
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { Agent } from '../agent.js';
+import { registerSSEStream } from '../io/proxy-consumer.js';
 import { Tool } from '../tool.js';
 import { ToolTimeoutError } from '../tool-errors.js';
 import { AgentNetwork } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
+import { ChannelName } from './channel.js';
 import { ChildRunEnded } from './child-run-ended.js';
 import type { Envelope } from './envelope.js';
 import { inspectEventPlane } from './plane-internals.js';
@@ -23,9 +25,10 @@ import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
  * Runs that begin runs, three levels deep, with everything that may end one at any time: an answer,
  * an agent that fails, one that waits for ever, `complete()`, a budget, a cancel from outside of any
  * run of the tree, a stop. Some are begun by tools that time out, fail and are tried again, or are
- * cut short by who called them. Whatever happens, each run ends exactly once, after those begun in it
- * and before the one it was begun in, nothing of the tree is left behind, and at no moment do more
- * invocations go on than `.concurrency(n)` allows.
+ * cut short by who called them. Some begin with a request, and some have readers that never read.
+ * Whatever happens, each run ends exactly once, after those begun in it and before the one it was
+ * begun in, nothing of the tree is left behind, and at no moment do more invocations go on than
+ * `.concurrency(n)` allows.
  */
 
 /** What an agent does in a run, and what those do that it begins. */
@@ -190,11 +193,12 @@ function createNetwork(random: Random) {
     .parallel(2)
     .logic(async ({ emit }) => emit(Noted.make({})));
   const network = AgentNetwork.setup(
-    ({ mainChannel, registerAgent }) => {
+    ({ mainChannel, proxy, registerAgent }) => {
+      mainChannel.proxy(proxy.sse());
       registerAgent(node).subscribe(mainChannel).publishTo(mainChannel);
       registerAgent(listener).subscribe(mainChannel).publishTo(mainChannel);
     },
-    { store, wiring: { ignore: ['unconsumed-event'] } },
+    { store, wiring: { ignore: ['unconsumed-event'] }, logger: { warn: () => {} } },
   );
   return {
     network,
@@ -277,6 +281,13 @@ describe('random trees of runs', () => {
     const { network, stored, work, whenStuck } = createNetwork(random);
     const app = await network.start({ capacity: random.oneOf([1, 2, 16]) });
     whenStuck((runId) => void sleep(random.upTo(5)).then(() => app.cancel(runId)));
+    const api = app.expose(
+      registerSSEStream({ triggerEvents: [Grow], children: true, reconnectWindow: 0 }),
+    );
+    /** Reads the channel of them all, or would. */
+    const reader = Effect.runFork(
+      Effect.scoped(Effect.andThen(app.plane.subscribe(ChannelName('main')), Effect.never)),
+    );
     let ended = 0;
     let halfway = (): void => {};
     const middle = new Promise<void>((resolve) => {
@@ -286,19 +297,39 @@ describe('random trees of runs', () => {
     /** One tree: started, followed, perhaps cancelled at some level. */
     const tree = async (own: Random, runId: string): Promise<void> => {
       await sleep(own.upTo(40));
-      const run = await app.start(Grow.make({ plan: drawPlan(own) }), {
-        runId,
-        until: Grown,
-        maxTokens: own.oneOf([4, 1_000, 1_000]),
-      });
-      const cancelAt = own.chance(0.4) ? own.upTo(12) : undefined;
+      const [plan, cancelAt] = [drawPlan(own), own.chance(0.4) ? own.upTo(12) : undefined];
       const events: Envelope[] = [];
-      for await (const event of run.events({ children: true })) {
-        events.push(event);
-        if (events.length === cancelAt) void app.cancel(runIdOf(own.oneOf([event, event])));
+      const follow = async (stream: AsyncIterable<Envelope>): Promise<void> => {
+        for await (const event of stream) {
+          events.push(event);
+          if (events.length === cancelAt) void app.cancel(runIdOf(event));
+        }
+      };
+      let isRead = true;
+      if (own.chance(0.3)) {
+        isRead = own.chance(0.7);
+        const request = new Request('http://test/', {
+          method: 'POST',
+          body: JSON.stringify({ plan }),
+          headers: { 'content-type': 'application/json' },
+        });
+        await api.createStream({ runId, request }, async (stream) => {
+          if (isRead) return follow(stream);
+          await Effect.runPromise(app.plane.awaitRunEnd(runId));
+        });
+      } else {
+        const run = await app.start(Grow.make({ plan }), {
+          runId,
+          until: Grown,
+          maxTokens: own.oneOf([4, 1_000, 1_000]),
+        });
+        const unread = run.events({ children: true })[Symbol.asyncIterator]();
+        if (own.chance(0.5)) await unread.next();
+        await follow(run.events({ children: true }));
       }
       const begun = stored.filter(({ name }) => name === RunLifecycleEvent.childStarted);
       if (++ended === TREES || (ended >= TREES / 2 && begun.length > TREES)) halfway();
+      if (!isRead) return;
       // Read as one stream, it is a tree too.
       expect(events.at(-1)?.meta.runId).toBe(runId);
       expect(isRunEndEnvelope(events.at(-1) as Envelope)).toBe(true);
@@ -317,6 +348,7 @@ describe('random trees of runs', () => {
     await app.stop({ drain: random.oneOf([0, 20, 60]) });
     const inTheEnd = stored.length;
     const outcomes = await Promise.all(trees);
+    await Effect.runPromise(Fiber.interrupt(reader));
 
     expect(outcomes).toContain('ended');
     // Nothing follows the end of the last one.

@@ -11,17 +11,28 @@ import type { RunLimitOptions, RunOutcome } from './run-lifecycle.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
-/** The timeouts of a run (see `RunLimits`): of every run of an app, or of one. */
-export type RunTimeoutOptions = {
+/**
+ * When a run ends that no agent and no event ends: of every run of an app, of an exposed one, or of
+ * one.
+ *
+ * Nothing is left to do in a run once its start event and all emits are delivered, no agent works on
+ * one or waits for an `ask`, and the runs begun in it are over. What an agent does after its logic
+ * has returned does not count: let it wait for that.
+ */
+export type RunTimeouts = {
   /**
-   * Fails a run (`m4trix:run.failed`, kind `idle-timeout`) once nothing happens in it for this
-   * long: no agent is at work, no run it began is going on and no event is published. Default
-   * `'60 seconds'`; `Infinity` for no limit.
+   * How long a run stays open for events from outside when nothing is left to do in it. After that
+   * a run that waits for an event to end it (`endsOn`, `until`) fails (`m4trix:run.failed`, kind
+   * `idle-timeout`); any other is complete (`m4trix:run.completed`, reason `settled`). Default: 60
+   * seconds for the former; the latter is complete at once. `Infinity` for no limit.
+   *
+   * Events from outside are meant for the outermost run: one begun in it (`ctx.start`) that waits
+   * for no event only stays open when it is given an `idleTimeout` of its own.
    */
   idleTimeout?: Duration.Input;
   /**
-   * Fails a run (kind `max-duration`) that is still going after this long. Default
-   * `'10 minutes'`; `Infinity` for no limit.
+   * Fails a run (kind `max-duration`) that is still going after this long, whatever it does.
+   * Default `'10 minutes'`; `Infinity` for no limit.
    */
   maxDuration?: Duration.Input;
 };
@@ -30,7 +41,8 @@ export type RunTimeoutOptions = {
 export type StartRunOptions = {
   /**
    * The event that completes the run, as `endsOn` does for every run of a network; of a list,
-   * whichever comes first. Without it (and `endsOn`) an agent ends the run with `complete()`.
+   * whichever comes first. Without it (and `endsOn`) the run is complete when an agent calls
+   * `complete()`, or once nothing is left to do in it (see `RunTimeouts`).
    */
   until?: AwaitedEvents;
   /** The conversation the run belongs to: agents read its history. Default: a new one. */
@@ -41,7 +53,7 @@ export type StartRunOptions = {
   principal?: Principal;
   /** Aborting it cancels the run (`m4trix:run.cancelled`, reason `client-abort`). */
   signal?: AbortSignal;
-} & RunTimeoutOptions &
+} & RunTimeouts &
   RunLimitOptions;
 
 /** Options of `app.run()`: those of `app.start()`, and which event to wait for. */
@@ -87,8 +99,9 @@ export type RunHandle = {
  * it is called in.
  *
  * What holds for that run holds for this one, unless you give it its own: every limit, and
- * `maxDuration`. Only `idleTimeout` is the app's when left out. `maxDepth` counts from the start of
- * the outermost run, so it can be lower than that of the run it is called in, not higher.
+ * `maxDuration`. Only `idleTimeout` is the app's when left out, and only for a run that waits for an
+ * event (see `RunTimeouts`). `maxDepth` counts from the start of the outermost run, so it can be
+ * lower than that of the run it is called in, not higher.
  */
 export type ChildRunOptions = Omit<StartRunOptions, 'principal'>;
 

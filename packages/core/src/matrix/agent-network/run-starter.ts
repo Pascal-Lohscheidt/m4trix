@@ -16,7 +16,7 @@ import type { AgentNetworkEventDef, EventMeta } from './agent-network-event.js';
 import { type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
 import type { ChildRun } from './child-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
-import type { EventPlane, RunLimits } from './event-plane.js';
+import type { EventPlane } from './event-plane.js';
 import {
   acceptPublish,
   assertOpen,
@@ -29,8 +29,6 @@ import { type AwaitedEvents, type AwaitedResult, awaitedNames, awaitedResult } f
 import type { UnboundEvent } from './run-control.js';
 import { NoListenerError, RunEndedError, RunIdInUseError } from './run-errors.js';
 import {
-  DEFAULT_RUN_IDLE_TIMEOUT,
-  DEFAULT_RUN_MAX_DURATION,
   isReservedEventName,
   outcomeError,
   outcomeTraceStatus,
@@ -40,12 +38,7 @@ import {
   type RunOutcome,
 } from './run-lifecycle.js';
 import { recordRun } from './run-log.js';
-import type {
-  RunEventsOptions,
-  RunHandle,
-  RunTimeoutOptions,
-  StartRunOptions,
-} from './run-options.js';
+import type { RunEventsOptions, RunHandle, RunTimeouts, StartRunOptions } from './run-options.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
@@ -81,7 +74,7 @@ export type CheckedRun = {
   readonly publish: Effect.Effect<boolean, unknown>;
   readonly principal: Principal | undefined;
   readonly limits: RunLimitOptions;
-  readonly timeouts: RunLimits;
+  readonly timeouts: RunTimeouts;
   readonly until: AwaitedEvents | undefined;
   /** What cancels it, and with which reason. */
   readonly stops: ReadonlyArray<readonly [AbortSignal, 'client-abort' | 'parent-ended']>;
@@ -126,18 +119,10 @@ export type RunStarter = {
   readonly claim: (checked: CheckedRun, child?: ChildRun) => ClaimedRun;
   /** Begins a run with an event from outside. */
   readonly begin: BeginRun;
-  /** Of the runs that are started without their own. */
-  readonly timeouts: RunLimits;
   /** Runs `effect` until it is done or the agents of the plane are stopped. */
   readonly fork: (effect: Effect.Effect<void>) => void;
   /** Succeeds once nothing it was given to run is going on. */
   readonly awaitIdle: Effect.Effect<void>;
-};
-
-/** The timeouts of a run nobody gave any. */
-export const DEFAULT_TIMEOUTS: RunLimits = {
-  idleTimeout: DEFAULT_RUN_IDLE_TIMEOUT,
-  maxDuration: DEFAULT_RUN_MAX_DURATION,
 };
 
 /** `duration` in milliseconds; throws for what is none. */
@@ -149,16 +134,16 @@ export function millisOf(duration: Duration.Input, what: string): number {
   throw new Error(`${what} must be a duration such as '30 seconds', got ${String(duration)}`);
 }
 
-/** The timeouts in `options` over `defaults`; throws for what is no duration. */
-export function resolveTimeouts(
-  options: RunTimeoutOptions | undefined,
-  defaults: RunLimits,
-  where: string,
-): RunLimits {
-  const { idleTimeout = defaults.idleTimeout, maxDuration = defaults.maxDuration } = options ?? {};
-  millisOf(idleTimeout, `${where}: idleTimeout`);
-  millisOf(maxDuration, `${where}: maxDuration`);
-  return { idleTimeout, maxDuration };
+/** The timeouts set in `options` (others left out); throws for what is no duration. */
+export function pickTimeouts(options: RunTimeouts | undefined, where: string): RunTimeouts {
+  const picked: RunTimeouts = {};
+  for (const key of ['idleTimeout', 'maxDuration'] as const) {
+    const timeout = options?.[key];
+    if (timeout === undefined) continue;
+    millisOf(timeout, `${where}: ${key}`);
+    picked[key] = timeout;
+  }
+  return picked;
 }
 
 /** The meta of an event of `principal` (none for an anonymous one). */
@@ -193,11 +178,11 @@ export const createRunStarter = (own: {
   readonly network: AgentNetwork;
   readonly plane: EventPlane;
   /** Of runs that are started without their own. */
-  readonly timeouts: RunLimits;
+  readonly timeouts: RunTimeouts;
   readonly tracer: NetworkTracer;
 }): Effect.Effect<RunStarter, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const { network, plane, timeouts } = own;
+    const { network, plane } = own;
     const main = network.getMainChannel();
     const scope = yield* Effect.scope;
     const context = yield* Effect.context<never>();
@@ -214,7 +199,13 @@ export const createRunStarter = (own: {
       if (principal !== undefined && !begunBy) assertPrincipal(principal, caller);
       if (until !== undefined) awaitedNames(until, caller);
       const limits = pickRunLimits(options, caller);
-      const ownTimeouts = resolveTimeouts(options, timeouts, caller);
+      const isAwaiting = until !== undefined || network.getTerminalEvents().length > 0;
+      const timeouts = {
+        ...own.timeouts,
+        // Events from outside are meant for the outermost run: only that stays open for some.
+        ...(begunBy && !isAwaiting && { idleTimeout: undefined }),
+        ...pickTimeouts(options, caller),
+      };
       const meta = {
         runId: options.runId ?? crypto.randomUUID(),
         contextId: options.contextId ?? crypto.randomUUID(),
@@ -257,7 +248,7 @@ export const createRunStarter = (own: {
           : plane.publish(channel.name, start),
         principal,
         limits,
-        timeouts: ownTimeouts,
+        timeouts,
         until,
         stops: [
           ...(signal ? [[signal, 'client-abort'] as const] : []),
@@ -284,6 +275,7 @@ export const createRunStarter = (own: {
         principal,
         startId,
         limits,
+        maxDuration: checked.timeouts.maxDuration,
         child,
         until: names,
       });
@@ -315,20 +307,26 @@ export const createRunStarter = (own: {
       };
       const delivered = Deferred.makeUnsafe<boolean, unknown>();
       const carriedOut = Deferred.makeUnsafe<void>();
+      /** Until the start event is delivered. */
+      const letGo = run.hold();
       /** Publishes the start event; cut short when the plane's agents are stopped. */
       const deliver = checked.publish.pipe(
         Effect.onExit((exit) =>
-          Deferred.done(
-            delivered,
-            Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
-              ? Exit.succeed(false)
-              : exit,
-          ),
+          Effect.sync(() => {
+            const isCutShort = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
+            if (Exit.isFailure(exit) && !isCutShort) {
+              // The agents may have it, so the run goes on.
+              const { logger } = internalsOf(plane);
+              logger.error(`[m4trix] failed to deliver ${event.name}:`, Cause.pretty(exit.cause));
+            }
+            Deferred.doneUnsafe(delivered, isCutShort ? Exit.succeed(false) : exit);
+            letGo();
+          }),
         ),
       );
 
       const carryOut = Effect.gen(function* () {
-        yield* Effect.forkChild(plane.superviseRun(meta, checked.timeouts));
+        yield* Effect.forkChild(run.supervise(checked.timeouts));
         yield* Effect.promise(() => tracer.onRunStart(parent ? { ...meta, parent } : meta));
         // Cancelled before it began (a slow `onRunStart`): nothing may follow a run's end.
         if (run.outcome()) yield* Deferred.succeed(delivered, false);
@@ -401,7 +399,7 @@ export const createRunStarter = (own: {
             principal:
               settings.principal ?? (principalId === undefined ? undefined : { id: principalId }),
             limits: settings.limits ?? {},
-            timeouts: settings.timeouts ?? timeouts,
+            timeouts: { ...own.timeouts, ...settings.timeouts },
             until: undefined,
             stops: [],
             tracer: settings.tracer ?? own.tracer,
@@ -422,7 +420,6 @@ export const createRunStarter = (own: {
       check,
       claim,
       begin,
-      timeouts,
       fork,
       awaitIdle: FiberSet.awaitEmpty(running),
     };

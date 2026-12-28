@@ -90,14 +90,16 @@ With a [loop agent](loop-agent.md#typed-answers) you only set `output`, and it d
 
 ## Timeouts
 
-Two limits end a run that does not end by itself. It then fails with `idle-timeout` or `max-duration`.
+Two limits end a run whose last event does not come. It then fails with `idle-timeout` or `max-duration`.
 
 | Option | Default | Ends a run when |
 |--------|---------|-----------------|
-| `idleTimeout` | `'60 seconds'` | No agent is at work, and no event is published. A slow model call or an open `ask` is work |
+| `idleTimeout` | `'60 seconds'` | For so long nothing was left to do in it. A slow model call or an open `ask` is work |
 | `maxDuration` | `'10 minutes'` | It has been going on for this long, whatever it does |
 
-A run that always ends with `idle-timeout` has no end of its own: call `endsOn(event)` for its last event, or `complete()` in the agent that is the last one.
+A run that ends with `idle-timeout` waited for an event of `endsOn`, or for its `until`. The message names them. Look for the agent that should have emitted it.
+
+A run without `endsOn` and `until` has nothing to wait for, so it is complete as soon as [nothing is left to do](../concepts/networks.md#how-a-run-ends). Only when you set an `idleTimeout` does it stay open that long for events from outside. It does not fail then: it is complete.
 
 Set both for an app, for a route or for one run, as in the example below. `Infinity` turns one off.
 

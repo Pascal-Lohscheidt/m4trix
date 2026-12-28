@@ -220,7 +220,8 @@ export type AgentNetworkSetupContext = {
   /**
    * Declares a terminal event: when it is published in a run (and `when` accepts it, if given),
    * the run completes with `m4trix:run.completed`, its in-flight agents are aborted and its
-   * stream closes. Call it once per terminal event.
+   * stream closes. Call it once per terminal event. A run then waits for one of them; without any it
+   * is complete once nothing is left to do in it (see `RunTimeouts`).
    */
   endsOn: <E extends EventDef>(event: E, when?: (envelope: EventEnvelope<E>) => boolean) => void;
 };

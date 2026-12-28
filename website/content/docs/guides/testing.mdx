@@ -36,7 +36,7 @@ Start it with test services, and be the client yourself: read the events, answer
 - **`run.events([…])`** gives the events you name, typed, until the run is over. It starts from the beginning, however late you call it.
 - **When you only want the answer,** use `await app.run(event, { until: Answer })`.
 - **`app.stop()`** lets the test process end. It also cancels runs that are still going on.
-- **No fixed waits.** A run that waits for something ends by itself: after 60 seconds without work, or after your `idleTimeout`. Pass a short one to `network.start` when a test should see that.
+- **No fixed waits.** A run ends by itself when nothing is left to do. Only one that waits for its last event fails after 60 seconds, or after your `idleTimeout`. Pass a short one to `network.start` when a test should see that.
 
 ## The wiring
 

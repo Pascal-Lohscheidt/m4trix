@@ -83,7 +83,8 @@ A run ends once. The first of these counts:
 | An event of `endsOn`, or the `until` of `app.run` and `app.start` | completed |
 | An agent calls `complete()` | completed |
 | An agent calls `fail(error)`, or throws. With `onAgentError: 'continue'`, or while it answers an [`ask`](agents.md#ask-another-agent), an agent that throws does not end the run | failed |
-| Nothing happens for `idleTimeout`: no agent is at work, and no event comes | failed, after 60 seconds by default |
+| Nothing is left to do in it, and it has no `endsOn` or `until` to wait for | completed |
+| Nothing is left to do in it for `idleTimeout`, and the event it waits for has not come | failed, after 60 seconds by default |
 | It takes longer than `maxDuration` | failed, after 10 minutes by default |
 | It has more stored events than `maxEvents`, or a longer chain of agents than `maxDepth` | failed, at 1000 and 100 by default |
 | More than `maxRuns` [runs are begun in it](../guides/sub-agents.md#limits-and-usage), and in those | failed, at 1000 by default |
@@ -93,7 +94,9 @@ A run ends once. The first of these counts:
 | `app.stop()` | cancelled |
 | An agent began it with [`run` or `start`](../guides/sub-agents.md#a-run-of-its-own), and the run of that agent ends first | cancelled |
 
-Then every agent's `signal` aborts, and `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled` is the last event on every channel. What an agent emits after that is dropped.
+**Nothing is left to do** once every event is delivered, no agent is at work or waits for an `ask`, and the runs that its agents began are over. A run that has no `endsOn` and no `until` is then complete at once. If it should stay open for events from outside, such as a second message from a client, give it an `idleTimeout`: it is complete when none came for that long.
+
+However a run ends, every agent's `signal` aborts, and `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled` is the last event on every channel. What an agent emits after that is dropped.
 
 Timeouts and limits can be set for all runs in `network.start()` and `registerSSEStream()`, and for one run in `app.start()`. `Infinity` turns one off.
 
@@ -117,7 +120,8 @@ registerAgent(metrics).subscribe(mainChannel);
 
 ## What goes wrong
 
-- **No `endsOn`.** The answer is there, but the response stays open for 60 seconds and then ends with `m4trix:run.failed`. `app.run` does not need it: `until` ends the run.
+- **An agent does not wait for its own work.** Its logic returns while a call without `await` still goes on. Nothing seems left to do, so the run is complete, and what is emitted later is dropped, with a warning. Wait for everything: `await Promise.all([…])`.
+- **The event of `endsOn` never comes.** The response stays open for 60 seconds and then ends with `m4trix:run.failed`, `idle-timeout`. The message names the events that the run waited for.
 - **Side by side with one `endsOn`.** The first answer ends the run, and the slower agents are aborted. Collect the answers with an [aggregator](../guides/patterns.md#join-multiple-inputs), and end on its event.
 - **`app.run` rejects with a `RunEndedError`.** The run ended without the event you wait for. The message says how it ended, and `error.cause` is what the agent threw.
 - **An `app` for each request.** Start one for the whole process. `network.expose()` is there when you do not want to keep one.

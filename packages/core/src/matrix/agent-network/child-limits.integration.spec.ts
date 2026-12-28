@@ -154,7 +154,7 @@ describe('a run begun in another', () => {
 
   test('has the idleTimeout of the app, not that of the run', async () => {
     const given = { app: { idleTimeout: 20 }, run: { idleTimeout: '10 seconds' } } as const;
-    expect(await endOf('silent', given)).toBe('Run received no events for 20ms');
+    expect(await endOf('silent', given)).toMatch(/^Nothing was left to do in the run for 20ms/);
   });
 
   test('in a request has what holds for that', async () => {

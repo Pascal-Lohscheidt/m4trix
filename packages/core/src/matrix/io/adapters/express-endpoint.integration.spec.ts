@@ -217,7 +217,8 @@ describe('ExpressEndpoint integration', () => {
     expect(res._ended).toBe(true);
 
     const events = parseSSE(res._body);
-    expect(events).toHaveLength(1);
+    expect(events).toHaveLength(2);
+    expect(events[1]).toMatchObject({ name: 'm4trix:run.completed' });
     expect(events[0]).toMatchObject({
       name: 'echo-response',
       payload: { reply: 'Echo: hello-express' },
@@ -284,7 +285,8 @@ describe('ExpressEndpoint integration', () => {
 
     expect(res._headers['content-type']).toBe('text/event-stream');
     const events = parseSSE(res._body);
-    expect(events).toHaveLength(1);
+    expect(events).toHaveLength(2);
+    expect(events[1]).toMatchObject({ name: 'm4trix:run.completed' });
     expect(events[0]).toMatchObject({
       name: 'echo-response',
       payload: { reply: 'Echo: authed' },
@@ -347,7 +349,8 @@ describe('ExpressEndpoint integration', () => {
     const res = await Effect.runPromise(program.pipe(Effect.scoped));
 
     const events = parseSSE(res._body);
-    expect(events).toHaveLength(1);
+    expect(events).toHaveLength(2);
+    expect(events[1]).toMatchObject({ name: 'm4trix:run.completed' });
     expect(events[0]).toMatchObject({
       name: 'task-done',
       payload: { result: 'Done: my-express-task' },

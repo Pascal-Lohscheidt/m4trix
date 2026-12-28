@@ -111,6 +111,15 @@ export function handleEntry(
     await Promise.all([...unstored]);
     if (lostEmit) throw new AgentAbortedError(run.outcome?.status ?? 'cancelled');
   };
+  /** Nothing an agent emits after the end of its run is published. It should know when it had time. */
+  const reportLateEmit = (name: string, { payload }: RunOutcome): void => {
+    if (!('reason' in payload) || payload.reason !== 'settled') return;
+    internals.logger.warn(
+      `[m4trix] dropped "${name}" of agent "${agentId}": its logic had returned and nothing was ` +
+        'left to do in the run, so that is complete. Let the logic wait for what it still emits.',
+      { event: name, agentId, runId: meta.runId },
+    );
+  };
   /**
    * The agent's publish channels that accept `name`. Throws `EmitValidationError` (reason
    * `channel`) when it has some and none does.
@@ -192,7 +201,7 @@ export function handleEntry(
       agent.invoke({
         triggerEvent: triggerOf(envelope),
         emit: (userEvent: { name: string; payload: unknown }) => {
-          if (runEnded()) return;
+          if (run.outcome) return reportLateEmit(userEvent.name, run.outcome);
           const targets = targetsFor(userEvent.name);
           const published: Envelope = {
             name: userEvent.name,

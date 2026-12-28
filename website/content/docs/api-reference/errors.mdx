@@ -37,7 +37,7 @@ When an agent fails with the `RunEndedError` of a run it began, that error is th
 |-------|------|--------|
 | what the agent threw, or gave to `fail` | `agent-error` | |
 | [`EmitValidationError`](#emitvalidationerror) | `invalid-emit` | |
-| `RunTimeoutError` | `idle-timeout`, `max-duration` | `kind`, `timeoutMillis` |
+| `RunTimeoutError` | `idle-timeout`, `max-duration` | `kind`, `timeoutMillis`, `awaited`: the events it waited for |
 | `RunLimitExceededError` | `limit-exceeded` | `limit`, `max` |
 | `NetworkStoreError` | `store-error` | `eventName`, and as `cause` the error of the store |
 

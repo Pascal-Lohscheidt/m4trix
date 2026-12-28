@@ -20,11 +20,11 @@ This is the [route from the last page](run-expected-output.md#the-route).
 
 | The run | When |
 | --- | --- |
-| completes | on an event you named with `endsOn`, on the `until` of `app.run`, or when an agent calls `complete()` |
-| fails | when an agent throws or calls `fail()`, or a limit is reached: 60 seconds in which nothing happens, 10 minutes in all, 1000 events, 100 agents in a row |
+| completes | on an event you named with `endsOn`, on the `until` of `app.run`, or when an agent calls `complete()`. Without `endsOn` and `until`: when nothing is left to do |
+| fails | when an agent throws or calls `fail()`, or a limit is reached: 60 seconds in which it only waits for its last event, 10 minutes in all, 1000 events, 100 agents in a row |
 | is cancelled | on a stop button, when its client leaves and does not come back within 30 seconds, or when the server stops |
 
-A run that nobody ends goes on until nothing has happened for 60 seconds, and then it fails. So name the last event with `endsOn`.
+Name the last event with `endsOn`, so that a run without an answer fails instead of looking complete.
 
 When a run ends, the `signal` of every agent in it is aborted. Pass it on to `fetch` and to your model, and they stop too.
 

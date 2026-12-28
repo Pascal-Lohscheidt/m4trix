@@ -338,7 +338,10 @@ The compiler does not find these. Go through the list once.
 
 ### Runs
 
-- **Runs have timeouts, also without HTTP.** `app.start` and `app.run` end a run after 60 seconds in which nothing happens, and after 10 minutes in all. Set `idleTimeout` and `maxDuration` in `network.start()` or for one run; `Infinity` means none.
+- **A run without an end of its own is complete when nothing is left to do.** Before, it failed 60 seconds later. It ends with `m4trix:run.completed` and the reason `settled`. If your network waits for events from outside without an `ask`, name the last event with `endsOn`, or set an `idleTimeout`: the run then stays open that long.
+- **What an agent does after its logic has returned does not count.** What it emits once the run is complete is dropped, with a warning. `await` it in the logic.
+- **Runs have timeouts, also without HTTP.** A run that waits for its last event (`endsOn`, `until`) fails after 60 seconds in which nothing is left to do, and every run after 10 minutes in all. Set `idleTimeout` and `maxDuration` in `network.start()` or for one run; `Infinity` means none.
+- **`plane.superviseRun` is gone.** Every run is supervised. The type `RunLimits` is now `RunTimeouts`.
 - **A chain of agents may be 100 long,** not 25, before the run fails. For the old limit, set `maxDepth: 25` in the options of `AgentNetwork.setup`.
 - **`.concurrency(n)` counts over all requests** of the process. Before, each request had `n` of its own, so the same number now allows less. An agent that starts a run of its own network and waits for it should have no limit, or it can wait for itself.
 - **Runs that you publish to a plane have them too,** with the other limits of the network, and tracers see them begin and end.

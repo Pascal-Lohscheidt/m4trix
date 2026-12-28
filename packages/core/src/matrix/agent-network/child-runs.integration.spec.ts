@@ -493,7 +493,7 @@ describe('a child run and its parent', () => {
     await Promise.all(outcomes);
   });
 
-  test('what `start` begins goes on when the invocation is over, and keeps the parent from idling', async () => {
+  test('what `start` begins goes on when the invocation is over, and the parent is not over before', async () => {
     let finish = (): void => {};
     const app = await start([
       Agent.of('lead')
@@ -501,7 +501,7 @@ describe('a child run and its parent', () => {
         .emits([Research])
         .logic(async ({ triggerEvent, start }) => {
           if (triggerEvent.payload.n === 1) return;
-          await start(Research.make({ topic: 'x' }), { idleTimeout: '1 minute' });
+          await start(Research.make({ topic: 'x' }));
         }),
       researcher.logic(async (ctx) => {
         await new Promise<void>((resolve) => {
@@ -511,25 +511,18 @@ describe('a child run and its parent', () => {
         ctx.complete();
       }),
     ]);
-    const run = await app.start(Go.make({ n: 0 }), { idleTimeout: 30 });
-    // One that has no child idles out meanwhile.
-    const childless = await app.start(Go.make({ n: 1 }), { idleTimeout: 40 });
-    expect(await childless.outcome()).toMatchObject({
-      payload: { error: { kind: 'idle-timeout' } },
-    });
+    const run = await app.start(Go.make({ n: 0 }));
+    const childless = await app.start(Go.make({ n: 1 }));
+    expect(await childless.outcome()).toMatchObject({ payload: { reason: 'settled' } });
     expect(await Promise.race([run.outcome(), 'going on'])).toBe('going on');
     finish();
 
-    // Idle from the end of its child on.
-    expect(await run.outcome()).toMatchObject({
-      status: 'failed',
-      payload: { error: { kind: 'idle-timeout' } },
-    });
+    expect(await run.outcome()).toEqual({ status: 'completed', payload: { reason: 'settled' } });
     expect(namesOf(await eventsOf(run))).toEqual([
       'go',
       'm4trix:child.started',
       'm4trix:child.ended',
-      'm4trix:run.failed',
+      'm4trix:run.completed',
     ]);
   });
 
@@ -790,7 +783,7 @@ describe('a tree of runs', () => {
   });
 
   test('app.stop({ drain }) lets a run finish that begins more runs meanwhile', async () => {
-    let goOn = (): void => {};
+    let goOn: (() => void) | undefined;
     const app = await start([
       lead(async ({ run }) => {
         await new Promise<void>((resolve) => {
@@ -801,9 +794,9 @@ describe('a tree of runs', () => {
       researcher.logic(research),
     ]);
     const answer = app.run(Go.make({ n: 0 }), { until: Done });
-    await vi.waitFor(() => expect(inspectEventPlane(app.plane).pendingEvents).toBe(1));
+    await vi.waitFor(() => expect(goOn).toBeDefined());
     const stopping = app.stop({ drain: '5 seconds' });
-    goOn();
+    goOn?.();
 
     expect((await answer).result).toBe('about late');
     await stopping;
