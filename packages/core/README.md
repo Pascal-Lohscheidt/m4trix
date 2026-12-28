@@ -18,10 +18,10 @@ Runs on Node.js 20+ and on Edge runtimes (Vercel Edge, Cloudflare Workers, Deno,
 ## Install
 
 ```bash
-pnpm add @m4trix/core effect
+pnpm add @m4trix/core effect@3
 ```
 
-`effect` (`^3.20`) is a peer dependency: your schemas and m4trix share one copy.
+`effect` (`^3.20`) is a peer dependency: your schemas and m4trix share one copy. Keep the `@3`: npm's `latest` is Effect 4, which this version of m4trix does not run on.
 
 ## Quick Start
 

@@ -4,9 +4,23 @@ title: "FAQ / Troubleshooting"
 
 ## Installation
 
+### does not provide an export named 'Either'
+
+```text
+SyntaxError: The requested module 'effect' does not provide an export named 'Either'
+```
+
+Effect 4 is installed, and `@m4trix/core` needs Effect 3 (`^3.20`). Without a version, `pnpm add effect` installs npm's `latest`, which is 4. Install 3 next to core:
+
+```bash
+pnpm add @m4trix/core effect@3
+```
+
+If the error stays, something else in your project still brings Effect 4: `pnpm why effect` (or `npm ls effect`) shows what.
+
 ### Peer dependency warnings
 
-Matrix uses [Effect](https://effect.website/) for schema validation. It's included as a dependency — no extra setup needed. If you see peer dependency warnings, ensure your Node.js and package manager versions are compatible.
+[Effect](https://effect.website/) is a peer dependency of `@m4trix/core`, so that your schemas and m4trix share one copy. A warning like `unmet peer effect@^3.20.0: found 4.x` means the wrong major version is installed: see above.
 
 ### TypeScript errors
 

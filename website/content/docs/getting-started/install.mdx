@@ -7,18 +7,20 @@ Install `@m4trix/core` and its peer dependency [Effect](https://effect.website/)
 <CodeGroup>
 
 ```bash title="pnpm"
-pnpm add @m4trix/core effect
+pnpm add @m4trix/core effect@3
 ```
 
 ```bash title="npm"
-npm install @m4trix/core effect
+npm install @m4trix/core effect@3
 ```
 
 ```bash title="yarn"
-yarn add @m4trix/core effect
+yarn add @m4trix/core effect@3
 ```
 
 </CodeGroup>
+
+Keep the `@3`: npm's `latest` is Effect 4, and m4trix needs Effect 3. If an import fails with `does not provide an export named 'Either'`, Effect 4 is installed (see [Troubleshooting](../project/faq-troubleshooting.md#does-not-provide-an-export-named-either)).
 
 Requires Node.js 20+; also runs on Edge runtimes (no Node built-ins, see [Deployment](../guides/deployment.md#edge--serverless)).
 
@@ -48,7 +50,7 @@ The **Matrix** module is the primary entry point. It provides the full agent orc
 
 ## Peer Dependencies
 
-Matrix uses [Effect](https://effect.website/) (`^3.20`) for schema validation and concurrency. It is a peer dependency: install it next to `@m4trix/core` (see above), so your code and m4trix share one copy, and `S` (`Schema`) schemas you define work with it. `@m4trix/core` depends on nothing else.
+Matrix uses [Effect](https://effect.website/) (`^3.20`, not 4) for schema validation and concurrency. It is a peer dependency: install it next to `@m4trix/core` (see above), so your code and m4trix share one copy, and `S` (`Schema`) schemas you define work with it. `@m4trix/core` depends on nothing else.
 
 ## Next
 

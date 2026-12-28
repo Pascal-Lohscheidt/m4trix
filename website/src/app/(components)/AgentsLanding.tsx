@@ -70,7 +70,7 @@ function Hero() {
                 weight="bold"
               />
             </a>
-            <CopyCommand command="pnpm add @m4trix/core" />
+            <CopyCommand command="pnpm add @m4trix/core effect@3" />
           </div>
         </div>
 

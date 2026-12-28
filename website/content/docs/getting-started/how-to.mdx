@@ -608,7 +608,7 @@ export const OpenAiLayer = DependencyLayer.of({
 
 ```ts
 // network/network.ts
-export const network = AgentNetwork.dependsOn([OpenAiLayer, WithFileSystemLayer]).setup(
+export const network = AgentNetwork.dependsOn([OpenAiLayer]).setup(
   ({ mainChannel, createChannel, proxy, registerAgent }) => {
     // ... wire agents ...
   },
@@ -617,28 +617,13 @@ export const network = AgentNetwork.dependsOn([OpenAiLayer, WithFileSystemLayer]
 
 ### Provide layer instances at runtime
 
-For a long-lived server, start the plane once and reuse it across requests:
+For a long-lived server, start the plane once and reuse it across requests. `network.run()` needs a scope: its agents run until that scope closes.
 
-```ts
-// server/runtime.ts
-const plane = await Effect.runPromise(
-  network.run({
-    layers: {
-      OpenAi: OpenAiLayer.make({ client: new OpenAI(), config: { model: 'gpt-4o' } }),
-      WithFileSystemLayer: withFileSystem({ rootDir: './agent-tmp' }),
-    },
-  }),
-);
+<Snippet file="getting-started/shared-plane.ts" region="runtime" title="server/runtime.ts" />
 
-// app/api/chat/route.ts — reuse the plane
-const api = network.expose(
-  registerSSEStream({
-    channel: 'client',
-    triggerEvents: [MessageEvent],
-    plane,
-  }),
-);
-```
+Each request then publishes its own start event on that plane (`onRequest`):
+
+<Snippet file="getting-started/shared-plane.ts" region="route" title="app/api/chat/route.ts" />
 
 ```ts
 // network/my-agent.ts

@@ -44,11 +44,11 @@ emit(myEvent.make({ value: 42 }));
 
 ### `.makeBound(meta, payload)`
 
-Creates a full envelope for tests or manual triggers. Sync, throws on invalid data.
+Creates a full envelope for tests or manual triggers. `meta` needs a `runId` and a `contextId`. Sync, throws on invalid data.
 
 ```ts
 const envelope = myEvent.makeBound(
-  { runId: crypto.randomUUID() },
+  { runId: crypto.randomUUID(), contextId: crypto.randomUUID() },
   { value: 42 },
 );
 ```

@@ -4,26 +4,33 @@ title: "Testing (Unit + Integration + Replay)"
 
 ## Unit Testing Agents
 
-Test agent logic in isolation by calling the logic with mock trigger events. Use `makeBound` to create full event envelopes:
+Test an agent without a network: `invoke` it with a trigger event made by `makeBound` (it needs a `runId` and a `contextId`) and collect what it emits:
 
 ```ts
-import { AgentNetworkEvent, S } from '@m4trix/core/matrix';
+import { Agent, AgentNetworkEvent, S } from '@m4trix/core/matrix';
+import { expect, test } from 'vitest';
 
 const requestEvent = AgentNetworkEvent.of('user-request', S.Struct({ query: S.String }));
 const responseEvent = AgentNetworkEvent.of('agent-response', S.Struct({ answer: S.String }));
 
-const envelope = requestEvent.makeBound(
-  { runId: crypto.randomUUID() },
-  { query: 'Hello' },
-);
+const agent = Agent.of('answerer')
+  .listensTo([requestEvent])
+  .emits([responseEvent])
+  .logic(async ({ triggerEvent, emit }) => {
+    emit(responseEvent.make({ answer: `You asked: ${triggerEvent.payload.query}` }));
+  })
+  .produce({});
 
-// Call your agent's logic (you may need to extract it for testing)
-const emitted: unknown[] = [];
-const emit = (e: unknown) => emitted.push(e);
-await myAgentLogic({ triggerEvent: envelope, emit, params: {} });
+test('answers the request', async () => {
+  const emitted: unknown[] = [];
 
-expect(emitted).toHaveLength(1);
-expect(emitted[0]).toMatchObject({ name: 'agent-response', payload: { answer: expect.any(String) } });
+  await agent.invoke({
+    triggerEvent: requestEvent.makeBound({ runId: 'run-1', contextId: 'ctx-1' }, { query: 'Hello' }),
+    emit: (event) => emitted.push(event),
+  });
+
+  expect(emitted).toEqual([{ name: 'agent-response', payload: { answer: 'You asked: Hello' } }]);
+});
 ```
 
 ## Integration Testing the Network
