@@ -94,7 +94,7 @@ export type ProxyExposeContext<
   plane?: EventPlane;
   createInteractiveStream: (
     opts: Omit<SseProxyConsumerOptions<TDeps>, 'channel'>,
-  ) => InteractiveProxyHandle;
+  ) => SseProxyHandle;
   publish: (event: UnboundEvent | Envelope, opts?: PublishInboundOptions) => Promise<boolean>;
   withMeta: (meta: ProxyEventMeta, options?: ProxyPrincipalOptions) => BoundProxyPublisher;
   /**
@@ -148,6 +148,12 @@ export type PublishInboundOptions = {
   meta?: ProxyEventMeta;
 } & ProxyPrincipalOptions;
 
+/**
+ * What `network.expose()` returns, and a custom proxy builds. `cancel` and `authorize` are optional
+ * here because a custom proxy may not offer them: spread the handle of `createInteractiveStream()`
+ * to pass them on (its `authorize` runs the `auth` given there; a proxy that authenticates
+ * requests itself brings its own).
+ */
 export type InteractiveProxyHandle = ExposedAPI & {
   readonly plane?: EventPlane;
   /**
@@ -163,6 +169,10 @@ export type InteractiveProxyHandle = ExposedAPI & {
   publish(event: UnboundEvent | Envelope, opts?: PublishInboundOptions): Promise<boolean>;
   withMeta(meta: ProxyEventMeta, options?: ProxyPrincipalOptions): BoundProxyPublisher;
 };
+
+/** The handle of `registerSSEStream()`: an `InteractiveProxyHandle` that can cancel its runs. */
+export type SseProxyHandle = InteractiveProxyHandle &
+  Required<Pick<InteractiveProxyHandle, 'authorize' | 'cancel'>>;
 
 export type BoundProxyPublisher = {
   publish(event: UnboundEvent | Envelope, target?: PublishTarget): Promise<boolean>;
@@ -288,7 +298,7 @@ export function createProxyExposeContext<
   options: TOptions;
   createInteractiveStream: (
     opts: Omit<SseProxyConsumerOptions<TDeps>, 'channel'>,
-  ) => InteractiveProxyHandle;
+  ) => SseProxyHandle;
 }): ProxyExposeContext<TDeps, TOptions> {
   const plane = (ctx.options as { plane?: EventPlane }).plane;
   const inbound = createInboundPublisher({

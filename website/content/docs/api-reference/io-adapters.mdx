@@ -27,7 +27,7 @@ const api = network.expose(
 | `plane` | Optional: reuse existing EventPlane |
 | `idleTimeout` | Fail the run when it sits idle this long: no agent invocation of the run in flight or queued and no event published for it. Time spent inside an invocation (an LLM call, a tool waiting for approval) never counts. Default `'60 seconds'`; `Infinity` disables |
 | `maxDuration` | Fail the run when it is still going after this long, stuck agents included. Default `'10 minutes'`; `Infinity` disables |
-| `reconnectWindow` | How long a run keeps going after its stream dropped, for a reconnect to [resume](#resuming-a-stream-last-event-id) it. Default `'30 seconds'` (`DEFAULT_RECONNECT_WINDOW`); afterwards the run is cancelled. `0` cancels it as soon as its stream closes |
+| `reconnectWindow` | How long a run keeps going after its stream dropped, for a reconnect to [resume](#resuming-a-stream-last-event-id) it. Default `'30 seconds'` (`DEFAULT_RECONNECT_WINDOW`); afterwards the run is cancelled. `0` cancels it as soon as its stream closes. To stop a run at once, whatever the window, [cancel it](#cancelling-a-run) |
 | `maxDepth`, `maxEvents`, `maxTokens`, `maxCostUsd` | Run limits for each exposed run; they override the network's [setup options](agent-network.md#setup-options), also on a shared `plane` (for this stream's runs only) |
 
 ## NextEndpoint
@@ -48,6 +48,8 @@ Maps `ExposedAPI` to Next.js App Router handlers. Handles `Request`, auth, paylo
 | `heartbeat` | Interval of the `: ping` comment that keeps idle streams open through proxies and load balancers. Default `'15 seconds'`; `Infinity` disables |
 | `logger` | Where stream failures are logged. Defaults to the network's [`logger`](../guides/error-handling-observability.md#logger) |
 
+`NextEndpoint.from(api).cancelHandler()` answers stop requests: see [Cancelling a run](#cancelling-a-run).
+
 Responses carry `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `Connection: keep-alive` and `X-Accel-Buffering: no` (stops nginx from buffering the stream). A failure after the response started (the stream could not be read any more) is logged and ends the stream cleanly with a client-safe `m4trix:run.failed` (`kind: 'stream-error'`), unless the client is already gone.
 
 ## ExpressEndpoint
@@ -60,7 +62,7 @@ app.get('/api/stream', handler);
 app.post('/api/stream', handler);
 ```
 
-Requires `express.json()` (or body-parser) for POST; GET takes the payload as `?payload=`. Handles client disconnect and `res.flush()` when available, and takes the same `heartbeat` and `logger` options and sends the same headers as `NextEndpoint`.
+Requires `express.json()` (or body-parser) for POST; GET takes the payload as `?payload=`. Handles client disconnect and `res.flush()` when available, and takes the same `heartbeat` and `logger` options and sends the same headers as `NextEndpoint`. `ExpressEndpoint.from(api).cancelHandler()` answers [stop requests](#cancelling-a-run).
 
 - **Back-pressure**: when `res.write()` returns `false` (the socket's buffer is full), the next write waits for `'drain'`, so a slow client holds back its own stream instead of filling the server's memory.
 - **Errors never reject the handler** (an async handler's rejection goes unhandled in Express 4): before the stream started they go to `next(error)` (a 500 without `next`); after it started they are logged and the stream ends with `m4trix:run.failed` (`kind: 'stream-error'`).
@@ -178,7 +180,8 @@ Each request that publishes a start event owns a **run**. The run ends exactly o
 - an agent calls `complete()` or `fail(error)` in its logic (a tool can call `complete()`),
 - an agent throws, or emits an event it may not, and the network uses `onAgentError: 'fail'` (the default),
 - the run hits `idleTimeout` or `maxDuration`, or exceeds a run limit (`maxDepth`, `maxEvents`, `maxTokens`, `maxCostUsd`),
-- the client disconnects or the consumer stops reading.
+- the client disconnects or the consumer stops reading, and nobody resumes the run within its `reconnectWindow`,
+- it is [cancelled](#cancelling-a-run) on request.
 
 The runtime publishes the outcome as an ordinary envelope on every channel. Custom proxies, stores and tracers see it like any other event:
 
@@ -186,7 +189,7 @@ The runtime publishes the outcome as an ordinary envelope on every channel. Cust
 |-------|---------|------|
 | `m4trix:run.completed` | `{ reason: 'terminal-event', event }` or `{ reason: 'agent', agentId }` | Terminal event or `complete()` |
 | `m4trix:run.failed` | `{ error: { name, message, kind }, agentId? }` | `kind`: `'agent-error'`, `'idle-timeout'`, `'max-duration'`, `'store-error'` (an event could not be written to the [store](agent-network.md#write-failures-and-ordering)), `'invalid-emit'` (an agent or tool emitted an undeclared event, an invalid payload, or to channels that refuse it; `error` also has the `event` name) or `'limit-exceeded'` (then `error` also has `limit: 'depth' \| 'events' \| 'tokens' \| 'cost'` and `max`). Two kinds only ever reach one stream and are never stored: `'run-unavailable'` ([resume](#resuming-a-stream-last-event-id) of a run this server neither runs nor has a run-end event of) and `'stream-error'` (the server failed to keep writing the stream) |
-| `m4trix:run.cancelled` | `{ reason: 'client-abort' \| 'stream-closed' }` | Client gone; recorded for tracers and the store only |
+| `m4trix:run.cancelled` | `{ reason: 'client-abort' \| 'stream-closed' \| 'requested' }` | `client-abort`, `stream-closed`: client gone; recorded for tracers and the store only. `requested`: someone [stopped the run](#cancelling-a-run); its streams end with it |
 | `m4trix:agent.error` | `{ agentId, trigger, error: { name, message } }` | Agent threw under `onAgentError: 'continue'`; the run goes on |
 
 The three run-end payloads also carry `usage` (totals and `byModel`) once an agent or tool called `reportUsage()` in the run. Timeouts and exceeded limits are failures with their own `kind`, not a separate event. Errors are sanitized: clients get `name` and `message`, never stack traces. The tracer's `onRunEnd(meta, error, { status })` gets the original error and `status: 'error'`; a cancelled run reports `status: 'cancelled'` (with a `RunCancelledError` as `error`, for tracers that ignore the status).
@@ -205,6 +208,39 @@ for await (const envelope of stream) {
 ```
 
 A stream that owns a run only yields (and only buffers) that run's events, so concurrent requests on a shared `plane` never see each other's output, and a client that reads slowly only holds back its own run. A stream that publishes no start event (a shared `plane` without `onRequest`) only observes its channel: it yields the events of its own principal (`meta.principalId`; anonymous streams see anonymous events) until the client disconnects. Every stream is limited to its principal's events, and a request whose `runId` belongs to another principal's run fails with `ExposeAuthError` (403). `m4trix:*` names are reserved; `AgentNetworkEvent.of()` rejects them.
+
+## Cancelling a run
+
+`api.cancel(runId, { principal? })` ends a run that is still going, e.g. for a [Stop button](../guides/streaming.md#stop-button): its agents' `signal` aborts at once, and it ends as cancelled (`m4trix:run.cancelled`, `reason: 'requested'`), also for its own and resumed streams, the tracer and `onMetric`.
+
+```ts
+const stopped = await api.cancel(runId, { principal: { id: session.userId } });
+```
+
+- It finds the runs this handle streams, those without a reader within their `reconnectWindow` included, and every run on its shared `plane`. All of them in this process: see [Scaling out](../guides/deployment.md#scaling-out) for several instances.
+- `true` when this call ended the run, once its agents settled and its run-end event is stored (it waits up to 5 seconds for each). `false` when no such run is going on here, or when it belongs to another principal; the two are never told apart. A run started without a principal needs none here either.
+- It is a server-side call: it does not run `auth`, so you vouch for `principal`.
+
+To answer a client's stop request, use an adapter's `cancelHandler()`. It runs the handle's `auth` (its 401 / 403, as for streams) and cancels the run for the principal `auth` returns:
+
+```ts
+export const DELETE = NextEndpoint.from(api).cancelHandler();
+app.delete('/api/stream', ExpressEndpoint.from(api).cancelHandler());
+```
+
+The request names the run with `runId`, in its JSON body or its query. When the id is somewhere else, e.g. in the path, map it; that id alone counts then:
+
+```ts
+app.post('/api/runs/:id/stop', ExpressEndpoint.from(api).cancelHandler({
+  requestToRunId: (req) => (req as Request).params.id,
+}));
+```
+
+The endpoint's own `requestToRunId` is for streams, which may make up a fresh id per request; stop requests do not use it. `auth` gets the id of the run that would be stopped as `req.runId`: decide by it when `auth` returns no principal, because then every caller it lets in can stop any anonymous run whose id they know.
+
+Answers: 200 `{ "cancelled": true }`; 404 `{ "error": "run_not_found" }`, also for a run that has not started yet; 400 for a request that names no run, or two different ones.
+
+`cancel` and `authorize` (runs `auth` for a request without opening a stream) are optional on `InteractiveProxyHandle`, because a [custom proxy](#custom-proxies) builds its own handle. One that returns or spreads the handle of `createInteractiveStream()` has both. A custom proxy that checks requests itself instead of passing `auth` on must bring its own `authorize`, or stop requests go unchecked. `cancelHandler()` throws when a handle lacks one of the two.
 
 ## Full Example: Next.js Streaming API
 

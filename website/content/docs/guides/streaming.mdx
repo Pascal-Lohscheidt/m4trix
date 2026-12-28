@@ -12,7 +12,7 @@ m4trix uses **SSE** for streaming agent responses to HTTP clients. When agents e
 2. `expose()` publishes a start event to the main channel.
 3. Agents run and emit events to the client channel.
 4. Events are streamed as SSE to the response.
-5. When the run ends (terminal event from `endsOn`, `complete()`, an agent failure, a timeout), the last event is `m4trix:run.completed` or `m4trix:run.failed`, and the response closes. See [Run Lifecycle](../api-reference/io-adapters.md#run-lifecycle).
+5. When the run ends (terminal event from `endsOn`, `complete()`, an agent failure, a timeout, a [stop request](#stop-button)), the last event is `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled`, and the response closes. See [Run Lifecycle](../api-reference/io-adapters.md#run-lifecycle).
 
 ### Response Format
 
@@ -37,6 +37,7 @@ eventSource.addEventListener('agent-response', (e) => {
 // EventSource reconnects when a response ends: close it once the run is over.
 eventSource.addEventListener('m4trix:run.completed', () => eventSource.close());
 eventSource.addEventListener('m4trix:run.failed', () => eventSource.close());
+eventSource.addEventListener('m4trix:run.cancelled', () => eventSource.close());
 ```
 
 Or use `fetch` with `ReadableStream` for POST:
@@ -56,7 +57,62 @@ m4trix focuses on **SSE** (request → stream response). For bidirectional WebSo
 
 ## Disconnects
 
-When the client goes away, the run is cancelled: agents' `signal` aborts, later emits are dropped, and `m4trix:run.cancelled` is recorded for tracers and the store.
+When the client goes away, the run does not stop at once: a phone in a tunnel or a reloaded page should find its answer still being written. The run goes on for `reconnectWindow` (30 seconds by default), and a client that reconnects in time [resumes](../api-reference/io-adapters.md#resuming-a-stream-last-event-id) it. When nobody comes back, the run is cancelled: agents' `signal` aborts, later emits are dropped, and `m4trix:run.cancelled` is recorded for tracers and the store.
+
+```ts
+registerSSEStream({ channel: 'client', triggerEvents: [ChatRequest], reconnectWindow: '2 minutes' });
+```
+
+`reconnectWindow: 0` cancels a run as soon as its stream closes; a dropped connection then loses the answer.
+
+## Stop button
+
+So aborting the request in the browser does not stop the agents: to the server it looks like a dropped connection, and the run (with its model calls) goes on for the `reconnectWindow`. Send a stop request instead. `cancelHandler()` answers it:
+
+```ts
+// app/api/chat/route.ts
+const endpoint = NextEndpoint.from(api);
+
+export const POST = endpoint.handler();
+export const DELETE = endpoint.cancelHandler(); // DELETE /api/chat?runId=...
+```
+
+With Express, that is `app.delete('/api/chat', ExpressEndpoint.from(api).cancelHandler())`.
+
+In the browser, every event names its run in `meta.runId`. Remember it while reading the stream:
+
+```ts
+let runId: string | undefined;
+
+async function send(query: string) {
+  runId = undefined; // the previous message's run is over
+  // ... POST the message, call onEvent() with each event ...
+}
+
+function onEvent(event: { name: string; meta: { runId: string }; payload: unknown }) {
+  runId = event.meta.runId;
+  // ... render ...
+}
+
+async function stop() {
+  if (!runId) return;
+  await fetch(`/api/chat?runId=${encodeURIComponent(runId)}`, { method: 'DELETE' });
+}
+```
+
+Keep reading after `stop()`: the stream (and any resumed one) ends with `m4trix:run.cancelled`, `reason: 'requested'`. The agents' `signal` aborts at once, so pass it on to `fetch` and to model calls, or they run to their end unseen.
+
+| Answer | When |
+|--------|------|
+| 200 `{ "cancelled": true }` | This request stopped the run |
+| 404 `{ "error": "run_not_found" }` | No such run is going on here: unknown, not started yet, already over, or another user's (never told apart) |
+| 400 | The request names no run, or two different ones (body and query) |
+| 401 / 403 | The `auth` of `registerSSEStream()` denied it, as it would deny a stream |
+
+- **Who may stop a run.** `auth` runs for the stop request too, and only the principal a run belongs to can stop it. Without a principal, anyone `auth` lets in can stop any run whose id they know: return one (see [Auth + Multi-Tenant](auth-multitenant.md)), or decide by `req.runId`, the run the request would stop.
+- **Stopping before the first event.** Let the client choose the run id: send it with the request, map it with `requestToRunId` (`NextEndpoint.from(api, { requestToRunId })`), and use the same id to stop. A stop request that overtakes the start of its run gets a 404: send it again while the stream is open.
+- **One process.** A run is found where it is running, on the same `api` object. In Next.js, export both handlers from one route file, as above: two route files may each load their own copy of a module. With several servers, send the stop request to the one that runs the run (see [Scaling out](deployment.md#scaling-out)).
+- **From your own server code,** call `await api.cancel(runId, { principal: { id: user.id } })`. It resolves `true` when it stopped the run. You vouch for the principal: take it from your session, never from the request.
 
 ## Backpressure
 

@@ -125,6 +125,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Sc
     createSetupContext(): AgentNetworkSetupContext;
     // (undocumented)
     static dependsOn<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): AgentNetworkBuilder<D>;
+    expose(consumer: SseProxyConsumer<TDeps>): SseProxyHandle;
     expose(consumer: ProxyConsumer<TDeps>): InteractiveProxyHandle;
     getAgentErrorPolicy(): AgentErrorPolicy;
     // (undocumented)
@@ -801,6 +802,10 @@ export type ExposedAPI = {
     protocol: 'sse';
     logger?: NetworkLogger;
     createStream: StreamFactory;
+    authorize?: (req: ExposeRequest) => Promise<Principal | undefined>;
+    cancel?: (runId: string, options?: {
+        principal?: Principal;
+    }) => Promise<boolean>;
 };
 
 // @public
@@ -856,6 +861,9 @@ export type ExposeValidationErrorBody = {
 export const ExpressEndpoint: {
     from(api: ExposedAPI, options?: ExpressEndpointOptions): {
         handler(): ExpressHandler;
+        cancelHandler(options?: {
+            requestToRunId?: (req: ExpressRequest) => string | undefined;
+        }): ExpressHandler;
     };
 };
 
@@ -1004,7 +1012,7 @@ export type InMemoryNetworkStoreOptions = {
     clock?: Pick<Clock.Clock, 'unsafeCurrentTimeMillis'>;
 };
 
-// @public (undocumented)
+// @public
 export type InteractiveProxyHandle = ExposedAPI & {
     readonly plane?: EventPlane;
     publish(event: UnboundEvent | Envelope, opts?: PublishInboundOptions): Promise<boolean>;
@@ -1206,6 +1214,9 @@ export type NetworkWiringOptions = {
 export const NextEndpoint: {
     from(api: ExposedAPI, options?: NextEndpointOptions): {
         handler(): NextGetHandler;
+        cancelHandler(options?: {
+            requestToRunId?: (request: Request) => string | undefined;
+        }): NextGetHandler;
     };
 };
 
@@ -1309,7 +1320,7 @@ export type ProxyExposeContext<TDeps extends DependencyLayerDef<string, unknown,
     channels: ChannelName[];
     options: TOptions;
     plane?: EventPlane;
-    createInteractiveStream: (opts: Omit<SseProxyConsumerOptions<TDeps>, 'channel'>) => InteractiveProxyHandle;
+    createInteractiveStream: (opts: Omit<SseProxyConsumerOptions<TDeps>, 'channel'>) => SseProxyHandle;
     publish: (event: UnboundEvent | Envelope, opts?: PublishInboundOptions) => Promise<boolean>;
     withMeta: (meta: ProxyEventMeta, options?: ProxyPrincipalOptions) => BoundProxyPublisher;
     publishInbound: (envelope: Envelope, target?: 'main' | ChannelName, options?: ProxyPrincipalOptions) => Promise<boolean>;
@@ -1393,7 +1404,7 @@ export class RunCancelledError extends Error {
 
 // @public (undocumented)
 export type RunCancelledPayload = {
-    reason: 'client-abort' | 'stream-closed';
+    reason: 'client-abort' | 'stream-closed' | 'requested';
 } & RunEndUsage;
 
 // @public (undocumented)
@@ -1743,6 +1754,9 @@ export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unk
     maxDuration?: Duration.DurationInput;
     reconnectWindow?: Duration.DurationInput;
 } & RunLimitOptions;
+
+// @public
+export type SseProxyHandle = InteractiveProxyHandle & Required<Pick<InteractiveProxyHandle, 'authorize' | 'cancel'>>;
 
 // @public
 export type StateViewOptions<State> = {

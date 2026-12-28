@@ -235,6 +235,7 @@ export {
   SSE_HEARTBEAT,
   type SseProxyConsumer,
   type SseProxyConsumerOptions,
+  type SseProxyHandle,
   type StateViewOptions,
   type StoredEvent,
   type StreamFactory,

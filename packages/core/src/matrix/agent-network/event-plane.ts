@@ -5,6 +5,7 @@ import {
   Effect,
   Either,
   Exit,
+  Fiber,
   FiberId,
   type FiberRefs,
   Queue,
@@ -53,6 +54,7 @@ import {
   outcomeTraceStatus,
   type ResolvedRunLimits,
   ReservedEventNameError,
+  type RunCancelledPayload,
   RunLifecycleEvent,
   type RunLimitName,
   type RunLimitOptions,
@@ -199,6 +201,12 @@ const STORE_RETRY_BASE = Duration.millis(10);
 const SETTLE_TIMEOUT = Duration.seconds(5);
 
 /**
+ * Upper bound on holding up who waits for a run to be over (see `TrackedRun`) with the store's
+ * write of its run-end event. The write itself goes on.
+ */
+const RUN_END_WRITE_TIMEOUT = Duration.seconds(5);
+
+/**
  * How many ended runs a plane remembers after releasing their state, so that late events for
  * them are still recognised (and dropped) and `getRunOutcome` still answers.
  */
@@ -237,6 +245,8 @@ type Mailbox = {
 
 type RunRecord = {
   readonly ended: Deferred.Deferred<RunOutcome>;
+  /** See `TrackedRun.awaitConcluded`. */
+  readonly concluded: Deferred.Deferred<void>;
   outcome: RunOutcome | undefined;
   /** Clock time of the run's last activity: an event published, or its agents going quiet. */
   lastActivity: number;
@@ -258,6 +268,8 @@ type RunRecord = {
   startedAt: number | undefined;
   /** What the run's agents and tools reported with `reportUsage()`; unset until they do. */
   usage: RunUsage | undefined;
+  /** The conversation the run is in, as its first event says; `undefined` until then. */
+  contextId: string | undefined;
   /**
    * The principal the run belongs to, fixed by its first event (`meta.principalId`) or by
    * `claimRun`; `undefined` until then. Events for the run with another `principalId` are
@@ -359,6 +371,8 @@ type PlaneInternals = {
   readonly metric: NetworkMetricHandler | undefined;
   /** True for events of agents' transient event definitions (never stored). */
   readonly isTransient: (name: string) => boolean;
+  /** See `trackRun`. */
+  readonly trackRun: (meta: RunMeta) => TrackedRun;
   /** See `inspectRun`. */
   readonly runInfo: (runId: string) => RunInfo | undefined;
   /** Settles every run's unstored emits as not stored (their outboxes are gone). */
@@ -388,7 +402,31 @@ type PlaneInternals = {
 export type RunInfo = {
   /** The run's principal; `undefined` for an anonymous (or not yet owned) run. */
   readonly principalId: string | undefined;
+  /** The run's conversation; `undefined` before its first event. */
+  readonly contextId: string | undefined;
   readonly outcome: RunOutcome | undefined;
+};
+
+/**
+ * @internal A run as its streams hold on to it. The plane remembers an ended run for a while only
+ * (`ENDED_RUNS_REMEMBERED`); this one answers for as long as it is held.
+ */
+export type TrackedRun = {
+  /** `undefined` while the run is going on. */
+  readonly outcome: () => RunOutcome | undefined;
+  /** Succeeds with the run's outcome once it has ended. */
+  readonly awaitEnd: Effect.Effect<RunOutcome>;
+  /**
+   * Waits until the ended run is over for everyone but its streams: its invocations settled and
+   * its run-end event is stored, or the store took too long (`RUN_END_WRITE_TIMEOUT`). That event
+   * may still be on its way to streams, one of which may belong to a client that stopped reading.
+   */
+  readonly awaitConcluded: Effect.Effect<void>;
+  /**
+   * Cancels the run. Succeeds with `true` once it is over (`awaitConcluded`), with `false` at once
+   * when it had already ended.
+   */
+  readonly cancel: (reason: RunCancelledPayload['reason']) => Effect.Effect<boolean>;
 };
 
 const planeInternals = new WeakMap<EventPlane, PlaneInternals>();
@@ -462,6 +500,10 @@ export const preparePublish = (
  */
 export const inspectRun = (plane: EventPlane, runId: string): RunInfo | undefined =>
   internalsOf(plane).runInfo(runId);
+
+/** @internal The run of `meta` on `plane`, to hold on to while it is streamed (or to cancel it). */
+export const trackRun = (plane: EventPlane, meta: RunMeta): TrackedRun =>
+  internalsOf(plane).trackRun(meta);
 
 /**
  * @internal Overrides the limits of the run `runId` on `plane` (e.g. per exposed request). Call it
@@ -684,6 +726,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       if (!record) {
         record = {
           ended: Deferred.unsafeMake<RunOutcome>(FiberId.none),
+          concluded: Deferred.unsafeMake<void>(FiberId.none),
           outcome: undefined,
           lastActivity: 0,
           invocations: new Set(),
@@ -696,6 +739,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           startedAt: undefined,
           usage: undefined,
           outbox: undefined,
+          contextId: undefined,
           owner: undefined,
           writes: Promise.resolve(),
           unstored: new Set(),
@@ -1018,6 +1062,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       if (isReservedEventName(envelope.name)) return true;
       const run = runRecord(envelope.meta.runId);
       run.owner ??= { principalId: envelope.meta.principalId, principal: undefined };
+      run.contextId ??= envelope.meta.contextId;
       return run.owner.principalId === envelope.meta.principalId;
     };
 
@@ -1339,10 +1384,19 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       });
     };
 
-    function endRun(meta: RunMeta, requested: RunOutcome): Effect.Effect<boolean> {
-      return Effect.flatMap(Clock.currentTimeMillis, (now) => {
+    /**
+     * Ends the run unless it has ended (`undefined`): its outcome is set and its invocations are
+     * aborted, then the returned fiber publishes its run-end event and releases it. That fiber
+     * belongs to nobody: who ends a run may be interrupted by its end (an agent's `complete()`
+     * runs in its request's scope), and the run-end event must still be stored and reach streams.
+     */
+    const startEnding = (
+      meta: RunMeta,
+      requested: RunOutcome,
+    ): Effect.Effect<Fiber.Fiber<void> | undefined> =>
+      Effect.flatMap(Clock.currentTimeMillis, (now) => {
         const run = runRecord(meta.runId);
-        if (run.outcome) return Effect.succeed(false);
+        if (run.outcome) return Effect.succeed(undefined);
         // The run-end event reports the usage spent until now.
         const outcome = withRunUsage(requested, run.usage && snapshotUsage(run.usage));
         run.outcome = outcome;
@@ -1353,15 +1407,56 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           concurrency: 'unbounded',
           discard: true,
         }).pipe(Effect.timeoutOption(SETTLE_TIMEOUT));
+        const conclude = (): void => Deferred.unsafeDone(run.concluded, Exit.void);
+        const end = settled.pipe(
+          // Ends with `end`. A store that hangs must not hang who waits for the run to be over.
+          Effect.zipRight(
+            Effect.fork(Effect.sync(conclude).pipe(Effect.delay(RUN_END_WRITE_TIMEOUT))),
+          ),
+          Effect.zipRight(
+            publishToChannelsWith(
+              allChannels,
+              runEndEnvelope(ownedMeta(meta), outcome),
+              true,
+              conclude,
+            ),
+          ),
+          Effect.ensuring(Effect.sync(conclude)),
+          Effect.ensuring(retireRun(meta.runId, run)),
+          Effect.asVoid,
+        );
         // Resolving `ended` interrupts the run's invocations, which aborts their signals.
         return Deferred.succeed(run.ended, outcome).pipe(
-          Effect.zipRight(settled),
-          Effect.zipRight(publishToChannels(allChannels, runEndEnvelope(ownedMeta(meta), outcome))),
-          Effect.ensuring(retireRun(meta.runId, run)),
-          Effect.as(true),
+          Effect.zipRight(Effect.forkDaemon(Effect.interruptible(end))),
         );
-      });
+      }).pipe(Effect.uninterruptible);
+
+    function endRun(meta: RunMeta, requested: RunOutcome): Effect.Effect<boolean> {
+      return Effect.flatMap(startEnding(meta, requested), (ending) =>
+        ending ? Effect.as(Fiber.join(ending), true) : Effect.succeed(false),
+      );
     }
+
+    const trackRun = (meta: RunMeta): TrackedRun => {
+      const run = runRecord(meta.runId);
+      const awaitConcluded = Deferred.await(run.concluded);
+      return {
+        outcome: () => run.outcome,
+        awaitEnd: Deferred.await(run.ended),
+        awaitConcluded,
+        cancel: (reason) =>
+          Effect.suspend(() =>
+            // Checked here: to a plane that has forgotten the run, it would be a new one.
+            run.outcome
+              ? Effect.succeed(undefined)
+              : startEnding(meta, { status: 'cancelled', payload: { reason } }),
+          ).pipe(
+            Effect.flatMap((ending) =>
+              ending ? Effect.as(awaitConcluded, true) : Effect.succeed(false),
+            ),
+          ),
+      };
+    };
 
     const awaitRunEnd = (runId: string): Effect.Effect<RunOutcome> =>
       Effect.suspend(() => Deferred.await(runRecord(runId).ended));
@@ -1536,9 +1631,16 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           ? { ...envelope, payload: decoded.right }
           : envelope;
       },
+      trackRun,
       runInfo: (runId) => {
         const run = findRun(runId);
-        return run && { principalId: run.owner?.principalId, outcome: run.outcome };
+        return (
+          run && {
+            principalId: run.owner?.principalId,
+            contextId: run.contextId,
+            outcome: run.outcome,
+          }
+        );
       },
       stats: () => {
         const all = [...runs.values(), ...endedRuns.values()];

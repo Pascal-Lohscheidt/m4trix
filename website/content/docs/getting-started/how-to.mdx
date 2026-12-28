@@ -809,10 +809,19 @@ registerSSEStream({ channel: 'client', idleTimeout: '2 minutes', maxDuration: '1
 // app/_hooks/use-sse-agent-chat.ts
 if (event.name === 'm4trix:run.failed') setError(event.payload.error.message);
 if (event.name === 'm4trix:agent.error') warn(event.payload.error.message); // 'continue' policy
-// The response closes after m4trix:run.completed / m4trix:run.failed.
+// The response closes after m4trix:run.completed, m4trix:run.failed or m4trix:run.cancelled.
 ```
 
-When the client disconnects, the run is cancelled: agents' `signal` aborts and `m4trix:run.cancelled` reaches the tracer. See [Run Lifecycle](../api-reference/io-adapters.md#run-lifecycle).
+### Let the user stop a run
+
+```ts
+// app/api/chat/route.ts
+export const DELETE = NextEndpoint.from(api).cancelHandler(); // DELETE /api/chat?runId=...
+```
+
+The run's agents get their `signal` aborted at once and its stream ends with `m4trix:run.cancelled`. The client finds the run id in every event's `meta.runId`: see [Stop button](../guides/streaming.md#stop-button).
+
+A client that only disconnects does not stop its run at once: the run goes on for `reconnectWindow` (30 seconds by default) so that a reconnect can resume it, then it is cancelled. See [Run Lifecycle](../api-reference/io-adapters.md#run-lifecycle).
 
 ---
 

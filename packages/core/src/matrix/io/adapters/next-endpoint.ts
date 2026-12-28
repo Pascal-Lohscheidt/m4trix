@@ -2,6 +2,7 @@ import type * as Duration from 'effect/Duration';
 import { consoleNetworkLogger, type NetworkLogger, resolveLogger } from '../../logger.js';
 import { ExposeAuthError, ExposeRunNotFoundError, ExposeValidationError } from '../expose.js';
 import type { ExposedAPI } from '../types.js';
+import { CANCELLED_BODY, cancelCapable, cancelRequestedRun } from './cancel-request.js';
 import { heartbeatMillis, pipeSSE } from './sse-writer.js';
 
 /** Next.js App Router GET/POST handler signature */
@@ -31,6 +32,17 @@ const SSE_HEADERS = {
   'X-Accel-Buffering': 'no',
 } as const;
 
+/** The response for a request `expose()` refused; rethrows any other error. */
+function refusal(e: unknown): Response {
+  if (e instanceof ExposeAuthError) {
+    return new Response(e.message, { status: e.status });
+  }
+  if (e instanceof ExposeValidationError || e instanceof ExposeRunNotFoundError) {
+    return Response.json(e.toJSON(), { status: e.status });
+  }
+  throw e;
+}
+
 /**
  * Adapter for Next.js App Router. Maps an ExposedAPI to a route handler
  * that streams events as SSE. Use for both GET and POST; POST with JSON body
@@ -47,13 +59,29 @@ const SSE_HEADERS = {
  * }).handler();
  * export const GET = handler;
  * export const POST = handler;
+ *
+ * // A "Stop" button: `DELETE /api/chat?runId=...`, in the same route file, so on the same `api`.
+ * export const DELETE = NextEndpoint.from(api).cancelHandler();
  */
 export const NextEndpoint = {
   from(
     api: ExposedAPI,
     options: NextEndpointOptions = {},
   ): {
+    /** Streams a run as SSE: a new one, or the one a reconnecting client resumes. */
     handler(): NextGetHandler;
+    /**
+     * Stops a run that is still going (a "Stop" button): the one `runId` names in the JSON body or
+     * the query, or, with a `requestToRunId` of its own, the one that returns (e.g. from the
+     * path). The run must belong to the principal the handle's `auth` returns; an `auth` without
+     * principals must decide by `req.runId`, the run to stop. Answers 200 `{ cancelled: true }`,
+     * 404 `{ error: 'run_not_found' }` (unknown, not started yet, over, or someone else's), 400
+     * without a run id, and what `auth` denies like `handler()` does. Finds runs of this process
+     * only.
+     */
+    cancelHandler(options?: {
+      requestToRunId?: (request: Request) => string | undefined;
+    }): NextGetHandler;
   } {
     if (api.protocol !== 'sse') {
       throw new Error(`NextEndpoint: unsupported protocol "${api.protocol}"`);
@@ -112,13 +140,23 @@ export const NextEndpoint = {
 
             return new Response(readable, { headers: SSE_HEADERS });
           } catch (e) {
-            if (e instanceof ExposeAuthError) {
-              return new Response(e.message, { status: e.status });
-            }
-            if (e instanceof ExposeValidationError || e instanceof ExposeRunNotFoundError) {
-              return Response.json(e.toJSON(), { status: e.status });
-            }
-            throw e;
+            return refusal(e);
+          }
+        };
+      },
+
+      cancelHandler({ requestToRunId: runIdOf } = {}): NextGetHandler {
+        const cancellable = cancelCapable(api, 'NextEndpoint');
+        return async (request: Request) => {
+          try {
+            await cancelRequestedRun(
+              cancellable,
+              { request, contextId: options.requestToContextId?.(request) },
+              runIdOf && (() => runIdOf(request)),
+            );
+            return Response.json(CANCELLED_BODY);
+          } catch (e) {
+            return refusal(e);
           }
         };
       },

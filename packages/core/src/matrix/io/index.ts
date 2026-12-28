@@ -34,6 +34,7 @@ export {
   registerSSEStream,
   type SseProxyConsumer,
   type SseProxyConsumerOptions,
+  type SseProxyHandle,
 } from './proxy-consumer.js';
 export type {
   AuthResult,

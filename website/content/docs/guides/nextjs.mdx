@@ -67,7 +67,7 @@ export const POST = handler;
 4. Creates an SSE `Response` with streaming headers
 5. Publishes the start event to the main channel
 6. Streams the run's events from the selected channel as SSE
-7. Ends the response after `m4trix:run.completed` or `m4trix:run.failed` (see [Run Lifecycle](../api-reference/io-adapters.md#run-lifecycle)). If the client disconnects first and does not reconnect within `reconnectWindow` (default 30 seconds), the run is cancelled and agents' `signal` aborts
+7. Ends the response after `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled` (see [Run Lifecycle](../api-reference/io-adapters.md#run-lifecycle)). If the client disconnects first and does not reconnect within `reconnectWindow` (default 30 seconds), the run is cancelled and agents' `signal` aborts. To let users stop a run at once, add a [Stop button](streaming.md#stop-button)
 
 Along the way it writes an `id:` per durable event, a `: ping` heartbeat every 15 seconds (`NextEndpoint.from(api, { heartbeat: '30 seconds' })`, `Infinity` disables), and sends `X-Accel-Buffering: no`. A failure after the response started is logged and ends the stream with `m4trix:run.failed` (`kind: 'stream-error'`).
 

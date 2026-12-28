@@ -406,10 +406,17 @@ describe('toM4trixTracer in an agent network', () => {
     );
   });
 
-  it('records a request whose client stopped reading as a cancelled trace', async () => {
-    const { tracer, structure } = setup();
+  const ping = () =>
+    new Request('http://test/api', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ request: 'ping' }),
+    });
+
+  /** request -> worker: says it started, then works until its signal aborts. */
+  function workingNetwork(tracer: Tracer) {
     const progress = AgentNetworkEvent.of('progress', S.Struct({ step: S.Number }));
-    const agents = AgentNetwork.setup(
+    return AgentNetwork.setup(
       ({ mainChannel, createChannel, proxy, registerAgent }) => {
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
@@ -427,22 +434,18 @@ describe('toM4trixTracer in an agent network', () => {
       },
       { networkTracer: toM4trixTracer(tracer) },
     );
+  }
+
+  it('records a request whose client stopped reading as a cancelled trace', async () => {
+    const { tracer, structure } = setup();
+    const agents = workingNetwork(tracer);
     // Without a reconnect window, the run is cancelled as soon as its stream is dropped.
     const api = agents.expose(registerSSEStream({ triggerEvents: [request], reconnectWindow: 0 }));
 
-    await api.createStream(
-      {
-        request: new Request('http://test/api', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ request: 'ping' }),
-        }),
-      },
-      async (stream) => {
-        for await (const event of stream) return event;
-        return undefined;
-      },
-    );
+    await api.createStream({ request: ping() }, async (stream) => {
+      for await (const event of stream) return event;
+      return undefined;
+    });
     await expectEventually(() => expect(structure.traces.at(-1)?.status).toBe('cancelled'));
 
     const record = await structure.getTrace(structure.traces.at(-1)?.traceId ?? '');
@@ -450,6 +453,26 @@ describe('toM4trixTracer in an agent network', () => {
       expect.arrayContaining([
         ['chain', 'cancelled'],
         ['agent', 'cancelled'],
+      ]),
+    );
+  });
+
+  it('records a run stopped on request as a cancelled trace', async () => {
+    const { tracer, structure } = setup();
+    const api = workingNetwork(tracer).expose(registerSSEStream({ triggerEvents: [request] }));
+
+    await api.createStream({ request: ping(), runId: 'run-1' }, async (stream) => {
+      for await (const event of stream) {
+        if (event.name === 'progress') expect(await api.cancel('run-1')).toBe(true);
+      }
+    });
+    await expectEventually(() => expect(structure.traces.at(-1)?.status).toBe('cancelled'));
+
+    const record = await structure.getTrace(structure.traces.at(-1)?.traceId ?? '');
+    expect(record?.runs.map((run) => [run.type, run.name, run.status])).toEqual(
+      expect.arrayContaining([
+        ['chain', 'agent-network', 'cancelled'],
+        ['agent', 'worker', 'cancelled'],
       ]),
     );
   });

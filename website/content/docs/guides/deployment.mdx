@@ -50,7 +50,7 @@ What breaks across instances, and what each part needs:
 | History (`ctx.history`), resume replays | In-memory store | A shared [store](../api-reference/agent-network.md#writing-a-store-adapter) (Redis, Postgres, …) checked with `runStoreContract` |
 | A reconnect landing on another instance | Replays the stored events, then ends with `m4trix:run.failed` `kind: 'run-unavailable'` | A distributed `transport`, so the instance serving the reconnect receives the run's live events |
 | `emitAndAwait` replies and inbound events (`proxy.publish`) from another instance | Only reach the instance's own planes | A distributed `transport`; replies carry the request's `correlationId` for routing |
-| A run's agents, limits, owner and run end | On the instance that started the run | Still there: route each run's inbound events (approvals, control events) to the instance that runs it |
+| A run's agents, limits, owner and run end | On the instance that started the run | Still there: route each run's inbound events (approvals, control events) and [stop requests](streaming.md#stop-button) to the instance that runs it |
 | [`.concurrency(n)`](../api-reference/agent-factory.md#concurrencylimit) | Caps the agent across all runs of the network | Counted per instance: three instances run up to three times `n`. Divide your provider's limit by the number of instances |
 
 The `transport` setup option is the seam for this: an [`EventTransport`](../api-reference/agent-network.md#event-transport) carries channel events to subscribers and replies to waiters, while every per-run concern stays in the plane. Core ships the in-memory transport only. **Redis Streams and NATS transports are planned after 1.0**, as separate packages; any implementation can be checked with `runTransportContract` from `@m4trix/core/testing`.
@@ -58,7 +58,7 @@ The `transport` setup option is the seam for this: an [`EventTransport`](../api-
 Until then, deploy several instances like this:
 
 1. **Use a shared store**, so history and resume replays are the same everywhere.
-2. **Route sticky**: send every request of a run (the stream, its reconnects with `Last-Event-ID`, approvals posted back for it) to the instance that started it, e.g. by hashing the conversation or run id at the load balancer, or with session affinity. Runs then never need to cross instances.
+2. **Route sticky**: send every request of a run (the stream, its reconnects with `Last-Event-ID`, approvals posted back for it, stop requests) to the instance that started it, e.g. by hashing the conversation or run id at the load balancer, or with session affinity. Runs then never need to cross instances.
 3. **Keep runs short**: a run ends with its answer; long human waits end the run (below), so an instance can be drained or replaced between runs.
 
 With a distributed transport (post-1.0), sticky routing is no longer needed for streams and reconnects: any instance can replay from the shared store and follow the run live. Inbound events for a run's agents still go to the instance that runs it.

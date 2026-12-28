@@ -228,8 +228,12 @@ export type RunFailedPayload = {
 } & RunEndUsage;
 
 export type RunCancelledPayload = {
-  /** `client-abort`: the request signal aborted. `stream-closed`: the consumer stopped reading. */
-  reason: 'client-abort' | 'stream-closed';
+  /**
+   * `client-abort`: the request signal aborted. `stream-closed`: the consumer stopped reading.
+   * `requested`: someone asked to stop the run (the exposed handle's `cancel()`, an adapter's
+   * `cancelHandler()`).
+   */
+  reason: 'client-abort' | 'stream-closed' | 'requested';
 } & RunEndUsage;
 
 export type AgentErrorPayload = {

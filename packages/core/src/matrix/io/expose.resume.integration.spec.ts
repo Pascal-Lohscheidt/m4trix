@@ -386,6 +386,45 @@ describe('SSE resume (Last-Event-ID)', () => {
       );
     });
 
+    test('a run on the shared plane is resumed from another handle of that plane', async () => {
+      const { network, release, counts } = resumeNetwork();
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const plane = yield* network.run();
+            const starts = network.expose(
+              registerSSEStream({
+                plane,
+                onRequest: ({ emitStartEvent }) =>
+                  emitStartEvent({ contextId: 'c', runId: 'r', event: start.make({}) }),
+              }),
+            );
+            const follows = network.expose(registerSSEStream({ plane }));
+            const first = reader();
+            const firstRun = starts.createStream({ request: post() }, first.consume);
+            yield* Effect.promise(() => vi.waitFor(() => expect(first.seen).toHaveLength(4)));
+
+            const second = reader();
+            const resumed = follows.createStream(
+              resumeRequest(first.seen[0]?.id ?? ''),
+              second.consume,
+            );
+            // The rest of the stored events first, then what the run emits from here on.
+            yield* Effect.promise(() => vi.waitFor(() => expect(second.seen).toHaveLength(1)));
+            release.open();
+            yield* Effect.promise(() => Promise.all([firstRun, resumed]));
+
+            expect(second.seen.map((s) => s.name)).toEqual([
+              'progress',
+              'answer',
+              RunLifecycleEvent.completed,
+            ]);
+            expect(counts.invocations).toBe(1);
+          }),
+        ),
+      );
+    });
+
     test('the default reconnect window is 30 seconds', () => {
       expect(DEFAULT_RECONNECT_WINDOW).toBe('30 seconds');
       expectTypeOf<typeof DEFAULT_RECONNECT_WINDOW>().toEqualTypeOf<'30 seconds'>();
@@ -518,6 +557,30 @@ describe('SSE resume (Last-Event-ID)', () => {
       });
     });
 
+    test('a run that ends within the window is stored to its end before its request is over', async () => {
+      const inner = createInMemoryNetworkStore();
+      const store: AgentNetworkStore = {
+        ...inner,
+        append: async (key, event) => {
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          return inner.append(key, event);
+        },
+      };
+      const { network, release } = resumeNetwork({ store });
+      const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
+      const first = reader((seen) => seen.length === 1);
+      const running = api.createStream(
+        { request: post(), contextId: 'ctx', runId: 'run-1' },
+        first.consume,
+      );
+      await vi.waitFor(() => expect(first.seen).toHaveLength(1));
+      release.open();
+      await running;
+
+      const stored = await inner.readRun({ namespace: 'anonymous', contextId: 'ctx' }, 'run-1');
+      expect(stored.at(-1)?.name).toBe(RunLifecycleEvent.completed);
+    });
+
     test('when nobody resumes within the window, the run is cancelled', async () => {
       const { network } = resumeNetwork();
       const api = network.expose(
@@ -577,6 +640,41 @@ describe('SSE resume (Last-Event-ID)', () => {
 
       expect(asBob).toBeInstanceOf(ExposeRunNotFoundError);
       expect(asAlice.at(-1)?.name).toBe(RunLifecycleEvent.completed);
+    });
+
+    test('a live run is resumed although another principal runs one under the same id', async () => {
+      const { network, release } = resumeNetwork();
+      const api = network.expose(registerSSEStream({ triggerEvents: [start], auth: headerAuth }));
+      const request = (user: string, lastEventId?: string): Request =>
+        new Request('http://test/api', {
+          method: lastEventId === undefined ? 'POST' : 'GET',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user': user,
+            ...(lastEventId !== undefined && { 'Last-Event-ID': lastEventId }),
+          },
+          ...(lastEventId === undefined && { body: '{}' }),
+        });
+      const [alice, bob, resumed] = [reader(), reader(), reader()];
+      const ids = { contextId: 'c', runId: 'r' };
+      const first = api.createStream({ request: request('alice'), ...ids }, alice.consume);
+      await vi.waitFor(() => expect(alice.seen).toHaveLength(4));
+      const second = api.createStream({ request: request('bob'), ...ids }, bob.consume);
+      await vi.waitFor(() => expect(bob.seen).toHaveLength(4));
+
+      const resuming = api.createStream(
+        { request: request('alice', alice.seen[0]?.id) },
+        resumed.consume,
+      );
+      await vi.waitFor(() => expect(resumed.seen).toHaveLength(1));
+      release.open();
+      await Promise.all([first, second, resuming]);
+
+      expect(resumed.seen.map((s) => s.name)).toEqual([
+        'progress',
+        'answer',
+        RunLifecycleEvent.completed,
+      ]);
     });
 
     test('a live run of another principal is not found either', async () => {

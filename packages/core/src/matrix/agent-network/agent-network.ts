@@ -13,7 +13,12 @@ import {
   toLayerArray,
 } from '../dependency-layer.js';
 import { expose } from '../io/expose.js';
-import type { InteractiveProxyHandle, ProxyConsumer } from '../io/proxy-consumer.js';
+import type {
+  InteractiveProxyHandle,
+  ProxyConsumer,
+  SseProxyConsumer,
+  SseProxyHandle,
+} from '../io/proxy-consumer.js';
 import { consoleNetworkLogger, type NetworkLogger, resolveLogger } from '../logger.js';
 import { guardMetricHandler, type NetworkMetric, type NetworkMetricHandler } from '../metrics.js';
 import {
@@ -462,12 +467,15 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Sc
   /**
    * Expose the network as a streamable API (e.g. SSE). Returns an ExposedAPI
    * that adapters (NextEndpoint, ExpressEndpoint) consume to produce streamed
-   * responses.
+   * responses, and whose `cancel(runId)` stops a run.
    *
    * @example
    * const api = network.expose(registerSSEStream({ channel: "client", auth }));
    * export const GET = NextEndpoint.from(api, { requestToContextId, requestToRunId }).handler();
    */
+  expose(consumer: SseProxyConsumer<TDeps>): SseProxyHandle;
+  /** Exposes the network through a custom proxy, whose handle may not offer `cancel`. */
+  expose(consumer: ProxyConsumer<TDeps>): InteractiveProxyHandle;
   expose(consumer: ProxyConsumer<TDeps>): InteractiveProxyHandle {
     return expose(this, consumer);
   }

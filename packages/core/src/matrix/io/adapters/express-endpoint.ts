@@ -2,6 +2,7 @@ import type * as Duration from 'effect/Duration';
 import { consoleNetworkLogger, type NetworkLogger, resolveLogger } from '../../logger.js';
 import { ExposeAuthError, ExposeRunNotFoundError, ExposeValidationError } from '../expose.js';
 import type { ExposedAPI } from '../types.js';
+import { CANCELLED_BODY, cancelCapable, cancelRequestedRun } from './cancel-request.js';
 import { heartbeatMillis, pipeSSE } from './sse-writer.js';
 
 /** Minimal Express-like request (compatible with express.Request) */
@@ -89,13 +90,28 @@ function lastEventIdOf(req: ExpressRequest): string | undefined {
  *   requestToContextId: (req) => req.headers?.['x-correlation-id'] ?? crypto.randomUUID(),
  *   requestToRunId: () => crypto.randomUUID(),
  * }).handler());
+ * // A "Stop" button: `DELETE /events?runId=...`.
+ * app.delete("/events", ExpressEndpoint.from(api).cancelHandler());
  */
 export const ExpressEndpoint = {
   from(
     api: ExposedAPI,
     options: ExpressEndpointOptions = {},
   ): {
+    /** Streams a run as SSE: a new one, or the one a reconnecting client resumes. */
     handler(): ExpressHandler;
+    /**
+     * Stops a run that is still going (a "Stop" button): the one `runId` names in the JSON body
+     * (`express.json()`) or the query, or, with a `requestToRunId` of its own, the one that returns
+     * (e.g. a route parameter). The run must belong to the principal the handle's `auth` returns;
+     * an `auth` without principals must decide by `req.runId`, the run to stop. Answers 200
+     * `{ cancelled: true }`, 404 `{ error: 'run_not_found' }` (unknown, not started yet, over, or
+     * someone else's), 400 without a run id, and what `auth` denies like `handler()` does. Finds
+     * runs of this process only.
+     */
+    cancelHandler(options?: {
+      requestToRunId?: (req: ExpressRequest) => string | undefined;
+    }): ExpressHandler;
   } {
     if (api.protocol !== 'sse') {
       throw new Error(`ExpressEndpoint: unsupported protocol "${api.protocol}"`);
@@ -107,6 +123,32 @@ export const ExpressEndpoint = {
     } = options;
     const heartbeatMs = heartbeatMillis(options.heartbeat);
     const logger = resolveLogger(options.logger ?? api.logger ?? consoleNetworkLogger);
+
+    const sendJson = (res: ExpressResponse, status: number, body: unknown): void => {
+      res.setHeader('Content-Type', 'application/json');
+      res.status(status).send(JSON.stringify(body));
+    };
+    /**
+     * Answers a request that failed before its response started. The error is never rethrown: an
+     * async handler's rejection would go unhandled in Express 4.
+     */
+    const sendError = (
+      e: unknown,
+      what: string,
+      res: ExpressResponse,
+      next?: (error?: unknown) => void,
+    ): void => {
+      if (e instanceof ExposeAuthError) {
+        res.status(e.status).send(e.message);
+      } else if (e instanceof ExposeValidationError || e instanceof ExposeRunNotFoundError) {
+        sendJson(res, e.status, e.toJSON());
+      } else if (next) {
+        next(e);
+      } else {
+        logger.error(`[m4trix] ${what} failed:`, e);
+        res.status(500).send('Internal Server Error');
+      }
+    };
 
     return {
       handler(): ExpressHandler {
@@ -165,26 +207,27 @@ export const ExpressEndpoint = {
               }
             });
           } catch (e) {
-            if (e instanceof ExposeAuthError) {
-              res.status(e.status).send(e.message);
-              return;
-            }
-            if (e instanceof ExposeValidationError || e instanceof ExposeRunNotFoundError) {
-              res.setHeader('Content-Type', 'application/json');
-              res.status(e.status).send(JSON.stringify(e.toJSON()));
-              return;
-            }
-            // Never rethrown: an async handler's rejection would go unhandled in Express 4.
             if (streaming || res.headersSent) {
               logger.error('[m4trix] SSE request failed after the response started:', e);
               return;
             }
-            if (next) {
-              next(e);
-              return;
-            }
-            logger.error('[m4trix] SSE request failed:', e);
-            res.status(500).send('Internal Server Error');
+            sendError(e, 'SSE request', res, next);
+          }
+        };
+      },
+
+      cancelHandler({ requestToRunId: runIdOf } = {}): ExpressHandler {
+        const cancellable = cancelCapable(api, 'ExpressEndpoint');
+        return async (req, res, next) => {
+          try {
+            await cancelRequestedRun(
+              cancellable,
+              { req, res, contextId: options.requestToContextId?.(req) },
+              runIdOf && (() => runIdOf(req)),
+            );
+            sendJson(res, 200, CANCELLED_BODY);
+          } catch (e) {
+            sendError(e, 'stop request', res, next);
           }
         };
       },

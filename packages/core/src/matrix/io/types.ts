@@ -98,4 +98,22 @@ export type ExposedAPI = {
   /** Create a stream for this request. Adapter calls this when handling a request.
    * When consumer is provided, runs the consumer with the stream (scope stays open during consumption). */
   createStream: StreamFactory;
+  /**
+   * Runs the endpoint's `auth` for a request that opens no stream (a stop request): resolves with
+   * the principal it names (`undefined` for an anonymous request), rejects with `ExposeAuthError`
+   * when it denies the request.
+   */
+  authorize?: (req: ExposeRequest) => Promise<Principal | undefined>;
+  /**
+   * Stops a run that is still going, e.g. for a "Stop" button: its agents' `signal`s abort at once,
+   * and it ends (also for its streams) with `m4trix:run.cancelled`, reason `requested`. Finds the
+   * runs this handle streams, within their `reconnectWindow` too, and the runs of its `plane`, in
+   * this process only.
+   *
+   * Resolves `true` when this call ended the run; `false` when no such run is going on here, or
+   * when it belongs to another principal than `principal` (never told apart). A server-side call:
+   * you vouch for `principal`. To answer a client's request, use an adapter's `cancelHandler()`,
+   * which asks `auth`.
+   */
+  cancel?: (runId: string, options?: { principal?: Principal }) => Promise<boolean>;
 };

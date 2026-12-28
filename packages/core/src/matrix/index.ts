@@ -248,6 +248,7 @@ export {
   SSE_HEARTBEAT,
   type SseProxyConsumer,
   type SseProxyConsumerOptions,
+  type SseProxyHandle,
   type StreamFactory,
   sseEventId,
   toSSEStream,

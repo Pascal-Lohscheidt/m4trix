@@ -13,7 +13,13 @@ import * as Duration from 'effect/Duration';
 import type { AgentNetwork } from '../agent-network/agent-network.js';
 import type { AgentNetworkEventDef, EventMeta } from '../agent-network/agent-network-event.js';
 import { type ConfiguredChannel, channelAcceptsEvent } from '../agent-network/channel.js';
-import type { Envelope, EventPlane, RunMeta } from '../agent-network/event-plane.js';
+import type {
+  Envelope,
+  EventPlane,
+  RunInfo,
+  RunMeta,
+  TrackedRun,
+} from '../agent-network/event-plane.js';
 import {
   claimRun,
   createEventPlane,
@@ -22,6 +28,7 @@ import {
   preparePublish,
   setRunLimits,
   startAgents,
+  trackRun,
   wireEnvelope,
 } from '../agent-network/event-plane.js';
 import { storeKeyOf } from '../agent-network/history.js';
@@ -56,6 +63,7 @@ import {
   type ProxyConsumer,
   resolveChannelsForProxyKind,
   type SseProxyConsumerOptions,
+  type SseProxyHandle,
 } from './proxy-consumer.js';
 import type { ExposedStream, ExposeRequest, StreamFactory } from './types.js';
 
@@ -67,11 +75,12 @@ const MALFORMED_QUERY: ValidationIssue = {
   message: 'The payload query parameter is not valid JSON',
 };
 
-const isJsonContentType = (value: unknown): boolean =>
+/** @internal */
+export const isJsonContentType = (value: unknown): boolean =>
   typeof value === 'string' && value.toLowerCase().includes('json');
 
-/** JSON `text`; empty is `{}`. Malformed JSON is an `ExposeValidationError` with `issue`. */
-function parseJson(text: string, issue: ValidationIssue = MALFORMED_JSON): unknown {
+/** @internal JSON `text`; empty is `{}`. Malformed JSON is an `ExposeValidationError` (`issue`). */
+export function parseJson(text: string, issue: ValidationIssue = MALFORMED_JSON): unknown {
   if (text.trim() === '') return {};
   try {
     return JSON.parse(text);
@@ -80,11 +89,11 @@ function parseJson(text: string, issue: ValidationIssue = MALFORMED_JSON): unkno
   }
 }
 
-/** The `payload` query parameter of `url` (absolute or path-only); `undefined` without one. */
-function queryPayloadOf(url: unknown): string | undefined {
+/** The query parameter `name` of `url` (absolute or path-only); `undefined` without one. */
+function urlParamOf(url: unknown, name: string): string | undefined {
   if (typeof url !== 'string') return undefined;
   try {
-    return new URL(url, 'http://localhost').searchParams.get('payload') ?? undefined;
+    return new URL(url, 'http://localhost').searchParams.get(name) ?? undefined;
   } catch {
     return undefined;
   }
@@ -99,21 +108,27 @@ type ExpressLikeRequest = {
   url?: string;
 };
 
-/** The `payload` query parameter of an Express request (`req.query`, else its URL). */
-function expressQueryPayload(req: ExpressLikeRequest): string | undefined {
-  const value = req.query?.payload;
+/** The query parameter `name` of an Express request (`req.query`, else its URL). */
+function expressParamOf(req: ExpressLikeRequest, name: string): string | undefined {
+  const value = req.query?.[name];
   const first = Array.isArray(value) ? value[0] : value;
   if (typeof first === 'string') return first;
-  return queryPayloadOf(req.originalUrl ?? req.url);
+  return urlParamOf(req.originalUrl ?? req.url, name);
+}
+
+/** @internal The query parameter `name` of a request, whichever adapter it came through. */
+export function queryParamOf(req: ExposeRequest, name: string): string | undefined {
+  const expressReq = req.req as ExpressLikeRequest | undefined;
+  return expressReq ? expressParamOf(expressReq, name) : urlParamOf(req.request?.url, name);
 }
 
 /**
- * Extract the JSON payload from an ExposeRequest: a POST with a JSON body; a GET's `?payload=`
+ * @internal Extract the JSON payload from an ExposeRequest: a POST with a JSON body; a GET's `?payload=`
  * (URL-encoded JSON, for `EventSource`, which can only GET); Express `req.body` (parsed here when
  * a raw or text body parser left JSON as a string or buffer); else `{}`. Throws
  * `ExposeValidationError` for malformed JSON.
  */
-async function extractPayload(req: ExposeRequest): Promise<unknown> {
+export async function extractPayload(req: ExposeRequest): Promise<unknown> {
   const webRequest = req.request as Request | undefined;
   if (
     webRequest?.method === 'POST' &&
@@ -122,12 +137,12 @@ async function extractPayload(req: ExposeRequest): Promise<unknown> {
     return parseJson(await webRequest.text());
   }
   if (webRequest?.method === 'GET') {
-    const query = queryPayloadOf(webRequest.url);
+    const query = urlParamOf(webRequest.url, 'payload');
     if (query !== undefined) return parseJson(query, MALFORMED_QUERY);
   }
   const expressReq = req.req as ExpressLikeRequest | undefined;
   if (expressReq?.method?.toUpperCase() === 'GET') {
-    const query = expressQueryPayload(expressReq);
+    const query = expressParamOf(expressReq, 'payload');
     if (query !== undefined) return parseJson(query, MALFORMED_QUERY);
   }
   const body = expressReq?.body;
@@ -333,6 +348,7 @@ function createExposedStream(input: {
 /** A run streamed by this handle, while its stream (or a resumed one) may still be read. */
 type LiveRun = {
   readonly plane: EventPlane;
+  readonly run: TrackedRun;
   readonly meta: RunMeta;
   readonly principalId: string | undefined;
   /** Streams of the run being read right now (its own and resumed ones). */
@@ -354,7 +370,7 @@ export function createInteractiveStream<
   network: AgentNetwork<TDeps>,
   channels: readonly ConfiguredChannel['name'][],
   options: SseProxyConsumerOptions<TDeps>,
-): InteractiveProxyHandle {
+): SseProxyHandle {
   const {
     auth,
     plane: providedPlane,
@@ -372,8 +388,22 @@ export function createInteractiveStream<
       `registerSSEStream: reconnectWindow must be a non-negative duration, got ${String(reconnectWindow)}`,
     );
   }
-  /** Runs this handle streams, by run id: where a resume finds a run that is still going. */
-  const liveRuns = new Map<string, LiveRun>();
+  /** Runs this handle streams: where a resume or a cancel finds one that is still going. */
+  const liveRuns = new Set<LiveRun>();
+  /**
+   * The runs `runId` of `principalId` this handle streams that are going on, oldest first. A plane
+   * knows a run id once; with a plane per request, several requests may use the same one.
+   */
+  const findLiveRuns = (runId: string, principalId: string | undefined): LiveRun[] =>
+    [...liveRuns].filter(
+      (live) =>
+        live.meta.runId === runId && live.principalId === principalId && !live.run.outcome(),
+    );
+  /** The run `runId` of `principalId` going on on the handle's `plane`, whoever started it. */
+  const findOnPlane = (runId: string, principalId: string | undefined): RunInfo | undefined => {
+    const info = providedPlane && inspectRun(providedPlane, runId);
+    return info && !info.outcome && info.principalId === principalId ? info : undefined;
+  };
   /** Envelopes made up for one stream (never stored): they get no SSE id. */
   const synthetic = new WeakSet<Envelope>();
   const store = network.getStore();
@@ -439,15 +469,12 @@ export function createInteractiveStream<
       runId: req.runId ?? crypto.randomUUID(),
       contextId: req.contextId ?? crypto.randomUUID(),
       error: undefined as Error | undefined,
-      // Set once a start event is published: only then does this stream own a run.
-      started: false,
       // Set when `emitStartEvent` refused its event: the request never started a run.
       refused: false,
       // SSE id of the start event: the stream's position before its first event.
       startId: undefined as string | undefined,
     };
-    // The run this stream owns and the plane it runs on, once known.
-    let ownedRun: { meta: RunMeta; plane: EventPlane } | undefined;
+    // The run this stream owns: only once it publishes a start event.
     let liveRun: LiveRun | undefined;
 
     // The traced run starts once its ids are final (`onRequest` and the start event may set
@@ -494,6 +521,21 @@ export function createInteractiveStream<
       /** Applies this stream's limit overrides to `runId`, before its start event. */
       const limitRun = (runId: string): void => {
         if (hasRunLimits) setRunLimits(plane, runId, runLimits);
+      };
+
+      /** From its start event on, the (first) run is the stream's: resumes and cancels find it. */
+      const ownRun = (): void => {
+        if (liveRun) return;
+        const meta = { runId: runState.runId, contextId: runState.contextId };
+        liveRun = {
+          plane,
+          run: trackRun(plane, meta),
+          meta,
+          principalId,
+          streams: 1,
+          changed: Deferred.unsafeMake<void>(FiberId.none),
+        };
+        liveRuns.add(liveRun);
       };
 
       /** Makes the request's principal the owner of `runId`; a run of someone else is off-limits. */
@@ -569,10 +611,14 @@ export function createInteractiveStream<
           runState.runId = opts.runId;
           runState.contextId = opts.contextId;
         }
-        runState.started = true;
+        ownRun();
         limitRun(opts.runId);
         startTracedRun()
-          .then(() => Effect.runPromise(plane.publish(targetChannel, envelope)))
+          .then(async () => {
+            // Cancelled before it began (a slow `onRunStart`): nothing may follow a run's end.
+            if (plane.getRunOutcome(opts.runId)) return;
+            await Effect.runPromise(plane.publish(targetChannel, envelope));
+          })
           .catch(() => {});
       };
 
@@ -583,25 +629,8 @@ export function createInteractiveStream<
         firstChannel,
         (envelope) =>
           envelope.meta.principalId === principalId &&
-          (!runState.started || envelope.meta.runId === runState.runId),
+          (!liveRun || envelope.meta.runId === liveRun.meta.runId),
       );
-
-      const ownRun = (): RunMeta | undefined => {
-        if (runState.started && !ownedRun) {
-          const meta = { runId: runState.runId, contextId: runState.contextId };
-          ownedRun = { meta, plane };
-          // Findable by resumes while this request runs.
-          liveRun = {
-            plane,
-            meta,
-            principalId,
-            streams: 1,
-            changed: Deferred.unsafeMake<void>(FiberId.none),
-          };
-          liveRuns.set(meta.runId, liveRun);
-        }
-        return ownedRun?.meta;
-      };
 
       /**
        * Waits while the run goes on and some stream of it (a resumed one) is read; returns once
@@ -609,8 +638,8 @@ export function createInteractiveStream<
        */
       const awaitReconnects = (live: LiveRun): Effect.Effect<void> =>
         Effect.gen(function* () {
-          const ended = live.plane.awaitRunEnd(live.meta.runId).pipe(Effect.as('ended' as const));
-          while (!live.plane.getRunOutcome(live.meta.runId)) {
+          const ended = live.run.awaitEnd.pipe(Effect.as('ended' as const));
+          while (!live.run.outcome()) {
             const changed = Deferred.await(live.changed).pipe(Effect.as('changed' as const));
             const next =
               live.streams > 0
@@ -631,16 +660,15 @@ export function createInteractiveStream<
       // first so a stream nobody reads cannot block the run-end event.
       const closeStream = Effect.gen(function* () {
         yield* Queue.shutdown(dequeue);
-        const run = ownRun();
-        if (!run || plane.getRunOutcome(run.runId)) return;
+        if (!liveRun) return;
+        const { run } = liveRun;
         const reason = signal?.aborted ? 'client-abort' : 'stream-closed';
-        if (liveRun) {
-          changeStreams(liveRun, -1);
-          if (reconnectMillis > 0) yield* awaitReconnects(liveRun);
-        }
-        if (!plane.getRunOutcome(run.runId)) {
-          yield* plane.endRun(run, { status: 'cancelled', payload: { reason } });
-        }
+        changeStreams(liveRun, -1);
+        if (reconnectMillis > 0) yield* awaitReconnects(liveRun);
+        yield* run.cancel(reason);
+        // Ended by someone else (its agents, a cancel): its agents must settle before this
+        // request's scope and trace close, and its end must be stored before the request is over.
+        yield* run.awaitConcluded;
       });
 
       return yield* Effect.gen(function* () {
@@ -670,13 +698,13 @@ export function createInteractiveStream<
           yield* Effect.promise(startTracedRun);
           claim(runState.runId);
           runState.startId = sseEventId(envelope.meta);
-          runState.started = true;
+          ownRun();
           limitRun(runState.runId);
           yield* plane.publish(targetChannel, envelope);
         }
         yield* Effect.promise(startTracedRun);
 
-        const run = ownRun();
+        const run = liveRun?.meta;
         if (run) {
           yield* Effect.forkScoped(plane.superviseRun(run, { idleTimeout, maxDuration }));
         }
@@ -706,9 +734,7 @@ export function createInteractiveStream<
       ),
       Effect.ensuring(
         Effect.sync(() => {
-          if (liveRun && liveRuns.get(liveRun.meta.runId) === liveRun) {
-            liveRuns.delete(liveRun.meta.runId);
-          }
+          if (liveRun) liveRuns.delete(liveRun);
         }),
       ),
       Effect.ensuring(
@@ -718,7 +744,7 @@ export function createInteractiveStream<
           if (runState.error && !runState.refused) startTracedRun();
           if (tracedRunStarted && tracedRun) {
             await tracedRunStarted;
-            const outcome = ownedRun?.plane.getRunOutcome(ownedRun.meta.runId);
+            const outcome = liveRun?.run.outcome();
             await networkTracer.onRunEnd(tracedRun, runState.error ?? outcomeError(outcome), {
               status: runState.error ? 'error' : outcomeTraceStatus(outcome),
             });
@@ -759,20 +785,13 @@ export function createInteractiveStream<
 
     /** The plane running the run for this principal right now, if any. */
     const findLive = (): { plane: EventPlane; live?: LiveRun } | undefined => {
-      const live = liveRuns.get(runId);
-      if (
-        live &&
-        live.principalId === principalId &&
-        live.meta.contextId === contextId &&
-        !live.plane.getRunOutcome(runId)
-      ) {
-        return { plane: live.plane, live };
-      }
-      const info = providedPlane && inspectRun(providedPlane, runId);
-      if (providedPlane && info && !info.outcome && info.principalId === principalId) {
-        return { plane: providedPlane };
-      }
-      return undefined;
+      const live = findLiveRuns(runId, principalId)
+        .filter((run) => run.meta.contextId === contextId)
+        .pop();
+      if (live) return { plane: live.plane, live };
+      return providedPlane && findOnPlane(runId, principalId)
+        ? { plane: providedPlane }
+        : undefined;
     };
 
     /** True for stored events this stream would have carried (see `StoredEvent.channels`). */
@@ -863,29 +882,40 @@ export function createInteractiveStream<
     throw exposeErrorIn(exit.cause) ?? Runtime.makeFiberFailure(exit.cause);
   };
 
+  const authorize = async (req: ExposeRequest): Promise<Principal | undefined> => {
+    if (!auth) return undefined;
+    const result = await auth(req);
+    if (!result.allowed) {
+      throw new ExposeAuthError(result.message ?? 'Unauthorized', result.status ?? 401);
+    }
+    if (result.principal !== undefined) assertPrincipal(result.principal, 'expose auth');
+    return result.principal;
+  };
+
+  const cancel: SseProxyHandle['cancel'] = async (runId, { principal } = {}) => {
+    if (principal !== undefined) assertPrincipal(principal, 'cancel');
+    const runs = findLiveRuns(runId, principal?.id).map((live) => live.run);
+    const contextId = findOnPlane(runId, principal?.id)?.contextId;
+    // Started without a stream of this handle (a run without a context has no event yet).
+    if (providedPlane && contextId !== undefined && runs.length === 0) {
+      runs.push(trackRun(providedPlane, { runId, contextId }));
+    }
+    const ended = await Promise.all(runs.map((run) => Effect.runPromise(run.cancel('requested'))));
+    return ended.includes(true);
+  };
+
   const api = {
     protocol: 'sse',
     logger,
+    authorize,
+    cancel,
     createStream: (async (
       req: ExposeRequest,
       consumer?: (stream: ExposedStream) => Promise<unknown>,
-    ) => {
-      let principal: Principal | undefined;
-      if (auth) {
-        const result = await auth(req);
-        if (!result.allowed) {
-          throw new ExposeAuthError(result.message ?? 'Unauthorized', result.status ?? 401);
-        }
-        if (result.principal !== undefined) {
-          assertPrincipal(result.principal, 'expose auth');
-          principal = result.principal;
-        }
-      }
-      return createStream(req, principal, consumer);
-    }) as StreamFactory,
+    ) => createStream(req, await authorize(req), consumer)) as StreamFactory,
     ...createInboundPublisher({ plane: providedPlane, network, channels: [...channels] }),
     ...(providedPlane ? { plane: providedPlane } : {}),
-  } satisfies InteractiveProxyHandle;
+  } satisfies SseProxyHandle;
 
   return api;
 }

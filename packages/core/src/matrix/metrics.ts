@@ -26,7 +26,7 @@ type Metric<
  *
  * - `m4trix.run.duration_ms`: first event to run end, per run. `reason` is the completion reason
  *   (`terminal-event` / `agent`), the failure kind (`agent-error`, `idle-timeout`, ...) or the
- *   cancel reason (`client-abort` / `stream-closed`).
+ *   cancel reason (`client-abort` / `stream-closed` / `requested`).
  * - `m4trix.run.events`: events published in the run, once per `durability` at run end.
  * - `m4trix.run.tokens` / `m4trix.run.cost_usd`: the run's reported usage at run end (only when
  *   something was reported).
