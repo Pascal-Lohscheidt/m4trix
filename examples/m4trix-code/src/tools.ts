@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DependencyLayer, S, Tool } from '@m4trix/core';
 
 /** The directory the agent works in. Every path a tool gets is looked up here. */
@@ -13,14 +13,30 @@ export type WorkspaceApi = {
 
 export const Workspace = DependencyLayer.of({ name: 'Workspace' }).define<WorkspaceApi>();
 
+function isInside(directory: string, path: string): boolean {
+  const way = relative(directory, path);
+  return way !== '..' && !way.startsWith(`..${sep}`) && !isAbsolute(way);
+}
+
+/** Where `path` is when all links are followed. It may be a file that does not exist yet. */
+function realPlace(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    if (lstatSync(path, { throwIfNoEntry: false })) {
+      throw new Error(`"${path}" is a link that leads nowhere`);
+    }
+    return join(realPlace(dirname(path)), basename(path));
+  }
+}
+
 export function createWorkspace(directory: string) {
   const root = resolve(directory);
   return Workspace.make({
     root,
     resolve: (path) => {
       const target = resolve(root, path);
-      const way = relative(root, target);
-      if (way === '..' || way.startsWith(`..${sep}`) || isAbsolute(way)) {
+      if (!isInside(root, target) || !isInside(realPlace(root), realPlace(target))) {
         throw new Error(`Path "${path}" is outside the workspace (${root})`);
       }
       return target;

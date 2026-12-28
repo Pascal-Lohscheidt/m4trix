@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AnyToolDefinition } from '@m4trix/core';
@@ -74,6 +74,39 @@ describe('coding tools', () => {
     }
     await write('..odd', 'fine');
     expect(await call(readFileTool, { path: '..odd' })).toContain('fine');
+  });
+
+  test('neither does a link', async () => {
+    const elsewhere = await realpath(await mkdtemp(join(tmpdir(), 'm4trix-code-elsewhere-')));
+    try {
+      await writeFile(join(elsewhere, 'key'), 'secret');
+      await symlink(elsewhere, join(root, 'out'));
+      await symlink(join(elsewhere, 'key'), join(root, 'key'));
+      for (const path of ['out', 'out/key', 'out/new/a', 'key']) {
+        await expect(call(readFileTool, { path })).rejects.toThrow('is outside the workspace');
+        await expect(call(grepTool, { pattern: 's', path })).rejects.toThrow('is outside');
+        await expect(call(writeFileTool, { path, content: '' })).rejects.toThrow('is outside');
+      }
+
+      // One that leads to nothing yet would make the file there.
+      await symlink(join(elsewhere, 'new'), join(root, 'new'));
+      await expect(call(writeFileTool, { path: 'new', content: '' })).rejects.toThrow('nowhere');
+      expect(await readdir(elsewhere)).toEqual(['key']);
+      expect(await readFile(join(elsewhere, 'key'), 'utf8')).toBe('secret');
+    } finally {
+      await rm(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  test('a link to another place in the workspace is fine, and so is a workspace behind one', async () => {
+    await call(writeFileTool, { path: 'src/a.txt', content: 'one' });
+    await symlink(join(root, 'src'), join(root, 'lib'));
+    await symlink(root, join(root, 'src', 'again'));
+    expect(await call(readFileTool, { path: 'lib/a.txt' })).toContain('one');
+
+    const behind = createWorkspace(join(root, 'src', 'again'));
+    const bound = (readFileTool as AnyToolDefinition).bind({ layers: { Workspace: behind } });
+    expect(await bound.execute({ path: 'lib/a.txt' })).toContain('one');
   });
 
   test('write_file makes the directories it needs', async () => {
