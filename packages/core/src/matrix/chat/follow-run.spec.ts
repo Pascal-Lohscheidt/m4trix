@@ -203,6 +203,40 @@ describe('followRun', () => {
       expect(Date.now() - from).toBeGreaterThanOrEqual(45_000);
     });
 
+    test('asks again when no answer begins, and hangs up on the first try', async () => {
+      const signals: Array<AbortSignal | null | undefined> = [];
+      const fetch = async (_: string, { signal }: RequestInit): Promise<Response> => {
+        signals.push(signal);
+        return signals.length === 1 ? new Promise(() => {}) : stream(durable(completed));
+      };
+      const from = Date.now();
+      const { names } = await read({ lastEventId: positionOf(one), fetch });
+      expect(names).toEqual([completed.name]);
+      expect(signals.map((signal) => signal?.aborted)).toEqual([true, false]);
+      expect(Date.now() - from).toBeGreaterThanOrEqual(30_000);
+      expect(Date.now() - from).toBeLessThan(31_000);
+    });
+
+    test('gives up after about a minute without an answer, and does not begin a run twice', async () => {
+      const fetch = vi.fn(() => new Promise<Response>(() => {}));
+      const from = Date.now();
+      const { error } = await read({ lastEventId: positionOf(one), fetch });
+      expect(error).toMatchObject({ kind: 'disconnected' });
+      expect(Date.now() - from).toBeLessThan(65_000);
+
+      fetch.mockClear();
+      expect((await read({ start, fetch })).error).toMatchObject({ kind: 'disconnected' });
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
+    test('waits for as long as the server asks for', async () => {
+      const busy = Response.json({}, { status: 503, headers: { 'Retry-After': '30' } });
+      const { fetch } = answering(busy, stream(durable(completed)));
+      const from = Date.now();
+      expect((await read({ lastEventId: positionOf(one), fetch })).error).toBeUndefined();
+      expect(Date.now() - from).toBeGreaterThanOrEqual(30_000);
+    });
+
     test('a heartbeat keeps the line open', async () => {
       const answer = openAnswer();
       answer.send(begun);
@@ -260,6 +294,13 @@ describe('followRun', () => {
   });
 
   describe('when the server cannot say how the run goes on', () => {
+    test('gives up on it, however often it says that it is there', async () => {
+      const answer = () => stream(': here\n\n', transient(cutOff('run-unavailable')));
+      const { fetch, asked } = answering(...Array.from({ length: 9 }, () => answer));
+      expect((await read({ lastEventId: positionOf(one), fetch })).names).toHaveLength(1);
+      expect(asked).toHaveLength(4);
+    });
+
     test.each(['run-unavailable', 'stream-error'])('%s: it asks again', async (kind) => {
       const { fetch, asked } = answering(
         stream(begun, durable(one), transient(cutOff(kind))),
@@ -304,7 +345,7 @@ describe('followRun', () => {
   describe('signal', () => {
     test('ends it without an error while events come', async () => {
       const answer = openAnswer();
-      answer.send(begun, durable(one), durable(two));
+      answer.send(begun, durable(one) + durable(two));
       const { fetch, asked } = answering(answer.response);
       const page = new AbortController();
       const names: string[] = [];
@@ -313,7 +354,7 @@ describe('followRun', () => {
         page.abort();
       }
       expect(names).toEqual(['one']);
-      expect(asked[0]?.signal).toBe(page.signal);
+      expect(asked).toHaveLength(1);
       expect(answer.isClosed()).toBe(true);
     });
 
@@ -335,14 +376,17 @@ describe('followRun', () => {
 
     test('ends it while it waits for an answer, or for the next try', async () => {
       const page = new AbortController();
-      const failing = async (): Promise<Response> => {
+      let line: AbortSignal | null | undefined;
+      const waiting = async (_: string, { signal }: RequestInit): Promise<Response> => {
+        line = signal;
         page.abort();
-        throw new DOMException('aborted', 'AbortError');
+        return new Promise(() => {});
       };
-      expect(await read({ start, fetch: failing, signal: page.signal })).toMatchObject({
+      expect(await read({ start, fetch: waiting, signal: page.signal })).toMatchObject({
         names: [],
         error: undefined,
       });
+      expect(line?.aborted).toBe(true);
 
       const other = new AbortController();
       const { fetch, asked } = answering(new TypeError('offline'));

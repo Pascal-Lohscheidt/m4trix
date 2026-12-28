@@ -6,57 +6,178 @@ import { ChatError } from './chat-error.js';
 export type ChatRequestOptions = {
   /**
    * Headers of every request, such as a token. A function is asked before each one, reconnects
-   * included, so it can give a new token when the old one has expired.
+   * included, so it can give a new token when the old one has expired. If it throws, the request
+   * fails with a `ChatError` (`refused`) and is not tried again.
    */
   readonly headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
   /** Called in place of the global `fetch`, e.g. to send cookies to another origin. */
   readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
 };
 
+type Init = {
+  readonly method: 'GET' | 'POST' | 'DELETE';
+  readonly headers?: Record<string, string>;
+  readonly body?: string;
+  readonly signal?: AbortSignal;
+  /** Sent also when the page is left at this moment. */
+  readonly keepalive?: boolean;
+};
+
 /** Answers of a proxy, or of a server that is starting or has too much to do: worth another try. */
 const TEMPORARY = [408, 429, 502, 503, 504];
 
-/** How often to try again before giving up: for about 40 seconds. */
-export const TRIES = 10;
+/** How long a server may take to answer, and to go on with an answer. Then the line is dead. */
+export const ANSWER_LIMIT = 30_000;
 
-/** Waits before try `count` (from 1): longer each time, and not at the same time as other pages. */
-export function pause(count: number, signal?: AbortSignal): Promise<void> {
-  const longest = Math.min(10_000, 250 * 2 ** (count - 1));
-  return new Promise((resolve) => {
-    const end = (): void => {
+/** Nobody says how far an upload is. A line that is slower than this, in bytes per ms, is dead. */
+const SLOWEST_UPLOAD = 10;
+
+/** How often to try again before giving up, and for how long: as long as that takes at most. */
+const TRIES = 10;
+const PATIENCE = 60_000;
+
+/** In how many ms a server that has too much to do wants to be asked again. */
+const pauses = new WeakMap<ChatError, number>();
+
+/** For how long to go on after something was lost. Begins to count now. */
+export function patience() {
+  let tries = 0;
+  let spent = 0;
+  let from = Date.now();
+  return {
+    /** The server has said something. */
+    reset: (): void => {
+      tries = 0;
+      spent = 0;
+      from = Date.now();
+    },
+    /**
+     * Waits before the next try: longer each time, not at the same time as other pages, and for as
+     * long as the server has asked for. `false` at once when it was enough. Aborting `signal` ends
+     * the wait.
+     */
+    wait: async (lost: ChatError, signal?: AbortSignal): Promise<boolean> => {
+      const longest = Math.min(10_000, 250 * 2 ** tries);
+      const wait = (pauses.get(lost) ?? longest / 2) + (Math.random() * longest) / 2;
+      tries += 1;
+      // A computer that was asleep has not been trying all that time.
+      spent += Math.min(ANSWER_LIMIT, Date.now() - from) + wait;
+      if (tries > TRIES || spent > PATIENCE) return false;
+      await new Promise<void>((resolve) => {
+        const end = (): void => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', end);
+          resolve();
+        };
+        const timer = setTimeout(end, wait);
+        signal?.addEventListener('abort', end);
+      });
+      from = Date.now();
+      return true;
+    },
+  };
+}
+
+/** What `work` gives. Rejects with a `ChatError` when it fails, takes too long or is aborted. */
+function inTime<T>(work: Promise<T>, limit: number, signal?: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const fail = (cause?: unknown): void =>
+      reject(
+        cause instanceof ChatError
+          ? cause
+          : new ChatError('disconnected', 'The server could not be reached', { cause }),
+      );
+    const giveUp = (): void => fail(new Error('No answer'));
+    const timer = setTimeout(giveUp, limit);
+    signal?.addEventListener('abort', giveUp);
+    work.then(resolve, fail).finally(() => {
       clearTimeout(timer);
-      signal?.removeEventListener('abort', end);
-      resolve();
-    };
-    const timer = setTimeout(end, longest * (0.5 + Math.random() / 2));
-    signal?.addEventListener('abort', end);
+      signal?.removeEventListener('abort', giveUp);
+    });
   });
 }
 
-/** The answer to a request. Rejects with a `ChatError` when there is none, or an error. */
+/**
+ * The answer to a request, once its headers are there. Rejects with a `ChatError` when there is
+ * none in time, or an error.
+ */
 export async function request(
   url: string,
-  init: Omit<RequestInit, 'headers'> & { readonly headers?: Record<string, string> },
+  { signal, headers: own, ...init }: Init,
   { headers, fetch = globalThis.fetch }: ChatRequestOptions,
 ): Promise<Response> {
+  const line = new AbortController();
+  const ask = async (): Promise<Response> => {
+    const all = await headersFrom(headers);
+    for (const [name, value] of Object.entries(own ?? {})) all.set(name, value);
+    line.signal.throwIfAborted();
+    return fetch(url, { ...init, headers: all, signal: line.signal });
+  };
   let response: Response;
   try {
-    const all = new Headers(typeof headers === 'function' ? await headers() : headers);
-    for (const [name, value] of Object.entries(init.headers ?? {})) all.set(name, value);
-    response = await fetch(url, { ...init, headers: all });
-  } catch (cause) {
-    throw new ChatError('disconnected', 'The server could not be reached', { cause });
+    const limit = ANSWER_LIMIT + (init.body?.length ?? 0) / SLOWEST_UPLOAD;
+    response = await inTime(ask(), limit, signal);
+  } catch (error) {
+    line.abort();
+    throw error;
   }
-  if (response.ok) return response;
   const { status } = response;
-  const body = parseJson(await response.text().catch(() => ''));
+  if (response.ok || status === 304) return response;
+  const body = parseJson(await textOf(response, signal).catch(() => ''));
   const said = (body as { error?: unknown } | null | undefined)?.error;
   const code = typeof said === 'string' ? said : undefined;
-  throw new ChatError(
+  const error = new ChatError(
     TEMPORARY.includes(status) ? 'disconnected' : 'refused',
     `The server answered ${status}${code === undefined ? '' : ` (${code})`}`,
     { status, code },
   );
+  const pause = pauseOf(response);
+  if (pause) pauses.set(error, pause);
+  throw error;
+}
+
+async function headersFrom(headers: ChatRequestOptions['headers']): Promise<Headers> {
+  try {
+    return new Headers(typeof headers === 'function' ? await headers() : headers);
+  } catch (cause) {
+    throw new ChatError('refused', `Your "headers" failed: ${cause}`, { cause });
+  }
+}
+
+/** How long to wait, as the server says: in seconds, or as a date. */
+function pauseOf({ headers }: Response): number | undefined {
+  const value = headers.get('retry-after');
+  if (!value) return undefined;
+  const seconds = Number(value);
+  const millis = Number.isNaN(seconds) ? Date.parse(value) - Date.now() : seconds * 1000;
+  return millis > 0 ? millis : undefined;
+}
+
+/** The text of an answer as it comes. Throws a `ChatError` when it breaks off, or for `silence`. */
+export async function* piecesOf(
+  response: Response,
+  silence: number,
+  signal?: AbortSignal,
+): AsyncGenerator<string, void, void> {
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  try {
+    while (!signal?.aborted) {
+      const { done, value } = await inTime(reader.read(), silence, signal);
+      if (done) return;
+      yield decoder.decode(value, { stream: true });
+    }
+  } finally {
+    // Nobody waits for it: a line that is dead does not say goodbye.
+    reader.cancel().catch(() => {});
+  }
+}
+
+export async function textOf(response: Response, signal?: AbortSignal): Promise<string> {
+  let text = '';
+  for await (const piece of piecesOf(response, ANSWER_LIMIT, signal)) text += piece;
+  return text;
 }
 
 /** What `text` says as JSON; `undefined` when it is none. */

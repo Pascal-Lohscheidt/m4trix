@@ -14,6 +14,20 @@ const offline = (): never => {
   throw new TypeError('Failed to fetch');
 };
 
+/** The answer, unless the page gives up on it before: then the server sees that it has left. */
+function untilAborted(
+  answer: Promise<Response>,
+  signal: AbortSignal | null | undefined,
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    signal?.addEventListener('abort', () => {
+      reject(new DOMException('Aborted', 'AbortError'));
+      answer.then(({ body }) => body?.cancel()).catch(() => {});
+    });
+    answer.then(resolve, reject);
+  });
+}
+
 /** What lies between a page and a server, and all that can go wrong there. */
 export function network(server: Handler) {
   const troubles: Array<{ method: string; trouble: Trouble }> = [];
@@ -27,7 +41,10 @@ export function network(server: Handler) {
     const [next] = troubles;
     const isDue = next?.method === request.method;
     if (isDue) troubles.shift();
-    const response = await (isDue ? next.trouble(request, line.server) : line.server(request));
+    const response = await untilAborted(
+      isDue ? next.trouble(request, line.server) : line.server(request),
+      signal,
+    );
     if (!response.body) return response;
     const reader = response.body.getReader();
     const body = new ReadableStream<Uint8Array>({
@@ -137,9 +154,49 @@ export const cutAfter =
   };
 
 export const answers =
-  (status: number, body: unknown = {}): Trouble =>
+  (status: number, body: unknown = {}, headers: Record<string, string> = {}): Trouble =>
   async () =>
-    Response.json(body, { status });
+    Response.json(body, { status, headers });
+
+const never = new Promise<never>(() => {});
+
+/** The request never gets to the server, and nobody says so. */
+export const noAnswer: Trouble = () => never;
+
+/** The server has the request, but its answer never comes. */
+export const answerStuck: Trouble = async (request, server) => {
+  const response = await server(request);
+  await response.body?.cancel();
+  return never;
+};
+
+/** Of the answer come the headers and the first `bytes`, and then nothing any more. */
+export const silentAfter =
+  (bytes: number): Trouble =>
+  async (request, server) => {
+    const response = await server(request);
+    if (!response.body) return response;
+    const reader = response.body.getReader();
+    let left = bytes;
+    const body = new ReadableStream<Uint8Array>({
+      pull: async (controller) => {
+        const { value, done } = left > 0 ? await reader.read() : await never;
+        if (done) return controller.close();
+        controller.enqueue(value.slice(0, left));
+        left -= value.length;
+      },
+      cancel: () => reader.cancel(),
+    });
+    return new Response(body, response);
+  };
+
+/** The request takes a while to get to the server. */
+export const slow =
+  (millis: number): Trouble =>
+  async (request, server) => {
+    await new Promise((resolve) => setTimeout(resolve, millis));
+    return server(request);
+  };
 
 /** A server with a scripted agent, and pages that show its chats. */
 export function testPages(afterEach: (fn: () => Promise<void>) => void) {

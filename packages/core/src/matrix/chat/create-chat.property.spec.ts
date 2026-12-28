@@ -1,20 +1,53 @@
 // @vitest-environment node
 /**
- * Pages of one chat with everything that can happen to them: requests and answers that get lost,
- * lines that are cut at any byte, stops, decisions, reloads, two tabs at the same time, a login that
- * expires. Whatever happened, the pages show what the server has, and what a user has sent is there
- * once. Fixed seeds of a fixed generator; only when something arrives is up to the timers.
+ * Pages of one chat with everything that can happen to them: requests and answers that get lost or
+ * never come, lines that are cut at any byte or go silent, servers that refuse or have too much to
+ * do, stops, decisions, closed pages, reloads, two tabs at the same time, a login that expires.
+ *
+ * Whatever happened, a page claims nothing that is not so (`check`), and in the end all pages show
+ * what the server has. Fixed seeds of a fixed generator, and a clock that the test moves.
  */
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { ScriptedTurn } from '../../testing/scripted-model.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
+import type { ChatError } from './chat-error.js';
 import type { ChatSnapshot } from './create-chat.js';
 import { isRunEnd } from './page-events.js';
 import { generator } from './random-history.spec-helper.js';
 import { refunds } from './support-chat.spec-helper.js';
-import { answerLost, answers, cutAfter, lostOnTheWay, testPages } from './test-page.spec-helper.js';
+import {
+  answerLost,
+  answerStuck,
+  answers,
+  cutAfter,
+  lostOnTheWay,
+  noAnswer,
+  silentAfter,
+  slow,
+  testPages,
+} from './test-page.spec-helper.js';
 
 const open = testPages(afterEach);
+
+const SEEDS = 150;
+const SECOND = 1_000;
+const MINUTE = 60 * SECOND;
+/** A user who sent something, or pressed stop, knows by then what came of it. */
+const PATIENCE = 5 * MINUTE;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', new EventTarget());
+  const { addEventListener, dispatchEvent } = EventTarget.prototype;
+  vi.stubGlobal('addEventListener', addEventListener.bind(window));
+  vi.stubGlobal('dispatchEvent', dispatchEvent.bind(window));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
 const sleep = (millis: number) => new Promise<void>((resolve) => setTimeout(resolve, millis));
 
 const isSettled = ({ status }: ChatSnapshot) => status !== 'loading' && status !== 'running';
@@ -26,11 +59,150 @@ const awaited = ({ messages }: ChatSnapshot): string[] =>
     ),
   );
 
+const textsOf = ({ messages }: Pick<ChatSnapshot, 'messages'>): string[] =>
+  messages.flatMap(({ role, parts: [part] }) =>
+    role === 'user' && part?.type === 'text' ? [part.text] : [],
+  );
+
 /** The runs of the chat that have not ended yet. */
 async function openRuns(app: RunningNetwork): Promise<string[]> {
   const { events } = await app.history({ contextId: '42' }).context();
   const ended = new Set(events.filter(isRunEnd).map(({ meta }) => meta.runId));
   return events.map(({ meta }) => meta.runId).filter((runId) => !ended.has(runId));
+}
+
+/** What a page has been asked to do, and what became of it. */
+type Asked = {
+  readonly what: 'send' | 'decide' | 'stop';
+  /** Of a message, its text. */
+  readonly text?: string;
+  readonly at: number;
+  /** How many messages and decisions the page had taken by then. */
+  readonly count: number;
+  outcome: 'open' | 'done' | 'failed';
+  error?: ChatError;
+};
+
+type Server = Awaited<ReturnType<typeof open>>;
+
+/** A page, with a notebook of all that it was asked, has shown and has sent. */
+function watchedPage({ line, openPage }: Server, problems: string[], name: string) {
+  const asked: Asked[] = [];
+  const posted: Array<{ readonly body: string; readonly at: number }> = [];
+  const shown: Array<{ snapshot: ChatSnapshot; count: number; isClosed: boolean }> = [];
+  let count = 0;
+  let isClosed = false;
+  let stoppedAt = Number.NEGATIVE_INFINITY;
+
+  const page = openPage({
+    fetch: (url, init) => {
+      if (init.method === 'POST' && init.body) {
+        posted.push({ body: String(init.body), at: Date.now() });
+      }
+      return line.fetch(url, init);
+    },
+  });
+  const { chat } = page;
+  const note = () => shown.push({ snapshot: chat.getSnapshot(), count, isClosed });
+  let leave = chat.subscribe(note);
+
+  const ask = (what: Asked['what'], done: Promise<void>, text?: string): void => {
+    const entry: Asked = { what, text, at: Date.now(), count, outcome: 'open' };
+    asked.push(entry);
+    done.then(
+      () => {
+        entry.outcome = 'done';
+      },
+      (error: ChatError) => {
+        Object.assign(entry, { outcome: 'failed', error, count });
+      },
+    );
+  };
+  const texts = () => asked.flatMap(({ text }) => (text === undefined ? [] : [text]));
+
+  /** What has to hold at every moment. Called when nothing is in the middle of happening. */
+  const check = (): void => {
+    const found = (what: string) => problems.push(`${name}, ${Date.now()}: ${what}`);
+    note();
+    let before: ChatSnapshot | undefined;
+    for (const { snapshot, count: known, isClosed: wasClosed } of shown.splice(0)) {
+      const { messages, status, error } = snapshot;
+      const visible = textsOf(snapshot);
+      const ids = messages.map(({ id }) => id);
+      if (new Set(ids).size < ids.length) found(`an id twice: ${ids.join()}`);
+      if (new Set(visible).size < visible.length) found(`a message twice: ${visible.join()}`);
+      for (const { text, outcome, count: number } of asked) {
+        if (text === undefined || outcome === 'failed' || number > known) continue;
+        if (!visible.includes(text)) found(`"${text}" (${outcome}) is not there, ${status}`);
+      }
+      if (status === 'failed' && !error) found('failed without an error');
+      if (error && status !== 'failed') {
+        // Of what the user did since: a stop that did not work, one of several decisions.
+        const isOwn = asked.some((it) => it.error === error && it.count === known);
+        if (!isOwn) found(`${status} with the error "${error.message}"`);
+      }
+      if (wasClosed && !isSettled(snapshot)) found(`${status} after it was closed`);
+      const isSame = before?.error === error && JSON.stringify(before) === JSON.stringify(snapshot);
+      if (isSame && before !== snapshot) found('a new snapshot that says the same');
+      before = snapshot;
+    }
+    for (const { what, text, at, outcome, error } of asked) {
+      if (outcome === 'open' && Date.now() - at > PATIENCE) {
+        found(`${what} ${text ?? ''} after ${Date.now() - at} ms`);
+      }
+      const isPosted = posted.some(({ body }) => text !== undefined && body.includes(`"${text}"`));
+      if (error?.kind === 'busy' && isPosted) found(`"${text}" was posted, and is busy`);
+    }
+  };
+
+  return {
+    ...page,
+    name,
+    asked,
+    check,
+    send: () => {
+      const text = `${name}: ${texts().length + 1}`;
+      isClosed = false;
+      try {
+        const sent = chat.send(text);
+        count += 1;
+        ask('send', sent, text);
+      } catch (error) {
+        expect(error).toMatchObject({ kind: 'busy' });
+      }
+    },
+    decide: (toolCallId: string, approved: boolean) => {
+      isClosed = false;
+      count += 1;
+      ask('decide', chat.decide(toolCallId, approved));
+    },
+    stop: () => {
+      const before = new Set(texts());
+      stoppedAt = Date.now();
+      const from = posted.length;
+      ask('stop', chat.stop());
+      return () => {
+        for (const { body, at } of posted.slice(from)) {
+          const text = [...before].find((it) => body.includes(`"${it}"`));
+          if (text) problems.push(`${name}, ${at}: "${text}" was sent after stop, ${stoppedAt}`);
+        }
+      };
+    },
+    close: () => {
+      isClosed = true;
+      chat.close();
+    },
+    reload: () => {
+      isClosed = false;
+      chat.reload();
+    },
+    leave: () => {
+      isClosed = true;
+      leave();
+      leave = () => {};
+      page.leave();
+    },
+  };
 }
 
 async function randomPages(seed: number) {
@@ -43,106 +215,164 @@ async function randomPages(seed: number) {
     const dice = chance();
     const text = [`${Math.floor(chance() * 1e6)}`, ' and ', 'more'];
     if (dice < 0.1) return { text, error: new Error('model is down') };
-    // Time to do something while the model speaks.
+    // Time to do something while the model speaks: for some answers a lot of it.
     if (dice < 0.6) return { text, waitFor: sleep(chance() * 30) };
+    if (dice < 0.65) return { text, waitFor: sleep((6 + chance() * 3) * MINUTE) };
     const toolCalls = Array.from({ length: chance() < 0.5 ? 1 : 2 }, () => refunds(++calls));
     return { text, toolCalls };
   };
   const server = await open(answer);
   const { line } = server;
-  const pages = [server.openPage(), server.openPage()];
-  const sent = new Map<string, 'on its way' | 'arrived' | 'given back'>();
   const problems: string[] = [];
+  let names = 0;
+  const newPage = () => watchedPage(server, problems, `seed ${seed}, page ${++names}`);
+  const pages = [newPage(), newPage()];
+  const all = [...pages];
+  const stops: Array<() => void> = [];
+
+  const troubles = () => [
+    lostOnTheWay,
+    answerLost,
+    cutAfter(Math.floor(random() * 3000)),
+    cutAfter(0),
+    answers(502),
+    answers(500),
+    answers(429, {}, { 'retry-after': '3' }),
+    noAnswer,
+    answerStuck,
+    silentAfter(Math.floor(random() * 3000)),
+    silentAfter(0),
+    slow(random() * 20 * SECOND),
+    // The server has only just begun the run that was sent.
+    async (request: Request, handler: (request: Request) => Promise<Response>) => {
+      if (request.method !== 'POST' || request.headers.has('last-event-id'))
+        return handler(request);
+      setTimeout(async () => (await handler(request)).body?.cancel(), 2 * SECOND);
+      return Response.json({ error: 'run_id_in_use' }, { status: 409 });
+    },
+  ];
 
   const act = {
-    send: () => {
-      const { chat } = pick(pages);
-      const text = `message ${sent.size + 1}`;
-      try {
-        const arrives = chat.send(text);
-        sent.set(text, 'on its way');
-        arrives.then(
-          () => sent.set(text, 'arrived'),
-          () => sent.set(text, 'given back'),
-        );
-      } catch (error) {
-        expect(error).toMatchObject({ kind: 'busy' });
-      }
-    },
+    send: () => pick(pages).send(),
     decide: () => {
-      const { chat } = pick(pages);
-      for (const id of awaited(chat.getSnapshot())) {
-        if (random() < 0.8) chat.decide(id, random() < 0.5);
+      const page = pick(pages);
+      for (const id of awaited(page.chat.getSnapshot())) {
+        if (random() < 0.8) page.decide(id, random() < 0.5);
       }
     },
-    stop: () => void pick(pages).chat.stop(),
+    stop: () => stops.push(pick(pages).stop()),
     cut: () => line.cut(),
-    lose: () =>
-      line.next(
-        pick(['GET', 'POST', 'POST', 'POST', 'DELETE']),
-        pick([lostOnTheWay, answerLost, cutAfter(Math.floor(random() * 3000)), answers(502)]),
-      ),
-    expire: () => line.next(pick(['GET', 'POST']), answers(401)),
+    lose: () => line.next(pick(['GET', 'POST', 'POST', 'POST', 'DELETE']), pick(troubles())),
+    // The message has arrived, and what the page asks then goes wrong.
+    loseTwice: () => {
+      line.next('POST', pick([answerLost, answerStuck, cutAfter(0)]));
+      line.next('GET', pick(troubles()));
+    },
+    expire: () => line.next(pick(['GET', 'POST', 'DELETE']), answers(401)),
+    outage: () => {
+      line.down();
+      setTimeout(line.up, random() * 100 * SECOND);
+    },
     reloadPage: () => {
       const [old] = pages.splice(Math.floor(random() * 2), 1);
       old?.leave();
-      pages.push(server.openPage());
+      const page = newPage();
+      pages.push(page);
+      all.push(page);
     },
-    look: () => pick(pages).chat.reload(),
+    close: () => pick(pages).close(),
+    reload: () => pick(pages).reload(),
+    comeBack: () => globalThis.dispatchEvent(new Event('focus')),
   };
   const actions = [
     ...Array(6).fill(act.send),
     ...Array(4).fill(act.decide),
-    ...Array(3).fill(act.lose),
+    ...Array(4).fill(act.lose),
+    ...Array(2).fill(act.stop),
+    ...Array(2).fill(act.comeBack),
     ...Object.values(act),
   ] as Array<() => void>;
 
+  const check = () => {
+    for (const page of all) page.check();
+  };
+  const pass = async (millis: number) => {
+    await vi.advanceTimersByTimeAsync(millis);
+    check();
+  };
+  const until = async (is: () => boolean | Promise<boolean>, what: string) => {
+    for (let waited = 0; !(await is()); waited += SECOND) {
+      if (waited > 20 * MINUTE) {
+        problems.push(`seed ${seed}: ${what} after ${waited} ms`);
+        return;
+      }
+      await pass(SECOND);
+    }
+  };
+
   for (let step = 0; step < 40; step += 1) {
     pick(actions)();
-    await sleep(random() * 25);
-    for (const { chat } of pages) {
-      const ids = chat.getSnapshot().messages.map(({ id }) => id);
-      if (new Set(ids).size < ids.length) problems.push(`step ${step}: ${ids.join()}`);
-    }
+    await pass(random() < 0.85 ? random() * 25 : random() * 40 * SECOND);
   }
 
   // All is quiet again, and the user looks at each page. Messages from two pages at once are two
   // runs side by side: a page that is loaded follows the one that spoke last, not both.
   line.clear();
-  for (const page of pages) await page.until(isSettled);
-  await vi.waitFor(async () => expect(await openRuns(server.app)).toEqual([]), 10_000);
-  for (const { chat, until } of pages) {
-    chat.reload();
-    await until(isSettled);
+  line.up();
+  await pass(2 * MINUTE);
+  await until(async () => (await openRuns(server.app)).length === 0, 'runs go on');
+  await until(() => all.every(({ chat }) => isSettled(chat.getSnapshot())), 'a page goes on');
+  for (const page of pages) page.reload();
+  await until(() => pages.every(({ chat }) => isSettled(chat.getSnapshot())), 'a page loads');
+  for (const nothingWasSent of stops) nothingWasSent();
+  const fresh = newPage();
+  await until(() => isSettled(fresh.chat.getSnapshot()), 'a new page loads');
+  await pass(0);
+
+  const { messages } = fresh.chat.getSnapshot();
+  for (const { chat, name } of pages) {
+    const it = chat.getSnapshot();
+    if (JSON.stringify(it.messages) !== JSON.stringify(messages)) {
+      problems.push(`${name} shows ${textsOf(it).join()}, the server has ${textsOf({ messages })}`);
+      expect.soft(it.messages, name).toEqual(messages);
+    }
   }
-  return { ...server, pages, sent, problems };
+  const arrived = textsOf({ messages });
+  // What was given back may have arrived all the same, but nothing arrives twice.
+  if (new Set(arrived).size < arrived.length) problems.push(`seed ${seed}: ${arrived} twice`);
+  const outcomes = all.flatMap(({ asked }) => asked);
+  for (const { what, text, outcome } of outcomes) {
+    if (outcome === 'open') problems.push(`seed ${seed}: ${what} ${text ?? ''} is still open`);
+    if (text !== undefined && outcome === 'done' && !arrived.includes(text)) {
+      problems.push(`seed ${seed}: "${text}" has not arrived`);
+    }
+  }
+  if (new Set(server.refunded).size < server.refunded.length) {
+    problems.push(`seed ${seed}: refunded ${server.refunded}`);
+  }
+  for (const page of [...all, fresh]) page.leave();
+  await pass(0);
+  return { problems, outcomes, arrived };
 }
 
 describe('pages of one chat', () => {
-  test('show what the server has, whatever happened', async () => {
-    const seeds = Array.from({ length: 30 }, (_, seed) => seed);
-    const chats = await Promise.all(seeds.map(randomPages));
+  test('claim nothing that is not so, and show what the server has, whatever happened', async () => {
+    const problems: string[] = [];
+    const outcomes: Asked[] = [];
     let messages = 0;
-
-    for (const [seed, { pages, sent, problems, refunded, openPage }] of chats.entries()) {
-      const where = `seed ${seed}`;
-      expect(problems, where).toEqual([]);
-      const fresh = await openPage().until(isSettled);
-      for (const { chat } of pages) {
-        expect(chat.getSnapshot().messages, where).toEqual(fresh.messages);
-      }
-      const texts = fresh.messages.flatMap(({ role, parts: [part] }) =>
-        role === 'user' && part?.type === 'text' ? [part.text] : [],
-      );
-      expect(new Set(texts).size, where).toBe(texts.length);
-      // What was given back may have arrived all the same, but nothing arrives twice.
-      for (const [text, outcome] of sent) {
-        expect(outcome, where).not.toBe('on its way');
-        if (outcome === 'arrived') expect(texts, where).toContain(text);
-      }
-      expect(new Set(refunded).size, where).toBe(refunded.length);
-      messages += texts.length;
+    for (let seed = 0; seed < SEEDS; seed += 1) {
+      const chat = await randomPages(seed);
+      problems.push(...chat.problems);
+      outcomes.push(...chat.outcomes);
+      messages += chat.arrived.length;
     }
-    expect(messages).toBeGreaterThan(100);
+    expect(problems).toEqual([]);
+
+    // The pages have seen what they are here for.
+    const count = (is: (it: Asked) => unknown) => outcomes.filter(is).length;
+    expect(messages).toBeGreaterThan(3 * SEEDS);
+    expect(count(({ error }) => error?.kind === 'disconnected')).toBeGreaterThan(5);
+    expect(count(({ error }) => error?.kind === 'refused')).toBeGreaterThan(5);
+    expect(count(({ what, outcome }) => what === 'stop' && outcome === 'done')).toBeGreaterThan(50);
   }, 60_000);
 });
