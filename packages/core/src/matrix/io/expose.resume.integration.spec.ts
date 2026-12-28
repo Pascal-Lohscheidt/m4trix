@@ -1,5 +1,5 @@
 import { Effect, Schema as S } from 'effect';
-import { describe, expect, expectTypeOf, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
@@ -16,6 +16,7 @@ import { ExpressEndpoint, type ExpressRequest } from './adapters/express-endpoin
 import { FetchEndpoint } from './adapters/fetch-endpoint.js';
 import { ExposeRunNotFoundError, type ExposeRunNotFoundErrorBody } from './expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from './proxy-consumer.js';
+import { positionOf } from './request-payload.js';
 import type { AuthResult, ExposedStream, ExposeRequest, StreamFactory } from './types.js';
 
 /**
@@ -46,13 +47,34 @@ function gate(): { wait: Promise<void>; open: () => void } {
 }
 
 /**
+ * Whether who comes back gets to another process than the one that has the run. That makes no
+ * difference, but for what is not stored.
+ */
+let isElsewhere = false;
+
+/** The network that `make` makes. Its handles resume streams in another process, if that is asked. */
+function madeWhere(make: (options: AgentNetworkSetupOptions) => AgentNetwork): AgentNetwork {
+  if (!isElsewhere) return make({});
+  // A short lease: it looks more often then for what others do.
+  const shared = { name: 'app', lease: '500 millis' } as const;
+  const [begins, resumes] = [make(shared), make(shared)];
+  const expose = (consumer: ReturnType<typeof registerSSEStream>) => {
+    const [first, second] = [begins.expose(consumer), resumes.expose(consumer)];
+    const createStream: StreamFactory = (req, consume) =>
+      (positionOf(req) === undefined ? first : second).createStream(req, consume);
+    return { ...first, createStream };
+  };
+  return Object.assign(Object.create(begins) as AgentNetwork, { expose });
+}
+
+/**
  * start -> worker: two progress events (durable) and deltas (transient) on client, an internal
  * event on a side channel, then waits for `release` and answers (terminal).
  */
 function resumeNetwork(options: AgentNetworkSetupOptions = {}) {
   const release = gate();
   const counts = { invocations: 0, appends: [] as string[], runStarts: 0 };
-  const inner = createInMemoryNetworkStore();
+  const inner = createInMemoryNetworkStore({ durable: isElsewhere });
   const store = onEachWrite(inner, async (event, goOn) => {
     counts.appends.push(event.name);
     await goOn();
@@ -63,36 +85,38 @@ function resumeNetwork(options: AgentNetworkSetupOptions = {}) {
       counts.runStarts++;
     },
   };
-  const network = AgentNetwork.setup(
-    ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
-      const client = createChannel('client').proxy(proxy.sse()).events([progress, delta, answer]);
-      const side = createChannel('side').events([internal]);
-      registerAgent(
-        Agent.of('start-listener')
-          .listensTo([start])
-          .emits([progress, delta, internal, answer])
-          .logic(async ({ emit }) => {
-            counts.invocations++;
-            emit(progress.make({ step: 1 }));
-            emit(delta.make({ text: 'a' }));
-            emit(internal.make({}));
-            emit(progress.make({ step: 2 }));
-            emit(delta.make({ text: 'b' }));
-            await release.wait;
-            emit(answer.make({ text: 'done' }));
-          }),
-      )
-        .subscribe(mainChannel)
-        .publishTo(client)
-        .publishTo(side);
-      registerAgent(
-        Agent.of('internal-listener')
-          .listensTo([internal])
-          .logic(async () => {}),
-      ).subscribe(side);
-      endsOn(answer);
-    },
-    { store, networkTracer, ...options },
+  const network = madeWhere((where) =>
+    AgentNetwork.setup(
+      ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
+        const client = createChannel('client').proxy(proxy.sse()).events([progress, delta, answer]);
+        const side = createChannel('side').events([internal]);
+        registerAgent(
+          Agent.of('start-listener')
+            .listensTo([start])
+            .emits([progress, delta, internal, answer])
+            .logic(async ({ emit }) => {
+              counts.invocations++;
+              emit(progress.make({ step: 1 }));
+              emit(delta.make({ text: 'a' }));
+              emit(internal.make({}));
+              emit(progress.make({ step: 2 }));
+              emit(delta.make({ text: 'b' }));
+              await release.wait;
+              emit(answer.make({ text: 'done' }));
+            }),
+        )
+          .subscribe(mainChannel)
+          .publishTo(client)
+          .publishTo(side);
+        registerAgent(
+          Agent.of('internal-listener')
+            .listensTo([internal])
+            .logic(async () => {}),
+        ).subscribe(side);
+        endsOn(answer);
+      },
+      { store, networkTracer, ...where, ...options },
+    ),
   );
   return { network, release, counts, store: inner };
 }
@@ -130,7 +154,17 @@ const headerAuth = (req: ExposeRequest): AuthResult => {
   return user ? { allowed: true, principal: { id: user } } : { allowed: false };
 };
 
-describe('SSE resume (Last-Event-ID)', () => {
+describe.each([
+  ['', false],
+  [' in another process', true],
+])('SSE resume (Last-Event-ID)%s', (_, isThere) => {
+  beforeEach(() => {
+    isElsewhere = isThere;
+  });
+  afterEach(() => {
+    isElsewhere = false;
+  });
+
   test('streams carry an SSE id per durable event and a start id; transient events have none', async () => {
     const { network, release } = resumeNetwork();
     const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
@@ -438,35 +472,40 @@ describe('SSE resume (Last-Event-ID)', () => {
     test('what the run emits while its store is read comes once', async () => {
       const [next, release] = [gate(), gate()];
       const isStored = vi.fn();
-      const store = onEachWrite(createInMemoryNetworkStore(), async ({ name }, goOn) => {
-        await goOn();
-        isStored(name);
-      });
+      const store = onEachWrite(
+        createInMemoryNetworkStore({ durable: isThere }),
+        async ({ name }, goOn) => {
+          await goOn();
+          isStored(name);
+        },
+      );
       const { readRun } = store;
       store.readRun = async (key, runId) => {
         next.open();
         await vi.waitFor(() => expect(isStored).toHaveBeenCalledTimes(3));
         return readRun(key, runId);
       };
-      const network = AgentNetwork.setup(
-        ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
-          registerAgent(
-            Agent.of('worker')
-              .listensTo([start])
-              .emits([progress, answer])
-              .logic(async ({ emit }) => {
-                emit(progress.make({ step: 1 }));
-                await next.wait;
-                emit(progress.make({ step: 2 }));
-                await release.wait;
-                emit(answer.make({ text: 'done' }));
-              }),
-          )
-            .subscribe(mainChannel)
-            .publishTo(createChannel('client').proxy(proxy.sse()));
-          endsOn(answer);
-        },
-        { store },
+      const network = madeWhere((where) =>
+        AgentNetwork.setup(
+          ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
+            registerAgent(
+              Agent.of('worker')
+                .listensTo([start])
+                .emits([progress, answer])
+                .logic(async ({ emit }) => {
+                  emit(progress.make({ step: 1 }));
+                  await next.wait;
+                  emit(progress.make({ step: 2 }));
+                  await release.wait;
+                  emit(answer.make({ text: 'done' }));
+                }),
+            )
+              .subscribe(mainChannel)
+              .publishTo(createChannel('client').proxy(proxy.sse()));
+            endsOn(answer);
+          },
+          { store, ...where },
+        ),
       );
       const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
       const [first, second] = [reader(), reader()];
@@ -487,12 +526,15 @@ describe('SSE resume (Last-Event-ID)', () => {
 
     test('an event comes once to who comes back at it before its write has settled', async () => {
       const [written, settled] = [gate(), gate()];
-      const store = onEachWrite(createInMemoryNetworkStore(), async ({ name, payload }, goOn) => {
-        await goOn();
-        if (name !== 'progress' || (payload as { step: number }).step !== 2) return;
-        written.open();
-        await settled.wait;
-      });
+      const store = onEachWrite(
+        createInMemoryNetworkStore({ durable: isThere }),
+        async ({ name, payload }, goOn) => {
+          await goOn();
+          if (name !== 'progress' || (payload as { step: number }).step !== 2) return;
+          written.open();
+          await settled.wait;
+        },
+      );
       const { network, release } = resumeNetwork({ store });
       const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
       const first = reader();
@@ -507,7 +549,8 @@ describe('SSE resume (Last-Event-ID)', () => {
       settled.open();
       release.open();
       expect((await resumed).map(({ name }) => name)).toEqual([
-        'delta',
+        // Not from another process: nothing stores it.
+        ...(isThere ? [] : ['delta']),
         'answer',
         RunLifecycleEvent.completed,
       ]);
@@ -647,10 +690,13 @@ describe('SSE resume (Last-Event-ID)', () => {
     });
 
     test('a run that ends within the window is stored to its end before its request is over', async () => {
-      const store = onEachWrite(createInMemoryNetworkStore(), async (_event, goOn) => {
-        await new Promise((resolve) => setTimeout(resolve, 15));
-        await goOn();
-      });
+      const store = onEachWrite(
+        createInMemoryNetworkStore({ durable: isThere }),
+        async (_event, goOn) => {
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          await goOn();
+        },
+      );
       const { network, release } = resumeNetwork({ store });
       const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
       const first = reader((seen) => seen.length === 1);
@@ -875,10 +921,13 @@ describe('SSE resume (Last-Event-ID)', () => {
   });
 
   test('an app knows how a run ended, also when the store could not keep that', async () => {
-    const store = onEachWrite(createInMemoryNetworkStore(), async ({ name }, goOn) => {
-      if (name === RunLifecycleEvent.completed) throw new Error('db down');
-      await goOn();
-    });
+    const store = onEachWrite(
+      createInMemoryNetworkStore({ durable: isThere }),
+      async ({ name }, goOn) => {
+        if (name === RunLifecycleEvent.completed) throw new Error('db down');
+        await goOn();
+      },
+    );
     const { network, release } = resumeNetwork({ store, logger: { warn: () => {} } });
     release.open();
     const app = await network.start();

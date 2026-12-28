@@ -54,24 +54,6 @@ export async function readReplay(input: {
   return { events, seen, position };
 }
 
-/**
- * Reads what a run has in the store that is not among the events `seen`, in its order. With
- * `children` the runs begun in it come too, each after the event that says it began, but for those
- * that were over by then. With `since` it is all from the event with that id on.
- */
-export const readUnseen = async (input: {
-  readonly readRun: ReadRun;
-  readonly run: RunMeta;
-  readonly seen: ReadonlySet<string>;
-  readonly children: boolean;
-  readonly since?: string | undefined;
-}): Promise<StoredEvent[]> => {
-  const { readRun, run, seen, since } = input;
-  const stored = await readRun(run);
-  const at = since === undefined ? 0 : stored.findIndex((event) => event.meta.eventId === since);
-  return takeUnseen(stored.slice(Math.max(at, 0)), { ...input, seen: new Set(seen) });
-};
-
 const idsOf = (events: ReadonlyArray<StoredEvent>): string[] =>
   events.flatMap(({ meta: { eventId } }) => eventId ?? []);
 

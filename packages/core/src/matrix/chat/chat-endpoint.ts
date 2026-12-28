@@ -2,7 +2,7 @@ import type { Schema as S } from 'effect';
 import type { Envelope } from '../agent-network/envelope.js';
 import { beginningId, idBefore, sseEventId } from '../agent-network/event-position.js';
 import { LONGEST_ID } from '../agent-network/given-ids.js';
-import { goingOnIn, isRunKnown, whereTo } from '../agent-network/plane-internals.js';
+import { findTakerOf, goingOnIn, isRunKnown } from '../agent-network/plane-internals.js';
 import { type ChildStartedPayload, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
@@ -31,6 +31,7 @@ import {
   type ChatScope,
   chatStreams,
   goingOn,
+  idsOf,
   isOfRunItself,
   lineOf,
 } from './chat-stream.js';
@@ -337,7 +338,12 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     runIds: ReadonlyArray<string>,
   ): Promise<string[]> => {
     // A page that sent one that steers may not know yet that a run has it.
-    const wanted = runIds.map((runId) => whereTo(running.plane, runId)?.runId ?? runId);
+    const wanted = await Promise.all(
+      runIds.map(async (runId) => {
+        const taker = await findTakerOf(running.plane, { ...idsOf(chat), runId });
+        return taker?.runId ?? runId;
+      }),
+    );
     const waiting = lineOf(running, chat);
     const { events } = await running.history(chat).context({ names });
     // Those that wait first, or they would begin when the run before them is over.

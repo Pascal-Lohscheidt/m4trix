@@ -52,6 +52,11 @@ export type RunData = {
   /** For a detached run: where it was begun. Whoever ends it reports that there. */
   readonly origin?: DetachedOrigin;
   /**
+   * A request began it: its process cancels it when nobody reads it any more (`reconnectWindow`). Who
+   * reads it in another process has to tell that (see `ReadRequest`).
+   */
+  readonly needsReader?: true;
+  /**
    * The run that has taken the start event (`whenBusy: 'steer'`). There is no other run then: the
    * record is only there for who sends the event again, and is closed at once.
    */
@@ -88,6 +93,9 @@ export const takerIdOf = (data: unknown): string | undefined =>
 /** The run whose end is still to be told, when the record is there for that. */
 export const reportIn = (data: unknown): OwedReport | undefined =>
   (data as Partial<RunData> | undefined)?.report;
+/** Whether the process of the run wants to know who reads it, from the `data` of its record. */
+export const needsReader = (data: unknown): boolean =>
+  (data as Partial<RunData> | undefined)?.needsReader === true;
 
 type RunFacts = {
   readonly event: Envelope;
@@ -98,6 +106,7 @@ type RunFacts = {
   readonly begun: BegunRun | undefined;
   /** The names of the agents. */
   readonly agents: readonly string[];
+  readonly needsReader?: boolean;
 };
 
 /** How many characters of names a record has: every run writes them. */
@@ -172,6 +181,7 @@ export function runDataOf(run: RunFacts): RunData {
     }),
     ...(origin && { origin }),
     agents: firstOf(agents),
+    ...(run.needsReader && { needsReader: true }),
   };
 }
 

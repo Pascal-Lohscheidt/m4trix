@@ -206,17 +206,27 @@ export async function findStoredAnswer(
   if (ended.status === 'cancelled') return undefined;
   const names = awaitedNames(until, 'until');
   // Who waits for it would take an error of the store for one of the run: so it is asked again.
-  const events = await new Promise<readonly StoredEvent[]>((resolve, reject) => {
-    const read = () => run.read(new Set([startId]), { children: false, since: startId });
-    const looking = run.look(async (end) => end && resolve(await read()));
+  const found = await new Promise<StoredEvent | undefined>((resolve, reject) => {
+    let first: StoredEvent | undefined;
+    const following = run.follow({
+      children: false,
+      since: startId,
+      seen: new Set([startId]),
+      onEvent: (event) => {
+        if (names.has(event.name)) first ??= event;
+      },
+      onEnd: () => {
+        signal?.removeEventListener('abort', giveUp);
+        resolve(first);
+      },
+    });
     const giveUp = (): void => {
-      looking.pause();
+      following.stop();
       reject(signal?.reason);
     };
     if (signal?.aborted) return giveUp();
     signal?.addEventListener('abort', giveUp, { once: true });
-    looking.resume();
+    following.resume();
   });
-  const found = events.find(({ name }) => names.has(name));
   return found && readerOf(plane, until)(found);
 }

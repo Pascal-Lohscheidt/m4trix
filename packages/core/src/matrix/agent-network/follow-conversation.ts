@@ -1,8 +1,11 @@
 import { Effect, type Fiber } from 'effect';
-import { type LogPosition, readOfRun, readOnFrom } from './conversation-reads.js';
+import type { PositionWithChildren } from './children-elsewhere.js';
+import { type LogPosition, type LogReader, readOfRun, readOnFrom } from './conversation-reads.js';
+import type { ConversationTail, ConversationTails } from './conversation-tail.js';
 import type { EventPlane } from './event-plane.js';
 import { type FollowedEvent, type FollowedLog, followLog, nothingHeld } from './followed-log.js';
 import { runStreams } from './plane-internals.js';
+import type { ReadersElsewhere } from './readers-elsewhere.js';
 import { type ChildStartedPayload, isRunEndEnvelope, RunLifecycleEvent } from './run-lifecycle.js';
 import type { Conversation, RunRegistry } from './run-registry.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
@@ -11,9 +14,13 @@ import type { AgentNetworkStore } from './stores/agent-network-store.js';
 export type FollowInput<T> = {
   readonly registry: RunRegistry;
   readonly store: AgentNetworkStore;
+  /** For a store that other processes write to: what tells of their events. */
+  readonly tails: ConversationTails | undefined;
+  /** What tells the others that somebody reads their runs. */
+  readonly readers: ReadersElsewhere | undefined;
   readonly conversation: Conversation;
   /** Where to begin. */
-  readonly position: Promise<LogPosition>;
+  readonly position: Promise<PositionWithChildren>;
   /** That is where the conversation was when it was asked for, not an event somebody has seen. */
   readonly fromNow: boolean;
   /** Also the events of child runs in conversations of their own. */
@@ -56,6 +63,10 @@ type Branch = {
    * run maybe nothing ever does.
    */
   isLeft: boolean;
+  /** All of it is in the store: when that was read, it is over. */
+  isFinal: boolean;
+  /** Looks for events of other processes while somebody waits for one. */
+  readonly tail: Pick<ConversationTail, 'resume' | 'pause'> | undefined;
   readonly close: () => void;
 };
 type Head = { readonly branch: Branch; readonly event: FollowedEvent };
@@ -76,9 +87,13 @@ type Followed = Pick<Branch, 'isDetached'> & {
  * come after the one that says it began, and before the one that says it ended. Those going on at the
  * position come from their beginning, as nothing says how much of them was seen; from now on, with
  * their next event.
+ *
+ * With `tails` it is the same for the runs of other processes, but for their transient events, which
+ * stay there, and all else may come a second later. A child run that went on there at the position,
+ * and is not among those of that, comes as a whole when it is over.
  */
 export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, undefined> {
-  const { registry, store, conversation, fromNow, view, plane } = input;
+  const { registry, store, tails, readers, conversation, fromNow, view, plane } = input;
   const { principalId } = conversation;
   type Call = {
     readonly resolve: (result: IteratorResult<T, undefined>) => void;
@@ -93,6 +108,8 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
   const branches = new Map<string, Branch>();
   /** The detached runs that were read to their end before anything was told of that. */
   const given = new Set<string>();
+  /** Those runs of other processes that count its reader, each with what ends that. */
+  const readThere = new Map<string, () => void>();
   let state: 'new' | 'going' | 'over' = 'new';
   /** The app has stopped: nothing more will be told. */
   let isLast = false;
@@ -105,15 +122,35 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
   const open = (
     where: Conversation,
     run: Followed | undefined,
-    how: { readonly isAnnounced: boolean; readonly fromNow: boolean },
+    how: {
+      readonly isAnnounced: boolean;
+      readonly fromNow: boolean;
+      /** The event since which that is, if it is known. */
+      readonly last?: string | undefined;
+    },
   ): Branch => {
     const runId = run?.runId;
     const inStore = { store, conversation: where, signal: reading.signal };
+    const isHere = (): boolean => registry.find(runId as string, principalId) !== undefined;
+    const tail: ConversationTail | undefined = tails?.open(where, {
+      place: () => reader.place(),
+      onLook: (isNew) => {
+        if (!isNew) return;
+        log.reread();
+        answer();
+      },
+      isStopped: () => isLast,
+    });
+    const reader: LogReader =
+      runId === undefined
+        ? readOnFrom(inStore, findChildrenAt(input.position), tail)
+        : readOfRun(inStore, runId, tail && { shared: tail, isHere });
     const log = followLog({
-      readOn: runId === undefined ? readOnFrom(inStore, input.position) : readOfRun(inStore, runId),
+      readOn: reader.readOn,
       isOfOneRun: runId !== undefined,
       // The position of the conversation itself says it already.
-      fromNow: runId !== undefined && how.fromNow,
+      fromNow: runId !== undefined && how.fromNow && how.last === undefined,
+      after: how.last,
       held,
       onTold: ({ name, meta, payload }) => {
         // Heard from its beginning, however late the reader gets to know of it.
@@ -135,11 +172,14 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
       hasEnded: false,
       isClosed: false,
       isLeft: run?.isDetached ?? false,
+      isFinal: false,
+      tail,
       close: () => {
         if (branch.isClosed) return;
         branch.isClosed = true;
         if (runId !== undefined) branches.delete(runId);
         stopWatching();
+        tail?.stop();
         log.close();
         for (const child of children.values()) child.close();
       },
@@ -150,11 +190,16 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
       const { meta, isChild } = running;
       if (runId !== undefined && meta.runId !== runId) return () => {};
       const stopHearing = log.hear(running);
+      // It went on in another process: what that has stored comes first.
+      if (runId !== undefined && reader.place()) log.reread();
       // A child run ends with the one it was begun in, reader or not.
       const closeStream = isChild ? undefined : runStreams(running.plane).open(meta.runId);
       return () => {
         stopHearing();
         closeStream?.();
+        // Unless it goes on in another process.
+        if (running.run.elsewhere()) log.reread();
+        else branch.isFinal = true;
         // It may be a child run whose end nobody told.
         answer();
       };
@@ -171,6 +216,20 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
     }
     return branch;
   };
+  /** Follows the child runs, too, that go on in other processes at the position. */
+  const findChildrenAt = async (position: FollowInput<T>['position']): Promise<LogPosition> => {
+    const found = await position;
+    if (found.after?.runId !== undefined && state === 'going') readIt(found.after.runId);
+    for (const { run, parentRunId, isDetached, last } of found.children ?? []) {
+      const { runId, contextId } = run;
+      const parent = branches.get(parentRunId) ?? main;
+      if (!parent || !isElsewhere(run) || branches.has(runId)) continue;
+      const how = { isAnnounced: false, fromNow, last };
+      const child = open({ contextId, principalId }, { runId, parentRunId, isDetached }, how);
+      childrenIn(parent, isDetached).set(runId, child);
+    }
+    return found;
+  };
   /** The events of any other child run are in the log of the conversation. */
   const isElsewhere = ({ contextId }: { readonly contextId: string }): boolean =>
     contextId !== conversation.contextId;
@@ -180,7 +239,9 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
 
   /** Where the child runs are that an event of `branch` is about. */
   const childrenOf = (branch: Branch, { detached }: ChildStartedPayload): Map<string, Branch> =>
-    (detached && main ? main : branch).children;
+    childrenIn(branch, detached === true);
+  const childrenIn = (branch: Branch, isDetached: boolean): Map<string, Branch> =>
+    (isDetached && main ? main : branch).children;
 
   /** The child run that an event of the run `parentRunId` in `branch` is about, followed as of now. */
   const expectChild = (
@@ -221,8 +282,15 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
     return announced;
   };
 
-  const isOver = ({ runId, hasEnded }: Branch): boolean =>
-    hasEnded || registry.find(runId as string, principalId) === undefined;
+  const isOver = ({ runId, hasEnded, isFinal, tail }: Branch): boolean =>
+    hasEnded || ((isFinal || !tail) && registry.find(runId as string, principalId) === undefined);
+
+  /** The run it was begun in says that it is over, so the store has all of it by now. */
+  const finish = (child: Branch): void => {
+    if (child.isFinal || !child.tail) return;
+    child.isFinal = true;
+    child.log.reread();
+  };
 
   /** Whether what is still to come may say that `child` began. */
   const isUnsure = ({ isAnnounced, parentRunId }: Branch): boolean => {
@@ -241,6 +309,7 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
     const isEnd = own?.name === RunLifecycleEvent.childEnded;
     /** The run whose end is next: all of it comes first. */
     const ending = own && isEnd ? announce(branch, own) : undefined;
+    if (ending) finish(ending);
     let first: Head | undefined = own && { branch, event: own };
     for (const [runId, child] of branch.children) {
       if (child.isClosed && child.isLeft) branch.children.delete(runId);
@@ -260,10 +329,25 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
 
   /* ─── Its reader ─── */
 
+  /** Has the process of the run know that somebody reads it. */
+  const readIt = (runId: string): void => {
+    if (!readers || readThere.has(runId) || registry.find(runId, principalId)) return;
+    readThere.set(runId, readers.open({ ...conversation, runId }));
+  };
+  const readNoMore = (runId: string): void => {
+    readThere.get(runId)?.();
+    readThere.delete(runId);
+  };
+
   const take = ({ branch, event }: Head): void => {
     branch.log.take();
     branch.hasBegun = true;
     const { name, meta } = event;
+    // Those begun in others end with them.
+    if (branch === main && meta.parentRunId === undefined) {
+      if (isRunEndEnvelope(event)) readNoMore(meta.runId);
+      else readIt(meta.runId);
+    }
     if (name === RunLifecycleEvent.childStarted) announce(branch, event);
     if (name === RunLifecycleEvent.childEnded) {
       const child = childOf(event);
@@ -273,7 +357,9 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
     if (!isRunEndEnvelope(event)) return;
     if (meta.runId === branch.runId) branch.hasEnded = true;
     for (const child of branch.children.values()) {
-      if (child.parentRunId === meta.runId) child.isLeft = true;
+      if (child.parentRunId !== meta.runId) continue;
+      child.isLeft = true;
+      if (!child.isDetached) finish(child);
     }
   };
 
@@ -295,7 +381,18 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
     } finally {
       isAnswering = false;
     }
+    lookFurther();
     if (isLast) leaveUnread();
+  };
+
+  /** Has it looked for what other processes add, but only while somebody waits for that. */
+  const lookFurther = (): void => {
+    if (!tails) return;
+    const isWaiting = state === 'going' && calls.length > 0;
+    for (const branch of [main, ...branches.values()]) {
+      if (isWaiting) branch?.tail?.resume();
+      else branch?.tail?.pause();
+    }
   };
 
   /** Ends the wait of a stopping app for a reader that has left. One that reads asks again at once. */
@@ -331,6 +428,7 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
   const end = (): void => {
     state = 'over';
     reading.abort();
+    for (const runId of [...readThere.keys()]) readNoMore(runId);
     main?.close();
     leaveConversation();
     leaveApp();

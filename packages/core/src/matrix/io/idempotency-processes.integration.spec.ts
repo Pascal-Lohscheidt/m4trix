@@ -120,13 +120,10 @@ describe('a request that is sent again to another process', () => {
     const back = open(there.app, { 'last-event-id': first.lastEventId() });
     await vi.advanceTimersByTimeAsync(100);
     door.open();
-    // As if nobody asked: nothing here says how that run goes on.
-    await soon(back.done);
-    expect(back.events()).toMatchObject([
-      { name: 'm4trix:run.failed', payload: { error: { kind: 'run-unavailable' } } },
-    ]);
     answer();
-    await soon(second.done);
+    // As if nobody asked: it goes on with the run where that is.
+    await soon(Promise.all([back.done, second.done]));
+    expect(back.names()).toEqual(allOf.slice(allOf.indexOf('step') + 1));
     expect(second.names()).toEqual(allOf);
     expect(begun).toHaveLength(1);
   });

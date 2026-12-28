@@ -42,8 +42,12 @@ export function stopElsewhere(
         logger.error(`[m4trix] could not cancel run ${run.meta.runId}:`, error);
       });
     };
-    if (signal.aborted) stop();
-    else signal.addEventListener('abort', stop, { once: true });
+    if (signal.aborted) {
+      stop();
+      continue;
+    }
+    signal.addEventListener('abort', stop, { once: true });
+    run.onOver(() => signal.removeEventListener('abort', stop));
   }
 }
 

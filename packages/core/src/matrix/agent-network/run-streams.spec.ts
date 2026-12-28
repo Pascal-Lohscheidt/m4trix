@@ -82,6 +82,29 @@ describe('the streams of a plane', () => {
       expect(watched.isAbandoned).toBe(true);
     });
 
+    test('counts who reads it in another process for as long as that says', async () => {
+      const streams = createRunStreams();
+      const { watched } = watch(streams, 100);
+      await vi.advanceTimersByTimeAsync(50);
+      streams.readElsewhere('r', 1_000);
+      streams.readElsewhere('other', 5_000);
+      await vi.advanceTimersByTimeAsync(900);
+      // Again, before that is over.
+      streams.readElsewhere('r', 1_000);
+      await vi.advanceTimersByTimeAsync(1_099);
+      expect(watched.isAbandoned).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(watched.isAbandoned).toBe(true);
+
+      // Also when its own process has just had a stream of it.
+      streams.readElsewhere('r', 1_000);
+      const { watched: later } = watch(streams, 0);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(later.isAbandoned).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(later.isAbandoned).toBe(true);
+    });
+
     test('never ends for longer than a timer can wait, and leaves none when nobody waits', async () => {
       const streams = createRunStreams();
       const { watched, stop } = watch(streams, Number.POSITIVE_INFINITY);

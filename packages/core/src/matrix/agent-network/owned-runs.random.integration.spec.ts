@@ -335,8 +335,9 @@ async function begin(
       };
     }
     if (how === 'run') {
-      const signal = random.chance(0.2) ? AbortSignal.timeout(random.upTo(500)) : undefined;
-      await app.run(event, { ...ids, until: Worked, signal });
+      const cut = new AbortController();
+      if (random.chance(0.2)) void sleep(random.upTo(3_000)).then(() => cut.abort());
+      await app.run(event, { ...ids, until: Worked, signal: cut.signal });
       return { process, start, events, hasLeft: true };
     }
     const headers = {

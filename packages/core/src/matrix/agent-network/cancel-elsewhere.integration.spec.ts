@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { FetchEndpoint } from '../io/adapters/fetch-endpoint.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
+import { sharedStore } from './processes.spec-helper.js';
+import type { RunRecord } from './stores/run-ledger.js';
 import {
   BEAT,
   changeRuns,
@@ -113,6 +115,41 @@ describe('a run that goes on in another process', () => {
     controller.abort();
     expect(await soon(same.outcome())).toMatchObject({ payload: { reason: 'client-abort' } });
     expect(await next.outcome()).toMatchObject({ payload: { reason: 'client-abort' } });
+  });
+
+  it('is cancelled by a signal that aborts while it is looked for', async () => {
+    const shared = sharedStore();
+    const one = await startTalk(shared);
+    const same = { contextId, runId: 'mine', idempotencyKey: 'key' };
+    await one.app.start(say('a'), same);
+    const [theirs] = await shared.takeOver();
+    one.release('a');
+    await soon(vi.waitFor(() => expect(one.network.getRunRegistry().has('mine')).toBe(false)));
+    // This process has had the run, so it knows that its id is taken.
+    const controller = new AbortController();
+    const sent = vi.spyOn(shared.runs, 'send');
+    const finding = one.app.start(say('a'), { ...same, signal: controller.signal });
+    controller.abort();
+    expect((await soon(finding)).duplicate).toBe(true);
+    await soon(vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(1)));
+    expect(sent.mock.calls[0]?.[2].body).toMatchObject({ kind: 'cancel', reason: 'client-abort' });
+    await shared.end(theirs as RunRecord, 'completed', { reason: 'settled' });
+  });
+
+  it('is asked for nothing any more by a signal once it is known to be over', async () => {
+    const { shared, other, one } = await twoProcesses();
+    await one.app.start(say('b'), { contextId: 'long', idempotencyKey: 'key' });
+    const controller = new AbortController();
+    const { signal } = controller;
+    const removed = vi.spyOn(signal, 'removeEventListener');
+    const again = { contextId: 'long', idempotencyKey: 'key', signal };
+    const same = await other.app.start(say('b'), again);
+    one.release('b');
+    expect((await soon(same.outcome())).status).toBe('completed');
+    expect(removed).toHaveBeenCalledWith('abort', expect.any(Function));
+    const sent = vi.spyOn(shared.runs, 'send');
+    controller.abort();
+    expect(sent).not.toHaveBeenCalled();
   });
 });
 

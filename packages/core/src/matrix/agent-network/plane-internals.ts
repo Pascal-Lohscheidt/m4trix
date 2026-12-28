@@ -199,7 +199,10 @@ export type PlaneInternals = {
     run: RunMeta & Conversation & { readonly takenId?: string | undefined },
   ) => RunElsewhere;
   /** See `RunPlaces`. */
-  readonly reach: (run: RunNamed) => ReturnType<RunPlaces['reach']>;
+  readonly reach: (
+    run: RunNamed,
+    options?: Parameters<RunPlaces['reach']>[2],
+  ) => ReturnType<RunPlaces['reach']>;
   /** See `RunPlaces`. */
   readonly findStarted: (
     idempotencyKey: string,
@@ -219,6 +222,8 @@ export type PlaneInternals = {
   ) => Array<{ readonly runId: string; readonly isEnding: boolean }>;
   /** See `RunRegistry`. */
   readonly whereTo: RunRegistry['whereTo'];
+  /** See `RunPlaces`. */
+  readonly takerOf: RunPlaces['takerOf'];
   /**
    * Called when the plane's agents stop: its runs go on nowhere any more. Their unstored emits
    * settle as not stored (their outboxes are gone), and they leave the network's registry.
@@ -269,6 +274,8 @@ export type RunClaim = {
   readonly isAlone: boolean;
   /** Its id was chosen by who starts it, so another run may have it. */
   readonly isIdGiven: boolean;
+  /** A request begins it, and it ends when nobody reads it any more. */
+  readonly byRequest: boolean;
   /** The runs of the plane that have their turn in the conversation together with it. */
   readonly together?: readonly string[] | undefined;
   /** See `RunningRun`. */
@@ -532,9 +539,17 @@ export const goingOnIn = (
   ...conversation: Parameters<PlaneInternals['goingOnIn']>
 ): ReturnType<PlaneInternals['goingOnIn']> => internalsOf(plane).goingOnIn(...conversation);
 
-/** @internal The run that has the event with which the run `runId` was to begin (see `RunRegistry`). */
-export const whereTo = (plane: EventPlane, runId: string): ReturnType<RunRegistry['whereTo']> =>
-  internalsOf(plane).whereTo(runId);
+/**
+ * @internal The run that has the event with which `run` was to begin, in whichever process that is, if
+ * who started it gave it an id.
+ */
+export const findTakerOf = async (
+  plane: EventPlane,
+  run: RunMeta & Conversation,
+): Promise<RunMeta | undefined> => {
+  const { whereTo, takerOf } = internalsOf(plane);
+  return whereTo(run.runId) ?? (await takerOf(run));
+};
 
 /**
  * @internal Makes `claim.meta` a run going on on `plane` (see `RunRegistry`), before its first event

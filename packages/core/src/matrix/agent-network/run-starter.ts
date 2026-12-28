@@ -34,7 +34,7 @@ import {
 import { type AwaitedEvents, awaitedNames } from './replies.js';
 import { type AwaitedRun, findStoredAnswer, findTaker } from './run-answers.js';
 import type { UnboundEvent } from './run-control.js';
-import { outcomeOf as outcomeIn, type RunData, settingsIn } from './run-data.js';
+import { needsReader, outcomeOf as outcomeIn, type RunData, settingsIn } from './run-data.js';
 import {
   ConversationBusyError,
   DuplicateRunError,
@@ -118,6 +118,7 @@ export type CheckedRun = {
   /** See `RunClaim`. */
   readonly isAlone: boolean;
   readonly isIdGiven: boolean;
+  readonly byRequest: boolean;
   readonly together?: readonly string[] | undefined;
   /** What the ledger is to know of its `idempotencyKey` (see `ledgerKeyOf`). */
   readonly idempotencyKey?: string | undefined;
@@ -366,6 +367,7 @@ export const createRunStarter = (own: {
         policy: begunBy && policy === 'steer' ? 'queue' : policy,
         isAlone: made.contextId,
         isIdGiven: !made.runId,
+        byRequest,
         together: request.together,
         // That of the run it is begun in covers it.
         ...(options.idempotencyKey !== undefined &&
@@ -434,6 +436,7 @@ export const createRunStarter = (own: {
         policy: checked.policy,
         isAlone: checked.isAlone,
         isIdGiven: checked.isIdGiven,
+        byRequest: checked.byRequest,
         together: checked.together,
         idempotencyKey: checked.idempotencyKey,
         trace: traceStart,
@@ -589,6 +592,7 @@ export const createRunStarter = (own: {
         untilNames: data.until && new Set(data.until),
         policy: 'queue',
         isAlone: true,
+        byRequest: needsReader(data),
         isIdGiven: false,
         idempotencyKey: record.idempotencyKey,
         stops: [],
@@ -744,6 +748,7 @@ export const createRunStarter = (own: {
               : policyFor(settings.whenBusy ?? network.getWhenBusy(), event, 'publish'),
             isAlone: settings.isAlone ?? false,
             isIdGiven: !settings.isIdMade,
+            byRequest: false,
             idempotencyKey: settings.idempotencyKey,
             stops: [],
             tracer: settings.tracer ?? own.tracer,

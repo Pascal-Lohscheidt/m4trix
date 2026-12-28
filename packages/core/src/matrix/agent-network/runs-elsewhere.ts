@@ -1,16 +1,17 @@
-import { letGoOfTimer } from '../duration.js';
-import { readUnseen } from '../io/run-tree.js';
 import type { NetworkLogger } from '../logger.js';
+import type { ConversationTails } from './conversation-tail.js';
 import type { RunMeta } from './envelope.js';
+import { type Following, followRun, type RunFollower } from './follow-run.js';
 import { storeKeyOf } from './history.js';
 import { outcomeOf, type RunResult } from './run-data.js';
 import { abandonedOutcome, type RunOutcome } from './run-lifecycle.js';
+import type { RunRegistry } from './run-registry.js';
 import { createRequestsToRun, type RequestsToRun } from './send-to-run.js';
-import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
+import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import type { RunLedger, RunRecord } from './stores/run-ledger.js';
 
-/** Looks after something every now and then, but only between `resume()` and `pause()`. */
-export type Looking = { readonly resume: () => void; readonly pause: () => void };
+/** For how many signs of life of other processes nobody asks whether a silent run is over. */
+const BEATS_TO_ASK = 5;
 
 /**
  * A run that is not in this process, as the store has it. Nobody tells this process of it, so who
@@ -26,18 +27,12 @@ export type RunElsewhere = RequestsToRun & {
   /** Resolves with how the run ended, once it has. */
   readonly outcome: () => Promise<RunOutcome>;
   /**
-   * Calls `onLook` with how the run ended, with `undefined` while it goes on, until it is over. All
-   * its events are in the store by then. Not sooner than it is resumed the first time.
+   * Follows it, not sooner than it is resumed the first time. `since`: only from the event with that
+   * id on. Default: `takenId`.
    */
-  readonly look: (onLook: (end: RunOutcome | undefined) => Promise<void> | void) => Looking;
-  /**
-   * Its events that are not among those `seen`, in their order, with `children` those of the runs
-   * begun in it as well; with `since` only from the event with that id on. Default: `takenId`.
-   */
-  readonly read: (
-    seen: ReadonlySet<string>,
-    options: { readonly children: boolean; readonly since?: string | undefined },
-  ) => Promise<StoredEvent[]>;
+  readonly follow: (follower: RunFollower) => Following;
+  /** Has `listener` called when somebody who follows it is told that it is over. */
+  readonly onOver: (listener: () => void) => void;
 };
 
 /** How the run of `record` ended; `undefined` while it goes on. */
@@ -57,8 +52,10 @@ export function createRunElsewhere(options: {
     readonly principalId?: string | undefined;
     readonly takenId?: string | undefined;
   };
-  /** How long it waits before it looks again. */
-  readonly everyMillis: number;
+  /** What tells of events in the store. */
+  readonly tails: ConversationTails;
+  /** What finds the runs of this process: it may get this one. */
+  readonly registry: RunRegistry;
   /** How often other processes give a sign of life, and get what was sent to their runs. */
   readonly beatMs: number;
   /** How long one may be silent before its runs are taken over. */
@@ -67,7 +64,7 @@ export function createRunElsewhere(options: {
   /** Whether the app is stopped: then it holds up nobody who wants to exit. */
   readonly isStopped: () => boolean;
 }): RunElsewhere {
-  const { ledger, endAbandoned, store, run, everyMillis, logger, isStopped } = options;
+  const { ledger, endAbandoned, store, run, tails, registry, beatMs, logger, isStopped } = options;
   const { runId } = run;
   const keyOf = (contextId: string) =>
     storeKeyOf({
@@ -81,69 +78,36 @@ export function createRunElsewhere(options: {
     const record = await get();
     return record && (await endAbandoned(record)) ? await get() : record;
   };
-  const findEnd = async (): Promise<RunOutcome | undefined> => endOf(await find());
 
-  const look: RunElsewhere['look'] = (onLook) => {
-    let isWanted = false;
-    let isLooking = false;
-    let isOver = false;
-    let hasFailed = false;
-    let nextAt = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const lookNow = async (): Promise<void> => {
-      timer = undefined;
-      isLooking = true;
-      try {
-        const end = await findEnd();
-        await onLook(end);
-        isOver = end !== undefined;
-        hasFailed = false;
-      } catch (error) {
-        if (!hasFailed) {
-          logger.error(`[m4trix] could not ask the store about run ${runId}, trying again:`, error);
-        }
-        hasFailed = true;
-      }
-      isLooking = false;
-      nextAt = Date.now() + everyMillis;
-      lookLater();
-    };
-    const lookLater = (): void => {
-      if (!isWanted || isLooking || isOver || timer !== undefined) return;
-      timer = setTimeout(lookNow, Math.max(0, nextAt - Date.now()));
-      if (isStopped()) letGoOfTimer(timer);
-    };
-    return {
-      resume: () => {
-        isWanted = true;
-        lookLater();
+  const listeners = new Set<() => void>();
+  const follow: RunElsewhere['follow'] = (follower) =>
+    followRun(
+      {
+        ...{ tails, registry, run, logger, isStopped },
+        readRun: ({ contextId, runId }) => store.readRun(keyOf(contextId), runId),
+        findEnd: async () => endOf(await find()),
+        askEveryMs: BEATS_TO_ASK * beatMs,
       },
-      pause: () => {
-        isWanted = false;
-        clearTimeout(timer);
-        timer = undefined;
+      {
+        since: run.takenId,
+        ...follower,
+        onEnd: (end) => {
+          for (const listener of listeners) listener();
+          listeners.clear();
+          follower.onEnd(end);
+        },
       },
-    };
-  };
+    );
 
   return {
     meta: { runId, contextId: run.contextId },
     takenId: run.takenId,
-    look,
+    follow,
+    onOver: (listener) => void listeners.add(listener),
     ...createRequestsToRun({ ...options, key: keyOf(run.contextId), runId, find }),
     outcome: () =>
       new Promise((resolve) => {
-        look((end) => {
-          if (end) resolve(end);
-        }).resume();
-      }),
-    read: (seen, { children, since = run.takenId }) =>
-      readUnseen({
-        readRun: ({ contextId, runId }) => store.readRun(keyOf(contextId), runId),
-        run,
-        seen,
-        children,
-        since,
+        follow({ children: false, seen: new Set(), onEnd: resolve }).resume();
       }),
   };
 }

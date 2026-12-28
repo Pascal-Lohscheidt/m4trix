@@ -526,8 +526,7 @@ describe('createChat, with messages that wait', () => {
     expect(messages.filter(({ role }) => role === 'user')).toHaveLength(2);
   });
 
-  // Both servers have it by then. The first one answers it, and the page has its line to the other:
-  // that says that the message does not wait any more, and the page asks the chat.
+  // Both servers have it by then. The first one answers it, and the page has its line to the other.
   test('and also when the page gets to another server, while the first one goes on', {
     timeout: 5_000,
   }, async () => {

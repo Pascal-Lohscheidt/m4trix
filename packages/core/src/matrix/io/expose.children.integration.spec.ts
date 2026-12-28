@@ -1,7 +1,7 @@
 import { Schema as S } from 'effect';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
-import { AgentNetwork } from '../agent-network/agent-network.js';
+import { AgentNetwork, type AgentNetworkSetupOptions } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import type { Envelope, RunMeta } from '../agent-network/event-plane.js';
 import { storeKeyOf } from '../agent-network/history.js';
@@ -43,10 +43,16 @@ function gate(): { wait: Promise<void>; open: () => void } {
  * go -> lead, who runs research (researcher, who runs check) and reports what came of it. Research
  * goes on with the conversation `contextId`, if there is one.
  */
-function createNetwork({ contextId }: { contextId?: string } = {}) {
-  const store = createInMemoryNetworkStore();
+function createNetwork({
+  contextId,
+  store = createInMemoryNetworkStore(),
+  report = gate(),
+  ...setup
+}: AgentNetworkSetupOptions & {
+  contextId?: string;
   /** Until it opens, the researcher does not report. */
-  const report = gate();
+  report?: ReturnType<typeof gate>;
+} = {}) {
   const network = AgentNetwork.setup(
     ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
       const client = createChannel('client').proxy(proxy.sse());
@@ -80,7 +86,7 @@ function createNetwork({ contextId }: { contextId?: string } = {}) {
       for (const agent of agents) registerAgent(agent).subscribe(mainChannel).publishTo(client);
       endsOn(Done);
     },
-    { store },
+    { store, ...setup },
   );
   return { network, store, report };
 }
@@ -314,11 +320,20 @@ describe('streams of a run that begins runs', () => {
 });
 
 describe('a resumed stream with children', () => {
-  test.each(
-    HOSTS,
-  )('goes on where the run was, and repeats those still going on (%s)', async (host) => {
-    const { network, report } = createNetwork();
-    const api = await exposeOn(host, network, { children: true });
+  test.each([
+    ...HOSTS,
+    'an app in another process' as const,
+  ])('goes on where the run was, and repeats those still going on (%s)', async (host) => {
+    const isElsewhere = host === 'an app in another process';
+    const options = {
+      ...({ name: 'app', lease: '500 millis' } as const),
+      ...{ store: createInMemoryNetworkStore({ durable: isElsewhere }), report: gate() },
+    };
+    const { network, report } = createNetwork(options);
+    const api = await exposeOn(isElsewhere ? 'an app' : host, network, { children: true });
+    const { createStream: goOn } = isElsewhere
+      ? await exposeOn('an app', createNetwork(options).network, { children: true })
+      : api;
     const before: Seen[] = [];
     await Promise.all([
       api.createStream(
@@ -330,7 +345,7 @@ describe('a resumed stream with children', () => {
         const last = [...before].reverse().find(({ id }) => id !== undefined);
         expect(last?.event.name).toBe(childStarted);
         const after: Seen[] = [];
-        const resumed = api.createStream(resume(last?.id), reading(after));
+        const resumed = goOn(resume(last?.id), reading(after));
         await vi.waitFor(() => expect(after.length).toBeGreaterThanOrEqual(4));
         report.open();
         await resumed;

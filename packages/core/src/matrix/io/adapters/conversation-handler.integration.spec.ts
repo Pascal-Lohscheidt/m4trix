@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Schema as S, SchemaGetter } from 'effect';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { Agent } from '../../agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from '../../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../../agent-network/agent-network-event.js';
@@ -98,13 +98,32 @@ function createNetwork(options: AgentNetworkSetupOptions = {}) {
   return { network, store, release };
 }
 
+/**
+ * Whether the runs begin in another process than the one that is asked for the conversation. For who
+ * reads that makes no difference, but for what is not stored.
+ */
+let isElsewhere = false;
+
 /** The network as an app, and a handle of it. */
 async function start(options: SseProxyConsumerOptions = {}, setup: AgentNetworkSetupOptions = {}) {
-  const made = createNetwork(setup);
-  const app: RunningNetwork = await made.network.start();
-  open.push(() => app.stop());
-  const api = app.expose(registerSSEStream({ triggerEvents: [Ask], ...options }));
-  return { ...made, app, api };
+  const startOne = async (more: AgentNetworkSetupOptions) => {
+    const made = createNetwork({ ...more, ...setup });
+    const app: RunningNetwork = await made.network.start();
+    open.push(() => app.stop());
+    const api = app.expose(registerSSEStream({ triggerEvents: [Ask], ...options }));
+    return { ...made, app, api };
+  };
+  if (!isElsewhere) return startOne({});
+  const store = createInMemoryNetworkStore({ durable: true });
+  // A short lease: it looks more often then for what others do.
+  const shared = { name: 'app', store, lease: '500 millis' } as const;
+  const [asked, other] = [await startOne(shared), await startOne(shared)];
+  const { createStream, startRun } = other.api;
+  return {
+    ...asked,
+    app: { ...asked.app, start: other.app.start },
+    api: { ...asked.api, createStream, startRun },
+  };
 }
 
 /* ─── Clients ─── */
@@ -254,14 +273,27 @@ function read(response: Response) {
   };
 }
 
-const run = ['token', 'noted', 'token', 'answer', completed];
+const wholeRun = ['token', 'noted', 'token', 'answer', completed];
 const lasting = (names: ReadonlyArray<string>): string[] =>
   names.filter((name) => name !== 'token');
 
 describe.each([
-  ['FetchEndpoint', onFetch],
-  ['ExpressEndpoint', onExpress],
-])('%s: a conversation', (adapter, serve) => {
+  ['FetchEndpoint', onFetch, false],
+  ['ExpressEndpoint', onExpress, false],
+  // The adapters are the same for both.
+  ['FetchEndpoint, with its runs in another process', onFetch, true],
+] as const)('%s: a conversation', (named, serve, isThere) => {
+  beforeEach(() => {
+    isElsewhere = isThere;
+  });
+  afterEach(() => {
+    isElsewhere = false;
+  });
+  const [adapter] = named.split(',') as ['FetchEndpoint' | 'ExpressEndpoint'];
+  /** What a reader gets of `names`. */
+  const gets = (names: ReadonlyArray<string>): string[] => (isThere ? lasting(names) : [...names]);
+  const run = gets(wholeRun);
+
   test('has what the streams of its runs have, byte for byte, whoever began them', async () => {
     const { api, app } = await start();
     const client = await serve(api);
@@ -274,18 +306,21 @@ describe.each([
       streams.push(stream);
     }
     await (await client.send('elsewhere', 'other')).text();
-    await vi.waitFor(() => expect(following.names()).toHaveLength(14));
-    expect(following.names()).toEqual([...run, 'token', 'noted', 'token', failed, ...run]);
+    const all = [...run, ...gets(['token', 'noted', 'token', failed]), ...run];
+    await vi.waitFor(() => expect(following.names()).toHaveLength(all.length));
+    expect(following.names()).toEqual(all);
 
     // Before anything has happened, too, it says where to go on.
     expect(following.blocks().slice(0, 2)).toEqual([': open', 'id: chat//']);
     // Theirs begin with the event that began them.
-    const theirs = streams.flatMap((stream) => stream.blocks().slice(2));
+    const theirs = streams
+      .flatMap((stream) => stream.blocks().slice(2))
+      .filter((block) => !isThere || !block.includes('event: token'));
     expect(following.blocks().slice(2)).toEqual(theirs);
     expect(theirs.join()).not.toContain('sk-123');
 
     await (await app.start(Ask.make({ text: 'by the app' }), scope)).outcome();
-    await vi.waitFor(() => expect(following.names()).toHaveLength(19));
+    await vi.waitFor(() => expect(following.names()).toHaveLength(all.length + run.length));
     // The next one that comes begins where this one is.
     const next = read(await client.follow());
     await vi.waitFor(() => expect(next.position()).toBe(following.position()));
@@ -323,13 +358,14 @@ describe.each([
     const following = read(await client.follow());
     await app.start(Ask.make({ text: 'one' }), scope);
     await app.start(Ask.make({ text: 'slow' }), scope);
-    await vi.waitFor(() => expect(following.names().filter((n) => n === 'token')).toHaveLength(4));
+    await vi.waitFor(() => expect(following.names().filter((n) => n === 'noted')).toHaveLength(2));
     await vi.waitFor(() => expect(following.names()).toContain(completed));
     expect(following.isOver()).toBe(false);
 
     await app.stop();
     await following.done;
-    expect(following.names().at(-1)).toBe(cancelled);
+    // The runs of another process go on.
+    expect(following.names().at(-1)).toBe(isThere ? 'noted' : cancelled);
 
     // No error for who comes back meanwhile: an `EventSource` that gets one stays away for good.
     const after = read(await client.follow({ lastEventId: 'chat//' }));
@@ -342,7 +378,8 @@ describe.each([
 
   test('has each event once, whatever the store says about it when', async () => {
     // It has the event a while before it says so.
-    const store = onEachWrite(createInMemoryNetworkStore(), async (_event, goOn) => {
+    const inner = createInMemoryNetworkStore({ durable: isThere });
+    const store = onEachWrite(inner, async (_event, goOn) => {
       await goOn();
       await new Promise((resolve) => setTimeout(resolve, 2));
     });
@@ -527,18 +564,26 @@ describe.each([
     const [stream, streamOfAll] = [read(await client.send('look')), read(await all.send('look'))];
     await Promise.all([stream.done, streamOfAll.done]);
 
-    const names = (between: string[]) => [...run.slice(0, 3), ...between, ...run.slice(3)];
+    const names = (between: string[]) =>
+      gets([...wholeRun.slice(0, 3), ...between, ...wholeRun.slice(3)]);
+    const blocks = (stream: ReturnType<typeof read>) =>
+      stream
+        .blocks()
+        .slice(2)
+        .filter((block) => !isThere || !block.includes('event: token'));
     await vi.waitFor(() => expect(following.names()).toEqual(names([childStarted, childEnded])));
     await vi.waitFor(() => expect(followingAll.names()).toEqual(names(inside)));
-    expect(following.blocks().slice(2)).toEqual(stream.blocks().slice(2));
-    expect(followingAll.blocks().slice(2)).toEqual(streamOfAll.blocks().slice(2));
+    expect(blocks(following)).toEqual(blocks(stream));
+    expect(blocks(followingAll)).toEqual(blocks(streamOfAll));
 
     // A client that gets none of their events is not told where they are.
     expect(JSON.stringify(following.frames())).not.toContain('m4trix:child/');
     expect(JSON.stringify(followingAll.frames())).toContain('m4trix:child/');
     // An event of a child run is no position in the conversation.
     const withoutId = followingAll.events().filter(({ id }) => id === undefined);
-    expect(withoutId.map(({ event }) => event)).toEqual(['token', 'token', 'found', completed]);
+    expect(withoutId.map(({ event }) => event)).toEqual(
+      gets(['token', 'token', 'found', completed]),
+    );
     // Coming back before the child run brings all of it again.
     const { id } = followingAll.events().find(({ event }) => event === 'noted') as Frame;
     const again = read(await all.follow({ lastEventId: id }));
@@ -551,11 +596,12 @@ describe.each([
     const [client, all] = [await serve(without.api), await serve(having.api)];
     const [following, followingAll] = [read(await client.follow()), read(await all.follow())];
     for (const each of [client, all]) await (await each.send('look here')).text();
-    const names = (between: string[]) => [
-      ...run.slice(0, 3),
-      ...[childStarted, ...between, childEnded],
-      ...run.slice(3),
-    ];
+    const names = (between: string[]) =>
+      gets([
+        ...wholeRun.slice(0, 3),
+        ...[childStarted, ...between, childEnded],
+        ...wholeRun.slice(3),
+      ]);
     await vi.waitFor(() => expect(following.names()).toEqual(names([])));
     await vi.waitFor(() => expect(followingAll.names()).toEqual(names(['found', completed])));
     const found = followingAll.events().find(({ event }) => event === 'found') as Frame;
@@ -567,33 +613,34 @@ describe.each([
 
   /* ─── Its reader ─── */
 
-  test.each([
-    20, 0,
-  ])('is a reader of the runs in it (reconnectWindow %i)', async (reconnectWindow) => {
-    const { api, release } = await start({ reconnectWindow });
-    const client = await serve(api);
-    const following = read(await client.follow());
-    const sending = read(await client.send('slow'));
-    await vi.waitFor(() => expect(sending.names()).toHaveLength(3));
-    // The page that began it is gone, and longer than the window.
-    await sending.leave();
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    release.open();
-    await vi.waitFor(() => expect(following.names()).toEqual(run));
+  test.skipIf(isThere).each([20, 0])(
+    'is a reader of the runs in it (reconnectWindow %i)',
+    async (reconnectWindow) => {
+      const { api, release } = await start({ reconnectWindow });
+      const client = await serve(api);
+      const following = read(await client.follow());
+      const sending = read(await client.send('slow'));
+      await vi.waitFor(() => expect(sending.names()).toHaveLength(3));
+      // The page that began it is gone, and longer than the window.
+      await sending.leave();
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      release.open();
+      await vi.waitFor(() => expect(following.names()).toEqual(run));
 
-    // Nobody is left.
-    const other = await start({ reconnectWindow });
-    const second = await serve(other.api);
-    const last = read(await second.follow());
-    const alone = read(await second.send('slow'));
-    await vi.waitFor(() => expect(alone.names()).toHaveLength(3));
-    await alone.leave();
-    await last.leave();
-    await vi.waitFor(async () => {
-      const { events } = await other.app.history(scope).context();
-      expect(events.at(-1)?.name).toBe(cancelled);
-    });
-  });
+      // Nobody is left.
+      const other = await start({ reconnectWindow });
+      const second = await serve(other.api);
+      const last = read(await second.follow());
+      const alone = read(await second.send('slow'));
+      await vi.waitFor(() => expect(alone.names()).toHaveLength(3));
+      await alone.leave();
+      await last.leave();
+      await vi.waitFor(async () => {
+        const { events } = await other.app.history(scope).context();
+        expect(events.at(-1)?.name).toBe(cancelled);
+      });
+    },
+  );
 
   test('gives up its place as soon as its client is gone', async () => {
     const { api, network } = await start();
@@ -622,48 +669,53 @@ describe.each([
 
   /* ─── When something fails ─── */
 
-  test('ends without a word about a run when the store fails, and its client misses nothing', async () => {
-    const store = createInMemoryNetworkStore();
-    let isAway = false;
-    const readContext: AgentNetworkStore['readContext'] = async (...args) => {
-      if (isAway) throw new Error('the store is away');
-      return store.readContext(...args);
-    };
-    const { api, app } = await start({}, { store: { ...store, readContext } });
-    const logger = { warn: vi.fn(), error: vi.fn() };
-    const client = await serve(api, { logger });
-    const following = read(await client.follow());
-    const say = async (text: string) => (await app.start(Ask.make({ text }), scope)).outcome();
-    await say('one');
-    await vi.waitFor(() => expect(following.names()).toEqual(run));
-    isAway = true;
-    await say('two');
-    // Who comes back meanwhile is told where it is, and to come back again: after an error an
-    // `EventSource` would stay away for good. Who comes for the first time has no position yet.
-    const refused = client.follow().catch(() => null);
-    const back = [following.position(), 'chat//'].map(async (lastEventId) => {
-      const again = read(await client.follow({ lastEventId }));
-      await again.done;
-      expect(again.frames().slice(1)).toEqual([{ id: lastEventId }]);
-    });
-    await Promise.all(back);
-    await following.done;
-    expect(following.names()).not.toContain(failed);
-    expect(logger.error).toHaveBeenCalledWith(
-      expect.stringContaining('SSE stream failed'),
-      expect.objectContaining({ message: 'the store is away' }),
-    );
+  // With its runs elsewhere nothing says that there is more to read: it just looks again.
+  test.skipIf(isThere)(
+    'ends without a word about a run when the store fails, and its client misses nothing',
+    async () => {
+      const store = createInMemoryNetworkStore();
+      let isAway = false;
+      const readContext: AgentNetworkStore['readContext'] = async (...args) => {
+        if (isAway) throw new Error('the store is away');
+        return store.readContext(...args);
+      };
+      const { api, app } = await start({}, { store: { ...store, readContext } });
+      const logger = { warn: vi.fn(), error: vi.fn() };
+      const client = await serve(api, { logger });
+      const following = read(await client.follow());
+      const say = async (text: string) => (await app.start(Ask.make({ text }), scope)).outcome();
+      await say('one');
+      await vi.waitFor(() => expect(following.names()).toEqual(run));
+      isAway = true;
+      await say('two');
+      // Who comes back meanwhile is told where it is, and to come back again: after an error an
+      // `EventSource` would stay away for good. Who comes for the first time has no position yet.
+      const refused = client.follow().catch(() => null);
+      const back = [following.position(), 'chat//'].map(async (lastEventId) => {
+        const again = read(await client.follow({ lastEventId }));
+        await again.done;
+        expect(again.frames().slice(1)).toEqual([{ id: lastEventId }]);
+      });
+      await Promise.all(back);
+      await following.done;
+      expect(following.names()).not.toContain(failed);
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('SSE stream failed'),
+        expect.objectContaining({ message: 'the store is away' }),
+      );
 
-    expect((await refused)?.ok ?? false).toBe(false);
-    isAway = false;
-    const again = read(await client.follow({ lastEventId: following.position() }));
-    const seen = () => [...following.events(), ...again.events()];
-    await vi.waitFor(() =>
-      expect(seen().flatMap(({ id, event }) => (id ? [event] : []))).toEqual(
-        lasting([...run, ...run]),
-      ),
-    );
-  }, 20_000);
+      expect((await refused)?.ok ?? false).toBe(false);
+      isAway = false;
+      const again = read(await client.follow({ lastEventId: following.position() }));
+      const seen = () => [...following.events(), ...again.events()];
+      await vi.waitFor(() =>
+        expect(seen().flatMap(({ id, event }) => (id ? [event] : []))).toEqual(
+          lasting([...run, ...run]),
+        ),
+      );
+    },
+    20_000,
+  );
 
   test('ends when the conversation is dropped, and is a 404 for who comes back', async () => {
     const { api, app, store } = await start();
@@ -690,16 +742,19 @@ describe.each([
 
   /* ─── Setup ─── */
 
-  test('also of `network.expose`: the runs of its requests, while they go on here', async () => {
-    const { network } = createNetwork();
-    const api = network.expose(registerSSEStream({ triggerEvents: [Ask] }));
-    const client = await serve(async () => api);
-    const following = read(await client.follow());
-    for (const text of ['one', 'two']) await (await client.send(text)).text();
-    await vi.waitFor(() => expect(following.names()).toEqual([...run, ...run]));
-    const again = read(await client.follow({ lastEventId: 'chat//' }));
-    await vi.waitFor(() => expect(again.names()).toEqual(lasting([...run, ...run])));
-  });
+  test.skipIf(isThere)(
+    'also of `network.expose`: the runs of its requests, while they go on here',
+    async () => {
+      const { network } = createNetwork();
+      const api = network.expose(registerSSEStream({ triggerEvents: [Ask] }));
+      const client = await serve(async () => api);
+      const following = read(await client.follow());
+      for (const text of ['one', 'two']) await (await client.send(text)).text();
+      await vi.waitFor(() => expect(following.names()).toEqual([...run, ...run]));
+      const again = read(await client.follow({ lastEventId: 'chat//' }));
+      await vi.waitFor(() => expect(again.names()).toEqual(lasting([...run, ...run])));
+    },
+  );
 
   test('needs a requestToContextId, and a handle that can', async () => {
     const { api } = await start();

@@ -7,6 +7,7 @@ import {
   type FoundBy,
 } from './abandoned-runs.js';
 import { isReport } from './child-ended.js';
+import { type ConversationTails, createConversationTails } from './conversation-tail.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { storeKeyOf } from './history.js';
 import { createOwedReports, type OwedReports } from './owed-reports.js';
@@ -17,6 +18,7 @@ import {
   type OwnedRun,
   type Ownership,
 } from './ownership.js';
+import { createReadersElsewhere, type ReadersElsewhere } from './readers-elsewhere.js';
 import { type RunData, resultOf, startIdOf, takerIdOf } from './run-data.js';
 import {
   ConversationBusyError,
@@ -50,6 +52,15 @@ import type { BusyPolicy } from './when-busy.js';
 
 /** How many runs may wait in one conversation. */
 export const MAX_WAITING = 100;
+
+/** How often somebody who follows what other processes do looks for that. */
+const LOOK_EVERY_MS = 1_000;
+
+/**
+ * Among how many events of a conversation one is looked for that somebody waits for: that is some
+ * seconds ago at most, or their client knows more of the run.
+ */
+const NEWEST_EVENTS = 100;
 
 /** A run that is to begin, and what its place has to know of it. */
 export type PlaceRequest = {
@@ -184,7 +195,7 @@ export type RunPlace = {
 /** A run as somebody asks for it who may know no more than its id. */
 export type RunNamed = {
   readonly runId: string;
-  readonly principalId: string | undefined;
+  readonly principalId?: string | undefined;
   /** Only in this conversation. */
   readonly contextId?: string | undefined;
 };
@@ -241,10 +252,27 @@ export type RunPlaces = {
     app: AskingApp,
   ) => RunElsewhere;
   /**
-   * The run if it goes on in another process, which may be over by the time that this resolves.
-   * `undefined` at once when no other process has the store.
+   * The run if it goes on in another process, which may be over by the time that this resolves; with
+   * `isOver` also one that is over. `undefined` at once when no other process has the store.
    */
-  readonly reach: (run: RunNamed, app: AskingApp) => Promise<RunElsewhere | undefined> | undefined;
+  readonly reach: (
+    run: RunNamed,
+    app: AskingApp,
+    options?: { readonly isOver?: boolean },
+  ) => Promise<RunElsewhere | undefined> | undefined;
+  /**
+   * The run that has taken the event which the run `run` was to begin with, if another process says
+   * so. `undefined` at once when no other process has the store. Without `startId`, the id of that
+   * event, one is only found when its id or `idempotencyKey` came from who started it.
+   */
+  readonly takerOf: (
+    run: RunMeta & Conversation,
+    startId?: string,
+  ) => Promise<RunMeta | undefined> | undefined;
+  /** What tells of events that other processes store; `undefined` when no other one has the store. */
+  readonly tails: ConversationTails | undefined;
+  /** Tells other processes which of their runs are read here; `undefined` without any others. */
+  readonly readers: ReadersElsewhere | undefined;
   /** For tests: how many runs are open, and how many are in line. */
   readonly inspect: () => Promise<{ readonly open: number; readonly inLine: number }>;
 };
@@ -318,6 +346,10 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
   const ownershipOfNetwork = newOwnership();
   const reports = createOwedReports();
   const abandoned = createAbandonedRuns({ ownerships, channels, reports, logger });
+  const tails = createConversationTails({
+    ...{ store, logger },
+    everyMs: Math.min(LOOK_EVERY_MS, askAgainMs),
+  });
   const lines = new Map<string, Line>();
   const entries = new WeakMap<RunPlace, Entry>();
   /** The last turn that was given to somebody. */
@@ -963,27 +995,49 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         abandoned.has(record) && (await abandoned.end(record, ownership, plane)),
       store,
       run,
-      everyMillis: askAgainMs,
+      tails,
+      registry,
       beatMs: askAgainMs,
       leaseMs,
       logger,
       isStopped,
     });
 
-  const reach = async (
-    { runId, contextId, principalId }: RunNamed,
-    app: AskingApp,
-  ): Promise<RunElsewhere | undefined> => {
+  const recordOf = async (run: RunNamed): Promise<RunRecord | undefined> => {
+    const { runId, contextId, principalId } = run;
     const { namespace } = storeKeyOf({ contextId: '', principalId });
     const key = { namespace, ...(contextId !== undefined && { contextId }) };
     const record = await ledger.get(key, runId);
     // Another network that shares the store has runs of its own.
-    if (!record?.open || record.group !== group()) return undefined;
-    const { contextId: found } = record.key;
-    return elsewhere(
-      { runId, contextId: found, ...(principalId !== undefined && { principalId }) },
-      app,
-    );
+    return record?.group === group() ? record : undefined;
+  };
+
+  const reach = async (
+    run: RunNamed,
+    app: AskingApp,
+    { isOver = false }: { readonly isOver?: boolean } = {},
+  ): Promise<RunElsewhere | undefined> => {
+    const { runId, principalId } = run;
+    const record = await recordOf(run);
+    // What says who has taken an event is no run.
+    if (!record || takerIdOf(record.data) !== undefined || !(record.open || isOver))
+      return undefined;
+    const { contextId } = record.key;
+    return elsewhere({ runId, contextId, ...(principalId !== undefined && { principalId }) }, app);
+  };
+
+  const takerOf = async (
+    run: RunMeta & Conversation,
+    startId?: string,
+  ): Promise<RunMeta | undefined> => {
+    const { contextId } = run;
+    const taker = takerIdOf((await recordOf(run))?.data);
+    if (taker !== undefined) return { runId: taker, contextId };
+    if (startId === undefined) return undefined;
+    // There is no record when nobody chose the ids: then it is one of the newest events.
+    const { events } = await store.readContext(storeKeyOf(run), { limit: NEWEST_EVENTS });
+    const taken = events.find(({ meta }) => meta.eventId === startId && meta.runId !== run.runId);
+    return taken && { runId: taken.meta.runId, contextId };
   };
 
   return {
@@ -1029,7 +1083,12 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       return ofApp;
     },
     elsewhere,
-    reach: (run, app) => (ledger.durable ? reach(run, app) : undefined),
+    tails: ledger.durable ? tails : undefined,
+    readers: ledger.durable
+      ? createReadersElsewhere({ ledger, leaseMs, beatMs: askAgainMs })
+      : undefined,
+    reach: (run, app, how) => (ledger.durable ? reach(run, app, how) : undefined),
+    takerOf: (run, startId) => (ledger.durable ? takerOf(run, startId) : undefined),
     inspect: async () => ({
       open: (await Promise.all([...ownerships].map(({ count }) => count()))).reduce(
         (sum, count) => sum + count,

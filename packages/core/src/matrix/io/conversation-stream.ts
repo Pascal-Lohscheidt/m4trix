@@ -1,5 +1,6 @@
 import type { AgentNetwork } from '../agent-network/agent-network.js';
 import { isChildContext } from '../agent-network/child-context.js';
+import { withChildren } from '../agent-network/children-elsewhere.js';
 import { findId, findNow } from '../agent-network/conversation-reads.js';
 import type { Envelope } from '../agent-network/envelope.js';
 import { type EventPlane, wireEnvelope } from '../agent-network/event-plane.js';
@@ -34,6 +35,7 @@ export function conversationStreams(input: {
   const { network, plane, authorize, carries, children, errorMessage } = input;
   const store = network.getBoundedStore();
   const registry = network.getRunRegistry();
+  const { tails, readers, takerOf } = network.getRunPlaces();
 
   /** The stream of a request, which follows from now on until `leave()`. */
   const open = async (
@@ -48,13 +50,15 @@ export function conversationStreams(input: {
     const conversation = { contextId, ...principalMeta(principal) };
     const lastEventId = positionOf(req);
     const signal = signalOf(req);
-    const log = { store, registry, conversation, signal };
-    const position = lastEventId === undefined ? findNow(log) : findId(log, lastEventId);
+    const log = { store, registry, takerOf, conversation, signal };
+    const isNow = lastEventId === undefined;
+    const found = isNow ? findNow(log) : findId(log, lastEventId);
+    const position = tails && children ? withChildren(log, found, isNow) : found;
     // Before there is an answer: a position that is not there is a 404.
     const startId = await position.then(
       ({ after }) => (after ? sseEventId(after) : beginningId(contextId)),
       (error) => {
-        const isUnknown = lastEventId === undefined || error instanceof PositionNotFoundError;
+        const isUnknown = isNow || error instanceof PositionNotFoundError;
         if (isUnknown && !signal?.aborted) throw error;
         // The store failed. Reading the stream fails with that, too, and ends it, so an
         // `EventSource` comes back. An error for an answer would keep it away for good.
@@ -83,9 +87,11 @@ export function conversationStreams(input: {
     const events = followConversation({
       registry,
       store,
+      tails,
+      readers,
       conversation,
       position,
-      fromNow: lastEventId === undefined,
+      fromNow: isNow,
       children,
       view,
       plane,

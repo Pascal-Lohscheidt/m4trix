@@ -43,18 +43,19 @@ export type ActingPrincipal = {
 };
 
 /**
- * @internal A run that goes on in another process; `undefined` at once when there is no other one.
- * `plane`: that of the app which asks, if there is one: what is to be done for the runs of a process
- * that is gone is done there.
+ * @internal A run that goes on in another process, with `isOver` also one that did; `undefined` at once
+ * when there is no other one. `plane`: that of the app which asks, if there is one: what is to be done
+ * for the runs of a process that is gone is done there.
  */
 export const reachRun = (
   network: AgentNetwork,
   plane: EventPlane | undefined,
   run: RunNamed,
+  options?: { readonly isOver?: boolean },
 ): Promise<RunElsewhere | undefined> | undefined =>
   plane
-    ? internalsOf(plane).reach(run)
-    : network.getRunPlaces().reach(run, { isStopped: () => false });
+    ? internalsOf(plane).reach(run, options)
+    : network.getRunPlaces().reach(run, { isStopped: () => false }, options);
 
 /**
  * @internal Cancels the run `runId` of `principal` (reason `requested`), wherever it goes on.

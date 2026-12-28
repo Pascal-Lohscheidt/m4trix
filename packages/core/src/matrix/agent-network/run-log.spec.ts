@@ -1,7 +1,15 @@
-import { describe, expect, test } from 'vitest';
+import { Deferred, Effect } from 'effect';
+import { describe, expect, test, vi } from 'vitest';
+import { AgentNetwork } from './agent-network.js';
 import type { Envelope } from './envelope.js';
-import { RunLifecycleEvent } from './run-lifecycle.js';
-import { createRunLog, TRANSIENT_EVENTS_HELD } from './run-log.js';
+import { createEventPlane } from './event-plane.js';
+import type { RunFollower } from './follow-run.js';
+import { runStreams, type TrackedRun } from './plane-internals.js';
+import { RunLifecycleEvent, type RunOutcome } from './run-lifecycle.js';
+import { createRunLog, recordElsewhere, TRANSIENT_EVENTS_HELD } from './run-log.js';
+import type { RunningRun } from './run-registry.js';
+import type { RunElsewhere } from './runs-elsewhere.js';
+import type { StoredEvent } from './stores/agent-network-store.js';
 
 const event = (name: string, n = 0): Envelope => ({
   name,
@@ -130,5 +138,127 @@ describe('the log of a run', () => {
       expect(both.slice(0, 2)).toEqual([-1, 1]);
       expect(both).toHaveLength(TRANSIENT_EVENTS_HELD + 2);
     });
+  });
+});
+
+describe('the log of a run that goes from one process to another', () => {
+  const meta = { runId: 'r', contextId: 'c' };
+  const stored = (eventId: string): StoredEvent => ({
+    name: 'said',
+    payload: {},
+    meta: { ...meta, eventId },
+  });
+
+  /** The run in another process: who follows it there, and what that does. */
+  const elsewhere = () => {
+    const followers: RunFollower[] = [];
+    const finished: Array<() => void> = [];
+    const following = {
+      resume: vi.fn(),
+      pause: vi.fn(),
+      stop: vi.fn(),
+      finish: () => new Promise<void>((resolve) => finished.push(resolve)),
+    };
+    const run = {
+      meta,
+      follow: (follower: RunFollower) => {
+        followers.push(follower);
+        return following;
+      },
+    } as unknown as RunElsewhere;
+    return { run, followers, following, finished };
+  };
+
+  /** The run in this process. */
+  const here = async (goesTo?: RunElsewhere) => {
+    const plane = await Effect.runPromise(
+      createEventPlane({ network: AgentNetwork.setup(() => {}) }),
+    );
+    const concluded = Deferred.makeUnsafe<void>();
+    const listeners = new Set<(event: Envelope) => void>();
+    const outcome: RunOutcome = { status: 'completed', payload: { reason: 'idle' } as never };
+    const run = {
+      listen: (listener: (event: Envelope) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      awaitConcluded: Deferred.await(concluded),
+      elsewhere: () => goesTo,
+      outcome: () => outcome,
+      isDuplicate: () => false,
+    } as unknown as TrackedRun;
+    return {
+      running: { plane, meta, run, isChild: false, principalId: undefined } as RunningRun,
+      tell: (event: Envelope) => {
+        for (const listener of listeners) listener(event);
+      },
+      listeners,
+      conclude: () => Effect.runPromise(Deferred.succeed(concluded, undefined)),
+    };
+  };
+
+  const options = { children: false, fromStore: (event: StoredEvent) => event };
+
+  test('has all of it in order when it comes to this process, and when it is lost again', async () => {
+    const first = elsewhere();
+    const second = elsewhere();
+    const { running, tell, listeners, conclude } = await here(second.run);
+    const { log, stop } = recordElsewhere(undefined, first.run, meta, options);
+    const ids: Array<string | undefined> = [];
+    const reading = (async () => {
+      for await (const event of log.read()) ids.push(event.meta.eventId);
+    })();
+    expect(first.following.resume).toHaveBeenCalled();
+    const [follower] = first.followers;
+    follower?.onEvent?.(stored('e1'));
+
+    follower?.onHere?.(running);
+    // It goes on, and is even lost, before the store has said what was before.
+    tell(stored('e3'));
+    await conclude();
+    follower?.onEvent?.(stored('e2'));
+    await vi.waitFor(() => expect(ids).toEqual(['e1', 'e2']));
+    expect(second.followers).toEqual([]);
+    first.finished[0]?.();
+    await vi.waitFor(() => expect(ids).toEqual(['e1', 'e2', 'e3']));
+
+    // What it has is not read again.
+    const [next] = second.followers;
+    expect([...(next?.seen ?? [])]).toEqual(expect.arrayContaining(['e1', 'e2', 'e3']));
+    expect(second.following.resume).toHaveBeenCalled();
+    next?.onEvent?.(stored('e4'));
+    next?.onEnd({ status: 'completed', payload: { reason: 'idle' } as never });
+    await reading;
+    expect(ids.slice(0, 4)).toEqual(['e1', 'e2', 'e3', 'e4']);
+    expect(ids).toHaveLength(5);
+    stop();
+    expect(listeners.size).toBe(0);
+  });
+
+  test('does not tell twice what is stored while it comes, and ends with it', async () => {
+    const { run, followers, finished } = elsewhere();
+    const { running, tell, conclude } = await here();
+    const { log } = recordElsewhere(running.plane, run, meta, options);
+    const [follower] = followers;
+    follower?.onHere?.(running);
+    tell(stored('e1'));
+    follower?.seen.add('e1');
+    follower?.onEvent?.(stored('e1'));
+    tell(stored('e2'));
+    await conclude();
+    finished[0]?.();
+    const names = (await drain(log.read())).map(({ meta, name }) => meta.eventId ?? name);
+    expect(names.slice(0, 2)).toEqual(['e1', 'e2']);
+    expect(names).toHaveLength(3);
+  });
+
+  test('ends when the app stops', async () => {
+    const { run, following } = elsewhere();
+    const { running } = await here();
+    const { log } = recordElsewhere(running.plane, run, meta, options);
+    const reading = drain(log.read());
+    runStreams(running.plane).finish();
+    expect(await reading).toEqual([]);
+    expect(following.pause).toHaveBeenCalled();
   });
 });

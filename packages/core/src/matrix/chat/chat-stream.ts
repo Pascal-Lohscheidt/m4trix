@@ -4,6 +4,7 @@ import { parseSseEventId } from '../agent-network/event-position.js';
 import { storeKeyOf } from '../agent-network/history.js';
 import { goingOnIn, waitingIn, wireEnvelope } from '../agent-network/plane-internals.js';
 import { runUnavailableEnvelope } from '../agent-network/run-lifecycle.js';
+import type { Conversation } from '../agent-network/run-registry.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
 import type { SseProxyHandle } from '../io/proxy-consumer.js';
@@ -18,15 +19,18 @@ export type ChatScope = { readonly contextId: string; readonly principal: Princi
 
 type App = Pick<RunningNetwork, 'plane' | 'history'>;
 
-const keyOf = ({ contextId, principal }: ChatScope) =>
-  storeKeyOf({ contextId, ...(principal && { principalId: principal.id }) });
+/** The conversation of a chat, as the runtime names it. */
+export const idsOf = ({ contextId, principal }: ChatScope): Conversation => ({
+  contextId,
+  ...(principal && { principalId: principal.id }),
+});
 
 /**
  * The start events of the runs that wait for their turn in the chat, in the order they have it. Not
  * those of reports: the agent has yet to hear of a task that is over, so nobody has said so.
  */
 export const lineOf = ({ plane }: App, chat: ChatScope): readonly Envelope[] =>
-  waitingIn(plane, keyOf(chat)).filter((event) => !isReport(event));
+  waitingIn(plane, storeKeyOf(idsOf(chat))).filter((event) => !isReport(event));
 
 /** That the run of `start` waits, with what it waits with, as the stream of a chat says it. */
 export const asWaiting = ({ plane }: App, start: Envelope): ChatEventLike => ({

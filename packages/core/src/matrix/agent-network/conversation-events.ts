@@ -3,6 +3,7 @@ import { isEventDefinition } from '../context/context-fold.js';
 import { assertPrincipal } from '../principal.js';
 import type { AgentNetwork } from './agent-network.js';
 import type { AgentNetworkEventDef, EventMeta } from './agent-network-event.js';
+import { withChildren } from './children-elsewhere.js';
 import { findNow, findPosition } from './conversation-reads.js';
 import type { Envelope } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
@@ -41,6 +42,7 @@ export function eventsOfConversations(
 ): RunningNetwork['events'] {
   const store = network.getBoundedStore();
   const registry = network.getRunRegistry();
+  const { tails, readers, takerOf } = network.getRunPlaces();
   const readStored = createStoredReader(internalsOf(plane), 'app.events');
 
   return (
@@ -61,8 +63,10 @@ export function eventsOfConversations(
     }
     const only = events && new Map(events.map((def) => [def.name, def]));
     const conversation = { contextId, ...principalMeta(principal) };
-    const log = { store, registry, conversation };
-    const position = after === undefined ? findNow(log) : findPosition(log, after);
+    const log = { store, registry, takerOf, conversation };
+    const isNow = after === undefined;
+    const found = isNow ? findNow(log) : findPosition(log, after);
+    const position = tails && children ? withChildren(log, found, isNow) : found;
     // Who reads is told. Nobody may.
     position.catch(() => {});
 
@@ -75,9 +79,11 @@ export function eventsOfConversations(
         followConversation({
           registry,
           store,
+          tails,
+          readers,
           conversation,
           position,
-          fromNow: after === undefined,
+          fromNow: isNow,
           children,
           view,
           plane,

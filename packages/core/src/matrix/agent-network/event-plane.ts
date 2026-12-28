@@ -1962,6 +1962,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               timeouts,
               begun,
               agents: [...agents].map(({ agentId }) => agentId),
+              needsReader: claim.byRequest,
             }),
           held: resumed?.record,
           owesReport:
@@ -2026,7 +2027,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       },
       isIntroduced: (...origin) => isIntroduced(store, ...origin),
       elsewhere: elsewhereOf,
-      reach: (run) => network.getRunPlaces(store).reach(run, app),
+      reach: (run, how) => network.getRunPlaces(store).reach(run, app, how),
       findStarted: (...start) => network.getRunPlaces(store).findStarted(...start),
       forgetUnbegun: (runId) => {
         const run = runs.find(runId);
@@ -2043,6 +2044,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           return [{ runId: meta.runId, isEnding: run.outcome() !== undefined }];
         }),
       whereTo: (runId) => network.getRunRegistry().whereTo(runId),
+      takerOf: (run, startId) => network.getRunPlaces(store).takerOf(run, startId),
       runInfo: (runId) => {
         const run = runs.find(runId);
         return (

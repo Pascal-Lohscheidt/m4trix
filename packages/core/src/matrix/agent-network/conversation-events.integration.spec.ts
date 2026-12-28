@@ -1,5 +1,5 @@
 import { Schema as S, SchemaGetter } from 'effect';
-import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import type { EventEnvelope } from '../agent-builder.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
@@ -35,17 +35,49 @@ function gate() {
   return { wait, open };
 }
 
+/** Where the runs go on: for who follows them that makes no difference, but for what is not stored. */
+const WHERE: Array<[string, boolean]> = [
+  ['in the same process', false],
+  ['in another process', true],
+];
+let isElsewhere = false;
+
+/**
+ * An app of the network that `make` makes. With `isElsewhere` its runs begin in another process, which
+ * has the same store.
+ */
+async function startWhere(
+  make: (options: AgentNetworkSetupOptions) => AgentNetwork,
+  options: AgentNetworkSetupOptions & { readonly store: AgentNetworkStore },
+): Promise<{ app: RunningNetwork; network: AgentNetwork }> {
+  const startOne = async () => {
+    // A short lease: it looks more often then for what others do.
+    const network = make(isElsewhere ? { name: 'app', lease: '500 millis', ...options } : options);
+    const app = await network.start();
+    apps.push(app);
+    return { app, network };
+  };
+  const { app, network } = await startOne();
+  if (!isElsewhere) return { app, network };
+  const { start } = (await startOne()).app;
+  return { app: { ...app, start }, network };
+}
+/** The events that the process of who follows them gets. */
+const gets = <T extends string>(labels: readonly T[]): T[] =>
+  labels.filter((label) => !isElsewhere || !label.startsWith('token'));
+
 const apps: Array<RunningNetwork> = [];
 afterEach(async () => {
+  isElsewhere = false;
   for (const app of apps.splice(0)) await app.stop();
 });
 
 /** Answers each `ask` with a token, a note, a token and an answer; "slow" ones once they are let go. */
 async function start(options: AgentNetworkSetupOptions = {}) {
   const release = gate();
-  const store = options.store ?? createInMemoryNetworkStore();
-  const network = AgentNetwork.setup(
-    ({ mainChannel, registerAgent }) => {
+  const store = options.store ?? createInMemoryNetworkStore({ durable: isElsewhere });
+  const make = (setup: AgentNetworkSetupOptions) =>
+    AgentNetwork.setup(({ mainChannel, registerAgent }) => {
       registerAgent(
         Agent.of('answerer')
           .listensTo([Ask])
@@ -61,11 +93,8 @@ async function start(options: AgentNetworkSetupOptions = {}) {
       )
         .subscribe(mainChannel)
         .publishTo(mainChannel);
-    },
-    { ...options, store },
-  );
-  const app = await network.start();
-  apps.push(app as RunningNetwork);
+    }, setup);
+  const { app, network } = await startWhere(make, { ...options, store });
   return { app, store, network, release };
 }
 
@@ -102,18 +131,16 @@ const idsOf = (events: ReadonlyArray<{ meta: EventMeta }>) =>
 const isDurable = ({ name }: { name: string }): boolean => name !== Token.name;
 
 /** All of a run of `start()` that is told `text`. */
-const wholeRun = (text: string) => [
-  `ask:${text}`,
-  `token:${text}-1`,
-  'noted',
-  `token:${text}-2`,
-  `answer:${text}`,
-  completed,
-];
+const wholeRun = (text: string) =>
+  gets([`ask:${text}`, `token:${text}-1`, 'noted', `token:${text}-2`, `answer:${text}`, completed]);
 
 const scope = { contextId: 'chat' };
 
-describe('app.events: from now on', () => {
+describe.each(WHERE)('app.events, runs %s: from now on', (_, isThere) => {
+  beforeEach(() => {
+    isElsewhere = isThere;
+  });
+
   test('has every event of every run in the conversation, whoever starts them, as agents get them', async () => {
     const { app } = await start();
     await (await app.start(Ask.make({ text: 'before' }), scope)).outcome();
@@ -159,7 +186,11 @@ describe('app.events: from now on', () => {
   });
 });
 
-describe('app.events: after an event', () => {
+describe.each(WHERE)('app.events, runs %s: after an event', (_, isThere) => {
+  beforeEach(() => {
+    isElsewhere = isThere;
+  });
+
   /** Two runs that are over. */
   async function twoRuns() {
     const started = await start();
@@ -350,6 +381,7 @@ describe('app.events: after an event', () => {
     const store = createInMemoryNetworkStore({
       maxContexts: 1,
       ttl: '1 minute',
+      durable: isElsewhere,
       clock: { currentTimeMillisUnsafe: () => now },
     });
     const { app } = await start({ store });
@@ -365,7 +397,11 @@ describe('app.events: after an event', () => {
   });
 });
 
-describe('app.events: which events', () => {
+describe.each(WHERE)('app.events, runs %s: which events', (_, isThere) => {
+  beforeEach(() => {
+    isElsewhere = isThere;
+  });
+
   test('only those of the definitions, typed', async () => {
     const { app } = await start();
     const events = app.events(scope, { events: [Token, Noted] });
@@ -375,8 +411,9 @@ describe('app.events: which events', () => {
     expectTypeOf(app.events(scope)).toEqualTypeOf<AsyncIterable<Envelope>>();
     const following = read(events);
     await (await app.start(Ask.make({ text: 'one' }), scope)).outcome();
-    await vi.waitFor(() => expect(following.seen).toHaveLength(3));
-    expect(following.texts()).toEqual(['token:one-1', 'noted', 'token:one-2']);
+    const expected = gets(['token:one-1', 'noted', 'token:one-2']);
+    await vi.waitFor(() => expect(following.seen).toHaveLength(expected.length));
+    expect(following.texts()).toEqual(expected);
     await following.stop();
   });
 
@@ -460,29 +497,40 @@ describe('app.events: which events', () => {
   });
 });
 
-describe('app.events: child runs', () => {
+describe.each(WHERE)('app.events, runs %s: child runs', (_, isThere) => {
+  beforeEach(() => {
+    isElsewhere = isThere;
+  });
+
   /** `look` with depth 2 begins one with depth 1 in a conversation of its own, and so on. */
   async function startLooking() {
     const steps = [gate(), gate(), gate()] as const;
-    const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
-      registerAgent(
-        Agent.of('looker')
-          .listensTo([Look])
-          .emits([Look, Token, Found])
-          .logic(async ({ triggerEvent, emit, run }) => {
-            const { depth } = triggerEvent.payload;
-            await emit(Token.make({ text: `${depth}` }));
-            await steps[depth as 0]?.wait;
-            if (depth > 0) await run(Look.make({ depth: depth - 1 }), { until: Found });
-            emit(Found.make({ depth }));
-          }),
-      )
-        .subscribe(mainChannel)
-        .publishTo(mainChannel);
-    });
-    const app = await network.start();
-    apps.push(app as RunningNetwork);
-    return { app, steps };
+    const make = (setup: AgentNetworkSetupOptions) =>
+      AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+        registerAgent(
+          Agent.of('looker')
+            .listensTo([Look])
+            .emits([Look, Token, Found])
+            .logic(async ({ triggerEvent, emit, run }) => {
+              const { depth } = triggerEvent.payload;
+              await emit(Token.make({ text: `${depth}` }));
+              await steps[depth as 0]?.wait;
+              if (depth > 0) await run(Look.make({ depth: depth - 1 }), { until: Found });
+              emit(Found.make({ depth }));
+            }),
+        )
+          .subscribe(mainChannel)
+          .publishTo(mainChannel);
+      }, setup);
+    const inner = createInMemoryNetworkStore({ durable: isElsewhere });
+    const reads = { ofRuns: 0 };
+    const readRun: AgentNetworkStore['readRun'] = async (...asked) => {
+      const events = await inner.readRun(...asked);
+      reads.ofRuns++;
+      return events;
+    };
+    const { app } = await startWhere(make, { store: { ...inner, readRun } });
+    return { app, steps, reads };
   }
   /** `name:depth of its run`. */
   const labels = (events: ReadonlyArray<Envelope>): string[] => {
@@ -492,14 +540,17 @@ describe('app.events: child runs', () => {
     }
     return events.map(({ name, meta }) => `${name}:${depths.get(meta.runId) ?? '?'}`);
   };
-  const one = (depth: number, inside: string[] = []): string[] => [
-    `look:${depth}`,
-    `token:${depth}`,
-    ...(depth > 0 ? [`${childStarted}:${depth}`, ...inside, `${childEnded}:${depth}`] : []),
-    `found:${depth}`,
-    `${completed}:${depth}`,
-  ];
+  const one = (depth: number, inside: string[] = []): string[] =>
+    gets([
+      `look:${depth}`,
+      `token:${depth}`,
+      ...(depth > 0 ? [`${childStarted}:${depth}`, ...inside, `${childEnded}:${depth}`] : []),
+      `found:${depth}`,
+      `${completed}:${depth}`,
+    ]);
   const ended = [`${completed}:2`];
+  /** The last that comes of it before it is let go. */
+  const begun = (depth: number): string => (isElsewhere ? `look:${depth}` : `token:${depth}`);
 
   test('that they begin and end, and with `children` all of them, in between', async () => {
     const { app, steps } = await startLooking();
@@ -533,7 +584,7 @@ describe('app.events: child runs', () => {
     const first = read(app.events(scope, { children: true }));
     steps[2].open();
     await app.start(Look.make({ depth: 2 }), scope);
-    await vi.waitFor(() => expect(labels(first.seen)).toContain('token:1'));
+    await vi.waitFor(() => expect(labels(first.seen)).toContain(begun(1)));
     const position = first.seen.find(({ name }) => name === childStarted) as Envelope;
     await first.stop();
 
@@ -559,16 +610,20 @@ describe('app.events: child runs', () => {
   });
 
   test('one that goes on now has its next events, not those of before', async () => {
-    const { app, steps } = await startLooking();
+    const { app, steps, reads } = await startLooking();
     const first = read(app.events(scope, { children: true }));
     steps[2].open();
     steps[1].open();
     await app.start(Look.make({ depth: 2 }), scope);
-    await vi.waitFor(() => expect(labels(first.seen)).toContain('token:0'));
+    await vi.waitFor(() => expect(labels(first.seen)).toContain(begun(0)));
     const before = first.seen.length;
 
+    const { ofRuns } = reads;
     const following = read(app.events(scope, { children: true }));
-    await vi.waitFor(() => expect(following.seen).toEqual([]));
+    // Where the three runs of another process are now, it has to look up.
+    if (isElsewhere)
+      await vi.waitFor(() => expect(reads.ofRuns).toBeGreaterThanOrEqual(ofRuns + 3));
+    expect(following.seen).toEqual([]);
     steps[0].open();
     await vi.waitFor(() => expect(first.names().filter((n) => n === completed)).toHaveLength(3));
     await vi.waitFor(() =>

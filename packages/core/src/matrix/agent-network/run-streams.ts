@@ -8,6 +8,8 @@ import { LONGEST_TIMER } from '../duration.js';
 export type RunStreams = {
   /** Counts one more, of the run `runId` or of a channel; call what it returns, once, when it is over. */
   readonly open: (runId?: string) => () => void;
+  /** Counts as one of the run `runId` for the next `millis`, for who reads it in another process. */
+  readonly readElsewhere: (runId: string, millis: number) => void;
   /** Succeeds once none is open. */
   readonly awaitNone: Effect.Effect<void>;
   /**
@@ -37,6 +39,8 @@ export function createRunStreams(): RunStreams {
   };
   /** How many streams each run has that has one. */
   const ofRun = new Map<string, number>();
+  /** Until when a run is read in other processes, in epoch milliseconds. */
+  const readUntil = new Map<string, number>();
   /** Who waits until a run has none, told whenever their number changes. */
   const watching = new Map<string, () => void>();
   const count = (runId: string, delta: number): void => {
@@ -56,6 +60,12 @@ export function createRunStreams(): RunStreams {
         waiting.clear();
       };
     },
+    readElsewhere: (runId, millis) => {
+      const now = Date.now();
+      for (const [id, until] of readUntil) if (until <= now) readUntil.delete(id);
+      readUntil.set(runId, now + millis);
+      watching.get(runId)?.();
+    },
     awaitNone: Effect.suspend(() => {
       if (open === 0) return Effect.void;
       const none = Deferred.makeUnsafe<void>();
@@ -72,21 +82,22 @@ export function createRunStreams(): RunStreams {
         const watch = (): void => {
           clearTimeout(timer);
           if (ofRun.has(runId)) return;
-          if (millis <= 0) {
+          const left = Math.max(0, (readUntil.get(runId) ?? 0) - Date.now()) + Math.max(0, millis);
+          if (left === 0) {
             stop();
             resume(Effect.void);
             return;
           }
           const whenOver = (): void => {
             // Whatever is longer than a timer can wait never ends.
-            if (millis > LONGEST_TIMER) {
+            if (left > LONGEST_TIMER) {
               watch();
               return;
             }
             stop();
             resume(Effect.void);
           };
-          timer = setTimeout(whenOver, Math.min(millis, LONGEST_TIMER));
+          timer = setTimeout(whenOver, Math.min(left, LONGEST_TIMER));
         };
         watching.set(runId, watch);
         watch();

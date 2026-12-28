@@ -5,6 +5,7 @@ import type { EventMeta } from './agent-network-event.js';
 import { ChannelName } from './channel.js';
 import type { Envelope } from './envelope.js';
 import type { OnMessage } from './ownership.js';
+import { runStreams } from './plane-internals.js';
 import { publishIntoRun, replyChannelOf } from './run-control.js';
 import type { RunCancelledPayload } from './run-lifecycle.js';
 import type { RunPlaces } from './run-places.js';
@@ -19,7 +20,7 @@ import { isFencedError } from './stores/run-ledger.js';
  * Another version of the app, or of this package, may read it: so change what is here only by adding
  * to it, or with a new `version`.
  */
-export type RunRequest = CancelRequest | EventRequest;
+export type RunRequest = CancelRequest | EventRequest | ReadRequest;
 
 /**
  * End the run, or one that waits there. With `interrupted` everything in its conversation, as
@@ -47,6 +48,13 @@ export type EventRequest = {
   readonly isReply: boolean;
 };
 
+/** Somebody reads the run in the process that says so, which counts as a reader `forMs` long. */
+export type ReadRequest = {
+  readonly version: 1;
+  readonly kind: 'read';
+  readonly forMs: number;
+};
+
 /** What became of an answer: noted for the run by its process, or by the one that gave up waiting. */
 export type ReplyNote = {
   readonly isTaken: boolean;
@@ -67,11 +75,14 @@ export const eventRequest = (
   isReply: boolean,
 ): EventRequest => ({ version: 1, kind: 'event', ...event, isReply });
 
+export const readRequest = (forMs: number): ReadRequest => ({ version: 1, kind: 'read', forMs });
+
+const KINDS: readonly unknown[] = ['cancel', 'event', 'read'] satisfies Array<RunRequest['kind']>;
+
 /** What `body` asks for; `undefined` for what this version does not know, which it leaves alone. */
 export function requestOf(body: unknown): RunRequest | undefined {
   const { version, kind } = (body ?? {}) as Partial<RunRequest>;
-  const isKnown = version === 1 && (kind === 'cancel' || kind === 'event');
-  return isKnown ? (body as RunRequest) : undefined;
+  return version === 1 && KINDS.includes(kind) ? (body as RunRequest) : undefined;
 }
 
 /** Does what other processes ask of the runs of a plane. */
@@ -174,6 +185,10 @@ export function createRunReceiver(own: {
       const request = requestOf(body);
       if (request?.kind === 'cancel') cancel(request, running, done);
       if (request?.kind === 'event') void publish(id, request, running, done);
+      if (request?.kind === 'read') {
+        runStreams(running.plane).readElsewhere(running.meta.runId, request.forMs);
+        done();
+      }
     },
   };
 }
