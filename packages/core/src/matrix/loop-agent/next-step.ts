@@ -1,4 +1,5 @@
 import type { EventMeta } from '../agent-network/agent-network-event.js';
+import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
 import {
   type ConversationEntry,
   type ConversationState,
@@ -6,7 +7,7 @@ import {
   idOf,
   toolCallsOf,
 } from '../chat/conversation.js';
-import { ANSWER_TOOL_NAME } from '../chat/event-names.js';
+import { ANSWER_TOOL_NAME, ChatEventName } from '../chat/event-names.js';
 import { turnUpTo, withoutRefused } from '../chat/left-out.js';
 import type { ModelToolCall } from '../model/chat-model.js';
 
@@ -51,6 +52,8 @@ export type PendingCall = {
   readonly approved?: Pick<ConversationStep['approvals'][number], 'toolName' | 'input'>;
   /** The answer broke off, so nobody knows whether the input is whole. */
   readonly isCutOff?: boolean;
+  /** Its tool had begun when the process was gone: nobody knows how far it came. */
+  readonly hasBegun?: boolean;
 };
 
 /** What a turn needs next. */
@@ -59,6 +62,11 @@ export type NextStep =
   | { readonly kind: 'call-model'; readonly callsLeft: number }
   | { readonly kind: 'run-calls'; readonly calls: ReadonlyArray<PendingCall> }
   | { readonly kind: 'ask'; readonly calls: ConversationStep['approvals'] }
+  /**
+   * This step is the answer after all: the message that it waited for did not come, as the process
+   * was gone before it had that.
+   */
+  | { readonly kind: 'answer'; readonly messageId: string; readonly step: ConversationStep }
   /** The answers of the model never had the wanted type: `problem` is what the last one lacked. */
   | { readonly kind: 'give-up'; readonly problem: string }
   | { readonly kind: 'nothing' };
@@ -129,16 +137,88 @@ function askedIn(segments: Segments, start: number): number[] {
   return asked;
 }
 
+/** What the log of a run says that a process before this one has done in it. */
+export type DoneBefore = {
+  /** The calls whose tools have begun. */
+  readonly begun: ReadonlySet<string>;
+  /** The answers that the agent gave, by their `messageId`. */
+  readonly answers: ReadonlySet<string>;
+  /** Whether it has asked the user about calls, for the event that it is given again. */
+  readonly hasAsked: boolean;
+  /** The calls of the tasks that it has told the end of. */
+  readonly told: ReadonlySet<string>;
+};
+
+/** What `agent` has done in a run with these `events`, when it is given `trigger` again. */
+export function doneIn(
+  events: ReadonlyArray<Pick<StoredEvent, 'name' | 'meta' | 'payload'>>,
+  { agent, trigger }: { readonly agent: string; readonly trigger: Trigger },
+): DoneBefore {
+  const said = (name: string) =>
+    events.filter((event) => event.name === name && event.meta.agent === agent);
+  const callsOf = (name: string) =>
+    new Set(said(name).map(({ payload }) => (payload as { toolCallId: string }).toolCallId));
+  return {
+    begun: callsOf(ChatEventName.toolStarted),
+    told: callsOf(ChatEventName.taskFinished),
+    answers: new Set(
+      said(ChatEventName.assistantMessage).map(
+        ({ payload }) => (payload as { messageId: string }).messageId,
+      ),
+    ),
+    hasAsked: said(ChatEventName.approvalRequested).some(
+      ({ meta }) => meta.causationId === trigger.eventId,
+    ),
+  };
+}
+
+/**
+ * Whether the agent was done with `trigger` before its process was gone: it has asked the user about
+ * calls, or given an answer after it. One that had not read it is in the conversation before it.
+ */
+export function isOver(
+  { segments }: ConversationState,
+  trigger: Trigger,
+  { answers, hasAsked }: DoneBefore,
+): boolean {
+  const start = startOf(segments, trigger);
+  return hasAsked || (start >= 0 && segments.slice(start + 1).some(({ id }) => answers.has(id)));
+}
+
 /**
  * What comes next in a turn. The conversation says it all, so any invocation can go on from where
- * another one stopped.
+ * another one stopped, also one whose process is gone. That one may have come so far (`E`: the event
+ * that began the turn; what is stored has happened, and nobody knows of anything else):
+ *
+ * | The last that is stored                       | What comes next                                 |
+ * | --------------------------------------------- | ----------------------------------------------- |
+ * | `E`, or an answer broke off meanwhile         | the model is asked                              |
+ * | a step with calls                             | they run                                        |
+ * | …and some have begun (`ToolStarted`)          | those run again, unless their tools forbid it   |
+ * | …and some have a result                       | those do not run again                          |
+ * | …and all have a result                        | the model is asked                              |
+ * | …and all others need an approval              | hooks and tools say so again, and it is asked   |
+ * | the approval that was asked for               | nothing (`isOver`): `E` is dealt with           |
+ * | a decision, and other calls are still open    | those are asked for, once                       |
+ * | a decision, and no call is open               | the approved calls run, as above                |
+ * | a message that the user wrote meanwhile       | calls first, then the model reads it            |
+ * | a step without calls, as such a message came  | the model is asked. Without the message, that   |
+ * |                                               | is the answer (`answer`)                        |
+ * | the answer                                    | nothing (`isOver`), also for messages before it |
+ * | the end of a task (`ChildRunEnded`)           | it is told what came of it (`TaskFinished`)     |
+ * | …and that was told                            | the model is asked                              |
+ *
+ * `begun`: the calls that had begun when the process was gone.
  */
-export function nextStep(turn: Turn | undefined, maxSteps: number): NextStep {
+export function nextStep(
+  turn: Turn | undefined,
+  maxSteps: number,
+  begun: DoneBefore['begun'] = new Set(),
+): NextStep {
   if (!turn) return { kind: 'nothing' };
   const { segments } = turn.conversation;
-  const all = segments
-    .slice(turn.start)
-    .flatMap(({ data }) => (data.kind === 'task' ? [] : [data]));
+  const said = segments.slice(turn.start).filter(({ data }) => data.kind !== 'task');
+  const all = said.map(({ data }) => data as Exclude<ConversationEntry, { kind: 'task' }>);
   const newest = all[all.length - 1];
   if (newest?.kind === 'answer') return { kind: 'nothing' };
 
@@ -147,9 +227,11 @@ export function nextStep(turn: Turn | undefined, maxSteps: number): NextStep {
     const open = step.approvals.filter((call) => call.decision === undefined);
     // What the user wrote after that is there in place of a decision.
     if (open.length > 0 && step === newest) return { kind: 'ask', calls: open };
-    const pending = open.length > 0 ? [] : pendingCalls(step);
+    const pending = open.length > 0 ? [] : pendingCalls(step, begun);
     if (pending.length > 0) return { kind: 'run-calls', calls: pending };
-    if (step === newest && isAnswer(step)) return { kind: 'nothing' };
+    if (step === newest && isAnswer(step)) {
+      return { kind: 'answer', messageId: said[said.length - 1]?.id as string, step };
+    }
   }
 
   // What came of a task is no reason to go on while the user has a question to answer.
@@ -184,14 +266,19 @@ function isAsking(segments: Segments): boolean {
 }
 
 /** The calls of a step that have no result and that nobody refused. */
-function pendingCalls({ message, results, approvals, stopped }: ConversationStep): PendingCall[] {
+function pendingCalls(
+  { message, results, approvals, stopped }: ConversationStep,
+  begun: DoneBefore['begun'],
+): PendingCall[] {
   return toolCallsOf(message).flatMap((call) => {
-    if (results.some(({ toolCallId }) => toolCallId === call.toolCallId)) return [];
+    const { toolCallId } = call;
+    if (results.some((result) => result.toolCallId === toolCallId)) return [];
     if (stopped === 'length') return [{ call, isCutOff: true }];
-    const approval = approvals.find(({ toolCallId }) => toolCallId === call.toolCallId);
-    if (!approval) return [{ call }];
+    const pending = { call, ...(begun.has(toolCallId) ? { hasBegun: true } : {}) };
+    const approval = approvals.find((asked) => asked.toolCallId === toolCallId);
+    if (!approval) return [pending];
     const { toolName, input, decision } = approval;
-    return decision?.approved ? [{ call, approved: { toolName, input } }] : [];
+    return decision?.approved ? [{ ...pending, approved: { toolName, input } }] : [];
   });
 }
 

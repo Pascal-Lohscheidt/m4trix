@@ -33,6 +33,9 @@ export const RUN_QUEUED = 'm4trix:run.queued' satisfies RunLifecycleEventName;
 /** What the stream of a whole chat says first (`ChatRuns`). */
 export const CHAT_RUNS = 'm4trix:chat.runs';
 
+/** What a run says when its process is gone and another one goes on with it. */
+export const RUN_RECOVERED = 'm4trix:run.recovered' satisfies RunLifecycleEventName;
+
 /** The tool a model gives a typed answer with. How the answer is asked for, so nobody is shown it. */
 export const ANSWER_TOOL_NAME = 'm4trix_answer';
 

@@ -1,9 +1,15 @@
 import { ChildRunEnded } from '../agent-network/child-run-ended.js';
-import { ApprovalDecided, ApprovalRequested, ToolFinished } from '../chat/events.js';
+import type { ConversationStep } from '../chat/conversation.js';
+import {
+  ApprovalDecided,
+  ApprovalRequested,
+  AssistantMessage,
+  ToolFinished,
+} from '../chat/events.js';
 import type { AgentToolCollection, AnyToolDefinition } from '../tool.js';
 import { contextOf, type LoopRun } from './loop-run.js';
-import { type Asked, askedIn, takeModelStep, toolsFor } from './model-step.js';
-import { nextStep, type Turn, turnOf } from './next-step.js';
+import { type Asked, askedIn, takeModelStep, textOf, toolsFor } from './model-step.js';
+import { type DoneBefore, doneIn, isOver, nextStep, type Turn, turnOf } from './next-step.js';
 import type { LoopConfig } from './options.js';
 import { runCalls } from './run-calls.js';
 import { taskTeller, wasStopped } from './task-reports.js';
@@ -22,6 +28,8 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
   let asked: Asked | undefined;
   const ran = new Set<string>();
   const { name, meta } = run.triggerEvent;
+  /** What a process that is gone has done for the same event. */
+  const before = await doneBefore(config, run);
   const { tellTrigger, tellOthers } = taskTeller(config, run);
   const isReport = name === ChildRunEnded.name;
   const ended = isReport ? await tellTrigger() : undefined;
@@ -34,10 +42,12 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
   let isExpected = !isReport && name !== ApprovalDecided.name;
 
   while (true) {
-    const turn = turnOf(await run.conversation(), trigger);
+    const conversation = await run.conversation();
+    if (before && isOver(conversation, trigger, before)) return;
+    const turn = turnOf(conversation, trigger);
     if (!turn && isExpected) throw new Error(lostTurn(config.name));
     isExpected ||= turn !== undefined;
-    const next = nextStep(turn, config.maxSteps);
+    const next = nextStep(turn, config.maxSteps, before?.begun);
     // Before the model is asked, or the run ends. Calls have their results first.
     if (turn && next.kind === 'call-model') {
       const told = await tellOthers(turn.conversation);
@@ -55,6 +65,7 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
 
     if (next.kind === 'give-up') throw new LoopAgentOutputError(config.name, next.problem);
     if (next.kind === 'ask') return run.emit(ApprovalRequested.make({ calls: next.calls }));
+    if (next.kind === 'answer') return run.emit(answerOf(next));
     if (next.kind === 'run-calls') {
       for (const { call } of next.calls) {
         // Better no answer than a tool that runs over and over.
@@ -81,6 +92,25 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
     }
   }
 }
+
+const doneBefore = async (
+  { name: agent }: LoopConfig,
+  { attempt, history, triggerEvent: { meta: trigger } }: LoopRun,
+): Promise<DoneBefore | undefined> =>
+  attempt > 1 ? doneIn(await history.run(), { agent, trigger }) : undefined;
+
+/** A step that was the answer, as such. It keeps its id, so it is there once. */
+const answerOf = ({ messageId, step }: { messageId: string; step: ConversationStep }) => {
+  const { message, stopped, leftOut, tokens } = step;
+  return AssistantMessage.make({
+    messageId,
+    text: textOf(message),
+    message,
+    ...(stopped === undefined ? {} : { stopped }),
+    ...(leftOut === undefined ? {} : { leftOut }),
+    ...(tokens === undefined ? {} : { tokens }),
+  });
+};
 
 /** Whether the user has written since the model was asked last. */
 const hasUnread = (run: LoopRun, turn: Turn): boolean => {

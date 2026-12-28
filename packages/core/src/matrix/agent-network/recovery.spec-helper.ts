@@ -56,24 +56,32 @@ export function storeCall(name: string, args: readonly unknown[]): StoreCall {
   };
 }
 
-/** A process of the network with `agents`, all on the main channel. */
-export async function startWith(
-  store: AgentNetworkStore,
-  agents: readonly AnyAgent[],
-  { start, endsOn: last, ...setup }: ProcessOptions = {},
-) {
-  const error = vi.fn<Required<NetworkLogger>['error']>();
-  const warn = vi.fn<Required<NetworkLogger>['warn']>();
-  const network = AgentNetwork.setup(
-    ({ mainChannel, proxy, registerAgent, endsOn }) => {
+/** The agents of a process, all on the main channel, or a network that it makes itself. */
+export type Deployed =
+  | readonly AnyAgent[]
+  | ((options: AgentNetworkSetupOptions) => AgentNetwork<never>);
+
+const networkOf =
+  (agents: readonly AnyAgent[], last: ProcessOptions['endsOn']) =>
+  (options: AgentNetworkSetupOptions): AgentNetwork<never> =>
+    AgentNetwork.setup(({ mainChannel, proxy, registerAgent, endsOn }) => {
       mainChannel.proxy(proxy.sse());
       if (last) endsOn(last);
       for (const agent of agents) {
         registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
       }
-    },
-    { store, name: 'support', logger: { warn, error }, ...setup },
-  );
+    }, options);
+
+/** A process of the network with `agents`. */
+export async function startWith(
+  store: AgentNetworkStore,
+  agents: Deployed,
+  { start, endsOn: last, ...setup }: ProcessOptions = {},
+) {
+  const error = vi.fn<Required<NetworkLogger>['error']>();
+  const warn = vi.fn<Required<NetworkLogger>['warn']>();
+  const setUp = typeof agents === 'function' ? agents : networkOf(agents, last);
+  const network = setUp({ store, name: 'support', logger: { warn, error }, ...setup });
   const app = await network.start(start);
   stopAfterwards(app);
   return { network, app, error, warn };
@@ -83,7 +91,7 @@ export async function startWith(
 export function deployment(store = createInMemoryNetworkStore({ durable: true })) {
   return {
     store,
-    start: async (agents: readonly AnyAgent[], { dieAt, ...options }: ProcessOptions = {}) => {
+    start: async (agents: Deployed, { dieAt, ...options }: ProcessOptions = {}) => {
       const { store: broken, cut, mend } = breakableConnection(store);
       let isDead = false;
       const kill = (): void => {

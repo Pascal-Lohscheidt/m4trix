@@ -37,14 +37,15 @@ export async function runCalls(
     calls.map(async (pending) => ({
       toolCallId: pending.call.toolCallId,
       plan: await planFor(config, ctx, tools, pending),
+      hasBegun: pending.hasBegun === true,
     })),
   );
   run.signal.throwIfAborted();
   await Promise.all(
-    planned.map(async ({ toolCallId, plan }) => {
+    planned.map(async ({ toolCallId, plan, hasBegun }) => {
       if (plan.kind === 'ask') return;
       const toolName = plan.kind === 'run' ? plan.run.tool.schema.name : plan.toolName;
-      if (plan.kind === 'run') run.emit(ToolStarted.make({ toolCallId, toolName }));
+      if (plan.kind === 'run' && !hasBegun) run.emit(ToolStarted.make({ toolCallId, toolName }));
       const result = plan.kind === 'run' ? await runTool(config, ctx, plan.run) : plan.result;
       run.emit(ToolFinished.make({ toolCallId, toolName, ...result }));
     }),

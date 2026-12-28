@@ -14,6 +14,7 @@ import {
   CALL_TOOL_NAME,
   ChatEventName,
   RUN_QUEUED,
+  RUN_RECOVERED,
   RunEndName,
 } from './event-names.js';
 
@@ -296,6 +297,9 @@ function applied(messages: Messages, event: ChatEventLike): Messages {
       return approvalRequested(messages, payload);
     case ChatEventName.approvalDecided:
       return approvalDecided(messages, payload, event.meta);
+    case RUN_RECOVERED:
+      // Another process goes on with the run, and has the model say that anew.
+      return withoutStreamed(messages, (_, { runId }) => runId === event.meta?.runId);
     case RunEndName.completed:
       return withoutStreamed(messages);
     case RunEndName.failed:
@@ -405,7 +409,7 @@ function streamed(
   { messageId, text }: Delta,
   meta: Meta,
 ): Messages {
-  if (text === '' || isShown(messages, messageId)) return messages;
+  if (text === '' || entryWith(messages, messageId)) return messages;
   // The user may have written since it began.
   const begun = messages.find(({ parts }) =>
     parts.some((it) => (it as Part).messageId === messageId),
@@ -426,7 +430,13 @@ function streamed(
 /** A whole answer of the model, in place of what was streamed of it. */
 function answered(messages: Messages, answer: Answer, meta: Meta, isEnd: boolean): Messages {
   const { messageId, message, output, stopped, unread } = answer;
-  if (isShown(messages, messageId)) return messages;
+  const shown = entryWith(messages, messageId);
+  const ending = stopped === undefined ? {} : { stopped };
+  if (shown) {
+    // A step was the answer after all, when what it waited for did not come.
+    if (!isEnd || shown.status !== 'running') return messages;
+    return messages.map((it) => (it === shown ? { ...shown, status: 'done', ...ending } : it));
+  }
   // Nobody can tell whether it was here before, so it must not say anything about the turn.
   if (!isEnd && isSilent(message)) {
     return withoutStreamed(messages, (part) => part.messageId === messageId);
@@ -447,7 +457,7 @@ function answered(messages: Messages, answer: Answer, meta: Meta, isEnd: boolean
     ...spokenIn(reply, meta),
     status: isEnd ? (stopped === 'cancelled' ? 'cancelled' : 'done') : 'running',
     // A step that broke off is followed by another try.
-    ...(isEnd && stopped !== undefined ? { stopped } : {}),
+    ...(isEnd ? ending : {}),
     ...(output === undefined ? {} : { output }),
     parts: [...closed(reply.parts), ...said],
   });
@@ -647,12 +657,12 @@ const isRunning = (part: Part): boolean => part.type === 'tool-call' && part.sta
 
 const isStreaming = (part: Part): boolean => part.type !== 'tool-call' && part.streaming === true;
 
-/** Whether a message of the model is there already, as a whole. */
-const isShown = (messages: Messages, messageId: string): boolean =>
-  messages.some(
-    ({ role, parts }) =>
-      role === 'assistant' &&
-      parts.some((part) => part.messageId === messageId && !isStreaming(part as Part)),
+/** The entry with a message of the model, if that is there already as a whole. */
+const entryWith = (messages: Messages, messageId: string): ChatAssistantMessage | undefined =>
+  messages.find(
+    (message): message is ChatAssistantMessage =>
+      message.role === 'assistant' &&
+      message.parts.some((part) => part.messageId === messageId && !isStreaming(part)),
   );
 
 /**
@@ -717,12 +727,13 @@ const replaceLast = (messages: Messages, message: ChatMessage): Messages => [
 /** Without what is still being written, and without an entry that has nothing else. */
 function withoutStreamed(
   messages: Messages,
-  isMeant: (part: Part) => boolean = () => true,
+  isMeant: (part: Part, message: ChatMessage) => boolean = () => true,
 ): Messages {
-  const isGone = (part: Part): boolean => isStreaming(part) && isMeant(part);
-  if (!messages.some(({ parts }) => parts.some((part) => isGone(part as Part)))) return messages;
+  const left = (message: ChatMessage): Part[] =>
+    (message.parts as Part[]).filter((part) => !isStreaming(part) || !isMeant(part, message));
+  if (messages.every((message) => left(message).length === message.parts.length)) return messages;
   return messages.flatMap((message): ChatMessage[] => {
-    const parts = (message.parts as Part[]).filter((part) => !isGone(part));
+    const parts = left(message);
     if (message.role === 'user' || parts.length === message.parts.length) return [message];
     return parts.length === 0 && message.status === 'running' ? [] : [{ ...message, parts }];
   });

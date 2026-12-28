@@ -19,9 +19,10 @@ import {
   AssistantStep,
   TaskFinished,
   ToolFinished,
+  ToolStarted,
   UserMessage,
 } from '../chat/events.js';
-import { nextStep, type Trigger, turnOf } from './next-step.js';
+import { doneIn, isOver, nextStep, type Trigger, turnOf } from './next-step.js';
 
 const user = (text = 'Hi') => UserMessage.make({ text });
 const step = (messageId: string, ...ids: string[]) =>
@@ -174,9 +175,13 @@ describe('nextStep', () => {
       expect(nextOf(both, 'e5')).toMatchObject({ kind: 'run-calls', calls: [{}, {}] });
     });
 
-    test('is done with an answer that was only a step because of a message that never came', () => {
+    test('has an answer that was only a step because of a message that never came', () => {
       const said = AssistantStep.make({ messageId: 'm1', message: says('Done.') });
-      expect(nextOf(runs([user(), said]), 'e1')).toEqual({ kind: 'nothing' });
+      expect(nextOf(runs([user(), said]), 'e1')).toMatchObject({
+        kind: 'answer',
+        messageId: 'm1',
+        step: { message: says('Done.') },
+      });
       const cutOff = AssistantStep.make({
         messageId: 'm1',
         message: says('Do'),
@@ -297,6 +302,116 @@ describe('nextStep', () => {
     expect(nextOf(runs(wrote), 'e1')).toMatchObject({ problem: 'It wrote text instead.' });
     // The next turn starts from zero.
     expect(nextOf(runs(three, [user('Again')]), 'e10')).toMatchObject({ kind: 'call-model' });
+  });
+});
+
+/** What another process finds in the log, by the table above `nextStep`. */
+describe('when the process is gone', () => {
+  const started = (toolCallId: string) => ToolStarted.make({ toolCallId, toolName: 'refund' });
+  /** What the run `r1` does next about the event `eventId`; `undefined` when that is dealt with. */
+  const goesOn = (history: StoredChatEvent[], eventId = 'e1') => {
+    const trigger = history.find(({ meta }) => meta.eventId === eventId)?.meta as Trigger;
+    const own = history.filter(({ meta }) => meta.runId === trigger.runId);
+    const before = doneIn(own as never, { agent: 'support', trigger });
+    const state = conversationOf(history);
+    if (isOver(state, trigger, before)) return undefined;
+    return nextStep(turnOf(state, trigger), 50, before.begun);
+  };
+  /** What the agent says in the run while it handles the event. */
+  const said = (eventId: string, ...events: Unbound[]) =>
+    saidFor('r1', eventId, ...events).map((event) => ({
+      ...event,
+      meta: { ...event.meta, agent: 'support' },
+    }));
+  const first = inRun('r1', user());
+
+  test('before the model has answered: it is asked', () => {
+    expect(goesOn(historyOf(first))).toEqual({ kind: 'call-model', callsLeft: 50 });
+    const again = [...first, ...said('e1', step('m1', 'a'), started('a'), result('a'))];
+    expect(goesOn(historyOf(again))).toEqual({ kind: 'call-model', callsLeft: 49 });
+  });
+
+  test('before all calls of a step have a result: those run, and it is known which have begun', () => {
+    const history = (...events: Unbound[]) =>
+      historyOf(first, said('e1', step('m1', 'a', 'b', 'c'), ...events));
+    expect(goesOn(history())).toEqual({
+      kind: 'run-calls',
+      calls: [{ call: call('a') }, { call: call('b') }, { call: call('c') }],
+    });
+    expect(goesOn(history(started('a'), started('b'), result('b')))).toEqual({
+      kind: 'run-calls',
+      calls: [{ call: call('a'), hasBegun: true }, { call: call('c') }],
+    });
+    expect(goesOn(history(started('a'), result('a'), result('b'), result('c')))).toEqual({
+      kind: 'call-model',
+      callsLeft: 49,
+    });
+  });
+
+  test('while an approval is open: it is asked for once', () => {
+    const open = said('e1', step('m1', 'a', 'b'), started('b'), result('b'));
+    expect(goesOn(historyOf(first, open))).toMatchObject({ kind: 'run-calls', calls: [{}] });
+    expect(goesOn(historyOf(first, open, said('e1', request('a'))))).toBeUndefined();
+  });
+
+  test('after a decision: the call runs, or the next one is asked for once', () => {
+    const asked = [...first, ...said('e1', step('m1', 'a', 'b'), request('a', 'b'))];
+    const one = historyOf(asked, inRun('r1', decide('a', true)));
+    expect(goesOn(one, 'e4')).toMatchObject({ kind: 'ask', calls: [{ toolCallId: 'b' }] });
+    const more = [...one, ...said('e4', request('b'))];
+    expect(goesOn(historyOf(more), 'e4')).toBeUndefined();
+    const both = historyOf(more, inRun('r1', decide('b', true)), said('e6', started('b')));
+    expect(goesOn(both, 'e6')).toMatchObject({
+      kind: 'run-calls',
+      calls: [
+        { call: { toolCallId: 'a' }, approved: {} },
+        { call: { toolCallId: 'b' }, approved: {}, hasBegun: true },
+      ],
+    });
+  });
+
+  test('after the answer: the event is dealt with, and so are those that it was about, too', () => {
+    const answered = historyOf(first, inRun('r1', user('And?')), said('e1', answer('m1')));
+    expect(goesOn(answered, 'e1')).toBeUndefined();
+    expect(goesOn(answered, 'e2')).toBeUndefined();
+  });
+
+  test('an answer says nothing about what the model had not read, or another agent was asked', () => {
+    const early = AssistantMessage.make({ ...answer('m1').payload, unread: 'e2' });
+    const unread = historyOf(first, inRun('r1', user('And?')), said('e1', early));
+    expect(goesOn(unread, 'e1')).toBeUndefined();
+    expect(goesOn(unread, 'e2')).toMatchObject({ kind: 'call-model' });
+
+    const byOther = saidFor('r1', 'e1', answer('m1'));
+    expect(goesOn(historyOf(first, inRun('r1', user('And?')), byOther), 'e2')).toMatchObject({
+      kind: 'call-model',
+    });
+  });
+
+  test('after the first of two messages was read: the turn goes on with both', () => {
+    const steered = [...first, ...said('e1', step('m1', 'a')), ...inRun('r1', user('And?'))];
+    expect(goesOn(historyOf(steered))).toMatchObject({ kind: 'run-calls' });
+    const read = historyOf(steered, said('e1', result('a')));
+    expect(goesOn(read)).toMatchObject({ kind: 'call-model' });
+  });
+
+  test('after an answer that waited for a message which did not come: it is the answer', () => {
+    const text = AssistantStep.make({ messageId: 'm1', message: says('Done.') });
+    expect(goesOn(historyOf(first, said('e1', text)))).toMatchObject({ kind: 'answer' });
+    const after = historyOf(first, said('e1', text), inRun('r1', user('And?')));
+    expect(goesOn(after)).toMatchObject({ kind: 'call-model' });
+  });
+
+  test('after what came of a task was told: the model speaks about it', () => {
+    const turn = inRun('r0', user(), step('m0', 'a'), begun('a'), answer('m1'));
+    const ended = inRun('r1', { name: 'm4trix:child.ended', payload: {} });
+    const told = historyOf(turn, ended, said('e5', over('a')));
+    const trigger = { eventId: 'e5', runId: 'r1', task: 'a' };
+    const state = conversationOf(told);
+    const before = doneIn(told.slice(4) as never, { agent: 'support', trigger });
+    expect(before.told).toEqual(new Set(['a']));
+    expect(isOver(state, trigger, before)).toBe(false);
+    expect(nextStep(turnOf(state, trigger), 50)).toMatchObject({ kind: 'call-model' });
   });
 });
 

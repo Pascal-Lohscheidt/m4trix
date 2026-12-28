@@ -409,9 +409,19 @@ const defineConversation = <const Name extends string>(
             },
       ),
     )
-    .on(AssistantMessage, (state, { meta, payload: { messageId, unread, ...answer } }) =>
-      withSaid(state, meta, { messageId, unread }, { kind: 'answer', ...answer }),
-    )
+    .on(AssistantMessage, (state, { meta, payload: { messageId, unread, ...answer } }) => {
+      const at = state.segments.findIndex(({ id, data }) => id === messageId && isSaid(data));
+      const step = state.segments[at]?.data;
+      if (step?.kind !== 'step') {
+        return withSaid(state, meta, { messageId, unread }, { kind: 'answer', ...answer });
+      }
+      // The message that it was no answer for did not come: it is one after all.
+      const { runId, contextId, causationId, number } = step;
+      const place = { runId, contextId, ...(causationId === undefined ? {} : { causationId }) };
+      const segments = [...state.segments];
+      segments[at] = { id: messageId, data: { kind: 'answer', ...answer, ...place, number } };
+      return { ...state, segments };
+    })
     .on(RunFailed, (state, { meta }) => cutOffBy(state, meta.runId, 'failed'))
     .on(RunCancelled, (state, { meta }) => cutOffBy(state, meta.runId, 'cancelled'));
 

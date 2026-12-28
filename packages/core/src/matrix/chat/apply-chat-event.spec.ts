@@ -473,6 +473,53 @@ describe('applyChatEvent', () => {
     ]);
   });
 
+  describe('when the process of a run is gone, and another one goes on with it', () => {
+    const recovered = { name: 'm4trix:run.recovered', payload: { attempt: 2 } };
+    const writing = [ReasoningDelta.make({ messageId: 'm2', text: 'Hm' }), delta('m2', 'Fo')];
+
+    test('takes back what the model was writing: it says that anew', () => {
+      expect(partsAfter(...writing, recovered)).toBeUndefined();
+      const turn = [step('m1', says('I look.', call('a'))), finished('a', 1)];
+      const before = partsAfter(...turn);
+      expect(partsAfter(...turn, ...writing, recovered)).toEqual(before);
+      expect(partsAfter(...turn, ...writing, recovered, delta('m3', 'Fi'))).toEqual([
+        ...(before ?? []),
+        { type: 'text', messageId: 'm3', text: 'Fi', streaming: true },
+      ]);
+    });
+
+    test('changes nothing else, also where nothing was written', () => {
+      const turn = historyOf(inRun('r1', user('Hi'), step('m1', says('', call('a')))));
+      const messages = follow(turn);
+      const [event] = inRun('r1', recovered);
+      expect(applyChatEvent(messages, event as StoredChatEvent)).toBe(messages);
+      expect(applyChatEvent([], event as StoredChatEvent)).toEqual([]);
+      // Another run writes on.
+      const [other] = inRun('r2', recovered);
+      const all = follow(historyOf(inRun('r1', user('Hi'), ...writing)));
+      expect(applyChatEvent(all, other as StoredChatEvent)).toBe(all);
+    });
+
+    test('takes it back from a sub-agent, too', () => {
+      const events = historyOf(
+        inRun('r1', user('Hi'), step('m1', says('', call('a')))),
+        inChild('c1', 'r1/a', user('Look'), delta('n1', 'It is')),
+      );
+      const [shown] = Object.values(callsIn(follow(events)));
+      expect(shown?.messages).toHaveLength(2);
+      const after = follow(inChild('c1', 'r1/a', recovered), follow(events));
+      expect(callsIn(after).a?.messages).toEqual(shown?.messages?.slice(0, 1));
+    });
+
+    test('is over with a step that was the answer after all', () => {
+      const [, reply] = shows([user('Hi'), step('m1', says('Four.')), answer('m1', 'Four.')]);
+      expect(reply).toMatchObject({ status: 'done', parts: [{ messageId: 'm1', text: 'Four.' }] });
+      const history = historyOf(inRun('r1', user('Hi'), answer('m1', 'Four.')));
+      const messages = follow(history);
+      expect(follow(history.slice(1), messages)).toBe(messages);
+    });
+  });
+
   test('takes back what a model began before it started over', () => {
     const restart = [delta('m1', 'Fi'), MessageDiscarded.make({ messageId: 'm1' })];
 

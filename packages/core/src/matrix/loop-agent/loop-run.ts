@@ -32,7 +32,9 @@ export type LoopRun = {
   readonly conversation: (() => Promise<ConversationState>) & {
     readonly compact: SegmentedFoldCompact<ConversationEntry, string>;
   };
-  readonly history: Pick<EventHistory, 'context'>;
+  readonly history: Pick<EventHistory, 'context' | 'run'>;
+  /** From 2 on, a process that is gone has been at the same event before. */
+  readonly attempt: number;
   readonly tools: Pick<AgentToolCollection, 'with'>;
   readonly layers: unknown;
   readonly principal: Principal | undefined;

@@ -117,6 +117,34 @@ describe('Conversation', () => {
     ]);
   });
 
+  test('has a step that was the answer after all as the answer, in its place', () => {
+    const first = [user('Hi'), step('m1', 'a'), result('a', 1)];
+    const said = AssistantStep.make({
+      messageId: 'm2',
+      message: says('Four.'),
+      tokens: 12,
+      unread: 'gone',
+    });
+    const whole = { messageId: 'm2', text: 'Four.', message: says('Four.'), tokens: 12 };
+    const { segments } = conversationOf(
+      historyOf(inRun('r1', ...first), saidFor('r1', 'e1', said, AssistantMessage.make(whole))),
+    );
+    expect(segments).toHaveLength(3);
+    expect(segments[2]).toEqual({
+      id: 'm2',
+      data: {
+        kind: 'answer',
+        runId: 'r1',
+        contextId: 'chat',
+        causationId: 'e1',
+        number: 2,
+        message: says('Four.'),
+        text: 'Four.',
+        tokens: 12,
+      },
+    });
+  });
+
   describe('counts the calls of the model since the user wrote', () => {
     test('also when a decision continues in another run', () => {
       const conversation = conversationOf(
