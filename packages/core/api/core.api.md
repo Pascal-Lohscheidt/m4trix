@@ -38,24 +38,8 @@ export class Agent<TParams = unknown, TTriggerEvent = never, TEmitEvent = never,
     // (undocumented)
     getTools(): ReadonlyArray<TTools>;
     getTransientEvents(): readonly string[];
-    // (undocumented)
-    invoke(options?: {
-        triggerEvent?: TTriggerEvent;
-        emit?: (event: TEmitEvent) => void;
-        ask?: AskHandler<TEmitEvent>;
-        run?: RunHandler<TEmitEvent>;
-        start?: StartHandler<TEmitEvent>;
-        layers?: LayersFromDeps<TDeps>;
-        history?: EventHistory;
-        foldReader?: FoldReader;
-        principal?: Principal;
-        tracing?: RunTraceScope;
-        signal?: AbortSignal;
-        complete?: () => void;
-        fail?: (error: unknown) => void;
-        reportUsage?: UsageReporter;
-    }): Promise<void>;
-    static of(name: string): AgentBuilder;
+    invoke(options?: AgentInvokeOptions<TTriggerEvent, TEmitEvent, TDeps>): Promise<void>;
+    static of(name: string): AgentBuilder<unknown, never>;
 }
 
 // @public
@@ -74,7 +58,7 @@ export type AgentBinding = {
 };
 
 // @public
-export class AgentBuilder<TParams = unknown, TListensTo extends EventDef$2 = never, TEmits extends EventDef$2 = never, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
+export class AgentBuilder<TParams, TListensTo extends EventDef$2, TEmits extends EventDef$2 = never, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
     concurrency(limit: number): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
     dependsOn<const L extends LayerArgs>(...layers: L): AgentBuilder<TParams, TListensTo, TEmits, TDeps | LayersIn<L>, TTools, TFolds>;
     emits<E extends EventDef$2>(events: Array<E>, options?: EmitsOptions): AgentBuilder<TParams, TListensTo, TEmits | E, TDeps, TTools, TFolds>;
@@ -85,16 +69,17 @@ export class AgentBuilder<TParams = unknown, TListensTo extends EventDef$2 = nev
     getFolds(): ReadonlyArray<TFolds>;
     getListensTo(): ReadonlyArray<TListensTo>;
     // (undocumented)
-    getLogic(): AgentLogic<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds> | undefined;
+    getLogic(): AgentLogic<TParams, TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds> | undefined;
     // (undocumented)
     getTools(): ReadonlyArray<TTools>;
+    invoke(this: WithoutParams<TParams, this>, options?: AgentInvokeOptions<TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps>): Promise<void>;
     listensTo<E extends EventDef$2>(events: Array<E>): AgentBuilder<TParams, TListensTo | E, TEmits, TDeps, TTools, TFolds>;
-    logic(fn: AgentLogic<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
+    logic(fn: AgentLogic<TParams, TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
     // @internal
-    static named(name: string, where?: string): AgentBuilder;
+    static named(name: string, where?: string): AgentBuilder<unknown, never>;
     parallel(limit: number): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
     params<TSchema extends BaseSchemaDefinition>(params: TSchema): AgentBuilder<TSchema['Type'], TListensTo, TEmits, TDeps, TTools, TFolds>;
-    produce(...input: ProduceArgs<TParams>): Agent<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>;
+    produce(...input: ProduceArgs<TParams>): Agent<TParams, TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>;
     tools<const T extends ToolArgs>(...tools: T): AgentBuilder<TParams, TListensTo, TEmits, TDeps | ToolDeps<ToolsIn<T>>, TTools | ToolsIn<T>, TFolds>;
 }
 
@@ -228,7 +213,7 @@ export type AgentNetworkSetupContext = {
     mainChannel: ConfiguredChannel;
     createChannel: (name: string) => ConfiguredChannel;
     proxy: typeof Proxy_2;
-    registerAgent: <TAgent extends RegistrableAgent>(agent: TAgent & ParamsProvided<TAgent>) => AgentBinding;
+    registerAgent: <TAgent extends AgentOrBuilder>(agent: TAgent & ParamsProvided<TAgent>) => AgentBinding;
     endsOn: <E extends EventDef$5>(event: E, when?: (envelope: EventEnvelope<E>) => boolean) => void;
 };
 
@@ -286,11 +271,11 @@ export type AgentRunControls = {
 export class AgentToolCollection<TTools extends AnyToolDefinition = never, TAgentDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TAgentEmit = never> {
     // @internal
     constructor(definitions: ReadonlyArray<TTools>, layers: LayersFromDeps<TAgentDeps>, emit: ToolEmitFn<TAgentEmit>, ask?: RawAsk, runControls?: ToolRunControls);
+    get<T extends AnyToolDefinition>(definition: T & ToolOfAgent<T, TTools>): CallableTool<S.Schema.Type<T['schema']['input']>, S.Schema.Type<T['schema']['output']>>;
     toAiSdk<TSchema>(helpers: AiSdkHelpers<TSchema>): Record<string, AiSdkTool<TSchema>>;
     toAnthropic(): Array<AnthropicTool>;
     toJsonSchemas(): ReadonlyArray<ToolJsonSchema>;
     toOpenAI(): Array<OpenAIFunctionTool>;
-    // (undocumented)
     toTools(): ReadonlyArray<BoundTool>;
     // (undocumented)
     toToolSchemas(): ReadonlyArray<TTools['schema']>;
@@ -540,6 +525,12 @@ export type BoundTool<TInput = unknown, TOutput = unknown> = {
     needsApproval(input: unknown, options?: ToolExecuteOptions): Promise<boolean>;
     execute(input: unknown, options?: ToolExecuteOptions): Promise<TOutput>;
     executeForModel(input: unknown, options?: ToolExecuteOptions): Promise<ToolModelResult<TOutput>>;
+};
+
+// @public
+export type CallableTool<TInput = unknown, TOutput = unknown> = {
+    execute(...args: ToolCallArgs<TInput>): Promise<TOutput>;
+    needsApproval(...args: ToolCallArgs<TInput>): Promise<boolean>;
 };
 
 // @public
@@ -1064,7 +1055,7 @@ export class EventAggregator<TListensTo extends EventDef = never, TEmits extends
     emitWhen(fn: (ctx: AggregatorContext<TListensTo, TEmits, TDeps, TTools, TFolds>) => boolean | Promise<boolean>): EventAggregator<TListensTo, TEmits, TFolds, TDeps, TTools>;
     folds<const Folds extends ReadonlyArray<AnyContextFold>>(folds: Folds & UniqueFolds<Folds, TFolds['name']>): EventAggregator<TListensTo, TEmits, TFolds | Folds[number], TDeps, TTools>;
     listensTo<E extends EventDef>(events: Array<E>): EventAggregator<TListensTo | E, TEmits, TFolds, TDeps, TTools>;
-    mapToEmit(fn: (ctx: AggregatorContext<TListensTo, TEmits, TDeps, TTools, TFolds>) => void | Promise<void>): Agent<unknown, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>;
+    mapToEmit(fn: (ctx: AggregatorContext<TListensTo, TEmits, TDeps, TTools, TFolds>) => void | Promise<void>): Agent<unknown, TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>;
     static of(name: string): EventAggregator;
     tools<const T extends ToolArgs>(...tools: T): EventAggregator<TListensTo, TEmits, TFolds, TDeps | ToolDeps<ToolsIn<T>>, TTools | ToolsIn<T>>;
 }
@@ -1079,7 +1070,12 @@ export type EventEnvelope<E extends EventDef$2> = E extends AgentNetworkEventDef
 // @public
 export type EventHistory = {
     run(): Promise<readonly StoredEvent[]>;
+    context<E extends EventDef$8>(options: ReadEventsOptions<E>): Promise<EventPage<StoredEventOf<E>>>;
     context(options?: ReadContextOptions): Promise<EventPage>;
+    latest<E extends EventDef$8>(events: E | ReadonlyArray<E>): Promise<{
+        readonly event: StoredEventOf<E>;
+        readonly cursor: string;
+    } | undefined>;
     latest(names: readonly string[]): Promise<{
         readonly event: StoredEvent;
         readonly cursor: string;
@@ -1104,8 +1100,8 @@ export const EventMetaSchema: S.Struct<{
 }>;
 
 // @public
-export type EventPage = {
-    readonly events: readonly StoredEvent[];
+export type EventPage<TEvent = StoredEvent> = {
+    readonly events: readonly TEvent[];
     readonly cursor?: string;
     readonly head?: string;
     readonly reset?: true;
@@ -2030,7 +2026,7 @@ export type Principal = {
 };
 
 // @public
-export const principalNamespace: (principalId: string | undefined) => string;
+export const principalNamespace: (principalId?: string) => string;
 
 // @public
 export type ProviderData = {
@@ -2126,7 +2122,7 @@ export function registerSSEStream<TDeps extends DependencyLayerDef<string, unkno
 
 // @public
 export type RegistrableAgent = AnyAgent | {
-    produce(...args: never): AnyAgent;
+    produce(): AnyAgent;
 };
 
 // @public
@@ -2694,9 +2690,15 @@ export type StateViewOptions<State> = {
 };
 
 // @public
-export type StoredEvent = EnvelopeLike & {
+export type StoredEvent<Name extends string = string, Payload = unknown> = {
+    name: Name;
+    meta: EventMeta;
+    payload: Payload;
     readonly channels?: ReadonlyArray<string>;
 };
+
+// @public
+export type StoredEventOf<E extends EventDef$8> = E extends AgentNetworkEventDef<infer Name, infer Payload> ? StoredEvent<Name, JsonOf<Payload['Encoded']>> : never;
 
 // @public
 export type StreamFactory = {
@@ -2721,20 +2723,16 @@ export function toAnthropicTools(tools: ReadonlyArray<HasJsonSchema>): Array<Ant
 
 // @public (undocumented)
 export class Tool<TInput = unknown, TOutput = unknown, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TEmits extends EventDef$3 = never> {
-    // (undocumented)
-    define(fn: ToolExecuteFn<TInput, TOutput, LayersFromDeps<TDeps>, TEmits>): ToolDefinition<TInput, TOutput, TDeps, TEmits>;
+    define<TReturned = TOutput>(fn: ToolExecuteFn<TInput, OutputOf<TOutput, TReturned>, LayersFromDeps<TDeps>, TEmits>): ToolDefinition<TInput, OutputOf<TOutput, TReturned>, TDeps, TEmits>;
     dependsOn<const L extends LayerArgs>(...layers: L): Tool<TInput, TOutput, TDeps | LayersIn<L>, TEmits>;
     emits<E extends EventDef$3>(events: Array<E>, options?: EmitsOptions): Tool<TInput, TOutput, TDeps, TEmits | E>;
     static fromJsonSchema<TOutput>(options: JsonSchemaToolOptions<TOutput>): ToolDefinition<Record<string, unknown>, TOutput>;
-    // (undocumented)
     input<ISchema extends S.Constraint>(schema: ISchema): Tool<S.Schema.Type<ISchema>, TOutput, TDeps, TEmits>;
     needsApproval(rule?: (input: TInput, ctx: ToolApprovalContext<LayersFromDeps<TDeps>>) => boolean | Promise<boolean>): Tool<TInput, TOutput, TDeps, TEmits>;
-    // (undocumented)
     static of(options: {
         name: string;
         description: string;
-    }): Tool<unknown, unknown, never, never>;
-    // (undocumented)
+    }): Tool<typeof NoInput.Type, unknown, never, never>;
     output<OSchema extends S.Constraint>(schema: OSchema): Tool<TInput, S.Schema.Type<OSchema>, TDeps, TEmits>;
     retry(options: ToolRetryOptions): Tool<TInput, TOutput, TDeps, TEmits>;
     timeout(duration: Duration.Input): Tool<TInput, TOutput, TDeps, TEmits>;
@@ -2840,20 +2838,14 @@ export const ToolFinished: AgentNetworkEventDef<"chat.tool-finished", S.Struct<{
 
 // @public
 export class ToolInputError extends Error {
-    constructor(toolName: string, issues: ReadonlyArray<ToolIssue>);
+    constructor(toolName: string, issues: ReadonlyArray<ValidationIssue>);
     // (undocumented)
-    readonly issues: ReadonlyArray<ToolIssue>;
+    readonly issues: ReadonlyArray<ValidationIssue>;
     // (undocumented)
     readonly _tag: "ToolInputError";
     // (undocumented)
     readonly toolName: string;
 }
-
-// @public
-export type ToolIssue = {
-    readonly path: string;
-    readonly message: string;
-};
 
 // @public
 export type ToolJsonSchema = {
@@ -2866,7 +2858,7 @@ export type ToolJsonSchema = {
 export type ToolModelError = {
     readonly kind: ToolModelErrorKind;
     readonly message: string;
-    readonly issues?: ReadonlyArray<ToolIssue>;
+    readonly issues?: ReadonlyArray<ValidationIssue>;
 };
 
 // @public
@@ -2883,9 +2875,9 @@ export type ToolModelResult<TOutput> = {
 
 // @public
 export class ToolOutputError extends Error {
-    constructor(toolName: string, issues: ReadonlyArray<ToolIssue>);
+    constructor(toolName: string, issues: ReadonlyArray<ValidationIssue>);
     // (undocumented)
-    readonly issues: ReadonlyArray<ToolIssue>;
+    readonly issues: ReadonlyArray<ValidationIssue>;
     // (undocumented)
     readonly _tag: "ToolOutputError";
     // (undocumented)
@@ -3055,7 +3047,10 @@ export const UserMessage: AgentNetworkEventDef<"chat.user-message", S.Struct<{
 }>>;
 
 // @public
-export type ValidationIssue = ToolIssue;
+export type ValidationIssue = {
+    readonly path: string;
+    readonly message: string;
+};
 
 // @public
 export type ValidFoldName<Name extends string> = IsFoldName<Name> extends true ? unknown : InvalidFoldName<Name>;
