@@ -8,6 +8,7 @@ import { Tool } from '../tool.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
 import { AgentNetworkEvent, type EventMeta } from './agent-network-event.js';
 import type { Envelope, EventPlane } from './event-plane.js';
+import { trackRun } from './plane-internals.js';
 import {
   DEFAULT_RUN_MAX_DEPTH,
   DEFAULT_RUN_MAX_EVENTS,
@@ -78,8 +79,7 @@ describe('event meta', () => {
       Effect.gen(function* () {
         const { plane } = yield* network.startScoped();
         yield* plane.publish(main, start.makeBound(meta('run-1'), {}));
-        yield* plane.awaitRunEnd('run-1');
-        yield* Effect.sleep('10 millis');
+        yield* trackRun(plane, meta('run-1')).awaitConcluded;
         return yield* Effect.promise(() =>
           plane.history({ runId: 'run-1', contextId: 'ctx' }).run(),
         );
@@ -192,7 +192,8 @@ function runToEnd(plane: EventPlane, runId: string) {
   return Effect.gen(function* () {
     yield* plane.publish(main, start.makeBound(meta(runId), {}));
     const outcome = yield* plane.awaitRunEnd(runId);
-    yield* Effect.sleep('10 millis');
+    // Its run-end event is stored by then.
+    yield* trackRun(plane, meta(runId)).awaitConcluded;
     const events = yield* Effect.promise(() => plane.history({ runId, contextId: 'ctx' }).run());
     return { outcome, events };
   });

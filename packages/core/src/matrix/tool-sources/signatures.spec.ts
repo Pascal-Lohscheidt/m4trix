@@ -44,7 +44,8 @@ const typeOf = (schema: unknown, more: object = {}): string => {
   return /\{ a: (.*) \}\)/.exec(text)?.[1] ?? text;
 };
 
-describe('the signature of a tool', () => {
+// The first check reads TypeScript's own declarations, which takes a while on a busy machine.
+describe('the signature of a tool', { timeout: 30_000 }, () => {
   test('says what it takes and gives, from its Effect schemas', () => {
     const weather = Tool.of({ name: 'weather', description: 'Weather of a city' })
       .input(

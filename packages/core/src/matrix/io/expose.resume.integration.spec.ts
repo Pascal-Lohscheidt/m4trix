@@ -321,7 +321,7 @@ describe('SSE resume (Last-Event-ID)', () => {
         registerSSEStream({ triggerEvents: [start], reconnectWindow: '5 seconds' }),
       );
       const controller = new AbortController();
-      const first = reader((seen) => seen.filter((s) => s.name === 'progress').length === 2);
+      const first = reader((seen) => seen.length === 4);
       const firstRun = api.createStream(
         { request: post(controller.signal), contextId: 'c', runId: 'r' },
         async (stream) => {
@@ -329,12 +329,12 @@ describe('SSE resume (Last-Event-ID)', () => {
           controller.abort(); // the client goes away
         },
       );
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.waitFor(() => expect(controller.signal.aborted).toBe(true));
       const lastSeen = first.seen.find((s) => s.name === 'progress')?.id ?? '';
 
       const second = reader();
       const resumed = api.createStream(resumeRequest(lastSeen), second.consume);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.waitFor(() => expect(second.seen).toHaveLength(1));
       release.open();
 
       expect((await resumed).map((s) => s.name)).toEqual([
@@ -367,7 +367,7 @@ describe('SSE resume (Last-Event-ID)', () => {
               }),
             );
             const controller = new AbortController();
-            const first = reader((seen) => seen.length >= 1);
+            const first = reader((seen) => seen.length === 4);
             const firstRun = api.createStream(
               { request: post(controller.signal), contextId: 'c', runId: 'shared-run' },
               async (stream) => {
@@ -375,13 +375,16 @@ describe('SSE resume (Last-Event-ID)', () => {
                 controller.abort();
               },
             );
-            yield* Effect.sleep('30 millis');
+            yield* Effect.promise(() =>
+              vi.waitFor(() => expect(controller.signal.aborted).toBe(true)),
+            );
 
+            const second = reader();
             const resumed = api.createStream(
               resumeRequest(first.seen[0]?.id ?? ''),
-              reader().consume,
+              second.consume,
             );
-            yield* Effect.sleep('30 millis');
+            yield* Effect.promise(() => vi.waitFor(() => expect(second.seen).toHaveLength(1)));
             release.open();
             const names = (yield* Effect.promise(() => resumed)).map((s) => s.name);
             yield* Effect.promise(() => firstRun);
@@ -440,7 +443,7 @@ describe('SSE resume (Last-Event-ID)', () => {
       const { network, release, counts } = resumeNetwork();
       const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
       const controller = new AbortController();
-      const first = reader((seen) => seen.filter((s) => s.name === 'progress').length === 2);
+      const first = reader((seen) => seen.length === 4);
       const firstRun = api.createStream(
         { request: post(controller.signal), contextId: 'c', runId: 'r' },
         async (stream) => {
@@ -448,11 +451,12 @@ describe('SSE resume (Last-Event-ID)', () => {
           controller.abort();
         },
       );
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.waitFor(() => expect(controller.signal.aborted).toBe(true));
       const lastSeen = first.seen.find((s) => s.name === 'progress')?.id ?? '';
 
-      const resumed = api.createStream(resumeRequest(lastSeen), reader().consume);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      const second = reader();
+      const resumed = api.createStream(resumeRequest(lastSeen), second.consume);
+      await vi.waitFor(() => expect(second.seen).toHaveLength(1));
       release.open();
 
       expect((await resumed).map((s) => s.name)).toEqual([
@@ -685,7 +689,7 @@ describe('SSE resume (Last-Event-ID)', () => {
     test('a live run of another principal is not found either', async () => {
       const { network, release } = resumeNetwork();
       const api = network.expose(registerSSEStream({ triggerEvents: [start], auth: headerAuth }));
-      const r = reader((seen) => seen.length >= 1);
+      const r = reader();
       const running = api.createStream(
         {
           request: new Request('http://test/api', {
@@ -696,15 +700,9 @@ describe('SSE resume (Last-Event-ID)', () => {
           contextId: 'c',
           runId: 'r',
         },
-        async (stream) => {
-          await r.consume(stream);
-          release.open();
-          for await (const _ of stream) {
-            // drain to the end
-          }
-        },
+        r.consume,
       );
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await vi.waitFor(() => expect(r.seen).toHaveLength(4));
 
       const asBob = await api
         .createStream(
@@ -716,6 +714,7 @@ describe('SSE resume (Last-Event-ID)', () => {
           reader().consume,
         )
         .catch((e: unknown) => e);
+      release.open();
       await running;
 
       expect(asBob).toBeInstanceOf(ExposeRunNotFoundError);

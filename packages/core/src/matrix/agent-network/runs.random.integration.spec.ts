@@ -267,14 +267,20 @@ describe('random runs', () => {
     const api = app.expose(registerSSEStream({ triggerEvents: [Asked], reconnectWindow: 0 }));
     const fates: Fate[] = [];
     const drain = random.oneOf([0, 5, 30]);
+    let begun = 0;
+    let halfway = (): void => {};
+    const middle = new Promise<void>((resolve) => {
+      halfway = resolve;
+    });
 
     const runs = Array.from({ length: RUNS }, async (_, i) => {
       await sleep(random.upTo(50));
+      if (++begun === RUNS / 2) halfway();
       const each = randomFrom(seed * 1_000 + i);
       const runId = `run-${i}`;
       return i % 3 === 0 ? request(each, api, runId, fates) : own(each, app, runId, fates);
     });
-    await sleep(30);
+    await middle;
     const stopping = app.stop({ drain });
     await sleep(random.upTo(10));
     await Promise.all([app.stop({ drain }), stopping]);

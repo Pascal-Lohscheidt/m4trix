@@ -3,8 +3,8 @@ import { describe, expect, test, vitest } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
 import { AgentNetworkEvent, type EventMeta } from './agent-network-event.js';
-import { ChannelName } from './channel.js';
-import { createEventPlane, type Envelope, startAgents } from './event-plane.js';
+import { ChannelName, type ConfiguredChannel } from './channel.js';
+import { createEventPlane, type Envelope, type EventPlane, startAgents } from './event-plane.js';
 import type { EventHistory } from './history.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
@@ -139,6 +139,20 @@ describe('EventPlane', () => {
   });
 
   describe('publishAndAwait', () => {
+    /** Asks with `request` in a fiber of its own, and goes on once the request is published. */
+    const askWith = (
+      plane: EventPlane,
+      channel: ConfiguredChannel,
+      request: Envelope,
+      match: (reply: Envelope) => boolean,
+    ) =>
+      Effect.gen(function* () {
+        const published = yield* plane.subscribe(channel.name);
+        const waiter = yield* Effect.forkChild(plane.publishAndAwait([channel], request, match));
+        yield* Queue.take(published);
+        return waiter;
+      });
+
     test('resolves when a later event matches the predicate', async () => {
       const network = AgentNetwork.setup(({ createChannel }) => {
         createChannel('client');
@@ -148,19 +162,17 @@ describe('EventPlane', () => {
         const plane = yield* createEventPlane({ network });
         const clientCh = requireChannel(network, 'client');
 
-        const waiter = yield* Effect.forkChild(
-          plane.publishAndAwait(
-            [clientCh],
-            {
-              name: 'request',
-              meta: { ...meta, correlationId: 'corr-1' },
-              payload: { id: 1 },
-            },
-            (reply) => reply.name === 'response' && reply.meta.correlationId === 'corr-1',
-          ),
+        const waiter = yield* askWith(
+          plane,
+          clientCh,
+          {
+            name: 'request',
+            meta: { ...meta, correlationId: 'corr-1' },
+            payload: { id: 1 },
+          },
+          (reply) => reply.name === 'response' && reply.meta.correlationId === 'corr-1',
         );
 
-        yield* Effect.sleep('1 millis');
         yield* plane.publish(clientCh.name, {
           name: 'response',
           meta: { ...meta, correlationId: 'corr-1' },
@@ -188,19 +200,17 @@ describe('EventPlane', () => {
         const plane = yield* createEventPlane({ network });
         const clientCh = requireChannel(network, 'client');
 
-        const waiter = yield* Effect.forkChild(
-          plane.publishAndAwait(
-            [clientCh],
-            {
-              name: 'request',
-              meta: { ...meta, correlationId: 'corr-2' },
-              payload: {},
-            },
-            (reply) => reply.name === 'response' && reply.meta.correlationId === 'corr-2',
-          ),
+        const waiter = yield* askWith(
+          plane,
+          clientCh,
+          {
+            name: 'request',
+            meta: { ...meta, correlationId: 'corr-2' },
+            payload: {},
+          },
+          (reply) => reply.name === 'response' && reply.meta.correlationId === 'corr-2',
         );
 
-        yield* Effect.sleep('1 millis');
         yield* plane.publish(clientCh.name, {
           name: 'response',
           meta: { ...meta, correlationId: 'other-corr' },
@@ -234,19 +244,17 @@ describe('EventPlane', () => {
         const plane = yield* createEventPlane({ network });
         const clientCh = requireChannel(network, 'client');
 
-        const waiter = yield* Effect.forkChild(
-          plane.publishAndAwait(
-            [clientCh],
-            {
-              name: 'request',
-              meta,
-              payload: {},
-            },
-            matchSpy,
-          ),
+        const waiter = yield* askWith(
+          plane,
+          clientCh,
+          {
+            name: 'request',
+            meta,
+            payload: {},
+          },
+          matchSpy,
         );
 
-        yield* Effect.sleep('1 millis');
         yield* plane.publish(clientCh.name, {
           name: 'response',
           meta,
@@ -316,30 +324,27 @@ describe('EventPlane', () => {
         const plane = yield* createEventPlane({ network });
         const clientCh = requireChannel(network, 'client');
 
-        const waiterA = yield* Effect.forkChild(
-          plane.publishAndAwait(
-            [clientCh],
-            {
-              name: 'request',
-              meta: { ...meta, correlationId: 'corr-a' },
-              payload: {},
-            },
-            (reply) => reply.name === 'response' && reply.meta.correlationId === 'corr-a',
-          ),
+        const waiterA = yield* askWith(
+          plane,
+          clientCh,
+          {
+            name: 'request',
+            meta: { ...meta, correlationId: 'corr-a' },
+            payload: {},
+          },
+          (reply) => reply.name === 'response' && reply.meta.correlationId === 'corr-a',
         );
-        const waiterB = yield* Effect.forkChild(
-          plane.publishAndAwait(
-            [clientCh],
-            {
-              name: 'request',
-              meta: { ...meta, correlationId: 'corr-b' },
-              payload: {},
-            },
-            (reply) => reply.name === 'response' && reply.meta.correlationId === 'corr-b',
-          ),
+        const waiterB = yield* askWith(
+          plane,
+          clientCh,
+          {
+            name: 'request',
+            meta: { ...meta, correlationId: 'corr-b' },
+            payload: {},
+          },
+          (reply) => reply.name === 'response' && reply.meta.correlationId === 'corr-b',
         );
 
-        yield* Effect.sleep('1 millis');
         yield* plane.publish(clientCh.name, {
           name: 'response',
           meta: { ...meta, correlationId: 'corr-b' },

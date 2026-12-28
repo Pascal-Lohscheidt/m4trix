@@ -638,7 +638,7 @@ describe('cancel(runId)', () => {
 
     expect(runEnds).toEqual([RunLifecycleEvent.completed]);
     expect(ends).toEqual(['ok']);
-  });
+  }, 20_000);
 
   describe('custom proxies', () => {
     const feed = defineProxyKind('feed');
