@@ -168,11 +168,11 @@ chat                      38,400 tokens, $0.04
 | A child run goes over its budget | The child run fails, and `run` rejects with a `RunEndedError`. This run can [go on](#go-on-without-the-result) |
 | A part fails, or the run ends, before anybody awaits the join | Node.js ends the whole process, because of an unhandled rejection. [Await it where you make it](#a-join-that-is-awaited-later) |
 | This run is cancelled, fails or goes over its budget | Its child runs end first, with `m4trix:run.cancelled` and the reason `parent-ended`. `signal` aborts in all of their agents |
-| Agents begin runs in a circle | At `maxDepth`, 100 unless you set it, the innermost run fails, and with it every run above whose agent does not catch that. The error of the outermost has the kind `agent-error`. Follow `cause` to the last one: it is the `RunLimitExceededError` |
+| Agents begin runs in a circle | At `maxDepth`, 100 unless you set it, the innermost run fails, and with it every run above whose agent does not catch that. The message of the outermost `RunEndedError` names the limit, and the last `cause` is the `RunLimitExceededError` |
 | An agent returns without waiting for `run` | The child run is cancelled at once. For work that goes on, use `start` |
 | The run completes while a run begun with `start` is going on | That one is cancelled, with the reason `parent-ended`. In a chat this happens at the end of the turn |
-| An agent with `.concurrency(1)` waits for `handle.outcome()` of a run that needs the same agent | Nothing goes on until `maxDuration`. Wait with `run` instead: the agent gives up its place meanwhile |
-| An agent with `.concurrency(1)` asks another one, and that one runs an event that the first one handles | The first agent waits for itself, until `maxDuration`. Use `run` instead of `ask` in it, or a higher number |
+| An agent with `.concurrency(1)` waits for `handle.outcome()` of a run that needs the same agent | A warning after ten seconds. Nothing goes on until `maxDuration`. Wait with `run` instead: the agent gives up its place meanwhile |
+| An agent with `.concurrency(1)` asks another one, and that one runs an event that the first one handles | The same warning: the first agent waits for itself, until `maxDuration`. Use `run` instead of `ask` in it, or a higher number |
 
 ### A join that is awaited later
 
