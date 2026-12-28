@@ -112,6 +112,15 @@ export function handleEntry(
     await Promise.all([...unstored]);
     if (lostEmit) throw new AgentAbortedError(run.outcome?.status ?? 'cancelled');
   };
+  /**
+   * The signal of an invocation that is over still aborts at the end of the run, for what its agent
+   * did not wait for (the slower one of a race). Not after a transient event: a run may have any
+   * number of those.
+   */
+  const leaveBehind = (controller: AbortController): void => {
+    if (run.outcome) controller.abort();
+    else if (!entry.transient) run.leftBehind.add(controller);
+  };
   /** Nothing an agent emits after the end of its run is published. It should know when it had time. */
   const reportLateEmit = (name: string, { payload }: RunOutcome): void => {
     if (!('reason' in payload) || payload.reason !== 'settled') return;
@@ -281,8 +290,11 @@ export function handleEntry(
           enqueue(plane.endRun(meta, agentFailureOutcome(agentId, error)).pipe(Effect.asVoid)),
       });
     let openCalls: OpenCalls | undefined;
+    const controller = new AbortController();
     const invoke = Effect.tryPromise({
-      try: (signal) => {
+      try: (interrupted) => {
+        const { signal } = controller;
+        interrupted.addEventListener('abort', () => controller.abort(), { once: true });
         if (place) signal.addEventListener('abort', place.stop, { once: true });
         const scope = createCallScope(signal);
         openCalls = createOpenCalls(run, signal);
@@ -324,6 +336,7 @@ export function handleEntry(
       ),
     );
 
+    if (result._tag !== 'aborted') leaveBehind(controller);
     yield* recordInvocation(
       result._tag === 'returned'
         ? 'ok'

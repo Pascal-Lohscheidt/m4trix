@@ -56,9 +56,7 @@ describe('a run that failed because of one begun in it', () => {
     let error = failedFor(new Error('library closed'));
     for (let level = 0; level < levels; level++) error = failedFor(error);
 
-    expect(error.message).toBe(
-      `Run ended without "done": ${how}agent "writer": library closed`,
-    );
+    expect(error.message).toBe(`Run ended without "done": ${how}agent "writer": library closed`);
   });
 
   test('also when its agent waited with an ask for the one that began the other run', () => {

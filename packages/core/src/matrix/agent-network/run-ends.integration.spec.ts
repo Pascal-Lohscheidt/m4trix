@@ -386,6 +386,41 @@ describe('a run that nobody ends', () => {
     ]);
   });
 
+  test.each([
+    ['returned', async () => {}],
+    [
+      'failed',
+      async () => {
+        throw new Error('on purpose');
+      },
+    ],
+  ])('tells the signal of an agent whose logic has %s before, then and not earlier', async (_how, end) => {
+    const signals: AbortSignal[] = [];
+    const [atWork, isTold] = [gate(), vi.fn()];
+    const app = await start(
+      [
+        Agent.of('racer')
+          .listensTo([Go])
+          .logic(async ({ signal }) => {
+            signals.push(signal);
+            signal.addEventListener('abort', isTold);
+            await end();
+          }),
+        goer(atWork.wait),
+      ],
+      { onAgentError: 'continue' },
+    );
+    const run = await app.start(Go.make({}), ids);
+    await atWork.isReached;
+    await aWhile();
+    expect(signals.map(({ aborted }) => aborted)).toEqual([false]);
+
+    atWork.open();
+    expect(await run.outcome()).toEqual(settled);
+    expect(signals.map(({ aborted }) => aborted)).toEqual([true]);
+    expect(isTold).toHaveBeenCalledOnce();
+  });
+
   test('tells its stream and `run.events()` so', async () => {
     const app = await start([quick]);
     const events: unknown[] = [];

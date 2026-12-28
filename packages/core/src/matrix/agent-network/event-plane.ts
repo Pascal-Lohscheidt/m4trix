@@ -923,13 +923,15 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           );
         const endChild = (child: RunMeta) =>
           startEnding(child, { status: 'cancelled', payload: { reason: 'parent-ended' } });
-        return Effect.flatMap(endChildren(run, endChild), (childrenSettled) =>
+        return Effect.flatMap(endChildren(run, endChild), (childrenSettled) => {
+          for (const controller of run.leftBehind) controller.abort();
+          run.leftBehind.clear();
           // Resolving `ended` interrupts the run's invocations, which aborts their signals.
-          Effect.andThen(
+          return Effect.andThen(
             Deferred.succeed(run.ended, outcome),
             Effect.forkDetach(endAfter(childrenSettled)),
-          ),
-        );
+          );
+        });
       }).pipe(Effect.uninterruptible);
 
     function endRun(

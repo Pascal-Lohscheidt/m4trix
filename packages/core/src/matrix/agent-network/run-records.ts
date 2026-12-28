@@ -29,6 +29,8 @@ export type RunRecord = {
   isClosed: boolean;
   /** Invocations `endRun` waits for (each settles once its tracing is done). */
   readonly invocations: Set<Deferred.Deferred<void>>;
+  /** What aborts the signals of invocations that are over, at the end of the run. */
+  readonly leftBehind: Set<AbortController>;
   /**
    * How much is going on in the run, or on its way (see `beginWork`): the event it begins with until
    * that is delivered, the request it was begun by, events in mailboxes and those agents are
@@ -194,6 +196,7 @@ const newRunRecord = (limits: ResolvedRunLimits): RunRecord => ({
   outcome: undefined,
   isClosed: false,
   invocations: new Set(),
+  leftBehind: new Set(),
   pending: 0,
   quiet: undefined,
   stirred: undefined,
