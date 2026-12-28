@@ -66,7 +66,10 @@ describe('foldChatEvents', () => {
         if (dice < 0.1) return [{ ...event, meta: { ...meta, parentRunId: 'r1' } }];
         if (dice < 0.14) {
           // Of a sub-agent, or of a run that has nothing to do with the chat.
-          const called = childContextPrefix('chat') + (random() < 0.5 ? 'a/x' : 'refund:0/x');
+          const call = random() < 0.5 ? 'a' : 'refund:0';
+          // Up to three at work in one call.
+          const agent = 'xyz'[Math.floor(random() * 3)];
+          const called = `${childContextPrefix('chat')}${call}/${agent}`;
           const contextId = random() < 0.8 ? called : 'other';
           const parent = random() < 0.8 ? { parentRunId: `r${seed % 9}` } : {};
           return [{ ...event, meta: { ...meta, contextId, ...parent } }];
@@ -154,6 +157,28 @@ describe('foldChatEvents', () => {
       } as never);
       expect(messages[5]).toMatchObject({
         parts: [{ messages: [{ parts: [{ text: 'Look it up' }] }] }, {}],
+      });
+    });
+
+    test('three sub-agents work for a call at the same time', () => {
+      const says = (text: string) => UserMessage.make({ text });
+      const wrote = (text: string) => TextDelta.make({ messageId: 's', text });
+      const messages = lateIn60Turns(
+        ...inChild('c1', 'r2/c2', says('Cats'), wrote('They ')),
+        ...inChild('c2', 'r2/c2', says('Dogs'), wrote('No ')),
+        ...inChild('c1', 'r2/c2', wrote('purr.')),
+        ...inChild('c3', 'r2/c2', wrote('Me too.')),
+        ...inChild('c2', 'r2/c2', wrote('idea.')),
+      );
+      expect(messages[5]).toMatchObject({
+        parts: [
+          {
+            messages: ['Cats', 'They purr.', 'Dogs', 'No idea.', 'Me too.'].map((text) => ({
+              parts: [{ text }],
+            })),
+          },
+          {},
+        ],
       });
     });
 

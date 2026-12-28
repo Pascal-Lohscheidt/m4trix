@@ -1,11 +1,16 @@
 // @vitest-environment node
 import { setMaxListeners } from 'node:events';
+import { Schema as S } from 'effect';
 import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { scriptedModel } from '../../testing/scripted-model.js';
+import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import { subAgentTool } from '../loop-agent/sub-agent-tool.js';
+import { Tool } from '../tool.js';
 import { ChatError } from './chat-error.js';
+import { withoutSubAgents } from './chat-history.spec-helper.js';
 import type { ChatMessage, ChatToolPart } from './chat-message.js';
 import { type ChatSnapshot, createChat } from './create-chat.js';
+import { AssistantMessage, UserMessage } from './events.js';
 import { userMessage } from './page-events.js';
 import { gate, refunds } from './support-chat.spec-helper.js';
 import {
@@ -445,6 +450,61 @@ describe('createChat', () => {
     await looked(server.line.asked);
     expect(chat.getSnapshot()).toBe(done);
     expect(calls(await reloaded(server))[0]).not.toHaveProperty('messages');
+  });
+
+  test('shows three sub-agents of one call, the same to who comes back in the middle', async () => {
+    const { opened, open: goOn } = gate();
+    const research = subAgentTool('research', {
+      description: 'Looks things up',
+      model: scriptedModel(({ messages }) => {
+        const topic = ['Cats', 'Dogs', 'Birds'].find((it) => JSON.stringify(messages).includes(it));
+        return { text: [`${topic} `, 'sleep', '.'], waitFor: opened };
+      }),
+    });
+    const task = AgentNetworkEvent.of('chat.task.research', UserMessage.payload);
+    const team = Tool.of({ name: 'team', description: 'Looks three things up at once' })
+      .input(S.Struct({}))
+      .output(S.String)
+      .emits([task])
+      .define(async ({ run }) => {
+        const about = (text: string) => run(task.make({ text }), { until: AssistantMessage });
+        const answers = await Promise.all([about('Cats'), about('Dogs'), about('Birds')]);
+        return answers.map(({ text }) => text).join(' ');
+      });
+    const server = await open(
+      [{ toolCalls: [{ toolName: 'team', input: {} }] }, { toolCalls: [refunds(10)] }],
+      { children: true },
+      [{ ...team, agents: research.agents } as never],
+    );
+    const said = (snapshot: ChatSnapshot) => calls(snapshot)[0]?.messages ?? [];
+    const isAtWork = (snapshot: ChatSnapshot) =>
+      ['Cats', 'Dogs', 'Birds'].every((it) =>
+        lines(said(snapshot)).includes(`assistant: ${it} sleep.`),
+      );
+    const byId = (snapshot: ChatSnapshot) =>
+      [...said(snapshot)].sort((a, b) => (a.id < b.id ? -1 : 1));
+
+    const page = server.openPage();
+    await page.chat.send('Hi');
+    const atWork = await page.until(isAtWork);
+    expect(said(atWork)).toHaveLength(3);
+    // The one loads the page, and gets what is being written at the end. The other loses the line.
+    const after = server.openPage();
+    await after.untilStatus('running');
+    server.line.cut();
+
+    goOn();
+    const done = await page.untilStatus('awaiting-approval');
+    expect(calls(done)[0]).toMatchObject({
+      toolName: 'team',
+      output: 'Cats sleep. Dogs sleep. Birds sleep.',
+    });
+    expect(said(done)).toMatchObject(Array.from({ length: 3 }, () => ({ status: 'done' })));
+    expect(ids(byId(done))).toEqual(ids(byId(atWork)));
+    expect(byId(await after.untilStatus('awaiting-approval'))).toEqual(byId(done));
+
+    const { messages } = await reloaded(server);
+    expect(messages).toEqual(withoutSubAgents(done.messages));
   });
 
   describe('approvals', () => {
