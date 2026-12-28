@@ -16,6 +16,11 @@ export function toMillis(duration: Duration.Input): number {
     : Duration.toMillis(parsed.value);
 }
 
+/** Lets the process end before `timer`, in Node.js and Bun: elsewhere a timer is a number. */
+export function letGoOfTimer(timer: ReturnType<typeof setTimeout>): void {
+  (timer as { unref?: () => void }).unref?.();
+}
+
 const noDuration = (duration: Duration.Input, what: string): Error =>
   new Error(`${what} must be a duration such as '30 seconds', got ${String(duration)}`);
 
@@ -28,5 +33,12 @@ export function assertDuration(duration: Duration.Input, what: string): void {
 export function millisOf(duration: Duration.Input, what: string): number {
   const millis = toMillis(duration);
   if (millis >= 0) return millis;
+  throw noDuration(duration, what);
+}
+
+/** Like `millisOf`, for what cannot be done in no time: throws for that, too. */
+export function someMillisOf(duration: Duration.Input, what: string): number {
+  const millis = millisOf(duration, what);
+  if (millis > 0) return millis;
   throw noDuration(duration, what);
 }

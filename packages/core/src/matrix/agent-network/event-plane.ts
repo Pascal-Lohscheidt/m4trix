@@ -16,7 +16,6 @@ import { createFoldCache } from '../context/fold-cache.js';
 import { type FoldCheckpointPayload, isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import type { FoldCacheEntry } from '../context/fold-reader.js';
 import { assertDuration } from '../duration.js';
-import { describeCause } from '../tool-errors.js';
 import {
   guardNetworkTracer,
   type NetworkTracer,
@@ -46,6 +45,7 @@ import { createEventHistory, type EventHistory, type HistoryScope, storeKeyOf } 
 import {
   closeLastWords,
   isLastWord,
+  type LastWords,
   lastWordsPublished,
   markLastWord,
   openLastWords,
@@ -548,6 +548,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     /** Lifecycle events that could not be stored. */
     const unkept = new WeakSet<Envelope>();
 
+    /** For an event that is lost although the end of its run does not say so. */
+    const logUnstored = ({ name, meta }: Envelope, { cause }: NetworkStoreError): void =>
+      logger.error(`[m4trix] could not store ${name} of run ${meta.runId}:`, cause);
+
     /**
      * Appends a durable event's stored copy (`storedCopyOf`) to the store, retrying a failed write
      * (`STORE_WRITE_ATTEMPTS`). A lifecycle event that cannot be stored is still delivered (logged
@@ -616,10 +620,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         Effect.catch((error) =>
           isRunLifecycleEnvelope(envelope)
             ? Effect.sync(() => {
-                logger.error(
-                  `[m4trix] could not store ${envelope.name} of run ${envelope.meta.runId}:`,
-                  error.cause,
-                );
+                logUnstored(envelope, error);
                 unkept.add(envelope);
               })
             : Effect.fail(error),
@@ -720,13 +721,20 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         return options.waitForRoom ? asWork(run, publishing) : publishing;
       });
 
-    /** No event says so: the run was cancelled, whatever else goes wrong in it. */
-    const warnOfLostWord = ({ name, meta }: Envelope, why: string): void =>
+    /** Once for a run: no event says so, as that was cancelled, whatever else goes wrong in it. */
+    const warnOfExcess = (
+      lastWords: LastWords,
+      { name, meta }: Envelope,
+      limit: RunLimitName,
+    ): void => {
+      if (lastWords.isExcessLogged) return;
+      lastWords.isExcessLogged = true;
       logger.warn(
         `[m4trix] dropped "${name}", which agent "${meta.agent}" emitted after the run ` +
-          `${meta.runId} was cancelled: ${why}`,
+          `${meta.runId} was cancelled, and whatever follows: the run is over its limit of ${limit}`,
         { event: name, agentId: meta.agent, runId: meta.runId },
       );
+    };
 
     /** Publishes `envelope` in `run`, unless that is over. */
     const publishInto = (
@@ -752,7 +760,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         }
         const exceeded = admit(run, envelope, now);
         if (exceeded) {
-          if (lastWords) warnOfLostWord(envelope, `the run is over its limit of ${exceeded}`);
+          if (lastWords) warnOfExcess(lastWords, envelope, exceeded);
           return failOnLimit(envelope.meta, exceeded).pipe(Effect.as(false));
         }
         if (lastWords) markLastWord(lastWords, envelope);
@@ -796,11 +804,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         return writeInOrder(run, envelope, targets, tell).pipe(
           Effect.matchEffect({
             onSuccess: () => deliver,
-            onFailure: (error) => {
-              if (lastWords)
-                warnOfLostWord(envelope, `it could not be stored: ${describeCause(error.cause)}`);
-              return endRun(envelope.meta, storeErrorOutcome(error)).pipe(Effect.as(false));
-            },
+            onFailure: (error) =>
+              Effect.map(endRun(envelope.meta, storeErrorOutcome(error)), (hasFailed) => {
+                if (!hasFailed) logUnstored(envelope, error);
+                return false;
+              }),
           }),
         );
       });
@@ -860,17 +868,26 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           assertDuration(timeout, 'publishAndAwait: timeout');
           // Stamped first: the transport tells the request from its replies by `eventId`.
           const request = stampEnvelope(envelope, yield* Clock.currentTimeMillis);
+          // Noted before the transport has them, which may hand on copies.
+          const lastWords = new Set<string | undefined>();
+          const noteLastWord = (event: Envelope): void => {
+            if (isLastWord(event)) lastWords.add(event.meta.eventId);
+          };
           const reply = yield* transport.expectReply(
             request,
-            (candidate) => !isLastWord(candidate) && match(candidate),
+            (candidate) => !lastWords.has(candidate.meta.eventId) && match(candidate),
           );
           // The run it is an event of goes on for as long as its reply is waited for.
           let asked: RunRecord | undefined;
-          yield* Effect.addFinalizer(() => (asked ? finishWork(asked) : Effect.void));
+          yield* Effect.addFinalizer(() => {
+            asked?.listeners.delete(noteLastWord);
+            return asked ? finishWork(asked) : Effect.void;
+          });
           yield* publishToChannelsWith(targetChannels, request, {
             waitForRoom: true,
             onTaken: (run) => {
               beginWork(run);
+              run.listeners.add(noteLastWord);
               asked = run;
             },
           });

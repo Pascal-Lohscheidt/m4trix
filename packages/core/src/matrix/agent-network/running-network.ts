@@ -112,8 +112,8 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
   /**
    * Stops a run that is still going, e.g. for a "Stop" button: its agents' `signal`s abort, they
    * finish (see `AgentRunControls.signal`), and it ends with `m4trix:run.cancelled`, reason
-   * `requested`. Finds every run of the network in this
-   * process. Resolves `false` when there is none or it belongs to somebody else.
+   * `requested`. Finds every run of the network in this process. Resolves `false` when there is
+   * none, when it is being stopped already, or belongs to somebody else.
    */
   cancel(runId: string, options?: ActingPrincipal): Promise<boolean>;
   /**
@@ -257,6 +257,17 @@ export function startNetwork<TDeps extends LayerDef>(
         concurrency: 'unbounded',
         discard: true,
       }).pipe(Effect.timeoutOption(STOP_GRACE));
+      const unanswered = network
+        .getRunRegistry()
+        .on(plane)
+        .filter(({ run }) => run.writing() !== undefined)
+        .map(({ meta }) => meta.runId);
+      if (unanswered.length > 0) {
+        logger.warn(
+          '[m4trix] stopped before the store had answered: it may lack the last events of some runs',
+          { runIds: unanswered },
+        );
+      }
       yield* Scope.close(scope, Exit.void);
       yield* plane.shutdown;
     });

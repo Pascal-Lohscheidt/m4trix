@@ -483,6 +483,7 @@ async function runAttempt<TOutput>(
     attempt.controller.abort(timedOut);
     onTimeout(timedOut);
   });
+  attempt.controller.signal.addEventListener('abort', timer.letGo, { once: true });
   try {
     const timeout = new Promise<never>((_, reject) => {
       onTimeout = reject;

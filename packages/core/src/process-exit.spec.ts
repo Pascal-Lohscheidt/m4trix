@@ -11,7 +11,8 @@ import { killScripts, startScript } from './script.spec-helper.js';
 const NETWORK = `
   import { Effect, Schema as S } from 'effect';
   import {
-    Agent, AgentNetwork, AgentNetworkEvent, ChannelName, FetchEndpoint, registerSSEStream,
+    Agent, AgentNetwork, AgentNetworkEvent, ChannelName, createInMemoryNetworkStore, FetchEndpoint,
+    registerSSEStream, Tool,
   } from './index.js';
 
   const Asked = AgentNetworkEvent.of('asked', S.Struct({ n: S.Number }));
@@ -144,6 +145,78 @@ describe('the process of a network', () => {
 
     expect(await exited).toBe(0);
     expect(output()).toBe('event: answered,event: m4trix:run.completed\n');
+  });
+
+  /** One that never answers when it is asked to keep the event `asked`. */
+  const SILENT_STORE = `
+    const inner = createInMemoryNetworkStore();
+    let ask;
+    const isAsked = new Promise((resolve) => { ask = resolve; });
+    const store = {
+      ...inner,
+      append: (key, event) => {
+        if (event.name !== 'asked') return inner.append(key, event);
+        ask();
+        return new Promise(() => {});
+      },
+    };
+    const silent = (storeTimeout) =>
+      AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+        registerAgent(Agent.of('a').listensTo([Asked]).emits([Answered]).logic(async () => {}))
+          .subscribe(mainChannel).publishTo(mainChannel);
+      }, { store, storeTimeout }).start();
+  `;
+
+  test('exits by itself after app.stop(), also when the store does not answer', async () => {
+    const { exited, output } = await startWithNetwork(`${SILENT_STORE}
+      const app = await silent('1 hour');
+      void app.start(Asked.make({ n: 1 }), { runId: 'r' });
+      await isAsked;
+      await app.stop();
+      console.log('stopped');
+    `);
+
+    expect(await exited).toBe(0);
+    // Not after an hour, which the network would have waited for an answer.
+    expect(output()).toBe(
+      '[m4trix] stopped before the store had answered: it may lack the last events of some runs ' +
+        "{ runIds: [ 'r' ] }\nstopped\n",
+    );
+  }, 20_000);
+
+  test('stays up until a run has failed because the store does not answer', async () => {
+    const { exited, output } = await startWithNetwork(`${SILENT_STORE}
+      const app = await silent('100 millis');
+      const failed = await app.run(Asked.make({ n: 1 }), { until: Answered }).catch((e) => e);
+      console.log(failed.name, failed.outcome.payload.error.kind);
+    `);
+
+    expect(await exited).toBe(0);
+    expect(output()).toBe('RunEndedError store-error\n');
+  });
+
+  test('exits by itself after app.stop(), also when a tool goes on that has a timeout', async () => {
+    const { exited, output } = await startWithNetwork(`
+      const slow = Tool.of({ name: 'slow', description: 'Never returns' })
+        .timeout('1 hour')
+        .define(() => new Promise(() => {}));
+      const app = await AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+        registerAgent(
+          Agent.of('a').listensTo([Asked]).emits([Answered]).tools(slow)
+            .logic(async ({ tools }) => {
+              const call = tools.get(slow).execute({});
+              console.log('at work');
+              await call;
+            }),
+        ).subscribe(mainChannel).publishTo(mainChannel);
+      }).start();
+      const run = await app.start(Asked.make({ n: 1 }));
+      await app.stop({ drain: '50 millis' });
+      console.log((await run.outcome()).status);
+    `);
+
+    expect(await exited).toBe(0);
+    expect(output()).toBe('at work\ncancelled\n');
   });
 
   test('stays up while a run without time limits is open, and exits once it is cancelled', async () => {

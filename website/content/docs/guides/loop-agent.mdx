@@ -193,7 +193,7 @@ What the model has said so far becomes the answer of the turn, with `stopped: 'c
 
 - **The page** shows the same as before the stop, also when it is loaded again. The message has the `status: 'cancelled'`. Show the user that it is not whole.
 - **The model** reads it in the next turn, with a note that it was cut off. So the user can write "go on", or "no, the other one".
-- **Tools** that were running have no result. The model is told that they [may have done something](#when-something-fails). A call that the model was still writing never runs.
+- **Tools** that were running have no result, and the agent does not wait for them: an event that one of them emits after the stop is dropped. The model is told that they [may have done something](#when-something-fails). A call that the model was still writing never runs.
 - **When the model had only begun to think,** there is no answer. Then the message has the steps before it, or nothing.
 
 It is the same when the client leaves for good, and when the server stops with `app.stop()`. When the process is killed, the half answer is lost.

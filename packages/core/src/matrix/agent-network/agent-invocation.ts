@@ -4,7 +4,7 @@ import { createFoldReader } from '../context/fold-reader.js';
 import type { Principal } from '../principal.js';
 import type { NetworkTraceStatus } from '../tracing/network-tracer.js';
 import type { UsageReport, UsageSource } from '../usage.js';
-import { EmitValidationError, isEmitValidationError } from '../validation.js';
+import { EmitValidationError } from '../validation.js';
 import type { EventMeta } from './agent-network-event.js';
 import { askInRun } from './asks.js';
 import type { AttachedAgent } from './attached-agent.js';
@@ -15,7 +15,7 @@ import { payloadForSpan } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
 import { isAbortOf, logFailure } from './failure-log.js';
 import { storeKeyOf } from './history.js';
-import { finishOf } from './last-words.js';
+import { finishedInTime, finishOf, takesLastWords } from './last-words.js';
 import type { MailboxEntry, Turn } from './mailboxes.js';
 import { createOpenCalls, type OpenCalls } from './open-calls.js';
 import { type Place, withPlace } from './place.js';
@@ -128,7 +128,7 @@ export function handleEntry(
   };
   /** Whether an event of `invocation` is one of the last words of the run, which was cancelled. */
   const takesLastWord = (name: string, invocation: CallScope): boolean =>
-    run.lastWords?.isOpen === true && !invocation.isOver() && !internals.isTransient(name);
+    takesLastWords(run) && !invocation.isOver() && !internals.isTransient(name);
   /** Nothing an agent emits after the end of its run is published. It should know when it had time. */
   const reportLateEmit = (name: string, { payload }: RunOutcome): void => {
     if (!('reason' in payload) || payload.reason !== 'settled') return;
@@ -138,24 +138,14 @@ export function handleEntry(
       { event: name, agentId, runId: meta.runId },
     );
   };
-  /** An emit that is no event of the agent fails its run, but not one that was cancelled before. */
-  const reportWrongLastWord = (error: unknown): never => {
-    if (run.lastWords && isEmitValidationError(error)) {
-      internals.logger.warn(
-        `[m4trix] agent "${agentId}" had a wrong event for the cancelled run ${meta.runId}, ` +
-          `which is not published: ${error.message}`,
-        { agentId, event: error.eventName, runId: meta.runId },
-      );
-    }
-    throw error;
-  };
-  let isLateFailureLogged = false;
-  /** A run that has completed cannot fail any more, so nobody is told of what fails in it then. */
+  /** The run was told that the invocation has failed, or the log was: once is enough. */
+  let isFailureTold = false;
+  /** A run that is over cannot fail any more, so nobody is told of what fails in it then. */
   const logLateFailure = (error: unknown): void => {
-    if (run.outcome?.status !== 'completed' || isLateFailureLogged) return;
-    isLateFailureLogged = true;
+    if (!run.outcome || isFailureTold) return;
+    isFailureTold = true;
     logFailure(internals.logger, meta, agentFailureOutcome(agentId, error), {
-      andRun: 'had completed before',
+      andRun: run.outcome.status,
     });
   };
   /**
@@ -174,6 +164,7 @@ export function handleEntry(
       Effect.suspend(() => {
         if (run.outcome) return Effect.sync(isLate);
         run.unstored.delete(isLate);
+        isFailureTold = true;
         return Effect.asVoid(report);
       }),
     );
@@ -354,9 +345,7 @@ export function handleEntry(
         const scope = createCallScope(signal);
         openCalls = createOpenCalls(run, signal);
         finished = finishOf(signal, scope);
-        invocation = invokeAgent(signal, scope, openCalls)
-          .catch(reportWrongLastWord)
-          .finally(scope.end);
+        invocation = invokeAgent(signal, scope, openCalls).finally(scope.end);
         // Its logic has run up to its first wait.
         turn?.begun();
         return invocation;
@@ -431,7 +420,7 @@ export function handleEntry(
           if (!isAbortOf(controller.signal, error)) logLateFailure(error);
         });
         if (openCalls) yield* openCalls.told;
-        if (finished && run.lastWords) yield* finished;
+        if (finished) yield* finishedInTime(run, finished);
         return;
     }
   });

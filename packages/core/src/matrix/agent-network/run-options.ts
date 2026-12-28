@@ -85,7 +85,7 @@ export type RunHandle = {
    * ask right after `app.start()`, or in an agent before its logic is done.
    */
   outcome(): Promise<RunOutcome>;
-  /** Stops the run (reason `requested`). `false` when it had already ended. */
+  /** Stops the run (reason `requested`). `false` when it had ended, or was being stopped, already. */
   cancel(): Promise<boolean>;
   /**
    * The run's events, from its start event to its run-end event (`m4trix:run.*`), after which the

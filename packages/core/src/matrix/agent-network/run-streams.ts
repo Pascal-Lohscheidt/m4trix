@@ -1,4 +1,5 @@
 import { Deferred, Effect, Exit } from 'effect';
+import { LONGEST_TIMER } from '../duration.js';
 
 /**
  * The streams that send a plane's events to clients right now: a stopping app waits until they sent
@@ -24,9 +25,6 @@ export type RunStreams = {
   /** Succeeds once `finish` was called and nothing is on its way any more (`sending`). */
   readonly finished: Effect.Effect<void>;
 };
-
-/** The longest a timer can wait, more than three weeks. Whatever is longer never ends. */
-const LONGEST_TIMEOUT = 2 ** 31 - 1;
 
 export function createRunStreams(): RunStreams {
   let open = 0;
@@ -80,14 +78,15 @@ export function createRunStreams(): RunStreams {
             return;
           }
           const whenOver = (): void => {
-            if (millis > LONGEST_TIMEOUT) {
+            // Whatever is longer than a timer can wait never ends.
+            if (millis > LONGEST_TIMER) {
               watch();
               return;
             }
             stop();
             resume(Effect.void);
           };
-          timer = setTimeout(whenOver, Math.min(millis, LONGEST_TIMEOUT));
+          timer = setTimeout(whenOver, Math.min(millis, LONGEST_TIMER));
         };
         watching.set(runId, watch);
         watch();

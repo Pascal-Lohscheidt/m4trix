@@ -1,3 +1,4 @@
+import { letGoOfTimer } from '../duration.js';
 import { countAskers, openAskBehind } from './asks.js';
 import type { Envelope } from './envelope.js';
 import type { RunRecord } from './run-records.js';
@@ -75,6 +76,5 @@ export function watchForAskedBack({
     }
     clearInterval(timer);
   }, LONG_WAIT);
-  // In Node.js, where a timer is an object: it keeps no process alive.
-  (timer as { unref?: () => void }).unref?.();
+  letGoOfTimer(timer);
 }

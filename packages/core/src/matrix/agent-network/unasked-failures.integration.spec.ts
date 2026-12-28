@@ -20,6 +20,7 @@ import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 const Go = AgentNetworkEvent.of('go', S.Struct({}));
 const Work = AgentNetworkEvent.of('work', S.Struct({ gate: S.String }));
 const Part = AgentNetworkEvent.of('part', S.Struct({}));
+const Tick = AgentNetworkEvent.of('tick', S.Struct({}), { transient: true });
 
 const failure = new Error('401: sk-123 is no key');
 
@@ -57,7 +58,7 @@ const delegate = Tool.of({ name: 'delegate', description: 'Has it done' })
     await start(Work.make({ gate: 'a' }), childIds);
   });
 
-const leader = Agent.of('leader').listensTo([Go]).emits([Work]).tools([delegate]);
+const leader = Agent.of('leader').listensTo([Go, Tick]).emits([Work, Tick]).tools([delegate]);
 type LeadLogic = Parameters<typeof leader.logic>[0];
 
 /** `worker` says something, waits at the gate that its task names, and fails. */
@@ -286,6 +287,23 @@ describe('ctx.start: an agent has time to ask until it is done', () => {
     await isOver('child');
     expectLogged(childIds);
     expect(await run.outcome()).toMatchObject({ status: 'completed' });
+  });
+
+  test.each([
+    'durable',
+    'transient',
+  ])('logged when the agent did not even wait for its handle, on a %s event', async (kind) => {
+    await begin(async ({ start, emit, triggerEvent }) => {
+      if (kind === 'transient' && triggerEvent.name === 'go') return emit(Tick.make({}));
+      void start(Work.make({ gate: 'a' }), childIds);
+    });
+    const run = await app.start(Go.make({}), ids);
+    gate('a').open();
+    await isOver('child');
+    expectLogged(childIds);
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    await app.stop();
+    expectLogged(childIds);
   });
 
   test('logged when the run of the agent is over, whatever the agent goes on with', async () => {

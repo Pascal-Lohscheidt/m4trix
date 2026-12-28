@@ -1,5 +1,6 @@
 import { workersOf } from './agent-network/last-words.js';
 import type { PlacedCall } from './agent-network/place.js';
+import { ToolTimeoutError } from './tool-errors.js';
 
 /**
  * An invocation of an agent, or one attempt of a tool call, as what is begun in it sees it (`run`):
@@ -14,6 +15,8 @@ export type CallScope = {
   readonly reason: () => unknown;
   /** Whether it is over: it returned or failed. Told to stop, it may still go on for long. */
   readonly isOver: () => boolean;
+  /** Whether who called it goes on without it: a tool whose time was up. */
+  readonly isLeft: () => boolean;
   /** Says that it is over. */
   readonly end: () => void;
   /** Says that it knows of a stop from now on. The end of a cancelled run waits for it then. */
@@ -55,6 +58,7 @@ export function createCallScope(
     },
     reason: () => signal.reason,
     isOver: () => isOver,
+    isLeft: () => signal.reason instanceof ToolTimeoutError,
     end: () => {
       isOver = true;
       if (listeners.size > 0) stop();

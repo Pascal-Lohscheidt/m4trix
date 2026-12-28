@@ -150,7 +150,7 @@ Someone stops an answer in the middle. The user has read the first half, so keep
 What an agent emits from then on until it returns is stored and streamed, before the end of the run. Use it to keep what was said, or to give back what was reserved.
 
 - **It starts nothing.** No agent gets these events, and they answer nobody who waits. `ask`, `run` and `start` reject, `complete()` and `fail()` do nothing, and the run stays cancelled.
-- **Transient events are dropped.** The others are checked and count for `maxEvents`, as always. One that is wrong is dropped, with a warning in the [log](observability.md#logger).
+- **Transient events are dropped.** The others are checked and count for `maxEvents`, as always. What goes wrong is only in the [log](observability.md#failures-that-are-logged), as the run is over.
 - **There are 5 seconds.** The end of the run waits that long at most, and drops what comes later. So return soon.
 - **Only an agent that uses its `signal` is waited for,** itself or in a tool, or one that waits for an `ask`, a `run` or a `start`. The run of any other agent ends at once.
 - **Only after a cancel.** A run that has failed or is complete is over: what its agents emit then is dropped.

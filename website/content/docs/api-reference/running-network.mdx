@@ -76,7 +76,7 @@ It rejects, and no run starts, with
 | `runId`, `contextId` | |
 | `events(only?, { children }?)` | The events of the run, to iterate over. `events([Token])` gives you those only, typed |
 | `outcome()` | How the run [ended](io-adapters.md#run-lifecycle), once it has: `{ status, payload }`, and the original `error` of a failed one. Never rejects |
-| `cancel()` | Stops the run. `false` when it was over already |
+| `cancel()` | Stops the run. `false` when it was over, or being stopped, already |
 
 A failure that nobody asks about [is logged](../guides/observability.md#failures-that-are-logged).
 
@@ -100,7 +100,7 @@ Pass the `principal` that your own login gave you, and never one from the reques
 
 ## `cancel`
 
-`await app.cancel(runId, { principal })` stops a run: the `signal` of its agents aborts, they may [finish](../guides/error-handling-observability.md#finish-after-a-stop), and it ends as `cancelled` with the reason `requested`. `false` means that there is no such run in this process, that it is over, or that it belongs to somebody else.
+`await app.cancel(runId, { principal })` stops a run: the `signal` of its agents aborts, they may [finish](../guides/error-handling-observability.md#finish-after-a-stop), and it ends as `cancelled` with the reason `requested`. `false` means that there is no such run in this process, that it is over or being stopped already, or that it belongs to somebody else.
 
 For a stop button there is a [ready handler](io-adapters.md#cancelhandler).
 

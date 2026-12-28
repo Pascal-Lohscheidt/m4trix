@@ -57,13 +57,14 @@ To get what comes next without asking again and again, [follow the conversation]
 
 ## When the store is slow
 
-The network waits 10 seconds for each answer of the store. To change that, set `storeTimeout` at [setup](agent-network.md#setup-options): a duration, or `Infinity` to wait for as long as it takes.
+The network waits 10 seconds for each answer of the store. To change that, set `storeTimeout` at [setup](agent-network.md#setup-options): a duration of more than 0, or `Infinity` to wait for as long as it takes.
 
 | What takes longer | What happens |
 |-------------------|--------------|
 | Reading: `history`, `app.history`, a [fold](../concepts/context.md) | It rejects with a `StoreTimeoutError`. Its `call` says which method of the store did not answer |
 | Storing an event | This try has failed. After three of them the run fails with `store-error`, so half a minute after the event |
 | Storing the end of a run | Streams and `outcome()` do not wait for it longer than 5 seconds. If it cannot be stored, the [`logger`](../guides/observability.md#logger) gets an `error` |
+| Storing the last events before [`app.stop()`](running-network.md#stop) | The app stops without the answer. The `logger` gets a `warn`: the store may lack the last events of some runs |
 | A client [reconnects](io-adapters.md#resuming-a-stream-last-event-id) | Its request fails with the status 500. The [chat of a page](chat.md) tries again by itself |
 
 **The store does not know that the network has stopped waiting.** If it was only busy, it still does what it was asked:

@@ -1,5 +1,6 @@
 import { Deferred, Effect, Exit } from 'effect';
 import type * as Duration from 'effect/Duration';
+import type { CallScope } from '../call-scope.js';
 import type { Envelope } from './envelope.js';
 import type { RunRecord } from './run-records.js';
 
@@ -14,23 +15,39 @@ import type { RunRecord } from './run-records.js';
  */
 
 export type LastWords = {
-  /** Whether agents that are still at work may emit more. What they have emitted is published. */
-  isOpen: boolean;
+  /** Done when agents that are still at work may emit no more. What they have emitted is published. */
+  readonly closed: Deferred.Deferred<void>;
   /** Whether there were any. */
   wereSaid: boolean;
+  /** Whether it was logged that some were over a limit of the run. */
+  isExcessLogged: boolean;
 };
 
 /* ─── Of a run ─── */
 
 /** To be called when the run has its outcome. Only one that was cancelled takes last words. */
 export function openLastWords(run: RunRecord): void {
-  if (run.outcome?.status === 'cancelled') run.lastWords = { isOpen: true, wereSaid: false };
+  if (run.outcome?.status !== 'cancelled') return;
+  run.lastWords = { closed: Deferred.makeUnsafe(), wereSaid: false, isExcessLogged: false };
 }
 
 /** To be called when nobody is at work any more, or their time is up: it takes no more of them. */
 export function closeLastWords(run: RunRecord): void {
-  if (run.lastWords) run.lastWords.isOpen = false;
+  if (run.lastWords) Deferred.doneUnsafe(run.lastWords.closed, Exit.void);
 }
+
+/** Whether its agents may emit more of them. */
+export const takesLastWords = ({ lastWords }: RunRecord): boolean =>
+  lastWords !== undefined && !Deferred.isDoneUnsafe(lastWords.closed);
+
+/** Succeeds with `finished`, that of an invocation, or as soon as the run waits for it no longer. */
+export const finishedInTime = (
+  run: RunRecord,
+  finished: Effect.Effect<void>,
+): Effect.Effect<void> =>
+  Effect.suspend(() =>
+    run.lastWords ? Effect.raceFirst(finished, Deferred.await(run.lastWords.closed)) : Effect.void,
+  );
 
 /** Succeeds once those that were said are published. After `timeout` the others are left out. */
 export const lastWordsPublished = (
@@ -73,7 +90,7 @@ export const isLastWord = (envelope: Envelope): boolean => said.has(envelope);
 /* ─── Of an invocation ─── */
 
 /** The logic of an agent, or one attempt of a tool call. */
-type Worker = { readonly isOver: () => boolean };
+type Worker = Pick<CallScope, 'isOver' | 'isLeft'>;
 
 /** What those at work in an invocation say of themselves. */
 type Workers = {
@@ -97,13 +114,14 @@ export const workersOf = (signal: AbortSignal): Workers | undefined => workers.g
 export function finishOf(signal: AbortSignal, logic: Worker): Effect.Effect<void> {
   const heeding = new Set<Worker>();
   const waiting = new Set<() => void>();
-  const isFinished = (): boolean => logic.isOver() || heeding.size === 0;
+  const isFinished = (): boolean =>
+    logic.isOver() || [...heeding].every((worker) => worker.isLeft());
   workers.set(signal, {
     heeds: (worker) => {
       if (!worker.isOver()) heeding.add(worker);
     },
     left: (worker) => {
-      if (heeding.delete(worker) && signal.aborted) heeding.add(logic);
+      if (heeding.delete(worker) && signal.aborted && !worker.isLeft()) heeding.add(logic);
       if (!isFinished()) return;
       for (const goOn of waiting) goOn();
       waiting.clear();

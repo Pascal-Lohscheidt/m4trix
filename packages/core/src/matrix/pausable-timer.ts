@@ -1,9 +1,11 @@
-import { LONGEST_TIMER } from './duration.js';
+import { LONGEST_TIMER, letGoOfTimer } from './duration.js';
 
 /** A timer that can stand still in between. */
 export type PausableTimer = {
   /** Lets it go on, or stand still. */
   readonly run: (isRunning: boolean) => void;
+  /** From now on it keeps no process alive, but still goes on. */
+  readonly letGo: () => void;
   /** Ends it for good. */
   readonly stop: () => void;
 };
@@ -14,6 +16,7 @@ export function createPausableTimer(millis: number, onOver: () => void): Pausabl
   let since = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let isOver = false;
+  let isLetGo = false;
   const pause = (): void => {
     if (timer === undefined) return;
     clearTimeout(timer);
@@ -32,11 +35,16 @@ export function createPausableTimer(millis: number, onOver: () => void): Pausabl
       isOver = true;
       onOver();
     }, wait);
+    if (isLetGo) letGoOfTimer(timer);
   };
   return {
     run: (isRunning) => {
       if (!isRunning) pause();
       else if (timer === undefined && !isOver) goOn();
+    },
+    letGo: () => {
+      isLetGo = true;
+      if (timer !== undefined) letGoOfTimer(timer);
     },
     stop: () => {
       pause();

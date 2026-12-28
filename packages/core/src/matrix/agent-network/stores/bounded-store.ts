@@ -1,5 +1,5 @@
 import type * as Duration from 'effect/Duration';
-import { LONGEST_TIMER, millisOf } from '../../duration.js';
+import { LONGEST_TIMER, letGoOfTimer, someMillisOf } from '../../duration.js';
 import type { AgentNetworkStore } from './agent-network-store.js';
 import type { RunLedger } from './run-ledger.js';
 
@@ -32,7 +32,7 @@ export class StoreTimeoutError extends Error {
  * those it throws at once as rejections.
  */
 export function boundStore(store: AgentNetworkStore, timeout: Duration.Input): AgentNetworkStore {
-  const timeoutMillis = millisOf(timeout, 'AgentNetwork.setup: storeTimeout');
+  const timeoutMillis = someMillisOf(timeout, 'AgentNetwork.setup: storeTimeout');
   // More than a timer can wait, and than anybody does.
   if (timeoutMillis > LONGEST_TIMER) return store;
 
@@ -42,6 +42,8 @@ export function boundStore(store: AgentNetworkStore, timeout: Duration.Input): A
       let timer: ReturnType<typeof setTimeout> | undefined;
       const tooLate = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new StoreTimeoutError(call, timeoutMillis)), timeoutMillis);
+        // A run keeps the process alive while it goes on. When it is over, nobody waits for these.
+        if (call === 'append' || call.startsWith('runs.')) letGoOfTimer(timer);
       });
       try {
         return await Promise.race([ask(...args), tooLate]);

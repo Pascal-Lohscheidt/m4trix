@@ -13,7 +13,7 @@ export type NetworkLogger = {
   /**
    * `data` is the error. With `about`, it is that of an agent or a run that no code of yours gets: a
    * run failed that a request or a `publish` began, or whose outcome nobody has asked for, or an
-   * agent did and the run goes on or had completed before.
+   * agent did and the run goes on or was over already.
    */
   error?(message: string, data?: unknown, about?: LoggedFailure): void;
 };

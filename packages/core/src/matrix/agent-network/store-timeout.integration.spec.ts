@@ -415,7 +415,14 @@ describe('storeTimeout', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  test.each(['soon', Number.NaN, -1, { seconds: Number.NaN }])('%s is refused', (storeTimeout) => {
+  test.each([
+    'soon',
+    Number.NaN,
+    -1,
+    0,
+    { seconds: 0 },
+    { seconds: Number.NaN },
+  ])('%s is refused', (storeTimeout) => {
     expect(() => networkOf({ storeTimeout: storeTimeout as Duration.Input })).toThrow(
       'AgentNetwork.setup: storeTimeout must be a duration',
     );

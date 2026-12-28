@@ -42,7 +42,7 @@ A finished tool can bring the agents that do its work, in `agents`. What it begi
 | `layers` | Its dependency layers, by name |
 | `emit(event)`, `ask(request, reply, options?)` | As in an [agent](agent.md#emit) |
 | `run(event, { until })`, `start(event, options?)` | As in an [agent](agent.md#run): begin a run of their own. That of `run` ends with the attempt, also when it times out |
-| `signal` | Aborted when the run ends, or the attempt times out. After a stop, a tool may [finish](../guides/error-handling-observability.md#finish-after-a-stop) too, while its agent waits for it |
+| `signal` | Aborted when the run ends, or the attempt times out. After a stop, a tool may [finish](../guides/error-handling-observability.md#finish-after-a-stop) too, while its agent waits for it. The [loop agent](../guides/loop-agent.md#when-the-user-stops-a-turn) does not wait |
 | `principal` | Who the run acts for. **Check rights with it,** and not with anything the model sent |
 | `toolCallId` | The id that the provider gave the call, or a random one |
 | `reportUsage(usage)` | When the tool calls a model itself |

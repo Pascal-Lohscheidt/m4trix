@@ -237,7 +237,7 @@ describe('an error of an agent that the run survives is logged', () => {
   });
 });
 
-describe('an agent that fails after its run has completed is logged', () => {
+describe('an agent that fails after its run is over is logged', () => {
   const Answer = AgentNetworkEvent.of('answer', S.Struct({}));
   type Leader = {
     readonly answer: () => void;
@@ -293,11 +293,13 @@ describe('an agent that fails after its run has completed is logged', () => {
   const aborted = (signal: AbortSignal): Promise<void> =>
     new Promise((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
 
-  const itsError = [
-    '[m4trix] agent "leader" failed in run r (agent-error), which had completed before:',
-    wrongKey,
-    { ...ids, agentId: 'leader', kind: 'agent-error' },
-  ] as const;
+  const errorAfter = (end: string) =>
+    [
+      `[m4trix] agent "leader" failed in run r (agent-error), which had ${end} before:`,
+      wrongKey,
+      { ...ids, agentId: 'leader', kind: 'agent-error' },
+    ] as const;
+  const itsError = errorAfter('completed');
 
   const late: Array<[string, (ctx: Leader) => Promise<void>]> = [
     [
@@ -379,6 +381,56 @@ describe('an agent that fails after its run has completed is logged', () => {
     );
   });
 
+  /** As the clients of OpenAI and Anthropic throw it: only its class says what it is. */
+  class APIUserAbortError extends Error {
+    constructor() {
+      super('Request was aborted.');
+    }
+  }
+
+  test.each([
+    'once it was stopped',
+    'while it finishes',
+  ])('also in a run that was cancelled: %s', async (when) => {
+    const run = await play(async ({ signal }) => {
+      void app.cancel(ids.runId);
+      await aborted(signal);
+      if (when === 'while it finishes') await new Promise((resolve) => setImmediate(resolve));
+      throw wrongKey;
+    });
+    expect(await run.outcome()).toMatchObject({ status: 'cancelled' });
+    await app.stop();
+    expect(error).toHaveBeenCalledExactlyOnceWith(...errorAfter('been cancelled'));
+  });
+
+  test('also in a run that something else has failed', async () => {
+    const run = await play(
+      async ({ answer, signal }) => {
+        answer();
+        await aborted(signal);
+        throw wrongKey;
+      },
+      { maxEvents: 1 },
+    );
+    expect(await run.outcome()).toMatchObject({
+      status: 'failed',
+      payload: { error: { kind: 'limit-exceeded' } },
+    });
+    await app.stop();
+    expect(error).toHaveBeenCalledExactlyOnceWith(...errorAfter('failed'));
+  });
+
+  test('also when its message only sounds like a stop', async () => {
+    const booking = new Error('The booking was cancelled, and its payment aborted');
+    await play(async ({ answer, signal }) => {
+      answer();
+      await aborted(signal);
+      throw booking;
+    });
+    await app.stop();
+    expect(error).toHaveBeenCalledExactlyOnceWith(expect.any(String), booking, expect.anything());
+  });
+
   describe('but not when the end of the run is all that stopped it', () => {
     const server = createServer(() => {
       // Never answers.
@@ -405,18 +457,44 @@ describe('an agent that fails after its run has completed is logged', () => {
           }),
       ],
       ['signal.throwIfAborted()', (signal) => aborted(signal).then(() => signal.throwIfAborted())],
+      ['a model call with the client of a provider', thrownAtStop(() => new APIUserAbortError())],
+      [
+        'the same in code that was minified',
+        thrownAtStop(() => {
+          class APIUserAbort extends APIUserAbortError {}
+          Object.defineProperty(APIUserAbort, 'name', { value: 't' });
+          return new APIUserAbort();
+        }),
+      ],
+      [
+        'a client that calls it canceled',
+        thrownAtStop(() => Object.assign(new Error('canceled'), { name: 'CanceledError' })),
+      ],
     ];
 
-    test.each(cutOff)('%s', async (_, work) => {
+    function thrownAtStop(makeError: () => Error): (signal: AbortSignal) => Promise<never> {
+      return async (signal) => {
+        await aborted(signal);
+        throw makeError();
+      };
+    }
+
+    test.each(
+      cutOff.flatMap(([what, work]) => [
+        [what, 'completed', work] as const,
+        [what, 'cancelled', work] as const,
+      ]),
+    )('%s, in a run that was %s', async (_, status, work) => {
       let thrown: unknown;
       const run = await play(async ({ answer, signal }) => {
-        answer();
+        if (status === 'completed') answer();
+        else void app.cancel(ids.runId);
         await work(signal).catch((error) => {
           thrown = error;
           throw error;
         });
       });
-      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      expect(await run.outcome()).toMatchObject({ status });
       await app.stop();
       expect(thrown).toBeInstanceOf(Error);
       expect(error).not.toHaveBeenCalled();
@@ -445,7 +523,7 @@ describe('an agent that fails after its run has completed is logged', () => {
     });
   });
 
-  test('nor when the run was cancelled or had failed: its end says enough', async () => {
+  test('nor when it has failed the run itself: the end of that says enough', async () => {
     const run = await play(async ({ fail, signal }) => {
       fail(new Error('first'));
       await aborted(signal);

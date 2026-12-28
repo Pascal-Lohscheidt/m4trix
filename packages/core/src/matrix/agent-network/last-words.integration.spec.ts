@@ -10,6 +10,7 @@ import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js'
 import { AgentNetworkEvent } from './agent-network-event.js';
 import type { ConfiguredChannel } from './channel.js';
 import type { Envelope } from './envelope.js';
+import { createInMemoryTransport, type EventTransport } from './event-transport.js';
 import { FAKED } from './fake-clock.spec-helper.js';
 import { inspectEventPlane } from './plane-internals.js';
 import { RunEndedError } from './run-errors.js';
@@ -90,8 +91,8 @@ async function start(
   } = {},
 ) {
   const logged: string[] = [];
-  const log = (message: string): void => {
-    logged.push(message);
+  const log = (message: string, data?: unknown): void => {
+    logged.push(data instanceof Error ? `${message} ${data.message}` : message);
   };
   let main: ConfiguredChannel | undefined;
   const network = AgentNetwork.setup(
@@ -463,8 +464,20 @@ describe('the last words of a cancelled run', () => {
   });
 });
 
+/** As one that goes over a wire: who waits for an event gets a copy of it. */
+const createCopyingTransport = (): EventTransport => {
+  const inner = createInMemoryTransport();
+  return {
+    ...inner,
+    publish: (channels, envelope) => inner.publish(channels, structuredClone(envelope)),
+  };
+};
+
 describe('nothing comes of last words', () => {
-  test('no agent gets them, they answer nobody, and the run stays cancelled', async () => {
+  test.each([
+    ['in memory', createInMemoryTransport],
+    ['that copies them', createCopyingTransport],
+  ])('no agent gets them, they answer nobody, and the run stays cancelled: with a transport %s', async (_, createTransport) => {
     const heard: string[] = [];
     const listener = Agent.of('listener')
       .listensTo([Report])
@@ -472,7 +485,10 @@ describe('nothing comes of last words', () => {
       .logic(async ({ triggerEvent }) => {
         heard.push(triggerEvent.name);
       });
-    const { app, main } = await start([lastReport, listener], { endsOn: Report });
+    const { app, main } = await start([lastReport, listener], {
+      endsOn: Report,
+      transport: createTransport(),
+    });
     const running = app.run(Go.make({}), { ...ids, until: Report });
     const failed = running.catch((error: unknown) => error);
     await vi.waitFor(async () => expect(await storedOf(app)).toContain('begun'));
@@ -558,8 +574,10 @@ describe('nothing comes of last words', () => {
       const { run, events } = await begun(app);
       await run.cancel();
       expect(await events).toEqual(['go', 'begun', cancelled]);
-      expect(logged).toEqual([expect.stringMatching(/"reporter".*cancelled/)]);
-      expect(logged[0]).toContain((thrown[thrown.length - 1] as Error).message);
+      const { message } = thrown[thrown.length - 1] as Error;
+      expect(logged).toEqual([
+        `[m4trix] agent "reporter" failed in run r (invalid-emit), which had been cancelled before: ${message}`,
+      ]);
     }
     expect(thrown).toHaveLength(2);
   });
@@ -578,10 +596,10 @@ describe('nothing comes of last words', () => {
     expect(await events).toEqual(['go', 'begun', 'report', cancelled]);
   });
 
-  test('they count: what is over the limit of events is dropped and logged', async () => {
+  test('they count: what is over the limit of events is dropped, and that is logged once', async () => {
     const metrics: NetworkMetric[] = [];
     const talkative = reporter(({ emit }) => {
-      for (const text of ['one', 'two', 'three']) emit(Report.make({ text }));
+      for (const text of ['one', 'two', 'three', 'four', 'five']) emit(Report.make({ text }));
     });
     const { app, logged } = await start([talkative], {
       maxEvents: 4,
@@ -617,7 +635,33 @@ describe('nothing comes of last words', () => {
     await run.cancel();
 
     expect(await events).toEqual(['go', 'begun', cancelled]);
-    expect(logged).toEqual([expect.stringMatching(/^\[m4trix] dropped "report".*disk full/)]);
+    expect(logged).toEqual(['[m4trix] could not store report of run r: disk full']);
+  });
+
+  test('nor is one lost unseen that was on its way to the store when the run was cancelled', async () => {
+    const held = gate();
+    const inner = createInMemoryNetworkStore();
+    const store = {
+      ...inner,
+      append: async (...[key, event]: Parameters<typeof inner.append>) => {
+        if (event.name !== 'report') return inner.append(key, event);
+        await held.wait();
+        throw new Error('disk full');
+      },
+    };
+    const early = reporterBuilder().logic(async ({ emit }) => {
+      emit(Report.make({ text: 'before the stop' }));
+    });
+    const { app, logged } = await start([early], { store });
+    const run = await app.start(Go.make({}), ids);
+    await held.isReached;
+
+    const cancelling = run.cancel();
+    held.open();
+    await cancelling;
+
+    expect(await storedOf(app)).toEqual(['go', cancelled]);
+    expect(logged).toEqual(['[m4trix] could not store report of run r: disk full']);
   });
 
   test('the request of an ask that was still to be published is dropped', async () => {
@@ -722,6 +766,35 @@ describe('nobody waits longer for a stop', () => {
     expect(await storedOf(app)).toEqual(['go', 'begun', cancelled]);
   });
 
+  test('than for an agent that has gone on without a tool whose time was up', async () => {
+    const held = gate();
+    const slow = Tool.of({ name: 'slow', description: 'Takes its time' })
+      .input(S.Struct({}))
+      .timeout(5)
+      .define(async ({ signal }) => {
+        await aborted(signal);
+        await held.wait();
+        return null;
+      });
+    const deaf = reporterBuilder()
+      .tools(slow)
+      .logic(async ({ emit, tools }) => {
+        await tools
+          .get(slow)
+          .execute({})
+          .catch(() => {});
+        emit(Begun.make({}));
+        await held.wait();
+      });
+    const { app } = await start([deaf]);
+    const { run, events } = await begun(app);
+
+    // Neither of them comes back before the gate opens.
+    await run.cancel();
+
+    expect(await events).toEqual(['go', 'begun', cancelled]);
+  });
+
   test('than the settle timeout for one that never comes back', async () => {
     vi.useFakeTimers({ toFake: [...FAKED] });
     const said: string[] = [];
@@ -804,4 +877,37 @@ test('an agent keeps its place until it has said its last words', async () => {
   await next.outcome();
 
   expect(order).toEqual(['r begins', 'r is over', 'next begins']);
+});
+
+test.each([
+  'never returns',
+  'returns too late',
+])('an agent that %s has lost its place when its run is over', async (how) => {
+  vi.useFakeTimers({ toFake: [...FAKED] });
+  const order: string[] = [];
+  const single = reporterBuilder()
+    .concurrency(1)
+    .logic(async ({ signal, triggerEvent, emit }) => {
+      const { runId } = triggerEvent.meta;
+      order.push(`${runId} begins`);
+      if (runId !== 'r') return;
+      emit(Begun.make({}));
+      await aborted(signal);
+      await new Promise((resolve) => {
+        if (how === 'returns too late') setTimeout(resolve, 20_000);
+      });
+    });
+  const { app } = await start([single]);
+  const run = await app.start(Go.make({}), ids);
+  while (!(await storedOf(app)).includes('begun')) await pass(1);
+  const next = await app.start(Go.make({}), { runId: 'next', contextId: 'c' });
+
+  const cancelling = run.cancel();
+  await pass(4_900);
+  expect(order).toEqual(['r begins']);
+  await pass(200);
+  await cancelling;
+
+  expect(order).toEqual(['r begins', 'next begins']);
+  expect((await next.outcome()).status).toBe('completed');
 });
