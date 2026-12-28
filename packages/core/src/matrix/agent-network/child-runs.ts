@@ -258,8 +258,9 @@ function linkOf(
       meta: {
         ...parentMeta,
         causationId: started.meta.eventId,
-        // One hop on from the run's start: agents that go on starting runs come to `maxDepth`.
-        depth: parentMeta.depth + 1,
+        // That of the event the agent was handling: an agent that begins the next run whenever one
+        // is over gets no deeper. What never comes to an end that way ends at `maxRuns`.
+        depth: parentMeta.depth - 1,
         eventId: crypto.randomUUID(),
       },
       payload,
@@ -275,20 +276,17 @@ function linkOf(
     const ended = endedEnvelope();
     // Who waits for the run is told by `ctx.run` itself.
     const isForAgents = !isAwaited && internals.isListenedTo(ended.name);
-    const isTooDeep = isForAgents && parentMeta.depth + 1 > parent.run.limits.maxDepth;
     return Deferred.await(delivered).pipe(
       Effect.timeoutOption(DELIVERY_TIMEOUT),
       Effect.andThen(
         Effect.suspend(() =>
           // Not after the parent's own run-end event: it did not wait that long (see `settle`).
           !parent.run.outcome || parent.run.children.has(child)
-            ? internals.tellRun(ended, { toAgents: isForAgents && !isTooDeep })
+            ? internals.tellRun(ended, { toAgents: isForAgents })
             : Effect.void,
         ),
       ),
       Effect.ensuring(Effect.sync(done(announced))),
-      // Not before: the parent's end waits until it was told.
-      Effect.andThen(isTooDeep ? internals.failOnLimit(parent.meta, 'depth') : Effect.void),
     );
   });
 

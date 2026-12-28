@@ -978,8 +978,10 @@ describe('ChildRunEnded', () => {
     ]);
     expect(seen.filter((line) => line.startsWith('observed m4trix'))).toEqual([]);
     expect(events.at(-2)?.payload).toEqual({ text: 'about started' });
-    // Further from the start than the child: a loop of starts ends at `maxDepth`.
-    expect(events.at(-2)?.meta.depth).toBe(3);
+    // The end of a run is no step deeper than what its agent was handling when it began it.
+    const ended = events.filter(({ name }) => name === 'm4trix:child.ended');
+    expect(ended.map(({ meta }) => meta.depth)).toEqual([0, 0]);
+    expect(events.at(-2)?.meta.depth).toBe(1);
   });
 
   test.each([
@@ -1145,28 +1147,33 @@ describe('ChildRunEnded', () => {
     expect(ChildRunEnded.name).toBe(RunLifecycleEvent.childEnded);
   });
 
-  test('one that starts the next run for ever ends at maxDepth', async () => {
+  /** Begins the next run whenever one is over, until `count` are. */
+  const oneAfterTheOther = (count: number) => {
     let runs = 0;
-    const app = await start(
-      [
-        Agent.of('loop')
-          .listensTo([Go, ChildRunEnded])
-          .emits([Research])
-          .logic(async ({ start }) => {
-            runs++;
-            await start(Research.make({ topic: 'again' }), { until: Report });
-          }),
-        researcher.logic(research),
-      ],
-      { maxDepth: 9 },
-    );
+    return Agent.of('loop')
+      .listensTo([Go, ChildRunEnded])
+      .emits([Research, Finished])
+      .logic(async ({ start, emit }) => {
+        if (runs++ === count) emit(Finished.make({ text: `${count} runs` }));
+        else await start(Research.make({ topic: 'again' }), { until: Report });
+      });
+  };
+
+  test('one that starts the next run whenever one is over can go on for long', async () => {
+    const app = await start([oneAfterTheOther(60), researcher.logic(research)], { maxDepth: 3 });
+
+    expect(await app.run(Go.make({ n: 0 }), { until: Finished })).toEqual({ text: '60 runs' });
+  });
+
+  test('and for ever ends at maxRuns', async () => {
+    const agents = [oneAfterTheOther(Number.POSITIVE_INFINITY), researcher.logic(research)];
+    const app = await start(agents, { maxRuns: 9 });
     const run = await app.start(Go.make({ n: 0 }));
 
     expect(await run.outcome()).toMatchObject({
       status: 'failed',
-      payload: { error: { kind: 'limit-exceeded', limit: 'depth', max: 9 } },
+      payload: { error: { kind: 'limit-exceeded', limit: 'runs', max: 9 } },
     });
-    expect(runs).toBe(5);
   });
 
   test('is the word of the runtime: no agent can emit it', async () => {
