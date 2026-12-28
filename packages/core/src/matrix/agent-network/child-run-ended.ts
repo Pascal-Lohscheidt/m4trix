@@ -31,7 +31,7 @@ const RunError = S.Union([
       'store-error',
       'run-unavailable',
       'stream-error',
-      'interrupted',
+      'abandoned',
     ]),
   }),
 ]);

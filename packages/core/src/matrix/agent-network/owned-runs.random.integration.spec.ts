@@ -289,7 +289,7 @@ async function begin(
 
 /** Whether another process ended the run with it. */
 const isAbandoned = ({ payload }: { readonly payload: unknown }): boolean =>
-  (payload as { error?: { kind?: string } }).error?.kind === 'interrupted';
+  (payload as { error?: { kind?: string } }).error?.kind === 'abandoned';
 
 /** What has to be true of the log of one conversation. `isPatient`: see `expectTold`. */
 function expectLog(

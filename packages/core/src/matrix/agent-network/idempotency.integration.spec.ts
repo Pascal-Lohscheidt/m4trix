@@ -566,7 +566,7 @@ describe('with several processes', () => {
     const second = await soon(there.app.start(Go.make({}), { contextId, idempotencyKey }));
     expect(await soon(second.outcome())).toMatchObject({
       status: 'failed',
-      payload: { error: { kind: 'interrupted' } },
+      payload: { error: { kind: 'abandoned' } },
     });
   });
 });

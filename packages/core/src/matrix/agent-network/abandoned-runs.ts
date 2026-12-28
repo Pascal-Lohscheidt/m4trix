@@ -2,12 +2,12 @@ import type { NetworkLogger } from '../logger.js';
 import type { RunMeta } from './envelope.js';
 import type { Ownership } from './ownership.js';
 import { type RunData, resultOf } from './run-data.js';
-import { interruptedOutcome, runEndEnvelope } from './run-lifecycle.js';
+import { abandonedOutcome, runEndEnvelope } from './run-lifecycle.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
 import type { RunRecord } from './stores/run-ledger.js';
 
 /** The event that ends a run which nobody carries on. `channels` are all of the network. */
-export function interruptedEnd(
+export function abandonedEnd(
   run: RunMeta & {
     readonly principalId?: string | undefined;
     readonly parentRunId?: string | undefined;
@@ -22,7 +22,7 @@ export function interruptedEnd(
       ...(principalId !== undefined && { principalId }),
       ...(parentRunId !== undefined && { parentRunId }),
     },
-    interruptedOutcome(),
+    abandonedOutcome(),
   );
   const stamped = { ...meta, eventId: crypto.randomUUID(), ts: Date.now(), depth: 0 };
   return { name, meta: stamped, payload, channels };
@@ -62,7 +62,7 @@ export function createAbandonedRuns(options: {
       // Those begun in another one go with it.
       if (parentRunId !== undefined && ids.has(parentRunId)) continue;
       logger.warn(
-        `[m4trix] ended run ${runId} as failed (interrupted): the process that had it is gone, or ` +
+        `[m4trix] ended run ${runId} as failed (abandoned): the process that had it is gone, or ` +
           'was silent for longer than its lease.',
       );
     }
@@ -70,7 +70,7 @@ export function createAbandonedRuns(options: {
     for (const record of [...records].reverse()) {
       const { principalId } = record.data as Partial<RunData>;
       const { contextId } = record.key;
-      const event = interruptedEnd({ ...record, contextId, principalId }, channels());
+      const event = abandonedEnd({ ...record, contextId, principalId }, channels());
       await ownership.settle(record, () =>
         ownership.close(record, { event, result: resultOf(event) }),
       );

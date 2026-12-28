@@ -202,8 +202,8 @@ export class RunLimitExceededError extends Error {
  * (`EmitValidationError`). `run-unavailable`: only on a resumed SSE stream (never stored), for a
  * run this server neither runs nor has a run-end event of (see `RunUnavailableError`).
  * `stream-error`: only on an SSE stream (never stored) the server failed to keep writing; the
- * run itself may have gone on (see `streamFailedEnvelope`). `interrupted`: the process that had the
- * run is gone (see `RunInterruptedError`).
+ * run itself may have gone on (see `streamFailedEnvelope`). `abandoned`: the process that had the
+ * run is gone (see `RunAbandonedError`).
  */
 export type RunErrorKind =
   | 'agent-error'
@@ -214,7 +214,7 @@ export type RunErrorKind =
   | 'invalid-emit'
   | 'run-unavailable'
   | 'stream-error'
-  | 'interrupted';
+  | 'abandoned';
 
 /**
  * Description of an error: never carries a stack trace or the original error object. A client gets
@@ -482,22 +482,22 @@ export class NetworkStoreError extends Error {
  * The process that had the run is gone, or was silent for longer than its `lease`: it crashed, was
  * killed, or was paused. Another process of the network has ended the run.
  */
-export class RunInterruptedError extends Error {
-  readonly _tag = 'RunInterruptedError';
+export class RunAbandonedError extends Error {
+  readonly _tag = 'RunAbandonedError';
 
   constructor() {
-    super('The run was interrupted: the server it was on stopped, or was silent for too long');
-    this.name = 'RunInterruptedError';
+    super('The run was abandoned: the server it was on stopped, or was silent for too long');
+    this.name = 'RunAbandonedError';
   }
 }
 
 /** @internal The outcome of a run that nobody carries on. */
-export function interruptedOutcome(): RunOutcome {
-  const error = new RunInterruptedError();
+export function abandonedOutcome(): RunOutcome {
+  const error = new RunAbandonedError();
   return {
     status: 'failed',
     error,
-    payload: { error: { ...serializeError(error), kind: 'interrupted' } },
+    payload: { error: { ...serializeError(error), kind: 'abandoned' } },
   };
 }
 

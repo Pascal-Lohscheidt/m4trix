@@ -4,7 +4,7 @@ import type { NetworkLogger } from '../logger.js';
 import type { RunMeta } from './envelope.js';
 import { storeKeyOf } from './history.js';
 import { outcomeOf, type RunResult } from './run-data.js';
-import { interruptedOutcome, type RunOutcome } from './run-lifecycle.js';
+import { abandonedOutcome, type RunOutcome } from './run-lifecycle.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
 import type { RunLedger, RunRecord } from './stores/run-ledger.js';
 
@@ -39,7 +39,7 @@ function endOf(record: RunRecord | undefined): RunOutcome | undefined {
   // It goes with its conversation.
   if (!record) return { status: 'cancelled', payload: { reason: 'deleted' } };
   if (record.open) return undefined;
-  return record.result === undefined ? interruptedOutcome() : outcomeOf(record.result as RunResult);
+  return record.result === undefined ? abandonedOutcome() : outcomeOf(record.result as RunResult);
 }
 
 export function createRunElsewhere(options: {

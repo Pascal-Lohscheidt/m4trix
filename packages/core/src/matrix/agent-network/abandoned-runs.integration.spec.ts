@@ -30,13 +30,13 @@ useFakeProcesses();
 
 const SECOND = 1_000;
 
-const interrupted = {
+const abandoned = {
   status: 'failed',
   payload: {
     error: {
-      kind: 'interrupted',
-      name: 'RunInterruptedError',
-      message: 'The run was interrupted: the server it was on stopped, or was silent for too long',
+      kind: 'abandoned',
+      name: 'RunAbandonedError',
+      message: 'The run was abandoned: the server it was on stopped, or was silent for too long',
     },
   },
 };
@@ -73,7 +73,7 @@ describe('a run whose process is gone', () => {
     ['queue'],
     ['reject'],
     ['interrupt'],
-  ])('is ended as interrupted by who finds it in its way (whenBusy: %s)', async (whenBusy) => {
+  ])('is ended as abandoned by who finds it in its way (whenBusy: %s)', async (whenBusy) => {
     const { shared } = await goneRun();
     await vi.advanceTimersByTimeAsync(31 * SECOND);
     const other = await startProcess(shared, quick);
@@ -99,13 +99,13 @@ describe('a run whose process is gone', () => {
         ts: expect.any(Number),
         depth: 0,
       },
-      payload: interrupted.payload,
+      payload: abandoned.payload,
       channels: ['main'],
     });
-    expect(await shared.runs.get(key, 'gone')).toMatchObject({ open: false, result: interrupted });
+    expect(await shared.runs.get(key, 'gone')).toMatchObject({ open: false, result: abandoned });
     expect(other.warn.mock.calls).toEqual([
       [
-        '[m4trix] ended run gone as failed (interrupted): the process that had it is gone, or ' +
+        '[m4trix] ended run gone as failed (abandoned): the process that had it is gone, or ' +
           'was silent for longer than its lease.',
       ],
     ]);
@@ -174,7 +174,7 @@ describe('a run whose process is gone', () => {
     await soon((await soon(other.app.start(Go.make({}), { contextId }))).outcome());
 
     gone.mend();
-    expect(await soon(run.outcome())).toMatchObject(interrupted);
+    expect(await soon(run.outcome())).toMatchObject(abandoned);
     await soon(events.done);
     expect(events.names()).toEqual(['go', 'step', 'm4trix:run.failed']);
     expect([...gone.network.getRunRegistry().all()]).toEqual([]);
@@ -195,7 +195,7 @@ describe('a run whose process is gone', () => {
     await vi.waitFor(() => expect([...first.network.getRunRegistry().all()]).toHaveLength(0));
 
     await shared.runs.release('somebody else');
-    expect(await soon(outcome)).toMatchObject(interrupted);
+    expect(await soon(outcome)).toMatchObject(abandoned);
   });
 
   it('is not given up while the store cannot end it', async () => {

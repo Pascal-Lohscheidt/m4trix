@@ -1,6 +1,6 @@
 import { Effect } from 'effect';
 import type { NetworkLogger } from '../logger.js';
-import { createAbandonedRuns, interruptedEnd } from './abandoned-runs.js';
+import { abandonedEnd, createAbandonedRuns } from './abandoned-runs.js';
 import { isReport } from './child-ended.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { storeKeyOf } from './history.js';
@@ -603,7 +603,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     const settle = (): Promise<void> => {
       if (!isOpen && !isUnanswered) return Promise.resolve();
       if (ledger.durable) {
-        endedWith ??= interruptedEnd(
+        endedWith ??= abandonedEnd(
           { ...meta, principalId, parentRunId: parent?.meta.runId },
           channels(),
         );

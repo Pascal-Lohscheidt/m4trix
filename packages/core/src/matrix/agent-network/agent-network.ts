@@ -140,7 +140,7 @@ export type AgentNetworkSetupOptions = {
    * it for gone: more than 0, default `'30 seconds'`. While it has a run it says every 2 seconds that
    * it is there (every fifth of the lease, if that is less). Once it was silent for longer, because it
    * crashed, was paused or did not reach the store, its runs are not its own any more: they end with
-   * `m4trix:run.failed`, kind `interrupted`, as soon as somebody asks for them or for their
+   * `m4trix:run.failed`, kind `abandoned`, as soon as somebody asks for them or for their
    * conversation, and what it still does in them is dropped. A shorter lease finds a dead process
    * sooner. It must be longer than your process ever stands still. Nothing happens without a store
    * that several processes share.
