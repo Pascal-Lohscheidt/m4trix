@@ -1,6 +1,7 @@
 import type { Schema as S } from 'effect';
 import { Effect, type Layer, type Scope } from 'effect';
 import type * as Duration from 'effect/Duration';
+import type { AfterCrash } from '../after-crash.js';
 import type { EventEnvelope } from '../agent-builder.js';
 import { consoleTracerLayer } from '../console-tracer.js';
 import type { AnyContextFold } from '../context/context-fold.js';
@@ -76,6 +77,8 @@ export interface AnyAgent {
   getConcurrency?(): number;
   /** How many events of one run the agent handles at once. Absent = one after the other. */
   getParallel?(): number;
+  /** What becomes of it when its process crashes while it is at work. Absent = `rerun`. */
+  getAfterCrash?(): AfterCrash;
   /** Names of transient events this agent listens to or emits. */
   getTransientEvents?(): readonly string[];
   /**

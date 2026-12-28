@@ -120,6 +120,14 @@ type AskInRun = {
   readonly awaited: AwaitedEvents;
   readonly options: AskOptions;
   readonly transport: EventTransport;
+  /**
+   * For a request that a process which is gone has published: the ask as the run has it since then, and
+   * what the run has by now that may answer it. The first of these does, else whatever comes.
+   */
+  readonly earlier?: {
+    readonly ask: Ask | undefined;
+    readonly answers: () => Promise<readonly Envelope[]>;
+  };
   /** Queues what `around` makes of publishing the request, with the invocation's other emits. */
   readonly enqueue: (around: (publish: Effect.Effect<void>) => Effect.Effect<void>) => void;
 };
@@ -136,6 +144,7 @@ export function askInRun({
   awaited,
   options: { where, timeout },
   transport,
+  earlier,
   enqueue,
 }: AskInRun): Effect.Effect<Envelope, AskTimeoutError | AskFailedError> {
   const names = awaitedNames(awaited, 'ask');
@@ -148,7 +157,8 @@ export function askInRun({
     agentId: agent,
     trigger: causationId,
     within,
-    failure: Deferred.makeUnsafe(),
+    // An agent may have failed on it before this.
+    failure: earlier?.ask?.failure ?? Deferred.makeUnsafe(),
     state: 'open',
   };
   asks.set(correlationId, ask);
@@ -168,6 +178,15 @@ export function askInRun({
     if (matches && ask.state === 'open') ask.state = 'answered';
     return matches;
   };
+  /** The answer, when `next` gives the first one to come from now on. */
+  const answerOr = (next: Effect.Effect<Envelope>): Effect.Effect<Envelope> => {
+    if (!earlier) return next;
+    // Looked for once it is waited for: so none gets lost in between.
+    return Effect.flatMap(Effect.promise(earlier.answers), (answers) => {
+      const first = answers.find(isReply);
+      return first ? Effect.succeed(first) : next;
+    });
+  };
   return Effect.suspend(() => {
     // The waiter lives until nobody waits any more.
     const waiting = Effect.runSync(Scope.make());
@@ -179,7 +198,7 @@ export function askInRun({
           ask.isAnswer = isReply;
           return publish;
         }),
-        Effect.flatMap((reply) => Deferred.succeed(published, reply)),
+        Effect.flatMap((reply) => Deferred.succeed(published, answerOr(reply))),
       ),
     );
     return Deferred.await(published).pipe(

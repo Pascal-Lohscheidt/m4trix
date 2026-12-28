@@ -10,9 +10,11 @@ import {
   deployment,
   type ProcessOptions,
   SECOND,
+  startWith,
   untilOver,
   wait,
 } from './recovery.spec-helper.js';
+import { connectionTo } from './stores/connection.spec-helper.js';
 
 /**
  * A detached run is carried on by itself, and its end is told where it was begun, once, whenever a
@@ -124,9 +126,7 @@ describe('a detached run whose process is killed', () => {
             fails ? 'run.failed' : 'run.completed',
           ]);
           const log = (await servers.log()).filter((name) => name !== 'run.recovered');
-          expect([...log.slice(0, 2), ...new Set(log.slice(2))], where).toEqual([
-            ...[...started, 'child.ended', 'rang'],
-          ]);
+          expect(log, where).toEqual([...started, 'child.ended', 'rang', 'run.completed']);
           const rang = (await servers.events()).find(({ name }) => name === 'rang');
           expect([what, 'completed b'], where).toContain((rang?.payload as { what: string }).what);
           expect(next.error.mock.calls.join(), where).not.toContain('store');
@@ -147,6 +147,46 @@ describe('a detached run whose process is killed', () => {
     },
     60_000,
   );
+
+  it.each([
+    'a call',
+    'an answer',
+  ])('is told of once when %s of the store gets lost', async (what) => {
+    let isThrough = false;
+    for (let n = 1; !isThrough; n++) {
+      const { store, log } = deployment();
+      let left = Number.POSITIVE_INFINITY;
+      let lost: string | undefined;
+      const line = connectionTo(store, async (name, goOn) => {
+        const isLost = name !== 'runs.claim' && name !== 'runs.heartbeat' && --left === 0;
+        if (isLost) lost = name;
+        if (isLost && what === 'a call') throw new Error('the store is down');
+        const answer = await goOn();
+        if (isLost) throw new Error('the answer got lost');
+        return answer;
+      });
+      const { app, error } = await startWith(line, shop('a'));
+      const run = await app.start(Order.make({}), { contextId });
+      await soon(run.outcome());
+      await wait(100);
+      left = n;
+      await wait(60 * SECOND);
+      isThrough = lost === undefined;
+      const where = `${n}: ${lost}`;
+      expect(await log('yard'), where).toEqual(['build', 'built', 'run.completed']);
+      expect(await log(), where).toEqual([...started, 'child.ended', 'rang', 'run.completed']);
+      // The run is over by then: nothing but the log says that this took a second time.
+      const isLogged = lost === 'runs.close' && error.mock.calls.length > 0;
+      expect(
+        error.mock.calls.map(([said]) => said),
+        where,
+      ).toEqual(isLogged ? [expect.stringContaining('could not close run m4trix:report/')] : []);
+      await app.stop();
+      // Nothing is left of it.
+      const claim = { owner: 'x', leaseMs: SECOND, group: 'support', limit: 100 };
+      expect(await store.runs?.claim(claim), where).toEqual([]);
+    }
+  });
 
   it('is not told of when no agent listens to that', async () => {
     const servers = deployment();

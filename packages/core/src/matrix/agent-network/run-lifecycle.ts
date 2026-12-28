@@ -488,8 +488,10 @@ export class NetworkStoreError extends Error {
   constructor(
     readonly eventName: string,
     readonly cause: unknown,
+    /** What was to be written, when it is not the event itself. */
+    what = `event "${eventName}"`,
   ) {
-    super(`Could not write event "${eventName}" to the network store`);
+    super(`Could not write ${what} to the network store`);
     this.name = 'NetworkStoreError';
   }
 }

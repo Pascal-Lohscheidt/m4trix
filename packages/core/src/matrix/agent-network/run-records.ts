@@ -8,7 +8,7 @@ import type { BegunRun, ChildRun } from './child-runs.js';
 import type { RunMeta } from './envelope.js';
 import type { LastWords } from './last-words.js';
 import type { Mailbox } from './mailboxes.js';
-import type { RunListener } from './plane-internals.js';
+import type { ResumedRun, RunListener } from './plane-internals.js';
 import type {
   ConversationBusyError,
   DuplicateRunError,
@@ -160,6 +160,8 @@ export type RunRecord = {
   neverBegan: boolean;
   /** While it waited, another process began one with its key: it is that one from then on. */
   earlier: EarlierRun | undefined;
+  /** What processes before this one have done of it; `undefined` for a run that began in this one. */
+  resumed: ResumedRun | undefined;
   /** The events that complete the run, on top of the network's `endsOn` (see `RunClaim`). */
   until: ReadonlySet<string> | undefined;
   /** The events that have steered the run and whose answer somebody waits for. */
@@ -323,6 +325,7 @@ const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
   endsAtStart: [],
   neverBegan: false,
   earlier: undefined,
+  resumed: undefined,
   until: undefined,
   awaiting: new Set(),
   asks: new Map(),

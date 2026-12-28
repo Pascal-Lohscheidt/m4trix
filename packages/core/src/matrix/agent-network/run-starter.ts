@@ -37,6 +37,7 @@ import { outcomeOf as outcomeIn, type RunData, settingsIn } from './run-data.js'
 import {
   ConversationBusyError,
   DuplicateRunError,
+  type EarlierRun,
   NoListenerError,
   RunIdInUseError,
 } from './run-errors.js';
@@ -54,7 +55,7 @@ import {
 import { recordRun } from './run-log.js';
 import type { RunHandle, RunTimeouts, StartRunOptions } from './run-options.js';
 import type { RunRefusal } from './run-records.js';
-import { ledgerKeyOf } from './start-once.js';
+import { type FirstRun, joinRun, ledgerKeyOf } from './start-once.js';
 import { type BusyPolicy, pickWhenBusy, policyFor } from './when-busy.js';
 
 type StartRequest = {
@@ -167,6 +168,8 @@ export type RunStarter = RunBeginner & {
    * done yet. Throws like `claim`.
    */
   readonly resume: (run: TakenRun) => ClaimedRun;
+  /** The run that an agent began before its process was gone, for the one that begins it again. */
+  readonly rejoin: (earlier: EarlierRun, checked: CheckedRun) => FirstRun;
   /** Runs `effect` until it is done or the agents of the plane are stopped. */
   readonly fork: (effect: Effect.Effect<void>) => void;
   /** Succeeds once nothing it was given to run is going on. */
@@ -538,6 +541,12 @@ export const createRunStarter = (own: {
       return claim(checked, begun, run);
     };
 
+    const rejoin: RunStarter['rejoin'] = (earlier, checked) => {
+      if (checked.until) internalsOf(plane).expectEvents(checked.until);
+      const running = network.getRunRegistry().find(earlier.runId, checked.principal?.id);
+      return joinRun(plane, earlier, running, checked);
+    };
+
     const fork = (effect: Effect.Effect<void>): void => {
       runFork(FiberSet.run(running, effect));
     };
@@ -643,6 +652,7 @@ export const createRunStarter = (own: {
       check,
       claim,
       resume,
+      rejoin,
       begin,
       stayFor: (work) =>
         fork(

@@ -1,4 +1,5 @@
 import { Effect, Result } from 'effect';
+import { recallAsks } from './earlier-asks.js';
 import type { EarlierWork } from './earlier-work.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { PlaneInternals } from './plane-internals.js';
@@ -69,6 +70,7 @@ export const replayRun = (replay: Replay): Effect.Effect<void> =>
     const spent = internals.budgetSpent(run);
     if (spent) return yield* internals.failOnLimit(meta, spent);
 
+    recallAsks(run.asks, work);
     const recovered: RunLifecycleEnvelope = {
       name: RunLifecycleEvent.recovered,
       meta: { ...meta, ...(principalId !== undefined && { principalId }) },
@@ -89,13 +91,24 @@ export const replayRun = (replay: Replay): Effect.Effect<void> =>
 /** The events that agents have yet to handle, or why they cannot get one of them. */
 function pendingIn({ internals, work, isForAgents }: Replay): Result.Result<Pending[], string> {
   const pending: Pending[] = [];
+  const mustNotRunAgain = (agentId: string, eventId: string): boolean =>
+    internals.agentOf(agentId)?.afterCrash === 'fail' &&
+    work.notes.begun.some((begun) => begun.agentId === agentId && begun.eventId === eventId);
   for (const event of work.log) {
     const { name, meta, channels } = event;
     const isEnd = name === RunLifecycleEvent.childEnded;
     if (isEnd ? !isForAgents(event) : isReservedEventName(name)) continue;
     const isFor = (agentId: string): boolean => !work.isHandled(agentId, meta.eventId as string);
-    const [agentId] = internals.listenersOf(event).filter(isFor);
+    const agentIds = internals.listenersOf(event).filter(isFor);
+    const [agentId] = agentIds;
     if (agentId === undefined) continue;
+    const begun = agentIds.find((id) => mustNotRunAgain(id, meta.eventId as string));
+    if (begun !== undefined) {
+      return Result.fail(
+        `agent "${begun}" was at work on ${JSON.stringify(name)} (${meta.eventId}) when its process ` +
+          "stopped, and .afterCrash('fail') says that it must not begin with that again",
+      );
+    }
     const payload = internals.payloads.readStored(event);
     if (Result.isFailure(payload)) {
       const where = internals.payloads.whereUnreadable(event);

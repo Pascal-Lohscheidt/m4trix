@@ -1,4 +1,5 @@
 import type { Schema as S } from 'effect';
+import type { AfterCrash } from './after-crash.js';
 // A cycle (the builder makes agents), but only used when `Agent.of` is called.
 import { AgentBuilder } from './agent-builder.js';
 import { assertAgentName } from './agent-name.js';
@@ -94,6 +95,11 @@ export type AgentContext<
   inbox: AgentInbox<TTriggerEvent>;
   /** Who the run acts for (from `auth`); `undefined` for anonymous runs. */
   principal: Principal | undefined;
+  /**
+   * Which process has begun with this event: 1, or more when the one before was gone in the middle of
+   * it. The logic then begins at its top again (see `AgentBuilder.afterCrash`).
+   */
+  attempt: number;
   tracing: RunTraceScope;
 } & AgentRunControls;
 
@@ -164,6 +170,7 @@ export type AgentDefinition<
   readonly tools: ReadonlyArray<TTools>;
   readonly concurrency: number;
   readonly parallel: number;
+  readonly afterCrash: AfterCrash;
   readonly folds: ReadonlyArray<AnyContextFold>;
 };
 
@@ -199,6 +206,8 @@ export type AgentInvokeOptions<
    */
   hasAgent?: (agent: AnyAgent) => boolean;
   principal?: Principal;
+  /** The `ctx.attempt` that the logic gets. Default 1. */
+  attempt?: number;
   tracing?: RunTraceScope;
   /** Aborts the invocation. Standalone calls without one get a signal that never aborts. */
   signal?: AbortSignal;
@@ -294,6 +303,11 @@ export class Agent<
   /** How many events of one run this agent handles at once; `Infinity` for all of them. */
   getParallel(): number {
     return this.#definition.parallel;
+  }
+
+  /** What becomes of what this agent had begun when its process crashed (see `AgentBuilder.afterCrash`). */
+  getAfterCrash(): AfterCrash {
+    return this.#definition.afterCrash;
   }
 
   /** Names of the transient events this agent listens to or emits (its tools' emits included). */
@@ -413,6 +427,7 @@ export class Agent<
         ),
         inbox: Array.isArray(inbox) ? inboxFrom(inbox) : inbox,
         principal,
+        attempt: options?.attempt ?? 1,
         tracing: tracingScope,
         // Who has it knows when the run is cancelled.
         get signal() {

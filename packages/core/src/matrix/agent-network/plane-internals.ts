@@ -13,6 +13,7 @@ import type { Askers } from './askers.js';
 import type { AttachedAgent } from './attached-agent.js';
 import type { ChannelName, ConfiguredChannel } from './channel.js';
 import type { BegunRun } from './child-runs.js';
+import type { EarlierChild } from './earlier-invocation.js';
 import type { EarlierWork } from './earlier-work.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { AcceptedPublish, EventPayloads } from './event-payloads.js';
@@ -271,6 +272,8 @@ export type RunClaim = {
 export type ResumedRun = {
   readonly record: LedgerRecord;
   readonly work: EarlierWork;
+  /** The runs that agents have begun in it. */
+  readonly children: readonly EarlierChild[];
   /** What it has spent so far, with the runs begun in it. */
   readonly usage: RunUsage | undefined;
   /** How many runs were begun in it, in those too, and so on. */

@@ -175,6 +175,8 @@ export function makeLoopAgent(
     .dependsOn(dependsOn)
     .tools(config.answerTool ? [...own, config.answerTool] : own)
     .folds([conversation as AnyContextFold as typeof ModelConversation])
+    // What comes next is in the conversation (see `runTurn`), whoever has done the last step.
+    .afterCrash('continue')
     .logic(async (given) => {
       const run = given as unknown as LoopRun & { folds: Record<string, LoopRun['conversation']> };
       const { triggerEvent } = run;

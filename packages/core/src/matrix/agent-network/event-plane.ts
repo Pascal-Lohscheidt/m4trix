@@ -381,6 +381,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         run.treeListeners.clear();
         run.asks.clear();
         run.putOff.length = 0;
+        run.resumed = undefined;
         // What is left of them took too long: the run is over without.
         run.children.clear();
         run.begunAs = undefined;
@@ -1821,6 +1822,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         attempts: STORE_WRITE_ATTEMPTS,
         firstWait: STORE_RETRY_BASE,
         leaveRun,
+        failRun: (meta, error) => endRun(meta, storeErrorOutcome(error)),
         logger,
       }),
       reportUsage: (run, meta, report, { agentId, source, tracer, scope }) => {
@@ -1878,6 +1880,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         run.until = until;
         if (resumed) {
           const { work, usage, begunRuns } = resumed;
+          run.resumed = resumed;
           run.startedAt = work.log[0]?.meta.ts;
           run.durableEvents = work.durableEvents;
           run.usage = usage && snapshotUsage(usage);
@@ -2136,6 +2139,7 @@ export const startAgents = (
         publishesTo: reg.isBrought ? undefined : reg.publishesTo,
         permits: permitsOf(reg),
         parallel: reg.agent.getParallel?.() ?? 1,
+        afterCrash: reg.agent.getAfterCrash?.() ?? 'rerun',
         tracer,
         starter,
         layers: options?.layers,

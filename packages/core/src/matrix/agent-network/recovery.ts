@@ -16,7 +16,9 @@ import {
   isTold,
   type Link,
   linkChild,
+  PARENT_ENDED,
 } from './child-runs.js';
+import type { EarlierChild } from './earlier-invocation.js';
 import { type EarlierWork, readEarlierWork } from './earlier-work.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
@@ -109,6 +111,8 @@ type Found = {
   readonly work: EarlierWork;
   readonly principal: Principal | undefined;
   readonly ended: ReadonlyMap<string, EndedChild>;
+  /** The detached runs that were begun in it by agents who are not done yet, as far as there are any. */
+  readonly detached: ReadonlyMap<string, RunRecord>;
   /** How many runs were begun in those that are over. */
   readonly begunInEnded: number;
 };
@@ -158,14 +162,19 @@ export function createRecovery(own: {
           ledger.notes(record),
           principalId === undefined ? undefined : principalOf(principalId),
         ]);
-        const { ended, begun } = await readEnded(log, principalId, ids);
+        const work = readEarlierWork({ epoch, log, notes });
+        const [{ ended, begun }, detached] = await Promise.all([
+          readEnded(log, principalId, ids),
+          readDetached(work, principalId),
+        ]);
         return {
           record,
           data,
           meta: { runId, contextId: key.contextId },
-          work: readEarlierWork({ epoch, log, notes }),
+          work,
           principal,
           ended,
+          detached,
           begunInEnded: begun,
         };
       }),
@@ -204,6 +213,26 @@ export function createRecovery(own: {
     return { ended, begun };
   };
 
+  /** The detached runs that agents have begun in the run of `work`, and are to begin again. */
+  const readDetached = async (
+    work: EarlierWork,
+    principalId: string | undefined,
+  ): Promise<Map<string, RunRecord>> => {
+    const records = new Map<string, RunRecord>();
+    const wanted = startedIn(work.log).filter(
+      ({ meta, payload }) =>
+        payload.detached === true && !work.isHandled(payload.agent, meta.causationId as string),
+    );
+    await Promise.all(
+      wanted.map(async ({ payload: { runId, contextId } }) => {
+        const key = storeKeyOf({ contextId, ...(principalId !== undefined && { principalId }) });
+        const record = await ledger.get(key, runId);
+        if (record) records.set(runId, record);
+      }),
+    );
+    return records;
+  };
+
   /* ─── Carrying on ─── */
 
   /** Ends open runs without giving them to anybody. The ones that were begun in others come last. */
@@ -220,7 +249,10 @@ export function createRecovery(own: {
 
   /** A tree of runs, a parent before those begun in it. Throws when this process takes none. */
   const carryOn = (tree: readonly Found[]): void => {
-    const totals = totalsOf(tree);
+    const totals = totalsOf(
+      tree,
+      (found) => childrenOf(found, tree).filter(({ start }) => start).length,
+    );
     const taken = new Map<
       string,
       { found: Found; claimed: ClaimedRun; isReplayed: Promise<void> }
@@ -236,8 +268,9 @@ export function createRecovery(own: {
         continue;
       }
       if (parentRunId !== undefined) {
-        // It ends with the one it was begun in, or that one says already how it has ended.
-        const outcome = parent ? endedAs(parent.found, runId) : PARENT_ENDED;
+        // It ends with what it was begun in, or that run says already how it has ended.
+        const outcome =
+          parent && !isUnwanted(parent.found, data) ? endedAs(parent.found, runId) : PARENT_ENDED;
         if (outcome) {
           over.set(runId, outcome);
           continue;
@@ -255,7 +288,7 @@ export function createRecovery(own: {
         data,
         work,
         unsaid: () => unsaidIn(found, tree),
-        isForAgents: (event) => !isAwaited(found, event),
+        isForAgents: (event) => !isUntold(found, tree, event),
         recall: (ended) => recallAnswer(store, ended),
         end: (outcome) => plane.endRun(meta, outcome),
       };
@@ -265,6 +298,7 @@ export function createRecovery(own: {
         meta,
         principal,
         event: startOf(found),
+        children: childrenOf(found, tree),
         begun: link ? link.begun : begunAs(found),
         ...(totals.get(runId) as Totals),
         // The one it was begun in decides first whether both go on.
@@ -365,6 +399,46 @@ export function createRecovery(own: {
     };
   };
 
+  /** The runs that agents have begun in the run of `found`: in the order in which they did. */
+  const childrenOf = (found: Found, tree: readonly Found[]): EarlierChild[] => {
+    const { meta, work, ended, detached } = found;
+    const open = new Map(
+      tree.flatMap((child) =>
+        child.record.parentRunId === meta.runId ? [[child.meta.runId, child] as const] : [],
+      ),
+    );
+    const childOf = (
+      started: ChildStartedEnvelope,
+      record: RunRecord,
+      log?: EarlierWork['log'],
+    ) => {
+      const { start, begunBy } = record.data as RunData;
+      const { eventId } = start;
+      const stored = log?.find((event) => event.meta.eventId === eventId);
+      return {
+        started,
+        start: { eventId, ...(stored && { payload: stored.payload }) },
+        isAwaited: begunBy?.isAwaited === true,
+      };
+    };
+    const said = startedIn(work.log).flatMap((started): EarlierChild[] => {
+      const { runId, detached: isDetached } = started.payload;
+      const child = open.get(runId);
+      open.delete(runId);
+      if (child) return [childOf(started, child.record, child.work.log)];
+      const over = ended.get(runId);
+      if (over) return [childOf(started, over.record, over.log)];
+      const record = detached.get(runId);
+      if (record) return [childOf(started, record)];
+      // It never began. One that is a part of the run is said to be over, and begun as another one.
+      return isDetached ? [{ started, start: undefined, isAwaited: false }] : [];
+    });
+    const unsaid = [...open.values()].map((child) =>
+      childOf(startedOf(found, child), child.record, child.work.log),
+    );
+    return [...said, ...unsaid];
+  };
+
   /** What the process before this one did not come to say in the run any more. */
   const unsaidIn = (found: Found, tree: readonly Found[]): ReturnType<Replay['unsaid']> => {
     const { meta, work, ended } = found;
@@ -398,10 +472,18 @@ export function createRecovery(own: {
       unsaid.push({ envelope: startedOf(found, child), toAgents: false });
     }
     const isListenedTo = isTold({ internals, parent: internals.runOf(meta) });
+    const isOpen = (runId: string): boolean => tree.some((child) => child.meta.runId === runId);
     for (const started of childrenIn(work.log)) {
       const { runId } = started.payload;
+      if (isSaid(RunLifecycleEvent.childEnded, runId)) continue;
       const child = ended.get(runId);
-      if (!child || isSaid(RunLifecycleEvent.childEnded, runId)) continue;
+      if (!child) {
+        if (isOpen(runId)) continue;
+        // It was in line for its conversation, and never began.
+        const envelope = childEnded(started, PARENT_ENDED, undefined, internals.payloads);
+        unsaid.push({ envelope, toAgents: false });
+        continue;
+      }
       const { until = [], start, begunBy } = child.record.data as RunData;
       const outcome = outcomeOf(child.record.result as RunResult);
       const answer = child.log.find(
@@ -564,16 +646,15 @@ export function createRecovery(own: {
   };
 }
 
-const PARENT_ENDED: RunOutcome = { status: 'cancelled', payload: { reason: 'parent-ended' } };
-
 type Totals = { readonly usage: RunUsage | undefined; readonly begunRuns: number };
 
-/** What the runs of a tree have used so far, each with those begun in it. */
-function totalsOf(tree: readonly Found[]): Map<string, Totals> {
+/** What the runs of a tree have used so far, each with those begun in it, `begunIn` of it alone. */
+function totalsOf(tree: readonly Found[], begunIn: (found: Found) => number): Map<string, Totals> {
   const totals = new Map<string, { usage: RunUsage | undefined; begunRuns: number }>();
   const open = new Set(tree.map(({ meta }) => meta.runId));
   // Those that were begun in another one come after it.
-  for (const { meta, work, ended, begunInEnded, record } of [...tree].reverse()) {
+  for (const found of [...tree].reverse()) {
+    const { meta, work, ended, begunInEnded, record } = found;
     const { runId } = meta;
     const own = totals.get(runId) ?? { usage: undefined, begunRuns: 0 };
     totals.set(runId, own);
@@ -582,7 +663,7 @@ function totalsOf(tree: readonly Found[]): Map<string, Totals> {
       const { usage } = (record.result as RunResult | undefined)?.payload as RunEndUsage;
       if (usage) own.usage = mergeUsage(own.usage, usage);
     }
-    own.begunRuns += begunInEnded + startedIn(work.log).length;
+    own.begunRuns += begunInEnded + begunIn(found);
     const { parentRunId } = record;
     if (parentRunId === undefined || !open.has(parentRunId)) continue;
     const above = totals.get(parentRunId) ?? { usage: undefined, begunRuns: 0 };
@@ -634,11 +715,24 @@ function endedAs({ work }: Found, runId: string): RunOutcome | undefined {
   };
 }
 
-/** Whether `ctx.run` waits for the end of the run that `event` is about, so that no agent is told. */
-const isAwaited = ({ ended }: Found, { payload }: StoredEvent): boolean => {
-  const child = ended.get((payload as RunMeta).runId);
-  return (child?.record.data as RunData | undefined)?.begunBy?.isAwaited === true;
+/**
+ * Whether no agent is told of the end of the run that `event` is about: `ctx.run` waits for it, or it
+ * was in line for its conversation, and never began.
+ */
+const isUntold = ({ ended }: Found, tree: readonly Found[], { payload }: StoredEvent): boolean => {
+  const { runId, detached, status } = payload as ChildEndedPayload;
+  if (detached) return false;
+  const open = tree.find(({ meta }) => meta.runId === runId);
+  const record = ended.get(runId)?.record ?? open?.record;
+  if (!record) return status === 'cancelled';
+  return (record.data as RunData).begunBy?.isAwaited === true;
 };
+
+/** Whether `ctx.run` had begun the run of `data`, and who called that is done: nobody waits for it. */
+const isUnwanted = ({ work }: Found, { begunBy }: RunData): boolean =>
+  begunBy?.isAwaited === true &&
+  begunBy.causationId !== undefined &&
+  work.isHandled(begunBy.agentId, begunBy.causationId);
 
 /** The event a run began with. One that was transient is not in the store. */
 const startOf = ({ meta, data, work }: Found): Envelope => {

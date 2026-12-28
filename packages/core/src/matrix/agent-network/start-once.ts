@@ -14,15 +14,14 @@ import type { RunningRun } from './run-registry.js';
 import type { CheckedRun, ClaimedRun, RunStarter } from './run-starter.js';
 
 /** The run of a start with the same `idempotencyKey` that came before, as the later one gets it. */
-export type FirstRun = Pick<
-  ClaimedRun,
-  'meta' | 'answer' | 'storedAnswer' | 'outcome' | 'taker' | 'follow'
-> &
+export type FirstRun = Pick<ClaimedRun, 'meta' | 'answer' | 'storedAnswer' | 'outcome' | 'taker'> &
   // Its plane is the one it goes on on, if it does so in this process. It is recorded from the event
   // of that start on.
   Pick<AnsweringRun, 'startId' | 'plane' | 'record'> & {
     /** `undefined` when it is not in this process. */
     readonly run: TrackedRun | undefined;
+    /** Its handle. `isDuplicate`: whether that says that another start has begun it (the default). */
+    readonly follow: (as?: { readonly isDuplicate: boolean }) => ReturnType<ClaimedRun['follow']>;
   };
 
 /**
@@ -110,14 +109,14 @@ export function joinRun(
     answer: () => answer,
     storedAnswer: async (ended) =>
       until && findStoredAnswer(run?.elsewhere() ?? stored, { plane: home, ended, until, startId }),
-    follow: () => {
+    follow: ({ isDuplicate } = { isDuplicate: true }) => {
       const { log } = record({ children: true, fromStore: createHandleReader(home) });
       const { taken } = run?.steerer ?? { taken: Effect.undefined };
       return Effect.map(taken, (taker) =>
         createRunHandle(
           {
             ...(taker ? handledRun(taker.run, taker.meta) : handled),
-            isDuplicate: () => true,
+            isDuplicate: () => isDuplicate,
           },
           { contextId, log, startedAs: runId },
         ),

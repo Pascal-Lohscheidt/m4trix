@@ -1,4 +1,5 @@
 import { Result, type Schema as S } from 'effect';
+import { type AfterCrash, assertAfterCrash } from './after-crash.js';
 import { Agent, type AgentInvokeOptions, type AgentLogic } from './agent.js';
 import { assertAgentName } from './agent-name.js';
 import type { AgentNetworkEventDef, EventMeta } from './agent-network/agent-network-event.js';
@@ -85,6 +86,7 @@ type BuilderState<
   readonly tools: ReadonlyArray<TTools>;
   readonly concurrency: number;
   readonly parallel: number;
+  readonly afterCrash: AfterCrash;
   readonly folds: ReadonlyArray<AnyContextFold>;
 };
 
@@ -122,6 +124,7 @@ export class AgentBuilder<
       tools: [],
       concurrency: Number.POSITIVE_INFINITY,
       parallel: 1,
+      afterCrash: 'rerun',
       folds: [],
     });
   }
@@ -277,6 +280,26 @@ export class AgentBuilder<
   parallel(limit: number): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds> {
     assertLimit(limit, 'parallel');
     return this.#with({ parallel: limit });
+  }
+
+  /**
+   * What becomes of this agent when the process crashes in which it is at work, and another one
+   * carries the run on. That needs a store that several processes share (see `recovery` of
+   * `network.start`).
+   *
+   * - `'rerun'` (default): its logic runs again, from its top, for the same event. What it had
+   *   emitted, asked and begun is not done twice: the first `emit` of an event is the first one that
+   *   is stored already, the second one the second, and so on. `ask`, `run` and `start` give what came
+   *   of the first time. The logic only has to take the same steps again. Put what may come out
+   *   differently or must not happen twice, such as a model call or a payment, in `ctx.once`.
+   * - `'continue'`: its logic runs again as well, but all that it emits, asks and begins is new. For
+   *   logic that reads in a fold how far it had come, and goes on from there. What its tools do is
+   *   found again by their `toolCallId`.
+   * - `'fail'`: it never runs twice for an event. The run fails with the kind `abandoned`.
+   */
+  afterCrash(mode: AfterCrash): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds> {
+    assertAfterCrash(mode);
+    return this.#with({ afterCrash: mode });
   }
 
   /**

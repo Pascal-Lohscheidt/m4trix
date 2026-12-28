@@ -3,6 +3,7 @@ import { expect, vi } from 'vitest';
 import type { NetworkLogger } from '../logger.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
 import type { AgentNetworkEventDef } from './agent-network-event.js';
+import { letTimePass } from './fake-clock.spec-helper.js';
 import { storeKeyOf } from './history.js';
 import { contextId, soon, stopAfterwards } from './processes.spec-helper.js';
 import type { NetworkStartOptions } from './running-network.js';
@@ -126,6 +127,19 @@ export type Deployment = ReturnType<typeof deployment>;
 /** Lets time pass, and all that goes on meanwhile come to its end or to its next wait. */
 export const wait = (ms: number): Promise<void> =>
   soon(new Promise((resolve) => setTimeout(resolve, ms)));
+
+/** Waits until `check` does not throw any more, and lets no more time pass than that takes. */
+export async function waitUntil(check: () => unknown): Promise<void> {
+  for (let left = 10_000; ; left--) {
+    try {
+      await check();
+      return;
+    } catch (error) {
+      if (left === 0) throw error;
+    }
+    await letTimePass(new Promise((resolve) => setTimeout(resolve, 10)), 10);
+  }
+}
 
 /** Waits until the run is over in the ledger, whoever ends it. */
 export async function untilOver(

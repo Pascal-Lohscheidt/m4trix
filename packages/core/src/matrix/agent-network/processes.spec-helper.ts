@@ -50,7 +50,10 @@ export function useFakeProcesses(): void {
   });
   afterEach(async () => {
     for (const stop of stops.splice(0)) await soon(stop());
-    await vi.advanceTimersByTimeAsync(MINUTE);
+    // One whose store does not answer tries a few times to say how its runs have ended.
+    for (let i = 0; i < 5 && vi.getTimerCount() > 0; i++) {
+      await vi.advanceTimersByTimeAsync(MINUTE);
+    }
     // On a busy machine the last of the work has not come to its end yet.
     await vi.waitFor(() => expect(vi.getTimerCount()).toBe(0));
     vi.useRealTimers();

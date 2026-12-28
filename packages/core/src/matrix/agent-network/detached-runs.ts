@@ -50,7 +50,8 @@ export function detachedLinkOf(
 ): Link {
   const { agent: _agent, ...parentMeta } = emitMeta;
   const tool = by && { name: by.name, toolCallId: by.toolCallId };
-  const startedId = crypto.randomUUID();
+  // Made of what it is about: whoever says it after a crash says the same.
+  const startedId = `started:${meta.runId}`;
   const origin: DetachedOrigin = {
     ...within,
     agent: agentId,
@@ -81,6 +82,28 @@ export function detachedLinkOf(
       Deferred.doneUnsafe(introduced, Exit.void);
     },
     onCarriedOut: () => {},
+  };
+}
+
+/** Stores have a key in an index, and what fits into one is limited. */
+const LONGEST_KEY = 600;
+
+/**
+ * Names the detached runs that an agent begins while it handles the event `eventId`: the same ones
+ * whenever it does that again. No other run is a part of the run it was begun in, so the ledger only
+ * finds it by its key when its process was gone before that run could say that there is one. There is
+ * none for a tool call with a very long id: a run like that may be begun twice then.
+ */
+export function createDetachedKeys(
+  agentId: string,
+  eventId: string,
+): (event: string, toolCallId: string | undefined) => string | undefined {
+  const counts = new Map<string, number>();
+  return (event, toolCallId) => {
+    const line = JSON.stringify([eventId, agentId, toolCallId ?? null, event]);
+    const n = (counts.get(line) ?? 0) + 1;
+    counts.set(line, n);
+    return line.length > LONGEST_KEY ? undefined : `child:${n}:${line}`;
   };
 }
 

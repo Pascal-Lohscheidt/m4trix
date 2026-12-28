@@ -13,7 +13,10 @@ import { askInRun } from './asks.js';
 import type { AttachedAgent } from './attached-agent.js';
 import { type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
 import { triggerOf } from './child-ended.js';
-import { channelsOf, childRunsOf } from './child-runs.js';
+import { channelsOf, childRunsOf, PARENT_ENDED } from './child-runs.js';
+import { createDetachedKeys } from './detached-runs.js';
+import { answersIn } from './earlier-asks.js';
+import { createComparison, createEarlierInvocation } from './earlier-invocation.js';
 import type { Envelope } from './envelope.js';
 import { payloadForSpan } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
@@ -24,7 +27,7 @@ import { type MailboxEntry, type Turn, takeFromMailbox, waitingInMailbox } from 
 import { createOpenCalls, type OpenCalls } from './open-calls.js';
 import { type Place, withPlace } from './place.js';
 import type { PlaneInternals } from './plane-internals.js';
-import { type AskOptions, type AwaitedEvents, awaitedResult } from './replies.js';
+import { type AskOptions, type AwaitedEvents, awaitedNames, awaitedResult } from './replies.js';
 import {
   AgentAbortedError,
   agentFailureOutcome,
@@ -211,6 +214,46 @@ export function handleEntry(
   const isNoted = !entry.transient && internals.notes.areKept(run);
   const handling = { agentId, trigger: envelope };
   const took: string[] = [];
+  /** The correlations of what it has asked. */
+  const asked = new Set<string>();
+  const { resumed } = run;
+  const eventId = meta.eventId as string;
+  const attempt = resumed?.work.attemptAt(eventId) ?? 1;
+  /** What it has done already, in a process that is gone. */
+  const earlier =
+    resumed && attempt > 1
+      ? createEarlierInvocation({
+          agentId,
+          eventId,
+          work: resumed.work,
+          children: resumed.children,
+          afterCrash: attached.afterCrash,
+        })
+      : undefined;
+  const compare = createComparison({
+    agentId,
+    runId: meta.runId,
+    payloads: internals.payloads,
+    logger: internals.logger,
+  });
+  for (const id of earlier?.asks ?? []) asked.add(id);
+  /** It is over: nobody waits any more for what it began in an earlier process and has not come to. */
+  const leaveEarlier = (): void => {
+    for (const id of earlier?.asks ?? []) {
+      const ask = run.asks.get(id);
+      if (ask?.state === 'open') ask.state = 'given-up';
+    }
+    const left = new Set(earlier?.unclaimed().map(({ started }) => started.payload.runId));
+    for (const child of run.children) {
+      if (left.has(child.meta.runId)) Effect.runFork(plane.endRun(child.meta, PARENT_ENDED));
+    }
+  };
+  /** What the ledger is to know of it. */
+  const result = () => ({
+    usage,
+    took,
+    gaveUp: [...asked].filter((id) => run.asks.get(id)?.state !== 'answered'),
+  });
   /** What waits until the store has the runs that it has begun: before that nobody else finds them. */
   const opening: Array<Effect.Effect<void>> = [];
   let usage: RunUsage | undefined;
@@ -279,7 +322,13 @@ export function handleEntry(
       },
     };
   };
+  const detachedKeys = createDetachedKeys(agentId, eventId);
   const invokeAndTrace = Effect.fnUntraced(function* (place: Place | undefined) {
+    if (isNoted && attached.afterCrash === 'fail') {
+      const noted = internals.notes.begun(run, handling);
+      yield* Effect.raceFirst(noted, Effect.asVoid(Deferred.await(run.ended)));
+      if (run.outcome) return;
+    }
     const scope = yield* Effect.promise(() =>
       networkTracer.onAgentInvokeStart({ agentId, channel, trigger: envelope }),
     );
@@ -319,6 +368,8 @@ export function handleEntry(
           };
           // Captured now: changing the payload after the emit changes nothing stored.
           internals.payloads.prepareEmit(published, attached);
+          const stored = earlier?.emitted(userEvent.name, tool?.toolCallId);
+          if (stored) return compare('emitted', stored, published);
           enqueueEmit(userEvent.name, (settle) => publishForRun(targets, published, settle));
         }, link),
         ask: linkedTo(
@@ -332,16 +383,28 @@ export function handleEntry(
             // Too late: nobody would answer.
             if (run.outcome) return openCalls.settle(Effect.never, invocation);
             internals.expectEvents(awaited);
-            const correlationId = crypto.randomUUID();
+            const earlierRequest = earlier?.asked(userEvent.name, tool?.toolCallId);
+            // An answer that is never stored may have come and gone: it is asked for once more.
+            const stored = [awaited].flat().some(({ name }) => internals.isTransient(name))
+              ? undefined
+              : earlierRequest;
+            // One id for both: so whoever reads the event later knows that it asks for something.
+            const correlationId = stored?.meta.eventId ?? crypto.randomUUID();
+            asked.add(correlationId);
             const request: Envelope = {
               name: userEvent.name,
               // An `eventId` up front: the transport tells the request from its replies by it. The
               // same for both, so that it is known to be a question wherever it is read
               // (`isQuestion`).
-              meta: { ...metaFor(tool), correlationId, eventId: correlationId },
+              meta: stored?.meta ?? {
+                ...metaFor(tool),
+                correlationId,
+                eventId: correlationId,
+              },
               payload: userEvent.payload,
             };
             internals.payloads.prepareEmit(request, attached);
+            if (stored) compare('asked', stored, request);
             const answer = askInRun({
               asks: run.asks,
               request,
@@ -350,7 +413,20 @@ export function handleEntry(
               awaited,
               options,
               transport: internals.transport,
+              ...(stored && {
+                earlier: {
+                  ask: run.asks.get(correlationId),
+                  answers: async () =>
+                    answersIn(await plane.history(historyScope).run(), {
+                      request,
+                      names: awaitedNames(awaited, 'ask'),
+                      isAny: options.where !== undefined,
+                      payloads: internals.payloads,
+                    }),
+                },
+              }),
               enqueue: (around) => {
+                if (stored) return enqueue(around(Effect.void));
                 enqueueEmit(userEvent.name, (settle) =>
                   around(publishForRun(targets, request, settle, { isRequest: true })),
                 );
@@ -370,6 +446,9 @@ export function handleEntry(
           place,
           invocation,
           openCalls,
+          earlier,
+          compare,
+          keyOf: internals.notes.areKept(run) ? detachedKeys : () => undefined,
           onBegun: ({ run }) => {
             if (isNoted) opening.push(run.awaitStored);
           },
@@ -380,6 +459,7 @@ export function handleEntry(
         inbox: inboxOf(() => signal.aborted || invocation.isOver()),
         hasAgent: internals.hasAgent,
         principal,
+        attempt,
         tracing: scope,
         signal,
         reportUsage: (report: UsageReport, source?: ReportDetails) => {
@@ -433,7 +513,7 @@ export function handleEntry(
       ...attributes(),
       channel,
     }));
-    const result: InvocationResult = yield* (
+    const ending: InvocationResult = yield* (
       turn ? Effect.andThen(turn.before, traced) : traced
     ).pipe(
       Effect.match({
@@ -447,24 +527,25 @@ export function handleEntry(
       ),
     );
 
-    if (result._tag !== 'aborted') leaveBehind(controller);
+    if (ending._tag !== 'aborted') {
+      leaveBehind(controller);
+      leaveEarlier();
+    }
     yield* recordInvocation(
-      result._tag === 'returned'
+      ending._tag === 'returned'
         ? 'ok'
-        : result._tag === 'threw'
+        : ending._tag === 'threw'
           ? 'error'
-          : outcomeTraceStatus(result.outcome),
+          : outcomeTraceStatus(ending.outcome),
     );
-    switch (result._tag) {
+    switch (ending._tag) {
       case 'returned':
         yield* Effect.promise(() =>
           networkTracer.onAgentInvokeEnd(scope, undefined, { status: 'ok' }),
         );
         // Behind what it emitted: once that is stored, and not when it has ended the run.
         if (isNoted) {
-          const note = Effect.sync(() =>
-            internals.notes.handledSoon(run, handling, { usage, took }),
-          );
+          const note = Effect.sync(() => internals.notes.handledSoon(run, handling, result()));
           enqueue(
             Effect.sync(() => {
               if (opening.length === 0) Effect.runSync(note);
@@ -476,14 +557,14 @@ export function handleEntry(
         return;
       case 'threw':
         yield* Effect.promise(() =>
-          networkTracer.onAgentInvokeEnd(scope, result.error as Error, { status: 'error' }),
+          networkTracer.onAgentInvokeEnd(scope, ending.error as Error, { status: 'error' }),
         );
         enqueueFailure(
-          result.error,
+          ending.error,
           Effect.suspend(() => {
-            const { error } = result;
+            const { error } = ending;
             const note = (ask: string | undefined): Effect.Effect<void> =>
-              internals.notes.handled(run, handling, { usage, took, failure: { error, ask } });
+              internals.notes.handled(run, handling, { ...result(), failure: { error, ask } });
             return internals.reportAgentError(envelope, agentId, error, isNoted ? note : undefined);
           }),
         );
@@ -493,10 +574,10 @@ export function handleEntry(
         yield* Effect.promise(() =>
           networkTracer.onAgentInvokeEnd(
             scope,
-            result.outcome.status === 'completed'
+            ending.outcome.status === 'completed'
               ? undefined
-              : new AgentAbortedError(result.outcome.status),
-            { status: outcomeTraceStatus(result.outcome) },
+              : new AgentAbortedError(ending.outcome.status),
+            { status: outcomeTraceStatus(ending.outcome) },
           ),
         );
         invocation?.catch((error: unknown) => {

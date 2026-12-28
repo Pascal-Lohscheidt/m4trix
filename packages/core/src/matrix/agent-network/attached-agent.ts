@@ -1,4 +1,5 @@
 import { type Context, Effect, type Schema as S, type Scope } from 'effect';
+import type { AfterCrash } from '../after-crash.js';
 import type { NetworkTracer } from '../tracing/network-tracer.js';
 import type { AnyAgent } from './agent-network.js';
 import type { AgentNetworkEventDef } from './agent-network-event.js';
@@ -23,6 +24,8 @@ export type AttachedAgent = {
   readonly permits: Places | undefined;
   /** How many events of one run the agent handles at once (`AgentBuilder.parallel`). */
   readonly parallel: number;
+  /** What becomes of what it had begun when a process crashed (`AgentBuilder.afterCrash`). */
+  readonly afterCrash: AfterCrash;
   readonly tracer: NetworkTracer;
   /** Starts the runs its invocations begin. */
   readonly starter: RunStarter;

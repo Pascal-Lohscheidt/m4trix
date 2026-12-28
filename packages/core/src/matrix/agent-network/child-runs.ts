@@ -10,12 +10,14 @@ import type { ConfiguredChannel } from './channel.js';
 import { newChildContext } from './child-context.js';
 import { endedPayload } from './child-ended.js';
 import { type DetachedOrigin, detachedLinkOf, namesOf } from './detached-runs.js';
+import type { EarlierChild, EarlierInvocation } from './earlier-invocation.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { OpenCalls } from './open-calls.js';
 import { awaitTurn, type Place, placeCallsOf } from './place.js';
 import type { PlaneInternals } from './plane-internals.js';
 import { answerOf } from './run-answers.js';
 import type { UnboundEvent } from './run-control.js';
+import { DuplicateRunError, type EarlierRun } from './run-errors.js';
 import {
   AgentAbortedError,
   type ChildEndedEnvelope,
@@ -59,6 +61,12 @@ export type BegunRun = {
   readonly onDelivered?: () => void;
 };
 
+/** How a run ends that goes with the one it was begun in. */
+export const PARENT_ENDED: RunOutcome = {
+  status: 'cancelled',
+  payload: { reason: 'parent-ended' },
+};
+
 /** A run as the one it was begun in holds on to it. */
 export type ChildRun = BegunRun & {
   readonly meta: RunMeta;
@@ -99,6 +107,12 @@ export type Beginner = {
   /** What it is made in, and what it waits for there. */
   readonly invocation: CallScope;
   readonly openCalls: OpenCalls;
+  /** What it has begun already, in a process that is gone; `undefined` when this is the first one. */
+  readonly earlier: Pick<EarlierInvocation, 'begun'> | undefined;
+  /** See `createComparison`. */
+  readonly compare: (did: string, stored: { readonly payload?: unknown }, now: Envelope) => void;
+  /** See `createDetachedKeys`; `undefined` where nobody would look for it. */
+  readonly keyOf: (event: string, toolCallId: string | undefined) => string | undefined;
   /** Told of every run that it begins. */
   readonly onBegun: (run: ClaimedRun) => void;
 };
@@ -109,16 +123,23 @@ export function childRunsOf(beginner: Beginner): {
   readonly start: RawStart;
 } {
   const { attached, place, parent, invocation, openCalls } = beginner;
+  const { starter } = attached;
   const run: RawRun = async (event, options, within = invocation, tool) => {
     // Too late for one, whatever it is like.
     if (parent.run.outcome || within.isStopped()) return openCalls.settle(Effect.never, within);
     // Ends the run with what it is made in.
     const cut = new AbortController();
     const checked = check(beginner, 'ctx.run', event, options, tool, cut.signal);
+    const stored = begunBefore(beginner, checked, tool, false);
+    // An answer that is never stored may have come and gone: the work is done once more.
+    const isLost = [options.until].flat().some(({ name }) => beginner.internals.isTransient(name));
     const work = Effect.gen(function* () {
       const how = { isAwaited: true, by: tool?.call };
       const link: LinkTo = (claimed) => childLinkOf(beginner, checked, how, claimed);
-      const child = yield* beginRun(beginner, checked, link, (begun) => begun);
+      const child =
+        stored?.start && !isLost
+          ? starter.rejoin(earlierRunOf(stored, stored.start), checked)
+          : yield* beginRun(beginner, checked, link, (begun) => begun);
       const endWait = (within.placed ?? place)?.wait();
       const answer = yield* Effect.exit(
         Effect.tryPromise({
@@ -137,23 +158,61 @@ export function childRunsOf(beginner: Beginner): {
     run,
     start: async (event, options, tool) => {
       if (parent.run.outcome) return openCalls.settle(Effect.never, invocation);
-      const checked = check(beginner, 'ctx.start', event, options, tool);
       const isDetached = options?.detached === true;
       const by = tool?.call;
+      const stored = beginner.earlier?.begun(event.name, by?.toolCallId, { isDetached });
+      // It was in line for its conversation, and never began: now it is to be the run it was said to be.
+      const said = stored && !stored.start ? stored.started.payload : undefined;
+      const checked = check(beginner, 'ctx.start', event, options, tool, undefined, said);
+      if (stored?.start) beginner.compare(BEGAN, stored.start, checked.event);
+      const idempotencyKey = isDetached ? beginner.keyOf(event.name, by?.toolCallId) : undefined;
+      const publishesTo = channelsOf(attached, parent.run);
       const link: LinkTo = (claimed) =>
         isDetached
-          ? detachedLinkOf(beginner, checked, by, channelsOf(attached, parent.run))
+          ? detachedLinkOf(beginner, checked, by, publishesTo)
           : childLinkOf(beginner, checked, { isAwaited: false, by }, claimed);
       let isBegun = false;
+      /** The agent has time to ask until it is done, unless one is told of its end anyway. */
+      const holdOn = ({ askers }: Pick<ClaimedRun, 'askers'>): void => {
+        isBegun = true;
+        if (isTold(beginner)) askers.asked();
+        else if (!invocation.isOver()) invocation.onStop(askers.hold());
+      };
+      const rejoin = (earlier: EarlierRun) => {
+        const first = starter.rejoin(earlier, checked);
+        isBegun = true;
+        if (first.run) holdOn(first.run);
+        return first.follow({ isDuplicate: false });
+      };
       const work = Effect.gen(function* () {
-        const handle = yield* beginRun(beginner, checked, link, (child) => {
-          isBegun = true;
-          // The agent has time to ask until it is done, unless one is told of its end anyway.
-          if (isTold(beginner)) child.askers.asked();
-          else if (!invocation.isOver()) invocation.onStop(child.askers.hold());
-          return child.follow();
+        if (stored?.start) return yield* rejoin(earlierRunOf(stored, stored.start));
+        const handle = yield* beginRun(
+          beginner,
+          { ...checked, idempotencyKey },
+          link,
+          (child) => {
+            holdOn(child);
+            return child.follow();
+          },
+          { isSaid: said !== undefined },
+        );
+        return yield* Effect.catch(handle, (refusal) => {
+          if (idempotencyKey === undefined || !(refusal instanceof DuplicateRunError)) {
+            return Effect.fail(refusal);
+          }
+          // Its process was gone before it could say that it had begun this run.
+          const { earlier } = refusal;
+          const { started } = detachedLinkOf(
+            beginner,
+            { ...checked, meta: { runId: earlier.runId, contextId: earlier.contextId } },
+            by,
+            publishesTo,
+          );
+          for (const { run } of andThoseAbove(parent)) run.begunRuns++;
+          const { internals } = beginner;
+          internals.enqueue(parent.run, internals.tellRun(started, { toAgents: false }));
+          return rejoin(earlier);
         });
-        return yield* handle;
       });
       // A detached one goes on whatever becomes of the agent, so that has to know.
       return openCalls.settle(work, invocation, () => isDetached && isBegun);
@@ -179,6 +238,25 @@ export const isTold = ({
   parent: { run },
 }: Pick<Beginner, 'internals' | 'parent'>): boolean =>
   internals.isListenedTo(RunLifecycleEvent.childEnded, namesOf(run.begunAs?.tasks));
+
+const BEGAN = 'began a run with';
+
+/** The run that is next among those which the invocation had begun before its process was gone. */
+function begunBefore(
+  { earlier, compare }: Beginner,
+  { event }: CheckedRun,
+  tool: CallingTool | undefined,
+  isDetached: boolean,
+): EarlierChild | undefined {
+  const child = earlier?.begun(event.name, tool?.call.toolCallId, { isDetached });
+  if (child?.start) compare(BEGAN, child.start, event);
+  return child;
+}
+
+const earlierRunOf = (
+  { started: { payload } }: EarlierChild,
+  { eventId }: NonNullable<EarlierChild['start']>,
+): EarlierRun => ({ runId: payload.runId, contextId: payload.contextId, startId: eventId });
 
 /** What an agent gets that began a run too late. */
 const abortedBy = ({ run }: RunInTree): AgentAbortedError =>
@@ -212,6 +290,8 @@ function check(
   options: ChildRunOptions | undefined,
   tool: CallingTool | undefined,
   within?: AbortSignal,
+  /** The ids it is to have, when it was made before. */
+  ids?: RunMeta,
 ): CheckedRun {
   const { agent, depth, causationId } = emitMeta;
   const isDetached = options?.detached === true;
@@ -224,6 +304,7 @@ function check(
       contextId:
         options?.contextId ?? newChildContext(parent.meta.contextId, tool?.call.toolCallId),
       principal,
+      ...(ids && { runId: ids.runId, contextId: ids.contextId }),
     },
     made: { runId: options?.runId === undefined, contextId: options?.contextId === undefined },
     to: internals.tasksOf(tool?.agents ?? [], event.name),
@@ -289,6 +370,8 @@ function beginRun<A>(
   checked: CheckedRun,
   linkTo: LinkTo,
   use: (claimed: ClaimedRun) => A,
+  /** `isSaid`: the events of the parent say already that there is such a run. */
+  { isSaid = false } = {},
 ): Effect.Effect<A, unknown> {
   const { internals, attached, parent } = beginner;
   const { starter } = attached;
@@ -319,7 +402,7 @@ function beginRun<A>(
         starter.fork(Effect.ensuring(claimed.carryOut, Effect.sync(link.onCarriedOut))),
       );
       // Said first: who reads the parent's events knows the run before the first of its events.
-      const introduce = internals.tellRun(link.started, { toAgents: false });
+      const introduce = isSaid ? Effect.void : internals.tellRun(link.started, { toAgents: false });
       // Of one that others may have to carry on, only once they would find it.
       if (!claimed.mayBeRefused && !internals.notes.areKept(parent.run)) {
         return introduce.pipe(

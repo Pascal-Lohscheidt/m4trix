@@ -3,7 +3,7 @@ import type * as Duration from 'effect/Duration';
 import type { NetworkLogger } from '../logger.js';
 import { type RunUsage, snapshotUsage } from '../usage.js';
 import type { Envelope, RunMeta } from './envelope.js';
-import { serializeError } from './run-lifecycle.js';
+import { NetworkStoreError, serializeError } from './run-lifecycle.js';
 import type { RunRecord } from './run-records.js';
 import { isFencedError, type RunLedger } from './stores/run-ledger.js';
 
@@ -30,6 +30,8 @@ export type HandledNote = {
   readonly ask?: string;
   /** The ids of the events that it took from its inbox meanwhile: it is done with those as well. */
   readonly took?: readonly string[];
+  /** The correlations of what it asked and got no answer to: it does not wait for one any more. */
+  readonly gaveUp?: readonly string[];
 };
 
 /** An agent and an event that it handles. */
@@ -40,11 +42,24 @@ const HANDLED = 'handled';
 const handledId = ({ agentId, trigger }: Handling): string =>
   JSON.stringify([HANDLED, agentId, trigger.meta.eventId]);
 
+/**
+ * That an agent with `.afterCrash('fail')` is about to handle an event: whoever finds this and no
+ * `HandledNote` fails the run. It is written before its logic begins.
+ *
+ * - The process dies right before it: the agent has done nothing, and gets the event again.
+ * - Right after it: the run fails, although the agent has done nothing.
+ */
+const BEGUN = 'begun';
+const begunId = ({ agentId, trigger }: Handling): string =>
+  JSON.stringify([BEGUN, agentId, trigger.meta.eventId]);
+
 /** What an earlier process has noted of a run. */
 export type EarlierNotes = {
   readonly handled: ReadonlyArray<
     HandledNote & { readonly agentId: string; readonly eventId: string }
   >;
+  /** What agents with `.afterCrash('fail')` have begun. */
+  readonly begun: ReadonlyArray<{ readonly agentId: string; readonly eventId: string }>;
 };
 
 /** Reads the notes of a run. Of those that another version wrote, it leaves out what it does not know. */
@@ -52,13 +67,14 @@ export function readNotes(
   notes: ReadonlyArray<{ readonly id: string; readonly value: unknown }>,
 ): EarlierNotes {
   const handled: Array<EarlierNotes['handled'][number]> = [];
+  const begun: Array<EarlierNotes['begun'][number]> = [];
   for (const { id, value } of notes) {
     const [kind, agentId, eventId] = partsOf(id);
-    if (kind === HANDLED && agentId !== undefined && eventId !== undefined) {
-      handled.push({ ...(value as HandledNote), agentId, eventId });
-    }
+    if (agentId === undefined || eventId === undefined) continue;
+    if (kind === HANDLED) handled.push({ ...(value as HandledNote), agentId, eventId });
+    if (kind === BEGUN) begun.push({ agentId, eventId });
   }
-  return { handled };
+  return { handled, begun };
 }
 
 const partsOf = (id: string): readonly string[] => {
@@ -74,15 +90,17 @@ const partsOf = (id: string): readonly string[] => {
 export type Handled = {
   readonly usage?: RunUsage | undefined;
   readonly took: readonly string[];
+  readonly gaveUp: readonly string[];
   /** What it threw, and the `ask` that is told of it. */
   readonly failure?: { readonly error: unknown; readonly ask: string | undefined };
 };
 
-const handledNote = ({ usage, took, failure }: Handled): HandledNote => ({
+const handledNote = ({ usage, took, gaveUp, failure }: Handled): HandledNote => ({
   ...(failure && { error: serializeError(failure.error) }),
   ...(failure?.ask !== undefined && { ask: failure.ask }),
   ...(usage && { usage: snapshotUsage(usage) }),
   ...(took.length > 0 && { took }),
+  ...(gaveUp.length > 0 && { gaveUp }),
 });
 
 export type RunNotes = {
@@ -98,6 +116,8 @@ export type RunNotes = {
    * over, nobody asks any more.
    */
   readonly handledSoon: (run: RunRecord, handling: Handling, result: Handled) => void;
+  /** Notes that the agent is about to begin. When that cannot be stored, the run is over by then. */
+  readonly begun: (run: RunRecord, handling: Handling) => Effect.Effect<void>;
 };
 
 export function createRunNotes(options: {
@@ -107,9 +127,11 @@ export function createRunNotes(options: {
   readonly firstWait: Duration.Duration;
   /** To be called when the ledger says that this process does not have the run any more. */
   readonly leaveRun: (meta: RunMeta, run: RunRecord) => Effect.Effect<void>;
+  /** Fails a run that must not go on without a note. */
+  readonly failRun: (meta: RunMeta, error: NetworkStoreError) => Effect.Effect<unknown>;
   readonly logger: Pick<Required<NetworkLogger>, 'error'>;
 }): RunNotes {
-  const { ledger, attempts, firstWait, leaveRun, logger } = options;
+  const { ledger, attempts, firstWait, leaveRun, failRun, logger } = options;
   /** Runs of which a note was lost: once is enough to know that the store does not take them. */
   const warned = new WeakSet<RunRecord>();
 
@@ -152,7 +174,23 @@ export function createRunNotes(options: {
       Effect.asVoid,
     );
 
+  const begun: RunNotes['begun'] = (run, handling) =>
+    write(run, begunId(handling), {}).pipe(
+      Effect.catch((error) =>
+        Effect.suspend((): Effect.Effect<unknown> => {
+          if (run.outcome) return Effect.void;
+          const { agentId, trigger } = handling;
+          const { runId, contextId } = trigger.meta;
+          if (isFencedError(error)) return leaveRun({ runId, contextId }, run);
+          const what = `a note that agent "${agentId}" begins with "${trigger.name}"`;
+          return failRun({ runId, contextId }, new NetworkStoreError(trigger.name, error, what));
+        }),
+      ),
+      Effect.asVoid,
+    );
+
   return {
+    begun,
     areKept: (run) => ledger?.durable === true && run.place?.ref() !== undefined,
     handled,
     handledSoon: (run, handling, result) => {
