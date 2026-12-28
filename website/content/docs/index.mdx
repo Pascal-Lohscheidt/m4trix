@@ -60,6 +60,8 @@ Agents never call each other. They only know events, so you can add, replace or 
 - **Work that has to finish even after a crash.** A run lives in one process. With a store like [Postgres](guides/postgres-store.md) its events outlive the process, but nobody finishes the run. The next run of the conversation goes on from what is stored.
 - **You want to click agents together.** There is no visual editor.
 
+Do you know LangGraph? [Coming from LangGraph](getting-started/from-langgraph.md) has the words side by side, and what is missing here.
+
 <Note>
 
 m4trix is in **alpha**: the API still changes between releases, and the [migration guide](project/changelog-migrations.md) says how to follow. Tell us what is missing in an [issue](https://github.com/Pascal-Lohscheidt/m4trix/issues) or by [mail](mailto:pascal@stepsailor.com).

@@ -34,6 +34,7 @@ export const DOCS_TABS: DocsTab[] = [
           'getting-started/run-expected-output',
           'getting-started/whats-happening',
           'getting-started/how-to',
+          'getting-started/from-langgraph',
           'project/faq-troubleshooting',
           'getting-started/next-steps',
         ],

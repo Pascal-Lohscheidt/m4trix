@@ -1,0 +1,114 @@
+---
+title: "Coming From LangGraph"
+description: "What nodes, edges, state, checkpointers and interrupts of LangGraph are called in m4trix, what works differently, and what is missing."
+sidebarTitle: "Coming From LangGraph"
+---
+
+Both libraries run agents that call models and tools. They differ in what connects the agents:
+
+- **In LangGraph** you draw a graph. Nodes read and change one shared state, and edges say which node is next.
+- **In m4trix** agents send each other events. An agent says which events it listens to. There is no shared state, and nobody says what comes next.
+
+This page is about LangGraph.js 1.8 and LangChain 1.6, as of December 2026.
+
+## A graph, moved
+
+A router with two specialists in LangGraph:
+
+```ts
+const State = new StateSchema({
+  text: z.string(),
+  topic: z.enum(['billing', 'technical']).optional(),
+  answer: z.string().optional(),
+});
+
+const graph = new StateGraph(State)
+  .addNode('router', async ({ text }) => {
+    const topic = await askModel(`One word, billing or technical? ${text}`);
+    return { topic: /billing/i.test(topic) ? 'billing' : 'technical' } as const;
+  })
+  .addNode('billing', async ({ text }) => ({ answer: await askModel(`Billing: ${text}`) }))
+  .addNode('technical', async ({ text }) => ({ answer: await askModel(`Technical: ${text}`) }))
+  .addEdge(START, 'router')
+  .addConditionalEdges('router', ({ topic }) => topic ?? 'technical', ['billing', 'technical'])
+  .addEdge('billing', END)
+  .addEdge('technical', END)
+  .compile({ checkpointer: new MemorySaver() });
+
+const { answer } = await graph.invoke(
+  { text: 'Why was I charged twice?' },
+  { configurable: { thread_id: 'chat-1' } },
+);
+```
+
+The same in m4trix:
+
+<Snippet file="getting-started/from-langgraph.mts" region="agents" title="agents.ts" />
+
+<Snippet file="getting-started/from-langgraph.mts" region="network" title="network.ts" />
+
+- **`topic` is gone.** It was in the state so that an edge could read it. Now the router emits one of two events.
+- **The edges are gone.** For a third topic, add an event and an agent that listens to it. The specialists do not change.
+- **`END` is `endsOn(Answer)`,** and what a caller waits for is an event with a type.
+
+## What is called what
+
+| LangGraph | m4trix |
+| --- | --- |
+| Node | [Agent](../concepts/agents.md) |
+| Edge | An agent listens to an event that another one emits |
+| Conditional edge, `Command({ goto })` | The agent emits one of several events |
+| State | What the next agent needs is in the event. What lasts for a whole chat is made of its events by a [fold](../concepts/context.md) |
+| Reducer | A handler of a fold: `.on(Event, (state, event) => …)` |
+| `thread_id` | `contextId` |
+| Checkpointer (`MemorySaver`, `PostgresSaver`) | [Store](../api-reference/stores.md): in memory, or [Postgres](../guides/postgres-store.md). It keeps events, not copies of a state |
+| `Send` | One `ask` for each item, and [`.parallel(n)`](../guides/sub-agents.md#a-pool-and-a-join) on the agent that answers |
+| Subgraph | [A run of its own](../guides/sub-agents.md#a-run-of-its-own) |
+| `interrupt()`, `Command({ resume })` | [`.needsApproval()`](../guides/loop-agent.md#ask-before-a-tool-runs) on a tool. In an agent of your own: [end the run with the question](../guides/deployment.md#long-human-waits) |
+| `streamMode` | A client gets what is published to a [channel](../concepts/channels.md) that streams |
+| `config.writer` | A [transient event](../api-reference/agent-network-event.md#transient-events) |
+| Runtime context: `new StateGraph(State, Context)` | [Layers](how-to.md#how-to-inject-shared-services-with-dependency-layers) for services, a [principal](../guides/auth-multitenant.md) for the user |
+| `recursionLimit` (25 steps) | `maxDepth` (100), and [other limits](../guides/error-handling-observability.md#run-limits-usage-and-budgets) for events, runs, tokens and cost |
+| `getState`, `getStateHistory` | [`app.fold` and `app.history`](../api-reference/running-network.md#history-and-fold) |
+| Double texting (in the Agent Server) | [`whenBusy`](../api-reference/running-network.md#when-the-conversation-is-busy) |
+| Join and rejoin a stream (in the Agent Server) | [Built into the routes](../guides/streaming.md#when-the-connection-drops) |
+
+If you use `createAgent` of LangChain, you need neither events nor agents of your own. Take the [loop agent](../guides/loop-agent.md):
+
+| LangChain | Loop agent |
+| --- | --- |
+| `createAgent({ model, tools, systemPrompt })` | `LoopAgent.of('name', { model, tools, system })` |
+| `responseFormat` | [`output`](../guides/loop-agent.md#typed-answers) |
+| `humanInTheLoopMiddleware` | [`.needsApproval()`](../guides/loop-agent.md#ask-before-a-tool-runs) on the tool |
+| `summarizationMiddleware`, `contextEditingMiddleware` | Built in, with [`contextTokens`](../guides/loop-agent.md#long-chats) |
+| `modelRetryMiddleware`, `modelFallbackMiddleware` | Built in as `retry`, and [`withFallback`](../guides/models.md#retry-and-fallback) |
+| `toolRetryMiddleware` | [`.retry()`](../guides/patterns.md#retries) on the tool |
+| `modelCallLimitMiddleware` | `maxSteps` |
+| `providerToolSearchMiddleware` | [`toolSearch`](../guides/tool-sources.md#many-tools-search) |
+| `createSubAgentMiddleware` | [`subAgentTool`](../guides/loop-agent.md#sub-agents) |
+| Middleware of your own | [`beforeModel`, `afterModel`, `beforeTool`, `afterTool`](../guides/loop-agent.md#guardrails-and-logs) |
+| `MCPAdapter` | [`mcpTools`](../guides/tool-sources.md#tools-of-an-mcp-server) |
+| `useStream` | [`createChat`](../guides/loop-agent.md#stream-it-to-a-browser) |
+
+## What works differently
+
+- **Nobody waits for a step.** LangGraph runs nodes in steps: the next step begins when all nodes of this one are done. Here an agent begins as soon as its event is there, whatever the others do. To wait for several, [ask them all](../examples/common-recipes.md#ask-several-agents-at-once).
+- **Nothing runs again after an approval.** After an `interrupt`, the node starts again from its first line, so what comes before it runs twice. Here the run ends with the question, and the decision begins a new one.
+- **A conversation has [one run at a time](../concepts/networks.md#one-run-at-a-time).** A second message waits, or stops the first, as you like. In LangGraph, two calls of `invoke` at once on one thread go on side by side, and one of them can lose what the other has written.
+- **The way to the browser is part of the library:** [routes](../guides/streaming.md) that stream, a stop button, a page that comes back after a lost connection, one stream for all open tabs.
+
+## What is missing
+
+- **To go back in time.** No conversation can go on from an earlier point, or branch there. `app.history` shows what has happened.
+- **To go on after a crash.** `graph.invoke(null, config)` goes on from the last checkpoint. Here the run is lost, and the next one goes on from the events that are stored.
+- **A memory across conversations,** such as the `Store` of LangGraph. Take your own database, and give it to your agents as a [layer](how-to.md#how-to-inject-shared-services-with-dependency-layers).
+- **Retries and a cache for a whole node.** Tools and models are [tried again](../guides/patterns.md#retries), the logic of an agent is not.
+- **A hosted server, a visual editor, and Python.**
+
+## Use both
+
+You can keep a graph and call it in an agent. The events, the routes and the store of m4trix are then around it:
+
+<Snippet file="getting-started/from-langgraph.mts" region="both" title="assistant.ts" />
+
+Pass on the `signal`, and a stop button stops the graph too. [`@m4trix/tracing`](../tracing/overview.md) records both.
