@@ -3,7 +3,7 @@ import { FAKED } from './fake-clock.spec-helper.js';
 import { createOwnership, type NewRun } from './ownership.js';
 import { createDoor } from './processes.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
-import type { RunLedger, RunRecord } from './stores/run-ledger.js';
+import { RunFencedError, type RunLedger, type RunRecord } from './stores/run-ledger.js';
 
 const SECOND = 1_000;
 const key = { namespace: 'anonymous', contextId: 'c' };
@@ -47,9 +47,9 @@ function create({
     open: async (runId: string): Promise<RunRecord> =>
       (await ownership.open(newRun(runId), () => void lost.push(runId))).run,
     /** Somebody else takes over all there is, as if this process had been silent for a minute. */
-    takeOver: () => {
+    takeOver: (leaseMs = 3_600 * SECOND) => {
       ahead += 60 * SECOND;
-      return inner.claim({ owner: 'other', leaseMs: 3_600 * SECOND, group: 'network', limit: 10 });
+      return inner.claim({ owner: 'other', leaseMs, group: 'network', limit: 10 });
     },
   };
 }
@@ -218,6 +218,61 @@ describe('a process that was silent for longer than its lease', () => {
     await closed;
     await vi.advanceTimersByTimeAsync(0);
     expect(lost).toEqual(['gone']);
+  });
+});
+
+describe('a run that this process claims back before it knows that it had lost it', () => {
+  /** A run that others had meanwhile, as the ledger gave it to this process then and gives it now. */
+  const claimedBack = async () => {
+    const all = create();
+    const former = await all.open('a');
+    await all.takeOver(1);
+    await vi.advanceTimersByTimeAsync(1);
+    const [now] = await all.ownership.claim(10);
+    expect([former.epoch, now?.epoch]).toEqual([1, 3]);
+    return { ...all, former, now: now as RunRecord };
+  };
+
+  it('is lost for who had it, and held for who has it now', async () => {
+    const { ownership, lost, now, heartbeat } = await claimedBack();
+    expect(lost).toEqual([]);
+    const onLost = vi.fn();
+    ownership.hold(now, onLost);
+    expect(lost).toEqual(['a']);
+    await vi.advanceTimersByTimeAsync(10 * SECOND);
+    expect(heartbeat).toHaveBeenCalledTimes(5);
+    expect(onLost).not.toHaveBeenCalled();
+  });
+
+  it('stays with who has it now, whatever the other one still does to it', async () => {
+    const { ownership, former, now, inner } = await claimedBack();
+    const settled = vi.fn();
+    ownership.settled(former).then(settled);
+    ownership.hold(now, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toHaveBeenCalledTimes(1);
+
+    ownership.forget(former);
+    await expect(ownership.close(former)).rejects.toThrow(RunFencedError);
+    const end = vi.fn(async () => {});
+    await ownership.settle(former, end);
+    expect(end).not.toHaveBeenCalled();
+    expect(ownership.isOver(former)).toBe(false);
+    expect(await ownership.settleNow(former)).toBe(false);
+    expect(ownership.isStray(former)).toBe(false);
+    expect(ownership.isStray(now)).toBe(false);
+    expect(await inner.get(now.key, 'a')).toMatchObject({ open: true, epoch: 3 });
+    expect(vi.getTimerCount()).toBe(1);
+
+    await ownership.close(now);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('is found also when the answer to that claim got lost', async () => {
+    const { ownership, now } = await claimedBack();
+    expect(await ownership.strays()).toEqual([now]);
+    ownership.hold(now, () => {});
+    expect(await ownership.strays()).toEqual([]);
   });
 });
 

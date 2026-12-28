@@ -17,7 +17,11 @@ export type NewRun = Omit<OpenRun, 'owner' | 'leaseMs' | 'group'>;
 /** A run as this process began it: `data` says what it starts with. */
 export type OwnedRun = RunRef & Pick<RunRecord, 'data'>;
 
-type RunId = Omit<OwnedRun, 'epoch'>;
+/**
+ * With an `epoch` it is only the run as this process had it then: one that it had lost may be its own
+ * again.
+ */
+type RunId = Omit<OwnedRun, 'epoch'> & Partial<Pick<OwnedRun, 'epoch'>>;
 
 /**
  * Those runs in the ledger that are of one started app, or of all requests that a network serves
@@ -47,7 +51,8 @@ export type Ownership = {
   readonly claim: (limit: number) => Promise<readonly RunRecord[]>;
   /**
    * Has the run as one of its own from now on, as if it had opened it: one that it has claimed, to
-   * carry it on. Called again, it only changes who is told of its loss.
+   * carry it on. Called again, it only changes who is told of its loss. When this process still goes
+   * on with it from before others had it, that is told first.
    */
   readonly hold: (record: RunRecord, onLost: () => void) => void;
   /**
@@ -109,27 +114,36 @@ export function createOwnership(options: OwnershipOptions): Ownership {
   const entries = new Map<string, Entry>();
   let isStopped = false;
 
+  /** `undefined` also for a run that this process has lost, and claimed again since. */
+  const find = (run: RunId): Entry | undefined => {
+    const entry = entries.get(idOf(run));
+    const isOther = entry?.ref && run.epoch !== undefined && run.epoch !== entry.ref.epoch;
+    return isOther ? undefined : entry;
+  };
   const entryOf = (run: RunId): Entry => {
+    const known = find(run);
+    if (known) return known;
     const runId = idOf(run);
-    let entry = entries.get(runId);
-    if (!entry) {
-      entry = {
-        ref: undefined,
-        onLost: () => {},
-        isClosing: false,
-        end: undefined,
-        ending: undefined,
-        hasFailed: false,
-        timer: undefined,
-        onGone: [],
-      };
-      entries.set(runId, entry);
-    }
+    const lost = entries.get(runId);
+    if (lost) drop(runId, lost);
+    const entry: Entry = {
+      ref: undefined,
+      onLost: () => {},
+      isClosing: false,
+      end: undefined,
+      ending: undefined,
+      hasFailed: false,
+      timer: undefined,
+      onGone: [],
+    };
+    entries.set(runId, entry);
+    // The run is claimed before a heartbeat could say so.
+    lost?.onLost();
     return entry;
   };
 
-  const drop = (runId: string, entry: Entry | undefined = entries.get(runId)): void => {
-    if (!entry || entries.get(runId) !== entry) return;
+  const drop = (runId: string, entry: Entry): void => {
+    if (entries.get(runId) !== entry) return;
     entries.delete(runId);
     clearTimeout(entry.timer);
     const tellAll = (): void => {
@@ -139,9 +153,13 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     if (entry.ending) entry.ending.then(tellAll);
     else tellAll();
   };
+  /** Whether this process has the run in a later epoch than that. */
+  const isFormer = (run: RunId): boolean =>
+    (entries.get(idOf(run))?.ref?.epoch ?? 0) > (run.epoch ?? Number.POSITIVE_INFINITY);
   const forget = (run: RunId): void => {
+    const entry = find(run);
     // What is still to do for it is dropped by who does it.
-    if (!entries.get(idOf(run))?.end) drop(idOf(run));
+    if (entry && !entry.end) drop(idOf(run), entry);
   };
 
   /* ─── The heartbeat ─── */
@@ -256,7 +274,8 @@ export function createOwnership(options: OwnershipOptions): Ownership {
 
   const strays = async (): Promise<readonly RunRecord[]> =>
     id === undefined ? [] : (await ledger.owned(id)).filter(isStray);
-  const isStray = (record: RunRecord): boolean => record.owner === id && !entries.has(idOf(record));
+  const isStray = (record: RunRecord): boolean =>
+    record.owner === id && !find(record) && !isFormer(record);
 
   return {
     open: async (run, onLost) => {
@@ -276,32 +295,38 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     },
 
     close: async (run, end) => {
-      const entry = entries.get(idOf(run));
+      const entry = find(run);
       if (entry) entry.isClosing = true;
+      const dropIt = (): void => {
+        const entry = find(run);
+        if (entry) drop(idOf(run), entry);
+      };
       try {
         await ledger.close(run, end);
       } catch (error) {
-        if (isFencedError(error)) drop(idOf(run));
+        if (isFencedError(error)) dropIt();
         throw error;
       }
-      drop(idOf(run));
+      dropIt();
     },
 
     forget,
 
     settle: async (run, end) => {
+      // It is somebody else's: this process again, but not who says that it is over.
+      if (isFormer(run)) return;
       const entry = entryOf(run);
       entry.end = end;
       if (!(await endNow(idOf(run), entry))) beatFor(run, entry);
     },
-    isOver: (run) => entries.get(idOf(run))?.end !== undefined,
+    isOver: (run) => find(run)?.end !== undefined,
     settleNow: async (run) => {
-      const entry = entries.get(idOf(run));
+      const entry = find(run);
       return entry?.end ? endNow(idOf(run), entry) : false;
     },
 
     settled: (run) => {
-      const entry = entries.get(idOf(run));
+      const entry = find(run);
       // Without others that have to know, nothing is tried again.
       if (!entry || !ledger.durable) return Promise.resolve();
       return new Promise((resolve) => void entry.onGone.push(resolve));

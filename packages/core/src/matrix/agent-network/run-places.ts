@@ -679,7 +679,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         );
       }
       // Without others that have to know, what counts is that the place is free.
-      return ownership.settle(self, () => closeWith(ledger.durable ? endedWith : undefined));
+      return ownership.settle(ref ?? self, () => closeWith(ledger.durable ? endedWith : undefined));
     };
 
     /** Another run has the event: the answer to that call of `takeFrom` was lost. */
@@ -815,13 +815,13 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         goOnWith(key);
       },
 
-      settled: () => ownership.settled(self),
+      settled: () => ownership.settled(ref ?? self),
       isDeleted: async () => (await ledger.get(key, runId)) === undefined,
       lose: () => {
         isLost = true;
         isOpen = false;
         isUnanswered = false;
-        ownership.forget(self);
+        ownership.forget(ref ?? self);
         goOnWith(key);
       },
       takeFrom: async (from, start) => {

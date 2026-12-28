@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import type { Principal } from '../principal.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
+import { storeKeyOf } from './history.js';
 import {
   contextId,
   sharedStore,
@@ -12,6 +13,7 @@ import {
 } from './processes.spec-helper.js';
 import type { RecoveryOptions } from './recovery.js';
 import {
+  type DieAt,
   type Deployment,
   deployment,
   type ProcessOptions,
@@ -20,8 +22,10 @@ import {
   storeCall,
   untilOver,
   wait,
+  waitUntil,
 } from './recovery.spec-helper.js';
 import type { NetworkStartOptions } from './running-network.js';
+import type { StoredEvent } from './stores/agent-network-store.js';
 import { connectionTo } from './stores/connection.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
@@ -180,6 +184,26 @@ describe('a run that began in another version of the app', () => {
     ]);
   });
 
+  it.each([
+    'agents',
+    'events',
+  ])('says which %s those are when there are no others', async (what) => {
+    const servers = deployment();
+    const Old = AgentNetworkEvent.of('old', S.Struct({}));
+    const former = Agent.of('former').listensTo([Go]);
+    const before = former.emits([Old]).logic(async ({ emit }) => {
+      if (what === 'events') emit(Old.make({}));
+    });
+    const now = former.logic(async () => {});
+    await goneRun(servers, [writer, editor(forever), before]);
+    const next = await servers.start([writer, editor(), ...(what === 'events' ? [now] : [])]);
+    await untilOver(servers, 'r');
+    const left = what === 'events' ? 'the events "old"' : 'the agents "former"';
+    expect(next.warn.mock.calls.map(([message]) => message)).toEqual([
+      expect.stringContaining(`another version of this network, which had ${left}: what those`),
+    ]);
+  });
+
   it('fails when an agent is still to handle an event that its schema does not read any more', async () => {
     const servers = deployment();
     await goneRun(servers);
@@ -228,6 +252,21 @@ it('a run that began with a transient event is failed, as that is stored nowhere
   expect(messageOf(events[0])).toContain('it began with "ping", a transient event');
 });
 
+it('a run whose end is stored is only closed, should a store not do both at once', async () => {
+  const servers = deployment();
+  await goneRun(servers);
+  const payload = { reason: 'settled', usage: { inputTokens: 3 } };
+  const [go] = await servers.events();
+  const end = { name: 'm4trix:run.completed', meta: { ...go?.meta, eventId: 'end' }, payload };
+  await servers.store.append(storeKeyOf({ contextId }), end as StoredEvent);
+  const work = vi.fn();
+  await servers.start([writer, editor(work)]);
+  const record = await untilOver(servers, 'r');
+  expect(record?.result).toMatchObject({ status: 'completed', payload });
+  expect(await servers.log()).toEqual(['go', 'draft', 'run.completed']);
+  expect(work).not.toHaveBeenCalled();
+});
+
 it('the limits of a run hold for all of it, wherever it goes on', async () => {
   const servers = deployment();
   const Loop = AgentNetworkEvent.of('loop', S.Struct({ n: S.Number }));
@@ -250,6 +289,33 @@ it('the limits of a run hold for all of it, wherever it goes on', async () => {
     payload: { error: { kind: 'limit-exceeded' }, usage: { inputTokens: 8, outputTokens: 8 } },
   });
   expect((await servers.log()).filter((name) => name === 'loop')).toHaveLength(7);
+});
+
+it('a run that has spent its budget fails, when its process could not say so any more', async () => {
+  const servers = deployment();
+  const Part = AgentNetworkEvent.of('part', S.Struct({}));
+  const boss = Agent.of('boss')
+    .listensTo([Go])
+    .emits([Part])
+    .logic(async ({ start }) => void (await start(Part.make({}), { contextId: 'part' })));
+  const spender = Agent.of('spender')
+    .listensTo([Part])
+    .logic(async ({ reportUsage }) => {
+      reportUsage({ inputTokens: 12, outputTokens: 0 });
+      await forever();
+    });
+  const dieAt: DieAt = ({ name, runId }) =>
+    name === 'runs.close' && runId === 'r' ? 'before' : undefined;
+  const first = await servers.start([boss, spender], { dieAt });
+  await first.app.start(Go.make({}), { contextId, runId: 'r', maxTokens: 10 });
+  await first.dead();
+  await servers.start([boss, spender]);
+  const record = await untilOver(servers, 'r');
+  expect(record?.result).toMatchObject({
+    status: 'failed',
+    payload: { error: { kind: 'limit-exceeded', limit: 'tokens' }, usage: { inputTokens: 12 } },
+  });
+  expect(await servers.log()).not.toContain('run.recovered');
 });
 
 describe('a run in the way of a new one', () => {
@@ -361,6 +427,57 @@ describe('looking for such runs', () => {
     expect(await servers.log()).toEqual([
       ...['go', 'draft', 'run.recovered', 'done', 'run.completed'],
     ]);
+  });
+
+  it('gives a run back to who has not heard yet that it had lost it', async () => {
+    const servers = deployment();
+    let isMute = false;
+    const store = connectionTo(servers.store, async (name, goOn) => {
+      if (isMute && ['runs.heartbeat', 'runs.claim'].includes(name)) throw new Error('not now');
+      return goOn();
+    });
+    const work = vi.fn(forever);
+    const { app } = await startWith(store, [writer, editor(work)]);
+    await app.start(Go.make({}), { contextId, runId: 'r' });
+    await waitUntil(() => expect(work).toHaveBeenCalledTimes(1));
+    isMute = true;
+    const other = await servers.start([writer, editor(forever)]);
+    await vi.advanceTimersByTimeAsync(40 * SECOND);
+    other.kill();
+    await vi.advanceTimersByTimeAsync(40 * SECOND);
+    expect(await servers.record('r')).toMatchObject({ epoch: 2 });
+
+    isMute = false;
+    await vi.advanceTimersByTimeAsync(20 * SECOND);
+    expect(await servers.record('r')).toMatchObject({ epoch: 3 });
+    // What it did in the run before is dropped, and it begins once more.
+    expect(work).toHaveBeenCalledTimes(2);
+    expect((await servers.log()).filter((name) => name === 'run.recovered')).toHaveLength(2);
+  });
+
+  it('does nothing any more when the app stops while it reads a run', async () => {
+    const servers = deployment();
+    await goneRun(servers);
+    let answer = (): void => {};
+    const read = vi.fn();
+    const store = connectionTo(servers.store, async (name, goOn) => {
+      if (name === 'runs.notes') {
+        read();
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+      }
+      return goOn();
+    });
+    const { app, error } = await startWith(store, [writer, editor()]);
+    await vi.advanceTimersByTimeAsync(20 * SECOND);
+    await waitUntil(() => expect(read).toHaveBeenCalled());
+    const stopped = app.stop();
+    answer();
+    await soon(stopped);
+    await vi.advanceTimersByTimeAsync(SECOND);
+    expect(await servers.log()).toEqual(['go', 'draft']);
+    expect(error).not.toHaveBeenCalled();
   });
 
   it('ends with the app, which leaves its runs to others at once', async () => {

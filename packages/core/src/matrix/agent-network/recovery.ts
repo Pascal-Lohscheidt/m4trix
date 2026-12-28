@@ -34,7 +34,6 @@ import {
   resultOf,
   takerIdOf,
 } from './run-data.js';
-import { NetworkStoppedError } from './run-errors.js';
 import { createHandleReader } from './run-handle.js';
 import {
   type ChildEndedPayload,
@@ -575,7 +574,6 @@ export function createRecovery(own: {
       }
       carryOn(tree);
     } catch (error) {
-      if (error instanceof NetworkStoppedError) return;
       if (isFencedError(error)) {
         for (const record of open) ownership.forget(record);
         return;
@@ -613,7 +611,6 @@ export function createRecovery(own: {
 
   let looking: Promise<boolean> | undefined;
   const takeOver = (): Promise<boolean> => {
-    if (isStopped) return Promise.resolve(false);
     looking ??= look().finally(() => {
       looking = undefined;
     });
