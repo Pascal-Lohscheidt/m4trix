@@ -8,8 +8,8 @@ import { LoopAgent } from '../loop-agent/loop-agent.js';
 import { Tool } from '../tool.js';
 import { type ChatEndpointOptions, chatEndpoint } from './chat-endpoint.js';
 import type { ChatMessage, ChatToolPart } from './chat-message.js';
-import { ApprovalDecided } from './events.js';
 import { type Chat, type ChatStatus, createChat } from './create-chat.js';
+import { ApprovalDecided } from './events.js';
 import { followRun } from './follow-run.js';
 import { approvalDecided, type ChatStartEvent, userMessage } from './page-events.js';
 import type { StoredChat } from './stored-chat.js';
@@ -69,8 +69,8 @@ async function shop(
     return (await callIn()).toolCallId;
   };
   /** A tab that shows the chat. */
-  const openTab = async () => {
-    const chat = createChat({ url, fetch: server });
+  const openTab = async (follow = false) => {
+    const chat = createChat({ url, fetch: server, follow });
     pages.push(chat);
     const call = (): Partial<ChatToolPart> => callOf(chat.getSnapshot().messages) ?? {};
     /** What it showed of the call, one after the other. */
@@ -255,6 +255,31 @@ describe('two tabs that show the same question', () => {
     expect(late.chat.getSnapshot().messages).toHaveLength(4);
     expect(late.showed).toEqual(says.showed);
     expect(refunded).toEqual([]);
+  });
+
+  test.each([
+    false,
+    true,
+  ])('and when both decide at the same moment, with follow: %s', async (follow) => {
+    const { ask, openTab, finish, refunded, load } = await shop(
+      [{ toolCalls: [refunds(10)] }, 'Done.'],
+      { whenBusy: 'interrupt' },
+    );
+    const toolCallId = await ask();
+    const [first, second] = [await openTab(follow), await openTab(follow)];
+    const decided = [
+      first.chat.decide(toolCallId, true),
+      second.chat.decide(toolCallId, false, 'Too much'),
+    ];
+    await Promise.all(decided);
+    await vi.waitFor(() => expect(refunded).toEqual([10]));
+    finish();
+    for (const tab of [first, second]) {
+      await tab.untilIs('ready');
+      expect(tab.call()).toMatchObject({ state: 'done', approved: true });
+      expect(tab.call()).not.toHaveProperty('reason');
+      expect(tab.chat.getSnapshot().messages).toEqual((await load()).messages);
+    }
   });
 
   test('either can stop what the first decision has begun', async () => {

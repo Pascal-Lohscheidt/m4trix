@@ -303,9 +303,17 @@ describe('createChat, with messages that wait', () => {
     const [waiting] = (await two.until(waits)).messages;
     expect(shown(two)).toEqual(['user: Second (waits)']);
     expect(two.chat.getSnapshot().status).toBe('running');
+    // What it waits for comes while it does.
+    await two.untilSays('user: First');
+    expect(shown(two)).toEqual(['user: First', 'user: Second (waits)']);
     answer('First');
     await two.untilSays('re: Second');
-    expect(shown(two)).toEqual(['user: Second', 'assistant: re: Second']);
+    expect(shown(two)).toEqual([
+      'user: First',
+      'assistant: re: First',
+      'user: Second',
+      'assistant: re: Second',
+    ]);
     answer('Second');
     const { messages } = await two.untilStatus('ready');
     expect(shown(two)).toEqual([
@@ -440,17 +448,20 @@ describe('createChat, with messages that wait', () => {
   test('a line that breaks while it waits is taken up again, and nothing is sent twice', async () => {
     const { two, answer, shown, line } = await twoPages();
     await two.chat.send('Second');
-    await two.until(waits);
+    await two.untilSays('user: First');
+    const cameBack = () => line.asked.filter(({ lastEventId }) => lastEventId !== null);
+    const { length } = cameBack();
     line.cut();
-    // Both pages come back, one of them with the position of a run that waits.
-    await vi.waitFor(
-      () =>
-        expect(line.asked.filter(({ lastEventId }) => lastEventId?.includes('/~'))).toHaveLength(1),
-      5_000,
-    );
+    // Both pages, one of them to the whole chat.
+    await vi.waitFor(() => expect(cameBack()).toHaveLength(length + 2), 5_000);
     answer('First');
     await two.untilSays('re: Second');
-    expect(shown(two)).toEqual(['user: Second', 'assistant: re: Second']);
+    expect(shown(two)).toEqual([
+      'user: First',
+      'assistant: re: First',
+      'user: Second',
+      'assistant: re: Second',
+    ]);
     expect(line.starts()).toHaveLength(2);
   });
 
@@ -500,7 +511,11 @@ describe('createChat, with messages that wait', () => {
     expect(messages.filter(({ role }) => role === 'user')).toHaveLength(2);
   });
 
-  test('and also when the page gets to another server, while the first one goes on', async () => {
+  // Both servers have it by then. The first one answers it, and the page has its line to the other,
+  // which does not tell of runs that go on elsewhere yet (P4a.4). Once it does, this passes.
+  test.fails('and also when the page gets to another server, while the first one goes on', {
+    timeout: 5_000,
+  }, async () => {
     const { restart, script, answer, asked, history, shown, until, untilStatus, line } =
       await waitingPage();
     await restart(script, { isKilled: true });

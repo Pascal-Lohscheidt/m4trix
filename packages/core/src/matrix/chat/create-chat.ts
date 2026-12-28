@@ -1,7 +1,9 @@
-import { applyChatEvent, type ChatEventLike } from './apply-chat-event.js';
+import { isChildContext } from '../agent-network/child-context.js';
+import type { AcceptedRun } from '../io/types.js';
+import { applyChatEvent, type ChatEventLike, isWaiting } from './apply-chat-event.js';
 import { ChatError } from './chat-error.js';
 import { readFiles } from './chat-files.js';
-import type { ChatMessage, ChatToolPart } from './chat-message.js';
+import type { ChatMessage } from './chat-message.js';
 import {
   ANSWER_LIMIT,
   type ChatRequestOptions,
@@ -11,15 +13,28 @@ import {
   request,
   textOf,
 } from './chat-request.js';
-import { ChatEventName, RUN_QUEUED, RunEndName } from './event-names.js';
-import { type FollowRunOptions, follow, isCutOff, isTheEnd } from './follow-run.js';
+import { CHAT_RUNS, ChatEventName, RUN_QUEUED, RunEndName } from './event-names.js';
+import { type FollowedEvent, follow, isCutOff, isTheEnd } from './follow-run.js';
 import {
   approvalDecided,
   type ChatFile,
+  type ChatRuns,
   type ChatStartEvent,
+  isRunEnd,
   type RunEndEvent,
   userMessage,
 } from './page-events.js';
+import {
+  awaits,
+  callsIn,
+  decidedBy,
+  isIn,
+  isOpen,
+  isPosted,
+  isShown,
+  type Sending,
+  shownAs,
+} from './sending.js';
 import type { StoredChat } from './stored-chat.js';
 
 // This file goes into browser bundles.
@@ -27,7 +42,8 @@ import type { StoredChat } from './stored-chat.js';
 /**
  * - `loading`: the messages are not there yet, or not all of them.
  * - `ready`: the user may write.
- * - `running`: something was sent, or a run is going on. `send` is refused, `stop()` ends it.
+ * - `running`: something was sent, or a run is going on. `stop()` ends it. The user may write all the
+ *   same: `whenBusy` of the endpoint says what becomes of a message then.
  * - `awaiting-approval`: it goes on once the calls in the state of this name are decided. The user
  *   may also write something else instead.
  * - `failed`: `error` says what went wrong. The user may write; `reload()` asks the server again. A
@@ -39,7 +55,10 @@ export type ChatStatus = 'loading' | 'ready' | 'running' | 'awaiting-approval' |
 
 /** What a page shows. A new object after each change, and the same one until then. */
 export type ChatSnapshot = {
-  /** With what was just sent, and the text that is being written. */
+  /**
+   * With what was just sent, and the text that is being written. A message that waits for the end of
+   * a run stands at the end, with `isWaiting`.
+   */
   readonly messages: ReadonlyArray<ChatMessage>;
   readonly status: ChatStatus;
   /**
@@ -53,6 +72,16 @@ export type ChatSnapshot = {
 export type CreateChatOptions = ChatRequestOptions & {
   /** Where the server has its `chatEndpoint`, with the id of the chat: `/api/chat?chat=42`. */
   readonly url: string;
+  /**
+   * Shows at once what this page has not begun: what the user does in another tab or on another
+   * device, a run that your server begins, what comes of a task in the background. Default `false`:
+   * the page looks for that when the user comes back to it.
+   *
+   * It costs one connection to the server for as long as the page is open. The page lets go of it
+   * while it is hidden and nothing goes on. Serve such pages with HTTP/2: with HTTP/1.1, a browser
+   * has only six connections to a host, for all tabs together.
+   */
+  readonly follow?: boolean;
 };
 
 /** A chat on a page (`createChat`). Its functions need no `this`: hand them over as they are. */
@@ -68,11 +97,15 @@ export type Chat = {
    * Sends a message of the user and follows the run it starts. The message is in `messages` at
    * once, its files as soon as they are read. The promise resolves when the server has it.
    *
+   * It may be called while a run goes on. Then the message has `isWaiting` until it is its turn, or
+   * the agent reads it: that is up to the `whenBusy` of the endpoint. Several are sent one after the
+   * other.
+   *
    * It rejects with a `ChatError` when the message was not taken, and is no longer in `messages`
    * then: put the text back where the user can send it again.
    *
-   * - `busy`: a run is going on, so nothing was sent. When the page knows that already, `send`
-   *   throws it. After `stop()` you may send at once: the message waits for the end of the run.
+   * - `busy`: a run is going on, and the endpoint has `whenBusy: 'reject'`. Or the message could not
+   *   be sent for two minutes, because of what is before it.
    * - `stopped`: `stop()` came before the server had it.
    * - `disconnected`: the server could not be reached for a minute; a large message has more time.
    *   It may have arrived all the same: `reload()` shows it then.
@@ -91,11 +124,12 @@ export type Chat = {
    * Answers a tool call that awaits an approval; of several calls, each on its own and in any order.
    * The `reason` of a no goes to the model. Does nothing for a call that awaits none (any more).
    * When somebody else was first, their decision counts, and the page shows that one instead.
-   * The promise is that of `send`, but it waits for a run that is going on.
+   * The promise is that of `send`, but it is sent only when no run is going on.
    */
   readonly decide: (toolCallId: string, approved: boolean, reason?: string) => Promise<void>;
   /**
-   * Stops the run that is going on. A message that has not arrived yet is not sent any more.
+   * Stops what is going on, and takes back what the user has sent since: a message that waits is not
+   * answered, and one that has not arrived yet is not sent any more. What another page has sent stays.
    *
    * Resolves once the server has stopped the run, or it was over. Rejects with the `ChatError` that
    * the snapshot has as well when that did not work, e.g. because the server cannot be reached for a
@@ -108,7 +142,7 @@ export type Chat = {
     (): Promise<void>;
     (task: { readonly toolCallId: string }): Promise<void>;
   };
-  /** Loads the chat again, e.g. after it `failed`. Does nothing while the page follows a run. */
+  /** Loads the chat again, e.g. after it `failed`. Does nothing while a run is going on. */
   readonly reload: () => void;
   /**
    * Stops following the chat, not its run: that goes on for the `reconnectWindow` of the server.
@@ -118,35 +152,14 @@ export type Chat = {
   readonly close: () => void;
 };
 
-/** A message or a decision that is not among those of the server yet. The page shows it. */
-type Sending = {
-  readonly runId: string;
-  /** Without the files that are still being read. */
-  event: ChatStartEvent;
-  /**
-   * - `reading`: its files are being read.
-   * - `waiting`: for its turn. Nobody has it.
-   * - `posted`: on its way. Nobody knows whether it has arrived.
-   * - `lost`: the same, and it is not sent again.
-   * - `arrived`: the server has it, but `messages` do not show it yet.
-   * - `settled`: `messages` have it, or the user has it back.
-   */
-  state: 'reading' | 'waiting' | 'posted' | 'lost' | 'arrived' | 'settled';
-  /** Aborted to hang up: on the request, and on the stream that answers it. */
-  readonly line: AbortController;
-  /** How stopping it goes, once the user has asked for that: from then on it is not sent (again). */
-  stopped?: Promise<unknown>;
-  /** Ends its state when that lasts too long. */
-  timer?: ReturnType<typeof setTimeout>;
-  readonly resolve: () => void;
-  readonly reject: (reason: ChatError) => void;
-};
-
 /** How long a message waits for a look at the server: it may say that a run is going on. */
 const LOOK_LIMIT = 1_000;
 
 /** How long it waits for its turn, whatever is in its way. */
 const TURN_LIMIT = 120_000;
+
+/** After how long a page that follows the chat asks again a server that it could not reach. */
+const PAUSE = 30_000;
 
 /**
  * A chat with a `chatEndpoint` as a small store, for any framework or none:
@@ -162,29 +175,31 @@ const TURN_LIMIT = 120_000;
  * It is about one chat for good: for another `url`, make another one.
  *
  * Nothing is sent before the first `subscribe` or `send`, so it may be made while rendering, on the
- * server too. Then it loads the messages and follows the run that is going on, if there is one: a
- * reload in the middle of an answer goes on where the page was. A lost connection is taken up
- * again, and what was lost on the way to the server is sent again, never twice. It tries for up to a
- * minute, then the status is `failed`. When the user comes back to the page it looks for what has
- * happened elsewhere, e.g. in another tab.
+ * server too. Then it loads the messages and follows the runs that go on or wait: a reload in the
+ * middle of an answer goes on where the page was. A lost connection is taken up again, and what was
+ * lost on the way to the server is sent again, never twice. It tries for up to a minute, then the
+ * status is `failed`. When the user comes back to the page it looks for what has happened elsewhere,
+ * e.g. in another tab. With `follow` it shows that at once.
  */
-export function createChat({ url, ...options }: CreateChatOptions): Chat {
+export function createChat({ url, follow: isFollowing, ...options }: CreateChatOptions): Chat {
   /*
    * What the page shows is made of two things: `messages`, which are the server's and change with
-   * what it says, and on top of them `sendings`, what the user did that is not among them yet.
+   * what it says, and on top of them `sendings`, what the user did that has no place among them yet.
    *
-   * One thing after the other is asked of the server (`work`): how the chat stands, or to take a
-   * sending. Each goes on for as long as the run lasts that comes of it. Only stopping a run goes
-   * on beside that.
+   * The page reads one thing at a time (`work`): how the chat stands, and then its line for as long as
+   * something goes on (`load`), or the run that comes of a sending (`answer`). Beside that it sends
+   * what the user does meanwhile (`post`), and stops runs. A page that follows the chat always has
+   * its line, so it sends everything beside that.
    */
   let messages: ReadonlyArray<ChatMessage> = [];
   let sendings: ReadonlyArray<Sending> = [];
-  /** What `messages` were when they were loaded last: to ask whether they still are. */
-  let loaded: { readonly tag: string; readonly lastEventId?: string } | undefined;
-  /** The run whose events come. */
-  let followed: string | undefined;
-  /** The line of its stream, when it was begun here. */
-  let answering: AbortController | undefined;
+  /** How the chat stood when it was loaded last: to ask whether it still does. */
+  let loaded: Loaded | undefined;
+  /**
+   * The runs that go on (`true`) or wait, as far as the page is told. Those that wait have the id of
+   * their event here, if it is known: another run may take it.
+   */
+  const going = new Map<string, true | string>();
   /** The runs that have ended for this page: it does not follow one again by itself. */
   const over = new Set<string>();
   /** The runs that the user has stopped, with how that goes. */
@@ -193,18 +208,25 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
   let stoppedTasks: ReadonlyArray<ChatEventLike> = [];
 
   let error: ChatError | undefined;
-  /** The page may have missed something of the chat: a look at the server solves that. */
+  /** The error is that the page does not know how the chat stands: it goes when it does again. */
   let isBehind = false;
 
   /** There as long as the chat is open. Aborted when it is closed. */
   let session: AbortController | undefined;
   let isWorking = false;
+  let isPosting = false;
   /** The chat has to be loaded, and the page says so. */
   let isLoading = true;
   /** The same, but nobody is told. */
   let isLooking = false;
-  /** The last request for the chat, and whether it may be cut short. */
+  /** The request for the chat that has no answer yet, and whether it may be cut short. */
   let asking: { readonly line: AbortController; readonly isQuiet: boolean } | undefined;
+  /** What the page reads: the line of the chat, or that of a run it has begun. Aborted to hang up. */
+  let reading: { readonly line: AbortController; readonly isOfChat: boolean } | undefined;
+  /** Reading on is of no use: the chat has to be loaded again. */
+  let isStale = false;
+  /** The runs that the server knew nothing of when the page came to it last. */
+  let doubts = '';
   /** Aborted, and replaced, when something happens that somebody may wait for. */
   let bell = new AbortController();
 
@@ -218,11 +240,13 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     bell = new AbortController();
   };
 
-  /** What the user sent, and of which nobody knows yet what comes of it. */
-  const pending = (): ReadonlyArray<Sending> => sendings.filter(({ state }) => state !== 'arrived');
-  const isSending = (): boolean => pending().length > 0;
+  /** Whether the user sent something of which nobody knows yet what comes of it. */
+  const isSending = (): boolean => sendings.some(({ state }) => state !== 'arrived');
 
-  const isRunning = (): boolean => followed !== undefined || isSending();
+  const isRunning = (): boolean => isSending() || going.size > 0 || (sendings.length > 0 && !error);
+
+  /** Whether something goes on or waits that the user has not stopped. */
+  const isBusy = (): boolean => [...going.keys()].some((runId) => !stops.has(runId));
 
   const statusWith = (shown: ReadonlyArray<ChatMessage>): ChatStatus => {
     if (session && isRunning()) return 'running';
@@ -237,8 +261,8 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     let shown = before;
     const from = [messages, sendings, stoppedTasks] as const;
     if (from.some((it, index) => it !== shownFrom[index])) {
-      const own = [...sendings.map(({ event }) => event), ...stoppedTasks];
-      shown = own.reduce(applyChatEvent, messages);
+      const own = sendings.filter((sending) => !isShown(messages, sending)).map(shownAs);
+      shown = [...own, ...stoppedTasks].reduce(applyChatEvent, messages);
       // With something of the user on top, not all that happens below it can be seen.
       if ((sendingsBefore[0] ?? sendings[0]) && isEqual(shown, before)) shown = before;
       shownFrom = from;
@@ -249,12 +273,22 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     for (const listener of [...listeners]) listener();
   };
 
+  /** Nobody asks any more whether the chat has what has arrived, or may have (`lost`). */
+  const giveUp = (): void => {
+    for (const sending of sendings) {
+      if (sending.state !== 'arrived') continue;
+      if (sending.lost) giveBack(sending, sending.lost);
+      else sending.resolve();
+    }
+  };
+
   /** The page does not know how the chat goes on. */
   const loseSight = (reason: ChatError): void => {
-    isBehind = true;
+    giveUp();
     isLoading = false;
     // It says nothing about a message that is on its way.
     if (!isSending()) error = reason;
+    isBehind = true;
   };
 
   const settle = (sending: Sending): void => {
@@ -271,232 +305,443 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     // Nothing is wrong with the chat, and the user knows of the other run, or has pressed stop.
     if (reason.kind === 'busy' || reason.kind === 'stopped') return;
     error = reason;
-    // It may have arrived all the same.
-    isBehind = reason.kind === 'disconnected';
   };
 
-  /** The server has it, and goes on with it. */
-  const arrive = (sending: Sending): void => {
+  /** It may be sent, once nothing is before it. */
+  const isReady = (sending: Sending): void => {
+    sending.state = 'waiting';
+    // It may have been sent before, to a server that is gone.
+    sending.line = new AbortController();
+    sending.stopped = undefined;
+    sending.timer = setTimeout(() => {
+      giveBack(sending, BUSY());
+      update();
+    }, TURN_LIMIT);
+  };
+
+  /** The server has it. */
+  const arrive = (sending: Sending, lastEventId?: string): void => {
     clearTimeout(sending.timer);
     sending.state = 'arrived';
-    followed = sending.runId;
+    if (lastEventId) sending.eventId = partsOf(lastEventId)[2];
+    sendings = [...sendings];
     ring();
   };
 
   /** Lets go of the sendings that `messages` have, or that have nothing to decide any more. */
   const settleKnown = (): void => {
     for (const sending of sendings) {
-      if (!isIn(messages, sending)) continue;
-      settle(sending);
+      // Another run may take it: from then on it is known only by the id of its event.
+      sending.eventId =
+        messages.find(({ runId }) => runId === sending.runId)?.id ?? sending.eventId;
+      if (!isShown(messages, sending)) continue;
+      // Whatever the answer to it would say.
+      if (isPosted(sending)) sending.line.abort();
+      if (isIn(messages, sending)) settle(sending);
+      else arrive(sending);
+      sending.lost = undefined;
+      sending.patient = undefined;
       sending.resolve();
+      ring();
     }
   };
 
-  /** Applies the events of a run, up to its end. */
-  const watch = async (
-    runId: string,
-    how: FollowRunOptions & { readonly signal: AbortSignal },
-    sending?: Sending,
-  ): Promise<void> => {
-    let end: RunEndEvent | undefined;
-    let current = runId;
-    const target = sending ? withId(url, 'run', runId) : url;
-    const once = { key: runId, maySendAgain: () => !stops.has(runId) };
-    for await (const { events, lastEventId } of follow(target, { ...options, ...how }, once)) {
-      if (sending?.state === 'posted') {
-        const [contextId, first = runId, eventId] = lastEventId ? partsOf(lastEventId) : [];
-        arrive(sending);
-        if (first === runId || !decidedBy(sending)) {
-          const meta = { runId, contextId, eventId };
-          messages = applyChatEvent(messages, { ...sending.event, meta });
-          settle(sending);
-        } else {
-          // Somebody else has decided before, and more may have happened since. This stream begins with
-          // their decision: until that comes, the page shows its own.
-          followed = first;
-          isBehind = true;
-        }
-        sending.resolve();
-        // What the user has sent is on its way also when the page is left, but only up to here.
-        answering = sending.line;
-        if (!session || isLoading) answering.abort();
+  /** Applies an event, and keeps account of the runs. */
+  const take = (event: FollowedEvent & ChatEventLike): void => {
+    const { name, meta } = event;
+    const { runId, eventId } = meta;
+    const isLost = isCutOff(event);
+    // The user knows.
+    if (isLost && !going.has(runId)) return;
+    // Nobody knows how a run ended that is lost: that takes back what was being written, no more.
+    messages = applyChatEvent(messages, isLost ? { name: RunEndName.completed } : event);
+    settleKnown();
+    if (meta.parentRunId !== undefined || isChildContext(meta.contextId)) return;
+    for (const [waiting, itsEvent] of going) {
+      if (itsEvent === eventId && waiting !== runId) {
+        going.delete(waiting);
+        over.add(waiting);
       }
-      messages = events.some(isCutOff)
-        ? // Nobody knows how the run ended: that takes back what was being written, no more.
-          applyChatEvent(messages, { name: RunEndName.completed })
-        : events.reduce(applyChatEvent, messages);
-      // What the run before it does is not among its events.
-      if (events.some(({ name }) => name === RUN_QUEUED)) isBehind = true;
-      settleKnown();
-      // What steers is taken by a run that goes on already.
-      const own = events.filter(({ meta }) => meta.parentRunId === undefined).pop();
-      if (own) {
-        current = own.meta.runId;
-        followed &&= current;
-      }
-      end = events.find(isTheEnd);
-      if (!end) update();
     }
-    if (how.signal.aborted) return;
-    if (!end) {
-      // It waited in a server that is gone, and the user has stopped it since.
-      if (sending?.state === 'settled') await load();
-      return;
-    }
-    over.add(runId).add(current);
+    if (isRunEnd(event)) end(event);
+    else if (name === RUN_QUEUED) goesOn(runId, meta.causationId ?? '');
+    else if (!over.has(runId)) goesOn(runId, true);
+  };
+
+  const goesOn = (runId: string, how: true | string): void => {
+    // Whatever became of the run before.
+    if (!going.has(runId)) error = undefined;
+    going.set(runId, how);
+  };
+
+  const end = (event: FollowedEvent & RunEndEvent): void => {
+    const { runId } = event.meta;
+    const isTurnless = typeof going.get(runId) === 'string';
+    going.delete(runId);
+    over.add(runId);
     ring();
-    const reason = end.name === RunEndName.cancelled ? end.payload.reason : undefined;
-    // Nor is what the run does that it had to make way for.
-    if (reason === 'interrupted') isBehind = true;
-    /** What was sent is not in the chat: its run ended before it had its turn. */
-    const isGone = sending !== undefined && !isIn(messages, sending);
+    const reason = event.name === RunEndName.cancelled ? event.payload.reason : undefined;
+    const sending = sendings.find((it) => it.runId === runId && it.state === 'arrived');
+    // It waited in a server that is gone: who has sent it sends it again.
+    if (isTurnless && reason === 'shutdown') return;
+    // What it was to decide is on the page already.
+    if (isTurnless && !sending) isStale = true;
     // Somebody who stopped it knows. After an interruption the chat goes on.
-    const isKnown = reason === 'requested' || (reason === 'interrupted' && !isGone);
-    const failure = isKnown ? undefined : failureOf(end);
-    // How it ended says nothing about a message that is on its way.
-    if (!isSending()) error = failure;
-    // The run is over, but the turn may not be: the run of another tab may go on with it.
-    const goesOn = !failure && turnOf(messages) === 'running';
-    // Whoever has to send something again is told that first.
-    if (!goesOn && (!isBehind || isSending() || (failure && isGone))) return;
-    await load({ isQuiet: true });
-    // Nothing else has happened since.
-    if (failure && followed === current && !isSending()) error = failure;
+    const isKnown = reason === 'requested' || reason === 'interrupted';
+    const failure = isKnown ? undefined : failureOf(event);
+    if (sending) giveBack(sending, failure ?? STOPPED());
+    // How it ended says nothing about a message that is on its way, or about another run.
+    if (!isSending()) error = isRunning() ? undefined : failure;
+  };
+
+  /** The page has come to the server (again), and hears which runs that knows of. */
+  const compare = ({ running, waiting }: ChatRuns): void => {
+    const known = [...running, ...waiting];
+    const arrived = sendings.filter(({ state }) => state === 'arrived');
+    const before = doubts;
+    doubts = [...going.keys(), ...arrived.map(({ runId }) => runId)]
+      .filter((runId) => !known.includes(runId))
+      .join();
+    // Something was over before its turn, or its end is about to come. Asking once is enough.
+    if (doubts && doubts !== before) isStale = true;
+    for (const runId of known) {
+      goesOn(runId, running.includes(runId) || '');
+      over.delete(runId);
+    }
+  };
+
+  /** Whether the page may hang up: nothing goes on, and nobody waits for something to begin. */
+  const isDone = (): boolean => {
+    if (going.size > 0 || isPosting || sendings.some(isOpen)) return false;
+    if (!isFollowing) return true;
+    // Somebody may want to know when a task is over.
+    return (
+      isHidden() &&
+      !sendings.length &&
+      !callsIn(messages).some(({ background }) => background === 'running')
+    );
   };
 
   /**
-   * Asks how the chat stands, and follows the run that is going on. When it `isQuiet`, only what
-   * has changed is told: not that the server cannot be reached just now. What has arrived has to be
-   * among the messages, now or in a moment.
+   * Follows the chat from the position `after` on, until nothing goes on any more, or for as long as
+   * the page is open. Resolves with whether the chat has to be loaded again.
    */
-  const load = async ({ isQuiet = false } = {}): Promise<void> => {
-    if (!session) return;
-    const { signal } = session;
+  const followChat = async (after: string): Promise<boolean> => {
     const line = new AbortController();
-    asking = { line, isQuiet };
-    const patient = patience();
-    let chat: StoredChat | { lastEventId?: string; messages?: undefined };
-    for (;;) {
-      let lost = MISSING();
-      try {
-        const read = await readChat(url, line.signal, options, loaded?.tag);
-        chat = read.chat ?? { lastEventId: loaded?.lastEventId };
-        const known = chat.messages ?? messages;
-        const isMissing = sendings.some((it) => it.state === 'arrived' && !isIn(known, it));
-        if (!isMissing || !(await patient.wait(lost, line.signal))) {
-          if (read.chat) loaded = read.tag ? { ...read.chat, tag: read.tag } : undefined;
-          break;
+    reading = { line, isOfChat: true };
+    isStale = false;
+    post();
+    const how = { ...options, lastEventId: after, signal: line.signal };
+    try {
+      for await (const { events } of follow(url, how, { isOfChat: true })) {
+        for (const event of events) {
+          if (event.name === CHAT_RUNS) compare(event.payload as ChatRuns);
+          else take(event);
         }
-      } catch (reason) {
-        lost = asChatError(reason);
-        if (line.signal.aborted || (isQuiet && lost.kind === 'disconnected')) return;
-        if (lost.kind !== 'disconnected' || !(await patient.wait(lost, line.signal))) throw lost;
+        post();
+        if (isStale || isDone()) break;
+        update();
       }
-      if (line.signal.aborted) return;
+    } catch (reason) {
+      // The chat does not have the event any more.
+      if (asChatError(reason).status !== 404 || doubts === after) throw reason;
+      doubts = after;
+      isStale = true;
     }
-
-    // Without what was being written: the stream begins after it.
-    const before = applyChatEvent(messages, { name: RunEndName.completed });
-    messages =
-      chat.messages && asLoaded(chat.messages) !== asLoaded(before) ? chat.messages : before;
-    const { lastEventId } = chat;
-    const runId = lastEventId === undefined ? undefined : partsOf(lastEventId)[1];
-    const isGoingOn = runId !== undefined && !(isQuiet && over.has(runId));
-    if (isBehind || (isQuiet && (isGoingOn || messages !== before))) error = undefined;
-    isBehind = false;
-    isLoading = false;
-    settleKnown();
-
-    for (const sending of sendings) {
-      // Nothing goes on any more that the user has stopped, and the chat does not have it.
-      if (sending.state === 'lost') giveBack(sending, STOPPED());
-      else if (sending.state === 'arrived') giveBack(sending, MISSING());
-      // Somebody else was faster. A decision can wait: a run that awaits one does not take long.
-      else if (isGoingOn && !stops.has(runId) && !decidedBy(sending)) giveBack(sending, BUSY());
-    }
-    if (!isGoingOn) return;
-    followed = runId;
-    update();
-    await watch(runId, { lastEventId, signal });
+    return isStale && session !== undefined;
   };
 
-  /** Brings what the user sent to the server, once, and follows the run it starts. */
-  const deliver = async (sending: Sending): Promise<void> => {
+  /** Loads the chat again, now or as soon as the page has read what it reads. */
+  const refresh = (): void => {
+    if (!session) {
+      giveUp();
+      update();
+    } else if (reading?.isOfChat) {
+      isStale = true;
+      reading.line.abort();
+    } else {
+      isLooking = true;
+      work();
+    }
+  };
+
+  /** Asks how the chat stands; `undefined` when that is not known, and nobody is told. */
+  const ask = async (isQuiet: boolean) => {
+    const line = new AbortController();
+    const own = { line, isQuiet };
+    asking = own;
+    const isAborted = (): boolean => line.signal.aborted;
+    try {
+      return await insist(
+        () => readChat(url, line.signal, options, loaded?.tag),
+        () => line.signal,
+        (lost) => lost.kind === 'disconnected' && !isQuiet && !isAborted(),
+      );
+    } catch (reason) {
+      if (isAborted() || (isQuiet && (reason as ChatError).kind === 'disconnected'))
+        return undefined;
+      throw reason;
+    } finally {
+      if (asking === own) asking = undefined;
+    }
+  };
+
+  /**
+   * Loads the chat, and follows it as long as something goes on. When it `isQuiet`, only what has
+   * changed is told: not that the server cannot be reached just now. What has arrived has to be in the
+   * chat.
+   *
+   * With `queued`, that is a message that waits, and the page reads the stream of its run. The chat
+   * says what it waits for, if this server knows of it: otherwise `false`.
+   */
+  const load = async (isQuiet = false, queued?: Sending): Promise<boolean> => {
+    for (let isFirst = true; ; isFirst = false) {
+      if (!session) return true;
+      const arrived = sendings.filter(({ state }) => state === 'arrived');
+      // What the server has of this page has to come out, unless the stream of its run tells.
+      const isAwaited = isFollowing || (!queued && arrived.length > 0);
+      const answered = await ask(isQuiet && isFirst && !isAwaited);
+      if (!answered) return false;
+      const { chat, tag } = answered;
+      if (queued && isFirst) {
+        const { runId } = queued;
+        if (!chat?.messages.some((it) => it.runId === runId && isWaiting(it))) return false;
+        queued.line.abort();
+      }
+      if (chat) loaded = { ...chat, tag: tag ?? undefined };
+
+      // Without what was being written: the line begins after it.
+      const before = applyChatEvent(messages, { name: RunEndName.completed });
+      messages = chat && asLoaded(chat.messages) !== asLoaded(before) ? chat.messages : before;
+      going.clear();
+      for (const message of messages) {
+        if (isWaiting(message) && message.runId) going.set(message.runId, message.id);
+      }
+      const { after, lastEventId } = loaded as Loaded;
+      const runId = lastEventId === undefined ? undefined : partsOf(lastEventId)[1];
+      if (runId !== undefined && !going.has(runId) && !(isQuiet && over.has(runId))) {
+        going.set(runId, true);
+      }
+      if (isBehind || going.size > 0 || messages !== before) error = undefined;
+      isBehind = false;
+      isLoading = false;
+      settleKnown();
+      for (const sending of arrived) {
+        if (sending.state !== 'arrived' || isShown(messages, sending)) continue;
+        // Nothing goes on any more that the user has stopped, and the chat does not have it.
+        if (stops.has(sending.runId)) giveBack(sending, STOPPED());
+        else {
+          // It waited in a server that is gone, or one has not begun it yet.
+          sending.lost = MISSING();
+          isReady(sending);
+        }
+      }
+      if (isDone()) return true;
+      update();
+      if (!(await followChat(after))) return true;
+      // Whatever the tag says: the page has shown something that is not so.
+      loaded = undefined;
+    }
+  };
+
+  /** Sends it, and reads the stream of the run that it begins. */
+  const answer = async (sending: Sending): Promise<void> => {
     const { runId, line } = sending;
-    // One run at a time: that before it may have to be stopped first.
+    const how = { ...options, start: sending.event, signal: line.signal };
+    const once = { key: runId, maySendAgain: () => !stops.has(runId) };
+    let last: (FollowedEvent & RunEndEvent) | undefined;
+    for await (const piece of follow(withIds(url, 'run', runId), how, { once })) {
+      const { events, lastEventId } = piece;
+      if (sending.state === 'posted') {
+        arrive(sending, lastEventId);
+        const [contextId, first = runId] = lastEventId ? partsOf(lastEventId) : [];
+        if (first === runId || !decidedBy(sending)) {
+          const meta = { runId, contextId, eventId: sending.eventId };
+          messages = applyChatEvent(messages, { ...sending.event, meta });
+          settle(sending);
+          going.set(runId, true);
+        } else {
+          // Somebody else has decided before, and more may have happened since. This stream begins with
+          // their decision: until that comes, the page shows its own.
+          going.set(first, true);
+          isLooking = true;
+        }
+        sending.resolve();
+        reading = { line, isOfChat: false };
+        // What the user has sent is on its way also when the page is left, but only up to here.
+        if (!session || isLoading) line.abort();
+        post();
+      }
+      const isQueued = events.some(({ name }) => name === RUN_QUEUED);
+      if (isQueued && sending.state === 'settled') {
+        // It has no place yet: the page keeps it until then.
+        sending.state = 'arrived';
+        sendings = [sending, ...sendings];
+      }
+      events.forEach(take);
+      last = events.find(isTheEnd);
+      if (last) break;
+      update();
+      if (!isQueued) continue;
+      // What the run before it does is not among its events.
+      isLooking = true;
+      if (await load(true, sending)) return;
+    }
+    if (line.signal.aborted || isPosted(sending)) return;
+    // Nor is what the run does that it had to make way for. And the turn may not be over with it: the
+    // run of another tab may go on with that.
+    isLooking ||=
+      (last?.name === RunEndName.cancelled && last.payload.reason === 'interrupted') ||
+      sendings.some(isOpen) ||
+      (!error && turnOf(messages) === 'running');
+  };
+
+  /** Sends it, and no more: what comes of it is among the events of the chat. */
+  const hand = async (sending: Sending): Promise<void> => {
+    const { runId, line } = sending;
+    const response = await request(
+      withIds(url, 'run', runId),
+      {
+        method: 'POST',
+        signal: line.signal,
+        // Over those of the page.
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify(sending.event),
+        idempotencyKey: runId,
+      },
+      options,
+    );
+    // Whatever becomes of the rest of the answer, the server has it.
+    const text = await textOf(response, line.signal).catch(() => '');
+    arrive(sending, (parseJson(text) as AcceptedRun | undefined)?.lastEventId);
+    sending.lost = undefined;
+    sending.resolve();
+    settleKnown();
+    update();
+  };
+
+  /** Brings what the user sent to the server, once. */
+  const deliver = async (sending: Sending, send: typeof answer): Promise<void> => {
+    const { line } = sending;
+    // That before it may have to be stopped first.
     for (const [stopped, done] of stops) if (!over.has(stopped)) await done.catch(() => {});
     if (sending.state !== 'waiting') return;
 
     clearTimeout(sending.timer);
-    const patient = patience();
-    let lost: ChatError;
-    do {
-      sending.state = 'posted';
-      lost = new ChatError('refused', 'The server began no run');
-      try {
-        await watch(runId, { start: sending.event, signal: line.signal }, sending);
-        if (line.signal.aborted) lost = new ChatError('disconnected', 'The connection was lost');
-      } catch (reason) {
-        lost = asChatError(reason);
-        if (sending.state !== 'posted') throw lost;
+    sending.state = 'posted';
+    sending.patient ??= patience();
+    try {
+      await insist(
+        async () => {
+          await send(sending);
+          if (!isPosted(sending)) return;
+          throw line.signal.aborted
+            ? new ChatError('disconnected', 'The connection was lost')
+            : new ChatError('refused', 'The server began no run');
+        },
+        () => bell.signal,
+        (reason) =>
+          // A run that awaits a decision does not take long: neither does one that is in its way.
+          (reason.kind === 'disconnected' ||
+            (reason.code === IN_ITS_WAY && decidedBy(sending) !== undefined)) &&
+          // Also when the page is closed, if the user was told that it has arrived.
+          (session !== undefined || sending.lost !== undefined) &&
+          !sending.stopped &&
+          isPosted(sending),
+        sending.patient,
+        sending.lost,
+      );
+    } catch (reason) {
+      let lost = reason as ChatError;
+      if (!isPosted(sending)) {
+        // The line of the chat has said it meanwhile. Or the page was reading what comes of it.
+        if (send === hand) return;
+        throw lost;
       }
-      if (sending.state !== 'posted') return;
-      if (lost.code === 'run_id_in_use') {
-        // It was only the answer that got lost. If its run is gone since, the user has it back.
-        arrive(sending);
-        update();
-        return load().finally(sending.resolve);
+      // It was only the answer that got lost.
+      const isThere = lost.code === 'run_id_in_use';
+      if (isThere || (sending.stopped && lost.kind === 'disconnected')) {
+        // Once its run is stopped, the chat says whether it has arrived.
+        if (!isThere) sending.state = 'lost';
+        ring();
+        try {
+          if (!isThere) await sending.stopped;
+          sending.lost = isThere ? undefined : MISSING();
+          if ((sending.state as string) !== 'settled') arrive(sending);
+          update();
+          return refresh();
+        } catch (failure) {
+          lost = failure as ChatError;
+        }
       }
-    } while (
-      lost.kind === 'disconnected' &&
-      mayTryAgain(sending) &&
-      (await patient.wait(lost, bell.signal)) &&
-      mayTryAgain(sending)
-    );
-
-    if (sending.stopped && lost.kind === 'disconnected') {
-      // It may have arrived all the same. Once its run is stopped, the chat says whether it did.
-      sending.state = 'lost';
-      ring();
-      try {
-        await sending.stopped;
-        await load();
-      } catch (reason) {
-        lost = asChatError(reason);
+      if (lost.code === IN_ITS_WAY) {
+        lost = BUSY();
+        // The page did not know of the run that is in its way.
+        isLooking = true;
       }
+      giveBack(sending, lost);
+      update();
     }
-    giveBack(sending, lost);
   };
 
-  const mayTryAgain = ({ stopped }: Sending): boolean => session !== undefined && !stopped;
+  /** What is to be sent next, if it may be: in their order, and a decision not while a run goes on. */
+  const nextToSend = (): Sending | undefined => {
+    const next = sendings.find(({ state }) => state !== 'arrived');
+    if (next?.state !== 'waiting' || (decidedBy(next) && going.size > 0)) return undefined;
+    return next;
+  };
+
+  /** Whether the page sends beside what it reads. */
+  const isBeside = (): boolean => isFollowing || (reading !== undefined && isBusy());
+
+  /** Sends what is to be sent beside what the page reads, one after the other. */
+  const post = async (): Promise<void> => {
+    if (isPosting) return;
+    for (let next = nextToSend(); next && isBeside(); next = nextToSend()) {
+      isPosting = true;
+      await deliver(next, hand);
+      isPosting = false;
+      // Nobody tells what comes of it.
+      if (!reading) isLooking = true;
+    }
+    work();
+  };
 
   /** Does one thing after the other, as long as there is something to do. */
   const work = async (): Promise<void> => {
     if (isWorking) return;
     isWorking = true;
     for (;;) {
-      const sending = sendings.find(({ state }) => state === 'waiting');
+      const sending = isFollowing || isPosting ? undefined : nextToSend();
       try {
         if (session && isLoading) await load();
-        else if (sending) await deliver(sending);
-        else if (session && isLooking) {
-          await load({ isQuiet: true }).finally(() => {
-            isLooking = false;
-          });
-        } else break;
+        // Whoever has to send something again is told that first.
+        else if (session && isLooking && (!sending || sendings.some(isOpen))) {
+          isLooking = false;
+          await load(true);
+        } else if (sending) await deliver(sending, answer);
+        else break;
       } catch (reason) {
         loseSight(asChatError(reason));
       }
-      followed = undefined;
-      answering = undefined;
-      update();
+      reading = undefined;
+      going.clear();
+      // It would say that all is over, for a moment.
+      if (!isLooking || !session) update();
     }
     isWorking = false;
+    const { status = 0 } = error ?? {};
+    // It goes on without the user, unless the server has said that it does not want that.
+    if (isFollowing && error && (status < 400 || status >= 500)) setTimeout(look, PAUSE);
   };
 
   const look = (): void => {
-    if (isRunning() || isLoading) return;
-    if (globalThis.document?.visibilityState === 'hidden') return;
+    if (!session) return;
+    if (reading) {
+      if (isDone()) reading.line.abort();
+      return;
+    }
+    if (isRunning() || isLoading || asking || isHidden()) return;
     isLooking = true;
     work();
   };
@@ -518,10 +763,11 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     session.abort();
     session = undefined;
     asking?.line.abort();
-    answering?.abort();
-    followed = undefined;
+    reading?.line.abort();
+    reading = undefined;
+    going.clear();
     isLoading = false;
-    isLooking = false;
+    giveUp();
     ring();
     update();
   };
@@ -532,27 +778,21 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
         runId: newId(),
         event,
         state: 'reading',
+        isBehind: isBusy() || sendings.some(({ runId }) => !stops.has(runId)),
         line: new AbortController(),
         resolve,
         reject,
       };
-      const isReady = (): void => {
-        if (sending.state !== 'reading') return;
-        sending.state = 'waiting';
-        sending.timer = setTimeout(() => {
-          giveBack(sending, BUSY());
-          update();
-        }, TURN_LIMIT);
-      };
       sendings = [...sendings, sending];
-      if (!whole) isReady();
+      if (!whole) isReady(sending);
       whole?.then(
         (it) => {
+          if (sending.state !== 'reading') return;
           sending.event = it;
           sendings = [...sendings];
-          isReady();
+          isReady(sending);
           update();
-          work();
+          goOn();
         },
         (reason) => {
           giveBack(sending, reason);
@@ -561,14 +801,17 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
       );
     });
     error = undefined;
-    isLooking = false;
-    if (asking?.isQuiet) {
-      const { line } = asking;
-      setTimeout(() => line.abort(), LOOK_LIMIT);
-    }
+    // It does not wait long for a look.
+    const { line, isQuiet } = asking ?? {};
+    if (isQuiet) setTimeout(() => line?.abort(), LOOK_LIMIT);
     update();
-    work();
+    goOn();
     return toldBySnapshot(arrived);
+  };
+
+  const goOn = (): void => {
+    post();
+    work();
   };
 
   /**
@@ -580,48 +823,39 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     isOver: () => boolean,
     mayCome = (): boolean => false,
   ): Promise<boolean> => {
-    const patient = patience();
-    while (!isOver()) {
+    const ask = async (): Promise<boolean> => {
+      if (isOver()) return true;
       // By now. The answer may come from before it has arrived, or after its end.
       const isKnown = !mayCome();
       try {
         await request(target, { method: 'DELETE', keepalive: true }, options);
         return true;
       } catch (reason) {
-        const lost = asChatError(reason);
-        const isNotFound = lost.status === 404;
-        if (isNotFound && isKnown) return false;
-        if (!isNotFound && lost.kind !== 'disconnected') throw lost;
-        if (!(await patient.wait(lost, bell.signal))) throw lost;
+        const { status, message } = reason as ChatError;
+        if (status !== 404) throw reason;
+        if (isKnown) return false;
+        throw new ChatError('disconnected', message, { status });
       }
-    }
-    return true;
+    };
+    return insist(ask, () => bell.signal);
   };
-
-  /** Stops a run that is going on, or that may be. */
-  const stopRun = (runId: string): Promise<unknown> =>
-    cancel(
-      withId(url, 'run', runId),
-      () => over.has(runId),
-      () =>
-        followed === runId ||
-        sendings.some((sending) => sending.runId === runId && sending.state === 'posted'),
-    );
 
   /** Stops what a call has begun in the background, if the page shows that it is at work. */
   const stopTask = async (toolCallId: string): Promise<void> => {
     const isOver = (): boolean =>
-      !hasCall(snapshot.messages, toolCallId, ({ background }) => background === 'running');
+      !callsIn(snapshot.messages).some(
+        (call) => call.toolCallId === toolCallId && call.background === 'running',
+      );
     if (isOver()) return;
     error = undefined;
     update();
     try {
-      if (await cancel(withId(url, 'call', toolCallId), isOver)) {
+      if (await cancel(withIds(url, 'call', toolCallId), isOver)) {
         const payload = { toolCallId, isError: true };
         stoppedTasks = [...stoppedTasks, { name: ChatEventName.taskFinished, payload }];
       } else {
         // It is over, or its server is gone: the chat says what came of it.
-        isBehind = true;
+        refresh();
       }
     } catch (reason) {
       error = asChatError(reason);
@@ -629,25 +863,33 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     } finally {
       update();
     }
-    if (isBehind) look();
   };
 
-  const stopOnce = (runId: string): Promise<unknown> => {
-    const known = stops.get(runId);
-    if (known) return known;
-    const stopped = stopRun(runId).catch((reason: unknown) => {
-      stops.delete(runId);
-      const failure = asChatError(reason);
-      // It goes on, so what the user has sent since cannot.
-      for (const sending of sendings) {
-        if (sending.state === 'reading' || sending.state === 'waiting') giveBack(sending, failure);
-      }
-      error = failure;
-      update();
-      throw failure;
-    });
-    stops.set(runId, stopped);
-    return stopped;
+  /** Stops runs that go on, or that may, with one request, and each of them once. */
+  const stopAll = (runIds: ReadonlyArray<string>): Promise<unknown> => {
+    const left = runIds.filter((runId) => !stops.has(runId));
+    if (left.length > 0) {
+      const mayCome = (): boolean =>
+        left.some(
+          (runId) => going.has(runId) || sendings.some((it) => it.runId === runId && isPosted(it)),
+        );
+      const isOver = (): boolean => left.every((runId) => over.has(runId));
+      const stopped = cancel(withIds(url, 'run', ...left), isOver, mayCome).catch((reason) => {
+        for (const runId of left) stops.delete(runId);
+        const failure = asChatError(reason);
+        // They go on, so what the user has sent since cannot.
+        for (const sending of sendings) {
+          if (sending.state === 'reading' || sending.state === 'waiting') {
+            giveBack(sending, failure);
+          }
+        }
+        error = failure;
+        update();
+        throw failure;
+      });
+      for (const runId of left) stops.set(runId, stopped);
+    }
+    return Promise.all(runIds.map((runId) => stops.get(runId)));
   };
 
   return {
@@ -663,8 +905,6 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     },
     send: (text, { files } = {}) => {
       open();
-      const runs = [...pending().map(({ runId }) => runId), ...(followed ? [followed] : [])];
-      if (runs.some((runId) => !stops.has(runId))) throw BUSY();
       const given = Array.from(files ?? []);
       const read = given.filter((file) => !(file instanceof Blob)) as ChatFile[];
       return start(
@@ -684,18 +924,22 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
       if (toolCallId !== undefined) return toldBySnapshot(stopTask(toolCallId));
       const all: Array<Promise<unknown>> = [];
       if (isRunning()) error = undefined;
-      if (followed !== undefined) all.push(stopOnce(followed));
-      for (const sending of pending()) {
-        if (sending.state === 'reading' || sending.state === 'waiting') {
-          giveBack(sending, STOPPED());
-          continue;
+      /** Those that wait first, or they would begin when the run before them is over. */
+      const known: string[] = [];
+      for (const sending of sendings) {
+        const { state, runId } = sending;
+        if (state === 'reading' || state === 'waiting') giveBack(sending, STOPPED());
+        else if (state === 'arrived') known.push(runId);
+        else {
+          sending.stopped = stopAll([runId]);
+          all.push(sending.stopped);
+          // Also a large one, that is still on its way up.
+          clearTimeout(sending.timer);
+          sending.timer = setTimeout(() => sending.line.abort(), ANSWER_LIMIT);
         }
-        sending.stopped = stopOnce(sending.runId);
-        all.push(sending.stopped);
-        // Also a large one, that is still on its way up.
-        clearTimeout(sending.timer);
-        sending.timer = setTimeout(() => sending.line.abort(), ANSWER_LIMIT);
       }
+      for (const [runId, it] of going) if (it === true) known.push(runId);
+      if (known.length > 0) all.push(stopAll(known));
       ring();
       update();
       return toldBySnapshot(Promise.all(all).then(() => {}));
@@ -704,6 +948,7 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
       if (!session) return open();
       if (isRunning() || isLoading) return;
       asking?.line.abort();
+      reading?.line.abort();
       isLoading = true;
       error = undefined;
       update();
@@ -712,6 +957,37 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     close,
   };
 }
+
+/** How the chat stood, without its messages. */
+type Loaded = Omit<StoredChat, 'messages'> & { readonly tag: string | undefined };
+
+/**
+ * Does `work` until it works, for as long as a page tries. Throws the `ChatError` that it ended with.
+ */
+async function insist<T>(
+  work: () => Promise<T>,
+  signal: () => AbortSignal,
+  isWorthIt = ({ kind }: ChatError): boolean => kind === 'disconnected',
+  patient = patience(),
+  lost?: ChatError,
+): Promise<T> {
+  for (let reason = lost; ; ) {
+    if (reason) {
+      const isOver = !isWorthIt(reason) || !(await patient.wait(reason, signal()));
+      if (isOver || !isWorthIt(reason)) throw reason;
+    }
+    try {
+      return await work();
+    } catch (failure) {
+      reason = asChatError(failure);
+    }
+  }
+}
+
+/** What the server says when it takes nothing while a run goes on. */
+const IN_ITS_WAY = 'conversation_busy';
+
+const isHidden = (): boolean => globalThis.document?.visibilityState === 'hidden';
 
 const BUSY = (): ChatError =>
   new ChatError('busy', 'A run is going on: stop() it, or wait for its end');
@@ -730,33 +1006,11 @@ function toldBySnapshot<T>(promise: Promise<T>): Promise<T> {
 const asChatError = (reason: unknown): ChatError =>
   reason instanceof ChatError ? reason : new ChatError('failed', String(reason), { cause: reason });
 
-/** The call that is decided; `undefined` for a message. */
-const decidedBy = ({ event }: Sending): string | undefined =>
-  event.name === ChatEventName.approvalDecided
-    ? (event.payload as { toolCallId: string }).toolCallId
-    : undefined;
-
-const hasCall = (
-  messages: ReadonlyArray<ChatMessage>,
-  toolCallId: string,
-  is: (call: ChatToolPart) => boolean,
-): boolean =>
-  messages.some(({ parts }) =>
-    parts.some((part) => part.type === 'tool-call' && part.toolCallId === toolCallId && is(part)),
+const withIds = (url: string, name: 'run' | 'call', ...ids: string[]): string =>
+  ids.reduce(
+    (to, id) => `${to}${to.includes('?') ? '&' : '?'}${name}=${encodeURIComponent(id)}`,
+    url,
   );
-
-const awaits = (messages: ReadonlyArray<ChatMessage>, toolCallId: string): boolean =>
-  hasCall(messages, toolCallId, ({ state }) => state === 'awaiting-approval');
-
-/** Whether the messages have it. A decision about a call that awaits none (any more) is nothing. */
-function isIn(messages: ReadonlyArray<ChatMessage>, sending: Sending): boolean {
-  const toolCallId = decidedBy(sending);
-  if (toolCallId !== undefined && !awaits(messages, toolCallId)) return true;
-  return messages.some(({ runId }) => runId === sending.runId);
-}
-
-const withId = (url: string, name: 'run' | 'call', id: string): string =>
-  `${url}${url.includes('?') ? '&' : '?'}${name}=${encodeURIComponent(id)}`;
 
 /**
  * What a position says: `<contextId>/<runId>/<eventId>`. With a `~` before the last one it is the

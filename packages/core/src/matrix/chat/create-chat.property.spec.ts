@@ -1,15 +1,16 @@
 // @vitest-environment node
 /**
  * Pages of one chat with everything that can happen to them: requests and answers that get lost or
- * never come, lines that are cut at any byte or go silent, servers that refuse or have too much to
- * do, stops, decisions, closed pages, reloads, two tabs at the same time, a login that expires.
+ * never come, lines that are cut at any byte or go silent, servers that refuse, restart or have too
+ * much to do, stops, decisions, closed and hidden pages, reloads, a login that expires, and runs that
+ * the server begins itself. Some of the pages follow the whole chat (`follow: true`), some do not.
  *
- * Whatever happened, a page claims nothing that is not so (`check`), and in the end all pages show
- * what the server has. Fixed seeds of a fixed generator, and a clock that the test moves.
+ * Whatever happened, a page claims nothing that is not so (`check`). In the end those that follow the
+ * chat show what the server has, and the others once the user comes back to them. Fixed seeds of a
+ * fixed generator, and a clock that the test moves.
  *
- * What one page sends while the run of another one goes on waits for its turn, steers that run or
- * interrupts it.
- * Stopped or interrupted before its turn, or left by its page for too long, it is gone from the chat.
+ * What is sent while a run goes on waits for its turn, steers that run, interrupts it or is refused.
+ * Only what a user has stopped before its turn is gone from the chat.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { ScriptedTurn } from '../../testing/scripted-model.js';
@@ -34,9 +35,9 @@ import {
 
 const open = testPages(afterEach);
 
-const SEEDS = 150;
-/** Each has a third of the seeds. */
-const POLICIES = ['interrupt', 'queue', 'steer'] as const;
+const SEEDS = 200;
+/** Each has a quarter of the seeds. */
+const POLICIES = ['interrupt', 'queue', 'steer', 'reject'] as const;
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 /** A user who sent something, or pressed stop, knows by then what came of it. */
@@ -48,6 +49,7 @@ beforeEach(() => {
   const { addEventListener, dispatchEvent } = EventTarget.prototype;
   vi.stubGlobal('addEventListener', addEventListener.bind(window));
   vi.stubGlobal('dispatchEvent', dispatchEvent.bind(window));
+  vi.stubGlobal('document', { visibilityState: 'visible' });
 });
 
 afterEach(() => {
@@ -92,14 +94,19 @@ type Asked = {
 };
 
 type Server = Awaited<ReturnType<typeof open>> & {
+  readonly whenBusy: (typeof POLICIES)[number];
   /** Whether a message had to wait, and never came to its turn. */
   readonly isGone: (text: string) => boolean;
+  /** Whether a message became part of the run that went on. */
+  readonly isTaken: (text: string) => boolean;
 };
 
 /** The places that the runs of messages got, by their texts, and whether another run has them. */
-function placesOf({ network }: Pick<Server, 'network'>) {
+type Places = Map<string, Array<{ place: RunPlace; isTaken: () => boolean }>>;
+
+/** Notes the places of a server in `byText`. */
+function notePlaces({ network }: Pick<Server, 'network'>, byText: Places): void {
   const places = network.getRunPlaces();
-  const byText = new Map<string, Array<{ place: RunPlace; isTaken: () => boolean }>>();
   const { claim } = places;
   vi.spyOn(places, 'claim').mockImplementation((request) => {
     const place = claim(request);
@@ -110,11 +117,15 @@ function placesOf({ network }: Pick<Server, 'network'>) {
     }
     return place;
   });
-  return byText;
 }
 
 /** A page, with a notebook of all that it was asked, has shown and has sent. */
-function watchedPage({ line, openPage, isGone }: Server, problems: string[], name: string) {
+function watchedPage(
+  { line, openPage, isGone, isTaken, whenBusy }: Server,
+  problems: string[],
+  name: string,
+  follow: boolean,
+) {
   const asked: Asked[] = [];
   const posted: Array<{ readonly body: string; readonly at: number }> = [];
   const shown: Array<{ snapshot: ChatSnapshot; count: number; isClosed: boolean }> = [];
@@ -123,6 +134,7 @@ function watchedPage({ line, openPage, isGone }: Server, problems: string[], nam
   let stoppedAt = Number.NEGATIVE_INFINITY;
 
   const page = openPage({
+    follow,
     fetch: (url, init) => {
       if (init.method === 'POST' && init.body) {
         posted.push({ body: String(init.body), at: Date.now() });
@@ -134,7 +146,7 @@ function watchedPage({ line, openPage, isGone }: Server, problems: string[], nam
   const note = () => shown.push({ snapshot: chat.getSnapshot(), count, isClosed });
   let leave = chat.subscribe(note);
 
-  const ask = (what: Asked['what'], done: Promise<void>, text?: string): void => {
+  const ask = (what: Asked['what'], done: Promise<void>, text?: string): Asked => {
     const entry: Asked = { what, text, at: Date.now(), count, outcome: 'open' };
     asked.push(entry);
     done.then(
@@ -145,6 +157,7 @@ function watchedPage({ line, openPage, isGone }: Server, problems: string[], nam
         Object.assign(entry, { outcome: 'failed', error, count });
       },
     );
+    return entry;
   };
   const texts = () => asked.flatMap(({ text }) => (text === undefined ? [] : [text]));
 
@@ -158,7 +171,12 @@ function watchedPage({ line, openPage, isGone }: Server, problems: string[], nam
       const visible = textsOf(snapshot);
       const ids = messages.map(({ id }) => id);
       if (new Set(ids).size < ids.length) found(`an id twice: ${ids.join()}`);
-      if (new Set(visible).size < visible.length) found(`a message twice: ${visible.join()}`);
+      const isTwice = (text: string) => visible.filter((it) => it === text).length > 1;
+      // The run that took it gives it another id. The page is told that in the answer to it.
+      const isUnknown = (text: string) => isTaken(text) && status === 'running';
+      for (const text of new Set(visible.filter(isTwice))) {
+        if (!isUnknown(text)) found(`a message twice: "${text}"`);
+      }
       for (const { text, outcome, count: number } of asked) {
         if (text === undefined || outcome === 'failed' || number > known) continue;
         if (!visible.includes(text) && !isGone(text))
@@ -183,25 +201,25 @@ function watchedPage({ line, openPage, isGone }: Server, problems: string[], nam
         found(`${what} ${text ?? ''} after ${Date.now() - at} ms`);
       }
       const isPosted = posted.some(({ body }) => text !== undefined && body.includes(`"${text}"`));
-      if (error?.kind === 'busy' && isPosted) found(`"${text}" was posted, and is busy`);
+      if (error?.kind === 'busy' && isPosted && whenBusy !== 'reject') {
+        found(`"${text}" was posted, and is busy`);
+      }
     }
   };
 
   return {
     ...page,
     name,
+    follow,
+    isClosed: () => isClosed,
     asked,
     check,
     send: () => {
       const text = `${name}: ${texts().length + 1}`;
       isClosed = false;
-      try {
-        const sent = chat.send(text);
-        count += 1;
-        ask('send', sent, text);
-      } catch (error) {
-        expect(error).toMatchObject({ kind: 'busy' });
-      }
+      const sent = chat.send(text);
+      count += 1;
+      ask('send', sent, text);
     },
     decide: (toolCallId: string, approved: boolean) => {
       isClosed = false;
@@ -212,8 +230,10 @@ function watchedPage({ line, openPage, isGone }: Server, problems: string[], nam
       const before = new Set(texts());
       stoppedAt = Date.now();
       const from = posted.length;
-      ask('stop', chat.stop());
+      const stop = ask('stop', chat.stop());
       return () => {
+        // What the user could not stop goes on.
+        if (stop.outcome === 'failed') return;
         for (const { body, at } of posted.slice(from)) {
           const text = [...before].find((it) => body.includes(`"${it}"`));
           if (text) problems.push(`${name}, ${at}: "${text}" was sent after stop, ${stoppedAt}`);
@@ -255,8 +275,11 @@ async function randomPages(seed: number) {
     const toolCalls = Array.from({ length: chance() < 0.5 ? 1 : 2 }, () => refunds(++calls));
     return { text, toolCalls };
   };
-  const opened = await open(answer, { whenBusy: POLICIES[seed % 3] });
-  const places = placesOf(opened);
+  const whenBusy = POLICIES[seed % POLICIES.length] as (typeof POLICIES)[number];
+  const opened = await open(answer, { whenBusy }, undefined, 'support');
+  const places: Places = new Map();
+  notePlaces(opened, places);
+  let { app } = opened;
   const isGone = (text: string) => {
     const all = places.get(text) ?? [];
     return (
@@ -266,12 +289,16 @@ async function randomPages(seed: number) {
       })
     );
   };
-  const server: Server = { ...opened, isGone };
+  const isTaken = (text: string) => places.get(text)?.some((it) => it.isTaken()) ?? false;
+  const server: Server = { ...opened, whenBusy, isGone, isTaken };
   const { line } = server;
   const problems: string[] = [];
   let names = 0;
-  const newPage = () => watchedPage(server, problems, `seed ${seed}, page ${++names}`);
-  const pages = [newPage(), newPage()];
+  const newPage = (follow: boolean) => {
+    const name = `seed ${seed}, page ${++names}${follow ? ', follows' : ''}`;
+    return watchedPage(server, problems, name, follow);
+  };
+  const pages = [newPage(true), newPage(false), newPage(seed % 8 < 4)];
   const all = [...pages];
   const stops: Array<() => void> = [];
 
@@ -288,15 +315,22 @@ async function randomPages(seed: number) {
     silentAfter(Math.floor(random() * 3000)),
     silentAfter(0),
     slow(random() * 20 * SECOND),
-    // The server has only just begun the run that was sent.
+    // The server has only just begun the run that was sent, or the one that replaces it does.
     async (request: Request, handler: (request: Request) => Promise<Response>) => {
       if (request.method !== 'POST' || request.headers.has('last-event-id'))
         return handler(request);
-      setTimeout(async () => (await handler(request)).body?.cancel(), 2 * SECOND);
+      setTimeout(async () => (await line.server(request)).body?.cancel(), 2 * SECOND);
       return Response.json({ error: 'run_id_in_use' }, { status: 409 });
     },
   ];
 
+  let begun = 0;
+  let isDeploying = false;
+  const refunded = [opened.refunded];
+  const look = (visibilityState: string) => {
+    vi.stubGlobal('document', { visibilityState });
+    globalThis.dispatchEvent(new Event('visibilitychange'));
+  };
   const act = {
     send: () => pick(pages).send(),
     decide: () => {
@@ -319,11 +353,29 @@ async function randomPages(seed: number) {
       setTimeout(line.up, random() * 100 * SECOND);
     },
     reloadPage: () => {
-      const [old] = pages.splice(Math.floor(random() * 2), 1);
+      const [old] = pages.splice(Math.floor(random() * pages.length), 1);
       old?.leave();
-      const page = newPage();
+      const page = newPage(old?.follow ?? false);
       pages.push(page);
       all.push(page);
+    },
+    begin: () => {
+      const text = `server: ${++begun}`;
+      const event = { name: 'chat.user-message', payload: { text } };
+      app.start(event, { contextId: '42', whenBusy: 'queue' }).catch(() => {});
+    },
+    hide: () => {
+      look('hidden');
+      setTimeout(() => look('visible'), random() * 100 * SECOND);
+    },
+    deploy: async () => {
+      if (isDeploying) return;
+      isDeploying = true;
+      const next = await opened.restart(answer);
+      notePlaces(next, places);
+      refunded.push(next.refunded);
+      app = next.app;
+      isDeploying = false;
     },
     close: () => pick(pages).close(),
     reload: () => pick(pages).reload(),
@@ -335,6 +387,7 @@ async function randomPages(seed: number) {
     ...Array(4).fill(act.lose),
     ...Array(2).fill(act.stop),
     ...Array(2).fill(act.comeBack),
+    ...Array(2).fill(act.begin),
     ...Object.values(act),
   ] as Array<() => void>;
 
@@ -347,7 +400,7 @@ async function randomPages(seed: number) {
   };
   const until = async (is: () => boolean | Promise<boolean>, what: string) => {
     for (let waited = 0; !(await is()); waited += SECOND) {
-      if (waited > 20 * MINUTE) {
+      if (waited > 60 * MINUTE) {
         problems.push(`seed ${seed}: ${what} after ${waited} ms`);
         return;
       }
@@ -355,32 +408,53 @@ async function randomPages(seed: number) {
     }
   };
 
+  /** Compares what the pages show with what a new one is told. */
+  const compare = async (those: typeof pages, when: string) => {
+    const fresh = newPage(false);
+    await until(() => isSettled(fresh.chat.getSnapshot()), 'a new page loads');
+    const { messages } = fresh.chat.getSnapshot();
+    fresh.leave();
+    await pass(0);
+    for (const { chat, name } of those) {
+      const it = chat.getSnapshot();
+      if (JSON.stringify(it.messages) !== JSON.stringify(messages)) {
+        const has = textsOf({ messages });
+        problems.push(`${name} shows ${textsOf(it).join()} ${when}, the server has ${has}`);
+        expect.soft(it.messages, name).toEqual(messages);
+      }
+    }
+    return messages;
+  };
+
   for (let step = 0; step < 40; step += 1) {
     pick(actions)();
     await pass(random() < 0.85 ? random() * 25 : random() * 40 * SECOND);
   }
 
-  // All is quiet again, and the user looks at each page.
+  // All is quiet again.
+  await until(() => !isDeploying, 'the server starts');
   line.clear();
   line.up();
+  look('visible');
   await pass(2 * MINUTE);
-  await until(async () => (await openRuns(server.app)).length === 0, 'runs go on');
+  await until(async () => (await openRuns(app)).length === 0, 'runs go on');
   await until(() => all.every(({ chat }) => isSettled(chat.getSnapshot())), 'a page goes on');
-  for (const page of pages) page.reload();
-  await until(() => pages.every(({ chat }) => isSettled(chat.getSnapshot())), 'a page loads');
   for (const nothingWasSent of stops) nothingWasSent();
-  const fresh = newPage();
-  await until(() => isSettled(fresh.chat.getSnapshot()), 'a new page loads');
-  await pass(0);
-
-  const { messages } = fresh.chat.getSnapshot();
-  for (const { chat, name } of pages) {
-    const it = chat.getSnapshot();
-    if (JSON.stringify(it.messages) !== JSON.stringify(messages)) {
-      problems.push(`${name} shows ${textsOf(it).join()}, the server has ${textsOf({ messages })}`);
-      expect.soft(it.messages, name).toEqual(messages);
-    }
+  // Not one whose login has expired: that waits for its user.
+  const isAlive = ({ chat, isClosed }: (typeof pages)[number]) =>
+    !isClosed() && chat.getSnapshot().error?.kind !== 'refused';
+  await compare(
+    pages.filter((page) => page.follow && isAlive(page)),
+    'by itself',
+  );
+  // The user looks at each page, and once more: one that was closed may have had something to send.
+  for (const page of pages) if (page.isClosed()) page.reload();
+  for (const _ of ['first', 'then']) {
+    act.comeBack();
+    await pass(MINUTE);
+    await until(() => pages.every(({ chat }) => isSettled(chat.getSnapshot())), 'a page loads');
   }
+  const messages = await compare(pages, 'when the user comes back');
   const arrived = textsOf({ messages });
   // What was given back may have arrived all the same, but nothing arrives twice.
   if (new Set(arrived).size < arrived.length) problems.push(`seed ${seed}: ${arrived} twice`);
@@ -391,10 +465,9 @@ async function randomPages(seed: number) {
       problems.push(`seed ${seed}: "${text}" has not arrived`);
     }
   }
-  if (new Set(server.refunded).size < server.refunded.length) {
-    problems.push(`seed ${seed}: refunded ${server.refunded}`);
-  }
-  for (const page of [...all, fresh]) page.leave();
+  const paid = refunded.flat();
+  if (new Set(paid).size < paid.length) problems.push(`seed ${seed}: refunded ${paid}`);
+  for (const page of all) page.leave();
   await pass(0);
   const gone = [...places.keys()].filter(isGone);
   return { problems, outcomes, arrived, gone };

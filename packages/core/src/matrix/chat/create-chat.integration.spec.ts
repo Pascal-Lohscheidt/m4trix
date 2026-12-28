@@ -6,7 +6,6 @@ import { scriptedModel } from '../../testing/scripted-model.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import { subAgentTool } from '../loop-agent/sub-agent-tool.js';
 import { Tool } from '../tool.js';
-import { ChatError } from './chat-error.js';
 import { withoutSubAgents } from './chat-history.spec-helper.js';
 import type { ChatMessage, ChatToolPart } from './chat-message.js';
 import { type ChatSnapshot, createChat } from './create-chat.js';
@@ -357,7 +356,6 @@ describe('createChat', () => {
       line.next('DELETE', answers(401));
       await expect(chat.stop()).rejects.toMatchObject({ kind: 'refused', status: 401 });
       expect(chat.getSnapshot()).toMatchObject({ status: 'running', error: { status: 401 } });
-      expect(() => chat.send('Hello?')).toThrow(ChatError);
       await chat.stop();
       expect(await untilStatus('ready')).not.toHaveProperty('error');
     });
@@ -372,7 +370,9 @@ describe('createChat', () => {
       await two.chat.send('And now?');
       one.chat.reload();
       await one.untilStatus('running');
-      expect(() => one.chat.send('Hello?')).toThrow(ChatError);
+      await one.chat.stop();
+      await Promise.all([one.untilStatus('ready'), two.untilStatus('ready')]);
+      expect(two.lines()).toEqual(['user: And now?', expect.stringContaining('(cancelled)')]);
     });
 
     test('does nothing when nothing goes on', async () => {
@@ -384,24 +384,17 @@ describe('createChat', () => {
     });
   });
 
-  test('send is refused while a run goes on, and nothing is lost silently', async () => {
-    const { opened, open: goOn } = gate();
-    const { openPage, line } = await open([{ text: 'Hello.', waitFor: opened }]);
+  test('what is sent before the server has the message before it comes after that', async () => {
+    const { openPage, line } = await open(['Hello.', 'Yes?']);
     const { chat, untilStatus, lines: shown } = openPage();
-    chat.send('Hi');
-    let error: unknown;
-    try {
-      chat.send('Hello?');
-    } catch (thrown) {
-      error = thrown;
-    }
-    expect(error).toBeInstanceOf(ChatError);
-    expect(error).toMatchObject({ kind: 'busy' });
-    expect(shown()).toEqual(['user: Hi']);
-    expect(chat.getSnapshot()).not.toHaveProperty('error');
-    goOn();
+    const sent = [chat.send('Hi'), chat.send('Hello?')];
+    expect(shown()).toEqual(['user: Hi', 'user: Hello?']);
+    expect(chat.getSnapshot().messages).toMatchObject([{ role: 'user' }, { isWaiting: true }]);
+    await Promise.all(sent);
     await untilStatus('ready');
-    expect(line.starts()).toHaveLength(1);
+    expect(shown()).toEqual(['user: Hi', 'assistant: Hello.', 'user: Hello?', 'assistant: Yes?']);
+    expect(chat.getSnapshot()).not.toHaveProperty('error');
+    expect(line.starts()).toHaveLength(2);
   });
 
   describe('of runs that others have begun', () => {
@@ -413,19 +406,23 @@ describe('createChat', () => {
       async () =>
         new Response(events.join(''), { headers: { 'content-type': 'text/event-stream' } });
     const asked = { id: 'e1', role: 'user', parts: [{ type: 'text', text: 'Hi' }] };
-    const goesOn = { messages: [asked], lastEventId: '42/run-1/e1' };
+    const at = '42/run-1/e1';
+    const goesOn = { messages: [asked], after: at, lastEventId: at };
 
     test('it does not follow one again that has ended, whatever the server says', async () => {
       const { openPage, line } = await open([]);
       line.server = async (request) =>
-        request.method === 'GET' ? Response.json(goesOn) : streams(end)();
+        request.headers.has('last-event-id') ? streams(end)() : Response.json(goesOn);
       const { chat, untilStatus, lines: shown } = openPage();
       await untilStatus('ready');
-      expect(line.asked.map(({ method }) => method)).toEqual(['GET', 'POST', 'GET']);
+      const asked = () => line.asked.map(({ lastEventId }) => lastEventId);
+      expect(asked()).toEqual([null, at]);
       expect(shown()).toEqual(['user: Hi']);
+      await looked(line.asked);
+      expect(asked().filter((it) => it === at)).toHaveLength(1);
       chat.reload();
       await untilStatus('ready');
-      expect(line.asked).toHaveLength(6);
+      expect(asked().filter((it) => it === at)).toHaveLength(2);
     });
   });
 
@@ -666,7 +663,7 @@ describe('createChat', () => {
       const { server: handler } = server.line;
       server.line.server = async (request) => {
         const response = await handler(request);
-        if (request.method === 'GET') statuses.push(response.status);
+        if (!request.headers.has('last-event-id')) statuses.push(response.status);
         return response;
       };
       const { chat, untilStatus, lines: shown } = server.openPage();
@@ -727,11 +724,12 @@ describe('createChat', () => {
     test('a run that is gone is told once, not whenever the user comes back', async () => {
       const lost = {
         messages: [{ id: 'm', role: 'user', parts: [] }],
+        after: '42/run-1/event-1',
         lastEventId: '42/run-1/event-1',
       };
       const { openPage, line } = await open([]);
       line.server = async (request) => {
-        if (request.method === 'GET') return Response.json(lost);
+        if (!request.headers.has('last-event-id')) return Response.json(lost);
         return new Response(
           `data: ${JSON.stringify({
             name: 'm4trix:run.failed',
@@ -891,7 +889,9 @@ describe('createChat', () => {
       goOn();
       await untilStatus('ready');
       expect(shown()).toEqual(['user: Hi', 'assistant: Hello.']);
-      expect(line.asked.slice(length).map(({ method }) => method)).toEqual(['GET', 'POST']);
+      // How the chat stands, and its line from there on.
+      const asked = line.asked.slice(length);
+      expect(asked.map(({ lastEventId }) => lastEventId !== null)).toEqual([false, true]);
       stop();
     });
 

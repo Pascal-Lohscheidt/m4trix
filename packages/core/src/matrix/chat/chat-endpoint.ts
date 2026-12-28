@@ -112,8 +112,9 @@ export type ChatEndpoint = {
    */
   readonly POST: FetchHandler;
   /**
-   * Stops the runs of the chat that are going on or wait, or the one `run` names in the query. What
-   * works in the background goes on (`subAgentTool` with `background`, `StartFn` with `detached`).
+   * Stops the runs of the chat that are going on or wait, or those that `run` names in the query (more
+   * than once for several). What works in the background goes on (`subAgentTool` with `background`,
+   * `StartFn` with `detached`).
    * With `call` in the query, it stops what this call of a tool has begun there, and nothing else.
    */
   readonly DELETE: FetchHandler;
@@ -310,29 +311,29 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     return streamRun(request);
   }, sentWithPost);
 
-  const DELETE = route(async ({ chat, runId }, { running }, request) => {
+  const DELETE = route(async ({ chat }, { running }, request) => {
     const toolCallId = inQuery(request, 'call');
     const runs = toolCallId
       ? await tasksOf(running, chat, toolCallId)
-      : await turnsOf(running, chat, runId);
+      : await turnsOf(running, chat, new URL(request.url).searchParams.getAll('run'));
     const stopped = await Promise.all(runs.map((id) => running.cancel(id, chat)));
     if (!stopped.includes(true)) throw new ExposeRunNotFoundError();
     return Response.json(CANCELLED_BODY);
   });
 
-  /** The runs that wait in the chat or go on, or only the one that `runId` stands for. */
+  /** The runs that wait in the chat or go on, or only those that `runIds` stand for. */
   const turnsOf = async (
     running: RunningNetwork<TDeps>,
     chat: ChatScope,
-    runId: string | undefined,
+    runIds: ReadonlyArray<string>,
   ): Promise<string[]> => {
     // A page that sent one that steers may not know yet that a run has it.
-    const { runId: wanted = runId } = (runId && whereTo(running.plane, runId)) || {};
+    const wanted = runIds.map((runId) => whereTo(running.plane, runId)?.runId ?? runId);
     const waiting = lineOf(running, chat);
     const { events } = await running.history(chat).context({ names });
     // Those that wait first, or they would begin when the run before them is over.
     const all = [...waiting.map(({ meta }) => meta.runId), ...goingOn(events)];
-    return [...new Set(all)].filter((id) => wanted === undefined || wanted === id);
+    return [...new Set(all)].filter((id) => wanted.length === 0 || wanted.includes(id));
   };
 
   const routes = new Map(Object.entries({ GET, POST, DELETE }));

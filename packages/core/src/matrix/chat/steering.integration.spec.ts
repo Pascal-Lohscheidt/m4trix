@@ -12,21 +12,19 @@ import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { LoopAgent } from '../loop-agent/loop-agent.js';
-import type { ModelMessage, ModelRequest } from '../model/chat-model.js';
+import type { ModelMessage } from '../model/chat-model.js';
 import { complete } from '../model/complete.js';
 import { chatEndpoint } from './chat-endpoint.js';
 import type { ChatMessage } from './chat-message.js';
 import { type Chat, createChat } from './create-chat.js';
 import { AssistantMessage, AssistantStep, TextDelta, UserMessage } from './events.js';
-import { gate } from './support-chat.spec-helper.js';
+import { gate, saidIn } from './support-chat.spec-helper.js';
 import { answerLost, lines, network as lineTo } from './test-page.spec-helper.js';
 
 const closers: Array<() => unknown> = [];
 afterEach(async () => {
   for (const close of closers.splice(0)) await close();
 });
-
-const saidIn = ({ messages }: ModelRequest): string => messages.at(-1)?.content as string;
 
 const KINDS = ['a LoopAgent', 'a LoopAgent next to another agent', 'an agent written by hand'];
 
@@ -134,7 +132,8 @@ describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
   test('the agent reads the message in the middle of its turn, and answers both', async () => {
     const { one, two, model, answer, openPage, network } = await openWithTwoPages(kind);
     await two.chat.send('Second');
-    await two.shows(['user: Second (waits)']);
+    // It is the turn of the other page that is to read it, so that is shown as well.
+    await two.shows(['user: First', 'user: Second (waits)']);
     const three = openPage();
     await three.shows(['user: First', 'user: Second (waits)']);
     expect(two.chat.getSnapshot().status).toBe('running');
@@ -142,7 +141,7 @@ describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
     answer('First');
     await one.shows(whole);
     await three.shows(whole);
-    await two.shows(whole.slice(2));
+    await two.shows(whole);
     answer('Second');
     await Promise.all([one, two, three].map((page) => page.is('ready')));
 
@@ -166,19 +165,20 @@ describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
     });
   });
 
-  test('stop takes back a message that nobody has read, and nothing else', async () => {
-    const { two, answer, model, openPage } = await openWithTwoPages(kind);
+  test('stop takes back a message that nobody has read, and ends the turn it was for', async () => {
+    const { one, two, answer, model, openPage } = await openWithTwoPages(kind);
     await two.chat.send('Second');
-    await two.shows(['user: Second (waits)']);
+    await two.shows(['user: First', 'user: Second (waits)']);
     await two.chat.stop();
-    // The turn it was meant for goes on, and the page follows that now.
-    await two.shows(['user: First']);
-    answer('First');
-    await two.is('ready');
+    await Promise.all([one.is('ready'), two.is('ready')]);
+    const said = kind.includes('LoopAgent') ? 're: First (cancelled)' : '(cancelled)';
+    const stopped = ['user: First', `assistant: ${said}`];
+    expect(two.shown()).toEqual(stopped);
+    expect(one.shown()).toEqual(stopped);
     await two.chat.send('Third');
     answer('Third');
     await two.is('ready');
-    expect(two.shown()).toEqual([...whole.slice(0, 2), 'user: Third', 'assistant: re: Third']);
+    expect(two.shown()).toEqual([...stopped, 'user: Third', 'assistant: re: Third']);
     expect(model.requests).toHaveLength(2);
     const three = openPage();
     await three.is('ready');
@@ -208,9 +208,9 @@ describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
   test('stop ends the turn that has read the message, also when it was sent with another id', async () => {
     const { one, two, answer, model } = await openWithTwoPages(kind);
     await two.chat.send('Second');
-    await two.shows(['user: Second (waits)']);
+    await two.shows(['user: First', 'user: Second (waits)']);
     answer('First');
-    await two.shows(['user: Second', 'assistant: re: Second']);
+    await two.shows(whole);
     await two.chat.stop();
     await Promise.all([one.is('ready'), two.is('ready')]);
     // Only a `LoopAgent` keeps what the model has said by then.
@@ -222,15 +222,14 @@ describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
   test('a page whose line breaks meanwhile comes back to the turn that has it', async () => {
     const { two, answer, line } = await openWithTwoPages(kind);
     await two.chat.send('Second');
-    await two.shows(['user: Second (waits)']);
+    await two.shows(['user: First', 'user: Second (waits)']);
     line.down();
     answer('First');
     line.up();
     // What the model has said of its answer by then is not told again.
-    await two.shows(['user: Second']);
+    await two.shows(whole.slice(0, 3));
     answer('Second');
     await two.is('ready');
-    // What it had to wait for is there as well, in the end.
     expect(two.shown()).toEqual(whole);
     expect(line.starts()).toHaveLength(2);
   });

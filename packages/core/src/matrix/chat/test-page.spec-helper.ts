@@ -1,5 +1,6 @@
 import type { ModelScript } from '../../testing/scripted-model.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
+import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { type ChatEndpointOptions, chatEndpoint } from './chat-endpoint.js';
 import type { ChatMessage } from './chat-message.js';
 import { type Chat, type ChatSnapshot, type CreateChatOptions, createChat } from './create-chat.js';
@@ -8,7 +9,7 @@ import { supportChat } from './support-chat.spec-helper.js';
 type Handler = (request: Request) => Promise<Response>;
 
 /** Handles one request in place of the server. */
-type Trouble = (request: Request, server: Handler) => Promise<Response>;
+export type Trouble = (request: Request, server: Handler) => Promise<Response>;
 
 const offline = (): never => {
   throw new TypeError('Failed to fetch');
@@ -212,20 +213,24 @@ export function testPages(afterEach: (fn: () => Promise<void>) => void) {
     options?: ChatEndpointOptions,
     tools?: Parameters<typeof supportChat>[2],
     name?: string,
+    store?: AgentNetworkStore,
   ) => {
-    const support = supportChat(script, undefined, tools, name);
+    const support = supportChat(script, store, tools, name);
     const app = await support.network.start();
     apps.push(app);
     const line = network(chatEndpoint(app, options).fetch);
 
+    let current = app;
     /** Stops the server, or lets it die, and starts another one with the same store. */
-    const restart = async (more: ModelScript, { isKilled = false } = {}): Promise<void> => {
+    const restart = async (more: ModelScript, { isKilled = false } = {}) => {
       line.down();
-      if (!isKilled) await Promise.all(apps.splice(apps.indexOf(app), 1).map((it) => it.stop()));
-      const next = await supportChat(more, support.store, undefined, name).network.start();
-      apps.push(next);
-      line.server = chatEndpoint(next, options).fetch;
+      const next = supportChat(more, support.store, undefined, name);
+      if (!isKilled) await apps.splice(apps.indexOf(current), 1)[0]?.stop();
+      current = await next.network.start();
+      apps.push(current);
+      line.server = chatEndpoint(current, options).fetch;
       line.up();
+      return { ...next, app: current };
     };
 
     const openPage = (more: Partial<CreateChatOptions> = {}) => {

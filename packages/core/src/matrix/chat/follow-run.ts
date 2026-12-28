@@ -7,7 +7,7 @@ import {
   piecesOf,
   request,
 } from './chat-request.js';
-import { RunEndName } from './event-names.js';
+import { CHAT_RUNS, RunEndName } from './event-names.js';
 import { isRunEnd, type RunEndEvent } from './page-events.js';
 import { type SseFrame, sseParser } from './sse-parser.js';
 
@@ -88,15 +88,21 @@ export async function* followRun(
   }
 }
 
-/**
- * Like `followRun`, piece by piece, with positions that no event came with. With `once` the start
- * event has that `key`. Until the server had it, who called this has to send it again; after that
- * it is sent again as long as `maySendAgain`, and when it may not, the iteration ends.
- */
+type How = {
+  /**
+   * The start event has this key. Until the server had it, who called this has to send it again;
+   * after that it is sent again as long as `maySendAgain`, and when it may not, the iteration ends.
+   */
+  readonly once?: { readonly key: string; readonly maySendAgain: () => boolean };
+  /** Follows the whole chat after `lastEventId`, not a run: until somebody ends that. */
+  readonly isOfChat?: boolean;
+};
+
+/** Like `followRun`, piece by piece, with positions that no event came with. */
 export async function* follow(
   url: string,
   { start, lastEventId, signal, ...requests }: FollowRunOptions,
-  once?: { readonly key: string; readonly maySendAgain: () => boolean },
+  { once, isOfChat }: How = {},
 ): AsyncGenerator<Followed, void, void> {
   let position = lastEventId;
   const idempotencyKey = once?.key ?? newId();
@@ -122,14 +128,15 @@ export async function* follow(
 
   while (!signal?.aborted) {
     let lost = new ChatError('disconnected', 'The connection was lost');
-    let cutOff: Followed | undefined;
+    /** The server does not know how the run goes on. Another one may, or this one in a moment. */
+    let isMiss = false;
     /** The run waited for its turn, and there is none any more. */
     let isGone = false;
     try {
       const response = await request(
         url,
         {
-          method: 'POST',
+          method: isOfChat ? 'GET' : 'POST',
           signal,
           headers: {
             // Over that of the page: who accepts only JSON begins a run without a stream.
@@ -147,26 +154,31 @@ export async function* follow(
         for (const { id, data } of frames) {
           const isBegin = position === undefined && data === undefined;
           const isWaiting = isBeforeRun(position);
-          position = id ?? position;
+          if (id !== undefined && id !== position) {
+            misses = 0;
+            position = id;
+          }
           if (isBegin) {
             canSendAgain = true;
             yield { events, lastEventId: position };
           }
           const event = data === undefined ? undefined : eventIn(data);
           if (!event) continue;
-          if (isCutOff(event)) cutOff = { events: [event], lastEventId: position };
+          if (isCutOff(event) && position !== undefined && misses < TRIES_TO_FIND) isMiss = true;
           else if (isWaiting && isShutDown(event) && canSendAgain) isGone = true;
           else events.push(event);
         }
-        // A server begins with a comment. That says that it is there, not that it gets any further.
-        if (!cutOff && (!isFirst || frames.length > 0)) patient.reset();
+        // A server begins with a comment, and on the line of a chat with which runs go on. That says
+        // that it is there, not that it gets any further.
+        const isHello = isOfChat && events.every(({ name }) => name === CHAT_RUNS);
+        if (!isMiss && (frames.length > 0 ? !isHello : !isFirst)) patient.reset();
         isFirst = false;
         if (events.length > 0) {
-          misses = 0;
           if (position === undefined) canSendAgain = false;
           yield { events, lastEventId: position };
         }
-        if (events.some(isTheEnd)) return;
+        if (!isOfChat && events.some(isTheEnd)) return;
+        if (isMiss) break;
       }
     } catch (error) {
       lost = error as ChatError;
@@ -175,11 +187,7 @@ export async function* follow(
     }
     if (signal?.aborted) return;
     if (isGone) position = undefined;
-    if (cutOff) misses += 1;
-    if (cutOff && (position === undefined || misses > TRIES_TO_FIND)) {
-      yield cutOff;
-      return;
-    }
+    if (isMiss) misses += 1;
     const isLost = lost.kind === 'disconnected' || isGone;
     if (position === undefined && !(isLost && canSendAgain)) throw lost;
     if (!(await patient.wait(lost, signal))) throw lost;

@@ -84,6 +84,7 @@ describe('runtime support (Node 20+, Edge)', () => {
       'src/matrix/chat/event-names.ts',
       'src/matrix/chat/follow-run.ts',
       'src/matrix/chat/page-events.ts',
+      'src/matrix/chat/sending.ts',
       'src/matrix/chat/sse-parser.ts',
     ]);
     expect(output?.imports).toEqual([]);
@@ -96,15 +97,17 @@ describe('runtime support (Node 20+, Edge)', () => {
       'isRunEnd',
       'userMessage',
     ]);
-    // What a page loads for a chat: 23 kB, 9 kB of them on the wire. 2 kB are for messages that
-    // wait for their turn (`isWaiting`), interrupt or steer: one that steers may be answered in a
-    // run that the page did not start. 1 kB is for runs that read several messages, and for those
+    // What a page loads for a chat: 27 kB, 10.5 kB of them on the wire. 3 kB are for following a whole
+    // chat, and for messages that are sent while a run goes on, whatever gets lost: a page that does
+    // not follow needs most of it, too, as soon as one of its messages waits. 2 kB are for messages
+    // that wait for their turn (`isWaiting`), interrupt or steer: one that steers may be answered in
+    // a run that the page did not start. 1 kB is for runs that read several messages, and for those
     // that no message began, such as reports. Less than that is for tasks in the background, which
     // can be stopped one by one. 0.4 kB are for sending again what a server that is gone did not
     // begin, and 0.2 kB for a decision when somebody else was first. Think twice before you raise it.
     const code = outputFiles[0]?.contents ?? new Uint8Array();
-    expect(code.length).toBeLessThan(23_900);
-    expect(gzipSync(code).length).toBeLessThan(9_450);
+    expect(code.length).toBeLessThan(27_000);
+    expect(gzipSync(code).length).toBeLessThan(10_700);
   });
 
   test('./chat costs a page that only applies events no more than that function', async () => {
