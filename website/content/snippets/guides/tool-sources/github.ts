@@ -13,6 +13,7 @@ const client = new Client(
 export const github = mcpTools(client, {
   prefix: 'github', // the model sees `github_create_issue`
   include: ['list_issues', 'get_issue', 'create_issue'], // nothing else, whatever the server adds
+  rerun: (name) => name !== 'create_issue', // not twice, also when your server dies
 });
 
 await client.connect(

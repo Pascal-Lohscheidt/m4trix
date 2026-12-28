@@ -25,6 +25,7 @@ Each returns a new `Tool`. Only `.define` is needed.
 | `.timeout(duration)` | Ends each attempt after this time and aborts its `signal`. Off by default |
 | `.retry({ times, backoff? })` | Runs it again when it **throws**. Off by default |
 | `.needsApproval(rule?)` | Runs only when somebody [said yes](#needs-approval) |
+| `.rerun(again)` | Whether a [loop agent](../guides/loop-agent.md#when-the-server-dies) runs a call again when its server died in the middle of it. Default: `true`, and `false` with `.needsApproval()`. Set `false` for what must not happen twice, unless [`once`](../guides/crash-recovery.md#use-once) sees to that |
 
 `times` counts the extra attempts. `backoff: { base, factor, max }` waits `base` before the first, and `factor` times longer before each next one (default `2`), up to `max`. Without `backoff` it does not wait. Wrong input, wrong output and a timeout are not retried.
 

@@ -278,7 +278,34 @@ What the model has said so far becomes the answer of the turn, with `stopped: 'c
 - **When the model had only begun to think,** there is no answer. Then the message has the steps before it, or nothing.
 - **[Tasks in the background](#sub-agents-in-the-background)** go on. The agent still tells what came of them.
 
-It is the same when the client leaves for good, and when the server stops with `app.stop()`. When the process is killed, the half answer is lost.
+It is the same when the client leaves for good, and when the server stops with `app.stop()`. When the process is killed, another one [goes on with the turn](#when-the-server-dies).
+
+## When the server dies
+
+A turn does not end with its server. Another one takes it over and goes on after the last thing that is stored. For that your servers need a [store that they share](crash-recovery.md#set-it-up). The page connects again by itself, and the user gets one whole answer.
+
+**Decide for each tool what happens to a call that was at work.** Nobody can know how far it came. By default it runs again. That is right for a search, but not for a payment:
+
+<Snippet file="guides/loop-agent/crash.ts" region="payments" title="payments.ts" />
+
+| The tool | What you do | A call that was at work |
+| --- | --- | --- |
+| only reads, or may do its work twice | Nothing | runs again |
+| pays, sends or orders, and the service takes a key | Put the step into [`once`](crash-recovery.md#use-once), and pass on the `idempotencyKey` | runs again. When the step is stored, it gets the result. When it is not, the service knows the key |
+| pays, sends or orders, and the service takes no key | `.rerun(false)` | does not run again. The model is told that nobody knows whether it took effect |
+| [asks first](#ask-before-a-tool-runs) | Nothing. `false` is the default here | does not run again. With `once` in it, you can set `.rerun(true)` |
+
+**Next to a tool with `.rerun(false)`, give the model one that can look,** such as a list of the last transfers. The model is told to find out what happened before it calls the tool again. Without such a tool it can only tell the user.
+
+This is what becomes of the rest of the turn:
+
+- **When the model was speaking,** it is asked again. The page drops the half answer.
+- **Calls that have a stored result** do not run again, also when others of the same step do.
+- **A [sub-agent](#sub-agents)** goes on where it was, too. After a task [in the background](#sub-agents-in-the-background) the agent tells the user once.
+- **[Code that calls tools](tool-sources.md#code-that-calls-tools)** runs again from its start. It does not when one of its tools has `.rerun(false)`.
+- **A turn that waits for a decision** is over, so there is nothing to take over. Any server can take the decision.
+- **[Guardrails](#guardrails-and-logs)** are asked again about what is done again, but not about what is stored. `afterTool` is not asked about a call of which nobody knows the result.
+- **`usage` and [budgets](error-handling-observability.md#run-limits-usage-and-budgets)** begin again at zero, and so does the count of `retry`. `maxSteps` goes on.
 
 ## When something fails
 
@@ -287,7 +314,7 @@ It is the same when the client leaves for good, and when the server stops with `
 - **A provider can refuse a chat that it took before:** Claude when something before its thoughts has changed, OpenAI when an id is too old, another model when there are files it does not take. The agent then asks without what the model thought so far, and if need be without the files of earlier messages. The answer says so in `leftOut` (`'reasoning'` or `'files'`), and the next requests leave out the same.
 - **A model can decline to answer:** `stopped: 'content-filter'`. The page keeps the message. The model gets a note in its place from then on, or it would decline everything that comes after.
 - **An answer that breaks off** at the limit of output tokens has `stopped: 'length'`. Tools it wanted to call are not run, because their input may not be whole, and the model is told.
-- **When the model fails for good,** the run fails with its error, and the stream ends with [`m4trix:run.failed`](../api-reference/io-adapters.md#run-lifecycle). The turn then has the `status: 'failed'`, also when the page is loaded again; one that was stopped has `'cancelled'`. The user can write again, and the chat goes on. Only a turn whose process ended with it stays `'running'`.
+- **When the model fails for good,** the run fails with its error, and the stream ends with [`m4trix:run.failed`](../api-reference/io-adapters.md#run-lifecycle). The turn then has the `status: 'failed'`, also when the page is loaded again; one that was stopped has `'cancelled'`. The user can write again, and the chat goes on. A turn whose server died stays `'running'` until [another one takes it](#when-the-server-dies), and for good when there is none that shares the store.
 - **A turn that goes over its [budget](error-handling-observability.md#run-limits-usage-and-budgets)** still gives the answer that did it. When it was a step with tools instead, they do not run, the step is not kept, and the run fails.
 - **A call that was interrupted** may have done something. The model is told so, and to check before it calls the tool again.
 - **Usage and traces:** each model call is reported with `reportUsage`, and has a span in the [trace](observability.md#traces) next to those of the tools.

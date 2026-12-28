@@ -34,6 +34,7 @@ All tools work alike: they get the agent's [layers](../getting-started/how-to.md
 - **Make the source once and keep it.** It asks the server for its tools when an agent first needs them and keeps the list.
 - **When the list changes,** call `refresh()`, as above. The source also asks again when the server says that it does not know a tool.
 - **Names change if they must.** `repo.read` becomes `github_repo_read`, because providers refuse a dot. The server still gets its own name.
+- **A call runs again when your server dies** in the middle of it. For tools that create or send something, say no with `rerun`, as above. The [loop agent](loop-agent.md#when-the-server-dies) then tells the model that nobody knows whether the call took effect.
 - **Some tools are left out:** those with a schema that is not an object or is huge, and those that only run as tasks.
 
 The model gets the structured content of a result if there is any, otherwise its text. It cannot get images and other files this way; a note says what was left out. Output of more than 100,000 characters is cut. An error of the server goes to the model, which can then try something else.
@@ -77,7 +78,7 @@ For calls of more than 10 minutes with progress, set `maxTotalTimeout` too. With
 
 <Snippet file="guides/tool-sources/more.ts" region="json-schema" title="weather.ts" />
 
-The model gets the schema as it is. `needsApproval` works [as with other tools](loop-agent.md#ask-before-a-tool-runs). The input is checked before `execute` runs, and the model is told what is wrong and where. **Not everything in a JSON Schema is checked:** types, required fields, `enum`, `anyOf` and limits are; `pattern`, `format`, `not`, `if` and a few others are not. Check those in `execute` when it matters.
+The model gets the schema as it is. `needsApproval` works [as with other tools](loop-agent.md#ask-before-a-tool-runs), and so does [`rerun: false`](loop-agent.md#when-the-server-dies). The input is checked before `execute` runs, and the model is told what is wrong and where. **Not everything in a JSON Schema is checked:** types, required fields, `enum`, `anyOf` and limits are; `pattern`, `format`, `not`, `if` and a few others are not. Check those in `execute` when it matters.
 
 ## Many tools: search
 
