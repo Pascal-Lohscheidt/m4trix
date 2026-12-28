@@ -525,7 +525,7 @@ export class AgentToolCollection<
   }
 
   /**
-   * Bound tools as an AI SDK v5 `ToolSet`. Pass `{ jsonSchema }` from `ai`:
+   * Bound tools as a `ToolSet` of the AI SDK, version 5 to 7. Pass `{ jsonSchema }` from `ai`:
    * `generateText({ tools: tools.toAiSdk({ jsonSchema }) })`.
    */
   toAiSdk<TSchema>(helpers: AiSdkHelpers<TSchema>): Record<string, AiSdkTool<TSchema>> {

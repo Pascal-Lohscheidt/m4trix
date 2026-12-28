@@ -1,4 +1,7 @@
-import { type Schema as AiSchema, asSchema, jsonSchema, type ToolSet } from 'ai';
+import { type Schema as AiSchema, asSchema, generateText, jsonSchema, type ToolSet } from 'ai';
+import { MockLanguageModelV2 } from 'ai/test';
+import * as aiNext from 'ai-v6';
+import * as aiNextTest from 'ai-v6/test';
 import { Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';
 import { AgentToolCollection, Tool } from './tool.js';
@@ -343,7 +346,7 @@ describe('provider formatters', () => {
     expect(collection.toOpenAI()[0]?.function.parameters.required).toEqual(['city']);
   });
 
-  test('toAiSdk produces an AI SDK v5 ToolSet keyed by tool name', async () => {
+  test('toAiSdk produces a ToolSet of the AI SDK, keyed by tool name', async () => {
     const tools = collection.toAiSdk({ jsonSchema });
     const toolSet: ToolSet = tools;
 
@@ -356,6 +359,68 @@ describe('provider formatters', () => {
     });
     expectTypeOf(tools).toEqualTypeOf<Record<string, AiSdkTool<AiSchema<unknown>>>>();
     expect(Object.keys(toAiSdkTools(collection.toTools(), { jsonSchema }))).toEqual(['getWeather']);
+  });
+
+  describe('toAiSdk works with generateText, which calls the tools itself', () => {
+    const wants = (city: unknown) =>
+      ({
+        type: 'tool-call',
+        toolCallId: 'call-1',
+        toolName: 'getWeather',
+        input: JSON.stringify({ city }),
+      }) as const;
+    const warnings: [] = [];
+    const tokens = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+    const step = { finishReason: 'tool-calls', usage: tokens, warnings } as const;
+    const stepNext = {
+      finishReason: { unified: 'tool-calls', raw: undefined },
+      usage: {
+        inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 1, text: 1, reasoning: 0 },
+      },
+      warnings,
+    } as const;
+
+    /** What one step of the SDK says the tool gave, and what the model was told of it. */
+    const versions = {
+      'AI SDK 5': async (city: unknown) => {
+        const model = new MockLanguageModelV2({
+          doGenerate: async () => ({ content: [wants(city)], ...step }),
+        });
+        const tools = collection.toAiSdk({ jsonSchema });
+        const { content } = await generateText({ model, tools, prompt: 'Weather?' });
+        return { told: model.doGenerateCalls[0]?.tools, content };
+      },
+      'AI SDK 6': async (city: unknown) => {
+        const model = new aiNextTest.MockLanguageModelV3({
+          doGenerate: async () => ({ content: [wants(city)], ...stepNext }),
+        });
+        const tools = collection.toAiSdk({ jsonSchema: aiNext.jsonSchema });
+        const { content } = await aiNext.generateText({ model, tools, prompt: 'Weather?' });
+        return { told: model.doGenerateCalls[0]?.tools, content };
+      },
+    };
+
+    test.each(Object.entries(versions))('%s', async (_, generate) => {
+      const { told, content } = await generate('Paris');
+
+      expect(told).toMatchObject([
+        {
+          name: 'getWeather',
+          description: 'Current weather for a city',
+          inputSchema: parameters,
+        },
+      ]);
+      expect(content).toContainEqual(
+        expect.objectContaining({ type: 'tool-result', output: { celsius: 5 } }),
+      );
+      expect((await generate(42)).content).toContainEqual(
+        expect.objectContaining({
+          type: 'tool-error',
+          error: expect.objectContaining({ _tag: 'ToolInputError' }),
+        }),
+      );
+    });
   });
 
   test('toAiSdk execute forwards the AI SDK toolCallId and abortSignal to the tool', async () => {

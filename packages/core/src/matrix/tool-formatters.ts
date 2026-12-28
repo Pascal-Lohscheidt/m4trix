@@ -235,7 +235,7 @@ export type AnthropicTool = {
 /** The subset of the AI SDK's `ToolCallOptions` a tool uses. */
 export type AiSdkToolCallOptions = { toolCallId: string; abortSignal?: AbortSignal };
 
-/** A tool in the shape of AI SDK v5's `tool({ description, inputSchema, execute })`. */
+/** A tool in the shape of the AI SDK's `tool({ description, inputSchema, execute })`, 5 to 7. */
 export type AiSdkTool<TSchema, TOutput = unknown> = {
   description: string;
   inputSchema: TSchema;
@@ -279,7 +279,7 @@ export function toAnthropicTools(tools: ReadonlyArray<HasJsonSchema>): Array<Ant
 }
 
 /**
- * Formats bound tools as an AI SDK v5 `ToolSet` (`generateText({ tools })`). `execute` runs the
+ * Formats bound tools as a `ToolSet` of the AI SDK, 5 to 7 (`generateText({ tools })`). `execute` runs the
  * tool with the SDK's `toolCallId` and `abortSignal`, and rejects with the typed tool errors,
  * which the AI SDK reports back to the model as tool errors.
  */
