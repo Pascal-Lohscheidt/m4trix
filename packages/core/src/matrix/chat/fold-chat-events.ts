@@ -1,7 +1,7 @@
 import { isChildContext } from '../agent-network/child-context.js';
 import { applyChatEvent, type ChatEventLike, isWaiting } from './apply-chat-event.js';
 import type { ChatMessage } from './chat-message.js';
-import { ChatEventName, RUN_QUEUED } from './event-names.js';
+import { ChatEventName, RUN_QUEUED, RunEndName } from './event-names.js';
 
 /** Of so many messages at the end, the older half (or a little less) is set aside. */
 const LONG = 32;
@@ -10,8 +10,12 @@ const LONG = 32;
 type Named = {
   readonly messageId?: string;
   readonly toolCallId?: string;
+  readonly unread?: string;
   readonly calls?: ReadonlyArray<{ readonly toolCallId: string }>;
 };
+
+const isCutOff = (name: string): boolean =>
+  name === RunEndName.failed || name === RunEndName.cancelled;
 
 /**
  * The messages after all `events`: what `applyChatEvent` makes of them one after the other, in a
@@ -56,9 +60,13 @@ export function foldChatEvents(events: ReadonlyArray<ChatEventLike>): ReadonlyAr
       // Without an id it gets one by its place.
       return id === undefined || isKnown(id);
     }
-    if (recent.some(({ runId }) => runId === undefined) && isKnown(meta?.runId)) return true;
-    const { messageId, toolCallId, calls = [] } = (payload ?? {}) as Named;
+    // One that has read several messages may leave calls behind when it is cut short.
+    const mayBeEarlier = isCutOff(name) || recent.some(({ runId }) => runId === undefined);
+    if (mayBeEarlier && isKnown(meta?.runId)) return true;
+    const { messageId, toolCallId, unread, calls = [] } = (payload ?? {}) as Named;
     const callIds = [toolCallId, ...calls.map((call) => call.toolCallId)];
+    // A step goes before the message that it has not read.
+    if (unread !== undefined && recent[0]?.id === unread) return true;
     // The newest call with an id is meant, and models use them again.
     return isKnown(messageId) || callIds.some((id) => isKnown(id) && !isRecentCall(id));
   };

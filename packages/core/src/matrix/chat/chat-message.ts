@@ -8,7 +8,7 @@ export type ChatUserMessage = {
    */
   readonly id: string;
   readonly role: 'user';
-  /** The run that it started. */
+  /** The run that it started, or that has read it in the middle of a turn. */
   readonly runId?: string;
   /** The id of the chat. */
   readonly contextId?: string;
@@ -22,7 +22,10 @@ export type ChatUserMessage = {
   readonly isWaiting?: true;
 };
 
-/** Everything the agent said and did until the user wrote again. */
+/**
+ * Everything the agent said and did until the user wrote again. A run that no message of the user
+ * began, such as one that reports what a job has done, has an entry of its own.
+ */
 export type ChatAssistantMessage = {
   readonly id: string;
   readonly role: 'assistant';
@@ -39,12 +42,13 @@ export type ChatAssistantMessage = {
    * - `running`: the turn has not ended. After a reload this can also be a turn that nobody works
    *   on any more, because the process ended with it.
    * - `awaiting-approval`: it goes on when the calls in this state are decided.
-   * - `done`: the answer is there. `stopped` says why, if it is not whole.
+   * - `done`: the answer is there. `stopped` says why, if it is not whole. Also when the user wrote
+   *   again before that, and the agent read it in the same run: it goes on after that message.
    * - `failed`: its run failed. Why is in the run's `m4trix:run.failed`, for those who follow it.
    * - `cancelled`: its run was cancelled, e.g. with a stop button. What the model had said by then
    *   is there; if it was in the middle of an answer, `stopped` is `cancelled` too.
-   * - `interrupted`: the user wrote again before it had ended: instead of deciding a call, or after
-   *   the process had ended with it. One that a message stops (`whenBusy: 'interrupt'`) is
+   * - `interrupted`: the user wrote again before it had ended, and another run has read that: instead
+   *   of deciding a call, or after the process had ended with it. One that a message stops (`whenBusy: 'interrupt'`) is
    *   `cancelled`.
    */
   readonly status:

@@ -43,11 +43,13 @@ const StepEntry = S.Struct({
   kind: S.Literal('step'),
   runId: S.String,
   contextId: S.String,
-  /** Which step of its turn it is, from 1. A summary may have replaced those before it. */
+  /**
+   * Which step it is since the user wrote last, from 1. A summary may have replaced those before it.
+   */
   number: S.Number,
   message: AssistantContent,
   followUp: S.optional(S.String),
-  stopped: S.optional(S.Literal('length')),
+  stopped: S.optional(S.Literals(['length', 'content-filter'])),
   leftOut: S.optional(LeftOut),
   tokens: S.optional(S.Number),
   /** In the order they came. */
@@ -57,6 +59,7 @@ const StepEntry = S.Struct({
       toolName: S.String,
       output: S.Unknown,
       isError: S.optional(S.Boolean),
+      refused: S.optional(S.Boolean),
     }),
   ),
   /** The calls that need a yes, and what was decided about each. */
@@ -97,13 +100,21 @@ export const toolCallsOf = (message: ModelAssistantMessage): ReadonlyArray<Store
     ? []
     : message.content.filter((part): part is StoredToolCall => part.type === 'tool-call');
 
+/** The run that works on the turn of the entry: the one of the decision goes on with it. */
+const runOf = (data: ConversationEntry): string =>
+  (data.kind === 'step' ? data.decidedIn : undefined) ?? data.runId;
+
 /**
- * How many steps the turn that the run `runId` works on has. A run that a decision started goes on
- * with the turn of the run before it.
+ * How many steps the run `runId` has made since the user wrote last. A run that a decision started
+ * goes on with the turn of the run before it.
  */
 export function stepsSoFar(segments: Segments, runId: string): number {
-  const own = findNewestStep(segments, (step) => step.runId === runId);
-  if (own) return own.step.number;
+  const own = findNewestStep(segments, (step) => [step.runId, runOf(step)].includes(runId));
+  if (own) {
+    const since = segments.slice(own.index + 1);
+    const isAsked = since.some(({ data }) => data.kind === 'user' && data.runId === runId);
+    return isAsked ? 0 : own.step.number;
+  }
   const isNewTurn = segments.some(({ data }) => data.runId === runId);
   const newest = segments[segments.length - 1]?.data;
   return !isNewTurn && newest?.kind === 'step' ? newest.number : 0;
@@ -141,8 +152,8 @@ export const idOf = ({ eventId, runId }: Pick<EventMeta, 'eventId' | 'runId'>): 
   eventId ?? runId;
 
 /**
- * `state` with a note at its last entry that the run did not get further, if that run was the one
- * at work. What the page says about it decides, so that a chat looks the same when it is loaded.
+ * `state` with a note at the last entry of the run that it did not get further, if it was at work.
+ * What the page says about it decides, so that a chat looks the same when it is loaded.
  */
 function cutOffBy(
   state: ConversationState,
@@ -150,28 +161,53 @@ function cutOffBy(
   status: 'failed' | 'cancelled',
 ): ConversationState {
   const { segments } = state;
-  const last = segments[segments.length - 1];
-  if (!last || last.data.kind === 'answer' || last.data.cutOff) return state;
   let start = segments.length - 1;
   while (start > 0 && segments[start]?.data.kind !== 'user') start -= 1;
-  const cut = { ...last, data: { ...last.data, cutOff: { status, runId } } };
-  const turn = chatMessages({ segments: [...segments.slice(start, -1), cut] });
-  const shown = turn[turn.length - 1];
-  return shown?.role === 'assistant' && shown.status === status
-    ? { ...state, segments: [...segments.slice(0, -1), cut] }
-    : state;
+  let at = segments.length - 1;
+  // What others have said since is not about its turn.
+  while (at > start && runOf((segments[at] as Segment<ConversationEntry>).data) !== runId) at -= 1;
+  const last = segments[at];
+  if (!last || last.data.kind === 'answer' || last.data.cutOff) return state;
+  const next = [...segments];
+  next[at] = { ...last, data: { ...last.data, cutOff: { status, runId } } };
+  const isShown = chatMessages({ segments: next.slice(start) }).some(
+    (shown) => shown.role === 'assistant' && shown.runId === runId && shown.status === status,
+  );
+  return isShown ? { ...state, segments: next } : state;
 }
 
 /**
- * Whether the conversation went on after the step at `index`. A step with nothing to show says
- * nothing about those before it, here as on the page.
+ * Whether the conversation went on after the step at `index`: the user has written, or its run has
+ * said more. What the agent says in a run that nobody wrote for, such as a report, does not count.
+ * Neither does a step with nothing to show, here as on the page.
  */
-const wentOn = ({ segments }: ConversationState, index: number): boolean =>
+function wentOn({ segments }: ConversationState, index: number): boolean {
+  const [step, ...later] = segments.slice(index).map(({ data }) => data);
+  return later.some(
+    (data) =>
+      data.kind === 'user' ||
+      (runOf(data) === runOf(step as ConversationStep) &&
+        (data.kind === 'answer' || data.cutOff !== undefined || !isSilent(data.message))),
+  );
+}
+
+/** Whether anything came of the message at `index`. */
+const wasSeenTo = ({ segments }: ConversationState, index: number): boolean =>
   segments
-    .slice(index + 1)
-    .some(
-      ({ data }) => data.kind !== 'step' || data.cutOff !== undefined || !isSilent(data.message),
+    .slice(index)
+    .some(({ data }) =>
+      data.kind === 'user'
+        ? data.cutOff !== undefined
+        : data.kind === 'answer' || data.cutOff !== undefined || !isSilent(data.message),
     );
+
+/** Whether the run has said anything since the user wrote last. */
+function hasSpoken({ segments }: ConversationState, runId: string): boolean {
+  const from = segments.map(({ data }) => data.kind).lastIndexOf('user');
+  return segments
+    .slice(from + 1)
+    .some(({ data }) => runOf(data) === runId && (data.kind !== 'step' || !isSilent(data.message)));
+}
 
 /** Nothing is left to decide about a call that has a result, or once the conversation went on. */
 const isClosed = (
@@ -227,24 +263,28 @@ const defineConversation = <const Name extends string>(
     }))
     .on(
       AssistantStep,
-      (state, { meta: { runId, contextId }, payload: { messageId, ...step } }) => ({
-        ...state,
-        segments: [
-          ...state.segments,
-          {
-            id: messageId,
-            data: {
-              kind: 'step',
-              runId,
-              contextId,
-              number: stepsSoFar(state.segments, runId) + 1,
-              ...step,
-              results: [],
-              approvals: [],
-            },
+      (state, { meta: { runId, contextId }, payload: { messageId, unread, ...step } }) => {
+        // What the model had not read for it comes after it, unless somebody has seen to that.
+        const at = state.segments.findIndex(({ id }) => id === unread);
+        const before =
+          at < 0 || wasSeenTo(state, at) ? state.segments : state.segments.slice(0, at);
+        const segment: Segment<ConversationEntry> = {
+          id: messageId,
+          data: {
+            kind: 'step',
+            runId,
+            contextId,
+            number: stepsSoFar(before, runId) + 1,
+            ...step,
+            results: [],
+            approvals: [],
           },
-        ],
-      }),
+        };
+        return {
+          ...state,
+          segments: [...before, segment, ...state.segments.slice(before.length)],
+        };
+      },
     )
     .on(ToolFinished, (state, { payload }) =>
       changeStepOf(state, payload.toolCallId, (step, index) =>
@@ -276,7 +316,10 @@ const defineConversation = <const Name extends string>(
                 approval.toolCallId === toolCallId ? { ...approval, decision } : approval,
               ),
               decidedBy: idOf(meta),
-              decidedIn: meta.runId,
+              // A run that is at work on something else does not go on with this turn.
+              ...(runOf(step) === meta.runId || !hasSpoken(state, meta.runId)
+                ? { decidedIn: meta.runId }
+                : {}),
             },
       ),
     )

@@ -41,6 +41,7 @@ type Answer = {
   readonly message: ModelAssistantMessage;
   readonly output?: unknown;
   readonly stopped?: ChatAssistantMessage['stopped'];
+  readonly unread?: string;
 };
 
 /**
@@ -145,19 +146,18 @@ function queued(messages: Messages, meta: Meta): Messages {
 }
 
 /** The chat without the message at its end, and what that seemed to cut short goes on. */
-function withoutEnd(messages: Messages): Messages {
-  const before = messages.slice(0, -1);
-  const last = before[before.length - 1];
-  if (last?.role !== 'assistant' || last.status !== 'interrupted') return before;
-  const step = last.parts[last.parts.length - 1]?.messageId;
-  const parts = last.parts.map((part): Part => {
-    if (part.type !== 'tool-call' || part.messageId !== step) return part;
-    if (part.state === 'interrupted') return { ...part, state: 'running' };
-    if (part.state !== 'refused' || part.approved === false) return part;
-    return { ...part, state: part.approved ? 'approved' : 'awaiting-approval' };
+const withoutEnd = (messages: Messages): Messages =>
+  changeReplies(messages.slice(0, -1), (reply) => {
+    if (reply.status !== 'interrupted') return reply;
+    const step = reply.parts[reply.parts.length - 1]?.messageId;
+    const parts = reply.parts.map((part): Part => {
+      if (part.type !== 'tool-call' || part.messageId !== step) return part;
+      if (part.state === 'interrupted') return { ...part, state: 'running' };
+      if (part.state !== 'refused' || part.approved === false) return part;
+      return { ...part, state: part.approved ? 'approved' : 'awaiting-approval' };
+    });
+    return { ...reply, parts, status: statusOf('running', parts) };
   });
-  return replaceLast(before, { ...last, parts, status: statusOf('running', parts) });
-}
 
 /** One event later, where nobody waits. */
 function inChat(messages: Messages, event: ChatEventLike): Messages {
@@ -172,11 +172,14 @@ function inChat(messages: Messages, event: ChatEventLike): Messages {
  * not known yet.
  */
 function placed(messages: Messages, meta: Meta): Messages {
-  const last = messages[messages.length - 1];
-  if (!last || last.runId !== undefined || meta?.runId === undefined) return messages;
   // An earlier run may still have something to say.
-  if (messages.some(({ runId }) => runId === meta.runId)) return messages;
-  return replaceLast(messages, { ...last, ...placeOf({ ...meta, ...placeOf(last) }) });
+  if (!meta?.runId || messages.some(({ runId }) => runId === meta.runId)) return messages;
+  const from = lastOfUser(messages);
+  return messages.map((message, at) =>
+    at < from || message.runId
+      ? message
+      : { ...message, ...placeOf({ ...meta, ...placeOf(message) }) },
+  );
 }
 
 /**
@@ -287,6 +290,12 @@ const placeOf = (known: Meta): Pick<ChatMessage, 'runId' | 'contextId'> => ({
   ...(known?.contextId === undefined ? {} : { contextId: known.contextId }),
 });
 
+/** The same for one that the run of `meta` speaks in. */
+const spokenIn = (entry: Meta, meta: Meta): Pick<ChatMessage, 'runId' | 'contextId'> => ({
+  ...placeOf({ ...meta, ...placeOf(entry) }),
+  ...placeOf({ runId: meta?.runId }),
+});
+
 function userWrote(messages: Messages, event: ChatEventLike): Messages {
   const { meta } = event;
   const known = meta?.eventId ?? meta?.runId;
@@ -294,11 +303,10 @@ function userWrote(messages: Messages, event: ChatEventLike): Messages {
   const parts = partsOf(event);
   const id = known ?? newId(messages);
   const message: ChatMessage = { id, role: 'user', ...placeOf(meta), parts };
-  const settled = withoutStreamed(messages);
-  const last = settled[settled.length - 1];
+  const last = messages[messages.length - 1];
   // The page showed it before the server had it.
   const isKnown = last?.runId === undefined && meta?.runId !== undefined && isShownAs(last, parts);
-  return isKnown ? replaceLast(settled, message) : behind(settled, message);
+  return isKnown ? replaceLast(messages, message) : behind(messages, message);
 }
 
 /** What the user wrote, as it is shown. */
@@ -324,13 +332,41 @@ const isShownAs = (message: ChatMessage | undefined, parts: ChatUserMessage['par
       : other?.type === 'text' && other.text === part.text;
   });
 
-/** The messages with one of the user behind them. The turn before it is over with that. */
+/**
+ * The messages with one of the user behind them. The turn before it is over with that, unless its run
+ * has the message: then that goes on, with the calls that run and what it is writing.
+ */
 function behind(messages: Messages, message: ChatMessage): Messages {
-  const settled = withoutStreamed(messages);
-  const last = settled[settled.length - 1];
-  if (last?.role !== 'assistant') return [...settled, message];
-  const status = isOver(last.status) ? last.status : 'interrupted';
-  return [...replaceLast(settled, { ...last, parts: closed(last.parts), status }), message];
+  const isReader = ({ runId }: ChatMessage): boolean => !!runId && runId === message.runId;
+  const settled = messages.some(isReader) ? messages : withoutStreamed(messages);
+  const before = changeReplies(settled, (reply) => {
+    const isRead = isReader(reply);
+    // One of which nothing is there yet that lasts may still have none in the end.
+    if (isRead && reply.parts.every(isStreaming)) return reply;
+    const next = isRead && reply.status === 'running' ? 'done' : 'interrupted';
+    const status = isOver(reply.status) ? reply.status : next;
+    return { ...reply, parts: closed(reply.parts, isRead), status };
+  });
+  return [...before, message];
+}
+
+/** Where the user wrote last. */
+const lastOfUser = (messages: Messages): number =>
+  messages.map(({ role }) => role).lastIndexOf('user');
+
+/** What the agent has said since: an entry for each run that spoke. */
+const repliesIn = (messages: Messages): ChatAssistantMessage[] =>
+  messages.slice(lastOfUser(messages) + 1) as ChatAssistantMessage[];
+
+/** `messages` with `change` applied to what the agent has said since the user wrote last. */
+function changeReplies(
+  messages: Messages,
+  change: (reply: ChatAssistantMessage) => ChatAssistantMessage,
+): Messages {
+  const from = lastOfUser(messages);
+  return messages.map((message, at) =>
+    at > from ? change(message as ChatAssistantMessage) : message,
+  );
 }
 
 /** For a message that has none yet. Entries come and go, so their number may be taken. */
@@ -347,7 +383,11 @@ function streamed(
   meta: Meta,
 ): Messages {
   if (text === '' || isShown(messages, messageId)) return messages;
-  const reply = replyIn(messages, meta);
+  // The user may have written since it began.
+  const begun = messages.find(({ parts }) =>
+    parts.some((it) => (it as Part).messageId === messageId),
+  );
+  const reply = (begun as ChatAssistantMessage | undefined) ?? replyIn(messages, meta);
   const last = reply.parts[reply.parts.length - 1];
   const goesOn = last?.type === type && last.messageId === messageId;
   const part: ChatTextPart | ChatReasoningPart = {
@@ -362,7 +402,7 @@ function streamed(
 
 /** A whole answer of the model, in place of what was streamed of it. */
 function answered(messages: Messages, answer: Answer, meta: Meta, isEnd: boolean): Messages {
-  const { messageId, message, output, stopped } = answer;
+  const { messageId, message, output, stopped, unread } = answer;
   if (isShown(messages, messageId)) return messages;
   // Nobody can tell whether it was here before, so it must not say anything about the turn.
   if (!isEnd && isSilent(message)) {
@@ -370,12 +410,18 @@ function answered(messages: Messages, answer: Answer, meta: Meta, isEnd: boolean
   }
   const said = shownParts(messageId, message, isEnd);
   const settled = withoutStreamed(messages);
+  // The model had not read this message, or any after it: as if they had come later.
+  const at = settled.findIndex(({ id }) => id === unread);
+  const later = settled.slice(at);
+  if (at >= 0 && later.every(({ role }) => role === 'user')) {
+    const before = { ...answer, unread: undefined };
+    return later.reduce(behind, answered(settled.slice(0, at), before, meta, isEnd));
+  }
   const reply = replyIn(settled, meta);
   return withReply(settled, {
     id: reply.id,
     role: 'assistant',
-    // Where no user has written, whoever speaks begins a turn.
-    ...placeOf(settled[0] === reply ? { ...reply, ...meta } : reply),
+    ...spokenIn(reply, meta),
     status: isEnd ? (stopped === 'cancelled' ? 'cancelled' : 'done') : 'running',
     // A step that broke off is followed by another try.
     ...(isEnd && stopped !== undefined ? { stopped } : {}),
@@ -414,10 +460,11 @@ function shownCall({
 
 function toolFinished(
   messages: Messages,
-  result: { toolCallId: string; output: unknown; isError?: boolean },
+  result: { toolCallId: string; output: unknown; isError?: boolean; refused?: boolean },
 ): Messages {
   return changeCall(messages, result.toolCallId, (call) => {
     if (call.state === 'done' || call.state === 'failed' || wasNeverDecided(call)) return call;
+    if (result.refused) return { ...call, state: 'refused' };
     const finished = { ...call, output: result.output };
     return result.isError ? cutShort(finished, 'failed') : { ...finished, state: 'done' };
   });
@@ -427,10 +474,15 @@ function approvalRequested(
   messages: Messages,
   { calls }: { calls: ReadonlyArray<Omit<ChatToolPart, 'type' | 'messageId' | 'state'>> },
 ): Messages {
+  // What the user has written since is there in place of a decision.
+  const isOpen = (id: string): boolean =>
+    repliesIn(messages).some(({ parts }) =>
+      parts.some((part) => part.type === 'tool-call' && part.toolCallId === id),
+    );
   return calls.reduce(
     (current, { toolCallId, toolName, input, reason }) =>
       changeCall(current, toolCallId, (call) =>
-        call.state === 'running' && call.approved === undefined
+        call.state === 'running' && call.approved === undefined && isOpen(toolCallId)
           ? {
               ...call,
               state: 'awaiting-approval',
@@ -459,10 +511,12 @@ function approvalDecided(
       ...(approved || reason === undefined ? {} : { reason }),
     };
   };
-  // The turn goes on in the run of the decision. Its first event tells which one, if this does not.
-  return changeCall(messages, toolCallId, decided, ({ runId: _, ...entry }) => ({
+  // The turn goes on in the run of the decision, unless that has an entry of its own already. Its
+  // first event tells which one, if this does not.
+  const isAtWork = repliesIn(messages).some(({ runId }) => runId && runId === meta?.runId);
+  return changeCall(messages, toolCallId, decided, ({ runId, ...entry }) => ({
     ...entry,
-    ...placeOf(meta),
+    ...placeOf(isAtWork ? { ...meta, runId } : meta),
   }));
 }
 
@@ -472,11 +526,16 @@ function approvalDecided(
  */
 function cutOff(messages: Messages, status: 'failed' | 'cancelled', meta: Meta): Messages {
   const settled = withoutStreamed(messages);
-  const last = settled[settled.length - 1];
-  if (!last || last.runId !== meta?.runId) return settled;
   const reply = replyIn(settled, meta);
-  if (reply.status !== 'running') return settled;
-  return withReply(settled, { ...reply, parts: closed(reply.parts), status });
+  const { runId } = settled.find(({ id }) => id === reply.id) ?? settled[settled.length - 1] ?? {};
+  if (settled.length === 0 || runId !== meta?.runId || reply.status !== 'running') return settled;
+  // Calls may still have run from before the user wrote again.
+  const all = settled.map((message) =>
+    message.role === 'assistant' && message.runId === runId && message.parts.some(isRunning)
+      ? { ...message, parts: closed(message.parts) }
+      : message,
+  );
+  return withReply(all, { ...reply, parts: closed(reply.parts), status });
 }
 
 /**
@@ -540,6 +599,8 @@ const wasNeverDecided = (call: ChatToolPart): boolean =>
 const isAwaiting = (part: Part): boolean =>
   part.type === 'tool-call' && part.state === 'awaiting-approval';
 
+const isRunning = (part: Part): boolean => part.type === 'tool-call' && part.state === 'running';
+
 const isStreaming = (part: Part): boolean => part.type !== 'tool-call' && part.streaming === true;
 
 /** Whether a message of the model is there already, as a whole. */
@@ -550,15 +611,18 @@ const isShown = (messages: Messages, messageId: string): boolean =>
       parts.some((part) => part.messageId === messageId && !isStreaming(part as Part)),
   );
 
-/** The parts once the conversation went on: calls without a result will not get one. */
-function closed(parts: ReadonlyArray<Part>): ReadonlyArray<Part> {
+/**
+ * The parts once the conversation went on: calls without a result will not get one, but for those
+ * that run when their run goes on.
+ */
+function closed(parts: ReadonlyArray<Part>, goesOn = false): ReadonlyArray<Part> {
   return parts.map((part) => {
     if (part.type !== 'tool-call') return part;
     // An approved one waited for the others, so it did not run either.
     if (part.state === 'awaiting-approval' || part.state === 'approved') {
       return { ...part, state: 'refused' };
     }
-    return part.state === 'running' ? cutShort(part, 'interrupted') : part;
+    return part.state === 'running' && !goesOn ? cutShort(part, 'interrupted') : part;
   });
 }
 
@@ -574,25 +638,31 @@ function cutShort(call: ChatToolPart, state: 'failed' | 'interrupted'): ChatTool
   return withMessages({ ...call, state }, messages);
 }
 
-/** The entry of the agent at the end of `messages`, or the one that begins now. */
+/**
+ * The entry that the run of `meta` speaks in: the one it has since the user wrote last, or one that
+ * begins now. A run that nobody wrote anything for has one of its own.
+ */
 function replyIn(messages: Messages, meta: Meta): ChatAssistantMessage {
+  const own = repliesIn(messages)
+    .filter(({ runId }) => !runId || !meta?.runId || runId === meta.runId)
+    .pop();
+  if (own) return own;
   const last = messages[messages.length - 1];
-  if (last?.role === 'assistant') return last;
   // The sub-agents of a call have their messages in one list.
   const { contextId = '' } = meta ?? {};
   const before = last?.id ?? (isChildContext(contextId) ? contextId : undefined);
   return {
     id: before === undefined ? 'reply' : `${before}:reply`,
     role: 'assistant',
-    ...placeOf(last ?? meta),
+    ...spokenIn(last, meta),
     parts: [],
     status: 'running',
   };
 }
 
 const withReply = (messages: Messages, reply: ChatAssistantMessage): Messages =>
-  messages[messages.length - 1]?.role === 'assistant'
-    ? replaceLast(messages, reply)
+  messages.some(({ id }) => id === reply.id)
+    ? messages.map((message) => (message.id === reply.id ? reply : message))
     : [...messages, reply];
 
 const replaceLast = (messages: Messages, message: ChatMessage): Messages => [
@@ -605,11 +675,11 @@ function withoutStreamed(
   messages: Messages,
   isMeant: (part: Part) => boolean = () => true,
 ): Messages {
-  const last = messages[messages.length - 1];
-  if (last?.role !== 'assistant') return messages;
-  const parts = last.parts.filter((part) => !isStreaming(part) || !isMeant(part));
-  if (parts.length === last.parts.length) return messages;
-  return parts.length === 0 && last.status === 'running'
-    ? messages.slice(0, -1)
-    : replaceLast(messages, { ...last, parts });
+  const isGone = (part: Part): boolean => isStreaming(part) && isMeant(part);
+  if (!messages.some(({ parts }) => parts.some((part) => isGone(part as Part)))) return messages;
+  return messages.flatMap((message): ChatMessage[] => {
+    const parts = (message.parts as Part[]).filter((part) => !isGone(part));
+    if (message.role === 'user' || parts.length === message.parts.length) return [message];
+    return parts.length === 0 && message.status === 'running' ? [] : [{ ...message, parts }];
+  });
 }

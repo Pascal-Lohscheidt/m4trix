@@ -1,4 +1,6 @@
+import { toolCallsOf } from '../chat/conversation.js';
 import { AssistantMessage, AssistantStep } from '../chat/events.js';
+import type { ModelAssistantMessage } from '../model/chat-model.js';
 import type { Draft, LoopRun } from './loop-run.js';
 import { partsOf, textOf } from './model-step.js';
 
@@ -19,11 +21,13 @@ export async function untilStopped(
     emit: (event) => {
       // What is not in the conversation by then stays out: the page has told the user so.
       if (signal.aborted) return;
-      const isStep = event.name === AssistantStep.name;
-      const isAnswer = event.name === AssistantMessage.name;
-      if (isStep || isAnswer) draftNow = undefined;
-      // The calls of a step would cost more. An answer is paid for, and nothing comes after it.
-      if (isStep) checkBudget();
+      const isSaid = event.name === AssistantStep.name || event.name === AssistantMessage.name;
+      if (!isSaid) return run.emit(event);
+      draftNow = undefined;
+      const { message } = event.payload as { readonly message: ModelAssistantMessage };
+      const isAnswer = event.name === AssistantMessage.name || toolCallsOf(message).length === 0;
+      // The calls of a step would cost more. An answer is paid for, whatever comes after it.
+      if (!isAnswer) checkBudget();
       run.emit(event);
       if (isAnswer) checkBudget();
     },

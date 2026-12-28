@@ -570,7 +570,8 @@ test('the chat goes on where its process ended, whatever had happened by then', 
     for (const entry of log.slice(0, cut)) await store.append(...entry);
     const after = network(store);
     const chat = await open(after.network);
-    const run = await chat.send(says('And now?'));
+    // Another run than the one that was cut off.
+    const run = await chat.send(says('And now?'), { runId: 'after' });
 
     expect(run.of(AssistantMessage)).toMatchObject([{ text: '"\\"Found it.\\"" "Found it."' }]);
     for (const { refused } of [after.parent, after.child, after.answers]) {

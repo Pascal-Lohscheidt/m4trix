@@ -102,7 +102,7 @@ describe('Conversation', () => {
     ]);
   });
 
-  test('counts the steps of a turn, also when a decision continues it in another run', () => {
+  test('counts the steps since the user wrote, also when a decision continues in another run', () => {
     const history = historyOf(
       inRun('r1', user('Hi'), step('m1', 'a'), step('m2', 'b'), request('b')),
       inRun('r2', decide('b', true), step('m3', 'c'), user('And?'), step('m4', 'd')),
@@ -111,11 +111,29 @@ describe('Conversation', () => {
     const { segments } = conversationOf(history);
 
     expect(segments.flatMap(({ data }) => (data.kind === 'step' ? [data.number] : []))).toEqual([
-      1, 2, 3, 4, 1,
+      1, 2, 3, 1, 1,
     ]);
     expect(stepsSoFar(segments, 'r3')).toBe(1);
+    expect(stepsSoFar(segments.slice(0, 5), 'r2')).toBe(0);
     expect(stepsSoFar(segments, 'r4')).toBe(1);
     expect(stepsSoFar([], 'r1')).toBe(0);
+  });
+
+  test('has a step before the message that the model had not read for it', () => {
+    const unread = (messageId: string, id: string) =>
+      AssistantStep.make({ messageId, message: says('', call(messageId)), unread: id });
+    const history = historyOf(
+      inRun('r1', user('One'), step('m1', 'a'), user('Two'), user('Three'), unread('m2', 'e3')),
+      inRun('r1', result('m2', 1), unread('m3', 'e9'), user('Four')),
+    );
+    const { segments } = conversationOf(history);
+
+    expect(segments.map(({ id }) => id)).toEqual(['e1', 'm1', 'm2', 'e3', 'e4', 'm3', 'e8']);
+    expect(segments.map(({ data }) => (data.kind === 'step' ? data.number : 0))).toEqual([
+      0, 1, 2, 0, 0, 1, 0,
+    ]);
+    expect(stepOf(conversationOf(history), 'm2')).not.toHaveProperty('unread');
+    expect(stepOf(conversationOf(history), 'm2').results).toHaveLength(1);
   });
 
   test('does not count the steps of a turn that goes on at the same time', () => {
@@ -169,7 +187,23 @@ describe('Conversation', () => {
         { approved: true },
         undefined,
       ]);
-      expect(decisionsAfter(step('m2', 'c'), decide('a', true))).toEqual([undefined, undefined]);
+    });
+
+    test('come too late once their run has gone on without them', () => {
+      const wentOn = [...open, step('m2', 'c')];
+      const state = conversationOf(
+        historyOf(inRun('r1', ...wentOn), inRun('r2', decide('a', true))),
+      );
+
+      expect(stepOf(state, 'm1').approvals.map(({ decision }) => decision)).toEqual([
+        undefined,
+        undefined,
+      ]);
+      // What another run says, such as a report, has nothing to do with them.
+      expect(decisionsAfter(step('m2', 'c'), decide('a', true))).toEqual([
+        { approved: true },
+        undefined,
+      ]);
     });
 
     test('survive that the calls are asked about again', () => {

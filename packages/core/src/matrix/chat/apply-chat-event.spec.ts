@@ -201,11 +201,11 @@ describe('chat messages', () => {
         { role: 'user' },
         { id: 'e1:reply', role: 'assistant', status, parts: [] },
       ]);
-      // An agent of your own may try again in the same turn.
-      expect(shows([user('Hi'), end], [answer('m1', 'Hello.')])[1]).toMatchObject({
-        id: 'e1:reply',
-        status: 'done',
-      });
+      // A run that tries again has an entry of its own: the first one still says what it did.
+      expect(shows([user('Hi'), end], [answer('m1', 'Hello.')]).slice(1)).toMatchObject([
+        { id: 'e1:reply', runId: 'r1', status },
+        { id: 'e1:reply:reply', runId: 'r2', status: 'done' },
+      ]);
     });
 
     test('say nothing of it when the turn was over, waits for the user, or is of another run', () => {
@@ -228,9 +228,10 @@ describe('chat messages', () => {
       expect(callsIn(shows(asked, [decides('a', true), end])).a?.state).toBe('interrupted');
     });
 
-    test('mean the newest run where no user has written', () => {
+    test('mean the run that they are of where no user has written', () => {
       expect(shows([step('m1', says('One.'))], [step('m2', says('Two.')), end])).toMatchObject([
-        { id: 'reply', runId: 'r2', status },
+        { id: 'reply', runId: 'r1', status: 'running' },
+        { id: 'reply:reply', runId: 'r2', status },
       ]);
     });
   });
@@ -931,7 +932,10 @@ describe('applyChatEvent', () => {
         messages,
       );
       // In the same conversation, what it says is a part of the chat.
-      expect(applyChatEvent(messages, other('chat', 'r1'))[1]).toMatchObject({ status: 'done' });
+      expect(applyChatEvent(messages, other('chat', 'r1'))).toMatchObject([
+        ...messages,
+        { runId: 'o1', status: 'done' },
+      ]);
     });
   });
 

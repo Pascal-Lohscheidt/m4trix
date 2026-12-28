@@ -1,6 +1,6 @@
 import { type ConversationState, toolCallsOf } from '../chat/conversation.js';
 import { ANSWER_TOOL_NAME } from '../chat/event-names.js';
-import { AssistantMessage, AssistantStep, ModelRetried } from '../chat/events.js';
+import { AssistantMessage, AssistantStep, ModelRetried, ToolFinished } from '../chat/events.js';
 import { withoutOlderFiles } from '../chat/left-out.js';
 import { modelMessages } from '../chat/model-messages.js';
 import type {
@@ -20,7 +20,9 @@ import { contextOf, type LoopRun } from './loop-run.js';
 import { streamAnswer, withOwnCallIds } from './model-call.js';
 import type { Turn } from './next-step.js';
 import type { LoopAgentContext, LoopConfig } from './options.js';
+import { answeredTooLate } from './tool-results.js';
 import { ANSWER_INSTRUCTION, ANSWER_REMINDER, readAnswer } from './typed-answer.js';
+import { takeNews, unreadIn } from './unread.js';
 
 /** For a conversation with tool calls when there are no tools now: some providers insist on one. */
 const NO_TOOL: ToolJsonSchema = {
@@ -90,10 +92,10 @@ export async function takeModelStep(
   if ('byHook' in answer) {
     const text = answer.byHook;
     const message = { role: 'assistant' as const, content: text };
-    run.emit(AssistantMessage.make({ messageId: crypto.randomUUID(), text, message }));
-    return { hasEnded: true, tools };
+    const hasEnded = endTurn(run, turn, { messageId: crypto.randomUUID(), text, message });
+    return { hasEnded, tools };
   }
-  const hasEnded = await storeAnswer(config, run, {
+  const hasEnded = await storeAnswer(config, run, turn, {
     ...answer,
     // The count is of no use when the next request will not start like this one.
     usage: fitting.isKept ? answer.usage : {},
@@ -179,7 +181,12 @@ type Answer = ModelAnswer & {
 };
 
 /** Stores what the model answered. Returns whether it ended the turn. */
-async function storeAnswer(config: LoopConfig, run: LoopRun, answer: Answer): Promise<boolean> {
+async function storeAnswer(
+  config: LoopConfig,
+  run: LoopRun,
+  turn: Turn,
+  answer: Answer,
+): Promise<boolean> {
   const { messageId, message, finishReason, callsLeft, leftOut } = answer;
   const { inputTokens, outputTokens = 0 } = answer.usage;
   const about = {
@@ -196,8 +203,7 @@ async function storeAnswer(config: LoopConfig, run: LoopRun, answer: Answer): Pr
     const read = await readAnswer(config.answerTool, only);
     if ('output' in read) {
       const { output } = read;
-      run.emit(AssistantMessage.make({ ...about, text: textOf(message), message, output }));
-      return true;
+      return endTurn(run, turn, { ...about, text: textOf(message), message, output });
     }
   }
 
@@ -205,9 +211,11 @@ async function storeAnswer(config: LoopConfig, run: LoopRun, answer: Answer): Pr
   const isLast = callsLeft === 1 || isDeclined || (isCutOff && answer.wasCutOff);
   if (!isLast && (calls.length > 0 || (config.answerTool && !isCutOff))) {
     const isTold = config.answerTool && (calls.length === 0 || callsLeft === 2);
+    const [unread] = unreadIn(run, turn);
     const more = {
       ...(isTold ? { followUp: ANSWER_REMINDER } : {}),
       ...(isCutOff ? { stopped: finishReason } : {}),
+      ...(unread === undefined ? {} : { unread }),
     };
     run.emit(AssistantStep.make({ ...about, message, ...more }));
     return false;
@@ -216,8 +224,33 @@ async function storeAnswer(config: LoopConfig, run: LoopRun, answer: Answer): Pr
     isCutOff || isDeclined ? finishReason : isLast && answer.hasTools ? 'max-steps' : undefined;
   const final = calls.length > 0 ? withoutCalls(message) : message;
   const ending = { ...about, text: textOf(final), message: final };
-  run.emit(AssistantMessage.make({ ...ending, ...(stopped ? { stopped } : {}) }));
-  return true;
+  return endTurn(run, turn, { ...ending, ...(stopped ? { stopped } : {}) });
+}
+
+/**
+ * Ends the turn with `answer`, and returns `true`. When the user has written meanwhile, the answer is
+ * a step, and the turn goes on with what they wrote.
+ */
+function endTurn(
+  run: LoopRun,
+  turn: Turn,
+  answer: ReturnType<typeof AssistantMessage.make>['payload'],
+): boolean {
+  const [unread] = unreadIn(run, turn);
+  if (unread === undefined) {
+    run.emit(AssistantMessage.make(answer));
+    return true;
+  }
+  const { text: _, output, stopped, ...said } = answer;
+  const isWhole = stopped !== 'length' && stopped !== 'content-filter';
+  run.emit(AssistantStep.make({ ...said, unread, ...(isWhole ? {} : { stopped }) }));
+  // A typed answer is a call, and that needs a result.
+  for (const { toolCallId, toolName } of output === undefined ? [] : toolCallsOf(said.message)) {
+    run.emit(ToolFinished.make({ toolCallId, toolName, ...answeredTooLate() }));
+  }
+  // At once, so that nobody can take the message back in between.
+  takeNews(run, turn);
+  return false;
 }
 
 export const partsOf = ({ content }: ModelAssistantMessage) =>

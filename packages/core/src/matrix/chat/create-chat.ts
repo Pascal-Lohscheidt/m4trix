@@ -712,11 +712,11 @@ const isEqual = (one: unknown, other: unknown): boolean =>
 const asLoaded = (messages: ReadonlyArray<ChatMessage>): string =>
   JSON.stringify(messages, (key, value) => (key === 'messages' ? undefined : value));
 
-/** How the turn at the end of the messages stands. */
+/** How the chat stands: one that waits or goes on may have a report behind it. */
 function turnOf(messages: ReadonlyArray<ChatMessage>): string {
-  const message = messages[messages.length - 1];
-  if (!message) return 'done';
-  return message.role === 'user' ? 'running' : message.status;
+  const all = messages.map((message) => (message.role === 'user' ? 'user' : message.status));
+  if (all[all.length - 1] === 'user') return 'running';
+  return (['awaiting-approval', 'running'] as const).find((it) => all.includes(it)) ?? 'done';
 }
 
 /** Why the run has no answer. */

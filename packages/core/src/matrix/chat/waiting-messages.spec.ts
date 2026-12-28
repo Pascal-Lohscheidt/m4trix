@@ -196,7 +196,7 @@ describe('a message whose run waits', () => {
         [...inRun('r1', finished('a')), takenBy('r1', two), ...inRun('r1', delta('m2', 'Both'))],
         waiting,
       );
-      expect(inShort(messages)).toEqual(['One', '> Look,done!', 'Two', '> Both', '?Three']);
+      expect(inShort(messages)).toEqual(['One', '> Look,done', 'Two', '> Both', '?Three']);
       expect(messages[2]).toEqual({
         id: 'r2-message',
         role: 'user',
@@ -211,14 +211,14 @@ describe('a message whose run waits', () => {
     test('may be taken before one that has waited longer', () => {
       const waiting = applied([two, ...lineUp(two), three, ...lineUp(three, 2)], working);
       const messages = applied([takenBy('r1', three), takenBy('r1', two)], waiting);
-      expect(inShort(messages)).toEqual(['One', '> Look,interrupted!', 'Three', 'Two']);
+      expect(inShort(messages)).toEqual(['One', '> Look,running', 'Three', 'Two']);
     });
 
     test('is the one that the page has shown before the server had it', () => {
       const waiting = applied([user('Two'), ...lineUp(two)], working);
       expect(waiting[2]).toMatchObject({ id: 'r2-message', runId: 'r2', isWaiting: true });
       const messages = applied(inRun('r1', finished('a')).concat(takenBy('r1', two)), waiting);
-      expect(inShort(messages)).toEqual(['One', '> Look,done!', 'Two']);
+      expect(inShort(messages)).toEqual(['One', '> Look,done', 'Two']);
       expect(messages[2]).toMatchObject({ id: 'r2-message', runId: 'r1' });
     });
   });

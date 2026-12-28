@@ -72,7 +72,7 @@ function withoutFiles(segment: Segment, { files = [], ...entry }: UserEntry): Se
 }
 
 const isDeclined = (data: ConversationEntry): boolean =>
-  data.kind === 'answer' && data.stopped === 'content-filter';
+  data.kind !== 'user' && data.stopped === 'content-filter';
 
 /**
  * A model that declined once declines everything that comes after, until the turn is gone. So a note
@@ -108,24 +108,30 @@ function withoutTurnOf(segments: Segments, answer: ConversationEntry): Segments 
  * cancelled. It may have been one of them that it declined.
  */
 function neverAnswered(segments: Segments, start: number): number[] {
-  const answers = segments.filter(({ data }) => data.kind !== 'user');
-  const answered = new Set(answers.map(({ data }) => data.runId));
-  return segments
-    .slice(0, start)
-    .flatMap(({ data }, index) => (answered.has(data.runId) ? [] : [index]));
+  /** The runs that have said something after the segment that it is about. */
+  const answered = new Set<string>();
+  return segments.flatMap((_, at) => {
+    const index = segments.length - 1 - at;
+    const { kind, runId } = (segments[index] as Segment).data;
+    if (kind !== 'user') answered.add(runId);
+    return index >= start || answered.has(runId) ? [] : [index];
+  });
 }
 
 /**
  * The indexes of the turn that goes up to `end`, without other runs. The first is the message of
- * the user that it is about, unless a summary took that.
+ * the user that it is about, or the first of several in a row, unless a summary took that.
  */
 export function turnUpTo(segments: Segments, end: number): number[] {
   const runId = segments[end]?.data.runId;
-  const before = segments.slice(0, end + 1);
-  const start = lastIndex(before, (data) => data.runId === runId && data.kind === 'user');
-  const own = before.flatMap(({ data }, index) =>
-    data.runId === runId && index >= start ? [index] : [],
-  );
+  const ofRun = segments
+    .slice(0, end + 1)
+    .flatMap(({ data }, index) => (data.runId === runId ? [index] : []));
+  const isAsked = (at: number): boolean => segments[ofRun[at] ?? -1]?.data.kind === 'user';
+  let start = ofRun.length - 1;
+  while (start >= 0 && !isAsked(start)) start -= 1;
+  while (isAsked(start - 1)) start -= 1;
+  const own = ofRun.slice(Math.max(0, start));
   if (start >= 0) return own;
   // A decision started this run: it goes on with the turn of the step that was decided about.
   const decided = lastIndex(

@@ -32,7 +32,8 @@ type UserPart = Exclude<ModelUserMessage['content'], string>[number];
 const INTERRUPTED =
   'This call was interrupted before its result arrived. It may have taken effect: check before you ' +
   'call the tool again.';
-const NOT_APPROVED =
+/** What the model gets for a call that the user never decided about. */
+export const NOT_APPROVED =
   'This call was not run: it needed the approval of the user, who wrote a new message instead.';
 const CUT_OFF =
   '(Your answer before this was cut off: it was stopped before you had finished, so the user has no ' +

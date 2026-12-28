@@ -113,7 +113,10 @@ export const ConversationSummarized = AgentNetworkEvent.of(
   { transient: true },
 );
 
-/** What the model said and which tools it called. The turn goes on. */
+/**
+ * What the model said and which tools it called. The turn goes on. Without calls it is the answer to
+ * a user who has written again meanwhile: the model reads that next.
+ */
 export const AssistantStep = AgentNetworkEvent.of(
   ChatEventName.assistantStep,
   S.Struct({
@@ -121,10 +124,18 @@ export const AssistantStep = AgentNetworkEvent.of(
     message: AssistantContent,
     /** What the model was told after it, next to the results of its calls. Not for the user. */
     followUp: S.optional(S.String),
-    /** It broke off at the limit of output tokens. Its calls may not be whole, so none was run. */
-    stopped: S.optional(S.Literal('length')),
+    /**
+     * `length`: it broke off at the limit of output tokens. Its calls may not be whole, so none was
+     * run. `content-filter`: the model declined, and went on with what the user wrote next.
+     */
+    stopped: S.optional(S.Literals(['length', 'content-filter'])),
     leftOut: S.optional(LeftOut),
     tokens,
+    /**
+     * The `eventId` of a `UserMessage` that the model had not read for this: it came while the model
+     * was at work. When that is stored before this step, the step still belongs before it.
+     */
+    unread: S.optional(S.String),
   }),
 );
 
@@ -145,6 +156,8 @@ export const ToolFinished = AgentNetworkEvent.of(
     toolName: S.String,
     output: S.Unknown,
     isError: S.optional(S.Boolean),
+    /** It needed an approval, and the user wrote something else before anybody was asked. */
+    refused: S.optional(S.Boolean),
   }),
 );
 

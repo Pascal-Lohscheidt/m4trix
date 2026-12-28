@@ -1,7 +1,8 @@
 // @vitest-environment node
 /**
  * A chat in which the agent reads what the user writes while it is at work (`whenBusy: 'steer'`):
- * one that is written by hand, with a model that it asks in a loop.
+ * a `LoopAgent`, alone or next to another agent that listens to the user, and one that is written by
+ * hand, with a model that it asks in a loop.
  */
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { scriptedModel } from '../../testing/scripted-model.js';
@@ -14,6 +15,7 @@ import { complete } from '../model/complete.js';
 import { chatEndpoint } from './chat-endpoint.js';
 import type { ChatMessage } from './chat-message.js';
 import { type Chat, createChat } from './create-chat.js';
+import { LoopAgent } from '../loop-agent/loop-agent.js';
 import { AssistantMessage, AssistantStep, TextDelta, UserMessage } from './events.js';
 import { gate } from './support-chat.spec-helper.js';
 import { lines, network as lineTo } from './test-page.spec-helper.js';
@@ -25,8 +27,10 @@ afterEach(async () => {
 
 const saidIn = ({ messages }: ModelRequest): string => messages.at(-1)?.content as string;
 
+const KINDS = ['a LoopAgent', 'an agent written by hand'];
+
 /** A chat with an agent that asks its model again as long as the user has written something new. */
-async function open() {
+async function open(kind: string) {
   const gates = new Map<string, ReturnType<typeof gate>>();
   const gateOf = (text: string) => {
     const known = gates.get(text) ?? gate();
@@ -37,7 +41,7 @@ async function open() {
     const text = saidIn(request);
     return { text: `re: ${text}`, waitFor: gateOf(text).opened };
   });
-  const assistant = Agent.of('assistant')
+  const byHand = Agent.of('assistant')
     .listensTo([UserMessage])
     .emits([TextDelta, AssistantStep, AssistantMessage])
     .logic(async ({ triggerEvent, inbox, emit, signal }) => {
@@ -59,9 +63,15 @@ async function open() {
         }
       }
     });
+  const assistant = kind.includes('LoopAgent') ? LoopAgent.of('assistant', { model }) : byHand;
+  /** It has time for every message, such as one that makes a title of the first one. */
+  const other = Agent.of('other')
+    .listensTo([UserMessage])
+    .logic(async () => {});
   const network = AgentNetwork.setup(({ mainChannel, proxy, registerAgent, endsOn }) => {
     mainChannel.proxy(proxy.sse());
     registerAgent(assistant).subscribe(mainChannel).publishTo(mainChannel);
+    if (kind.includes('another')) registerAgent(other).subscribe(mainChannel);
     endsOn(AssistantMessage);
   });
   const app: RunningNetwork = await network.start();
@@ -92,8 +102,8 @@ const isWaiting = (message: ChatMessage | undefined): boolean =>
   message?.role === 'user' && message.isWaiting === true;
 
 /** `First` is being answered, on the page `one`; `two` was opened before that. */
-async function openWithTwoPages() {
-  const server = await open();
+async function openWithTwoPages(kind: string) {
+  const server = await open(kind);
   const [one, two] = [server.openPage(), server.openPage()];
   await Promise.all([one.is('ready'), two.is('ready')]);
   await one.chat.send('First');
@@ -103,9 +113,9 @@ async function openWithTwoPages() {
 
 const whole = ['user: First', 'assistant: re: First', 'user: Second', 'assistant: re: Second'];
 
-describe("a chat with whenBusy: 'steer'", () => {
+describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
   test('the agent reads the message in the middle of its turn, and answers both', async () => {
-    const { one, two, model, answer, openPage, network } = await openWithTwoPages();
+    const { one, two, model, answer, openPage, network } = await openWithTwoPages(kind);
     await two.chat.send('Second');
     await two.shows(['user: Second (waits)']);
     const three = openPage();
@@ -140,7 +150,7 @@ describe("a chat with whenBusy: 'steer'", () => {
   });
 
   test('stop takes back a message that nobody has read, and nothing else', async () => {
-    const { two, answer, model, openPage } = await openWithTwoPages();
+    const { two, answer, model, openPage } = await openWithTwoPages(kind);
     await two.chat.send('Second');
     await two.shows(['user: Second (waits)']);
     await two.chat.stop();
@@ -161,7 +171,7 @@ describe("a chat with whenBusy: 'steer'", () => {
   test('whenever it comes, it is answered once: in that turn, or in the next one', async () => {
     const runs = new Set<number>();
     for (let ticks = 0; ticks < 10; ticks++) {
-      const { one, two, answer, model, openPage } = await openWithTwoPages();
+      const { one, two, answer, model, openPage } = await openWithTwoPages(kind);
       const sending = two.chat.send('Second');
       for (let tick = 0; tick < ticks; tick++) await new Promise((next) => setImmediate(next));
       answer('First');
@@ -179,19 +189,21 @@ describe("a chat with whenBusy: 'steer'", () => {
   });
 
   test('stop ends the turn that has read the message, also when it was sent with another id', async () => {
-    const { one, two, answer, model } = await openWithTwoPages();
+    const { one, two, answer, model } = await openWithTwoPages(kind);
     await two.chat.send('Second');
     await two.shows(['user: Second (waits)']);
     answer('First');
     await two.shows(['user: Second', 'assistant: re: Second']);
     await two.chat.stop();
     await Promise.all([one.is('ready'), two.is('ready')]);
-    expect(two.shown().slice(-2)).toEqual(['user: Second', 'assistant: (cancelled)']);
+    // Only a `LoopAgent` keeps what the model has said by then.
+    const said = kind === 'a LoopAgent' ? 're: Second (cancelled)' : '(cancelled)';
+    expect(two.shown().slice(-2)).toEqual(['user: Second', `assistant: ${said}`]);
     expect(model.requests).toHaveLength(2);
   });
 
   test('a page whose line breaks meanwhile comes back to the turn that has it', async () => {
-    const { two, answer, line } = await openWithTwoPages();
+    const { two, answer, line } = await openWithTwoPages(kind);
     await two.chat.send('Second');
     await two.shows(['user: Second (waits)']);
     line.down();

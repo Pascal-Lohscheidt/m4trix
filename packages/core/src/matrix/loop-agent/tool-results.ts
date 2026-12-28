@@ -1,5 +1,6 @@
 import { Result } from 'effect';
 import { sentFormOf, toStoredJson } from '../agent-network/stored-payload.js';
+import { NOT_APPROVED } from '../chat/model-messages.js';
 import type { BoundTool, ToolSchema } from '../tool.js';
 import { describeCause, type ToolModelResult } from '../tool-errors.js';
 import type { LoopToolResult } from './options.js';
@@ -28,6 +29,16 @@ export const nobodyToAsk = (toolName: string): LoopToolResult =>
     `Tool "${toolName}" did not run: a person has to approve it, and nobody can be asked here. ` +
       'Go on without it, and say in your answer what is left to do.',
   );
+
+/** For a call that nobody was asked about, because the user has written something else by then. */
+export const neverAsked = (): LoopToolResult & { readonly refused: true } => ({
+  ...failure(NOT_APPROVED),
+  refused: true,
+});
+
+/** For a typed answer that the user is not sent, because of what came before it was. */
+export const answeredTooLate = (): LoopToolResult =>
+  refused('the user wrote again before it was sent. Read that, then give your final answer.');
 
 export const cutOff = (): LoopToolResult =>
   refused(

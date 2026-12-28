@@ -1,11 +1,13 @@
-import { ApprovalDecided, ApprovalRequested } from '../chat/events.js';
+import { ApprovalDecided, ApprovalRequested, ToolFinished } from '../chat/events.js';
 import type { AgentToolCollection, AnyToolDefinition } from '../tool.js';
 import { contextOf, type LoopRun } from './loop-run.js';
 import { type Asked, askedIn, takeModelStep, toolsFor } from './model-step.js';
-import { nextStep, turnOf } from './next-step.js';
+import { nextStep, type Turn, turnOf } from './next-step.js';
 import type { LoopConfig } from './options.js';
 import { runCalls } from './run-calls.js';
+import { neverAsked } from './tool-results.js';
 import { LoopAgentOutputError } from './typed-answer.js';
+import { takeNews, unreadIn } from './unread.js';
 
 /**
  * Does what the conversation says comes next, until the turn has ended. It remembers nothing
@@ -24,8 +26,10 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
   while (true) {
     const turn = turnOf(await run.conversation(), trigger);
     if (!turn && isExpected) throw new Error(lostTurn(config.name));
-    isExpected = true;
+    isExpected ||= turn !== undefined;
     const next = nextStep(turn, config.maxSteps);
+    // Before the model is asked, or the run ends. Calls have their results first.
+    if (next.kind !== 'run-calls' && takeNews(run, turn)) continue;
     // Nobody else ends the run of an event that leaves nothing to do.
     if (!turn || next.kind === 'nothing') return run.complete();
 
@@ -40,7 +44,11 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
       const ctx = contextOf(run, turn.conversation);
       tools ??= await toolsFor(config, run, ctx);
       const calls = await runCalls(config, run, ctx, tools.toTools(), next.calls);
-      if (calls.length > 0) return run.emit(ApprovalRequested.make({ calls }));
+      if (calls.length === 0) continue;
+      if (!hasUnread(run, turn)) return run.emit(ApprovalRequested.make({ calls }));
+      for (const { toolCallId, toolName } of calls) {
+        run.emit(ToolFinished.make({ toolCallId, toolName, ...neverAsked() }));
+      }
     } else {
       asked ??= await askedIn(config, run, contextOf(run, turn.conversation));
       const { callsLeft } = next;
@@ -50,6 +58,12 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
     }
   }
 }
+
+/** Whether the user has written since the model was asked last. */
+const hasUnread = (run: LoopRun, turn: Turn): boolean => {
+  const { segments } = turn.conversation;
+  return segments[segments.length - 1]?.data.kind === 'user' || unreadIn(run, turn).length > 0;
+};
 
 const lostTurn = (agent: string): string =>
   `LoopAgent "${agent}": another run had to summarize the conversation, and this turn with it.`;

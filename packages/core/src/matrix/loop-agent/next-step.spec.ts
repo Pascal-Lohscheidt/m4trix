@@ -125,6 +125,54 @@ describe('nextStep', () => {
     });
   });
 
+  describe('when the user writes while the agent is at work', () => {
+    const typed = (messageId: string) =>
+      AssistantStep.make({
+        messageId,
+        message: says('', { ...call(messageId), toolName: ANSWER_TOOL_NAME }),
+      });
+
+    test('goes on with that, and has all of its steps for it', () => {
+      const turn = [user(), step('m1', 'a'), result('a'), user('And?')];
+      expect(nextOf(runs(turn), 'e1', 2)).toEqual({ kind: 'call-model', callsLeft: 2 });
+      expect(nextOf(runs([...turn, step('m2', 'b'), result('b')]), 'e1', 2)).toMatchObject({
+        callsLeft: 1,
+      });
+      // As many wrong answers as before, too.
+      const wrong = [typed('m1'), result('m1', true), typed('m2'), result('m2', true)];
+      const more = [user(), ...wrong, user('And?'), typed('m3'), result('m3', true)];
+      expect(nextOf(runs(more), 'e1')).toMatchObject({ kind: 'call-model' });
+    });
+
+    test('runs the calls of the step before first, unless somebody was asked about one', () => {
+      const early = [user(), step('m1', 'a'), user('And?')];
+      expect(nextOf(runs(early), 'e1')).toMatchObject({ kind: 'run-calls' });
+      expect(nextOf(runs([...early, result('a')]), 'e1')).toMatchObject({ kind: 'call-model' });
+
+      const asked = [user(), step('m1', 'a', 'b'), request('a', 'b')];
+      const instead = runs(asked, [decide('a', true), user('Never mind')]);
+      expect(nextOf(instead, 'e4')).toEqual({ kind: 'call-model', callsLeft: 50 });
+    });
+
+    test('goes on from any of the decisions that one run has read', () => {
+      const asked = [user(), step('m1', 'a', 'b'), request('a', 'b')];
+      const both = runs(asked, [decide('a', true), decide('b', true)]);
+      expect(nextOf(both, 'e4')).toMatchObject({ kind: 'run-calls', calls: [{}, {}] });
+      expect(nextOf(both, 'e5')).toMatchObject({ kind: 'run-calls', calls: [{}, {}] });
+    });
+
+    test('is done with an answer that was only a step because of a message that never came', () => {
+      const said = AssistantStep.make({ messageId: 'm1', message: says('Done.') });
+      expect(nextOf(runs([user(), said]), 'e1')).toEqual({ kind: 'nothing' });
+      const cutOff = AssistantStep.make({
+        messageId: 'm1',
+        message: says('Do'),
+        stopped: 'length',
+      });
+      expect(nextOf(runs([user(), cutOff]), 'e1')).toMatchObject({ kind: 'call-model' });
+    });
+  });
+
   test('leaves two runs of a conversation their own work', () => {
     const history = historyOf(
       inRun('r1', user('One'), step('m1', 'a')),
@@ -188,13 +236,13 @@ describe('turnOf', () => {
     expect(turnIn(state, 'e1', 'r1')).toMatchObject({
       ids: ['e1', 'm1', 'm3'],
       start: 0,
-      asked: 0,
+      asked: [0],
       others: ['e3', 'm2'],
     });
     expect(turnIn(state, 'e3', 'r2')).toMatchObject({
       ids: ['e1', 'm1', 'e3', 'm2'],
       start: 2,
-      asked: 2,
+      asked: [2],
       others: ['m3'],
     });
   });
@@ -210,7 +258,7 @@ describe('turnOf', () => {
     expect(turnIn(conversationOf(history), 'e6', 'r3')).toMatchObject({
       ids: ['e1', 'm1', 'm3'],
       start: 1,
-      asked: 0,
+      asked: [0],
       others: ['e2', 'm2'],
     });
   });
@@ -222,9 +270,23 @@ describe('turnOf', () => {
     const turnFrom = (first: number) =>
       turnIn({ summary: 'They said hi.', segments: segments.slice(first) }, 'e4', 'r2');
 
-    expect(turnFrom(1)).toMatchObject({ ids: ['m1', 'm2'], start: 0, asked: -1 });
-    expect(turnFrom(2)).toMatchObject({ ids: ['m2'], start: 0, asked: -1 });
+    expect(turnFrom(1)).toMatchObject({ ids: ['m1', 'm2'], start: 0, asked: [] });
+    expect(turnFrom(2)).toMatchObject({ ids: ['m2'], start: 0, asked: [] });
     expect(turnOf({ segments: [] }, { eventId: 'e4', runId: 'r2' })).toBeUndefined();
+  });
+
+  test('is about all that the user wrote in it, but for what the agent has answered', () => {
+    const said = AssistantStep.make({ messageId: 'm2', message: says('One is this.') });
+    const turn = [user('One'), user('Two'), step('m1', 'a'), result('a'), user('Three')];
+    const state = (more: Unbound[]) =>
+      conversationOf(runs([user('Zero'), answer('m0')], [...turn, ...more]));
+
+    expect(turnIn(state([]), 'e3', 'r2')).toMatchObject({ start: 2, asked: [2, 3, 5] });
+    const later = state([said, user('Four')]);
+    expect(turnIn(later, 'e3', 'r2')).toMatchObject({ start: 2, asked: [7] });
+    // The next event of the same run begins a turn of its own.
+    const next = conversationOf(runs([...turn, answer('m3'), user('Five')]));
+    expect(turnIn(next, 'e7', 'r1')).toMatchObject({ start: 5, asked: [5] });
   });
 
   test('has what other runs had to leave out, and not what it left out itself', () => {

@@ -1,7 +1,10 @@
 import type { Schema as S } from 'effect';
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import type { AgentNetwork } from '../agent-network/agent-network.js';
+import { storeKeyOf } from '../agent-network/history.js';
+import type { RunHandle } from '../agent-network/run-options.js';
 import type { RunOutcome } from '../agent-network/run-lifecycle.js';
+import type { BusyPolicy } from '../agent-network/when-busy.js';
 import { applyChatEvent } from '../chat/apply-chat-event.js';
 import {
   conversationOf,
@@ -39,6 +42,7 @@ type SendOptions = {
   readonly contextId?: string;
   readonly principalId?: string;
   readonly maxDuration?: number;
+  readonly whenBusy?: BusyPolicy;
 };
 
 /** A chat with a started network. */
@@ -49,6 +53,8 @@ export async function openChat<TDeps extends AnyLayer = never>(
   const app = await network.start({ layers } as never);
   /** By chat, with those of the runs begun in it. */
   const followed = new Map<string, StoredChatEvent[]>();
+  /** The runs, by id. Several messages may be in one. */
+  const followedRuns = new Map<string, Promise<ChatRun>>();
   let runs = 0;
 
   const eventsOf = (contextId: string) =>
@@ -61,34 +67,50 @@ export async function openChat<TDeps extends AnyLayer = never>(
         : [],
     );
 
-  /** Starts a run of its own with the event. `ended` resolves once all is over. */
+  const follow = async (run: RunHandle, contextId: string): Promise<ChatRun> => {
+    const { runId } = run;
+    const all: StoredChatEvent[] = [];
+    const inChat = followed.get(contextId) ?? [];
+    followed.set(contextId, inChat);
+    for await (const received of run.events({ children: true })) {
+      all.push(received);
+      inChat.push(received);
+    }
+    const own = all.filter(({ meta }) => meta.runId === runId);
+    return {
+      runId,
+      outcome: await run.outcome(),
+      events: own,
+      inChildren: all.filter(({ meta }) => meta.runId !== runId),
+      of: ({ name }) => own.filter((e) => e.name === name).map(({ payload }) => payload) as never,
+    };
+  };
+
+  /**
+   * Starts a run with the event, or steers one with `whenBusy: 'steer'`. `ended` resolves with the
+   * run that has it, once all is over.
+   */
   const start = (event: Unbound, options: SendOptions = {}) => {
-    const { runId = `run-${++runs}`, contextId = 'chat', principalId, ...limits } = options;
+    const { runId = `run-${++runs}`, contextId = 'chat', principalId, ...more } = options;
     const principal = principalId === undefined ? undefined : { id: principalId };
-    const started = app.start(event, { runId, contextId, principal, ...limits });
-    const ended = started.then(async (run): Promise<ChatRun> => {
-      const all: StoredChatEvent[] = [];
-      const inChat = followed.get(contextId) ?? [];
-      followed.set(contextId, inChat);
-      for await (const received of run.events({ children: true })) {
-        all.push(received);
-        inChat.push(received);
-      }
-      const own = all.filter(({ meta }) => meta.runId === runId);
-      return {
-        runId,
-        outcome: await run.outcome(),
-        events: own,
-        inChildren: all.filter(({ meta }) => meta.runId !== runId),
-        of: ({ name }) => own.filter((e) => e.name === name).map(({ payload }) => payload) as never,
-      };
+    const started = app.start(event, { runId, contextId, principal, ...more });
+    const ended = started.then((run): Promise<ChatRun> => {
+      const following = followedRuns.get(run.runId) ?? follow(run, contextId);
+      followedRuns.set(run.runId, following);
+      return following;
     });
-    return { runId, ended, cancel: async () => (await started).cancel() };
+    return { runId, started, ended, cancel: async () => (await started).cancel() };
   };
 
   return {
     start,
     send: (event: Unbound, options?: SendOptions) => start(event, options).ended,
+    /** Resolves once so many events wait in the chat for an agent that is at work. */
+    inLine: (count: number, contextId = 'chat') =>
+      vi.waitFor(() => {
+        const waiting = network.getRunPlaces().waitingIn(storeKeyOf({ contextId }));
+        expect(waiting).toHaveLength(count);
+      }),
     /** What a page shows that follows the chat, also in the middle of an answer. */
     live: (contextId = 'chat'): ReadonlyArray<ChatMessage> =>
       (followed.get(contextId) ?? []).reduce<ReadonlyArray<ChatMessage>>(applyChatEvent, []),

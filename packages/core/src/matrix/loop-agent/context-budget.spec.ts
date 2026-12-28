@@ -37,8 +37,8 @@ const outputsOf = ({ segments }: Pick<ConversationState, 'segments'>): unknown[]
 const ids = (segments: ConversationState['segments'] = []) => segments.map(({ id }) => id);
 
 /** What a conversation holds of an event. */
-const entry = (event: Parameters<typeof inRun>[1]): ConversationEntry | undefined =>
-  conversationOf(historyOf(inRun('r1', event))).segments[0]?.data;
+const entry = (event: Parameters<typeof inRun>[1]): ConversationEntry[] =>
+  conversationOf(historyOf(inRun('r1', event))).segments.map(({ data }) => data);
 
 describe('roomFor', () => {
   const message = (text: string, tokens?: number): RenderedMessage => ({
@@ -71,6 +71,9 @@ describe('roomFor', () => {
     const { tokens = 0 } = roomFor(1_000, '', [long, message('x'.repeat(2_000))], asked) ?? {};
     expect(tokens).toBeGreaterThan(1_250);
     expect(tokens).toBeLessThan(1_300);
+    // Nor when it is one of two that the turn is about.
+    const both = [...asked, ...entry(user('And?'))];
+    expect(roomFor(1_000, '', [long, message('And?')], both)).toBeUndefined();
     // Not when the turn is about another one.
     expect(roomFor(1_000, '', [long, message('And?')], entry(user('And?')))).toBeDefined();
   });
@@ -244,6 +247,26 @@ describe('shrink', () => {
       const later = segments.filter(({ id }) => id !== 's2');
       const twice = shrink(turnIn({ segments: later }, eventId, 'r2'), 1_000, room(1_000));
       expect(ids(twice?.segments)).toEqual(['e1', 's10']);
+    });
+
+    test('stays with what the user wrote since, but not once it is answered', () => {
+      const more = [user('And?'), ...many(3, 1_000, 3)];
+      const said = AssistantStep.make({
+        messageId: 'said',
+        message: { role: 'assistant', content: [{ type: 'reasoning', text: 'Hm.' }] },
+      });
+      const keptOf = (...events: Parameters<typeof inRun>[1][]) => {
+        const state = conversationOf(
+          historyOf(inRun('r1', user('Hi'), ...many(3, 1_000), ...events)),
+        );
+        return shrink(turnIn(state), 1_000, room(1_000))?.segments;
+      };
+
+      expect(ids(keptOf(...more))).toEqual(['e1', 'e8', 's5']);
+      const answered = keptOf(said, ...more);
+      expect(ids(answered)).toEqual(['e9', 's5']);
+      // What it thought for its answer came after something that is gone now.
+      expect(stepsWith(keptOf(said, user('And?')))).toEqual({ thoughts: [], counts: [] });
     });
 
     test('is all there is when nothing else is left to take away', () => {

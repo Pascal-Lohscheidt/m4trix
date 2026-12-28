@@ -28,7 +28,8 @@ const CALL_IDS = ['a', 'b', 'c', 'refund:0'];
 /**
  * `length` chat events in no sensible order, over a few runs and few call ids: results before
  * their calls, calls without results, decisions nobody asked for, steps after answers, empty
- * texts, runs that go on after their end. Message ids are not used twice, other than by the deltas of a message.
+ * texts, runs that go on after their end, steps that the model made before it read what the user
+ * wrote. Message ids are not used twice, other than by the deltas of a message.
  */
 export function randomHistory(seed: number, length: number): StoredChatEvent[] {
   const random = generator(seed);
@@ -36,6 +37,8 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
   const maybe = <T>(value: T): T | undefined => (random() < 0.5 ? value : undefined);
   const leftOut = () => pick([undefined, undefined, undefined, 'reasoning', 'files'] as const);
   let messages = 0;
+  /** The ids of what the user wrote. The model may not have read the last ones. */
+  const written: string[] = [];
   /** Of the message the model is writing now. */
   const messageId = (): string => `m${messages}`;
 
@@ -106,8 +109,9 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
         messageId: `m${messages++}`,
         message: callsAndText(true),
         followUp: random() < 0.2 ? 'Use the tool.' : undefined,
-        stopped: random() < 0.1 ? 'length' : undefined,
+        stopped: random() < 0.1 ? pick(['length', 'content-filter'] as const) : undefined,
         leftOut: leftOut(),
+        unread: random() < 0.3 ? pick([...written.slice(-2), 'gone']) : undefined,
       }),
     () => ToolStarted.make({ toolCallId: pick(CALL_IDS), toolName: 'refund' }),
     () =>
@@ -116,6 +120,7 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
         toolName: 'refund',
         output: pick(['ok', { n: 1 }, null, '', { deep: ['👋'] }]),
         isError: maybe(true),
+        refused: random() < 0.2 ? true : undefined,
       }),
     () => {
       const stopped = maybe(pick(['max-steps', 'cancelled', 'length', 'content-filter'] as const));
@@ -149,6 +154,10 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
   let run = 1;
   return Array.from({ length }, () => {
     if (random() < 0.2) run += 1;
-    return inRun(`r${run}`, pick(events)())[0] as StoredChatEvent;
+    const [event] = inRun(`r${run}`, pick(events)()) as [StoredChatEvent];
+    if (event.name !== UserMessage.name) return event;
+    const eventId = `u${seed}-${written.length + 1}`;
+    written.push(eventId);
+    return { ...event, meta: { ...event.meta, eventId } };
   });
 }

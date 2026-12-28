@@ -17,8 +17,11 @@ export type Turn = {
   readonly conversation: ConversationState;
   /** The index of the segment that triggered the run: a user message, or a step with approvals. */
   readonly start: number;
-  /** The index of the user message that it is about; -1 when a summary took it. */
-  readonly asked: number;
+  /**
+   * The indexes of the user messages that it is about: what the user wrote while the agent was at
+   * work, too. Without those that it has answered by now, and those that a summary took.
+   */
+  readonly asked: ReadonlyArray<number>;
   /** What other runs added since the turn began. They are at a turn of their own. */
   readonly others: Segments;
 };
@@ -63,19 +66,36 @@ export function turnOf(state: ConversationState, trigger: Trigger): Turn | undef
     (index < first || isOwn ? segments : others).push(segment);
   });
   const conversation = withoutRefused({ ...state, segments });
-  const kinds = conversation.segments.map(({ data }) => data.kind);
   const at = startOf(conversation.segments, trigger);
-  return { conversation, start: at, asked: kinds.lastIndexOf('user', at), others };
+  return { conversation, start: at, asked: askedIn(conversation.segments, at), others };
 }
 
 /** The index of the segment that `trigger` made or decided; -1 without one. */
 function startOf(segments: Segments, trigger: Trigger): number {
   const id = idOf(trigger);
-  const start = segments.findIndex((segment) =>
-    segment.data.kind === 'step' ? segment.data.decidedBy === id : segment.id === id,
-  );
-  // A summary may have taken the start of a long turn with it.
-  return start < 0 ? segments.findIndex(({ data }) => data.runId === trigger.runId) : start;
+  const { runId } = trigger;
+  const matching = [
+    ({ id: own, data }: Segments[number]) =>
+      data.kind === 'step' ? data.decidedBy === id : own === id,
+    // The run has read another decision since.
+    ({ data }: Segments[number]) => data.kind === 'step' && data.decidedIn === runId,
+    // A summary may have taken the start of a long turn with it.
+    ({ data }: Segments[number]) => data.runId === runId,
+  ].find((matches) => segments.some(matches));
+  return matching ? segments.findIndex(matching) : -1;
+}
+
+function askedIn(segments: Segments, start: number): number[] {
+  const kinds = segments.map(({ data }) => data.kind);
+  const first = Math.max(0, kinds.lastIndexOf('user', start));
+  let asked: number[] = [];
+  segments.slice(first).forEach(({ data }, offset) => {
+    if (data.kind === 'user') asked.push(first + offset);
+    else if (data.kind === 'step' && isAnswer(data) && kinds[first + offset + 1] === 'user') {
+      asked = [];
+    }
+  });
+  return asked;
 }
 
 /**
@@ -84,17 +104,22 @@ function startOf(segments: Segments, trigger: Trigger): number {
  */
 export function nextStep(turn: Turn | undefined, maxSteps: number): NextStep {
   if (!turn) return { kind: 'nothing' };
-  const own = turn.conversation.segments.slice(turn.start).map(({ data }) => data);
-  const newest = own[own.length - 1];
+  const all = turn.conversation.segments.slice(turn.start).map(({ data }) => data);
+  const newest = all[all.length - 1];
   if (newest?.kind === 'answer') return { kind: 'nothing' };
 
-  if (newest?.kind === 'step') {
-    const calls = newest.approvals.filter((call) => call.decision === undefined);
-    if (calls.length > 0) return { kind: 'ask', calls };
-    const pending = pendingCalls(newest);
+  const step = all.filter((entry): entry is ConversationStep => entry.kind === 'step').pop();
+  if (step) {
+    const open = step.approvals.filter((call) => call.decision === undefined);
+    // What the user wrote after that is there in place of a decision.
+    if (open.length > 0 && step === newest) return { kind: 'ask', calls: open };
+    const pending = open.length > 0 ? [] : pendingCalls(step);
     if (pending.length > 0) return { kind: 'run-calls', calls: pending };
+    if (step === newest && isAnswer(step)) return { kind: 'nothing' };
   }
 
+  /** What came of what the user wrote last. */
+  const own = all.slice(all.map(({ kind }) => kind).lastIndexOf('user') + 1);
   const steps = own.filter((entry): entry is ConversationStep => entry.kind === 'step');
   const invalid = steps.filter(isInvalidAnswer);
   if (invalid.length >= MAX_INVALID_ANSWERS) {
@@ -116,6 +141,10 @@ function pendingCalls({ message, results, approvals, stopped }: ConversationStep
     return decision?.approved ? [{ call, approved: { toolName, input } }] : [];
   });
 }
+
+/** Whether it was the answer, until the user wrote again. Nobody has asked for more then. */
+const isAnswer = ({ message, followUp, stopped }: ConversationStep): boolean =>
+  toolCallsOf(message).length === 0 && followUp === undefined && stopped !== 'length';
 
 /** Text where a typed answer was wanted, or a typed answer that had to be sent back. */
 function isInvalidAnswer({ message }: ConversationStep): boolean {

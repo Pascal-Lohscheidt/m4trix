@@ -1,5 +1,6 @@
 import type { ConversationEntry, ConversationState } from '../chat/conversation.js';
 import type { SegmentedFoldCompact } from '../context/fold-compaction.js';
+import type { OpenInbox } from '../inbox.js';
 import type { ModelAssistantMessage } from '../model/chat-model.js';
 import type { Principal } from '../principal.js';
 import type { AgentToolCollection } from '../tool.js';
@@ -15,12 +16,15 @@ export type Draft = {
   readonly message: Promise<ModelAssistantMessage>;
 };
 
+type LoopEvent = {
+  readonly name: string;
+  readonly meta: Trigger & { readonly contextId: string };
+};
+
 /** What the runtime gives an invocation of the loop: its side of `.logic()`. */
 export type LoopRun = {
-  readonly triggerEvent: {
-    readonly name: string;
-    readonly meta: Trigger & { readonly contextId: string };
-  };
+  readonly triggerEvent: LoopEvent;
+  readonly inbox: Pick<OpenInbox<LoopEvent>, 'peek' | 'take'>;
   readonly emit: (event: { readonly name: string; readonly payload: unknown }) => void;
   /** Reads the conversation, with what the run has added to it. */
   readonly conversation: (() => Promise<ConversationState>) & {

@@ -31,7 +31,9 @@ export async function fitToBudget(
   const trigger = run.triggerEvent.meta;
   const capped = withCappedOutputs(turn.conversation, budget);
   const messages = renderMessages(capped, config);
-  const room = roomFor(budget, fixed, messages, capped.segments[turn.asked]?.data);
+  const isAsked = (_: unknown, index: number): boolean => turn.asked.includes(index);
+  const asked = capped.segments.filter(isAsked).map(({ data }) => data);
+  const room = roomFor(budget, fixed, messages, asked);
   const shrunk = room && shrink(turn, budget, room);
   if (!shrunk) return { conversation: capped, isKept: true };
 

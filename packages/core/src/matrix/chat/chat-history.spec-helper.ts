@@ -27,11 +27,11 @@ export const inDetached = (runId: string, toolCallId: string, ...events: Unbound
     return { ...event, meta };
   });
 
-/** Runs one after the other, their events with the ids `e1`, `e2`, … */
+/** Runs one after the other, their events with the ids `e1`, `e2`, … where they have none. */
 export const historyOf = (...runs: StoredChatEvent[][]): StoredChatEvent[] =>
   runs
     .flat()
-    .map((event, index) => ({ ...event, meta: { ...event.meta, eventId: `e${index + 1}` } }));
+    .map((event, index) => ({ ...event, meta: { eventId: `e${index + 1}`, ...event.meta } }));
 
 /** The conversation these events make. */
 export const conversationOf = (events: ReadonlyArray<StoredChatEvent>): ConversationState =>
