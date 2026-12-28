@@ -11,7 +11,15 @@ import { inspectEventPlane } from './plane-internals.js';
 import { ConversationBusyError, NoListenerError, RunEndedError } from './run-errors.js';
 import type { StartRunOptions } from './run-options.js';
 import type { NetworkStartOptions, RunningNetwork } from './running-network.js';
-import { collect, createTalk, names, Said, Say, say } from './when-busy.spec-helper.js';
+import {
+  areTalksShared,
+  collect,
+  createTalk,
+  names,
+  Said,
+  Say,
+  say,
+} from './when-busy.spec-helper.js';
 
 const contextId = 'c';
 const steer = (options?: StartRunOptions): StartRunOptions => ({
@@ -31,7 +39,7 @@ afterEach(async () => {
 type Options = Parameters<typeof createTalk>[0] & { readonly start?: NetworkStartOptions };
 const open = async ({ start, ...options }: Options = {}) => {
   const talk = createTalk(options);
-  const app = await talk.network.start(start);
+  const app = await talk.startApp(start);
   apps.push(app);
   /** Starts a run in the conversation, and waits until the agent is at work in it. */
   const busyWith = async (text: string, runOptions?: StartRunOptions) => {
@@ -40,11 +48,7 @@ const open = async ({ start, ...options }: Options = {}) => {
     return run;
   };
   /** Waits until so many wait in the conversation. */
-  const inLine = (count: number) =>
-    vi.waitFor(() => {
-      const key = storeKeyOf({ contextId });
-      expect(talk.network.getRunPlaces().waitingIn(key)).toHaveLength(count);
-    });
+  const inLine = (count: number) => talk.inLine(contextId, count);
   /** The name and the text of all that is stored. */
   const log = () =>
     talk.stored.map(({ name, payload }) =>
@@ -331,57 +335,61 @@ describe("whenBusy: 'steer'", () => {
     expect(two.runId).toBe(one.runId);
   });
 
-  test('those that wait keep their order from one run to the next', async () => {
-    const { gate, reach, open: letGo } = createGates();
-    const got: string[] = [];
-    const helper = Agent.of('helper')
-      .listensTo([Note])
-      .logic(async ({ triggerEvent, signal }) => {
-        const { text } = triggerEvent.payload;
-        got.push(text);
-        const stopped = new Promise((resolve) => signal.addEventListener('abort', resolve));
-        if (text === '0') await Promise.race([stopped, gate('0')]);
+  // It holds up what one process does with those in its line.
+  test.skipIf(areTalksShared())(
+    'those that wait keep their order from one run to the next',
+    async () => {
+      const { gate, reach, open: letGo } = createGates();
+      const got: string[] = [];
+      const helper = Agent.of('helper')
+        .listensTo([Note])
+        .logic(async ({ triggerEvent, signal }) => {
+          const { text } = triggerEvent.payload;
+          got.push(text);
+          const stopped = new Promise((resolve) => signal.addEventListener('abort', resolve));
+          if (text === '0') await Promise.race([stopped, gate('0')]);
+        });
+      const talk = await open({ agents: [helper] });
+      // Who keeps the places takes its time to say that the first one has to wait again.
+      const places = talk.network.getRunPlaces();
+      const { claim } = places;
+      vi.spyOn(places, 'claim').mockImplementation((request) => {
+        const place = claim(request);
+        const { open: ask } = place;
+        const isFirst = textOf(request.event) === '1';
+        const askSlowly: typeof ask = async (...asked) => {
+          const answer = await ask(...asked);
+          if (isFirst) await gate('asked');
+          return answer;
+        };
+        // It has to ask: it does not know that a run goes on here.
+        return Object.assign(place, {
+          open: askSlowly,
+          ...(isFirst && { busyWith: () => undefined }),
+        });
       });
-    const talk = await open({ agents: [helper] });
-    // Who keeps the places takes its time to say that the first one has to wait again.
-    const places = talk.network.getRunPlaces();
-    const { claim } = places;
-    vi.spyOn(places, 'claim').mockImplementation((request) => {
-      const place = claim(request);
-      const { open: ask } = place;
-      const isFirst = textOf(request.event) === '1';
-      const askSlowly: typeof ask = async (...asked) => {
-        const answer = await ask(...asked);
-        if (isFirst) await gate('asked');
-        return answer;
-      };
-      // It has to ask: it does not know that a run goes on here.
-      return Object.assign(place, {
-        open: askSlowly,
-        ...(isFirst && { busyWith: () => undefined }),
+      const principal = { id: 'ann' };
+      const first = await talk.app.start(note('0'), { contextId, principal });
+      await reach('0');
+      const next = talk.app.start(say('next'), { contextId, principal });
+      const texts = ['1', '2', '3', '4'];
+      const steering = texts.map((text) => talk.app.start(note(text), steer({ principal })));
+      const key = storeKeyOf({ contextId, principalId: 'ann' });
+      await vi.waitFor(() => {
+        expect(talk.network.getRunPlaces().waitingIn(key)).toHaveLength(5);
       });
-    });
-    const principal = { id: 'ann' };
-    const first = await talk.app.start(note('0'), { contextId, principal });
-    await reach('0');
-    const next = talk.app.start(say('next'), { contextId, principal });
-    const texts = ['1', '2', '3', '4'];
-    const steering = texts.map((text) => talk.app.start(note(text), steer({ principal })));
-    const key = storeKeyOf({ contextId, principalId: 'ann' });
-    await vi.waitFor(() => {
-      expect(talk.network.getRunPlaces().waitingIn(key)).toHaveLength(5);
-    });
-    await first.cancel();
-    const { runId } = await next;
-    await reach('asked');
-    await vi.waitFor(() => expect(talk.heard).toEqual(['next']));
-    expect(got).toEqual(['0']);
-    letGo('asked');
-    expect((await Promise.all(steering)).map((run) => run.runId)).toEqual(texts.map(() => runId));
-    await vi.waitFor(() => expect(got).toEqual(['0', ...texts]));
-    talk.releaseAll();
-    await talk.expectNothingLeft();
-  });
+      await first.cancel();
+      const { runId } = await next;
+      await reach('asked');
+      await vi.waitFor(() => expect(talk.heard).toEqual(['next']));
+      expect(got).toEqual(['0']);
+      letGo('asked');
+      expect((await Promise.all(steering)).map((run) => run.runId)).toEqual(texts.map(() => runId));
+      await vi.waitFor(() => expect(got).toEqual(['0', ...texts]));
+      talk.releaseAll();
+      await talk.expectNothingLeft();
+    },
+  );
 
   test('up to 100 events wait in a conversation, one more is refused', async () => {
     const talk = await open();
@@ -934,15 +942,20 @@ describe('who follows the conversation', () => {
     await talk.expectNothingLeft();
     await talk.app.stop();
     const seen = await inTime;
-    expect(names(seen)).toEqual([
-      ...[queued, queued, 'said', 'say', queued, 'said', 'say', 'said', completed],
-    ]);
-    expect(names(seenLate).filter((name) => name !== queued)).toEqual([
-      ...['said', 'say', 'said', 'say', 'said', completed],
-    ]);
+    if (!areTalksShared()) {
+      expect(names(seen)).toEqual([
+        ...[queued, queued, 'said', 'say', queued, 'said', 'say', 'said', completed],
+      ]);
+    }
     for (const events of [seen, seenLate]) {
+      expect(names(events).filter((name) => name !== queued)).toEqual([
+        ...['said', 'say', 'said', 'say', 'said', completed],
+      ]);
       const words = events.filter(({ name }) => name === queued);
-      expect(words.map(({ meta }) => meta.runId)).toEqual(['second', 'third', 'third']);
+      // That the third one moves up may be over by the time that another process knows of it.
+      expect(words.map(({ meta }) => meta.runId).slice(0, areTalksShared() ? 2 : 3)).toEqual(
+        ['second', 'third', 'third'].slice(0, areTalksShared() ? 2 : 3),
+      );
       for (const word of words) {
         const at = events.findIndex(({ meta }) => meta.eventId === word.meta.causationId);
         expect(events[at]).toMatchObject({ name: 'say', meta: { runId: first.runId } });
@@ -1168,27 +1181,31 @@ describe('steering and what goes wrong', () => {
     expect(talk.log()).toEqual(['say 1', 'said 1', 'failed', 'note 2', 'completed']);
   });
 
-  test('to stop one while it is stored in a run is too late, and stops nothing', async () => {
-    const { gate, reach, open: letGo } = createGates();
-    const talk = await open({
-      beforeAppend: async ({ name, payload }) => {
-        if (name === 'say' && textOf({ payload }) === '2') await gate('stored');
-      },
-    });
-    const first = await talk.busyWith('1');
-    const steering = talk.app.start(say('2'), steer({ runId: 'second' }));
-    await talk.inLine(1);
-    talk.release('1');
-    await reach('stored');
-    const stopping = talk.app.cancel('second');
-    letGo('stored');
-    expect(await stopping).toBe(false);
-    expect((await steering).runId).toBe(first.runId);
-    talk.releaseAll();
-    expect(await first.outcome()).toMatchObject(settled);
-    expect(talk.heard).toEqual(['1', '2']);
-    await talk.expectNothingLeft();
-  });
+  // Between processes it is the store that says who was first: `steer-elsewhere` has both cases.
+  test.skipIf(areTalksShared())(
+    'to stop one while it is stored in a run is too late, and stops nothing',
+    async () => {
+      const { gate, reach, open: letGo } = createGates();
+      const talk = await open({
+        beforeAppend: async ({ name, payload }) => {
+          if (name === 'say' && textOf({ payload }) === '2') await gate('stored');
+        },
+      });
+      const first = await talk.busyWith('1');
+      const steering = talk.app.start(say('2'), steer({ runId: 'second' }));
+      await talk.inLine(1);
+      talk.release('1');
+      await reach('stored');
+      const stopping = talk.app.cancel('second');
+      letGo('stored');
+      expect(await stopping).toBe(false);
+      expect((await steering).runId).toBe(first.runId);
+      talk.releaseAll();
+      expect(await first.outcome()).toMatchObject(settled);
+      expect(talk.heard).toEqual(['1', '2']);
+      await talk.expectNothingLeft();
+    },
+  );
 
   test('to stop its run while it is stored there loses nothing', async () => {
     const { gate, reach, open: letGo } = createGates();
@@ -1213,28 +1230,32 @@ describe('steering and what goes wrong', () => {
     await talk.expectNothingLeft();
   });
 
-  test('a failure of the run is not logged when only who steered asks how it ends', async () => {
-    const { gate, reach, open: letGo } = createGates();
-    const failing = Agent.of('failing')
-      .listensTo([Say])
-      .logic(async ({ triggerEvent }) => {
-        if (triggerEvent.payload.text === '1') return gate('a');
-        throw new Error('no');
-      });
-    const talk = await open(only(failing));
-    const error = vi.fn();
-    vi.spyOn(talk.network.getLogger(), 'error').mockImplementation(error);
-    const first = talk.app.start(say('1'), { contextId });
-    await reach('a');
-    const steering = talk.app.start(say('2'), steer());
-    steering.then((run) => run.outcome());
-    await talk.inLine(1);
-    letGo('a');
-    expect(await (await steering).outcome()).toMatchObject({ status: 'failed' });
-    await first;
-    await talk.expectNothingLeft();
-    expect(error).not.toHaveBeenCalled();
-  });
+  // The process of a run does not know who asks for its outcome in another one.
+  test.skipIf(areTalksShared())(
+    'a failure of the run is not logged when only who steered asks how it ends',
+    async () => {
+      const { gate, reach, open: letGo } = createGates();
+      const failing = Agent.of('failing')
+        .listensTo([Say])
+        .logic(async ({ triggerEvent }) => {
+          if (triggerEvent.payload.text === '1') return gate('a');
+          throw new Error('no');
+        });
+      const talk = await open(only(failing));
+      const error = vi.fn();
+      vi.spyOn(talk.network.getLogger(), 'error').mockImplementation(error);
+      const first = talk.app.start(say('1'), { contextId });
+      await reach('a');
+      const steering = talk.app.start(say('2'), steer());
+      steering.then((run) => run.outcome());
+      await talk.inLine(1);
+      letGo('a');
+      expect(await (await steering).outcome()).toMatchObject({ status: 'failed' });
+      await first;
+      await talk.expectNothingLeft();
+      expect(error).not.toHaveBeenCalled();
+    },
+  );
 
   test('nothing is left of it on the plane', async () => {
     const talk = await open();

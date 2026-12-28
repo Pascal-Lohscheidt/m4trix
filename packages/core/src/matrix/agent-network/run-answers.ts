@@ -97,6 +97,38 @@ export async function answerOf<TUntil extends AwaitedEvents>(
   return awaitedResult(until, answered) as AwaitedResult<TUntil>;
 }
 
+/**
+ * Says that somebody waits for the answer to the event of `steerer`: the first event `names` after it
+ * in the run that takes it, which `onAnswer` gets. Nobody waits any more once that returns `true`, or
+ * when what this returns is called.
+ */
+export function listenForAnswer(
+  steerer: Steerer,
+  names: ReadonlySet<string>,
+  onAnswer: (answer: Envelope) => boolean,
+): () => void {
+  const startId = steerer.event.meta.eventId as string;
+  let stop = (): void => {};
+  steerer.answeredBy = names;
+  steerer.onMove(({ run }) => {
+    const stopWaiting = run.awaitAnswer(steerer);
+    let isOn = false;
+    const stopListening = run.listen((envelope) => {
+      const isAnswer = isOn && names.has(envelope.name) && !isLastWord(envelope);
+      if (isAnswer && onAnswer(envelope)) stop();
+      isOn ||= envelope.meta.eventId === startId;
+    });
+    stop = () => {
+      stopListening();
+      stopWaiting();
+    };
+    return (isStored) => {
+      if (!isStored) stop();
+    };
+  });
+  return () => stop();
+}
+
 /** What the run that takes the event answers, or how it ends without. `undefined`: none takes it. */
 async function awaitAnswerOfTaker(
   steerer: Steerer,
@@ -107,26 +139,14 @@ async function awaitAnswerOfTaker(
   const isAnswered = Deferred.makeUnsafe<void>();
   const startId = steerer.event.meta.eventId as string;
   let answered: Envelope | undefined;
-  let stop = (): void => {};
-  steerer.answeredBy = names;
-  steerer.onMove(({ plane, run }) => {
+  steerer.onMove(({ plane }) => {
     internalsOf(plane).expectEvents(until);
-    const stopWaiting = run.awaitAnswer(steerer);
-    let isOn = false;
-    const stopListening = run.listen((envelope) => {
-      if (isOn && names.has(envelope.name) && !isLastWord(envelope)) {
-        answered ??= envelope;
-        Deferred.doneUnsafe(isAnswered, Exit.void);
-      }
-      isOn ||= envelope.meta.eventId === startId;
-    });
-    return (isStored) => {
-      stop = () => {
-        stopListening();
-        stopWaiting();
-      };
-      if (!isStored) stop();
-    };
+    return () => {};
+  });
+  const stop = listenForAnswer(steerer, names, (envelope) => {
+    answered ??= envelope;
+    Deferred.doneUnsafe(isAnswered, Exit.void);
+    return false;
   });
   const taker = await Effect.runPromise(steerer.taken);
   if (!taker) return undefined;
@@ -165,7 +185,8 @@ async function awaitRecordedAnswer(
     accepts: isAnswer,
     fromStore: readerOf(plane, until),
   });
-  signal?.addEventListener('abort', stop, { once: true });
+  if (signal?.aborted) stop();
+  else signal?.addEventListener('abort', stop, { once: true });
   try {
     for await (const answered of log.read(isAnswer)) return { runId, answered };
     signal?.throwIfAborted();

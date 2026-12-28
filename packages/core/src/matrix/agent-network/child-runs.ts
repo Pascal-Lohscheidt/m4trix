@@ -54,6 +54,8 @@ export type BegunRun = {
   readonly trace: Pick<NetworkRunStart, 'parent' | 'detachedFrom'>;
   /** Of a detached one. */
   readonly origin?: DetachedOrigin;
+  /** For the report of a detached one: where that was begun. */
+  readonly reportTo?: DetachedOrigin;
   /**
    * Of a detached one that began here: whether the run it was begun in has said that there is such a
    * run. When another process has that by now, it does so when its agent has come to that again.

@@ -10,7 +10,7 @@ import { type AnsweringRun, findStoredAnswer, findTaker } from './run-answers.js
 import { DuplicateRunError, type EarlierRun, RunIdInUseError } from './run-errors.js';
 import { createHandleReader, createRunHandle, handledRun, stopElsewhere } from './run-handle.js';
 import { type Recording, type RecordOptions, recordElsewhere, recordRun } from './run-log.js';
-import type { RunningRun } from './run-registry.js';
+import { hasBegunHere, type RunningRun } from './run-registry.js';
 import type { CheckedRun, ClaimedRun, RunStarter } from './run-starter.js';
 
 /** The run of a start with the same `idempotencyKey` that came before, as the later one gets it. */
@@ -50,7 +50,9 @@ export function joinRun(
 ): FirstRun {
   const meta = { runId, contextId };
   const owned = { ...meta, ...(principal && { principalId: principal.id }) };
-  const isIt = sameId && (isTaker || inspectRun(sameId.plane, runId)?.startId === startId);
+  const isIt =
+    sameId &&
+    (isTaker ? hasBegunHere(sameId) : inspectRun(sameId.plane, runId)?.startId === startId);
   const running = isIt ? sameId : undefined;
   // What an event of the run is, its own plane knows best.
   const home = running?.plane ?? plane;

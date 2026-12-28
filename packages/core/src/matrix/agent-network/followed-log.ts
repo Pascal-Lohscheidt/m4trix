@@ -102,8 +102,10 @@ type HeardRun = {
   readonly writing: () => string | undefined;
   /** The event the store had before it was told: when it is, it is not a new one. */
   early: string | undefined;
-  /** It was told that the run waits for its conversation. */
-  isWaiting: boolean;
+  /** It was told that the run waits for its conversation, with this event. */
+  waitsWith: string | undefined;
+  /** That event was given: another process may know that before this one does. */
+  isTaken: boolean;
 };
 
 export function followLog(input: {
@@ -164,10 +166,18 @@ export function followLog(input: {
 
   const hear: FollowedLog['hear'] = (running) => {
     const { plane, run, meta } = running;
-    const known: HeardRun = { writing: run.writing, early: undefined, isWaiting: false };
+    const known: HeardRun = {
+      writing: run.writing,
+      early: undefined,
+      waitsWith: undefined,
+      isTaken: false,
+    };
     heard.set(meta.runId, known);
     const hold = (envelope: Envelope, channels?: readonly ChannelName[]): void => {
-      if (envelope.name === RunLifecycleEvent.queued) known.isWaiting = true;
+      if (envelope.name === RunLifecycleEvent.queued) {
+        if (known.isTaken) return;
+        known.waitsWith = envelope.meta.causationId;
+      }
       const number = tick();
       const isTransient = isTransientEvent(plane, envelope.name);
       waiting.push({ envelope, channels, plane, isTransient, number });
@@ -180,7 +190,7 @@ export function followLog(input: {
     const stopListening = run.listen((envelope, channels) => {
       if (envelope === queuedAs) return;
       // The end of a run that nobody in the conversation has heard of.
-      if (run.neverBegan() && !known.isWaiting) return;
+      if (run.neverBegan() && known.waitsWith === undefined) return;
       onTold(envelope);
       const { eventId } = envelope.meta;
       if (eventId !== undefined && eventId === known.early) {
@@ -245,15 +255,18 @@ export function followLog(input: {
     const run = heard.get(runId);
     const isEarly = place < 0 && isBeingWritten(runId, eventId);
     const end = isEarly ? waiting.length : place;
-    /** Of its own run, or that it waits: another run may have taken it since. */
-    const isAboutIt = ({ envelope }: ToldEvent): boolean =>
-      envelope.meta.runId === runId ||
-      (envelope.name === RunLifecycleEvent.queued && envelope.meta.causationId === eventId);
-    const before = waiting.findIndex((told, at) => at < end && told.isTransient && isAboutIt(told));
+    /** That it waits, which nobody has to know after this, however late it was told. */
+    const saysItWaits = ({ envelope: { name, meta } }: ToldEvent): boolean =>
+      name === RunLifecycleEvent.queued && meta.causationId === eventId;
+    const before = waiting.findIndex(
+      (told, at) =>
+        saysItWaits(told) || (at < end && told.isTransient && told.envelope.meta.runId === runId),
+    );
     if (before >= 0) return giveTold(before);
     index++;
     last = eventId;
     if (isEarly && run) run.early = eventId;
+    for (const other of heard.values()) other.isTaken ||= other.waitsWith === eventId;
     if (given.delete(eventId)) return undefined;
     const [told] = place < 0 ? [] : letGo(place);
     const number = told?.number ?? (isEarly ? tick() : 0);

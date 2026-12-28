@@ -3,12 +3,12 @@ import type { RunMeta } from './envelope.js';
 import type { OwedReports } from './owed-reports.js';
 import type { Ownership } from './ownership.js';
 import {
+  isOfRun,
   type OwedReport,
   type RunData,
   type RunResult,
   reportIn,
   resultOf,
-  takerIdOf,
 } from './run-data.js';
 import {
   abandonedOutcome,
@@ -18,7 +18,7 @@ import {
 } from './run-lifecycle.js';
 import { type CancelRequest, requestOf } from './run-messages.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
-import type { RunRecord } from './stores/run-ledger.js';
+import type { CloseRun, RunMessage, RunRecord } from './stores/run-ledger.js';
 
 /** The event that ends a run in the name of the process that had it. `channels`: all of the network. */
 export function endOfRun(
@@ -55,9 +55,22 @@ export type FoundBy = {
   readonly stayFor: (work: Promise<unknown>) => void;
   /** Tells the end of a detached run where that was begun: the process that had to is gone. */
   readonly tellEnd: (owed: OwedReport) => void;
+  /** Gets what was sent to a run that was taken over and is closed now, and nobody has dealt with. */
+  readonly onLeft: (messages: readonly RunMessage[]) => void;
   /** Called for each run that was ended here, once the ledger has its end. */
   readonly onEnded?: (run: RunRecord, outcome: RunOutcome) => void;
 };
+
+/** Closes a run that was taken over from another process. */
+export async function closeFor(
+  foundBy: FoundBy | undefined,
+  ownership: Ownership,
+  run: RunRecord,
+  end?: CloseRun,
+): Promise<void> {
+  const left = await ownership.close(run, end);
+  if (left.length > 0) foundBy?.onLeft(left);
+}
 
 /**
  * Carries on runs that nobody works on, as many as it finds. Resolves with `false` when there were
@@ -161,9 +174,8 @@ export function createAbandonedRuns(options: {
         foundBy?.tellEnd(owed);
         continue;
       }
-      // There was no run when another one has its event.
-      if (takerIdOf(record.data) !== undefined) {
-        await ownership.settle(record, () => ownership.close(record));
+      if (!isOfRun(record)) {
+        await ownership.settle(record, () => closeFor(foundBy, ownership, record));
         continue;
       }
       const { runId, key } = record;
@@ -183,7 +195,7 @@ export function createAbandonedRuns(options: {
       const settling = ownership.settle(record, async () => {
         // Both reject for one that has ended since it was found: a store may take its time to answer.
         if (isToldOf) await reports.owe(ownership, { ...record, data }, result);
-        await ownership.close(record, end);
+        await closeFor(foundBy, ownership, record, end);
         if (!isInAnother && !cancel) {
           logger.warn(
             `[m4trix] ended run ${runId} as failed (abandoned): ` +

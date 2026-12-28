@@ -1,7 +1,7 @@
 import { type LogPosition, readRun } from './conversation-reads.js';
 import type { RunMeta } from './envelope.js';
 import { type ChildStartedPayload, isRunEndEnvelope, RunLifecycleEvent } from './run-lifecycle.js';
-import type { Conversation, RunRegistry } from './run-registry.js';
+import { type Conversation, hasBegunHere, type RunRegistry } from './run-registry.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
 
 /** A child run that goes on in another process. */
@@ -51,7 +51,8 @@ export async function withChildren(
   const found = await position;
   const { runId, eventId } = found.after ?? {};
   // Of those that go on here, the registry knows.
-  if (runId === undefined || registry.find(runId, principalId)) return found;
+  const running = runId === undefined ? undefined : registry.find(runId, principalId);
+  if (runId === undefined || (running && hasBegunHere(running))) return found;
   const children: ChildElsewhere[] = [];
   const add = async (parentRunId: string, events: readonly StoredEvent[]): Promise<void> => {
     for (const { runId, contextId, detached } of goingOnIn(events)) {

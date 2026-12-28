@@ -11,23 +11,25 @@ import {
   registerSSEStream,
   type SseProxyConsumerOptions,
 } from './proxy-consumer.js';
-import { cleanUp, worlds } from './worlds.spec-helper.js';
+import { cleanUp, worlds, worldsAndProcesses } from './worlds.spec-helper.js';
 
 /**
- * One run at a time in a conversation, over HTTP: for an app, whose requests share a plane, and for
- * `network.expose`, where every request has one of its own.
+ * One run at a time in a conversation, over HTTP: for an app, whose requests share a plane, for
+ * `network.expose`, where every request has one of its own, and for two processes with one store.
  */
 
 afterEach(cleanUp);
 
 const whole = ['say', 'said', 'm4trix:run.completed'];
 
-describe.each(worlds)('%s: a request for a conversation that is busy', (_name, open) => {
+describe.each(
+  worldsAndProcesses,
+)('%s: a request for a conversation that is busy', (_name, open, own) => {
   const withFirst = async (
     options: SseProxyConsumerOptions = {},
     talkOptions?: Parameters<typeof createTalk>[0],
   ) => {
-    const talk = createTalk(talkOptions);
+    const talk = createTalk({ ...own, ...talkOptions });
     const world = await open(talk, options);
     const first = world.send('1', { runId: 'r1' });
     await vi.waitFor(() => expect(talk.heard).toEqual(['1']));
@@ -63,7 +65,7 @@ describe.each(worlds)('%s: a request for a conversation that is busy', (_name, o
     const pages: Page[] = [];
     for (let i = 2; i <= 10; i++) {
       pages.push(talk.send(`${i}`, { runId: `r${i}` }));
-      await vi.waitFor(() => expect(talk.network.getRunRegistry().has(`r${i}`)).toBe(true));
+      await vi.waitFor(() => expect(talk.has(`r${i}`)).toBe(true));
     }
     await vi.waitFor(() => expect(pages.at(-1)?.positions()).toEqual([9]));
     talk.releaseAll();
@@ -79,7 +81,7 @@ describe.each(worlds)('%s: a request for a conversation that is busy', (_name, o
     const refused = talk.send('2', { runId: 'r2' });
     expect(await refused.done).toEqual({ error: 'conversation_busy', runId: 'r1' });
     expect(refused.status()).toBe(409);
-    expect(talk.network.getRunRegistry().has('r2')).toBe(false);
+    expect(talk.has('r2')).toBe(false);
     // Another user has another conversation under that id.
     const other = talk.send('other', { user: 'alice' });
     await vi.waitFor(() => expect(talk.heard).toContain('other'));
@@ -152,7 +154,7 @@ describe.each(worlds)('%s: a request for a conversation that is busy', (_name, o
     await talk.expectNothingLeft();
   });
 
-  describe('when its client has left', () => {
+  describe.skipIf(own.isShared)('when its client has left', () => {
     /** The two requests, without anybody who reads them for longer than the `reconnectWindow`. */
     const withNobody = async (reconnectWindow: number) => {
       const talk = await withFirst({ reconnectWindow });
@@ -291,7 +293,7 @@ describe.each(worlds)('%s: a request for a conversation that is busy', (_name, o
   });
 
   test('a second run of one request goes on next to the first, whatever whenBusy says', async () => {
-    const talk = createTalk({ setup: { whenBusy: 'reject' } });
+    const talk = createTalk({ ...own, setup: { whenBusy: 'reject' } });
     const world = await open(talk, {
       triggerEvents: undefined,
       onRequest: ({ emitStartEvent }) => {
@@ -349,7 +351,7 @@ describe.each(worlds)('%s: a request for a conversation that is busy', (_name, o
     });
     const page = talk.send('both');
     expect(await page.done).toEqual({ error: 'conversation_busy', runId: 'r1' });
-    await vi.waitFor(() => expect(talk.network.getRunRegistry().has('free')).toBe(false));
+    await vi.waitFor(() => expect(talk.has('free')).toBe(false));
     expect(talk.heard).not.toContain('3');
   });
 });
@@ -393,7 +395,7 @@ describe('app.expose', () => {
     const position = second.lastEventId();
     second.leave();
     await world.app?.cancel('r2');
-    await vi.waitFor(() => expect(talk.network.getRunRegistry().has('r2')).toBe(false));
+    await vi.waitFor(() => expect(talk.has('r2')).toBe(false));
     const back = world.comeBack(position);
     await back.done;
     expect(back.events()).toEqual([

@@ -1,5 +1,10 @@
 import type { RunMeta } from './envelope.js';
-import type { FailedOutcome, RunCompletedPayload, RunOutcome } from './run-lifecycle.js';
+import type {
+  FailedOutcome,
+  RunCancelledPayload,
+  RunCompletedPayload,
+  RunOutcome,
+} from './run-lifecycle.js';
 
 /** The network was stopped (`app.stop()`): it starts no new runs. */
 export class NetworkStoppedError extends Error {
@@ -35,20 +40,27 @@ export class RunIdInUseError extends Error {
   }
 }
 
-/** @internal The run of an earlier start with the same key. */
+/** @internal The run of an earlier start with the same key, or of the same one in another process. */
 export type EarlierRun = RunMeta & {
   /** The `eventId` of the event of that start. */
   readonly startId: string;
   /** The run did not begin with the event: it went on already, and has taken it (see `Steerer`). */
   readonly isTaker?: boolean;
+  /** There is no such run: it was cancelled for this reason while it waited in several processes. */
+  readonly withdrawn?: RunCancelledPayload['reason'] | undefined;
 };
 
-/** @internal The run was not begun, as there is one with its `idempotencyKey`. No caller sees this. */
+/**
+ * @internal The run was not begun, as there is one with its `idempotencyKey`, or another process has
+ * begun with its event. No caller sees this.
+ */
 export class DuplicateRunError extends Error {
   readonly _tag = 'DuplicateRunError' as const;
 
   constructor(readonly earlier: EarlierRun) {
-    super(`The run ${JSON.stringify(earlier.runId)} was started with the same idempotencyKey`);
+    super(
+      `The run ${JSON.stringify(earlier.runId)} was begun by the same start, or an earlier one`,
+    );
     this.name = 'DuplicateRunError';
   }
 }

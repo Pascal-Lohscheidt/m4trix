@@ -40,6 +40,7 @@ import {
   recordElsewhere,
   recordRun,
 } from '../agent-network/run-log.js';
+import { hasBegunHere } from '../agent-network/run-registry.js';
 import {
   type ClaimedRun,
   pickTimeouts,
@@ -762,7 +763,7 @@ export function createInteractiveStream<
   /** Throws why the run ended, if that was before the event it begins with was stored. */
   const assertBegun = async ({ meta, event, run }: ClaimedRun): Promise<void> => {
     const outcome = run.outcome();
-    if (!outcome || run.steerer?.isTaken()) return;
+    if (!outcome || run.steerer?.isTaken() || run.elsewhere()) return;
     // The app may have stopped while the store was still at it.
     await Effect.runPromise(run.awaitConcluded);
     const { principalId } = event.meta;
@@ -881,7 +882,7 @@ export function createInteractiveStream<
       const found = registry.find(runId, principalId);
       // One that has not begun has no position but its start: else it is another start with the id of
       // a run elsewhere, which is about to be told so.
-      const isBegun = !found?.place || found.place.hasBegun() === true;
+      const isBegun = !found || hasBegunHere(found);
       const isIt =
         found?.meta.contextId === contextId &&
         (isBegun || inspectRun(found.plane, runId)?.startId === target.eventId);

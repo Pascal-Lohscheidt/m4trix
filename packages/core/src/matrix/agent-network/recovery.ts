@@ -5,7 +5,7 @@ import type { NetworkLogger } from '../logger.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import { noopRunTraceScope } from '../tracing/network-tracer.js';
 import { mergeUsage, type RunUsage } from '../usage.js';
-import { AT_ONCE, endOfRun } from './abandoned-runs.js';
+import { AT_ONCE, closeFor, endOfRun } from './abandoned-runs.js';
 import type { AgentNetwork } from './agent-network.js';
 import { isQuestion } from './agent-network-event.js';
 import { ConfiguredChannel } from './channel.js';
@@ -37,12 +37,12 @@ import { beatOf, type Ownership } from './ownership.js';
 import { internalsOf } from './plane-internals.js';
 import { type Replay, replayRun } from './replay.js';
 import {
+  isOfRun,
   outcomeOf,
   type RunData,
   type RunResult,
   reportIn,
   resultOf,
-  takerIdOf,
 } from './run-data.js';
 import { createHandleReader } from './run-handle.js';
 import {
@@ -291,7 +291,7 @@ export function createRecovery(own: {
       const { contextId } = record.key;
       const event = endOfRun({ ...record, contextId, principalId }, outcome, channelNames());
       void ownership.settle(record, () =>
-        ownership.close(record, { event, result: resultOf(event) }),
+        closeFor(internals.foundBy, ownership, record, { event, result: resultOf(event) }),
       );
     }
   };
@@ -313,7 +313,9 @@ export function createRecovery(own: {
       const parent = parentRunId === undefined ? undefined : taken.get(parentRunId);
       const itsEnd = work.log.map(resultOf).find((result) => result !== undefined);
       if (itsEnd) {
-        void ownership.settle(record, () => ownership.close(record, { result: itsEnd }));
+        void ownership.settle(record, () =>
+          closeFor(internals.foundBy, ownership, record, { result: itsEnd }),
+        );
         continue;
       }
       if (parentRunId !== undefined) {
@@ -605,8 +607,8 @@ export function createRecovery(own: {
       if (owed) {
         reports.takeOver(ownership, record, owed);
         starter.tellEnd(owed);
-      } else if (takerIdOf(record.data) !== undefined) {
-        void ownership.settle(record, () => ownership.close(record));
+      } else if (!isOfRun(record)) {
+        void ownership.settle(record, () => closeFor(internals.foundBy, ownership, record));
       } else runs.push(record);
     }
     // Their end was stored, or is about to be told, before the process was gone.

@@ -7,7 +7,7 @@ import { type FollowedEvent, type FollowedLog, followLog, nothingHeld } from './
 import { runStreams } from './plane-internals.js';
 import type { ReadersElsewhere } from './readers-elsewhere.js';
 import { type ChildStartedPayload, isRunEndEnvelope, RunLifecycleEvent } from './run-lifecycle.js';
-import type { Conversation, RunRegistry } from './run-registry.js';
+import { type Conversation, hasBegunHere, type RunRegistry } from './run-registry.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
 
 /** What following a conversation needs to know. */
@@ -331,7 +331,8 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
 
   /** Has the process of the run know that somebody reads it. */
   const readIt = (runId: string): void => {
-    if (!readers || readThere.has(runId) || registry.find(runId, principalId)) return;
+    const running = registry.find(runId, principalId);
+    if (!readers || readThere.has(runId) || (running && hasBegunHere(running))) return;
     readThere.set(runId, readers.open({ ...conversation, runId }));
   };
   const readNoMore = (runId: string): void => {

@@ -391,7 +391,7 @@ describe('what the store has of a message that steered', () => {
       payload: { error: { kind: 'store-error' } },
     });
     const handle = await soon(steering);
-    expect(handle).toMatchObject({ runId: run.runId, duplicate: true });
+    expect(handle).toMatchObject({ runId: run.runId, duplicate: false });
     expect((await soon(handle.outcome())).status).toBe('failed');
     expect(heard).toEqual(['1']);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -426,7 +426,7 @@ describe('what the store has of a message that steered', () => {
     release('3');
     const handle = await soon(steering);
     expect((await soon(handle.outcome())).status).toBe('failed');
-    expect(handle).toMatchObject({ runId: run.runId, duplicate: true });
+    expect(handle).toMatchObject({ runId: run.runId, duplicate: false });
     expect(heard).toEqual(['1', '3']);
     expect(await logOf(shared)).toEqual([
       ...['say 1', 'said 1', 'say 2', 'say 3', 'run.failed'],

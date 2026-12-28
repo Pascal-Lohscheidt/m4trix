@@ -13,8 +13,9 @@ import type { RunRecord } from './stores/run-ledger.js';
 import { createTalk, names, Said, Say, say, type TalkOptions } from './when-busy.spec-helper.js';
 
 /**
- * Messages that steer (`whenBusy: 'steer'`) when several processes have one store: one goes into a run
- * of its own process only. For any other run it waits, as with `queue`.
+ * Messages that steer (`whenBusy: 'steer'`) when several processes have one store, and what is in the
+ * way of one is over, or is lost. `steer-elsewhere.integration.spec.ts` has those that go into a run
+ * of another process.
  */
 
 useFakeProcesses();
@@ -43,12 +44,12 @@ const logOf = async ({ store }: Shared): Promise<string[]> => {
 };
 
 describe('a message that steers, while a run of another process goes on', () => {
-  it('waits for that, and begins a run when it is its turn', async () => {
+  it('begins a run when that is over before anybody there knows of it', async () => {
     const shared = sharedStore();
     const [one, other] = [await startTalk(shared), await startTalk(shared)];
     await one.app.start(say('1'), { contextId });
     const started = other.app.start(say('2'), steer);
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(other.network.getRunPlaces().waitingIn(key)).toHaveLength(1));
     expect(await logOf(shared)).toEqual(['0 say 1']);
 
     one.release('1');

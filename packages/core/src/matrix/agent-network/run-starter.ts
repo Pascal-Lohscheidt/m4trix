@@ -29,6 +29,7 @@ import {
   internalsOf,
   type ResumedRun,
   type RunBeginner,
+  type RunSettings,
   type TrackedRun,
 } from './plane-internals.js';
 import { type AwaitedEvents, awaitedNames } from './replies.js';
@@ -122,6 +123,8 @@ export type CheckedRun = {
   readonly together?: readonly string[] | undefined;
   /** What the ledger is to know of its `idempotencyKey` (see `ledgerKeyOf`). */
   readonly idempotencyKey?: string | undefined;
+  /** See `RunClaim`. */
+  readonly copy?: RunSettings['copy'];
   /** What cancels it, and with which reason. */
   readonly stops: ReadonlyArray<readonly [AbortSignal, 'client-abort' | 'parent-ended']>;
   readonly tracer: NetworkTracer;
@@ -445,6 +448,7 @@ export const createRunStarter = (own: {
         begun,
         until: names,
         resumed,
+        copy: checked.copy,
       });
       let answer: Envelope | undefined;
       const isAnswer = ({ name, meta }: Envelope): boolean =>
@@ -743,6 +747,7 @@ export const createRunStarter = (own: {
             limits: settings.limits ?? {},
             timeouts: { ...own.timeouts, ...settings.timeouts },
             until: undefined,
+            untilNames: settings.until,
             policy: settings.isAlone
               ? 'queue'
               : policyFor(settings.whenBusy ?? network.getWhenBusy(), event, 'publish'),
@@ -750,6 +755,7 @@ export const createRunStarter = (own: {
             isIdGiven: !settings.isIdMade,
             byRequest: false,
             idempotencyKey: settings.idempotencyKey,
+            copy: settings.copy,
             stops: [],
             tracer: settings.tracer ?? own.tracer,
             isUnattended: true,
@@ -757,7 +763,8 @@ export const createRunStarter = (own: {
           const { run, carryOut, delivered } = claim(checked, settings.begun);
           fork(carryOut);
           return Effect.matchEffect(run.accepted, {
-            onSuccess: () => Effect.map(Effect.orDie(delivered), (it) => it || run.isDuplicate()),
+            onSuccess: () =>
+              Effect.map(Effect.orDie(delivered), (it) => it || run.elsewhere() !== undefined),
             onFailure: (refusal) => refuse(event, refusal),
           });
         } catch (error) {

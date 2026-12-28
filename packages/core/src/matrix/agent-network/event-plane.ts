@@ -124,6 +124,7 @@ import {
 import { createRunStarter, type PrincipalOf, type RunStarter } from './run-starter.js';
 import { createRunStreams } from './run-streams.js';
 import { superviseRun } from './run-supervisor.js';
+import { createSentStarts, startRequestOf } from './sent-starts.js';
 import { createSkipReporter } from './skipped-events.js';
 import { createPlaneSteering, createSteerer, offerIn, type Steerer } from './steering.js';
 import { STORE_RETRY_BASE, STORE_WRITE_ATTEMPTS } from './store-attempts.js';
@@ -1025,7 +1026,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       if (error instanceof ConversationDeletedError) {
         return endRun({ runId, contextId }, cancelled('deleted'));
       }
-      if (error instanceof DuplicateRunError) return becomeEarlier(runId, run, error.earlier);
+      if (error instanceof DuplicateRunError) {
+        return becomeEarlier(runId, run, start, error.earlier);
+      }
       // Who has the run that it was begun in by now begins it there.
       if (run.begunAs?.isOfLost?.()) return becomeNobodys({ runId, contextId }, run);
       const cause =
@@ -1040,17 +1043,28 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
 
     /**
      * The run waited, which was told, and is the one of another process now. Who reads the conversation
-     * is told that it is over, but not when both have the same id: that one goes on.
+     * is told that it is over, but not when that one has its id, or its event: that goes on.
      */
     const becomeEarlier = (
       runId: string,
       run: RunRecord,
+      start: RunStart,
       earlier: EarlierRun,
     ): Effect.Effect<unknown> =>
       Effect.suspend(() => {
         if (run.outcome) return Effect.void;
         const meta = { runId, contextId: earlier.contextId };
+        if (earlier.withdrawn) return endRun(meta, cancelled(earlier.withdrawn));
         run.earlier = earlier;
+        if (earlier.isTaker && earlier.startId === start.id) {
+          const taker = { runId: earlier.runId, contextId: earlier.contextId };
+          run.steerer?.close();
+          drop(run, start);
+          network
+            .getRunRegistry()
+            .steered(runId, { meta: taker, principalId: run.owner?.principalId });
+          return Effect.void;
+        }
         return earlier.runId === runId
           ? becomeNobodys(meta, run)
           : endRun(meta, cancelled('requested'));
@@ -1469,6 +1483,12 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             startEnding(meta, run, requested, { ifQuiet }),
           );
         }
+        if (run.start && run.place?.mayBeTaken()) {
+          return Effect.andThen(
+            endShared(meta, run, run.start, run.place, requested),
+            startEnding(meta, run, requested, { ifQuiet }),
+          );
+        }
         run.steerer?.close();
         // The run-end event reports the usage spent until now.
         const outcome = withRunUsage(requested, run.usage && snapshotUsage(run.usage));
@@ -1546,6 +1566,31 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         });
       }).pipe(Effect.uninterruptible);
 
+    /**
+     * To be called before a run ends that waits for its turn, and whose event another process has as
+     * well. That one is kept from beginning it, unless it is only here that nothing becomes of it: then
+     * it is the run of that process.
+     */
+    const endShared = (
+      { runId, contextId }: RunMeta,
+      run: RunRecord,
+      start: RunStart,
+      place: RunPlace,
+      requested: RunOutcome,
+    ): Effect.Effect<unknown> => {
+      const itself = { runId, contextId, startId: start.id };
+      const isCancelled =
+        requested.status === 'cancelled' && requested.payload.reason !== 'shutdown';
+      return !isCancelled && (place.isCopy || place.isReport)
+        ? becomeEarlier(runId, run, start, itself)
+        : Effect.flatMap(
+            Effect.promise(() =>
+              place.withdraw(isCancelled ? requested.payload.reason : 'shutdown'),
+            ),
+            (faster) => (faster ? becomeEarlier(runId, run, start, faster) : Effect.void),
+          );
+    };
+
     /** Ends the run, and waits until its run-end event is published. `false`: it does not end by this. */
     const endAndWait = (...args: Parameters<typeof startEnding>): Effect.Effect<boolean> =>
       Effect.flatMap(startEnding(...args), (ending) =>
@@ -1565,10 +1610,23 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         const isLeft = internals.reports.leave(run.runId);
         if (data.origin && !isLeft) warnOfUntold(logger, run, outcomeOf(result), data.origin);
       },
+      onLeft: (messages) => sentStarts.beginLeft(messages),
     };
+    const sentStarts = createSentStarts({
+      network,
+      store,
+      registry: network.getRunRegistry(),
+      internals: () => internals,
+      beginRun: () => starter?.begin,
+      stayFor: (work) => starter?.stayFor(work),
+      publish: (targets, accepted) =>
+        publishToChannelsWith(targets, accepted, { waitForRoom: true }),
+      logger,
+    });
     const receiver = createRunReceiver({
       network,
       places: () => network.getRunPlaces(store),
+      starts: sentStarts,
       beatMs: beatOf(network.getLeaseMillis()),
       logger,
     });
@@ -1590,7 +1648,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             takenId: run.earlier?.isTaker ? run.earlier.startId : undefined,
           });
         },
-        isDuplicate: () => run.earlier !== undefined,
+        isDuplicate: () => run.earlier !== undefined && run.earlier.startId !== run.start?.id,
         accepted: run.start ? Deferred.await(run.start.accepted) : Effect.void,
         awaitStored: run.start ? Deferred.await(run.start.isStored) : Effect.void,
         steerer: run.steerer,
@@ -1936,7 +1994,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               offerIn(network.getRunRegistry(), here);
             },
             // Its names are somebody's to use again.
-            storeIn: claim.isIdGiven || claim.idempotencyKey !== undefined ? storeIn : undefined,
+            storeIn: () =>
+              claim.isIdGiven || claim.idempotencyKey !== undefined || run.place?.isShared()
+                ? storeIn
+                : undefined,
             onRefused: (refusing) => {
               if (refusal) {
                 Effect.runFork(failToOpen(meta, run, start, event.name, refusal));
@@ -1948,22 +2009,24 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             },
           });
         }
+        const { idempotencyKey, copy } = claim;
+        const data =
+          (resumed?.record.data as RunData | undefined) ??
+          runDataOf({
+            event,
+            principalId: principal?.id,
+            until,
+            limits: run.limits,
+            timeouts,
+            begun,
+            agents: [...agents].map(({ agentId }) => agentId),
+            needsReader: claim.byRequest,
+          });
         run.place = network.getRunPlaces(store).claim({
           meta,
           principalId: principal?.id,
           event,
-          data:
-            (resumed?.record.data as RunData | undefined) ??
-            runDataOf({
-              event,
-              principalId: principal?.id,
-              until,
-              limits: run.limits,
-              timeouts,
-              begun,
-              agents: [...agents].map(({ agentId }) => agentId),
-              needsReader: claim.byRequest,
-            }),
+          data,
           held: resumed?.record,
           owesReport:
             begun?.origin !== undefined &&
@@ -1973,7 +2036,20 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           policy: claim.policy,
           isAlone: claim.isAlone,
           isIdGiven: claim.isIdGiven,
-          idempotencyKey: claim.idempotencyKey,
+          idempotencyKey,
+          copy,
+          toSend: () =>
+            startRequestOf(
+              {
+                event,
+                channels: claim.channels,
+                data,
+                isAwaited: run.steerer?.answeredBy !== undefined,
+                ...(idempotencyKey !== undefined && { idempotencyKey }),
+                ...(begun?.reportTo && { report: begun.reportTo }),
+              },
+              payloads,
+            ),
           parent: run.parent,
           together: claim.together?.flatMap((other) => runs.find(other)?.place ?? []),
           isOver: () => run.outcome !== undefined,
@@ -1989,6 +2065,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             if (isDone) done();
             else receiver.receive(message, running, done);
           },
+          onLeft: (messages) => sentStarts.beginLeft(messages),
         });
         register(meta.runId, run, claim.idempotencyKey);
         return trackRun(meta, run);

@@ -1,6 +1,6 @@
 import { letGoOfTimer } from '../duration.js';
 import type { NetworkLogger } from '../logger.js';
-import { startIdOf, takerIdOf } from './run-data.js';
+import { startIdOf, takerIdOf, withdrawnIn } from './run-data.js';
 import {
   type CloseRun,
   isFencedError,
@@ -69,6 +69,8 @@ export type Ownership = {
   readonly claim: (limit: number) => Promise<readonly RunRecord[]>;
   /** What others have sent to these runs, which this process has claimed. */
   readonly sentTo: (runs: readonly RunRecord[]) => Promise<readonly RunMessage[]>;
+  /** Whether the ledger has the run as one of this process, open or closed. */
+  readonly has: (record: RunRecord) => boolean;
   /**
    * Has the run as one of its own from now on, as if it had opened it: one that it has claimed, to
    * carry it on. Called again, it only changes who is told of its loss, and gets its messages. When
@@ -128,10 +130,10 @@ export const beatOf = (leaseMs: number): number => Math.min(2_000, leaseMs / 5);
 
 /**
  * Another run may be started with the same id when the first one never came into the ledger. And what
- * says who has taken its event is no run: it is closed by itself.
+ * says what has become of its event is no run (see `isOfRun`): it is closed by itself.
  */
 const idOf = ({ key, runId, data }: RunId): string =>
-  JSON.stringify([key.namespace, runId, startIdOf(data), takerIdOf(data)]);
+  JSON.stringify([key.namespace, runId, startIdOf(data), takerIdOf(data), withdrawnIn(data)]);
 
 export function createOwnership(options: OwnershipOptions): Ownership {
   const { ledger, group, leaseMs, logger } = options;
@@ -382,8 +384,8 @@ export function createOwnership(options: OwnershipOptions): Ownership {
 
   const strays = async (): Promise<readonly RunRecord[]> =>
     id === undefined ? [] : (await ledger.owned(id)).filter(isStray);
-  const isStray = (record: RunRecord): boolean =>
-    record.owner === id && !find(record) && !isFormer(record);
+  const has = (record: RunRecord): boolean => record.owner === id;
+  const isStray = (record: RunRecord): boolean => has(record) && !find(record) && !isFormer(record);
 
   return {
     open: async (run, onLost, onMessage) => {
@@ -467,6 +469,7 @@ export function createOwnership(options: OwnershipOptions): Ownership {
       const ids = new Set(runs.map(({ runId }) => runId));
       return (await sendBeat()).messages.filter(({ run }) => ids.has(run.runId));
     },
+    has,
     isStray,
     strays,
 

@@ -29,6 +29,7 @@ import {
   type RunLimitOptions,
 } from '../agent-network/run-lifecycle.js';
 import type { RunTimeouts } from '../agent-network/run-options.js';
+import { hasBegunHere, type RunningRun } from '../agent-network/run-registry.js';
 import type { WhenBusy } from '../agent-network/when-busy.js';
 import type { DependencyLayerDef, LayerInstancesFromDeps } from '../dependency-layer.js';
 import { ChannelName, type ChannelName as ChannelNameType } from '../identifiers/channel-name.js';
@@ -537,7 +538,9 @@ async function publishAsPrincipal(input: {
   }
   if (runId !== undefined) {
     const running = findRunning(network, { runId, contextId }, principal?.id);
-    if (running) return publishIntoRun(running, channel, event, meta, { isWire: isFromOutside });
+    const publishHere = async (into: RunningRun): Promise<boolean> =>
+      publishIntoRun(into, channel, event, meta, { isWire: isFromOutside });
+    if (running && hasBegunHere(running)) return publishHere(running);
     const found = reachRun(network, plane, { runId, contextId, principalId: principal?.id });
     // Not waited for without need: what is published into a run comes after what begins it.
     const elsewhere = found && (await found);
@@ -545,6 +548,8 @@ async function publishAsPrincipal(input: {
       const sent = toSend(network, plane, event, elsewhere, isFromOutside);
       if (await elsewhere.publish({ ...sent, channel, meta })) return true;
     }
+    // It waits for its turn, and gets the event once it has begun.
+    if (running) return publishHere(running);
   }
   if (!plane) return false;
   if (isFromOutside) {

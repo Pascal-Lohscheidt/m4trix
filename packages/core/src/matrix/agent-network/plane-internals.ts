@@ -34,7 +34,7 @@ import type {
 } from './run-lifecycle.js';
 import type { RunNotes } from './run-notes.js';
 import type { RunTimeouts } from './run-options.js';
-import type { RunNamed, RunPlaces } from './run-places.js';
+import type { PlaceRequest, RunNamed, RunPlaces } from './run-places.js';
 import type { RunInTree, RunRecord, RunRefusal } from './run-records.js';
 import type { Conversation, RunRegistry } from './run-registry.js';
 import type { RunStreams } from './run-streams.js';
@@ -284,6 +284,8 @@ export type RunClaim = {
   readonly trace: Effect.Effect<void>;
   /** For a run that began in another process. */
   readonly resumed?: ResumedRun | undefined;
+  /** Its event came from another process, which has it as well (see `PlaceRequest`). */
+  readonly copy?: PlaceRequest['copy'];
 };
 
 /** @internal A run that this process has taken over, and what it has to know of it to carry it on. */
@@ -315,6 +317,9 @@ export type RunSettings = {
   readonly idempotencyKey?: string;
   /** For one that begins with the end of a run that an agent began. */
   readonly begun?: BegunRun;
+  /** See `RunClaim`. */
+  readonly until?: ReadonlySet<string>;
+  readonly copy?: PlaceRequest['copy'];
 };
 
 /**
@@ -330,7 +335,7 @@ export type BeginRun = (
 ) => Effect.Effect<boolean, ConversationBusyError>;
 
 /** @internal What begins the runs of a plane. */
-export type RunBeginner = FoundBy & { readonly begin: BeginRun };
+export type RunBeginner = Omit<FoundBy, 'onLeft'> & { readonly begin: BeginRun };
 
 /** @internal What a plane knows about a run (see `inspectRun`). */
 export type RunInfo = {
@@ -357,11 +362,11 @@ export type TrackedRun = {
   /** `undefined` while the run is going on. Of one that this process has lost it says nothing. */
   readonly outcome: () => RunOutcome | undefined;
   /**
-   * The run as the store has it, once this process has lost it, or it is one of another process
-   * (`isDuplicate`): it is over here, with nothing said of its end, and goes on there.
+   * The run as the store has it, once this process has lost it, or another one has begun it or has a
+   * run with its event: it is over here, with nothing said of its end, and goes on there.
    */
   readonly elsewhere: () => RunElsewhere | undefined;
-  /** True once it turned out, while it waited, that another process has begun one with its key. */
+  /** True once it turned out, while it waited, that an earlier start with its key has begun a run. */
   readonly isDuplicate: () => boolean;
   /**
    * Succeeds once the event the run begins with is stored, or it waits for its place in the

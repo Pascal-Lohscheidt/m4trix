@@ -6,6 +6,7 @@ import type { Envelope, RunMeta } from './envelope.js';
 import {
   isRunEndEnvelope,
   type ResolvedRunLimits,
+  type RunCancelledPayload,
   RunLifecycleEvent,
   type RunOutcome,
 } from './run-lifecycle.js';
@@ -66,6 +67,11 @@ export type RunData = {
    * Absent in records of older versions.
    */
   readonly agents?: readonly string[];
+  /**
+   * The run was cancelled, for this reason, while it waited for its turn and another process had its
+   * event, too (see `StartRequest`). It never began, and the record keeps everybody from doing so.
+   */
+  readonly withdrawn?: RunCancelledPayload['reason'];
   /** This is no run either, but says that the end of one is still to be told (see `OwedReport`). */
   readonly report?: OwedReport;
 };
@@ -93,6 +99,15 @@ export const takerIdOf = (data: unknown): string | undefined =>
 /** The run whose end is still to be told, when the record is there for that. */
 export const reportIn = (data: unknown): OwedReport | undefined =>
   (data as Partial<RunData> | undefined)?.report;
+
+/** Why the run was cancelled before it began, when the record says that. */
+export const withdrawnIn = (data: unknown): RunCancelledPayload['reason'] | undefined =>
+  (data as Partial<RunData> | undefined)?.withdrawn;
+
+/** Whether the record is of a run. Others only say what has become of an event, or is to be told. */
+export const isOfRun = ({ data }: { readonly data: unknown }): boolean =>
+  takerIdOf(data) === undefined && withdrawnIn(data) === undefined && reportIn(data) === undefined;
+
 /** Whether the process of the run wants to know who reads it, from the `data` of its record. */
 export const needsReader = (data: unknown): boolean =>
   (data as Partial<RunData> | undefined)?.needsReader === true;

@@ -11,7 +11,7 @@ import { FAKED, letTimePass } from './fake-clock.spec-helper.js';
 import { type Finish, withLastWords } from './last-words.spec-helper.js';
 import { inspectEventPlane } from './plane-internals.js';
 import { type Random, randomFrom } from './random.spec-helper.js';
-import { type RunData, reportIn, startIdOf, takerIdOf } from './run-data.js';
+import { type RunData, reportIn, startIdOf, takerIdOf, withdrawnIn } from './run-data.js';
 import { ConversationBusyError } from './run-errors.js';
 import { isRunEndEnvelope, type RunOutcome } from './run-lifecycle.js';
 import type { RunningNetwork } from './running-network.js';
@@ -34,7 +34,8 @@ import type { BusyPolicy } from './when-busy.js';
  *   to where the run ended for the store;
  * - every run that began has exactly one end, and nothing of it comes after that, whoever ended it;
  * - all starts with one key get one run;
- * - what steers is in one run, or begins one, and no agent gets it twice;
+ * - what steers is in one run, or begins one, and no agent gets it twice; what was taken back while
+ *   it waited is in none;
  * - the end of a detached run is told once where that was begun, whichever process ended it;
  * - who follows a run is told what the log has, once, and one end;
  * - every start comes to something, and every conversation goes on;
@@ -127,6 +128,8 @@ function createTruth() {
   const inner = createInMemoryNetworkStore({ durable: true }) as SharedStore;
   const opened = new Map<string, OpenRun>();
   const taken = new Map<string, OpenRun & { readonly by: string }>();
+  /** The ids of the events that were taken back while they waited. */
+  const withdrawn = new Set<string | undefined>();
   const refusals = { count: 0 };
   const open: RunLedger['open'] = async (run) => {
     const answer = await inner.runs.open(run);
@@ -134,14 +137,15 @@ function createTruth() {
     if (answer.status !== 'opened' || reportIn(answer.run.data)) return answer;
     // Asked again, the store may say that another run has taken the event before.
     const by = takerIdOf(answer.run.data);
-    if (by === undefined) opened.set(run.runId, run);
-    else taken.set(run.runId, { ...run, by });
+    if (by !== undefined) taken.set(run.runId, { ...run, by });
+    else if (withdrawnIn(answer.run.data)) withdrawn.add(startIdOf(run.data));
+    else opened.set(run.runId, run);
     return answer;
   };
   const store: SharedStore = { ...inner, runs: { ...inner.runs, open } };
   const log = async (contextId: string) =>
     (await inner.readContext({ namespace: 'anonymous', contextId })).events;
-  return { store, opened, taken, log, refusals };
+  return { store, opened, taken, withdrawn, log, refusals };
 }
 type Truth = ReturnType<typeof createTruth>;
 
@@ -500,6 +504,7 @@ const seen = {
   duplicates: 0,
   steered: 0,
   steeredAgain: 0,
+  withdrawn: 0,
   reported: 0,
   reportedOfAbandoned: 0,
   failed: 0,
@@ -558,8 +563,9 @@ describe('random runs of two processes with one store', () => {
         [there, here],
       ] as const);
       const start = drawStart(own, i);
-      if (own.chance(0.15)) {
-        void sleep(own.upTo(500)).then(() => cancelIn(own.oneOf([here, there]).app, `run-${i}`));
+      const { runId } = start;
+      if (runId && own.chance(0.4)) {
+        void sleep(own.upTo(300)).then(() => cancelIn(own.oneOf([here, there]).app, runId));
       }
       return { process: both[0], told: begin(both, own, start) };
     });
@@ -664,6 +670,7 @@ describe('random runs of two processes with one store', () => {
     // Everybody was told what it says.
     expect(told).toHaveLength(STARTS);
     const known = new Set(logs.flat().map(({ meta }) => meta.eventId));
+    expect([...truth.withdrawn].filter((id) => known.has(id))).toEqual([]);
     for (const it of told) {
       const own = byRun.get(it.runId ?? '') ?? [];
       if (!it.error) expectTold(it, own, { known, isPatient, isAwake: it.process !== sleeper });
@@ -686,6 +693,7 @@ describe('random runs of two processes with one store', () => {
     seen.steeredAgain += told.filter(
       (it) => it.isDuplicate && takers.includes(it.runId as string),
     ).length;
+    seen.withdrawn += truth.withdrawn.size;
     seen.reported += reported.length;
     seen.reportedOfAbandoned += ends.filter(
       (end) => isAbandoned(end) && reported.includes(end.meta.runId),

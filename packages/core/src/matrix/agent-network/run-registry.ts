@@ -77,11 +77,17 @@ export type RunRegistry = {
    * The run `runId` was to begin with an event that `taker` has taken instead: who only knows that
    * id finds the event with `whereTo`. Of the newest ones only.
    */
-  readonly steered: (runId: string, taker: RunningRun) => void;
+  readonly steered: (runId: string, taker: Pick<RunningRun, 'meta' | 'principalId'>) => void;
   readonly whereTo: (runId: string) => (Conversation & { readonly runId: string }) | undefined;
   /** How many runs are in it, those just ending included. */
   readonly size: () => number;
 };
+
+/**
+ * Whether the run began here. One that only waits here may have begun in another process by now, when
+ * that has its event as well (see `RunPlace.isShared`): it is known to it a moment later.
+ */
+export const hasBegunHere = ({ place }: RunningRun): boolean => !place || place.hasBegun() === true;
 
 /** Who watches a conversation, and what to call when a run it was told of is over. */
 type Watcher = {

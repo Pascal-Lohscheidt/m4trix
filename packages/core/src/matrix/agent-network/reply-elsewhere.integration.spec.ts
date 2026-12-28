@@ -8,6 +8,7 @@ import {
 } from '../io/proxy-consumer.js';
 import { InvalidEventError } from '../validation.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
+import { letTimePass } from './fake-clock.spec-helper.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import type { RunLedger, RunRecord } from './stores/run-ledger.js';
 import {
@@ -352,6 +353,40 @@ describe('an event that is published for a run in another process', () => {
       false,
     );
     expect(isOver).toBe(true);
+  });
+});
+
+describe('a run that has just begun in another process, and still waits in this one', () => {
+  /** Two processes have the message `go`, which begins a run in the second one. */
+  async function beginInOther() {
+    const shared = shareStore();
+    const one = await startTalk(shared, talk);
+    const other = await startTalk(shared, talk);
+    const first = await one.app.start(say('stay'), { contextId });
+    const steer = { contextId, whenBusy: 'steer', runId: 'mine' } as const;
+    const steering = other.app.start(say('go'), steer);
+    const inLine = () => one.network.getRunPlaces().waitingIn(key);
+    await soon(vi.waitFor(() => expect(inLine()).toHaveLength(1)));
+    await soon(first.cancel());
+    const run = await letTimePass(steering, 1);
+    const asked = await letTimePass(run.events([MayI])[Symbol.asyncIterator]().next(), 1);
+    // It has not heard of that.
+    expect(inLine()).toHaveLength(1);
+    return { shared, one, run, meta: asked.value.meta };
+  }
+
+  it('gets the answer that is sent here', async () => {
+    const { one, run, meta } = await beginInOther();
+    expect(await soon(one.app.reply(meta, youMay))).toBe(true);
+    expect((await soon(run.outcome())).status).toBe('completed');
+  });
+
+  it('gets an event that is published here', async () => {
+    const { shared, one, run, meta } = await beginInOther();
+    const handle = one.app.expose(registerSSEStream({ triggerEvents: [Say] }));
+    expect(await soon(handle.publish(youMay, { meta }))).toBe(true);
+    expect((await soon(run.outcome())).status).toBe('completed');
+    expect((await shared.stored()).filter((name) => name === 'you-may')).toHaveLength(1);
   });
 });
 

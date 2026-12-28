@@ -75,7 +75,8 @@ export function createSteerer(own: {
   readonly onTaken: (run: RunningRun) => void;
   /** Called when `run` did not take it, so it goes on waiting. */
   readonly onRefused: (run: RunningRun) => void;
-  readonly storeIn: Steerer['storeIn'];
+  /** Asked for when it is about to be stored. */
+  readonly storeIn: () => Steerer['storeIn'];
 }): Steerer {
   const { event, channels, isBeginning, onTaken, onRefused, storeIn } = own;
   const taken = Deferred.makeUnsafe<RunningRun | undefined>();
@@ -121,7 +122,9 @@ export function createSteerer(own: {
       if (moving) moving.told.push(follow(moving.into));
     },
     isTaken: () => isTaken,
-    storeIn,
+    get storeIn() {
+      return storeIn();
+    },
     taken: Deferred.await(taken),
     close: () => {
       Deferred.doneUnsafe(taken, Exit.succeed(undefined));

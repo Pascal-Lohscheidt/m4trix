@@ -3,11 +3,11 @@ import { storeKeyOf } from '../agent-network/history.js';
 import { createTalk, say } from '../agent-network/when-busy.spec-helper.js';
 import type { Page } from './page.spec-helper.js';
 import type { SseProxyConsumerOptions } from './proxy-consumer.js';
-import { cleanUp, worlds } from './worlds.spec-helper.js';
+import { cleanUp, worlds, worldsAndProcesses } from './worlds.spec-helper.js';
 
 /**
  * Events that steer the run that goes on in their conversation, over HTTP. With `network.expose` that
- * run is on the plane of another request.
+ * run is on the plane of another request, and with two processes in the one that does not get it.
  */
 
 afterEach(cleanUp);
@@ -23,16 +23,23 @@ const story = (page: Page): string[] =>
     return [meta.runId, name.replace(/^m4trix:run\./, ''), text].filter(Boolean).join(' ');
   });
 
-describe.each(worlds)('%s: a request that steers', (_name, open) => {
-  const withFirst = async (options: SseProxyConsumerOptions = {}) => {
-    const talk = createTalk();
-    const world = await open(talk, { whenBusy: 'steer', ...options });
+describe.each(worldsAndProcesses)('%s: a request that steers', (_name, open, options) => {
+  const withFirst = async (consumer: SseProxyConsumerOptions = {}) => {
+    const talk = createTalk(options);
+    const world = await open(talk, { whenBusy: 'steer', ...consumer });
     const first = world.send('1', { runId: 'r1' });
     await vi.waitFor(() => expect(talk.heard).toEqual(['1']));
+    /** The texts that wait for their turn where the first run goes on. */
+    const waiting = () =>
+      talk.network
+        .getRunPlaces()
+        .waitingIn(storeKeyOf({ contextId: 'c' }))
+        .map(({ payload }) => (payload as { text: string }).text);
     /** A request with an event that waits. */
     const steer = async (text: string, how: Parameters<typeof world.send>[1] = {}) => {
       const page = world.send(text, { runId: `r${text}`, ...how });
       await vi.waitFor(() => expect(page.names()).toEqual([queued]));
+      await vi.waitFor(() => expect(waiting()).toContain(text));
       return page;
     };
     return { ...talk, ...world, first, steer };
@@ -82,7 +89,7 @@ describe.each(worlds)('%s: a request that steers', (_name, open) => {
   });
 
   test('begins one at once where nothing goes on', async () => {
-    const talk = createTalk();
+    const talk = createTalk(options);
     talk.releaseAll();
     const world = await open(talk, { whenBusy: 'steer' });
     const page = world.send('1', { runId: 'r1' });
@@ -96,7 +103,7 @@ describe.each(worlds)('%s: a request that steers', (_name, open) => {
     const again = talk.send('2', { runId: 'r2', key: 'k' });
     await vi.waitFor(() => expect(again.names()).toEqual([queued]));
     talk.release('1');
-    await vi.waitFor(() => expect(talk.heard).toEqual(['1', '2']));
+    await vi.waitFor(() => expect(second.names()).toEqual([queued, 'say']));
     const late = talk.send('2', { runId: 'r2', key: 'k' });
     await vi.waitFor(() => expect(story(late)).toEqual(['r1 say 2']));
     talk.release('2');
@@ -199,12 +206,13 @@ describe.each(worlds)('%s: a request that steers', (_name, open) => {
   });
 
   test('is a reader of the run that has it', async () => {
-    const talk = await withFirst({ reconnectWindow: 0 });
+    const talk = await withFirst({ reconnectWindow: '300 millis' });
     const second = await talk.steer('2');
     talk.release('1');
     await vi.waitFor(() => expect(second.names()).toEqual([queued, 'say']));
     // The one that began it is gone, but not everybody.
     talk.first.leave();
+    await new Promise((resolve) => setTimeout(resolve, 500));
     talk.release('2');
     await second.done;
     expect(story(second).at(-1)).toBe('r1 completed');
@@ -262,6 +270,7 @@ describe.each(worlds)('%s: a request that steers', (_name, open) => {
       const talk = await withLost();
       talk.release('1');
       await vi.waitFor(() => expect(talk.heard).toEqual(['1', '2']));
+      await vi.waitFor(() => expect(talk.has('r2')).toBe(false));
       const back = talk.comeBack(talk.position);
       await vi.waitFor(() => expect(story(back)).toEqual(['r1 say 2']));
       expect(await talk.comeBack(talk.position, 'eve').done).toEqual({ error: 'run_not_found' });
@@ -282,7 +291,8 @@ describe.each(worlds)('%s: a request that steers', (_name, open) => {
     test('in the moment a run takes it, however that falls: everything once, in order', {
       timeout: 30_000,
     }, async () => {
-      for (let i = 0; i < 30; i++) {
+      // Another process looks at it every now and then only.
+      for (let i = 0; i < 30; i += options.isShared ? 6 : 1) {
         const talk = await withLost();
         talk.releaseAll();
         for (let tick = 0; tick < i; tick++) await Promise.resolve();

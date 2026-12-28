@@ -10,7 +10,7 @@ import { acceptPublish, acceptWire, internalsOf } from './plane-internals.js';
 import { cancelWherever } from './run-handle.js';
 import { isReservedEventName, ReservedEventNameError } from './run-lifecycle.js';
 import type { RunNamed } from './run-places.js';
-import type { RunningRun } from './run-registry.js';
+import { hasBegunHere, type RunningRun } from './run-registry.js';
 import type { RunElsewhere } from './runs-elsewhere.js';
 
 /**
@@ -185,7 +185,7 @@ export async function replyToRun(
     ...(causationId !== undefined && { causationId }),
   };
   const running = findRunning(network, { runId, contextId }, principalId);
-  if (running) {
+  if (running && hasBegunHere(running)) {
     const { takeAnswer } = running.run;
     const channel = replyChannelOf(network, event.name);
     return publishIntoRun(running, channel, event, meta, { isWanted: takeAnswer });

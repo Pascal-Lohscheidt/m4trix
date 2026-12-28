@@ -3,13 +3,16 @@ import { InvalidEventError, type ValidationIssue } from '../validation.js';
 import type { AgentNetwork } from './agent-network.js';
 import type { EventMeta } from './agent-network-event.js';
 import { ChannelName } from './channel.js';
+import type { DetachedOrigin } from './detached-runs.js';
 import type { Envelope } from './envelope.js';
 import type { OnMessage } from './ownership.js';
 import { runStreams } from './plane-internals.js';
 import { publishIntoRun, replyChannelOf } from './run-control.js';
+import type { RunData } from './run-data.js';
 import type { RunCancelledPayload } from './run-lifecycle.js';
 import type { RunPlaces } from './run-places.js';
 import type { RunningRun } from './run-registry.js';
+import type { SentStarts } from './sent-starts.js';
 import { isFencedError } from './stores/run-ledger.js';
 
 /**
@@ -20,7 +23,7 @@ import { isFencedError } from './stores/run-ledger.js';
  * Another version of the app, or of this package, may read it: so change what is here only by adding
  * to it, or with a new `version`.
  */
-export type RunRequest = CancelRequest | EventRequest | ReadRequest;
+export type RunRequest = CancelRequest | EventRequest | ReadRequest | StartRequest;
 
 /**
  * End the run, or one that waits there. With `interrupted` everything in its conversation, as
@@ -55,6 +58,26 @@ export type ReadRequest = {
   readonly forMs: number;
 };
 
+/**
+ * An event that steers (`whenBusy: 'steer'`): the run it waits for may take it. If that does not, it
+ * begins a run of its own, in whichever process is first. The id of the message is that of the event.
+ */
+export type StartRequest = {
+  readonly version: 1;
+  readonly kind: 'start';
+  /** As that run would begin with it, all its ids included; the payload encoded with its schema. */
+  readonly event: Pick<Envelope, 'name' | 'meta' | 'payload'>;
+  /** Where it is published. */
+  readonly channels: readonly string[];
+  /** What the ledger is to know of that run. */
+  readonly data: RunData;
+  readonly idempotencyKey?: string;
+  /** Somebody waits for its answer: the first event `until` of the run that has it. */
+  readonly isAwaited?: true;
+  /** For the report of a detached run: where that was begun. */
+  readonly report?: DetachedOrigin;
+};
+
 /** What became of an answer: noted for the run by its process, or by the one that gave up waiting. */
 export type ReplyNote = {
   readonly isTaken: boolean;
@@ -77,7 +100,9 @@ export const eventRequest = (
 
 export const readRequest = (forMs: number): ReadRequest => ({ version: 1, kind: 'read', forMs });
 
-const KINDS: readonly unknown[] = ['cancel', 'event', 'read'] satisfies Array<RunRequest['kind']>;
+const KINDS: readonly unknown[] = ['cancel', 'event', 'read', 'start'] satisfies Array<
+  RunRequest['kind']
+>;
 
 /** What `body` asks for; `undefined` for what this version does not know, which it leaves alone. */
 export function requestOf(body: unknown): RunRequest | undefined {
@@ -101,11 +126,13 @@ export type RunReceiver = {
 export function createRunReceiver(own: {
   readonly network: AgentNetwork;
   readonly places: () => Pick<RunPlaces, 'interrupt'>;
+  /** What begins runs with events that steer. */
+  readonly starts: SentStarts;
   /** How long it waits before it tells the store something again. */
   readonly beatMs: number;
   readonly logger: { readonly warn: (message: string, details?: Record<string, unknown>) => void };
 }): RunReceiver {
-  const { network, places, beatMs, logger } = own;
+  const { network, places, starts, beatMs, logger } = own;
 
   const cancel = (
     { runId, reason }: CancelRequest,
@@ -189,6 +216,7 @@ export function createRunReceiver(own: {
         runStreams(running.plane).readElsewhere(running.meta.runId, request.forMs);
         done();
       }
+      if (request?.kind === 'start') starts.begin(request, running.meta.runId, done);
     },
   };
 }

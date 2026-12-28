@@ -26,8 +26,12 @@ export async function outcomeOf(run: TrackedRun): Promise<RunOutcome> {
  * that.
  */
 export async function cancelWherever(run: TrackedRun, reason: CancelReason): Promise<boolean> {
+  const wasElsewhere = run.elsewhere() !== undefined;
   if (await Effect.runPromise(run.cancel(reason))) return true;
-  return (await run.elsewhere()?.cancel(reason)) ?? false;
+  const elsewhere = run.elsewhere();
+  // Another run has just taken the event: that one is not to be cancelled.
+  if (elsewhere?.takenId !== undefined && !wasElsewhere) return false;
+  return (await elsewhere?.cancel(reason)) ?? false;
 }
 
 /** Has each of `stops` cancel `run`, which goes on in another process. */

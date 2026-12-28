@@ -156,6 +156,35 @@ export type EndedRun = {
   readonly mayBeUnknown: boolean;
 };
 
+/** What the report of a detached run is published on, and what the run is a part of that it begins. */
+export function reportingTo(
+  origin: DetachedOrigin,
+  principal: Principal | undefined,
+  own: { readonly network: AgentNetwork; readonly internals: PlaneInternals },
+): { readonly channels: readonly ConfiguredChannel[]; readonly begun: BegunRun } {
+  const known = own.network.getChannels();
+  const named = (names: readonly ChannelName[]): ConfiguredChannel[] =>
+    names.map((name) => known.get(name) ?? new ConfiguredChannel(name));
+  const tasks = named(origin.tasks);
+  return {
+    channels: [...known.values(), ...tasks],
+    begun: {
+      publishesTo: named(origin.publishesTo),
+      tasks,
+      introduced: Effect.void,
+      trace: {},
+      reportTo: origin,
+      assertWanted: async () => {
+        const { runId, contextId } = origin;
+        const begunIn = { runId, contextId, principalId: principal?.id };
+        // If the store does not say, it will when it is to keep the report.
+        const isThere = await own.internals.isStored(begunIn).catch(() => true);
+        if (!isThere) throw new ConversationDeletedError(contextId);
+      },
+    },
+  };
+}
+
 /**
  * Tells the conversation a detached run was begun in that it is over, when an agent listens to that.
  * Succeeds with `true` once one has it, or nobody wants it; with `false` when none ever will have it
@@ -170,16 +199,12 @@ export function reportEnd(
   origin: DetachedOrigin,
   ended: EndedRun,
 ): Effect.Effect<boolean> {
-  const { network, internals, begin } = own;
+  const { internals, begin } = own;
   const { meta, principal, outcome, answer } = ended;
   if (!internals.isListenedTo(RunLifecycleEvent.childEnded, origin.tasks)) {
     return Effect.succeed(true);
   }
-  const known = network.getChannels();
-  const named = (names: readonly ChannelName[]): ConfiguredChannel[] =>
-    names.map((name) => known.get(name) ?? new ConfiguredChannel(name));
-  const tasks = named(origin.tasks);
-  const channels = [...known.values(), ...tasks];
+  const { channels, begun } = reportingTo(origin, principal, own);
   const about = describe(meta, ended.event, origin);
   // Made of what it is about, so that there is one report, whoever tells it.
   const id = `ended:${meta.runId}`;
@@ -195,19 +220,6 @@ export function reportEnd(
       depth: origin.depth,
     },
     payload: endedPayload(about, outcome, answer, internals.payloads),
-  };
-  const begun: BegunRun = {
-    publishesTo: named(origin.publishesTo),
-    tasks,
-    introduced: Effect.void,
-    trace: {},
-    assertWanted: async () => {
-      const { runId, contextId } = origin;
-      const begunIn = { runId, contextId, principalId: principal?.id };
-      // If the store does not say, it will when it is to keep the report.
-      const isThere = await internals.isStored(begunIn).catch(() => true);
-      if (!isThere) throw new ConversationDeletedError(contextId);
-    },
   };
   return begin(
     report,

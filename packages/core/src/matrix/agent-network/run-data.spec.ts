@@ -74,6 +74,19 @@ describe('what the record of a run says of it', () => {
     });
   });
 
+  it('has the limits the run is to go on with in another process', () => {
+    const timeouts = { idleTimeout: Number.POSITIVE_INFINITY, maxDuration: '2 minutes' } as const;
+    const limits = resolveRunLimits({ maxCostUsd: 0.5 });
+    const read = (run: Partial<Parameters<typeof runDataOf>[0]>) =>
+      settingsIn(JSON.parse(JSON.stringify(runDataOf({ ...plain, limits, ...run }))));
+
+    expect(read({ timeouts })).toEqual({
+      limits,
+      timeouts: { idleTimeout: Number.POSITIVE_INFINITY, maxDuration: 120_000 },
+    });
+    expect(read({}).timeouts).toEqual({});
+  });
+
   it('names the agent alone when no tool and no event led to the run', () => {
     const { causationId: _none, ...meta } = event.meta;
     const run = { ...plain, event: { ...event, meta }, begun: begunBy() };

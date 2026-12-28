@@ -191,7 +191,25 @@ const requests = {
   answer: eventRequest({ name: 'you-may', payload: { by: 'boss' }, meta: {} }, true),
   cancel: cancelRequest('r', 'requested'),
 } satisfies Record<string, RunRequest>;
-const heardOf = { hint: ['it'], answer: ['boss'], cancel: [] };
+/** `steer` is a hint as well, which begins a run of its own if no other one takes it. */
+type Kind = keyof typeof requests | 'steer';
+const heardOf = { hint: ['it'], steer: ['it'], answer: ['boss'], cancel: [] };
+
+async function send(servers: Deployment, kind: Kind, question: ReplyTarget): Promise<void> {
+  if (kind === 'steer') {
+    const third = await servers.start(asking(), {
+      dieAt: ({ name }) => (name === 'runs.send' ? 'after' : undefined),
+      start: { recovery: false },
+    });
+    third.app.start(Hint.make({ about: 'it' }), { contextId, whenBusy: 'steer' }).catch(() => {});
+    return third.dead();
+  }
+  const { key } = (await servers.record('r')) as RunRecord;
+  const { correlationId } = question;
+  const request = requests[kind];
+  const body = kind === 'answer' ? { ...request, meta: { correlationId } } : request;
+  await servers.store.runs?.send(key, 'r', { id: 'message', body });
+}
 
 const isAcknowledged: (args: readonly unknown[]) => boolean = ([beat]) =>
   ((beat as Parameters<RunLedger['heartbeat']>[0]).acknowledge ?? []).length > 0;
@@ -199,9 +217,9 @@ const isAcknowledged: (args: readonly unknown[]) => boolean = ([beat]) =>
 const deaths: ReadonlyArray<{
   readonly when: string;
   readonly at?: DieAt;
-  readonly of: ReadonlyArray<keyof typeof requests>;
+  readonly of: readonly Kind[];
 }> = [
-  { when: 'before it got it', of: ['hint', 'answer', 'cancel'] },
+  { when: 'before it got it', of: ['hint', 'steer', 'answer', 'cancel'] },
   {
     when: 'once it has noted who takes it',
     at: ({ name }) => (name === 'runs.note' ? 'after' : undefined),
@@ -210,18 +228,18 @@ const deaths: ReadonlyArray<{
   {
     when: 'before it has stored it',
     at: ({ event }) => (event === 'hint' || event === 'you-may' ? 'before' : undefined),
-    of: ['hint', 'answer'],
+    of: ['hint', 'steer', 'answer'],
   },
   {
     when: 'once it has stored it',
     at: ({ event }) => (event === 'hint' || event === 'you-may' ? 'after' : undefined),
-    of: ['hint', 'answer'],
+    of: ['hint', 'steer', 'answer'],
   },
   {
     when: 'before the store has heard that it was dealt with',
     at: ({ name, args }) =>
       name === 'runs.heartbeat' && isAcknowledged(args) ? 'before' : undefined,
-    of: ['hint'],
+    of: ['hint', 'steer'],
   },
   {
     when: 'before the store has the end',
@@ -244,16 +262,13 @@ describe('what was sent to a run is done once, also when its process is gone', (
       await waitUntil(async () => expect(await servers.log()).toContain('may-i'));
       await wait(SECOND);
       if (!at) first.kill();
-      const { key } = (await servers.record('r')) as RunRecord;
       const question = (await servers.events()).find(({ name }) => name === 'may-i')?.meta;
-      const { correlationId } = question as ReplyTarget;
-      const request = requests[kind];
-      const body = kind === 'answer' ? { ...request, meta: { correlationId } } : request;
-      await servers.store.runs?.send(key, 'r', { id: 'message', body });
+      await send(servers, kind, question as ReplyTarget);
       await first.dead();
 
       const second = await servers.start(asking());
-      if (kind === 'hint') {
+      const isHint = kind === 'hint' || kind === 'steer';
+      if (isHint) {
         // The question is still open.
         await wait(60 * SECOND);
         await soon(second.app.reply(question as ReplyTarget, YouMay.make({ by: 'you' })));
@@ -262,10 +277,11 @@ describe('what was sent to a run is done once, also when its process is gone', (
 
       const log = await servers.events();
       const heard = log.filter(({ name }) => name === 'heard').map(({ payload }) => payload);
-      const expected = [...heardOf[kind], ...(kind === 'hint' ? ['you'] : [])];
+      const expected = [...heardOf[kind], ...(isHint ? ['you'] : [])];
       expect(heard).toEqual(expected.map((status) => ({ status })));
-      const { name } = requests[kind] as { readonly name?: string };
-      expect(log.filter((event) => event.name === name)).toHaveLength(name ? 1 : 0);
+      const sent = log.filter(({ name }) => name === 'hint' || name === 'you-may');
+      expect(sent).toHaveLength(expected.length);
+      expect(new Set(log.map(({ meta }) => meta.runId))).toEqual(new Set(['r']));
       expect(log.at(-1)?.name).toBe(
         kind === 'cancel' ? 'm4trix:run.cancelled' : 'm4trix:run.completed',
       );

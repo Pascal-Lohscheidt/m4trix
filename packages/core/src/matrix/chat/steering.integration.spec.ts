@@ -76,7 +76,7 @@ async function open(kind: string, store?: AgentNetworkStore) {
         if (kind.includes('another')) registerAgent(other).subscribe(mainChannel);
         endsOn(AssistantMessage);
       },
-      { name: 'chat', ...(store && { store }) },
+      { name: 'chat', ...(store && { store, lease: '500 millis' }) },
     );
     const app: RunningNetwork = await network.start();
     closers.push(() => app.stop());
@@ -117,32 +117,64 @@ async function open(kind: string, store?: AgentNetworkStore) {
 const isWaiting = (message: ChatMessage | undefined): boolean =>
   message?.role === 'user' && message.isWaiting === true;
 
-/** `First` is being answered, on the page `one`; `two` was opened before that. */
-async function openWithTwoPages(kind: string, store?: AgentNetworkStore) {
-  const server = await open(kind, store);
+/**
+ * `First` is being answered, on the page `one`; `two` was opened before that. With two processes all
+ * that is asked for after that gets to the other one.
+ */
+async function openWithTwoPages(
+  kind: string,
+  { areTwo = false, store }: { readonly areTwo?: boolean; readonly store?: AgentNetworkStore } = {},
+) {
+  const server = await open(
+    kind,
+    store ?? (areTwo ? createInMemoryNetworkStore({ durable: true }) : undefined),
+  );
   const [one, two] = [server.openPage(), server.openPage()];
   await Promise.all([one.is('ready'), two.is('ready')]);
   await one.chat.send('First');
   await one.shows(['user: First', 'assistant: re: First']);
-  return { ...server, one, two };
+  if (areTwo) await server.moveOn();
+  /**
+   * `two` shows that its message waits, and the turn of the other page that is to read it; and the
+   * process that has the turn knows of it.
+   */
+  const secondWaits = async (): Promise<void> => {
+    await two.shows(['user: First', 'user: Second (waits)']);
+    const places = server.network.getRunPlaces();
+    const key = storeKeyOf({ contextId: '42' });
+    await vi.waitFor(() => expect(places.steerersIn(key)).toHaveLength(1));
+  };
+  return { ...server, one, two, secondWaits };
 }
 
 const whole = ['user: First', 'assistant: re: First', 'user: Second', 'assistant: re: Second'];
 
-describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
+const PROCESSES = [
+  ['one process', { areTwo: false }],
+  ['two processes', { areTwo: true }],
+] as const;
+
+describe.each(
+  KINDS.flatMap((kind) => PROCESSES.map(([name, how]) => [kind, name, how] as const)),
+)("a chat with whenBusy: 'steer' and %s, in %s", (kind, _name, how) => {
+  /** The text of an answer that is not finished stays in the process that has the turn. */
+  const elsewhere = (shown: string[]) => (how.areTwo ? shown.slice(0, -1) : shown);
+
   test('the agent reads the message in the middle of its turn, and answers both', async () => {
-    const { one, two, model, answer, openPage, network } = await openWithTwoPages(kind);
+    const { one, two, model, answer, openPage, network, secondWaits } = await openWithTwoPages(
+      kind,
+      how,
+    );
     await two.chat.send('Second');
-    // It is the turn of the other page that is to read it, so that is shown as well.
-    await two.shows(['user: First', 'user: Second (waits)']);
+    await secondWaits();
     const three = openPage();
     await three.shows(['user: First', 'user: Second (waits)']);
     expect(two.chat.getSnapshot().status).toBe('running');
 
     answer('First');
     await one.shows(whole);
-    await three.shows(whole);
-    await two.shows(whole);
+    await three.shows(elsewhere(whole));
+    await two.shows(elsewhere(whole));
     answer('Second');
     await Promise.all([one, two, three].map((page) => page.is('ready')));
 
@@ -167,9 +199,9 @@ describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
   });
 
   test('stop takes back a message that nobody has read, and ends the turn it was for', async () => {
-    const { one, two, answer, model, openPage } = await openWithTwoPages(kind);
+    const { one, two, answer, model, openPage, secondWaits } = await openWithTwoPages(kind, how);
     await two.chat.send('Second');
-    await two.shows(['user: First', 'user: Second (waits)']);
+    await secondWaits();
     await two.chat.stop();
     await Promise.all([one.is('ready'), two.is('ready')]);
     const said = kind.includes('LoopAgent') ? 're: First (cancelled)' : '(cancelled)';
@@ -189,9 +221,11 @@ describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
   test('whenever it comes, it is answered once: in that turn, or in the next one', async () => {
     const runs = new Set<number>();
     for (let ticks = 0; ticks < 10; ticks++) {
-      const { one, two, answer, model, openPage } = await openWithTwoPages(kind);
+      const { one, two, answer, model, openPage } = await openWithTwoPages(kind, how);
       const sending = two.chat.send('Second');
-      for (let tick = 0; tick < ticks; tick++) await new Promise((next) => setImmediate(next));
+      // Another process hears of it within a tenth of a second.
+      if (how.areTwo) await new Promise((next) => setTimeout(next, ticks * 30));
+      else for (let tick = 0; tick < ticks; tick++) await new Promise((next) => setImmediate(next));
       answer('First');
       answer('Second');
       await sending;
@@ -207,11 +241,12 @@ describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
   });
 
   test('stop ends the turn that has read the message, also when it was sent with another id', async () => {
-    const { one, two, answer, model } = await openWithTwoPages(kind);
+    const { one, two, answer, model, secondWaits } = await openWithTwoPages(kind, how);
     await two.chat.send('Second');
-    await two.shows(['user: First', 'user: Second (waits)']);
+    await secondWaits();
     answer('First');
-    await two.shows(whole);
+    await two.shows(elsewhere(whole));
+    await vi.waitFor(() => expect(model.requests).toHaveLength(2));
     await two.chat.stop();
     await Promise.all([one.is('ready'), two.is('ready')]);
     // Only a `LoopAgent` keeps what the model has said by then.
@@ -221,9 +256,9 @@ describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
   });
 
   test('a page whose line breaks meanwhile comes back to the turn that has it', async () => {
-    const { two, answer, line } = await openWithTwoPages(kind);
+    const { two, answer, line, secondWaits } = await openWithTwoPages(kind, how);
     await two.chat.send('Second');
-    await two.shows(['user: First', 'user: Second (waits)']);
+    await secondWaits();
     line.down();
     answer('First');
     line.up();
@@ -234,7 +269,9 @@ describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
     expect(two.shown()).toEqual(whole);
     expect(line.starts()).toHaveLength(2);
   });
+});
 
+describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
   describe('the answer to the message is lost, and a turn has it before the page tries again', () => {
     test.each([
       ['goes on', { isOver: false, isElsewhere: false }],
@@ -243,10 +280,9 @@ describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
       ['is over by then in another process', { isOver: true, isElsewhere: true }],
     ])('one that %s', async (_, { isOver, isElsewhere }) => {
       const store = createInMemoryNetworkStore({ durable: isElsewhere });
-      const { one, two, answer, line, model, moveOn, network } = await openWithTwoPages(
-        kind,
+      const { one, two, answer, line, model, moveOn, network } = await openWithTwoPages(kind, {
         store,
-      );
+      });
       line.next('POST', async (request, server) => {
         const sent = await answerLost(request, server).catch((error) => error);
         // The other page has its line to the first process.

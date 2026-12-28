@@ -19,14 +19,23 @@ import {
   type Ownership,
 } from './ownership.js';
 import { createReadersElsewhere, type ReadersElsewhere } from './readers-elsewhere.js';
-import { type RunData, resultOf, startIdOf, takerIdOf } from './run-data.js';
+import {
+  isOfRun,
+  type RunData,
+  type RunResult,
+  resultOf,
+  startIdOf,
+  takerIdOf,
+  withdrawnIn,
+} from './run-data.js';
 import {
   ConversationBusyError,
   DuplicateRunError,
   type EarlierRun,
   RunIdInUseError,
 } from './run-errors.js';
-import { cancelRequest } from './run-messages.js';
+import type { RunCancelledPayload } from './run-lifecycle.js';
+import { cancelRequest, type StartRequest } from './run-messages.js';
 import type { RunInTree } from './run-records.js';
 import type { Conversation, RunningRun, RunRegistry } from './run-registry.js';
 import { createRunElsewhere, type RunElsewhere } from './runs-elsewhere.js';
@@ -44,10 +53,12 @@ import {
   RunFencedError,
   type RunGuard,
   type RunLedger,
+  type RunMessage,
   type RunRecord,
   type RunRef,
   type RunSlot,
 } from './stores/run-ledger.js';
+import { type ConversationWatch, watchConversation } from './taken-elsewhere.js';
 import type { BusyPolicy } from './when-busy.js';
 
 /** How many runs may wait in one conversation. */
@@ -55,6 +66,12 @@ export const MAX_WAITING = 100;
 
 /** How often somebody who follows what other processes do looks for that. */
 const LOOK_EVERY_MS = 1_000;
+
+/**
+ * How often a copy of an event that steers leaves it to the process it came from to begin a run with
+ * it, before it does that itself. That process asks for its turn as often as this one looks.
+ */
+const TURNS_LEFT = 3;
 
 /**
  * Among how many events of a conversation one is looked for that somebody waits for: that is some
@@ -104,6 +121,25 @@ export type PlaceRequest = {
   readonly owesReport?: boolean;
   /** Gets what other processes have sent to the run. */
   readonly onMessage?: OnMessage;
+  /** Gets what they have sent and nobody has dealt with, once the run is over. */
+  readonly onLeft?: (messages: readonly RunMessage[]) => void;
+  /**
+   * The event for the run of another process that is in the way: that may take it. `undefined` when it
+   * has to stay here.
+   */
+  readonly toSend?: () => StartRequest | undefined;
+  /**
+   * For an event that came from another process, which has the same one in line: whoever is first has
+   * it.
+   */
+  readonly copy?:
+    | {
+        /** Called once it is known who that is. */
+        readonly decided: () => void;
+        /** Rejects with `ConversationDeletedError` when its conversation was deleted meanwhile. */
+        readonly assertWanted: () => Promise<void>;
+      }
+    | undefined;
 };
 
 /** What the ledger says when it is asked for a place, or who knows the answer without it. */
@@ -190,6 +226,18 @@ export type RunPlace = {
    * another one. Nothing is stored then.
    */
   readonly takeFrom: (from: RunPlace, event?: StoredEvent) => Promise<void>;
+  /** Another process has the event as well, or had: its run may take it, and may begin with it. */
+  readonly isShared: () => boolean;
+  /** This is what another process has sent (see `PlaceRequest.copy`). */
+  readonly isCopy: boolean;
+  /** That may still be, so nobody can say here that the run does not begin (see `withdraw`). */
+  readonly mayBeTaken: () => boolean;
+  /**
+   * Has nobody begin the run any more, nor take its event, for the reason given. Resolves with who was
+   * faster, if somebody was: the processes that have the event as well say so within three beats. When
+   * the store fails it is tried again, and nobody waits for that.
+   */
+  readonly withdraw: (reason: RunCancelledPayload['reason']) => Promise<EarlierRun | undefined>;
 };
 
 /** A run as somebody asks for it who may know no more than its id. */
@@ -284,6 +332,17 @@ const isRefusal = (error: unknown): boolean =>
 /** What a place holds on to. Not the event: ended runs are remembered with their places. */
 type Place = RunPlace & {
   readonly key: AgentNetworkStoreKey;
+  /**
+   * Sends its event to the run `runId` of another process, unless that has it. `watch` is called
+   * before: what becomes of it is seen in the conversation.
+   */
+  readonly send: (runId: string, watch: () => Promise<void>) => Promise<void>;
+  readonly isSent: () => boolean;
+  /** It is known what has become of its event, so others may forget it. */
+  readonly decide: () => void;
+  readonly isBeingWithdrawn: () => boolean;
+  /** Tells other processes that they need not wait for a run to take its event any more. */
+  readonly forgetCopies: () => void;
   /** What the ledger is to know of the run. */
   readonly data: RunData;
   readonly request: Omit<PlaceRequest, 'event' | 'data'>;
@@ -309,12 +368,23 @@ type Entry = {
   isAsking: boolean;
   /** By one that came later: it ends as soon as it has its turn, so it is not in the way. */
   interruptedBy: Interruption | undefined;
+  /** The run of another process that has its event. */
+  foundIn: string | undefined;
   /** Has it look again whether it is its turn. */
   wake: () => void;
 };
 
 /** Those in line for one conversation. The first one may have its place already, but not know it. */
-type Line = { readonly id: string; readonly entries: Entry[] };
+type Line = {
+  readonly id: string;
+  readonly entries: Entry[];
+  /** The run of another process that was in the way when the ledger was asked last. */
+  inTheWay: string | undefined;
+  /** Done when all are sent that were to go there. */
+  sending: Promise<void>;
+  /** Sees which of them other processes store. */
+  watch: ConversationWatch | undefined;
+};
 
 const idOf = (key: AgentNetworkStoreKey): string => JSON.stringify([key.namespace, key.contextId]);
 
@@ -453,12 +523,19 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       position: undefined,
       isAsking: false,
       interruptedBy: undefined,
+      foundIn: undefined,
       wake: () => {},
     };
     entries.set(place, entry);
     if (place.request.steerer) steerers++;
     const id = idOf(place.key);
-    const line = lines.get(id) ?? { id, entries: [] };
+    const line = lines.get(id) ?? {
+      id,
+      entries: [],
+      inTheWay: undefined,
+      sending: Promise.resolve(),
+      watch: undefined,
+    };
     lines.set(id, line);
     const last = line.entries.filter((other) => isTogether(place, other.place)).pop();
     line.entries.splice(last ? line.entries.indexOf(last) + 1 : line.entries.length, 0, entry);
@@ -502,6 +579,10 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     if (!line) return;
     line.entries.splice(line.entries.indexOf(entry), 1);
     if (line.entries.length === 0) lines.delete(line.id);
+    if (!line.entries.some(({ place }) => place.isSent())) {
+      line.watch?.stop();
+      line.watch = undefined;
+    }
     goOnWith(entry.place.key);
     tellPositions(line);
   };
@@ -510,6 +591,35 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     if (entries.delete(entry.place) && entry.place.request.steerer) steerers--;
     makeWay(entry);
     wakeThoseWith(entry.place);
+  };
+
+  /** Sees to it that those in the line that others store leave it, at the latest with the next look. */
+  const watchLine = (line: Line, conversation: Conversation): Promise<void> => {
+    line.watch ??= watchConversation(tails, conversation, ({ meta: { runId, eventId } }) => {
+      const entry = line.entries.find(({ place }) => place.data.start.eventId === eventId);
+      if (!entry?.place.isSent()) return;
+      entry.foundIn = runId;
+      entry.wake();
+    });
+    return line.watch.begin();
+  };
+
+  /** Sends those that steer to the run in the way, if that is in another process, in their order. */
+  const sendSteerers = (line: Line): void => {
+    const { inTheWay } = line;
+    if (inTheWay === undefined) return;
+    line.sending = line.sending
+      .then(async () => {
+        for (const { place, since, interruptedBy } of [...line.entries]) {
+          if (line.inTheWay !== inTheWay) return;
+          if (since === undefined || interruptedBy) continue;
+          const { meta, principalId } = place.request;
+          const conversation = { contextId: meta.contextId, principalId };
+          await place.send(inTheWay, () => watchLine(line, conversation));
+        }
+      })
+      // The first in line asks for its turn again in a moment, and this is done again then.
+      .catch(() => {});
   };
 
   const startWaiting = (entry: Entry): void => {
@@ -536,7 +646,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         'that waits for a run this one is begun in, so they could wait for each other forever',
       );
     }
-    if (entry.place.isReport) return;
+    // Nobody could be told that here.
+    if (entry.place.isReport || entry.place.isCopy) return;
     const waiting = ahead.filter(
       ({ place, since, interruptedBy }) => since !== undefined && !place.isReport && !interruptedBy,
     );
@@ -617,6 +728,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       contextId: key.contextId,
       startId: startIdOf(data) as string,
       isTaker: taker !== undefined,
+      withdrawn: withdrawnIn(data),
     };
   };
 
@@ -626,17 +738,24 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     return found && earlierRunOf(found);
   };
 
-  /** Whether the record is not of a run, but says which one has taken the event of `place`. */
-  const saysWhoTook = ({ data }: Place, record: RunRecord): boolean =>
-    takerIdOf(record.data) !== undefined && startIdOf(record.data) === data.start.eventId;
+  /** Whether the record is about the event that the run of `place` is to begin with. */
+  const isOfItsEvent = ({ data }: Place, record: RunRecord): boolean =>
+    startIdOf(record.data) === data.start.eventId;
 
-  /** Why the run gets no place: `other` has its key or its id. */
+  /** Whether the record is not of a run, but says which one has taken the event of `place`. */
+  const saysWhoTook = (place: Place, record: RunRecord): boolean =>
+    takerIdOf(record.data) !== undefined && isOfItsEvent(place, record);
+
+  /** Why the run gets no place: `other` has its key or its id, or another process has its event. */
   const refusalOf = (place: Place, other: RunRecord): DuplicateRunError | RunIdInUseError => {
     const { meta, idempotencyKey } = place.request;
     const isSameStart = idempotencyKey !== undefined && other.idempotencyKey === idempotencyKey;
-    return isSameStart || saysWhoTook(place, other)
-      ? new DuplicateRunError(earlierRunOf(other))
-      : new RunIdInUseError(meta.runId);
+    const mayHaveIt = place.isShared() || takerIdOf(other.data) !== undefined;
+    if (!isSameStart && !(mayHaveIt && isOfItsEvent(place, other))) {
+      return new RunIdInUseError(meta.runId);
+    }
+    place.decide();
+    return new DuplicateRunError(earlierRunOf(other));
   };
 
   /** For a run that does not ask for its place yet: throws when another one has its key or its id. */
@@ -670,12 +789,21 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       if (isTooLate) await assertIsNew(place);
     }
     let isWatched = false;
+    /** How often a copy has left its turn to who has sent it, since it asked for that itself. */
+    let left = 0;
     for (;;) {
       // From before it looks: whatever changes from here on wakes it.
       const changed = new Promise<void>((resolve) => {
         entry.wake = resolve;
       });
       if (isOver()) return false;
+      if (entry.foundIn !== undefined && !steerer?.isMoving()) {
+        place.decide();
+        const { runId, contextId } = request.meta;
+        const startId = place.data.start.eventId;
+        const isTaker = entry.foundIn !== runId;
+        throw new DuplicateRunError({ runId: entry.foundIn, contextId, startId, isTaker });
+      }
       const mayGoIn = isCovered(place);
       /** One of its request that has the turn for this one, too, and has not had it yet. */
       const leader = mayGoIn ? undefined : together.find((other) => other.isPending());
@@ -684,12 +812,27 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         interruptThoseBefore(entry, interruption);
       }
       let inTheWay: string | undefined;
-      if ((mayGoIn || (isFirst() && !leader)) && !steerer?.isMoving()) {
+      const isItsTurn = mayGoIn || (isFirst() && !leader);
+      // One that is interrupted only ends there, and it does not matter in which process.
+      const isLeft =
+        place.isCopy && !entry.interruptedBy && !goingOnWith(place) && left < TURNS_LEFT;
+      if (isItsTurn && isLeft) {
+        try {
+          await assertIsNew(place);
+          left++;
+        } catch (error) {
+          // If it is the store that fails, it looks again in a moment.
+          if (isRefusal(error)) throw error;
+        }
+      } else if (isItsTurn && !steerer?.isMoving() && !place.isBeingWithdrawn()) {
+        // Any other asks at once: who comes after it counts on that.
+        if (request.copy && !goingOnWith(place)) await request.copy.assertWanted();
         const { status, run } = await askFor(place, ask);
         if (status === 'opened') return true;
         if (status === 'duplicate') throw refusalOf(place, run);
         if (isOver()) return false;
         inTheWay = run.runId;
+        left = 0;
       }
       if (entry.since === undefined && !leader) assertMayWait(entry, inTheWay);
       if (!isWatched) {
@@ -699,12 +842,18 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       // It is said to wait when that one is: it may have its place in a moment, and this one with it.
       if (!leader || leader.isWaiting()) startWaiting(entry);
       const other = inTheWay === undefined || isHere(inTheWay, place) ? undefined : inTheWay;
+      const line = lineWith(entry);
+      if (line) {
+        if (inTheWay !== undefined) line.inTheWay = other;
+        sendSteerers(line);
+      }
       // The one that interrupts may be behind it in the line, and does not see what is in the way.
       const by = interruption ?? entry.interruptedBy;
       if (other !== undefined && by && !by.isToldElsewhere) {
         by.isToldElsewhere = await interruptElsewhere(place.key, other);
       }
-      const timer = other === undefined ? undefined : setTimeout(() => entry.wake(), askAgainMs);
+      const isToLook = other !== undefined || (isItsTurn && isLeft);
+      const timer = isToLook ? setTimeout(() => entry.wake(), askAgainMs) : undefined;
       await changed;
       clearTimeout(timer);
     }
@@ -745,17 +894,27 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     let since: number | undefined;
     /** The event it starts with, until it takes its place. */
     let notTaken: Envelope | undefined = held ? undefined : event;
+    /** The runs of other processes that the event was sent to, and those that need not get it again. */
+    const sentTo = new Set<string>();
+    const arrivedAt = new Set<string>();
+    let isDecided = false;
+    let withdrawing: Promise<EarlierRun | undefined> | undefined;
 
-    /** Whether the record is of this run. Another one may have its id, or have taken its event. */
-    const isOwn = (record: RunRecord): boolean =>
-      startIdOf(record.data) === data.start.eventId && takerIdOf(record.data) === undefined;
+    /**
+     * Whether the record is of this run, in whichever process. Another one may have its id, or have
+     * taken its event.
+     */
+    const isOwn = (record: RunRecord): boolean => isOfItsEvent(place, record) && isOfRun(record);
 
     /** How the ledger knows the run, also when it has not answered. */
     const findOpened = async (): Promise<OwnedRun | undefined> => {
       if (ref || !isUnanswered) return ref;
       const record = await ledger.get(key, runId);
       if (ref || !record) return ref;
-      if (isOwn(record)) return { ...self, epoch: 1 };
+      if (isOwn(record)) {
+        if (!ownership.has(record)) throw new RunFencedError(runId);
+        return { ...self, epoch: 1 };
+      }
       if (saysWhoTook(place, record)) leaveToTaker(record);
       return undefined;
     };
@@ -772,8 +931,10 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       if (ref && result && request.owesReport && ledger.durable) {
         await reports.owe(ownership, { ...ref, data }, result);
       }
-      if (ref) await ownership.close(ref, event && { event, result });
-      else ownership.forget(self);
+      if (ref) {
+        const left = await ownership.close(ref, event && { event, result });
+        if (left.length > 0) request.onLeft?.(left);
+      } else ownership.forget(self);
       isOpen = false;
       isUnanswered = false;
     };
@@ -811,6 +972,31 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       void settle();
     };
 
+    /**
+     * Has nobody else begin the run or take its event from here on, where it was sent. Resolves with
+     * whether there is still anybody who might have.
+     */
+    const cancelCopies = async (reason: RunCancelledPayload['reason']): Promise<boolean> => {
+      const telling = [...sentTo].map((other) =>
+        ledger
+          .send(key, other, { id: crypto.randomUUID(), body: cancelRequest(runId, reason) })
+          .catch(() => false),
+      );
+      return (await Promise.all(telling)).includes(true);
+    };
+
+    /**
+     * Has them say themselves what has become of it. An agent that takes the event does not ask the
+     * ledger first: it would go on with one that was taken back.
+     */
+    const awaitCopies = async (reason: RunCancelledPayload['reason']): Promise<void> => {
+      const areThere = await cancelCopies(reason);
+      for (let asked = 0; areThere && asked < TURNS_LEFT; asked++) {
+        await new Promise<void>((resolve) => setTimeout(resolve, askAgainMs));
+        if (await ledger.get(key, runId).catch(() => undefined)) return;
+      }
+    };
+
     /** That call has failed in the end: the ledger may have opened the run since it was asked. */
     const lookAgain = (): void => {
       if (ref) return;
@@ -838,6 +1024,60 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       isPending: () => isPending && !place.request.isOver(),
       isWaiting: () => entries.get(place)?.since !== undefined,
       waitingSince: () => since ?? entries.get(place)?.since,
+      isCopy: request.copy !== undefined,
+      isShared: () => place.isCopy || place.isSent(),
+      mayBeTaken: () => place.isShared() && !isDecided && !withdrawing && !isLost && !ref,
+      isBeingWithdrawn: () => withdrawing !== undefined,
+      forgetCopies: () => void cancelCopies('requested'),
+      decide: () => {
+        isDecided = true;
+        request.copy?.decided();
+      },
+
+      isSent: () => sentTo.size > 0,
+      send: async (other, watch) => {
+        /** Else a run of this process has it, or is about to. */
+        const mayBeSent = (): boolean =>
+          !isDecided && !arrivedAt.has(other) && request.steerer?.isFree() === true;
+        const body = mayBeSent() ? request.toSend?.() : undefined;
+        if (!body) return;
+        await watch();
+        if (!mayBeSent()) return;
+        // Also when nobody knows whether it got there.
+        sentTo.add(other);
+        await ledger.send(key, other, { id: data.start.eventId, body });
+        arrivedAt.add(other);
+      },
+
+      withdraw: (reason) => {
+        const record = { key, runId, data: { ...data, withdrawn: reason } };
+        const result: RunResult = { status: 'cancelled', payload: { reason } };
+        const keepOthersOut = async (): Promise<EarlierRun | undefined> => {
+          const { run } = await ownership.open({ ...record, slot: 'none' }, () => {});
+          if (withdrawnIn(run.data) !== undefined) {
+            if (run.open) await ownership.close(run, { result });
+          } else if (!isOwn(run) || !ownership.has(run)) return earlierRunOf(run);
+          return undefined;
+        };
+        withdrawing ??= (async () => {
+          let faster: EarlierRun | undefined;
+          if (reason === 'deleted') {
+            // No record of it is to stay. Who has the event as well finds that out by itself.
+            place.decide();
+            return undefined;
+          }
+          // A process that stops does not wait for others. And the run that might take the event of
+          // an interrupted one is interrupted, too.
+          if (reason !== 'shutdown' && reason !== 'interrupted') await awaitCopies(reason);
+          await ownership.settle(record, async () => {
+            faster = await keepOthersOut();
+            place.decide();
+            place.forgetCopies();
+          });
+          return faster;
+        })();
+        return withdrawing;
+      },
 
       take: async (ask) => {
         const start = notTaken;
@@ -889,7 +1129,10 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
             return { ...answer, status: 'duplicate' };
           }
           isOpen = answer.status === 'opened';
-          if (isOpen) ref = answer.run;
+          if (isOpen) {
+            ref = answer.run;
+            place.decide();
+          }
           if (isOpen && isLost) {
             // It is over here, and nobody else would end it.
             void settle();
@@ -961,6 +1204,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
           const isStored = takerIdOf(run.data) === runId && saysWhoTook(from as Place, run);
           if (!isStored) throw refusalOf(from as Place, run);
           if (run.open) await closeTaken(ownership, run);
+          (from as Place).decide();
+          (from as Place).forgetCopies();
         } catch (error) {
           /** The store may have done it all the same, now or later. */
           const look = (): void => {
@@ -1019,9 +1264,9 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
   ): Promise<RunElsewhere | undefined> => {
     const { runId, principalId } = run;
     const record = await recordOf(run);
-    // What says who has taken an event is no run.
-    if (!record || takerIdOf(record.data) !== undefined || !(record.open || isOver))
-      return undefined;
+    // What says who has taken an event is no run. One that was withdrawn is over.
+    if (!record || takerIdOf(record.data) !== undefined) return undefined;
+    if (!isOver && !(record.open && isOfRun(record))) return undefined;
     const { contextId } = record.key;
     return elsewhere({ runId, contextId, ...(principalId !== undefined && { principalId }) }, app);
   };
