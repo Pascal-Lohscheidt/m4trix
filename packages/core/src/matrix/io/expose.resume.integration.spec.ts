@@ -3,11 +3,11 @@ import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
-import { ContextFold } from '../context/context-fold.js';
 import type { Envelope } from '../agent-network/event-plane.js';
 import { DEFAULT_RECONNECT_WINDOW, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
+import { ContextFold } from '../context/context-fold.js';
 import type { NetworkMetric } from '../metrics.js';
 import { type NetworkTracer, noopNetworkTracer } from '../tracing/network-tracer.js';
 import { ExpressEndpoint, type ExpressRequest } from './adapters/express-endpoint.js';
@@ -434,6 +434,53 @@ describe('SSE resume (Last-Event-ID)', () => {
       );
     });
 
+    test('what the run emits while its store is read comes once', async () => {
+      const [next, release] = [gate(), gate()];
+      const store = createInMemoryNetworkStore();
+      const append = vi.spyOn(store, 'append');
+      const { readRun } = store;
+      store.readRun = async (key, runId) => {
+        next.open();
+        await vi.waitFor(() => expect(append).toHaveBeenCalledTimes(3));
+        return readRun(key, runId);
+      };
+      const network = AgentNetwork.setup(
+        ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
+          registerAgent(
+            Agent.of('worker')
+              .listensTo([start])
+              .emits([progress, answer])
+              .logic(async ({ emit }) => {
+                emit(progress.make({ step: 1 }));
+                await next.wait;
+                emit(progress.make({ step: 2 }));
+                await release.wait;
+                emit(answer.make({ text: 'done' }));
+              }),
+          )
+            .subscribe(mainChannel)
+            .publishTo(createChannel('client').proxy(proxy.sse()));
+          endsOn(answer);
+        },
+        { store },
+      );
+      const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
+      const [first, second] = [reader(), reader()];
+      const all = api.createStream({ request: post() }, first.consume);
+      await vi.waitFor(() => expect(first.seen).toHaveLength(1));
+
+      const resumed = api.createStream(resumeRequest(first.startId() ?? ''), second.consume);
+      await vi.waitFor(() => expect(second.seen).toHaveLength(2));
+      release.open();
+      expect(await resumed).toEqual(await all);
+      expect(second.seen.map(({ name }) => name)).toEqual([
+        'progress',
+        'progress',
+        'answer',
+        RunLifecycleEvent.completed,
+      ]);
+    });
+
     test('the default reconnect window is 30 seconds', () => {
       expect(DEFAULT_RECONNECT_WINDOW).toBe('30 seconds');
       expectTypeOf<typeof DEFAULT_RECONNECT_WINDOW>().toEqualTypeOf<'30 seconds'>();
@@ -754,6 +801,29 @@ describe('SSE resume (Last-Event-ID)', () => {
       ]);
       expect(resumed.at(-1)?.payload).toMatchObject({ error: { kind: 'run-unavailable' } });
     });
+  });
+
+  test('an app knows how a run ended, also when the store could not keep that', async () => {
+    const store = createInMemoryNetworkStore();
+    const { append } = store;
+    store.append = async (key, event) => {
+      if (event.name === RunLifecycleEvent.completed) throw new Error('db down');
+      return append(key, event);
+    };
+    const { network, release } = resumeNetwork({ store, logger: { warn: () => {} } });
+    release.open();
+    const app = await network.start();
+    const api = app.expose(registerSSEStream({ triggerEvents: [start] }));
+    const first = reader();
+    await api.createStream({ request: post() }, first.consume);
+
+    // Without a consumer the stream itself is returned.
+    const stream = await api.createStream(resumeRequest(first.startId() ?? ''));
+    expect((await reader().consume(stream)).at(-1)).toMatchObject({
+      name: RunLifecycleEvent.completed,
+      payload: { reason: 'terminal-event' },
+    });
+    await app.stop();
   });
 
   describe('adapters', () => {

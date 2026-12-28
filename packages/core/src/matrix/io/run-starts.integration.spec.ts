@@ -1,9 +1,10 @@
-import { Effect, Schema as S } from 'effect';
+import { Effect, Layer, Schema as S, Tracer } from 'effect';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
-import { AgentNetwork } from '../agent-network/agent-network.js';
+import { AgentNetwork, type AgentNetworkSetupOptions } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import { inspectEventPlane } from '../agent-network/event-plane.js';
+import { createInMemoryTransport } from '../agent-network/event-transport.js';
 import { RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import { ChannelName } from '../identifiers/channel-name.js';
@@ -43,7 +44,10 @@ function runTracer(): { tracer: NetworkTracer; calls: Call[] } {
 }
 
 /** `quick` answers at once, `stuck` waits until its run ends, `loop` goes on for ever. */
-function network(networkTracer: NetworkTracer = noopNetworkTracer) {
+function network(
+  networkTracer: NetworkTracer = noopNetworkTracer,
+  options: AgentNetworkSetupOptions = {},
+) {
   return AgentNetwork.setup(
     ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
       registerAgent(
@@ -64,7 +68,7 @@ function network(networkTracer: NetworkTracer = noopNetworkTracer) {
         .publishTo(createChannel('client').proxy(proxy.sse()));
       endsOn(Done);
     },
-    { networkTracer, logger: { warn: () => {}, error: () => {} } },
+    { networkTracer, logger: { warn: () => {}, error: () => {} }, ...options },
   );
 }
 
@@ -302,6 +306,28 @@ describe('what a handle has of its own', () => {
   });
 });
 
+test('the tracing layer of a handle holds on planes of its requests; an app has its own', async () => {
+  const base = Effect.runSync(Effect.tracer);
+  const spans: string[] = [];
+  const tracingLayer = Layer.succeed(
+    Tracer.Tracer,
+    Tracer.make({
+      span: (options) => {
+        spans.push(options.name);
+        return base.span(options);
+      },
+    }),
+  );
+  const consumer = registerSSEStream({ triggerEvents: [Go], tracingLayer });
+  const { app } = await start();
+  await app.expose(consumer).createStream({ request: post({ how: 'quick' }) }, readToTheEnd);
+  expect(spans).toEqual([]);
+  await network()
+    .expose(consumer)
+    .createStream({ request: post({ how: 'quick' }) }, readToTheEnd);
+  expect(spans).toContain('agent.invoke');
+});
+
 describe('the id of a run', () => {
   test('of a plane per request, is used once too, whosever run it is', async () => {
     const api = network().expose(
@@ -321,6 +347,20 @@ describe('the id of a run', () => {
     await ask('ada');
     await expect(ask('ada')).rejects.toMatchObject({ status: 409 });
     await expect(ask('bob')).rejects.toMatchObject({ status: 409 });
+  });
+
+  test('is that of one run in all apps of the network', async () => {
+    const warn = vi.fn();
+    const net = network(undefined, { logger: { warn } });
+    const [app, other] = [await net.start(), await net.start()];
+    apps.push(app, other);
+    await app.start(Go.make({ how: 'stuck' }), { runId: 'r' });
+    const api = other.expose(registerSSEStream());
+    expect(await api.publish(Go.make({ how: 'quick' }), { meta: meta('r') })).toBe(false);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/refused go: .*"r"/), {
+      event: 'go',
+      runId: 'r',
+    });
   });
 
   test('is not taken by who only asks about it', async () => {
@@ -391,4 +431,49 @@ test('what is published into a run comes after the event it begins with', async 
   );
   expect(await app.cancel('cancelled')).toBe(true);
   expect(await Promise.all(waiting)).toEqual([false, false]);
+});
+
+describe('a transport that takes the first event of a run', () => {
+  const inner = createInMemoryTransport();
+  /** `then` comes after the agents got the event. */
+  const startWith = async (then: Effect.Effect<void>, error = vi.fn()) => {
+    const publish: typeof inner.publish = (channels, envelope) =>
+      Effect.andThen(
+        inner.publish(channels, envelope),
+        envelope.name === Go.name ? then : Effect.void,
+      );
+    const app = await network(undefined, {
+      transport: { ...inner, publish },
+      logger: { warn: () => {}, error },
+    }).start();
+    apps.push(app);
+    return { app, error, api: app.expose(registerSSEStream()) };
+  };
+
+  test('and fails: the run goes on, and who published hears of it', async () => {
+    const { app, api, error } = await startWith(Effect.die(new Error('broker is gone')));
+    await expect(api.publish(Go.make({ how: 'quick' }), { meta: meta('r') })).rejects.toThrow(
+      'broker is gone',
+    );
+    expect(await Effect.runPromise(app.plane.awaitRunEnd('r'))).toMatchObject({
+      status: 'completed',
+    });
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      '[m4trix] failed to deliver go:',
+      expect.stringContaining('broker is gone'),
+    );
+  });
+
+  test('and never says so: app.stop() does not wait for it', async () => {
+    let hand!: () => void;
+    const handedOver = new Promise<void>((resolve) => {
+      hand = resolve;
+    });
+    const { app, api, error } = await startWith(Effect.andThen(Effect.sync(hand), Effect.never));
+    const published = api.publish(Go.make({ how: 'stuck' }), { meta: meta('r') });
+    await handedOver;
+    await app.stop();
+    expect(await published).toBe(false);
+    expect(error).not.toHaveBeenCalled();
+  });
 });

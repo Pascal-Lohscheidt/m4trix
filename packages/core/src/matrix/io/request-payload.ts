@@ -85,7 +85,7 @@ export async function extractPayload(req: ExposeRequest): Promise<unknown> {
   }
   const body = expressReq?.body;
   if (body != null) {
-    const unparsed = typeof body === 'string' || body instanceof Uint8Array;
+    const unparsed = typeof body === 'string' || ArrayBuffer.isView(body);
     if (unparsed && isJsonContentType(expressReq?.headers?.['content-type'])) {
       return parseJson(typeof body === 'string' ? body : new TextDecoder().decode(body));
     }

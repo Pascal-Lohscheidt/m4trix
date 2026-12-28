@@ -1,0 +1,54 @@
+import { describe, expect, test } from 'vitest';
+import { ExposeValidationError } from './expose-errors.js';
+import { extractPayload, queryParamOf } from './request-payload.js';
+
+const json = { 'content-type': 'application/json' };
+const url = 'http://test/api?payload=%7B%22n%22%3A1%7D';
+
+describe('extractPayload', () => {
+  test.each([
+    [
+      'a POST with JSON',
+      { request: new Request(url, { method: 'POST', body: '{"n":1}', headers: json }) },
+    ],
+    ['a GET with ?payload=', { request: new Request(url) }],
+    ['Express: a GET with it', { req: { method: 'GET', originalUrl: '/api?payload={"n":1}' } }],
+    ['Express: its parsed query', { req: { method: 'GET', query: { payload: ['{"n":1}', '2'] } } }],
+    ['Express: a parsed body', { req: { method: 'POST', body: { n: 1 } } }],
+    ['Express: a body left as text', { req: { method: 'POST', body: '{"n":1}', headers: json } }],
+    [
+      'Express: a body left as bytes',
+      { req: { method: 'POST', body: new TextEncoder().encode('{"n":1}'), headers: json } },
+    ],
+  ])('reads %s', async (_what, request) => {
+    expect(await extractPayload(request)).toEqual({ n: 1 });
+  });
+
+  test.each([
+    ['nothing', {}],
+    ['a GET without it', { request: new Request('http://test/api') }],
+    ['an empty body', { request: new Request(url, { method: 'POST', body: ' ', headers: json }) }],
+    ['a URL that is none', { req: { method: 'GET', url: 'http://[' } }],
+    ['no URL', { req: { method: 'GET' } }],
+  ])('makes {} of %s', async (_what, request) => {
+    expect(await extractPayload(request)).toEqual({});
+  });
+
+  test.each([
+    ['body', { request: new Request(url, { method: 'POST', body: '{', headers: json }) }],
+    ['payload query parameter', { request: new Request('http://test/api?payload={') }],
+  ])('says that the %s is not valid JSON', async (what, request) => {
+    const failure = await extractPayload(request).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ExposeValidationError);
+    expect(failure).toMatchObject({
+      issues: [{ path: '', message: expect.stringContaining(`${what} is not valid JSON`) }],
+    });
+  });
+});
+
+test('queryParamOf reads the query, whichever adapter the request came through', () => {
+  expect(queryParamOf({ request: new Request('http://test/?a=1') }, 'a')).toBe('1');
+  expect(queryParamOf({ req: { query: { a: '1' } } }, 'a')).toBe('1');
+  expect(queryParamOf({ req: { url: '/?a=1' } }, 'a')).toBe('1');
+  expect(queryParamOf({}, 'a')).toBeUndefined();
+});

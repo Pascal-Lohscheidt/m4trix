@@ -147,6 +147,22 @@ describe.each(hosts)('a request on %s', (host) => {
       expect(await viaFetch(api, post('{}'))).toMatchObject({ status: 400 });
     });
 
+    test('stays an error of the server when the schema itself is broken', async () => {
+      const broken = S.String.check(
+        S.makeFilter(() => {
+          throw new TypeError('a bug in a check');
+        }),
+      );
+      const Broken = AgentNetworkEvent.of('broken', S.Struct({ text: broken }));
+      const { api, append } = await exposed(host, {
+        onRequest: ({ emitStartEvent }) => emitStartEvent({ event: Broken.fromJson({ text: '' }) }),
+      });
+      await expect(viaFetch(api, post('{}'))).rejects.toMatchObject({
+        cause: { cause: { reasons: [{ defect: { message: 'a bug in a check' } }] } },
+      });
+      expect(append).not.toHaveBeenCalled();
+    });
+
     test('stays an error of the server when it is given to make', async () => {
       const { api } = await exposed(host, {
         onRequest: ({ emitStartEvent }) =>
@@ -393,6 +409,25 @@ describe('an endpoint of a handle that is yet to be made', () => {
     );
     await (await endpoint.handler()(post('{"text":"Hi"}'))).text();
     expect(make).toHaveBeenCalledTimes(1);
+  });
+});
+
+test('a start event that no channel takes is a mistake of the server', async () => {
+  const network = AgentNetwork.setup(({ mainChannel, proxy, registerAgent }) => {
+    mainChannel.events([Ask]).proxy(proxy.sse());
+    registerAgent(
+      Agent.of('reader')
+        .listensTo([Ask])
+        .logic(async () => {}),
+    ).subscribe(mainChannel);
+  });
+  const api = network.expose(
+    registerSSEStream({
+      onRequest: ({ emitStartEvent }) => emitStartEvent({ event: Nudge.make({}) }),
+    }),
+  );
+  await expect(viaFetch(api, post('{}'))).rejects.toMatchObject({
+    cause: { message: expect.stringContaining('the main channel does not accept "nudge"') },
   });
 });
 
