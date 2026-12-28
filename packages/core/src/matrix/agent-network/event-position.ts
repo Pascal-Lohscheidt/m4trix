@@ -19,25 +19,38 @@ export function sseEventId(
   meta: Pick<EventMeta, 'contextId' | 'runId' | 'eventId'>,
 ): string | undefined {
   if (meta.eventId === undefined) return undefined;
-  return [meta.contextId, meta.runId, meta.eventId].map(encodeURIComponent).join('/');
+  const [contextId, runId, eventId] = [meta.contextId, meta.runId, meta.eventId].map(
+    encodeURIComponent,
+  ) as [string, string, string];
+  // A `~` is not escaped, and means something here (see `idBefore`).
+  return [contextId, runId, eventId.replace(/^~/, '%7E')].join('/');
 }
 
-/** The parts of an SSE id; `undefined` for anything that has not three of them. */
-function partsOf(id: string): [contextId: string, runId: string, eventId: string] | undefined {
+/**
+ * The SSE id of the place right before the event a run begins with: that of the event, marked with a
+ * `~`. A client that waits for its run to have its turn has it, as nothing of the run is stored yet:
+ * who comes back with it gets that event, too.
+ */
+export const idBefore = ({ contextId, runId, eventId }: Required<EventPosition>): string =>
+  `${[contextId, runId].map(encodeURIComponent).join('/')}/~${encodeURIComponent(eventId)}`;
+
+/** The event an SSE id names, and whether the place is before it (`idBefore`) or after it. */
+export type ParsedPosition = Required<EventPosition> & { readonly isBefore: boolean };
+
+/** `undefined` for anything that neither `sseEventId` nor `idBefore` produced. */
+export function parseSseEventId(id: string): ParsedPosition | undefined {
   const parts = id.split('/');
-  if (parts.length !== 3) return undefined;
+  const [, , last] = parts;
+  if (parts.length !== 3 || last === undefined) return undefined;
+  const isBefore = last.startsWith('~');
+  if (isBefore) parts[2] = last.slice(1);
   try {
-    return parts.map(decodeURIComponent) as [string, string, string];
+    const [contextId, runId, eventId] = parts.map(decodeURIComponent);
+    if (!contextId || !runId || !eventId) return undefined;
+    return { contextId, runId, eventId, isBefore };
   } catch {
     return undefined;
   }
-}
-
-/** The event an SSE id names; `undefined` for anything `sseEventId` did not produce. */
-export function parseSseEventId(id: string): Required<EventPosition> | undefined {
-  const [contextId, runId, eventId] = partsOf(id) ?? [];
-  if (!contextId || !runId || !eventId) return undefined;
-  return { contextId, runId, eventId };
 }
 
 /**

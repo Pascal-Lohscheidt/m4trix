@@ -1,5 +1,10 @@
 import { Effect, Schedule } from 'effect';
-import { beginningId, type EventPosition, parseSseEventId } from './event-position.js';
+import {
+  beginningId,
+  type EventPosition,
+  type ParsedPosition,
+  parseSseEventId,
+} from './event-position.js';
 import { storeKeyOf } from './history.js';
 import { isTransientEvent } from './plane-internals.js';
 import { PositionNotFoundError } from './run-errors.js';
@@ -163,9 +168,50 @@ export async function findEvent(
   throw new PositionNotFoundError(conversation.contextId);
 }
 
+/**
+ * The place before the event that a run begins with (`idBefore`), or `PositionNotFoundError`. A run
+ * that waits for its turn has none in the store yet: it will come after all there is now.
+ */
+async function findBeginning(
+  store: AgentNetworkStore,
+  registry: RunRegistry,
+  conversation: Conversation,
+  { contextId, runId, eventId }: EventPosition,
+): Promise<LogPosition> {
+  if (contextId !== conversation.contextId) throw new PositionNotFoundError(conversation.contextId);
+  // Looked at before the store is searched: the run may begin meanwhile.
+  const running = registry.find(runId, conversation.principalId);
+  const now = running && (await findNow(store, registry, conversation));
+  let isFound = false;
+  const found = await lookBack(
+    (options) => readPage(store, conversation, options),
+    ({ meta }) => {
+      if (isFound) return true;
+      isFound = meta.eventId === eventId && meta.runId === runId;
+      return false;
+    },
+  );
+  if (isFound) return found;
+  // One that was cancelled while it waited is not in the conversation.
+  if (now && (!running.run.outcome() || running.place?.hasBegun())) return now;
+  throw new PositionNotFoundError(contextId);
+}
+
+/** The place an SSE id names. */
+const findParsed = (
+  store: AgentNetworkStore,
+  registry: RunRegistry,
+  conversation: Conversation,
+  position: ParsedPosition,
+): Promise<LogPosition> =>
+  position.isBefore
+    ? findBeginning(store, registry, conversation, position)
+    : findEvent(store, conversation, position);
+
 /** The place an app names: an event by its meta or its SSE id, or a cursor of the history. */
 export async function findPosition(
   store: AgentNetworkStore,
+  registry: RunRegistry,
   conversation: Conversation,
   after: EventPosition | string,
 ): Promise<LogPosition> {
@@ -175,19 +221,22 @@ export async function findPosition(
   const event = parseSseEventId(after);
   // Cursors may look like anything, so also like the id of an event of another conversation.
   return event?.contextId === contextId
-    ? findEvent(store, conversation, event)
+    ? findParsed(store, registry, conversation, event)
     : { after: undefined, next: [], cursor: after };
 }
 
 /** The place an SSE id names, or `PositionNotFoundError`. For ids that come from a client. */
 export async function findId(
   store: AgentNetworkStore,
+  registry: RunRegistry,
   conversation: Conversation,
   id: string,
 ): Promise<LogPosition> {
   const { contextId } = conversation;
   if (id === beginningId(contextId)) return BEGINNING;
-  return findEvent(store, conversation, parseSseEventId(id) ?? { contextId: '', runId: '' });
+  const position = parseSseEventId(id);
+  if (!position) throw new PositionNotFoundError(contextId);
+  return findParsed(store, registry, conversation, position);
 }
 
 /** What came of reading a log on. */

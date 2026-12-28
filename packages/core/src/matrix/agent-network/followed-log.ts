@@ -4,7 +4,7 @@ import type { ChannelName } from './channel.js';
 import type { LogRead } from './conversation-reads.js';
 import type { Envelope } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
-import { internalsOf, isTransientEvent } from './plane-internals.js';
+import { inspectRun, internalsOf, isTransientEvent } from './plane-internals.js';
 import { RunLifecycleEvent } from './run-lifecycle.js';
 import type { RunningRun } from './run-registry.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
@@ -18,7 +18,8 @@ export const EVENTS_HELD = 1_000;
 /** An event as it was told, and the plane it was published on. */
 type ToldEvent = {
   readonly envelope: Envelope;
-  readonly channels: readonly ChannelName[];
+  /** Unknown for the word that a run waits, when its reader came after that. */
+  readonly channels: readonly ChannelName[] | undefined;
   readonly plane: EventPlane;
   readonly isTransient: boolean;
   /** Its place among all that the reader was told. */
@@ -163,8 +164,19 @@ export function followLog(input: {
     const { plane, run, meta } = running;
     const known: HeardRun = { writing: run.writing, early: undefined, isWaiting: false };
     heard.set(meta.runId, known);
-    const stopListening = run.listen((envelope, channels) => {
+    const hold = (envelope: Envelope, channels?: readonly ChannelName[]): void => {
       if (envelope.name === RunLifecycleEvent.queued) known.isWaiting = true;
+      const number = ++held.told;
+      const isTransient = isTransientEvent(plane, envelope.name);
+      waiting.push({ envelope, channels, plane, isTransient, number });
+      held.count++;
+      dropOne(held);
+    };
+    // Nothing of a run that waits is stored: who comes now is told where it stands.
+    const queuedAs = inspectRun(plane, meta.runId)?.queuedAs;
+    if (queuedAs) hold(queuedAs);
+    const stopListening = run.listen((envelope, channels) => {
+      if (envelope === queuedAs) return;
       // The end of a run that nobody in the conversation has heard of.
       if (run.neverBegan() && !known.isWaiting) return;
       onTold(envelope);
@@ -173,11 +185,7 @@ export function followLog(input: {
         known.early = undefined;
         return;
       }
-      const number = ++held.told;
-      const isTransient = isTransientEvent(plane, envelope.name);
-      waiting.push({ envelope, channels, plane, isTransient, number });
-      held.count++;
-      dropOne(held);
+      hold(envelope, channels);
       onChange();
     });
     return () => {

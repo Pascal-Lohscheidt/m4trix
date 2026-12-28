@@ -7,7 +7,7 @@ import { beginningId, sseEventId } from '../agent-network/event-position.js';
 import { followConversation } from '../agent-network/follow-conversation.js';
 import type { FollowedEvent } from '../agent-network/followed-log.js';
 import { PositionNotFoundError } from '../agent-network/run-errors.js';
-import { isRunEndEnvelope } from '../agent-network/run-lifecycle.js';
+import { isRunEndEnvelope, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import { principalMeta } from '../agent-network/run-starter.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
 import type { Principal } from '../principal.js';
@@ -50,16 +50,17 @@ export function conversationStreams(input: {
     // Before there is an answer: a position that is not there is a 404.
     const position = await (lastEventId === undefined
       ? findNow(store, registry, conversation)
-      : findId(store, conversation, lastEventId));
+      : findId(store, registry, conversation, lastEventId));
 
     const ids = new WeakMap<Envelope, string>();
     const view = (event: FollowedEvent, isInConversation: boolean): Envelope | undefined => {
-      const { meta, stored, told } = event;
+      const { name, meta, stored, told } = event;
       const isOfChild = meta.parentRunId !== undefined;
       if (isOfChild && !children) return undefined;
-      // As on the stream of a run: its own end always comes.
-      const isEnd = !isOfChild && isRunEndEnvelope(event);
-      if (!isEnd && !carries(event)) return undefined;
+      // As on the stream of a run: its end always comes, and that it waits for its turn.
+      const isAlwaysSent =
+        !isOfChild && (isRunEndEnvelope(event) || name === RunLifecycleEvent.queued);
+      if (!isAlwaysSent && !carries(event)) return undefined;
       // What the client gets later is made of what the store has, so it gets the same now.
       const envelope = stored ? toEnvelope(stored) : wireEnvelope(told.plane, told.envelope);
       const sent = tellClient(envelope, { errorMessage, children });

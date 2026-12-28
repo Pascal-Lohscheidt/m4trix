@@ -12,7 +12,7 @@ import {
   startAgents,
   wireEnvelope,
 } from '../agent-network/event-plane.js';
-import { parseSseEventId, sseEventId } from '../agent-network/event-position.js';
+import { idBefore, parseSseEventId, sseEventId } from '../agent-network/event-position.js';
 import { storeKeyOf } from '../agent-network/history.js';
 import { assertOpen, internalsOf, type TrackedRun } from '../agent-network/plane-internals.js';
 import { cancelRunningRun, replyToRun, type UnboundEvent } from '../agent-network/run-control.js';
@@ -24,6 +24,7 @@ import {
   outcomeError,
   pickRunLimits,
   ReservedEventNameError,
+  RunLifecycleEvent,
   runEndEnvelope,
   runUnavailableEnvelope,
 } from '../agent-network/run-lifecycle.js';
@@ -367,7 +368,7 @@ export function createInteractiveStream<
     Effect.acquireRelease(
       Effect.sync(() => {
         const accepts = (envelope: Envelope, publishedTo: readonly string[]): boolean =>
-          publishedTo.includes(channel) && isWanted(envelope);
+          isWaitOf(meta.runId, envelope) || (publishedTo.includes(channel) && isWanted(envelope));
         const { log, stop } = recordRun(plane, run, meta, { children, accepts });
         const close = runStreams(plane).open(meta.runId);
         return { log, stop, close };
@@ -385,10 +386,22 @@ export function createInteractiveStream<
         toWire: (envelope: Envelope) => wireEnvelope(plane, envelope),
       })),
     );
+  /** The position a client of `run` has before it gets an event. */
+  const startIdOf = (plane: EventPlane, { meta, event }: ClaimedRun): string | undefined =>
+    inspectRun(plane, meta.runId)?.queuedAs
+      ? // Its event is not stored yet.
+        idBefore({ ...meta, eventId: event.meta.eventId as string })
+      : sseEventId(event.meta);
   const idOfOn =
     (plane: EventPlane | undefined) =>
-    (envelope: Envelope): string | undefined =>
-      plane && isTransientEvent(plane, envelope.name) ? undefined : sseEventId(envelope.meta);
+    (envelope: Envelope): string | undefined => {
+      const { name, meta } = envelope;
+      if (!plane || !isTransientEvent(plane, name)) return sseEventId(meta);
+      const eventId = isWaitOf(meta.runId, envelope)
+        ? inspectRun(plane, meta.runId)?.startId
+        : undefined;
+      return eventId === undefined ? undefined : idBefore({ ...meta, eventId });
+    };
 
   /**
    * Answers a request with `answer`, which gets the stream of the run it has begun, or goes on with,
@@ -519,7 +532,7 @@ export function createInteractiveStream<
           idOf: idOfOn(plane),
           errorMessage,
           children,
-          startId: run && sseEventId(run.event.meta),
+          startId: run && startIdOf(plane, run),
         });
         return yield* runOwn(() => answer(stream, run));
       });
@@ -613,6 +626,9 @@ export function createInteractiveStream<
    * then streams the run live while it goes on here, else ends with its run-end event. Starts and
    * publishes nothing. `ExposeRunNotFoundError` when the principal has no such run or position, or
    * it is one in a child run, which no stream is about.
+   *
+   * Of a run that waits for its turn nothing is stored: its position is known here only, and so is
+   * its end when it never began.
    */
   const resumeStream = async (
     position: string,
@@ -634,6 +650,7 @@ export function createInteractiveStream<
       const running = found?.meta.contextId === contextId ? found : undefined;
       // Recorded before reading the store, so nothing published in between is missed.
       const ofRun = running && (yield* streamOf(running.plane, running.run, meta));
+      const queuedAs = running && inspectRun(running.plane, runId)?.queuedAs;
 
       const stored = yield* Effect.promise(() =>
         readReplay({
@@ -644,17 +661,25 @@ export function createInteractiveStream<
           children,
         }),
       );
-      if (!stored || stored.position.meta.parentRunId !== undefined) {
+      const plane = running?.plane ?? app?.plane;
+      const inspected = plane && inspectRun(plane, runId);
+      const isIts = inspected?.principalId === principalId && inspected?.contextId === contextId;
+      const known = isIts ? inspected : undefined;
+      const isAtStart = known?.startId === target.eventId;
+      if (stored ? stored.position.meta.parentRunId !== undefined : !isAtStart) {
         throw new ExposeRunNotFoundError();
       }
 
-      const replay = stored.events.filter(onStream).map(toEnvelope);
+      const { position: at, events = [], seen = [] } = stored ?? {};
+      const replay = [...(at && target.isBefore ? [at] : []), ...events]
+        .filter(onStream)
+        .map(toEnvelope);
+      if (queuedAs) replay.unshift(queuedAs);
       // A stream of an ended run always ends with its run-end event, even resumed right at it.
-      if (isRunEndEnvelope(stored.position)) replay.push(toEnvelope(stored.position));
+      if (at && isRunEndEnvelope(at)) replay.push(toEnvelope(at));
       if (!running && !replay.some((event) => isEndOf(runId, event))) {
         // Not running here and never ended in the store: end the stream (only) with what is known.
-        const known = app && inspectRun(app.plane, runId);
-        const outcome = known?.principalId === principalId ? known?.outcome : undefined;
+        const outcome = known?.outcome;
         replay.push(outcome ? runEndEnvelope(meta, outcome) : runUnavailableEnvelope(meta));
       }
 
@@ -662,10 +687,11 @@ export function createInteractiveStream<
         replay,
         // The run goes on here: its live events follow, in their wire form like the replay.
         ...ofRun,
-        seen: stored.seen,
+        // As far as the store was read, and what was said last of its turn.
+        seen: new Set([...seen, queuedAs?.meta.eventId ?? '']),
         signal: signalOf(req),
         runId,
-        idOf: idOfOn(running?.plane ?? app?.plane),
+        idOf: idOfOn(plane),
         errorMessage,
         children,
       });
@@ -762,3 +788,7 @@ export function expose<TDeps extends DependencyLayerDef<string, unknown, S.Const
 
   throw new Error('expose: unsupported proxy consumer');
 }
+
+/** True for the word that the run `runId` itself waits for its turn. */
+const isWaitOf = (runId: string, { name, meta }: Envelope): boolean =>
+  name === RunLifecycleEvent.queued && meta.runId === runId;

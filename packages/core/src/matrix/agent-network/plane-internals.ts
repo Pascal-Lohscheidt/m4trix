@@ -23,6 +23,7 @@ import type {
   RunLimitName,
   RunLimitOptions,
   RunOutcome,
+  RunQueuedEnvelope,
 } from './run-lifecycle.js';
 import type { RunTimeouts } from './run-options.js';
 import type { RunRecord, RunRefusal } from './run-records.js';
@@ -198,6 +199,8 @@ export type RunInfo = {
   readonly contextId: string | undefined;
   /** The `eventId` of the event it began with, or is to begin with. */
   readonly startId: string | undefined;
+  /** What was said last of where the run stands in line, while it waits for its place. */
+  readonly queuedAs: RunQueuedEnvelope | undefined;
   readonly outcome: RunOutcome | undefined;
 };
 

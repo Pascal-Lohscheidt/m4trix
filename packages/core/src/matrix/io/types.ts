@@ -122,8 +122,9 @@ export type ExposedStream = AsyncIterable<Envelope> & {
   /**
    * The SSE id of `envelope`: its resume position (`<contextId>/<runId>/<eventId>`), sent as
    * `id:` so a reconnect can resume after it (`Last-Event-ID`). `undefined` for transient events,
-   * which are never replayed, and for those of runs begun in the one it is about (`children`).
-   * Absent on streams that do not support resuming.
+   * which are never replayed, and for those of runs begun in the one it is about (`children`). While
+   * the run waits for its turn it is the position before its first event, which begins with a `~`:
+   * `<contextId>/<runId>/~<eventId>`. Absent on streams that do not support resuming.
    */
   readonly idOf?: (envelope: Envelope) => string | undefined;
   /**

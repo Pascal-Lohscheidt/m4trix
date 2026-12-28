@@ -159,6 +159,9 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    * of the transient events the newest 1000. While it is read, the runs in the conversation have a
    * reader, so none is cancelled for want of one (see `reconnectWindow` of `registerSSEStream`). It
    * sees the runs of this process. Those of another one show up with the next event of this one.
+   *
+   * A run that waits for its turn (see `whenBusy`) is there as `m4trix:run.queued`. That is not stored,
+   * and neither is the end of a run that is stopped while it waits: they are nothing to go on `after`.
    */
   events<const E extends EventDef>(
     scope: ConversationScope,

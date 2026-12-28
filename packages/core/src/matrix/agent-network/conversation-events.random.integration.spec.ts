@@ -12,10 +12,11 @@ import type { RunHandle } from './run-options.js';
 import type { RunningNetwork } from './running-network.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
+import type { BusyPolicy } from './when-busy.js';
 
 /**
- * Runs begin, overlap and end in one conversation, on two apps of a network, and begin child runs in
- * it and in conversations of their own, while readers follow it: some all the time, some that come
+ * Runs begin, overlap or wait for each other, and end in one conversation, on two apps of a network,
+ * and begin child runs in it and in conversations of their own, while readers follow it: some all the time, some that come
  * and go and come back after any event, some slowly. The store has an event for a while before it
  * says so, answers late, and fails now and then; another process writes to it, too. Whatever
  * happens, each reader gets what the store has after its position, in that order, once, and the
@@ -80,7 +81,7 @@ function createStore(random: Random) {
   return { store, inner };
 }
 
-const createNetwork = (store: AgentNetworkStore) =>
+const createNetwork = (store: AgentNetworkStore, whenBusy: BusyPolicy) =>
   AgentNetwork.setup(
     ({ mainChannel, registerAgent }) => {
       registerAgent(
@@ -108,7 +109,7 @@ const createNetwork = (store: AgentNetworkStore) =>
         .subscribe(mainChannel)
         .publishTo(mainChannel);
     },
-    { store, whenBusy: 'parallel', logger: { warn: () => {}, error: () => {} } },
+    { store, whenBusy, logger: { warn: () => {}, error: () => {} } },
   );
 
 /** What a reader got between coming and going. */
@@ -126,14 +127,16 @@ type Visit = {
 
 type Event = { readonly name: string; readonly meta: EventMeta };
 const isIn = ({ meta }: Event): boolean => meta.contextId === chat;
-const isDurable = ({ name }: Event): boolean => name !== Token.name;
+/** Stored in the end. Of a run that is cancelled while it waits, nothing is. */
+const isDurable = ({ name }: Event): boolean =>
+  name !== Token.name && name !== RunLifecycleEvent.queued;
 const idOf = ({ meta }: Event): string => meta.eventId as string;
 
 /** One schedule; resolves with what every reader got, and what the store has in the end. */
 async function play(seed: number) {
   const random = randomFrom(seed);
   const { store, inner } = createStore(random);
-  const network = createNetwork(store);
+  const network = createNetwork(store, random.oneOf(['parallel', 'queue']));
   // For runs that wait for an answer which never comes.
   const idleTimeout = '50 millis';
   const apps = (await Promise.all([
@@ -203,7 +206,8 @@ async function play(seed: number) {
       const stay = isStaying ? undefined : 1 + random.upTo(40);
       const { events, isLast } = await visit({ after, children }, { isSteady: false, pause, stay });
       if (isLast || isStaying) return;
-      const had = events.filter((event) => isIn(event) && isDurable(event));
+      const inStore = new Set((await stored()).map(idOf));
+      const had = events.filter((event) => isIn(event) && inStore.has(idOf(event)));
       after = had[had.length - 1]?.meta ?? after;
       await sleep(random.upTo(10));
     }
@@ -251,12 +255,15 @@ function numbersByRun(events: ReadonlyArray<Envelope>): Map<string, number[]> {
 async function check(seed: number): Promise<void> {
   const { network, apps, visits, handles, stored, inner, hasOutsiders, readers } = await play(seed);
   const ids = stored.map(idOf);
+  const begun = new Set(stored.map(({ meta }) => meta.runId));
   // Who has had everything by now waits for more: that ends with the apps.
   await Promise.all(apps.map((app) => app.stop()));
   await readers;
 
   for (const { after, had, children, events, isLast, isSteady } of visits) {
-    const own = events.filter((event) => isIn(event) && isDurable(event)).map(idOf);
+    const own = events
+      .filter((event) => isIn(event) && isDurable(event) && begun.has(event.meta.runId))
+      .map(idOf);
     // Exactly what the store has after the position, as far as it stayed.
     let from = after === undefined ? had : ids.indexOf(after) + 1;
     const [first] = own;

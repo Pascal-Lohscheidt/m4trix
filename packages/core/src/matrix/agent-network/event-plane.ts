@@ -757,7 +757,6 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       position: number,
     ): void => {
       run.waiting ??= Deferred.makeUnsafe();
-      Deferred.doneUnsafe(accepted, Exit.void);
       if (closedToNewRuns && !run.parent) {
         // The network stops: this run will not begin any more.
         Effect.runFork(startEnding(meta, run, cancelled('shutdown')));
@@ -768,6 +767,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         Date.now(),
       ) as RunQueuedEnvelope;
       run.queuedAs = envelope;
+      Deferred.doneUnsafe(accepted, Exit.void);
       const tell = Effect.suspend(() => {
         // Something else is to be said of it by now.
         if (run.queuedAs !== envelope) return Effect.void;
@@ -1504,6 +1504,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             principalId: run.owner?.principalId,
             contextId: run.contextId,
             startId: run.start?.id,
+            queuedAs: run.queuedAs,
             outcome: run.outcome,
           }
         );

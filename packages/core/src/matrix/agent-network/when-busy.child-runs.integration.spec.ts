@@ -23,7 +23,10 @@ afterEach(async () => {
 });
 
 /** The talk, with an agent that does the task its `go` names. */
-const open = async (tasks: Record<string, Task>) => {
+const open = async (
+  tasks: Record<string, Task>,
+  options: Pick<NonNullable<Parameters<typeof createTalk>[0]>, 'beforeAppend'> = {},
+) => {
   const lead = Agent.of('lead')
     .listensTo([Go])
     .emits([Go, Say, Done])
@@ -31,7 +34,7 @@ const open = async (tasks: Record<string, Task>) => {
       await tasks[triggerEvent.payload.task]?.({ run, start });
       emit(Done.make({}));
     });
-  const talk = createTalk({ agents: [lead] });
+  const talk = createTalk({ ...options, agents: [lead] });
   const app = await talk.network.start();
   apps.push(app);
   return { ...talk, app };
@@ -121,6 +124,38 @@ describe('a run begun in another conversation', () => {
     ]);
     expect(names(await own)).not.toContain('m4trix:run.queued');
     await talk.expectNothingLeft();
+  });
+
+  test('is said to wait once to who follows that conversation, whenever that began', async () => {
+    let letGo = (): void => {};
+    const isWritten = new Promise<void>((resolve) => {
+      letGo = resolve;
+    });
+    const talk = await open(
+      { outer: ({ run }) => run(...saying('child', { contextId: 'b' })) },
+      {
+        beforeAppend: ({ name }) =>
+          name === RunLifecycleEvent.childStarted ? isWritten : undefined,
+      },
+    );
+    const other = await talk.app.start(say('other'), { contextId: 'b' });
+    await talk.app.start(go('outer'), { contextId: 'a' });
+    await vi.waitFor(async () => {
+      expect(await talk.network.getRunPlaces().inspect()).toEqual({ open: 2, inLine: 1 });
+    });
+    // It waits, but its parent has not said that there is such a run.
+    const events = talk.app.events({ contextId: 'b' })[Symbol.asyncIterator]();
+    const first = events.next();
+    expect((await first).value).toMatchObject({ name: RunLifecycleEvent.queued });
+    letGo();
+    talk.releaseAll();
+    await other.outcome();
+    const seen: string[] = [];
+    while (seen.at(-1) !== RunLifecycleEvent.completed || seen.length < 5) {
+      seen.push((await events.next()).value?.name ?? '');
+    }
+    expect(seen).toEqual(['said', 'm4trix:run.completed', 'say', 'said', 'm4trix:run.completed']);
+    await events.return?.();
   });
 
   test('two of one run at once take turns there', async () => {

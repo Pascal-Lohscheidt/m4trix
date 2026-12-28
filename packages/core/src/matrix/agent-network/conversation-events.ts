@@ -55,7 +55,7 @@ export function eventsOfConversations(
     const position =
       after === undefined
         ? findNow(store, registry, conversation)
-        : findPosition(store, conversation, after);
+        : findPosition(store, registry, conversation, after);
     // Who reads is told. Nobody may.
     position.catch(() => {});
 
