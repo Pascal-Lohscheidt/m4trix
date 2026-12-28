@@ -364,6 +364,30 @@ export {
 } from './tool-formatters.js';
 export type { ToolSource, ToolSourceContext } from './tool-source.js';
 export {
+  type CodeSandbox,
+  type CodeSandboxOptions,
+  type CodeToolOptions,
+  codeTool,
+} from './tool-sources/code-tool.js';
+export type { JsonSchemaToolOptions } from './tool-sources/json-schema-tool.js';
+export {
+  type McpCallOptions,
+  type McpClient,
+  type McpRequestOptions,
+  type McpToolSource,
+  type McpToolsOptions,
+  mcpTools,
+} from './tool-sources/mcp-tools.js';
+export {
+  type SkillFiles,
+  type SkillSummary,
+  type SkillsDirectoryEntry,
+  type SkillsDirectoryOptions,
+  skills,
+  skillsFromDirectory,
+} from './tool-sources/skills.js';
+export { type ToolSearchOptions, toolSearch } from './tool-sources/tool-search.js';
+export {
   consoleNetworkTracer,
   type NetworkTraceEndOptions,
   type NetworkTracer,

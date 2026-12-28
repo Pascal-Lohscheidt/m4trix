@@ -1,4 +1,4 @@
-import { Result, type Schema as S } from 'effect';
+import { Result, Schema as S } from 'effect';
 import * as Duration from 'effect/Duration';
 import type { EmitPayload, EmitsOptions } from './agent-factory.js';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
@@ -35,6 +35,11 @@ import {
   toOpenAITools,
 } from './tool-formatters.js';
 import type { ToolSource, ToolSourceContext } from './tool-source.js';
+import {
+  givenJsonSchema,
+  inputSchemaOf,
+  type JsonSchemaToolOptions,
+} from './tool-sources/json-schema-tool.js';
 import type { RunSpan, RunTraceScope } from './tracing/network-tracer.js';
 import type { UsageReport, UsageReporter } from './usage.js';
 import {
@@ -124,6 +129,8 @@ type ConstructorParams<
   replyEvents?: ReadonlyArray<string>;
   timeoutMs?: number;
   retry?: RetryPolicy;
+  /** Told to models instead of what the input schema gives. */
+  jsonSchema?: ToolJsonSchema;
 };
 
 /** Opt-in retries for a tool's execution errors (see `Tool#retry`). */
@@ -541,6 +548,7 @@ export class Tool<
   private _replyEvents: ReadonlyArray<string>;
   private _timeoutMs: number | undefined;
   private _retry: RetryPolicy | undefined;
+  private _jsonSchema: ToolJsonSchema | undefined;
 
   private constructor(params: ConstructorParams<TInput, TOutput, TDeps, TEmits>) {
     this._name = params.name;
@@ -554,6 +562,7 @@ export class Tool<
     this._replyEvents = params.replyEvents ?? [];
     this._timeoutMs = params.timeoutMs;
     this._retry = params.retry;
+    this._jsonSchema = params.jsonSchema;
   }
 
   private getState(): ConstructorParams<TInput, TOutput, TDeps, TEmits> {
@@ -567,6 +576,7 @@ export class Tool<
       replyEvents: this._replyEvents,
       timeoutMs: this._timeoutMs,
       retry: this._retry,
+      jsonSchema: this._jsonSchema,
     };
   }
 
@@ -578,6 +588,46 @@ export class Tool<
       layers: [],
       emits: [],
     });
+  }
+
+  /**
+   * A tool whose input is described by a JSON Schema instead of an Effect schema: one from an
+   * OpenAPI document, a database, another tool library.
+   *
+   * ```ts
+   * const weather = Tool.fromJsonSchema({
+   *   name: 'weather',
+   *   description: 'Weather of a city',
+   *   parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] },
+   *   execute: async ({ input, signal }) => fetchWeather(String(input.city), signal),
+   * });
+   * ```
+   *
+   * - The model gets the schema as you give it. Its root must be of `type: 'object'`, and some
+   *   providers refuse `anyOf`, `oneOf` and `allOf` next to that (not further down).
+   * - The input is checked first, as with any tool: a wrong one never reaches `execute`, and the
+   *   error names the path of each mistake. **Not everything is checked:** `pattern` never is (one
+   *   from elsewhere could block the process), nor are `format`, `not`, `if`, `contains`,
+   *   `dependentRequired` and a few more that Effect cannot check. Of `oneOf` it checks that one
+   *   branch matches, not that only one does. What your code relies on beyond types, required
+   *   fields, `enum` and limits, check in `execute`.
+   * - `input` is typed as a record, because a JSON Schema has no type at compile time. Use
+   *   `Tool.of()` where you can write the schema yourself.
+   */
+  static fromJsonSchema<TOutput>(
+    options: JsonSchemaToolOptions<TOutput>,
+  ): ToolDefinition<Record<string, unknown>, TOutput> {
+    assertValidToolName(options.name);
+    const jsonSchema = givenJsonSchema(options);
+    return new Tool<Record<string, unknown>, TOutput>({
+      name: options.name,
+      description: options.description,
+      inputSchema: inputSchemaOf(jsonSchema.parameters),
+      outputSchema: S.Unknown as unknown as S.Schema<TOutput>,
+      layers: [],
+      emits: [],
+      jsonSchema,
+    }).define(options.execute);
   }
 
   input<ISchema extends S.Constraint>(
@@ -695,7 +745,8 @@ export class Tool<
       input: inputSchema,
       output: outputSchema,
     };
-    const jsonSchema = deriveToolJsonSchema(state.name, state.description, inputSchema);
+    const jsonSchema =
+      state.jsonSchema ?? deriveToolJsonSchema(state.name, state.description, inputSchema);
     const dependencyLayers = state.layers;
     const emitEvents = state.emits;
     // A model sends JSON; a tool returns a value of its output type, or that value's JSON form.

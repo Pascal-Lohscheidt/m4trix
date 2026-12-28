@@ -54,6 +54,7 @@ export const DOCS_TABS: DocsTab[] = [
         pages: [
           'guides/patterns',
           'guides/models',
+          'guides/tool-sources',
           'guides/streaming',
           'guides/auth-multitenant',
           'guides/error-handling-observability',

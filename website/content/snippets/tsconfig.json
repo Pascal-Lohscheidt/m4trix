@@ -16,6 +16,9 @@
       "@m4trix/core": ["../../../packages/core/src/index.ts"],
       "@m4trix/core/matrix": ["../../../packages/core/src/matrix/index.ts"],
       "@m4trix/core/testing": ["../../../packages/core/src/testing/index.ts"],
+      "@modelcontextprotocol/client": [
+        "../../../packages/core/node_modules/@modelcontextprotocol/client"
+      ],
       "ai": ["../../../packages/core/node_modules/ai"],
       "effect": ["../../../packages/core/node_modules/effect/dist/index.d.ts"]
     }

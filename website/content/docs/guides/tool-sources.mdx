@@ -1,0 +1,139 @@
+---
+title: "Tool Sources: MCP, Search, Skills, Code"
+description: "Give an agent the tools of an MCP server, tools from a JSON Schema, a search over many tools, skills, or one tool that runs the model's code."
+sidebarTitle: "Tool Sources: MCP, Search, Skills, Code"
+---
+
+Some tools are not known when you define an agent: those of an MCP server, those this user may use, those of a folder of skills. A `ToolSource` returns them while the agent runs, and `tools.with()` puts them next to the agent's own.
+
+| You have | Use |
+| --- | --- |
+| An MCP server | [`mcpTools`](#tools-of-an-mcp-server) |
+| A JSON Schema (OpenAPI, a database) | [`Tool.fromJsonSchema`](#a-tool-from-a-json-schema) |
+| Too many tools to show them all to the model | [`toolSearch`](#many-tools-search) |
+| Instructions for certain kinds of tasks | [`skills`](#skills) |
+| Tasks that need many calls, or large results | [`codeTool`](#code-that-calls-tools) |
+
+## Add a source to an agent
+
+Ask for the tools before every call of the model. This agent calls tools until the model has an answer:
+
+<Snippet file="guides/tool-sources/agent.ts" region="agent" title="assistant.ts" twoslash={false} />
+
+All tools work alike: they get the agent's [layers](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers), its signal and its principal, and each call is a span in the trace. `tools.with()` rejects when two tools have the same name, and with the error of a source that fails.
+
+**Keep the list the same during a conversation.** Providers cache a prompt from its start, and the tools come first: another list means paying for the whole prompt again. Current Claude models go further and refuse a request that hands their earlier thinking back with other tools than before. All sources here are made for that: they return the same tools each time unless something really changed.
+
+## Tools of an MCP server
+
+`mcpTools` takes a connected client of the official SDK, `@modelcontextprotocol/client` or the older `@modelcontextprotocol/sdk`. How it connects is up to you:
+
+<Snippet file="guides/tool-sources/github.ts" region="connect" title="github.ts" />
+
+- **Give every server a `prefix`.** Two servers often have a tool of the same name, and `tools.with()` refuses that.
+- **Make the source once and keep it.** It asks the server for its tools when an agent first needs them and keeps the list.
+- **When the list changes,** call `refresh()`, as above. The source also asks again when the server says that it does not know a tool.
+- **Names change if they must.** `repo.read` becomes `github_repo_read`, because providers refuse a dot. The server still gets its own name.
+- **Some tools are left out:** those with a schema that is not an object or is huge, and those that only run as tasks.
+
+The model gets the structured content of a result if there is any, otherwise its text. It cannot get images and other files this way; a note says what was left out. Output of more than 100,000 characters is cut. An error of the server goes to the model, which can then try something else.
+
+### A server is not your code
+
+Names, descriptions, schemas and results are text that somebody else wrote and your model reads. A server that is hacked, or that passes on an issue or a mail from a stranger, can tell the model to use your *other* tools: to read a file here and to send it there. No library can filter that out. So:
+
+- Connect servers you trust, and list the tools you need in `include`. Then a tool that the server adds later does not reach the model.
+- Think about what the tools can do **together**. Reading private data, reading what strangers wrote and sending something out are fine alone, but not in one agent.
+- Do not rely on what a tool's description promises.
+
+### When a server is down
+
+Without its list `tools.with()` rejects, and with it the agent fails. That is right when the agent cannot work without the tools. If it can, go on without them:
+
+<Snippet file="guides/tool-sources/more.ts" region="optional" title="if-there.ts" />
+
+`tools.with([ifThere(github)])` then waits 30 seconds at most. A server that had listed its tools before and cannot be asked again keeps those it had.
+
+### One client per user
+
+A client is logged in as somebody. When users connect their own accounts, each of them needs a client and a source, or one user acts with the rights of another:
+
+<Snippet file="guides/tool-sources/more.ts" region="per-user" title="github-of-user.ts" />
+
+Remove the entry and close the client when the user is gone.
+
+### Long calls
+
+A call ends with the run. The client has a timeout of its own, 60 seconds in the SDK; it starts again whenever the server reports progress, for 10 minutes at most. For servers that report none, wrap the client:
+
+<Snippet file="guides/tool-sources/more.ts" region="patient" title="patient.ts" />
+
+For calls of more than 10 minutes with progress, set `maxTotalTimeout` too. With `@modelcontextprotocol/sdk` the options come third: `client.callTool(params, undefined, { ...options, timeout })`.
+
+## A tool from a JSON Schema
+
+`Tool.of()` takes Effect schemas. When you already have a JSON Schema, use that:
+
+<Snippet file="guides/tool-sources/more.ts" region="json-schema" title="weather.ts" />
+
+The model gets the schema as it is. The input is checked before `execute` runs, and the model is told what is wrong and where. **Not everything in a JSON Schema is checked:** types, required fields, `enum`, `anyOf` and limits are; `pattern`, `format`, `not`, `if` and a few others are not. Check those in `execute` when it matters.
+
+## Many tools: search
+
+Every tool costs tokens in every call, and with hundreds of them a model often picks the wrong one. `toolSearch` puts two tools in front of any number:
+
+<Snippet file="guides/tool-sources/more.ts" region="search" title="search.ts" />
+
+The model calls `search_tools` with a few words, gets the names, descriptions and schemas of the best matches (5, or your `limit`), and runs one with `call_tool`. The input is checked as usual.
+
+- **The search compares words** with names and descriptions. It knows no synonyms, so good descriptions matter.
+- **Keep the tools the agent always needs outside:** `tools.with([search, weather])`.
+- The tools that were found do not become tools of the agent. That would change the list, which costs the prompt cache.
+
+## Skills
+
+A skill is a folder with instructions for one kind of task, in the [Agent Skills](https://agentskills.io) format. The model reads them when it needs them, so they do not fill every prompt:
+
+<Snippet file="guides/tool-sources/more.ts" region="skills" title="skills.ts" />
+
+```text
+skills/
+  release-notes/
+    SKILL.md          instructions, with a `description` between two lines of ---
+    references/tone.md
+```
+
+`load_skill` tells the model the names and descriptions of all skills and returns the instructions of one. `read_skill_file` returns another file of a skill. Neither runs anything: to run the scripts of a skill, the agent needs a tool for that.
+
+- **A path cannot leave the folder of its skill.** `..`, absolute paths, encoded characters and hidden files are refused, and links inside the folder are not followed.
+- **Skills from elsewhere,** such as a database: `skills({ list, read })`.
+- The model does what a skill says. Use only skills you have read, as you would with code.
+
+## Code that calls tools
+
+With `codeTool` the model writes one piece of JavaScript instead of twenty tool calls. The code gets your tools as functions, and only what it returns goes back to the model:
+
+<Snippet file="guides/tool-sources/more.ts" region="code" title="code.ts" />
+
+The description of `run_code` has a TypeScript signature for each tool, made from its schemas. A call from the code works like any other: the input is checked, it has a span in the trace, and it ends with the run. A call that the code did not wait for is cancelled when the code ends.
+
+### The sandbox
+
+m4trix does not run the code. You pass a function `run(code, { call, signal })` that does, and **it has to expect the code of an attacker**: a web page or a mail that the model has read may have talked it into anything. A safe sandbox
+
+- runs the code in its own process, virtual machine or isolate;
+- has no network, no files, no environment variables and no secrets;
+- limits time and memory, and kills the code when `signal` aborts;
+- passes everything in and out as JSON text, never as live objects.
+
+**`new Function`, `eval` and `node:vm` are not sandboxes.** Code gets out of them and then has all the rights of your process, including your API keys.
+
+This one starts a [Deno](https://deno.com) process without any permission for each run:
+
+<Snippet file="guides/tool-sources/sandbox.ts" region="host" title="sandbox.ts" />
+
+<Snippet file="guides/tool-sources/sandbox-runner.js" region="runner" title="sandbox-runner.js" />
+
+It keeps the code away from your network, files and keys. Deno itself [recommends more than one layer](https://docs.deno.com/runtime/fundamentals/security/#executing-untrusted-code) for code from strangers: run it in a container or a virtual machine too, or use a hosted sandbox.
+
+**A sandbox guards your machine, not your tools.** The code can call every tool you give it, a thousand times if it likes. Leave out what a person should agree to first.

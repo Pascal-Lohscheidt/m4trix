@@ -435,6 +435,24 @@ export type CloseRun = {
 };
 
 // @public
+export type CodeSandbox = (code: string, options: CodeSandboxOptions) => unknown;
+
+// @public
+export type CodeSandboxOptions = {
+    readonly call: (tool: string, input: unknown) => Promise<unknown>;
+    readonly signal: AbortSignal;
+};
+
+// @public
+export function codeTool(options: CodeToolOptions): ToolSource;
+
+// @public
+export type CodeToolOptions = {
+    readonly tools: ToolSource | ReadonlyArray<AnyToolDefinition | ToolSource>;
+    readonly run: CodeSandbox;
+};
+
+// @public
 export function complete(model: ChatModel, request: ModelRequest, options?: CompleteOptions): Promise<ModelCompletion>;
 
 // @public (undocumented)
@@ -1119,6 +1137,14 @@ export function isRunLifecycleEnvelope(envelope: {
 }): envelope is RunLifecycleEnvelope;
 
 // @public
+export type JsonSchemaToolOptions<TOutput = unknown> = {
+    readonly name: string;
+    readonly description: string;
+    readonly parameters: Readonly<Record<string, unknown>>;
+    readonly execute: (ctx: ToolExecutionContext<Record<string, unknown>, object>) => TOutput | Promise<TOutput>;
+};
+
+// @public
 export type KeepFrom<T> = (segments: ReadonlyArray<Segment<T>>) => number;
 
 // @public
@@ -1141,6 +1167,52 @@ export const LayerName: Brand.Constructor<LayerName>;
 export type LayersFromDeps<T extends DependencyLayerDef<string, unknown, S.Constraint>> = [
 T
 ] extends [never] ? Record<string, never> : UnionToIntersection<DependenciesToLayers<T>>;
+
+// @public
+export type McpCallOptions = McpRequestOptions & {
+    readonly onprogress?: (progress: unknown) => void;
+    readonly resetTimeoutOnProgress?: boolean;
+    readonly maxTotalTimeout?: number;
+    parse(result: unknown): unknown;
+    safeParse(result: unknown): unknown;
+};
+
+// @public
+export type McpClient = {
+    listTools(params?: {
+        cursor?: string;
+    }, options?: McpRequestOptions): Promise<{
+        readonly tools: ReadonlyArray<{
+            readonly name: string;
+            readonly inputSchema: object;
+        }>;
+        readonly nextCursor?: string | undefined;
+    }>;
+    callTool(params: {
+        name: string;
+        arguments: Record<string, unknown>;
+    }, options?: McpCallOptions, sameOptions?: McpCallOptions): Promise<unknown>;
+};
+
+// @public
+export type McpRequestOptions = {
+    readonly signal?: AbortSignal;
+    readonly cacheMode?: 'refresh';
+};
+
+// @public
+export function mcpTools(client: McpClient, options?: McpToolsOptions): McpToolSource;
+
+// @public
+export type McpToolsOptions = {
+    readonly prefix?: string;
+    readonly include?: ReadonlyArray<string>;
+};
+
+// @public
+export type McpToolSource = ToolSource & {
+    refresh(): void;
+};
 
 // @public (undocumented)
 export type ModelAssistantMessage = {
@@ -2065,6 +2137,12 @@ export type SkillDefineContext<TIn, TChunk, TLayers> = {
 };
 
 // @public
+export type SkillFiles = {
+    list(): ReadonlyArray<SkillSummary> | Promise<ReadonlyArray<SkillSummary>>;
+    read(skill: string, path: string): string | Promise<string>;
+};
+
+// @public
 export type SkillInstance<TInput, TChunk, TDone, TLayers> = {
     invokeStream: (input: TInput, runtime?: SkillRuntime<TLayers>) => AsyncIterable<TChunk | Done<TDone>>;
     invoke: (input: TInput, runtime?: SkillRuntime<TLayers>) => Promise<{
@@ -2083,6 +2161,34 @@ export type SkillRuntime<TLayers> = {
 
 // @public
 export type SkillRuntimeOptions = Record<string, unknown>;
+
+// @public
+export function skills(files: SkillFiles): ToolSource;
+
+// @public
+export type SkillsDirectoryEntry = {
+    readonly name: string;
+    isDirectory(): boolean;
+    isFile(): boolean;
+};
+
+// @public
+export type SkillsDirectoryOptions = {
+    readonly dir: string;
+    readonly readdir: (path: string, options: {
+        withFileTypes: true;
+    }) => Promise<ReadonlyArray<SkillsDirectoryEntry>>;
+    readonly readFile: (path: string, encoding: 'utf8') => Promise<string>;
+};
+
+// @public
+export function skillsFromDirectory(options: SkillsDirectoryOptions): SkillFiles;
+
+// @public
+export type SkillSummary = {
+    readonly name: string;
+    readonly description: string;
+};
 
 // @public
 export const SSE_HEARTBEAT = ": ping\n\n";
@@ -2149,6 +2255,7 @@ export class Tool<TInput = unknown, TOutput = unknown, TDeps extends DependencyL
     // (undocumented)
     dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): Tool<TInput, TOutput, TDeps | D, TEmits>;
     emits<E extends EventDef$3>(events: Array<E>, options?: EmitsOptions): Tool<TInput, TOutput, TDeps, TEmits | E>;
+    static fromJsonSchema<TOutput>(options: JsonSchemaToolOptions<TOutput>): ToolDefinition<Record<string, unknown>, TOutput>;
     // (undocumented)
     input<ISchema extends S.Constraint>(schema: ISchema): Tool<S.Schema.Type<ISchema>, TOutput, TDeps, TEmits>;
     // (undocumented)
@@ -2332,6 +2439,15 @@ export type ToolSchema<TInput = unknown, TOutput = unknown> = {
     readonly description: string;
     readonly input: S.Schema<TInput>;
     readonly output: S.Schema<TOutput>;
+};
+
+// @public
+export function toolSearch(options: ToolSearchOptions): ToolSource;
+
+// @public
+export type ToolSearchOptions = {
+    readonly tools: ToolSource | ReadonlyArray<AnyToolDefinition | ToolSource>;
+    readonly limit?: number;
 };
 
 // @public
