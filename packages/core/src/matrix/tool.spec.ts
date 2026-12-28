@@ -934,6 +934,19 @@ describe('Tool retry', () => {
     expectTypeOf(builder.retry({ times: 1 })).toEqualTypeOf(builder);
     expectTypeOf(builder.retry({ times: 1 }).timeout('1 second')).toEqualTypeOf(builder);
   });
+
+  test.each([
+    'soon',
+    Number.NaN,
+    { seconds: Number.NaN },
+  ])('takes no backoff that is no duration: %j', (wrong) => {
+    const tool = Tool.of({ name: 'bad', description: 'Bad backoff' });
+    const [base, max] = ['1 second' as const, wrong as '1 second'];
+
+    expect(() => tool.retry({ times: 1, backoff: { base: max } })).toThrow('backoff base');
+    expect(() => tool.retry({ times: 1, backoff: { base, max } })).toThrow('backoff max');
+    expect(() => tool.timeout(max)).toThrow('timeout must be a positive, finite duration');
+  });
 });
 
 type RecordedSpan = {

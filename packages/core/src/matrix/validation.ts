@@ -309,10 +309,10 @@ export function guardEmit<E>(
 export type RawAsk = AskHandler<{ name: string; payload: unknown }>;
 
 /**
- * `promise`, whose rejection goes unnoticed when nobody waits for it: what ended the run, or is
- * reported in it anyway, must not end the process.
+ * @internal `promise`, whose rejection goes unnoticed when nobody waits for it: the end of one run
+ * must not end the process, and all others with it.
  */
-function handled<T>(promise: Promise<T>): Promise<T> {
+export function handled<T>(promise: Promise<T>): Promise<T> {
   promise.catch(() => {});
   return promise;
 }

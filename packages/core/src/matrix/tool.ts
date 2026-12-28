@@ -1,5 +1,5 @@
 import { Result, Schema as S, SchemaGetter } from 'effect';
-import * as Duration from 'effect/Duration';
+import type * as Duration from 'effect/Duration';
 import type { EmitPayload, EmitsOptions } from './agent-builder.js';
 import type { AnyAgent } from './agent-network/agent-network.js';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
@@ -16,6 +16,7 @@ import {
   type LayersIn,
   layersIn,
 } from './dependency-layer.js';
+import { toMillis } from './duration.js';
 import type { ItemArgs, ItemsIn } from './item-args.js';
 import { decodeWire, jsonCodecOf } from './json-codec.js';
 import type { ModelMessage } from './model/chat-model.js';
@@ -57,6 +58,7 @@ import {
   guardEmit,
   guardRun,
   guardStart,
+  handled,
   isEmitValidationError,
   type RawAsk,
   type RawRun,
@@ -233,6 +235,9 @@ export type BoundTool<TInput = unknown, TOutput = unknown> = {
    * with the signal's reason instead. An invalid emit of the tool rejects with the
    * `EmitValidationError` itself (never retried, never a model result). A call that needs an
    * approval rejects with `ToolApprovalError` unless you pass `{ approved: true }`.
+   *
+   * Wait for it, or handle its rejection: nobody else tells you of a failure. One that nobody
+   * handles does not end the process, as the calls that an agent leaves open reject with its run.
    */
   execute(input: unknown, options?: ToolExecuteOptions): Promise<TOutput>;
   /**
@@ -398,14 +403,6 @@ async function endToolSpan(span: RunSpan | undefined, output: unknown, error?: u
     );
   } catch {
     // A failing tracer must not fail the tool.
-  }
-}
-
-function toMillis(duration: Duration.Input): number {
-  try {
-    return Duration.toMillis(duration);
-  } catch {
-    return Number.NaN;
   }
 }
 
@@ -1145,6 +1142,20 @@ export class Tool<
             throw error;
           }
         };
+        const executeForModel = async (
+          input: unknown,
+          callOptions?: ToolExecuteOptions,
+        ): Promise<ToolModelResult<TOutput>> => {
+          try {
+            return { ok: true, output: await execute(input, callOptions) };
+          } catch (error) {
+            // A cancelled call stops the caller, whatever the abort reason looks like.
+            const cancelled = signal.aborted || callOptions?.signal?.aborted === true;
+            const modelError = cancelled ? undefined : toToolModelError(error);
+            if (modelError === undefined) throw error;
+            return { ok: false, error: modelError };
+          }
+        };
         return {
           schema,
           toJsonSchema: () => structuredClone(jsonSchema),
@@ -1159,18 +1170,8 @@ export class Tool<
               linked.dispose();
             }
           },
-          execute,
-          executeForModel: async (input, callOptions) => {
-            try {
-              return { ok: true, output: await execute(input, callOptions) };
-            } catch (error) {
-              // A cancelled call stops the caller, whatever the abort reason looks like.
-              const cancelled = signal.aborted || callOptions?.signal?.aborted === true;
-              const modelError = cancelled ? undefined : toToolModelError(error);
-              if (modelError === undefined) throw error;
-              return { ok: false, error: modelError };
-            }
-          },
+          execute: (input, callOptions) => handled(execute(input, callOptions)),
+          executeForModel: (input, callOptions) => handled(executeForModel(input, callOptions)),
         };
       },
     };

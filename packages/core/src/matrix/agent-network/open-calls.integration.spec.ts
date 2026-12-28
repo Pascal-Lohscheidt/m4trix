@@ -159,6 +159,57 @@ describe('what an agent waits for when its run ends', () => {
     expect(error).toBeInstanceOf(ToolTimeoutError);
   });
 
+  describe('or a call of a tool', () => {
+    const seen: unknown[] = [];
+    beforeEach(() => {
+      seen.length = 0;
+    });
+    /** At work until it is told to stop, as one that passes its signal on. */
+    const index = Tool.of({ name: 'index', description: 'Indexes all there is' }).define(
+      async ({ signal }) => {
+        const error = await errorOf(outline({ signal }));
+        seen.push(error);
+        throw error;
+      },
+    );
+
+    test('that nobody waits for: the run is completed, and the process goes on', async () => {
+      const app = await start([
+        Agent.of('lead')
+          .listensTo([Go])
+          .emits([Done])
+          .tools(index)
+          .logic(async ({ tools, emit }) => {
+            void tools.get(index).execute();
+            void tools.toTools()[0]?.executeForModel({});
+            emit(Done.make({}));
+          }),
+      ]);
+      const run = await app.start(Go.make({}), { until: Done });
+
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      await vi.waitFor(() => expect(seen).toHaveLength(2));
+    });
+
+    test('begun to be waited for later: so it does when that never happens', async () => {
+      let hasBegun = false;
+      const app = await start([
+        Agent.of('lead')
+          .listensTo([Go])
+          .tools(index)
+          .logic(async ({ tools, signal }) => {
+            const all = tools.get(index).execute();
+            hasBegun = true;
+            await outline({ signal });
+            await all;
+          }),
+      ]);
+      await cancelledOnce(app, () => expect(hasBegun).toBe(true));
+
+      await vi.waitFor(() => expect(seen).toHaveLength(1));
+    });
+  });
+
   test.each(
     WAYS,
   )('waited for: %s rejects, and finally blocks run before app.stop() is done', async (way) => {
