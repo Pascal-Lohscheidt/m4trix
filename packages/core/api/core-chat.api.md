@@ -61,7 +61,7 @@ export type ChatToolPart = {
     readonly toolCallId: string;
     readonly toolName: string;
     readonly input: unknown;
-    readonly state: 'running' | 'done' | 'failed' | 'awaiting-approval' | 'refused' | 'interrupted';
+    readonly state: 'running' | 'done' | 'failed' | 'awaiting-approval' | 'approved' | 'refused' | 'interrupted';
     readonly output?: unknown;
     readonly approved?: boolean;
     readonly reason?: string;

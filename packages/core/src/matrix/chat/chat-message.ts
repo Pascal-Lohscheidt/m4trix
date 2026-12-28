@@ -62,16 +62,24 @@ export type ChatToolPart = {
   /** What the model wrote, or what the user is asked to approve. */
   readonly input: unknown;
   /**
-   * - `running`: no result yet. `approved` is `true` when the user allowed it.
+   * - `running`: no result yet.
    * - `done`: `output` is the result.
    * - `failed`: `output` says why, as the model is told.
    * - `awaiting-approval`: show `input` and `reason`, answer with an `ApprovalDecided`.
+   * - `approved`: allowed, but it only runs once all others of its step are decided.
    * - `refused`: not run. The user said no, or wrote something else.
    * - `interrupted`: the turn ended without a result. The call may have taken effect.
    */
-  readonly state: 'running' | 'done' | 'failed' | 'awaiting-approval' | 'refused' | 'interrupted';
+  readonly state:
+    | 'running'
+    | 'done'
+    | 'failed'
+    | 'awaiting-approval'
+    | 'approved'
+    | 'refused'
+    | 'interrupted';
   readonly output?: unknown;
-  /** What the user decided. */
+  /** What the user decided. It stays once the call has run. */
   readonly approved?: boolean;
   /** Why it needs an approval; once refused, the reason the user gave. */
   readonly reason?: string;

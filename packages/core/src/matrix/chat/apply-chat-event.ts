@@ -219,13 +219,27 @@ function changeCall(
       if (part.type !== 'tool-call' || part.toolCallId !== toolCallId) continue;
       const changed = change(part);
       if (changed === part) return messages;
-      const parts = message.parts.map((other) => (other === part ? changed : other));
+      const all = message.parts.map((other) => (other === part ? changed : other));
+      const parts = withWaiting(all, part.messageId);
       const next = [...messages];
       next[at] = { ...message, parts, status: statusOf(message.status, parts) };
       return next;
     }
   }
   return messages;
+}
+
+/** The parts, with the approved calls of a step waiting as long as another one of it is open. */
+function withWaiting(parts: ReadonlyArray<Part>, messageId: string): ReadonlyArray<Part> {
+  const isOpen = parts.some((part) => part.messageId === messageId && isAwaiting(part));
+  return parts.map((part) =>
+    part.type === 'tool-call' &&
+    part.messageId === messageId &&
+    part.approved === true &&
+    (part.state === 'running' || part.state === 'approved')
+      ? { ...part, state: isOpen ? 'approved' : 'running' }
+      : part,
+  );
 }
 
 function statusOf(
@@ -255,14 +269,13 @@ const isShown = (messages: Messages, messageId: string): boolean =>
 
 /** The parts once the conversation went on: calls without a result will not get one. */
 function closed(parts: ReadonlyArray<Part>): ReadonlyArray<Part> {
-  // Approved calls wait until all are decided, so none of them ran.
-  const waiting = new Set(parts.filter(isAwaiting).map(({ messageId }) => messageId));
   return parts.map((part) => {
     if (part.type !== 'tool-call') return part;
-    if (part.state === 'awaiting-approval') return { ...part, state: 'refused' };
-    if (part.state !== 'running') return part;
-    const isRefused = part.approved === true && waiting.has(part.messageId);
-    return { ...part, state: isRefused ? 'refused' : 'interrupted' };
+    // An approved one waited for the others, so it did not run either.
+    if (part.state === 'awaiting-approval' || part.state === 'approved') {
+      return { ...part, state: 'refused' };
+    }
+    return part.state === 'running' ? { ...part, state: 'interrupted' } : part;
   });
 }
 

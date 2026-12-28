@@ -57,7 +57,7 @@ The other calls of the step run first. Then the turn ends with an `ApprovalReque
 
 <Snippet file="guides/loop-agent/client.ts" region="decide" title="chat.ts" />
 
-- **Once all are decided,** the allowed calls run with exactly the input that was shown. For a refused one, the model gets the `reason`.
+- **Once all are decided,** the allowed calls run with exactly the input that was shown. Until then they have the `state: 'approved'`. For a refused one, the model gets the `reason`.
 - **A new message instead of a decision** refuses what is open. The model is told.
 - **A decision about anything else** (an unknown call, one that was decided before) runs nothing.
 - **It can take days.** The question is in the store, so any server can go on from the answer.

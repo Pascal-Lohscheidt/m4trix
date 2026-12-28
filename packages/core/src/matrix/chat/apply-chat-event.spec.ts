@@ -255,11 +255,12 @@ describe('chat messages', () => {
     test('go on in the same entry once decided', () => {
       const one = shows(open, [decides('a', true), asks('b')]);
       expect(one[1]).toMatchObject({ status: 'awaiting-approval' });
-      expect(callsIn(one).a).toMatchObject({ state: 'running', approved: true });
+      expect(callsIn(one).a).toMatchObject({ state: 'approved', approved: true });
 
       const both = shows(open, [decides('a', true), asks('b')], [decides('b', false, 'no')]);
       expect(both).toHaveLength(2);
       expect(both[1]).toMatchObject({ status: 'running' });
+      expect(callsIn(both).a).toMatchObject({ state: 'running', approved: true });
       expect(callsIn(both).b).toMatchObject({ state: 'refused', approved: false, reason: 'no' });
 
       const done = shows(
@@ -270,6 +271,25 @@ describe('chat messages', () => {
       expect(done[1]).toMatchObject({ status: 'done' });
       expect(callsIn(done).a?.state).toBe('done');
       expect(callsIn(done).b?.state).toBe('refused');
+    });
+
+    test('wait once allowed, as long as another one of their step is open', () => {
+      const three = [step('m1', says('', call('a'), call('b'), call('c'))), asks('a')];
+      const states = (...events: Unbound[]) =>
+        Object.values(callsIn(shows([user('Hi'), ...three, decides('a', true), ...events]))).map(
+          ({ state }) => state,
+        );
+
+      expect(states()).toEqual(['running', 'running', 'running']);
+      expect(states(asks('b'))).toEqual(['approved', 'awaiting-approval', 'running']);
+      expect(states(asks('b'), finished('c', 1))).toEqual([
+        'approved',
+        'awaiting-approval',
+        'done',
+      ]);
+      // Nothing is open any more, however that came about.
+      expect(states(asks('b'), finished('b', 1))).toEqual(['running', 'done', 'running']);
+      expect(states(asks('b'), decides('b', false))).toEqual(['running', 'refused', 'running']);
     });
 
     test('are refused when the user writes instead, those that waited for the others too', () => {

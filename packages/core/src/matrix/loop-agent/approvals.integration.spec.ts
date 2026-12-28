@@ -98,6 +98,10 @@ describe('a call that needs an approval', () => {
       { calls: [{ toolCallId: r20, toolName: 'refund', input: { amount: 20 } }] },
     ]);
     expect(refunded).not.toHaveBeenCalled();
+    expect(chat.calls()).toMatchObject({
+      r10: { state: 'approved' },
+      r20: { state: 'awaiting-approval' },
+    });
 
     const second = await chat.send(refuses(r20, 'Too much.'));
     expect(refunded.mock.calls).toEqual([[10]]);
