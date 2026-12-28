@@ -37,6 +37,8 @@ const TWOSLASH_QUERY = /^\s*\/\/\s*\^(\?|\||\^+)( .*)?$/;
 const TWOSLASH_FLAG = /^\/\/\s?@(\w+)(:\s?.+)?$/;
 const TWOSLASH_CUT = /^\s*\/\/\s?---cut(-before|-after|-start|-end)?---\s*$/;
 
+const RELATIVE_IMPORT = /(\bfrom\s+)(['"])(\.{1,2}\/[^'"]+)\2/;
+
 const LANGS: Record<string, string> = {
   ts: 'ts',
   mts: 'ts',
@@ -103,6 +105,18 @@ function dedentLine(line: string, n: number, file: string, lineNo: number): stri
   }
   // Under-indented code (e.g. a multi-line template literal): keep it as is.
   return line.trimStart();
+}
+
+/**
+ * A hidden line for twoslash, which compiles the source as a file of its own: what it imports from
+ * a file next to the snippet is imported by its absolute path.
+ */
+function resolveImport(line: string, dir: string): string {
+  return line.replace(
+    RELATIVE_IMPORT,
+    (_match, from: string, quote: string, specifier: string) =>
+      `${from}${quote}${path.resolve(dir, specifier)}${quote}`,
+  );
 }
 
 interface Entry {
@@ -235,7 +249,7 @@ export async function resolveSnippet(file: string, region?: string): Promise<Res
     if (marker[index]) return;
     const entry = byIndex.get(index);
     if (!entry) {
-      hidden.push(text);
+      hidden.push(resolveImport(text, path.dirname(absolute)));
       return;
     }
     flushHidden();
