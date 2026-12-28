@@ -2,7 +2,6 @@ import type { NetworkTraceStatus } from '../tracing/network-tracer.js';
 import type { RunUsage } from '../usage.js';
 import { isEmitValidationError } from '../validation.js';
 import type { EventMeta } from './agent-network-event.js';
-import type { Envelope } from './envelope.js';
 import { RESERVED_EVENT_PREFIX } from './reserved-events.js';
 
 export { isReservedEventName, RESERVED_EVENT_PREFIX } from './reserved-events.js';
@@ -273,12 +272,23 @@ export type ChildEndedPayload = ChildStartedPayload & {
   status: 'completed' | 'failed' | 'cancelled';
   /** Why it failed. */
   error?: SerializedRunError;
-  /**
-   * The event it was to run `until`, in its JSON form: `BuildDone.decode(result).payload`. Absent
-   * when it ended without one, or was given none.
-   */
-  result?: Envelope;
+  /** The event it was to run `until`. Absent when it ended without one, or was given none. */
+  result?: ChildRunResult;
 } & RunEndUsage;
+
+/**
+ * The event a run was to run `until`, as the run it was begun in tells it. Stores, streams,
+ * histories and traces are told which event it was (`name`, `meta.eventId`), not what is in it: that
+ * stays with the events of the run it was published in, on the channels it was published to. Only
+ * an agent that listens to `ChildRunEnded` is handed the event itself, with all of its `meta` and
+ * the `payload` in its JSON form: `BuildDone.decode(result).payload`.
+ */
+export type ChildRunResult = {
+  name: string;
+  meta: Partial<EventMeta> & { eventId: string };
+  /** For agents that listen to `ChildRunEnded`; absent everywhere else. */
+  payload?: unknown;
+};
 
 /* ─── Envelopes ─── */
 

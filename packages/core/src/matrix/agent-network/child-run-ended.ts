@@ -35,6 +35,18 @@ const RunError = S.Union([
   }),
 ]);
 
+/** The schema of `ChildRunResult`: which event it was, and for an agent all of it. */
+const Result = S.Struct({
+  name: S.String,
+  meta: S.Struct({
+    ...EventMetaSchema.fields,
+    runId: S.optional(S.String),
+    contextId: S.optional(S.String),
+    eventId: S.String,
+  }),
+  payload: S.optional(S.Unknown),
+});
+
 /**
  * A run begun with `ctx.start` is over: an agent that listens to it is told, in the run it was
  * started in (of a run begun with `ctx.run`, who called it is told). `result` is the event the run
@@ -52,6 +64,10 @@ const RunError = S.Union([
  *   });
  * ```
  *
+ * Only the agent it is handed to has the `payload` of `result`. The event as it is stored and
+ * streamed, and as a history or a fold reads it, says which event the answer was
+ * (`result.meta.eventId`), and leaves what is in it where it was published.
+ *
  * It is the runtime's event (`m4trix:child.ended`): no agent can emit it. An agent without
  * `.listensTo(...)`, which gets every other event, does not get it.
  */
@@ -67,6 +83,6 @@ export const ChildRunEnded = defineEvent(
     status: S.Literals(['completed', 'failed', 'cancelled']),
     usage: S.optional(S.Struct({ ...totals, byModel: S.Record(S.String, S.Struct(totals)) })),
     error: S.optional(RunError),
-    result: S.optional(S.Struct({ name: S.String, meta: EventMetaSchema, payload: S.Unknown })),
+    result: S.optional(Result),
   }),
 );

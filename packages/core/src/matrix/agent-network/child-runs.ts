@@ -6,7 +6,7 @@ import type { RunTraceScope } from '../tracing/network-tracer.js';
 import type { RawRun, RawStart } from '../validation.js';
 import type { EventMeta } from './agent-network-event.js';
 import type { AttachedAgent } from './attached-agent.js';
-import type { RunMeta } from './envelope.js';
+import type { Envelope, RunMeta } from './envelope.js';
 import type { OpenCalls } from './open-calls.js';
 import { awaitTurn, type Place, placeCallsOf } from './place.js';
 import type { PlaneInternals } from './plane-internals.js';
@@ -14,6 +14,7 @@ import type { UnboundEvent } from './run-control.js';
 import {
   AgentAbortedError,
   type ChildEndedEnvelope,
+  type ChildEndedPayload,
   type ChildStartedEnvelope,
   type ChildStartedPayload,
   RunLifecycleEvent,
@@ -58,6 +59,20 @@ const SETTLE_TIMEOUT = Duration.seconds(5);
  * so that who streams both gets them in order. A stream nobody reads may hold it back for ever.
  */
 const DELIVERY_TIMEOUT = Duration.seconds(2);
+
+/** The answers of runs that are over, by the payload of the `m4trix:child.ended` that names them. */
+const answers = new WeakMap<object, Envelope>();
+
+/**
+ * `envelope` as the logic of an agent gets it: with the answer of a run that is over. Everything
+ * else (mailboxes, stores, streams, traces) only holds which event that was, as it may have been
+ * published where nobody who sees the parent's events was meant to look.
+ */
+export function triggerOf(envelope: Envelope): Envelope {
+  const answer = answers.get(envelope.payload as object);
+  if (!answer) return envelope;
+  return { ...envelope, payload: { ...(envelope.payload as ChildEndedPayload), result: answer } };
+}
 
 /** An invocation that can begin runs. */
 type Beginner = {
@@ -213,6 +228,17 @@ function linkOf(
     const outcome = claimed().run.outcome() as RunOutcome;
     const answer = claimed().answer();
     const { usage } = outcome.payload;
+    const payload: ChildEndedPayload = {
+      ...about,
+      status: outcome.status,
+      ...(usage && { usage }),
+      ...(outcome.status === 'failed' && { error: outcome.payload.error }),
+      // Stamped when it was published.
+      ...(answer && {
+        result: { name: answer.name, meta: { eventId: answer.meta.eventId as string } },
+      }),
+    };
+    if (answer) answers.set(payload, internals.payloads.wire(answer));
     return {
       name: RunLifecycleEvent.childEnded,
       meta: {
@@ -222,13 +248,7 @@ function linkOf(
         depth: parentMeta.depth + 1,
         eventId: crypto.randomUUID(),
       },
-      payload: {
-        ...about,
-        status: outcome.status,
-        ...(usage && { usage }),
-        ...(outcome.status === 'failed' && { error: outcome.payload.error }),
-        ...(answer && { result: internals.payloads.wire(answer) }),
-      },
+      payload,
     };
   };
 

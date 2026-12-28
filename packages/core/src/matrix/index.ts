@@ -64,6 +64,7 @@ export {
   type AgentErrorPolicy,
   type ChildEndedEnvelope,
   type ChildEndedPayload,
+  type ChildRunResult,
   type ChildStartedEnvelope,
   type ChildStartedPayload,
   DEFAULT_RECONNECT_WINDOW,

@@ -9,7 +9,7 @@ import type { EventMeta } from './agent-network-event.js';
 import { askInRun } from './asks.js';
 import type { AttachedAgent } from './attached-agent.js';
 import { type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
-import { childRunsOf } from './child-runs.js';
+import { childRunsOf, triggerOf } from './child-runs.js';
 import type { Envelope } from './envelope.js';
 import { payloadForSpan } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
@@ -189,7 +189,7 @@ export function handleEntry(
       openCalls: OpenCalls,
     ): Promise<void> =>
       agent.invoke({
-        triggerEvent: envelope,
+        triggerEvent: triggerOf(envelope),
         emit: (userEvent: { name: string; payload: unknown }) => {
           if (runEnded()) return;
           const targets = targetsFor(userEvent.name);

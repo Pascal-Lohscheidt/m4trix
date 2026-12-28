@@ -167,6 +167,47 @@ describe('streams of a run that begins runs', () => {
     expect(seen.every(({ id }) => id !== undefined)).toBe(true);
   });
 
+  test.each(
+    HOSTS,
+  )('do not say what a run in them answered, on whatever channel (%s)', async (host) => {
+    const network = AgentNetwork.setup(
+      ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
+        const client = createChannel('client').proxy(proxy.sse());
+        const internal = createChannel('internal');
+        registerAgent(
+          Agent.of('lead')
+            .listensTo([Go])
+            .emits([Research, Done])
+            .logic(async ({ run, emit }) => {
+              await run(Research.make({ topic: 'a secret' }), { until: Report });
+              emit(Done.make({ text: 'done' }));
+            }),
+        )
+          .subscribe(mainChannel)
+          .publishTo(client);
+        registerAgent(
+          Agent.of('researcher')
+            .listensTo([Research])
+            .emits([Report])
+            .logic(async ({ emit }) => emit(Report.make({ text: 'a secret' }))),
+        )
+          .subscribe(mainChannel)
+          .publishTo(internal);
+        endsOn(Done);
+      },
+    );
+    const api = await exposeOn(host, network, { channel: 'client' });
+    const seen: Seen[] = [];
+    await api.createStream(post('cats', 'r'), reading(seen));
+
+    const ended = seen.find(({ event }) => event.name === childEnded)?.event.payload;
+    expect(ended).toMatchObject({
+      status: 'completed',
+      result: { name: 'report', meta: { eventId: expect.any(String) } },
+    });
+    expect(JSON.stringify(seen)).not.toContain('a secret');
+  });
+
   test.each(HOSTS)('with children carry those as well, in their wire form (%s)', async (host) => {
     const { network, report } = createNetwork();
     report.open();

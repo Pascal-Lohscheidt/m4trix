@@ -406,6 +406,7 @@ export {
   type ChildEndedPayload,
   ChildRunEnded,
   type ChildRunOptions,
+  type ChildRunResult,
   type ChildRunUntilOptions,
   type ChildStartedEnvelope,
   type ChildStartedPayload,

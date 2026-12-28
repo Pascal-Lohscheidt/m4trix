@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from 
 import { Agent, type AgentContext } from '../agent.js';
 import { Tool } from '../tool.js';
 import { ToolExecutionError, ToolTimeoutError } from '../tool-errors.js';
+import { noopNetworkTracer } from '../tracing/network-tracer.js';
 import { EmitValidationError } from '../validation.js';
 import { AgentNetwork, type AgentNetworkSetupOptions, type AnyAgent } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
@@ -179,12 +180,8 @@ describe('ctx.run', () => {
     expect(events[2]?.payload).toEqual({
       ...started,
       status: 'completed',
-      result: {
-        name: 'report',
-        meta: expect.objectContaining({ runId: child?.runId, parentRunId: 'top' }),
-        // As it is stored: in its JSON form.
-        payload: { text: 'about bees', on: on.toISOString() },
-      },
+      // Which event it was, no more: what is in it stays where it was published.
+      result: { name: 'report', meta: { eventId: expect.any(String) } },
     });
     expect(events.every(({ meta }) => meta.parentRunId === undefined)).toBe(true);
   });
@@ -963,6 +960,7 @@ describe('ChildRunEnded', () => {
           const { status, event, agent, result } = triggerEvent.payload;
           expectTypeOf(status).toEqualTypeOf<'completed' | 'failed' | 'cancelled'>();
           seen.push(`${agent} ${event} ${status}`);
+          expectTypeOf(result?.meta.eventId).toEqualTypeOf<string | undefined>();
           const { payload } = Report.decode(result);
           expect(payload.on).toEqual(on);
           emit(Finished.make({ text: payload.text }));
@@ -1043,6 +1041,96 @@ describe('ChildRunEnded', () => {
       isCancelled
         ? ['m4trix:run.cancelled']
         : ['m4trix:child.ended', 'finished', 'm4trix:run.completed'],
+    );
+  });
+
+  test.each([
+    ['durable', Report],
+    ['transient', AgentNetworkEvent.of('report', Report.payload, { transient: true })],
+  ])('only who listens to it gets a %s answer: nothing else says what is in it', async (_, Answer) => {
+    const store = createInMemoryNetworkStore();
+    const stored: Envelope[] = [];
+    const traced: Array<Pick<Envelope, 'name' | 'meta'>> = [];
+    const heard: unknown[] = [];
+    const logged = vi.fn();
+    const log = { debug: logged, info: logged, warn: logged, error: logged };
+    const Started = AgentNetworkEvent.of('started', S.Struct({}));
+    const network = AgentNetwork.setup(
+      ({ mainChannel, registerAgent, createChannel }) => {
+        const client = createChannel('client');
+        const internal = createChannel('internal').events([Answer]);
+        registerAgent(
+          Agent.of('lead')
+            .listensTo([Go])
+            .emits([Research, Started])
+            .logic(async ({ run, start, emit }) => {
+              await run(Research.make({ topic: 'a secret' }), { until: Answer });
+              await start(Research.make({ topic: 'a secret' }), { until: Answer });
+              emit(Started.make({}));
+            }),
+        )
+          .subscribe(mainChannel)
+          .publishTo(client);
+        registerAgent(
+          Agent.of('researcher')
+            .listensTo([Research])
+            .emits([Answer])
+            .logic(async ({ emit }) => emit(Answer.make({ text: 'a secret', on }))),
+        )
+          .subscribe(mainChannel)
+          .publishTo(internal);
+        registerAgent(
+          Agent.of('collector')
+            .listensTo([ChildRunEnded, Started])
+            .emits([Finished])
+            .logic(async ({ triggerEvent, history, emit }) => {
+              if (triggerEvent.name !== ChildRunEnded.name) return;
+              heard.push(Answer.decode(triggerEvent.payload.result).payload);
+              // The history has what everybody else gets, for the agent as well.
+              heard.push((await history.latest(ChildRunEnded))?.event.payload.result);
+              emit(Finished.make({ text: 'done' }));
+            }),
+        )
+          .subscribe(client)
+          .publishTo(client);
+      },
+      {
+        logger: log,
+        networkTracer: {
+          ...noopNetworkTracer,
+          onEventPublish: async (event) => void traced.push(event),
+          onAgentInvokeStart: async (invocation) => {
+            traced.push(invocation.trigger);
+            return noopNetworkTracer.onAgentInvokeStart(invocation);
+          },
+        },
+        store: {
+          ...store,
+          append: async (key, event) => {
+            stored.push(event);
+            await store.append(key, event);
+          },
+        },
+      },
+    );
+    const app = await network.start();
+    apps.push(app);
+    const sent = eventsOf(await app.start(Go.make({ n: 0 }), { runId: 'top', until: Finished }));
+    const events = await sent;
+
+    const told = { name: 'report', meta: { eventId: expect.any(String) } };
+    expect(heard).toEqual([{ text: 'a secret', on }, told]);
+    const ended = events.filter(({ name }) => name === 'm4trix:child.ended');
+    expect(ended.map(({ payload }) => (payload as ChildEndedPayload).result)).toEqual([told, told]);
+    const ofTheRun = [stored, traced].map((all) => all.filter(({ meta }) => meta.runId === 'top'));
+    for (const some of ofTheRun) {
+      expect(some.map(({ name }) => name)).toContain('m4trix:child.ended');
+    }
+    expect(JSON.stringify([events, ofTheRun, logged.mock.calls])).not.toContain('a secret');
+    // The answer is where it says: with the events of the run that gave it.
+    const [{ result } = {}] = ended.map(({ payload }) => payload as ChildEndedPayload);
+    expect(stored.map(({ meta }) => meta.eventId).includes(result?.meta.eventId)).toBe(
+      !Answer.transient,
     );
   });
 
