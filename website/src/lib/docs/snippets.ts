@@ -249,7 +249,8 @@ export async function resolveSnippet(file: string, region?: string): Promise<Res
     if (marker[index]) return;
     const entry = byIndex.get(index);
     if (!entry) {
-      hidden.push(resolveImport(text, path.dirname(absolute)));
+      // Twoslash fails on a query about code it cuts out: that one is for the region it is in.
+      if (!TWOSLASH_QUERY.test(text)) hidden.push(resolveImport(text, path.dirname(absolute)));
       return;
     }
     flushHidden();
