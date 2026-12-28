@@ -13,7 +13,7 @@ const cors = {
   'Access-Control-Allow-Origin': 'https://app.example.com',
   'Access-Control-Allow-Credentials': 'true',
   'Access-Control-Allow-Methods': 'GET, POST, DELETE',
-  'Access-Control-Allow-Headers': 'content-type, last-event-id, if-none-match',
+  'Access-Control-Allow-Headers': 'content-type, last-event-id, if-none-match, idempotency-key',
   'Access-Control-Expose-Headers': 'etag, retry-after',
 };
 

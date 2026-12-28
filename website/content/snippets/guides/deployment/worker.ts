@@ -25,7 +25,7 @@ function start(env: Env) {
   const store = createPostgresStore({
     query: async (text, params) => ({ rows: await sql.unsafe(text, params) }),
   });
-  return LoopAgent.network(support, { store }).start();
+  return LoopAgent.network(support, { store, name: 'support' }).start();
 }
 
 export default {

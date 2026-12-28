@@ -42,6 +42,7 @@ When an agent fails with the `RunEndedError` of a run it began, that error is th
 | `RunTimeoutError` | `idle-timeout`, `max-duration` | `kind`, `timeoutMillis`, `awaited`: the events it waited for |
 | `RunLimitExceededError` | `limit-exceeded` | `limit`, `max` |
 | `NetworkStoreError` | `store-error` | `eventName`, and as `cause` the error of the store, or a [`StoreTimeoutError`](#stores) |
+| `RunAbandonedError` | `abandoned` | The server of the run stopped in the middle, or was [silent for too long](running-network.md#with-several-servers) |
 
 Two more you only see in a [tracer](types-advanced.md#networktracer) or a stream: `RunCancelledError` (`reason`) is the error of a cancelled run, and `RunUnavailableError` the name in the last event of a stream that [cannot be resumed](io-adapters.md#resuming-a-stream-last-event-id) here.
 
@@ -87,7 +88,7 @@ These are mistakes in your code. They are thrown when your program starts, not i
 | `NetworkWiringError` | `AgentNetwork.setup`: the [wiring check](agent-network.md#wiring-check) found events that lead nowhere, and the like | `errors`: each with `code`, `message` and what it is about |
 | `ToolDefinitionError` | A [tool](tools.md) that no model could call: a bad name, or an input without a JSON Schema | `toolName` |
 | `ContextFoldDefinitionError` | A [fold or view](../concepts/context.md) that cannot work | `foldName` |
-| `Error` | An invalid name or option. The message says which, and what it should be | |
+| `Error` | An invalid name or option, or no `name` for a network [whose store several processes share](agent-network.md#setup-options). The message says which, and what it should be | |
 
 A [layer](agent.md#dependency-layers) with a config that does not fit throws the `SchemaError` of Effect.
 
@@ -115,4 +116,4 @@ All but the first give their body with `toJSON()`, so `Response.json(error)` is 
 | Error | When | Fields |
 |-------|------|--------|
 | `StoreTimeoutError` | `history`, `app.history` or a [fold](../concepts/context.md): the store [did not answer in time](stores.md#when-the-store-is-slow) | `call`: the method of the store, such as `readContext`; `timeoutMillis` |
-| `RunFencedError` | A store with a [record of runs](stores.md#a-record-of-runs) refuses to write, because the run belongs to another process by now | `runId` |
+| `RunFencedError` | A store with a [record of runs](stores.md#a-record-of-runs) refuses to write, because the run is over or belongs to another process by now. The network handles it, so you only see it when you call `store.runs` or `append` with a `guard` yourself | `runId` |

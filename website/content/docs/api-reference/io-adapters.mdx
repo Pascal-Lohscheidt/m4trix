@@ -33,6 +33,7 @@ All are optional.
 | `children` | `false` | Also the events of the [runs that agents begin](#child-runs) in the run, as far as they are published to this channel |
 | `reconnectWindow` | `'30 seconds'` | How long a run goes on when nobody reads it or [follows its conversation](#conversationhandler), see [Resuming](#resuming-a-stream-last-event-id). `0` ends it with its last reader, `Infinity` lets it finish without one |
 | `whenBusy` | that of the network | What happens to a request while another run goes on in its conversation: [it waits](running-network.md#when-the-conversation-is-busy), unless you say otherwise. The stream of a run that waits opens at once |
+| `idempotencyKey` | the header `Idempotency-Key` | What makes two requests the same one, see [Send a request again](#send-a-request-again) |
 | `idleTimeout`, `maxDuration`, `maxDepth`, `maxEvents`, `maxRuns`, `maxTokens`, `maxCostUsd` | those of the app or the network | [Limits](../guides/error-handling-observability.md#run-limits-usage-and-budgets) for the runs of this endpoint |
 | `errorMessage` | a general sentence for errors of agents, of the store and of the stream | What the client reads as `error.message`: `({ kind, name, message, agentId }) => string`. See [What the client sees](../guides/error-handling-observability.md#what-the-client-sees) |
 | `layers` | | Only for `network.expose` |
@@ -77,8 +78,8 @@ To let only some send an event, ask for it with the second argument:
 
 | Option | Default | |
 |--------|---------|---|
-| `requestToContextId` | a new id | Which conversation a request belongs to. `conversationHandler()` needs it |
-| `requestToRunId` | a new id | The id of the run, when the client chooses it. Every request needs its own: with one that a run has or had, it gets a 409 |
+| `requestToContextId` | a new id | Which conversation a request belongs to. Return `null` or `undefined` when it names none, and it gets a new one: do not make one up yourself, or a request that is [sent again](#send-a-request-again) begins a second run. `conversationHandler()` needs it |
+| `requestToRunId` | a new id | The id of the run, when the client chooses it. Every request needs its own: with one that a run has or had, it gets a 409. `null` and `undefined` as above |
 | `heartbeat` | `'8 seconds'` | How often a `: ping` is sent, so that proxies keep a silent stream open, and Bun, which waits for 10 seconds. `Infinity` turns it off |
 | `logger` | that of the network | Where a stream that breaks is logged |
 | `waitUntil(work)` | | For a [host that may stop a function](../guides/deployment.md#hosts-for-a-chat) once it has answered. `work` is a promise for what goes on after that: the run without its client, until its end is stored and traced. It never rejects |
@@ -113,12 +114,12 @@ The payload is the [JSON form](#wire-format) of the event. Fields the schema doe
 |--------|------|------|
 | 202 | `{ "runId": …, "contextId": …, "lastEventId": … }` | The run has begun or [waits for its turn](running-network.md#when-the-conversation-is-busy), and the request wants [no stream](#start-without-a-stream) |
 | 204 | none | [`onRequest`](#onrequest) began no run |
-| 400 | `{ "error": "invalid_request", "issues": [{ "path": "text", "message": "Missing key" }] }` | The payload does not match, or is not JSON. Or an id is empty, is longer than 255 characters or has a NUL character in it, or the `contextId` is that of a [child run](#child-runs) |
+| 400 | `{ "error": "invalid_request", "issues": [{ "path": "text", "message": "Missing key" }] }` | The payload does not match, or is not JSON. Or an id or an `Idempotency-Key` is empty, is longer than 255 characters or has a NUL character in it, or the `contextId` is that of a [child run](#child-runs) |
 | 401, or what `auth` says | the `message`, as text | `auth` refused |
 | 403 | `{ "error": "cross_origin", "message": … }` | It came from a [page on another origin](#pages-on-another-origin), and is no `POST` with JSON |
 | 404 | `{ "error": "run_not_found" }` | Nothing to [resume](#resuming-a-stream-last-event-id) or to [stop](#cancelhandler) |
 | 406 | `{ "error": "not_acceptable", "message": … }` | It wants no stream, and there is no [app](#start-without-a-stream) |
-| 409 | `{ "error": "run_id_in_use" }` | A run with this `runId` goes on or has ended, whoever it belongs to |
+| 409 | `{ "error": "run_id_in_use" }` | A run with this `runId` goes on or has ended |
 | 409 | `{ "error": "conversation_busy", "runId": … }` | The run `runId` goes on in the conversation, and `whenBusy` is `'reject'`, or [100 runs wait](running-network.md#when-the-conversation-is-busy) already |
 | 503 | `{ "error": "network_stopped" }` | After [`app.stop()`](running-network.md#stop) |
 
@@ -159,6 +160,31 @@ Content-Type: application/json
 - **The run still needs a reader:** somebody who follows its conversation or [resumes](#resuming-a-stream-last-event-id) its stream. Without one it is cancelled after the `reconnectWindow`. With `reconnectWindow: Infinity` it finishes in any case. When [`onRequest`](#onrequest) begins several, each needs a reader, and the answer names the first one.
 - **Any other `Accept`** gets the stream: `text/event-stream`, `*/*`, or no such header.
 
+### Send a request again
+
+A connection can break before the client knows whether its request has arrived. With the header `Idempotency-Key` it can send the request again, and there is still one run:
+
+```text
+POST /api/chat?chat=42
+Content-Type: application/json
+Idempotency-Key: 5f1e6c0a-3b0d-4c5e-9d56-0c1f2a7b8e21
+
+{ "text": "Hi" }
+```
+
+- **A second request with the same key begins nothing.** It gets the stream of the first run from its first event on, whether that waits, goes on or is over. Without a stream it gets the same 202.
+- **[`createChat`](chat.md) and [`followRun`](chat.md#followrun) do this by themselves.** In your own client, make a new key for each message, and use it for every try.
+- **Whose key it is.** A key counts among the requests of one [principal](#auth) in one conversation. Requests without a conversation share their keys. So without `auth`, use keys that nobody can guess, such as `crypto.randomUUID()`.
+- **The payload of the first request counts.** That of the second one is checked, and then dropped. An [`onRequest`](#onrequest) is called for both.
+- **After a run that failed,** the same key gives you the failed run. To try the work again, take a new key.
+- **With several servers** it holds for all that [share a store](running-network.md#with-several-servers). On another server than that of the run, the stream has the stored events, up to 2 seconds late, and no transient ones.
+
+When the event itself says what it is about, take the key from there:
+
+<Snippet file="guides/reference/io.ts" region="once" title="orders.ts" />
+
+It has priority over the header. For `undefined` the header counts. The same for starts in your own code is [`idempotencyKey`](running-network.md#start-once).
+
 ## Pages on another origin
 
 **No other site can start or stop a run for your users.** A browser sends some requests to every site without asking first, and the user's cookies with them. A page anywhere could send a form to your server, and the run would be that of the user who is logged in. So these get a 403, and nothing runs:
@@ -186,7 +212,7 @@ The page sends its cookies when you say so. `followRun` takes the same `fetch`:
 
 <Snippet file="guides/reference/other-origin.ts" region="page" title="page.ts" />
 
-- **Name the headers your page sends,** such as `authorization`, in `Access-Control-Allow-Headers`.
+- **Name the headers your page sends,** such as `authorization`, in `Access-Control-Allow-Headers`. `createChat` and `followRun` need the four in the example.
 - **`Access-Control-Expose-Headers`** lets the page read what it needs to load a chat only when it has changed, and to wait as long as your server says.
 - **The cookie:** between subdomains of one site nothing changes. From another site the browser only sends it with `SameSite=None; Secure`, and some browsers send none at all. A token in a header works everywhere.
 - **While you develop,** a page on `localhost:5173` and a server on `localhost:3000` are two origins as well. The easiest is a proxy in your dev server for the paths of the API: then they are one.
@@ -232,11 +258,12 @@ It gets the stored events it missed, and then the rest live. Transient events ar
 | goes on here | What was missed, then live |
 | [waits for its turn](running-network.md#when-the-conversation-is-busy) here | Its place in the line, then live |
 | is over | What was missed, with how it ended |
-| goes on in another process, or its server is gone | What is stored, then `m4trix:run.failed` with the kind `run-unavailable` |
+| goes on in another process | What is stored, then `m4trix:run.failed` with the kind `run-unavailable`. The run goes on |
+| was cut off, because its server is gone | The same, until somebody [begins a run in the conversation](running-network.md#with-several-servers). Then what is stored, and that it was `abandoned` |
 | cannot be read, because the store fails | The stream closes without an event, and the client comes back |
 | is unknown, has expired, or belongs to somebody else | 404, and `EventSource` stops trying |
 
-A run without a reader goes on for the `reconnectWindow`. The window starts again each time its last reader leaves. When it is over, the run is cancelled, with the reason `client-abort` or `stream-closed`. For more than one server see [Scaling out](../guides/deployment.md#scaling-out).
+A run without a reader goes on for the `reconnectWindow`. The window starts again each time its last reader leaves. When it is over, the run is cancelled, with the reason `client-abort` or `stream-closed`. Only readers on the server of the run count. For more than one server see [Scaling out](../guides/deployment.md#scaling-out).
 
 ## Run lifecycle
 
@@ -248,7 +275,7 @@ A run ends once, and its stream ends with it. The last event says how:
 | | `{ reason: 'agent', agentId }` | An agent called `complete()` |
 | | `{ reason: 'settled' }` | [Nothing was left to do](../concepts/networks.md#how-a-run-ends), and there was no `endsOn` to wait for |
 | `m4trix:run.failed` | `{ error: { name, message, kind }, agentId? }` | See the kinds below |
-| `m4trix:run.cancelled` | `{ reason }` | `requested`: somebody stopped it. `client-abort`, `stream-closed`: nobody reads it any more. `shutdown`: the app stopped. `parent-ended`: it is a [child run](#child-runs), and the run it was begun in ended, or no longer waits for it. `interrupted`: another run was started in its conversation, with [`whenBusy: 'interrupt'`](running-network.md#when-the-conversation-is-busy) |
+| `m4trix:run.cancelled` | `{ reason }` | `requested`: somebody stopped it. `client-abort`, `stream-closed`: nobody reads it any more. `shutdown`: the app stopped. `parent-ended`: it is a [child run](#child-runs), and the run it was begun in ended, or no longer waits for it. `interrupted`: another run was started in its conversation, with [`whenBusy: 'interrupt'`](running-network.md#when-the-conversation-is-busy). `deleted`: its [conversation was deleted](stores.md#delete-a-conversation) |
 
 Four more do not end the run:
 
@@ -268,12 +295,13 @@ The `kind` of the error in `m4trix:run.failed` says why the run failed:
 | `idle-timeout`, `max-duration` | The event that ends it did not come, or it took too long |
 | `limit-exceeded` | `error.limit` is `depth`, `events`, `runs`, `tokens` or `cost`, and `error.max` the limit |
 | `store-error` | An event could not be stored |
+| `abandoned` | Its server stopped in the middle, or was [silent for too long](running-network.md#with-several-servers). Another run ended it |
 | `run-unavailable`, `stream-error` | Only this stream ended: there is nothing to [resume](#resuming-a-stream-last-event-id) here, or the server could not go on writing it |
 
 - **`usage`** is in the payloads of the first three once an agent has [reported](../guides/error-handling-observability.md#run-limits-usage-and-budgets) some. It includes the child runs, so to add up several runs, leave out those with a `meta.parentRunId`.
 - **They go to every channel,** and so to the client. With [`events`](#registerssestream-options) you choose: of these seven, only `m4trix:run.queued` and how the run ended are then sent in any case.
 - **The message of an error of an agent, the store or the stream** does not reach the client, but a general one does. `errorMessage` can change that. See [What the client sees](../guides/error-handling-observability.md#what-the-client-sees).
-- **They are stored** like other events, `m4trix:run.queued`, `run-unavailable` and `stream-error` excepted. Of a run that is stopped while it waits, nothing is stored, not even its end.
+- **They are stored** like other events, `m4trix:run.queued`, `run-unavailable` and `stream-error` excepted. Of a run that is stopped while it waits, and of one that is `deleted`, nothing is stored, not even its end.
 
 In code, use the names and guards:
 
@@ -374,7 +402,7 @@ For a server that has neither `Request` handlers nor Express, read the stream yo
 - **Read it inside the function you pass.** When that returns, nobody reads the run any more, and the `reconnectWindow` begins.
 - **`events.runId`** is the run it is about. With `children: true` the stream has the ends of other runs in it too.
 - **`events.isEmpty`** is `true` when [`onRequest`](#onrequest) began no run. Answer with a 204.
-- **`{ request }` is a `Request`.** Instead of one you can pass `{ req }` as Express has it. `contextId`, `runId`, `lastEventId` and `waitUntil` can be given too.
+- **`{ request }` is a `Request`.** Instead of one you can pass `{ req }` as Express has it. `contextId`, `runId`, `lastEventId` and `waitUntil` can be given too. Leave out an id that the request does not name, and it gets a new one.
 - **`api.createConversationStream`** is the same for a [conversation](#conversationhandler), the `contextId` of the request. It can also reject with a `PositionNotFoundError` or an `ExposeConversationNotFoundError`. When reading fails later, close the response without an event: the client comes back.
 - **`api.startRun({ request })`** begins a run [without a stream](#start-without-a-stream). It resolves with what goes into the 202, or with `undefined` for a 204.
 - **The stream ends when the client is gone,** which the `signal` of the `Request` says. If your server tells you in another way, pass a `signal` of your own: `{ request, signal }`.

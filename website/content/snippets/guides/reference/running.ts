@@ -34,6 +34,7 @@ const network = AgentNetwork.dependsOn(Db).setup(({ mainChannel, registerAgent, 
 declare const request: { meta: EventMeta };
 declare const principal: Principal;
 declare const contextId: string;
+declare const webhook: { id: string };
 declare const wireChat: Parameters<typeof AgentNetwork.setup>[0];
 
 // #region start
@@ -58,6 +59,14 @@ for await (const { payload } of run.events([Token])) process.stdout.write(payloa
 const outcome = await run.outcome();
 if (outcome.status === 'failed') console.error(outcome.error);
 // #endregion follow
+
+// #region once
+const payment = await app.start(Question.make({ text: 'Order 4711 is paid' }), {
+  contextId,
+  idempotencyKey: webhook.id,
+});
+if (payment.duplicate) console.log('This webhook came before');
+// #endregion once
 
 // #region busy
 // A question of the user stops what goes on. Everything else waits.

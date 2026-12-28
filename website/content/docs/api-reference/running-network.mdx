@@ -58,6 +58,7 @@ Starts a run and gives you a handle, as soon as the event is stored, or as soon 
 | `contextId` | The conversation. Agents see what happened in it before. Default: a new one |
 | `whenBusy` | What to do while another run goes on in the conversation: by default [wait for it](#when-the-conversation-is-busy) |
 | `runId` | Default: a new one. Give your own to be able to stop the run from elsewhere |
+| `idempotencyKey` | Starts the run [only once](#start-once), however often you call `start` with this key |
 | `principal` | Who the run is for: `{ id }` and anything else you want agents to see. The conversation then belongs to them, and nobody else can read it |
 | `signal` | Aborting it cancels the run |
 | `idleTimeout`, `maxDuration`, `maxDepth`, … | For this run only |
@@ -69,7 +70,7 @@ It rejects, and no run starts, with
 - a `RunIdInUseError` for a `runId` that is taken,
 - a `ConversationBusyError` when another run goes on in the conversation and it [may not wait](#when-the-conversation-is-busy),
 - a `NetworkStoppedError` after `stop()`,
-- an `Error` when `mainChannel` does not [take the event](channel-api.md#events), or an id is empty or longer than 255 characters.
+- an `Error` when `mainChannel` does not [take the event](channel-api.md#events), or an id or a key is empty or longer than 255 characters.
 
 ### The handle
 
@@ -79,6 +80,7 @@ It rejects, and no run starts, with
 | `events(only?, { children }?)` | The events of the run, to iterate over. `events([Token])` gives you those only, typed |
 | `outcome()` | How the run [ended](io-adapters.md#run-lifecycle), once it has: `{ status, payload }`, and the original `error` of a failed one. Never rejects |
 | `cancel()` | Stops the run. `false` when it was over, or being stopped, already |
+| `duplicate` | `true` when an earlier `start` had the same [`idempotencyKey`](#start-once). This is the run of that one |
 
 A failure that nobody asks about [is logged](../guides/observability.md#failures-that-are-logged).
 
@@ -89,6 +91,21 @@ A failure that nobody asks about [is logged](../guides/observability.md#failures
 All stored events are there. Of the [transient](agent-network-event.md#transient-events) ones the newest 1000 are kept, so read along if you need each of them.
 
 `run.events({ children: true })` also gives you the events of the [runs that agents began in it](agent.md#run), and in those, at the time they happen. `meta.runId` says which run an event is from, and `meta.parentRunId` where that one was begun. It ends with the run itself. Those of a [detached run](agent.md#detached-runs) are not there: [follow the conversation](#follow-a-conversation) for them.
+
+### Start once
+
+A webhook may call you twice, and a job may be tried again. Name what it is about, and it runs once:
+
+<Snippet file="guides/reference/running.ts" region="once" title="webhook.ts" />
+
+- **The second start begins nothing.** It gets the handle of the first run, whether that waits, goes on or is over, and `duplicate` is `true`. With `app.run` you get the answer of the first run.
+- **`events()`** then begins with the first event of the run. [Transient](agent-network-event.md#transient-events) events that are past are not there.
+- **The event of the second start** is checked, but not used. Of its options only `signal` and `until` are.
+- **Which starts have the same key.** Only those of the same principal and the same `contextId`. Starts without a `contextId` share their keys with each other.
+- **Use a new key for everything that is to happen.** A key can be used again when its conversation was deleted, or when the first start was refused or stopped before it began. After a run that failed it cannot: you get the failed run.
+- **With several servers,** it holds for all of them when they [share a store](#with-several-servers). A run in another process has its `outcome()` and its stored events, which come up to 2 seconds late. `cancel()` is `false` there.
+
+For requests there is the header [`Idempotency-Key`](io-adapters.md#send-a-request-again).
 
 ## When the conversation is busy
 
@@ -133,11 +150,20 @@ You can set it for all runs in the [setup options](agent-network.md#setup-option
 - **Order.** Events that steer are read in the order they came. When an `'interrupt'` comes after them, they are stopped with the run.
 - **`complete()` ends the run at once,** also for an agent that has just got the event. Nobody can tell that an agent will call it, so end runs with `endsOn` when messages steer them.
 
-It works across the requests of one `AgentNetwork` object, also without an app. For a run that an agent begins, `'steer'` is the same as `'queue'`.
+It works across the requests of one `AgentNetwork` object, also without an app. While the run that goes on is [on another server](#with-several-servers), `'steer'` waits as `'queue'` does, and then begins a run. The same goes for a run that an agent begins.
 
 ### With several servers
 
-Only the runs of one `AgentNetwork` object take turns, not those of another one with the same store. So set your network up once, and with several servers send the requests of a conversation [to the same one](../guides/deployment.md#scaling-out).
+Servers that share a store with a [record of runs](stores.md#a-record-of-runs), such as [Postgres](../guides/postgres-store.md#runs), take turns as well. The network has the same [`name`](agent-network.md#setup-options) on all of them. Some things are different when the run that goes on is on another server:
+
+- **A run that waits** looks every 2 seconds whether it is its turn. When runs wait on several servers, the one that looks first is next.
+- **`'interrupt'` and `'steer'`** wait, as `'queue'` does. A run is only stopped or steered on its own server.
+- **When a server is gone,** the run that waits ends the run of that server, as `failed` with the kind [`abandoned`](io-adapters.md#run-lifecycle), and begins. That is up to 30 seconds after the last sign of life of that server. You can set this time with [`lease`](agent-network.md#setup-options).
+- **A server that was only away,** for example paused, finds that it has lost its runs when it is back. It writes nothing more in them. Its agents are stopped, and an `error` in the [log](../guides/observability.md#logger) names the run.
+
+So nothing goes wrong when requests of one conversation reach several servers. But to stop a run, to answer its `ask` or to see it live, a request has to reach the server of the run: see [Scaling out](../guides/deployment.md#scaling-out).
+
+With a store that has no record of runs, only the runs of one `AgentNetwork` object take turns.
 
 ## `reply`
 
@@ -199,6 +225,7 @@ Starts no more runs, waits for those that are going on, and frees everything:
 
 - **`drain`** is how long to wait for the runs that go on. By default not at all: they are cancelled, with the reason `shutdown`. Agents then have up to 5 seconds to [finish](../guides/error-handling-observability.md#finish-after-a-stop).
 - **[Detached runs](agent.md#detached-runs)** are runs like all others. One that ends during `drain` is still told to a run that goes on in its conversation. Otherwise nobody is told, and a warning in the log says so.
+- **The process is not needed after that.** Other servers can take over its [place in a conversation](#with-several-servers) at once.
 - **After the runs** it waits up to 5 seconds more until their traces are written and their streams are sent.
 - **A second call** returns the same promise. With a shorter `drain` it ends the first one sooner.
 

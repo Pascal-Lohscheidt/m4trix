@@ -16,8 +16,7 @@ const api = network.expose(
 );
 
 const endpoint = FetchEndpoint.from(api, {
-  requestToContextId: (request) =>
-    new URL(request.url).searchParams.get('chat') ?? crypto.randomUUID(),
+  requestToContextId: (request) => new URL(request.url).searchParams.get('chat'),
 });
 
 export const POST = endpoint.handler();

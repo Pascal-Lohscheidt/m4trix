@@ -1931,12 +1931,12 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
 const metaOfPrincipal = (principalId: string | undefined): { readonly principalId?: string } =>
   principalId === undefined ? {} : { principalId };
 
-/** Why there is no such run: another one has its `idempotencyKey` or its id. */
 /** Why nothing becomes of an event that has steered no run, and has begun none. */
 type OverError = DuplicateRunError | RunIdInUseError | ConversationDeletedError;
 const isOver = (error: unknown): error is OverError =>
   isNameTaken(error) || error instanceof ConversationDeletedError;
 
+/** Why there is no such run: another one has its `idempotencyKey` or its id. */
 const isNameTaken = (error: unknown): error is DuplicateRunError | RunIdInUseError =>
   error instanceof DuplicateRunError || error instanceof RunIdInUseError;
 

@@ -204,6 +204,8 @@ The child run goes on when the agent is done, until this run ends. This run is n
 With `detached: true`, the run goes on when this one is over. Take it for work that is longer than a turn. The guide has [an example](../guides/sub-agents.md#work-that-outlives-the-run).
 
 - **When it ends,** `ChildRunEnded` goes to the conversation it was begun in, however it ended. An agent that listens to it gets it in the run that goes on there, as an event that [steers](running-network.md#steer-a-run). When none goes on, or that is over first, it starts one. When that run is stopped before the agent has the event, nobody is told again, but it is in the history.
+- **When its server crashes,** nobody finishes the run. Its end is told as `failed` once [another server](running-network.md#with-several-servers) ends the runs of the crashed one. That may be much later, as none looks for them until a message finds one in its way.
+- **When the conversation it was begun in was deleted,** nobody is told.
 - **When no agent listens to `ChildRunEnded`,** nothing is stored in the conversation. A failure is then [logged](../guides/observability.md#failures-that-are-logged), unless you ask for the `outcome()`.
 - **Limits.** It has the limits and timeouts of the app, or those you give it. What it uses does not count for this run. It is one of the `maxRuns` of this run.
 - **Circles end.** Its events count on from the depth of this run, up to `maxDepth`. The run that is told of the end does not: an agent may begin the next job whenever one is over, for as long as you want.

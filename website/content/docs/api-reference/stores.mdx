@@ -71,7 +71,7 @@ The network waits 10 seconds for each answer of the store. To change that, set `
 **The store does not know that the network has stopped waiting.** If it was only busy, it still does what it was asked:
 
 - An event that was sent more than once is stored once.
-- When a run failed with `store-error`, its event may arrive later. Then the history has an event that no agent and no client got, perhaps after the end of the run.
+- When a run failed with `store-error`, its event may arrive later. Then the history has an event that no agent and no client got. With a store that has [`runs`](#a-record-of-runs) it is never there after the end of the run.
 - Every new try is more work for a store that is busy already. So give your database driver a timeout too, shorter than `storeTimeout`: then the database stops working on what nobody waits for. For Postgres, see [Timeouts](../guides/postgres-store.md#timeouts).
 
 If your store sometimes needs more than 10 seconds and that is fine for your users, choose a longer `storeTimeout`.
@@ -85,7 +85,7 @@ If your store sometimes needs more than 10 seconds and that is fine for your use
 | `ttl` | `'30 minutes'` | How long a conversation is kept after its last event. Reading does not count |
 | `maxContexts` | `1000` | How many conversations are kept. One more pushes out the one that was not used for the longest time: first those of [child runs](agent.md#run) that are over, last those of child runs that go on |
 | `clock` | | For tests: an object with `currentTimeMillisUnsafe()` |
-| `durable` | `false` | Only for tests of [`runs`](#a-record-of-runs) |
+| `durable` | `false` | Only for tests of [several processes](#test-several-processes): the network then treats the store like one that processes share, and needs a `name` |
 
 `Infinity` turns either limit off.
 
@@ -93,7 +93,11 @@ If your store sometimes needs more than 10 seconds and that is fine for your use
 
 <Snippet file="guides/reference/stores.ts" region="delete" title="clear-chat.ts" />
 
-`principalNamespace()` is the namespace of users who are not logged in, also exported as `ANONYMOUS_NAMESPACE`. Every folded state of the conversation is made anew at its next read. Stop the runs that go on or [wait](running-network.md#when-the-conversation-is-busy) in it first: what they still write begins the conversation again.
+`principalNamespace()` is the namespace of users who are not logged in, also exported as `ANONYMOUS_NAMESPACE`. Every folded state of the conversation is made anew at its next read.
+
+- **Runs that go on in it end** as `cancelled`, with the reason `deleted`, as soon as they store something. This goes for a run in another process too. Nothing of them is stored any more.
+- **Runs that [wait](running-network.md#when-the-conversation-is-busy) in it** begin in their turn, in an empty conversation. Cancel them first if you do not want that.
+- **A store of your own without [`runs`](#a-record-of-runs)** cannot end them. Stop all runs in the conversation first: what they still write begins it again.
 
 What its sub-agents and other child runs said goes with it: they have conversations that belong to this one. A child run that was given a `contextId` keeps its history.
 
@@ -139,7 +143,7 @@ type AgentNetworkStoreKey = { readonly namespace: string; readonly contextId: st
 - **With `names`,** cursors still mean positions among all events.
 - **A page is full while there are more events.** When there are fewer than `limit`, the network takes it for the last one. Some databases end a page early, DynamoDB after 1 MB: read on then until you have enough.
 
-**Optional:** `readLatest`, when your database finds the newest event of a name quickly. Otherwise the network reads a page with `limit: 1`. `deleteContext`, to delete a conversation, and with it all whose `contextId` begins with `childContextPrefix(contextId)`: those of its child runs. `runs`, [see below](#a-record-of-runs). Only stores with `runs` get a `guard`.
+**Optional:** `readLatest`, when your database finds the newest event of a name quickly. Otherwise the network reads a page with `limit: 1`. `deleteContext`, to delete a conversation, and with it all whose `contextId` begins with `childContextPrefix(contextId)`: those of its child runs. `runs`, when several processes use the store, [see below](#a-record-of-runs). Only stores with `runs` get a `guard`.
 
 The network never opens or closes the connection of a store. That is yours.
 
@@ -153,30 +157,46 @@ A small and complete example is the store of the coding agent in the repository,
 
 ## A record of runs
 
-A store can also keep a record of runs, `store.runs`, with which several processes share the work: a request sent twice starts one run, a conversation has one run at a time, a message reaches a run in another process, and another process takes over when one dies.
+A store can also keep a record of runs, `store.runs`. The network uses it for what has to hold for all processes that share the store:
 
-**Networks do not use it yet:** that [a conversation has one run at a time](running-network.md#when-the-conversation-is-busy) holds for the runs of one `AgentNetwork` object, whatever the store. The store in memory and the [Postgres store](../guides/postgres-store.md#runs) have it. You need it only to build that yourself.
+- A conversation has [one run at a time](running-network.md#with-several-servers).
+- A request that is sent twice [starts one run](running-network.md#start-once).
+- A run whose process is gone ends as failed, with the kind `abandoned`, and blocks nobody.
+- A process that was silent for too long writes nothing more into a run that it has lost.
+
+The store in memory and the [Postgres store](../guides/postgres-store.md#runs) have it. A store without `runs` works as well. The first two then hold only for the runs of one `AgentNetwork` object. It remembers the ids and keys of its newest 5000 runs.
+
+**A store that wraps another one,** for example to count or to log what is written, has to wrap `runs.open` and `runs.close` too. The first and the last event of a run are stored with these two, not with `append`.
 
 | Method | |
 |--------|---|
 | `open(run)` | Starts a run and stores its first event. Or answers `duplicate`, or `busy` when another run has the conversation |
 | `close(run, end?)` | Ends it and stores its last event. Returns the messages that nobody took |
 | `get(key, runId)` | The record of a run |
+| `find({ namespace, group, idempotencyKey?, runId? })` | The run that has this key or, if there is none, this id, in whichever conversation |
 | `owned(owner)` | The open runs of a process |
 | `heartbeat({ owner, leaseMs, acknowledge? })` | Says that a process is alive, and gets the messages for its runs |
 | `claim({ owner, leaseMs, group, limit })` | Takes over runs of processes that are not |
 | `release(owner)` | Lets others take over at once, for example at a deploy |
-| `send(key, runId, message)` | Leaves a message for the process that has the run |
-| `note(run, id, value)`, `notes(run)` | Keeps small facts about an open run. The first value for an id stays |
+| `send(key, runId, message)` | Leaves a message for the process that has the run. No network uses it yet |
+| `note(run, id, value)`, `notes(run)` | Keeps small facts about an open run. The first value for an id stays. No network uses them yet |
 
 A store that has it guarantees that
 
 - **each method is one step:** the record and its event are both stored, or neither;
 - **a run has one writer.** Each `claim` raises its `epoch`. What an earlier owner still writes is refused with a `RunFencedError`;
 - **a call may come twice,** and does nothing the second time;
-- **the clock of the store** decides when a lease is over. With `durable: false` nobody can take over runs, because the store dies with its process.
+- **the clock of the store** decides when a lease is over.
+
+`durable` says whether other processes share the store. With `false`, the network sends no `heartbeat` and needs no `name`, because the store dies with its process.
 
 The comments of the type `RunLedger` describe all of it in full, and `runStoreContract` checks it.
+
+### Test several processes
+
+Two networks on one store are like two processes. Give both the same `name`:
+
+<Snippet file="guides/reference/stores.ts" region="processes" title="network.test.ts" />
 
 ## Event transport
 

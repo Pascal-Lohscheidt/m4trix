@@ -149,8 +149,9 @@ export type RunStarter = RunBeginner & {
   readonly check: (request: StartRequest) => CheckedRun;
   /**
    * Makes it a run; one that agents began has `begun`. Throws `RunIdInUseError`, and
-   * `NetworkStoppedError` on a plane that takes no new runs, unless it is a part of one. It has its turn in its conversation
-   * from here on; whether it gets there is known later (`TrackedRun.accepted`).
+   * `NetworkStoppedError` on a plane that takes no new runs, unless it is a part of one. It has its
+   * turn in its conversation from here on; whether it gets there is known later
+   * (`TrackedRun.accepted`).
    */
   readonly claim: (checked: CheckedRun, begun?: BegunRun) => ClaimedRun;
   /** Runs `effect` until it is done or the agents of the plane are stopped. */

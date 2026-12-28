@@ -3,7 +3,7 @@ title: "Postgres Store"
 description: "Keep the history of your conversations in Postgres, with your own driver: set it up, migrate, delete, and test it."
 ---
 
-By default a network keeps its history in memory: it is gone after a restart, and every instance has its own. `createPostgresStore` keeps it in Postgres (13 or later) instead. Conversations survive restarts and deploys, and every instance reads the same history.
+By default a network keeps its history in memory: it is gone after a restart, and every instance has its own. `createPostgresStore` keeps it in Postgres (13 or later) instead. Conversations survive restarts and deploys, and every instance reads the same history. Instances also know of each other's [runs](#runs): a conversation has one run at a time, wherever that goes on.
 
 Core brings no database driver. You pass a function that runs one SQL statement with your own driver, and you open and close its connections.
 
@@ -19,8 +19,10 @@ pool.on('error', console.error); // pg reports lost idle connections here; witho
 const store = createPostgresStore({ query: (text, params) => pool.query(text, params) });
 await store.setup(); // creates the tables, once
 
-const network = AgentNetwork.setup(setup, { store });
+const network = AgentNetwork.setup(setup, { store, name: 'support' });
 ```
+
+**The `name` is required.** Give every instance of this network the same one, and every other network in the database another one. Do not change it later: see [Runs](#runs).
 
 ## Set up with postgres.js
 
@@ -35,7 +37,7 @@ const store = createPostgresStore({
 });
 await store.setup();
 
-const network = AgentNetwork.setup(setup, { store });
+const network = AgentNetwork.setup(setup, { store, name: 'support' });
 ```
 
 `sql.unsafe` is the name postgres.js gives to a statement passed as text. The store never puts values into the text: they always go through `params`.
@@ -93,7 +95,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA m4trix TO app;
 
 The tables live in the schema `m4trix`. Choose another one with `createPostgresStore({ query, schema: 'agents' })` and `postgresStoreSchema('agents')`. All table names start with `m4trix_`, so `'public'` works too.
 
-Two schemas are two separate stores. Networks that should not see each other's history need a schema each: on one store, two networks that use the same conversation id share its history.
+Two schemas are two separate stores. Networks that should not see each other's history need a schema each: on one store, two networks that use the same conversation id share its history. They do not wait for each other's runs.
 
 ## What is stored
 
@@ -101,7 +103,7 @@ Two schemas are two separate stores. Networks that should not see each other's h
 |-------|------------------|
 | `m4trix_contexts` | conversation: its tenant (`namespace`), its `context_id`, the time of its last event |
 | `m4trix_events` | durable event, as JSON, exactly as `history` returns it to an agent |
-| `m4trix_runs`, `m4trix_trees`, `m4trix_owners`, `m4trix_notes`, `m4trix_messages` | run, and what several processes need to know to share runs (see [below](#runs)) |
+| `m4trix_runs`, `m4trix_trees`, `m4trix_owners`, `m4trix_notes`, `m4trix_messages` | run, and what several processes need to know of it (see [below](#runs)) |
 | `m4trix_schema` | version of these tables |
 
 - Payloads are stored in clear text. They contain what your users and models wrote: protect the database and its backups accordingly. [Transient events](../api-reference/agent-network-event.md#transient-events) are never stored.
@@ -116,7 +118,7 @@ Delete one conversation, e.g. when a user clears a chat:
 await store.deleteContext({ namespace: principalNamespace(user.id), contextId });
 ```
 
-What its sub-agents and other child runs said goes with it. `principalNamespace` is exported by `@m4trix/core`. To delete everything of one user, delete the rows of the tenant; what belongs to them goes along:
+What its sub-agents and other child runs said goes with it. `principalNamespace` is exported by `@m4trix/core`. Runs that go on in the conversation [end](../api-reference/stores.md#delete-a-conversation). To delete everything of one user, delete the rows of the tenant; what belongs to them goes along:
 
 ```sql
 DELETE FROM m4trix.m4trix_contexts WHERE namespace = 'principal:<id>';
@@ -128,15 +130,24 @@ Nothing is deleted by itself. Call `purge` regularly, e.g. once a day from a sch
 const deleted = await store.purge({ olderThan: '90 days' });
 ```
 
-It deletes the conversations that had no event for that long and resolves with their number. `olderThan` takes seconds, minutes, hours, days or weeks, or a number of milliseconds. It never deletes a conversation in which a run is open, and it can run next to everything else.
+It deletes the conversations that had no event for that long and resolves with their number. `olderThan` takes seconds, minutes, hours, days or weeks, or a number of milliseconds. It never deletes a conversation in which a run is open. That goes for the run of an instance that crashed too, until somebody writes in the conversation again. It can run next to everything else.
 
 ## Runs
 
-The store also has a record of runs, `store.runs`: which process runs what, one run at a time in a conversation, idempotent starts, messages to a run in another process, and taking over the runs of a process that died.
+The store also keeps a record of every run: which process has it, and whether it is over. With it, all instances of a network behave like one:
 
-**Networks do not use it yet.** They store history only, and the tables of runs stay empty. A run still lives in the process that started it, so with several instances keep to [Scaling out](deployment.md#scaling-out).
+- **One run at a time in a conversation.** A message that comes to another instance [waits for its turn](../api-reference/running-network.md#with-several-servers).
+- **A request that is sent twice starts one run.** See [`idempotencyKey`](../api-reference/running-network.md#start-once).
+- **An instance that crashed blocks no conversation.** The next message ends its run as failed, with the kind `abandoned`, and goes on.
+- **Deleting a conversation ends the runs in it.**
 
-The interface is `RunLedger`, described under [A record of runs](../api-reference/stores.md#a-record-of-runs).
+Instances find each other by the `name` of the network. Two networks with one name would end each other's runs. And when you change the name, the new instances do not see the runs that still go on under the old one: let those end first.
+
+An instance that has a run says every 2 seconds that it is there. When it was silent for 30 seconds, the others take it for gone. Change that with [`lease`](../api-reference/agent-network.md#setup-options). An instance without runs asks the database nothing.
+
+**A run stays in the process that started it.** Another one cannot stop it, answer its `ask` or show it live. See [Scaling out](deployment.md#scaling-out).
+
+A run of three events takes six statements, two of them for this record. The interface is `RunLedger`, see [A record of runs](../api-reference/stores.md#a-record-of-runs).
 
 ## Tests
 

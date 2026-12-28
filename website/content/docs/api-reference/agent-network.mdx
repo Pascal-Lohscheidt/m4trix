@@ -46,6 +46,8 @@ An agent can also end its run with `complete()`. A run that waits for an event o
 | `maxTokens`, `maxCostUsd` | off | The same, for what was reported with `reportUsage` |
 | `whenBusy` | `'queue'` | What happens to a run that is started while another one goes on in its conversation: [it waits](running-network.md#when-the-conversation-is-busy), unless you say otherwise |
 | `store` | in memory | Where the [history](stores.md) is kept |
+| `name` | | Names the network in a store that several processes share, such as [Postgres](../guides/postgres-store.md). Required with one, `setup` throws without it. Every process of the network has the same name, and every other network another one. 1 to 255 characters |
+| `lease` | `'30 seconds'` | In such a store: how long a process may be silent before the others [take it for gone](running-network.md#with-several-servers). It has to be longer than your process ever stands still. Shorter, and the runs of a dead process are found sooner |
 | `storeTimeout` | `'10 seconds'` | How long the network waits for [each answer of the store](stores.md#when-the-store-is-slow) |
 | `foldCache` | 1000 states, 30 minutes | `{ maxEntries, ttl }` of the [state of folds](../concepts/context.md#caching-and-consistency) in memory |
 | `logger` | `console` | Gets [what went wrong](../guides/observability.md#logger) and your code is not told otherwise |

@@ -47,6 +47,17 @@ export const network = AgentNetwork.setup(setup, {
 });
 // #endregion memory
 
+// #region processes
+const shared = createInMemoryNetworkStore({ durable: true });
+const start = () => AgentNetwork.setup(setup, { store: shared, name: 'support' }).start();
+
+const [one, other] = await Promise.all([start(), start()]);
+const first = await one.start(Question.make({ text: 'Hi' }), { contextId: 'chat-1' });
+const second = await other.start(Question.make({ text: 'And?' }), { contextId: 'chat-1' });
+// The second one waits until the first one is over.
+// #endregion processes
+console.log(first, second);
+
 // #region delete
 import { principalNamespace } from '@m4trix/core';
 

@@ -10,7 +10,7 @@ A network is a part of your server, so it goes wherever your [Next.js](nextjs.md
 
 | Set | Why |
 |-----|-----|
-| A [`store`](postgres-store.md) | The default keeps conversations in memory: a restart deletes them, and every instance has its own |
+| A [`store`](postgres-store.md), and with it a `name` | The default keeps conversations in memory: a restart deletes them, and every instance has its own |
 | [`auth`](auth-multitenant.md) with a principal | Without one, whoever knows the id of a conversation can read it |
 | `maxDuration` | A run fails after 10 minutes unless you say otherwise |
 | [`maxTokens`](error-handling-observability.md#run-limits-usage-and-budgets) | It is off by default. `maxCostUsd` too, which needs [prices](models.md#what-a-call-costs) from you |
@@ -38,7 +38,7 @@ For a chat, `chatEndpoint` takes the app that you have started, so you can stop 
 
 <Snippet file="guides/deployment/chat.ts" region="stop" title="app/api/chat/route.ts" />
 
-Without it, a run that is cut off never gets an end: the page says each time it loads the chat that something went wrong, until the user writes again.
+Without it, answers break off in the middle, as they do when a server crashes. Nobody finishes such a run. The page says that something went wrong each time it loads the chat, until the user writes again. That message ends the old run as [`abandoned`](../api-reference/running-network.md#with-several-servers) and gets its answer, but it may wait for up to 30 seconds first.
 
 ## Hosts for a chat
 
@@ -49,9 +49,9 @@ A serverless platform may freeze a function once it has answered, and may send t
 <Snippet file="guides/deployment/serverless.ts" region="route" title="app/api/chat/route.ts" />
 
 - **An answer streams as usual,** up to the time limit of the platform. Keep `maxDuration` below it.
-- **When the page is left in the middle,** the answer is finished and stored. The page has it when it is opened again. Without `waitUntil`, the function may be frozen, and the run with it. The next message of the chat then waits for that run.
+- **When the page is left in the middle,** the answer is finished and stored. The page has it when it is opened again. Without `waitUntil`, the function may be frozen, and the run with it. The next message of the chat then waits for up to 30 seconds, and the answer in the middle is lost.
 - **After a reload in the middle, and for the stop button,** the request has to reach the same function. When it reaches another one, `createChat` says that it did not work. The user can write again.
-- **Set a `store`,** or the next function does not know the chat.
+- **Set a `store` and a `name`,** or the next function does not know the chat.
 
 If your chat cannot live with that, run it on a server of its own. On Cloudflare, a [Durable Object](#cloudflare-workers) does the same.
 
@@ -59,21 +59,22 @@ If your chat cannot live with that, run it on a server of its own. On Cloudflare
 
 **A run lives in the process that started it:** its agents, its limits, an `ask` that waits for its answer. Several instances work well as long as no request needs a run of another one:
 
-1. **Use a shared store,** so that every instance has the same history.
-2. **Send requests for the same conversation to the same instance,** by a hash of the conversation id or with session affinity. That goes for a reconnect, an answer to an agent and a request to stop as well.
+1. **Use a shared store,** so that every instance has the same history. With the [Postgres store](postgres-store.md#runs) and the same `name`, all instances together also have [one run at a time](../concepts/networks.md#one-run-at-a-time) in a conversation.
+2. **Send requests for the same conversation to the same instance,** by a hash of the conversation id or with session affinity. A reconnect, an answer to an agent and a request to stop need the one that has the run. A new message may go to another one.
 3. **End runs that wait for a person,** see [below](#long-human-waits).
 
 What happens when a request reaches another instance:
 
 | Request | What it gets |
 |---------|--------------|
-| A new message | A new run. With a shared store it has the whole history. It does not wait for a run that goes on in the conversation elsewhere |
-| A reconnect | The stored events of the run, then `m4trix:run.failed` with the kind `run-unavailable`, for this stream only. The run itself goes on |
+| A new message | A new run with the whole history. While a run goes on in the conversation elsewhere, it [waits for its turn](../api-reference/running-network.md#with-several-servers) |
+| The same message, [sent again](../api-reference/io-adapters.md#send-a-request-again) | No second run, but what the first one stores, up to 2 seconds late |
+| A reconnect | The stored events of the run, then `m4trix:run.failed` with the kind `run-unavailable`, for this stream only. The run itself goes on for the [`reconnectWindow`](../api-reference/io-adapters.md#resuming-a-stream-last-event-id), as if nobody had come back |
 | A stream of a [whole conversation](streaming.md#one-stream-for-a-whole-chat) | What is stored, but not live: events of a run on another instance come with the next event of a run on this one |
 | A request to stop | A 404 |
 | An answer to an `ask` | `reply` resolves `false` |
 
-[`.concurrency(n)`](../api-reference/agent.md#concurrencylimit) of an agent is counted per process, so three instances call a model up to three times `n` at once. And that a conversation has [one run at a time](../concepts/networks.md#one-run-at-a-time) holds for each instance alone.
+[`.concurrency(n)`](../api-reference/agent.md#concurrencylimit) of an agent is counted per process, so three instances call a model up to three times `n` at once.
 
 Live events can travel between instances through the [`transport`](../api-reference/stores.md#event-transport) option. m4trix has only one for a single process, so you would have to write it. It would not change the rest of the table: the agents of a run stay where they are.
 
@@ -126,7 +127,7 @@ For a chat, and for all that people come back to, use a [Durable Object](https:/
 
 - **It needs a `store`.** Cloudflare removes an object from memory soon after its last request, and the chat with it. Create the tables of the [Postgres store](postgres-store.md) in a migration.
 - **Open the connection in the object,** not at the top of the file. One that all objects share fails as soon as there are two chats. Keep `max` below six: Cloudflare opens no more connections at the same time.
-- **A deploy replaces the objects** and does not tell them before. So `app.stop()` cannot be called, and an answer that is being written may break off. The page then says that something went wrong, and the user can write again.
+- **A deploy replaces the objects** and does not tell them before. So `app.stop()` cannot be called, and an answer that is being written may break off. The page then says that something went wrong, and the user can write again, see [Restarts and deploys](#restarts-and-deploys).
 
 ## Keys
 

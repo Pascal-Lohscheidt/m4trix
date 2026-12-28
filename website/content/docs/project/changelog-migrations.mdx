@@ -315,6 +315,7 @@ const answer = await app.run(Question.make({ text }), { until: Answer, contextId
 
 - **`append` stores an event once** for each `meta.eventId`. If the conversation already has an event with this id, resolve without storing it. In SQL that is a unique index and `ON CONFLICT DO NOTHING`.
 - **`append` has a third parameter,** `guard`. A store that wraps another one passes it on: `append: (key, event, guard) => inner.append(key, event, guard)`.
+- **`runs` of a store** gets the first and the last event of every run, in place of `append`. The store in memory has it now. If you wrap that one and pass everything on, wrap [`runs.open` and `runs.close`](../api-reference/stores.md#a-record-of-runs) too, or leave out `runs`.
 - **The network waits 10 seconds for each answer** of a store. It tries three times to store an event, then the run fails. Before, it waited for ever. For a slower store, set [`storeTimeout`](../api-reference/stores.md#when-the-store-is-slow).
 - **`deleteContext`,** if your store has it, also deletes each conversation whose id begins with `childContextPrefix(contextId)`. They belong to runs that an agent began with `run` or `start`, which are new.
 
@@ -344,7 +345,7 @@ The compiler does not find these. Go through the list once.
 
 ### Runs
 
-- **A conversation has one run at a time.** A run that is started while another one goes on in the same conversation (`contextId`, of one principal) waits until that is over. Before, both went on at once. If runs of yours share a `contextId` on purpose, set `whenBusy: 'parallel'` in the options of `AgentNetwork.setup`. `'reject'` and `'interrupt'` are the other [choices](../api-reference/running-network.md#when-the-conversation-is-busy).
+- **A conversation has one run at a time.** A run that is started while another one goes on in the same conversation (`contextId`, of one principal) waits until that is over. Before, both went on at once. If runs of yours share a `contextId` on purpose, set `whenBusy: 'parallel'` in the options of `AgentNetwork.setup`. `'reject'`, `'interrupt'` and `'steer'` are the other [choices](../api-reference/running-network.md#when-the-conversation-is-busy).
 - **An agent that calls `app.run` with its own `contextId`** waits for itself now, until `maxDuration`. Use `run`, which every agent [gets](../api-reference/agent.md#run).
 - **A run without an end of its own is complete when nothing is left to do.** Before, it failed 60 seconds later. It ends with `m4trix:run.completed` and the reason `settled`. If your network waits for events from outside without an `ask`, name the last event with `endsOn`, or set an `idleTimeout`: the run then stays open that long.
 - **What an agent does after its logic has returned does not count.** What it emits once the run is complete is dropped, with a warning. `await` it in the logic.
@@ -356,7 +357,7 @@ The compiler does not find these. Go through the list once.
 - **An answer that goes over `maxTokens` or `maxCostUsd` counts,** when it ends the run and is emitted right after `reportUsage`. Before, the run failed, and the answer that was paid for was lost.
 - **A chain of agents may be 100 long,** not 25, before the run fails. For the old limit, set `maxDepth: 25` in the options of `AgentNetwork.setup`.
 - **`.concurrency(n)` counts over all requests** of the process. Before, each request had `n` of its own, so the same number now allows less. An agent that starts a run of its own network and waits for it should have no limit, or it can wait for itself.
-- **`m4trix:run.cancelled` has three more reasons:** `requested` for a stop button, `shutdown` when the network stops, and `interrupted` when another run took its place.
+- **`m4trix:run.cancelled` has four more reasons:** `requested` for a stop button, `shutdown` when the network stops, `interrupted` when another run took its place, and `deleted` when its conversation was deleted.
 
 ### Requests and streams
 
@@ -366,6 +367,7 @@ The compiler does not find these. Go through the list once.
 - **A run id is used once.** A request with the `runId` of another run gets a 409, whoever that belongs to. Before, it was a 403 for a run of somebody else.
 - **Ids have 1 to 255 characters.** A request with another `runId` or `contextId` gets a 400, and `app.start` rejects. So check those that your clients make up.
 - **A run begins with one event.** When `onRequest` calls `emitStartEvent` twice with the same `runId`, or without one, the second call throws. Before, both events went into one run. Put the second one in with `publish` of the handle, or give it a `runId` of its own.
+- **`requestToContextId` and `requestToRunId`** can return `null` or `undefined` when a request names none. Do not make up an id there any more, or a request that `followRun` [sends again](../api-reference/io-adapters.md#send-a-request-again) begins a second run.
 - **An `onRequest` that begins no run answers 204.** Before, the response stayed open. `emitStartEvent` throws once `onRequest` has returned: return the promise of what it waits for.
 - **Streams have more comments,** lines that begin with a colon: `: open` comes first, and `: ping` every 8 seconds, not every 15. `EventSource` skips them. Code of your own that reads a stream has to do that too.
 

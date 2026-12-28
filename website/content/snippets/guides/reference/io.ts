@@ -12,9 +12,10 @@ const Question = AgentNetworkEvent.of('question', S.Struct({ text: S.String }));
 const Summarize = AgentNetworkEvent.of('summarize', S.Struct({ url: S.String }));
 const Answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }));
 const Approved = AgentNetworkEvent.of('approved', S.Struct({ by: S.String }));
+const Order = AgentNetworkEvent.of('order', S.Struct({ number: S.Number }));
 const Webhook = defineProxyKind('webhook');
 const assistant = Agent.of('assistant')
-  .listensTo([Question, Summarize, Approved])
+  .listensTo([Question, Summarize, Approved, Order])
   .emits([Answer])
   .logic(async ({ emit }) => emit(Answer.make({ text: 'Done' })));
 const network = AgentNetwork.setup(
@@ -70,7 +71,7 @@ console.log(approvals);
 import { FetchEndpoint } from '@m4trix/core';
 
 const endpoint = FetchEndpoint.from(api, {
-  requestToContextId: (request) => request.headers.get('x-conversation-id') ?? crypto.randomUUID(),
+  requestToContextId: (request) => request.headers.get('x-conversation-id'),
 });
 
 export const POST = endpoint.handler();
@@ -82,18 +83,25 @@ export const DELETE = endpoint.cancelHandler();
 const summaries = app.expose(
   registerSSEStream({
     channel: 'client',
-    onRequest: ({ req, payload, emitStartEvent }) => {
+    onRequest: ({ payload, emitStartEvent }) => {
       const { link } = payload as { link: string };
-      emitStartEvent({
-        contextId: req.contextId ?? crypto.randomUUID(),
-        runId: req.runId ?? crypto.randomUUID(),
-        event: { name: Summarize.name, payload: { url: link } }, // checked here
-      });
+      emitStartEvent({ event: { name: Summarize.name, payload: { url: link } } }); // checked here
     },
   }),
 );
 // #endregion on-request
 console.log(summaries);
+
+// #region once
+const orders = app.expose(
+  registerSSEStream({
+    channel: 'client',
+    triggerEvents: [Order],
+    idempotencyKey: ({ payload }) => `order-${payload.number}`,
+  }),
+);
+// #endregion once
+console.log(orders);
 
 // #region guards
 import { isRunEndEnvelope, RunLifecycleEvent } from '@m4trix/core';
@@ -115,6 +123,7 @@ await api.publish(Approved.make({ by: user.id }), {
   meta: { runId, contextId },
   principal: user,
 });
+
 // #endregion handle
 
 // #region adapter

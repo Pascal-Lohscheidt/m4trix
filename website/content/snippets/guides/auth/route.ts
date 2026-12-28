@@ -26,7 +26,7 @@ const api = network.expose(
 
 const endpoint = FetchEndpoint.from(api, {
   // Sent by the client, and safe: it is looked up among the conversations of the principal only.
-  requestToContextId: (request) => request.headers.get('x-chat-id') ?? crypto.randomUUID(),
+  requestToContextId: (request) => request.headers.get('x-chat-id'),
 });
 
 export const POST = endpoint.handler();

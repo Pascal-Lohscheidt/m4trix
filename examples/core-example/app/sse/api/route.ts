@@ -11,7 +11,7 @@ const kept = globalThis as { chatStore?: AgentNetworkStore; stopChat?: () => Pro
 async function startApp() {
   await kept.stopChat?.();
   kept.chatStore ??= await openStore();
-  const app = await LoopAgent.network(assistant, { store: kept.chatStore }).start();
+  const app = await LoopAgent.network(assistant, { store: kept.chatStore, name: 'chat' }).start();
   kept.stopChat = app.stop;
   return app;
 }

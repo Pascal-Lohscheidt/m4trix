@@ -6,7 +6,7 @@ import { support } from '@/lib/support';
 const store = createPostgresStore({
   query: async (text, params) => ({ rows: await sql.unsafe(text, params) }),
 });
-const network = LoopAgent.network(support, { store });
+const network = LoopAgent.network(support, { store, name: 'support' });
 
 async function start() {
   await store.setup(); // creates the tables when they are missing
