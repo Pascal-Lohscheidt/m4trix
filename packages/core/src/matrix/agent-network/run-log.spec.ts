@@ -6,9 +6,10 @@ import { createEventPlane } from './event-plane.js';
 import type { RunFollower } from './follow-run.js';
 import { runStreams, type TrackedRun } from './plane-internals.js';
 import { RunLifecycleEvent, type RunOutcome } from './run-lifecycle.js';
-import { createRunLog, recordElsewhere, TRANSIENT_EVENTS_HELD } from './run-log.js';
+import { createRunLog, recordElsewhere, recordRun, TRANSIENT_EVENTS_HELD } from './run-log.js';
 import type { RunningRun } from './run-registry.js';
 import type { RunElsewhere } from './runs-elsewhere.js';
+import type { Steerer } from './steering.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
 
 const event = (name: string, n = 0): Envelope => ({
@@ -139,6 +140,128 @@ describe('the log of a run', () => {
       expect(both).toHaveLength(TRANSIENT_EVENTS_HELD + 2);
     });
   });
+
+  describe('that is read from an event on', () => {
+    const withId = (name: string, runId = 'r'): Envelope => ({
+      name,
+      meta: { runId, contextId: 'c', eventId: `id of ${name}` },
+      payload: {},
+    });
+    const withChildren = { children: true };
+
+    test('has nothing from before it, whenever it is read', async () => {
+      const log = createRunLog('r', isTransient);
+      const [readOn, other] = [log.from('id of b'), log.from('id of b')];
+      const early = drain(readOn(all, withChildren));
+      const before = [event('a'), event('token', 1), withId('x', 'child')];
+      const after = [withId('b'), event('token', 2), withId('y', 'child'), end];
+      for (const next of [...before, ...after]) log.add(next);
+
+      expect(await early).toEqual(after);
+      expect(await drain(readOn(all, withChildren))).toEqual(after);
+      expect(await drain(other(all, withChildren))).toEqual(after);
+      expect(await drain(readOn(all))).toEqual([withId('b'), event('token', 2), end]);
+      expect(await drain(log.read(all, withChildren))).toEqual([...before, ...after]);
+    });
+
+    test('is so for each who reads it, with the transient events that are left', async () => {
+      const log = createRunLog('r', isTransient);
+      const [first, second] = [log.from('id of a'), log.from('id of b')];
+      log.add(withId('a'));
+      for (let n = 0; n < TRANSIENT_EVENTS_HELD + 5; n++) log.add(event('token', n));
+      log.add(withId('b'));
+      const after = [event('token', -1), event('token', -2), end];
+      for (const next of after) log.add(next);
+
+      const ofFirst = await drain(first(all));
+      expect(ofFirst.slice(0, 2)).toEqual([withId('a'), event('token', 7)]);
+      expect(ofFirst).toHaveLength(TRANSIENT_EVENTS_HELD + 3);
+      expect(await drain(second(all))).toEqual([withId('b'), ...after]);
+    });
+
+    test('has how the run ended when that event never came', async () => {
+      const [log, cut] = [createRunLog('r', isTransient), createRunLog('r', isTransient)];
+      const reads = [log, cut].map((it) => it.from('id of b'));
+      for (const it of [log, cut]) it.add(event('a'));
+      const early = reads.map((read) => drain(read(all)));
+      log.add(end);
+      cut.end();
+      expect(await Promise.all(early)).toEqual([[end], []]);
+      expect(await Promise.all(reads.map((read) => drain(read(all))))).toEqual([[end], []]);
+    });
+  });
+
+  describe('that goes on in another one', () => {
+    const setUp = () => {
+      const log = createRunLog('r', isTransient);
+      const other = createRunLog('other', isTransient);
+      const inOther = (name: string, n = 0): Envelope => ({
+        ...event(name, n),
+        meta: { runId: 'other', contextId: 'c', eventId: `${name} ${n}` },
+      });
+      return { log, other, inOther };
+    };
+
+    test('is read as one with that, up to its end', async () => {
+      const { log, other, inOther } = setUp();
+      log.add(event('a', 1));
+      const early = drain(log.read(all));
+      const rest = other.from('b 2');
+      other.add(inOther('b', 1));
+      log.goOnIn(rest);
+      const late = drain(log.read(all));
+      // It has no events of its own any more.
+      log.add(event('a', 2));
+      const after = [inOther('b', 2), inOther('token'), inOther(RunLifecycleEvent.completed)];
+      for (const next of after) other.add(next);
+
+      expect(await early).toEqual([event('a', 1), ...after]);
+      expect(await late).toEqual([event('a', 1), ...after]);
+      expect(await drain(log.read(({ name }) => name === 'b'))).toEqual([inOther('b', 2)]);
+    });
+
+    test('answers calls of next() in their order, and none after its reader has left', async () => {
+      const { log, other, inOther } = setUp();
+      log.add(event('a', 1));
+      log.goOnIn(other.from('b 1'));
+      const reader = log.read(all)[Symbol.asyncIterator]();
+      const asked = [reader.next(), reader.next(), reader.next()];
+      other.add(inOther('b', 1));
+      expect((await Promise.all(asked.slice(0, 2))).map(({ value }) => value)).toEqual([
+        event('a', 1),
+        inOther('b', 1),
+      ]);
+      await reader.return?.();
+      expect(await asked[2]).toEqual({ done: true, value: undefined });
+      other.add(inOther('b', 2));
+      expect(await reader.next()).toEqual({ done: true, value: undefined });
+    });
+
+    test('knows of its reader all the time, until that is through', async () => {
+      const { log, other, inOther } = setUp();
+      let readers = 0;
+      const counted: number[] = [];
+      const onReader = () => {
+        counted.push(++readers);
+        let isThere = true;
+        return () => {
+          if (!isThere) return;
+          isThere = false;
+          counted.push(--readers);
+        };
+      };
+      const reading = drain(log.read(all, { children: false, onReader }));
+      log.goOnIn(other.from('b 1'));
+      await Promise.resolve();
+      expect(readers).toBe(1);
+      other.add(inOther('b', 1));
+      other.add(inOther(RunLifecycleEvent.completed));
+      expect(await reading).toHaveLength(2);
+      expect(readers).toBe(0);
+      // Never without one in between: who has begun the run would take it for unwatched.
+      expect(counted.slice(0, -1)).not.toContain(0);
+    });
+  });
 });
 
 describe('the log of a run that goes from one process to another', () => {
@@ -250,6 +373,37 @@ describe('the log of a run that goes from one process to another', () => {
     const names = (await drain(log.read())).map(({ meta, name }) => meta.eventId ?? name);
     expect(names.slice(0, 2)).toEqual(['e1', 'e2']);
     expect(names).toHaveLength(3);
+  });
+
+  test('is about the run that takes its event, and is shared by all of those', async () => {
+    const taker = await here();
+    const steer = async (eventId: string) => {
+      const { running } = await here();
+      let follow: Parameters<Steerer['onMove']>[0] | undefined;
+      const steerer = {
+        event: stored(eventId),
+        onMove: (it: typeof follow) => {
+          follow = it;
+        },
+      } as unknown as Steerer;
+      const own = { runId: `for ${eventId}`, contextId: 'c' };
+      const recording = recordRun(running.plane, { ...running.run, steerer }, own, {
+        ...options,
+        isShared: true,
+      });
+      const isStored = follow?.(taker.running);
+      taker.tell(stored(eventId));
+      isStored?.(true);
+      return recording;
+    };
+    const [first, second] = [await steer('e1'), await steer('e2')];
+    for (const { recorded } of [first, second]) {
+      expect(recorded()).toMatchObject({ plane: taker.running.plane, meta });
+    }
+    expect(taker.listeners.size).toBe(1);
+    await taker.conclude();
+    const names = (await drain(second.log.read())).map(({ meta, name }) => meta.eventId ?? name);
+    expect(names).toEqual(['e2', RunLifecycleEvent.completed]);
   });
 
   test('ends when the app stops', async () => {

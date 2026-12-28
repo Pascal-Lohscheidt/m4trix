@@ -554,7 +554,7 @@ export const createRunStarter = (own: {
           plane,
           run,
           { ...meta, ...principalMeta(principal), ...(parent && { parentRunId: parent.runId }) },
-          { children: true, fromStore: readStored },
+          { children: true, fromStore: readStored, isShared: true },
         );
         const { taken } = run.steerer ?? { taken: Effect.undefined };
         return Effect.map(Effect.andThen(run.accepted, taken), (taker) =>

@@ -328,8 +328,18 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     /** See `beginRunsWith`. */
     let starter: RunBeginner | undefined;
 
-    /** Puts a run into the network's registry once its owner and conversation are known. */
-    const register = (runId: string, run: RunRecord, idempotencyKey?: string): void => {
+    /**
+     * Puts a run into the network's registry once its owner and conversation are known. `tracked`: the
+     * run as who begins it has it.
+     */
+    const register = (
+      runId: string,
+      run: RunRecord,
+      {
+        tracked,
+        idempotencyKey,
+      }: { tracked?: TrackedRun; idempotencyKey?: string | undefined } = {},
+    ): void => {
       const { owner, contextId } = run;
       if (run.unregister || run.outcome || shutDown || !owner || contextId === undefined) return;
       const meta = { runId, contextId };
@@ -338,7 +348,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         plane,
         meta,
         principalId: owner.principalId,
-        run: trackRun(meta, run),
+        run: tracked ?? trackRun(meta, run),
         isChild: run.parent !== undefined,
         parent: run.parent?.meta,
         ...(origin && { detachedFrom: { runId: origin.runId, contextId: origin.contextId } }),
@@ -2082,8 +2092,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           },
           onLeft: (messages) => sentStarts.beginLeft(messages),
         });
-        register(meta.runId, run, claim.idempotencyKey);
-        return trackRun(meta, run);
+        const tracked = trackRun(meta, run);
+        register(meta.runId, run, { tracked, idempotencyKey });
+        return tracked;
       },
       publishOutside: publish,
       beginRunsWith: (beginner) => {
