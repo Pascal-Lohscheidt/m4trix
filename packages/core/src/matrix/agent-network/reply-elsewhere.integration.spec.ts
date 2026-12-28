@@ -53,11 +53,15 @@ async function askInOne(
   {
     one: changeOne = (it) => it,
     other: changeOther = (it) => it,
-  }: Partial<Record<'one' | 'other', (store: AgentNetworkStore) => AgentNetworkStore>> = {},
+    agent = asker,
+  }: Partial<Record<'one' | 'other', (store: AgentNetworkStore) => AgentNetworkStore>> & {
+    readonly agent?: NonNullable<TalkOptions['agents']>[number];
+  } = {},
 ) {
   const shared = shareStore();
-  const one = await startTalk({ store: changeOne(shared.store) }, talk);
-  const other = await startTalk({ store: changeOther(shared.store) }, talk);
+  const options = { ...talk, agents: [agent] };
+  const one = await startTalk({ store: changeOne(shared.store) }, options);
+  const other = await startTalk({ store: changeOther(shared.store) }, options);
   const run = await one.app.start(say(text), { contextId });
   const requests = run.events([MayI])[Symbol.asyncIterator]();
   const nextRequest = async () => (await soon(requests.next())).value.meta;
@@ -180,6 +184,34 @@ describe('an answer for an agent in another process', () => {
     });
     expect(await soon(other.app.reply(await nextRequest(), youMay))).toBe(true);
     expect(failures).toBeLessThan(0);
+  });
+
+  it('is stored once it is taken, also when the agent gives up and is done before that', async () => {
+    const hasty = Agent.of('hasty')
+      .listensTo([Say])
+      .emits([MayI, Said])
+      .logic(async ({ ask, emit }) => {
+        const asked = ask(MayI.make({ what: 'go' }), YouMay, { timeout: 1.5 * BEAT });
+        await asked.catch((error) => emit(Said.make({ text: error.name })));
+      });
+    let isLost = false;
+    const { shared, other, run, nextRequest } = await askInOne('go', {
+      one: changeRuns((runs) => ({
+        // The answer to the first note gets lost, so it is written again a moment later.
+        note: async (...args) => {
+          const note = await runs.note(...args);
+          if (isLost) return note;
+          isLost = true;
+          throw new Error('the connection broke');
+        },
+      })),
+      agent: hasty,
+    });
+    expect(await soon(other.app.reply(await nextRequest(), youMay))).toBe(true);
+    expect((await soon(run.outcome())).status).toBe('completed');
+    expect(await shared.stored()).toEqual([
+      ...['say', 'may-i', 'said', 'you-may', 'm4trix:run.completed'],
+    ]);
   });
 
   it('goes to the next question when the first one was given up while the store was asked', async () => {

@@ -30,7 +30,8 @@ export type RequestsToRun = {
   readonly publish: (event: SentEvent) => Promise<boolean>;
   /**
    * Has `event` answer an `ask` of the run. Resolves with whether one took it, and with `false` when
-   * nobody says so within a few seconds: then no ask takes it any more. Rejects with
+   * nobody says so within a few seconds: then no ask takes it any more. An answer that was taken is
+   * stored next; only a run that ends before that, or whose process is gone, lacks it. Rejects with
    * `InvalidEventError` when the process of the run knows better what the event looks like.
    */
   readonly reply: (event: SentEvent) => Promise<boolean>;

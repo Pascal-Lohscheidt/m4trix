@@ -138,8 +138,9 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    *
    * With a store that several processes share, the run may go on in another one: that gets the answer
    * within two seconds. When it says nothing for six seconds, `reply` resolves with `false`, and the
-   * answer is not taken later either: send it again. A payload with a secret (`S.Redacted`) is
-   * refused then, as the store would keep it. Rejects when the store does not answer.
+   * answer is not taken later either: send it again. After a `true` the run can still end before the
+   * answer is stored, when it is stopped or its process dies in that moment. A payload with a secret
+   * (`S.Redacted`) is refused then, as the store would keep it. Rejects when the store does not answer.
    */
   reply(to: ReplyTarget, event: UnboundEvent, options?: ActingPrincipal): Promise<boolean>;
   /**

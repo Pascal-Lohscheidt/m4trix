@@ -173,12 +173,15 @@ export function createRunReceiver(own: {
   ): Promise<void> => {
     const { name, payload, channel, meta, isReply } = request;
     const { run } = running;
+    let release = (): void => {};
     /** Whether an `ask` waits for it, and whoever sent it still wants it to have it. */
     const isWanted = async (event: Envelope): Promise<boolean> => {
       if (!run.takeAnswer(event)) {
         // A process before this one may have said that it is taken, and that counts.
         return (await noteReply(running, id, { isTaken: false })).isTaken;
       }
+      // Who sent it may be told so before this process is: the run is not over without it then.
+      release = run.hold();
       const { isTaken } = await noteReply(running, id, { isTaken: true });
       if (!isTaken) run.returnAnswer(event);
       return isTaken;
@@ -204,6 +207,8 @@ export function createRunReceiver(own: {
       const issues =
         error instanceof InvalidEventError ? error.issues : [{ path: '', message: String(error) }];
       await noteReply(running, id, { isTaken: false, issues });
+    } finally {
+      release();
     }
   };
 
