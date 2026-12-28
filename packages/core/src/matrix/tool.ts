@@ -24,11 +24,9 @@ import {
   ToolDefinitionError,
   ToolExecutionError,
   ToolInputError,
-  type ToolIssue,
   type ToolModelResult,
   ToolOutputError,
   ToolTimeoutError,
-  toToolIssues,
   toToolModelError,
 } from './tool-errors.js';
 import {
@@ -50,6 +48,7 @@ import {
 } from './tool-sources/json-schema-tool.js';
 import type { RunSpan, RunTraceScope } from './tracing/network-tracer.js';
 import type { UsageReport, UsageReporter } from './usage.js';
+import { toValidationIssues, type ValidationIssue } from './validation-issue.js';
 import {
   type EmitValidationError,
   guardAsk,
@@ -241,9 +240,10 @@ export type BoundTool<TInput = unknown, TOutput = unknown> = {
 };
 
 /** The arguments of a call: the input may be left out where the tool does not need one. */
-type ToolCallArgs<TInput> = Record<never, never> extends TInput
-  ? [input?: TInput, options?: ToolExecuteOptions]
-  : [input: TInput, options?: ToolExecuteOptions];
+type ToolCallArgs<TInput> =
+  Record<never, never> extends TInput
+    ? [input?: TInput, options?: ToolExecuteOptions]
+    : [input: TInput, options?: ToolExecuteOptions];
 
 /** A tool of an agent, to call from its logic: what `tools.get(definition)` returns. */
 export type CallableTool<TInput = unknown, TOutput = unknown> = {
@@ -669,7 +669,7 @@ const NoInput = S.Any.check(
 ).pipe(S.decodeTo(S.Struct({}), { decode: none, encode: none }));
 
 /** Why JSON cannot hold what a tool without a declared output returned; none when it can. */
-function notJson(output: unknown): ReadonlyArray<ToolIssue> {
+function notJson(output: unknown): ReadonlyArray<ValidationIssue> {
   const json = storedJsonOf(output);
   if (Result.isSuccess(json)) return [];
   const { path, what } = json.failure;
@@ -1012,7 +1012,7 @@ export class Tool<
             linked.signal.throwIfAborted();
             const decodedInput = decodeInput(input);
             if (Result.isFailure(decodedInput)) {
-              throw new ToolInputError(state.name, toToolIssues(decodedInput.failure));
+              throw new ToolInputError(state.name, toValidationIssues(decodedInput.failure));
             }
             // Tools without a rule start at once, as they always did.
             if (approvalRule && callOptions?.approved !== true) {
@@ -1061,7 +1061,7 @@ export class Tool<
           }
           const decodedOutput = decodeOutput(output);
           if (Result.isFailure(decodedOutput)) {
-            throw new ToolOutputError(state.name, toToolIssues(decodedOutput.failure));
+            throw new ToolOutputError(state.name, toValidationIssues(decodedOutput.failure));
           }
           if (!state.outputSchema) {
             const issues = notJson(output);

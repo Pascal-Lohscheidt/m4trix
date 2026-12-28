@@ -1,7 +1,4 @@
-import { type Schema as S, SchemaIssue } from 'effect';
-
-/** One schema violation, located by a path such as `user.id` or `tags[1]` (`''` is the root). */
-export type ToolIssue = { readonly path: string; readonly message: string };
+import { formatIssueList, type ValidationIssue } from './validation-issue.js';
 
 /**
  * Thrown while defining a tool (`Tool.of()` … `define()`) when the definition can never be
@@ -24,9 +21,9 @@ export class ToolDefinitionError extends Error {
 export class ToolInputError extends Error {
   readonly _tag = 'ToolInputError' as const;
   readonly toolName: string;
-  readonly issues: ReadonlyArray<ToolIssue>;
+  readonly issues: ReadonlyArray<ValidationIssue>;
 
-  constructor(toolName: string, issues: ReadonlyArray<ToolIssue>) {
+  constructor(toolName: string, issues: ReadonlyArray<ValidationIssue>) {
     super(`Invalid input for tool "${toolName}":\n${formatIssueList(issues)}`);
     this.name = 'ToolInputError';
     this.toolName = toolName;
@@ -41,9 +38,9 @@ export class ToolInputError extends Error {
 export class ToolOutputError extends Error {
   readonly _tag = 'ToolOutputError' as const;
   readonly toolName: string;
-  readonly issues: ReadonlyArray<ToolIssue>;
+  readonly issues: ReadonlyArray<ValidationIssue>;
 
-  constructor(toolName: string, issues: ReadonlyArray<ToolIssue>) {
+  constructor(toolName: string, issues: ReadonlyArray<ValidationIssue>) {
     super(
       `Tool "${toolName}" returned output that does not match its output schema:\n` +
         formatIssueList(issues),
@@ -102,21 +99,6 @@ export class ToolApprovalError extends Error {
   }
 }
 
-function formatPath(path: ReadonlyArray<PropertyKey>): string {
-  let out = '';
-  for (const key of path) {
-    if (typeof key === 'number') out += `[${key}]`;
-    else out += out === '' ? String(key) : `.${String(key)}`;
-  }
-  return out;
-}
-
-function formatIssueList(issues: ReadonlyArray<ToolIssue>): string {
-  return issues
-    .map((issue) => `- ${issue.path === '' ? '(root)' : issue.path}: ${issue.message}`)
-    .join('\n');
-}
-
 /** A thrown value's message, without its stack. */
 export function describeCause(cause: unknown): string {
   if (cause instanceof Error) return cause.message;
@@ -126,19 +108,6 @@ export function describeCause(cause: unknown): string {
   } catch {
     return String(cause);
   }
-}
-
-const formatIssues = SchemaIssue.makeFormatterStandardSchemaV1();
-
-/**
- * Path-level issues of a schema decode failure. The messages say what was expected, never what was
- * found: issues reach models and HTTP clients, and the value may be a secret.
- */
-export function toToolIssues(error: S.SchemaError): ReadonlyArray<ToolIssue> {
-  return formatIssues(error.issue).issues.map(({ path = [], message }) => ({
-    path: formatPath(path as ReadonlyArray<PropertyKey>),
-    message,
-  }));
 }
 
 /** Why a tool call failed, as reported to the model. */
@@ -153,7 +122,7 @@ export type ToolModelError = {
   readonly kind: ToolModelErrorKind;
   readonly message: string;
   /** Only for `invalid_input`: what to fix in the arguments. */
-  readonly issues?: ReadonlyArray<ToolIssue>;
+  readonly issues?: ReadonlyArray<ValidationIssue>;
 };
 
 /** Result of `executeForModel`: feed it back to the model as the tool result. */
@@ -167,13 +136,15 @@ export function toToolModelError(error: unknown): ToolModelError | undefined {
     return { kind: 'invalid_input', message: error.message, issues: error.issues };
   }
   if (error instanceof ToolExecutionError) {
-    return { kind: 'execution_error', message: error.message };
+    // The model knows which tool it called.
+    const message = describeCause(error.cause) || 'The tool failed and did not say why';
+    return { kind: 'execution_error', message };
   }
   if (error instanceof ToolTimeoutError) {
     return { kind: 'timeout', message: error.message };
   }
   if (error instanceof ToolOutputError) {
-    // The issues quote the offending values; the model cannot fix them anyway.
+    // Without the issues, which are for whoever wrote the tool: other input does not fix them.
     return {
       kind: 'invalid_output',
       message:

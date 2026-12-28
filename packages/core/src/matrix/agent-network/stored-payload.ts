@@ -7,7 +7,7 @@ import {
   REDACTED_ON_THE_WIRE,
   wireCodecOf,
 } from '../json-codec.js';
-import { toToolIssues } from '../tool-errors.js';
+import { toValidationIssues } from '../validation-issue.js';
 
 /**
  * What the store holds: the runtime appends each durable event as a deep-frozen JSON copy, its
@@ -242,7 +242,7 @@ export function storedFormOf(
       if (converted.length === 0) return Result.succeed(json);
       const decoded = decodeJson(schema, json, { errors: 'all' });
       if (Result.isSuccess(decoded)) return Result.succeed(json);
-      const issues = toToolIssues(decoded.failure);
+      const issues = toValidationIssues(decoded.failure);
       const broken = converted.find(({ path }) =>
         issues.some((issue) => within(issue.path, path) || within(path, issue.path)),
       );

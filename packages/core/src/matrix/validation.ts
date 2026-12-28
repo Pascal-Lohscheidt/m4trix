@@ -11,23 +11,9 @@ import type {
 } from './agent-network/run-options.js';
 import { isReservedEventName } from './agent-network/reserved-events.js';
 import { decodeWire, jsonCodecOf } from './json-codec.js';
-import { type ToolIssue, toToolIssues } from './tool-errors.js';
+import { formatIssueList, toValidationIssues, type ValidationIssue } from './validation-issue.js';
 
-/**
- * One schema violation, located by a path such as `user.id` or `tags[1]` (`''` is the root).
- * The same shape tools report (`ToolIssue`).
- */
-export type ValidationIssue = ToolIssue;
-
-/** Path-level issues of a schema decode failure. */
-export const toValidationIssues = (error: S.SchemaError): ReadonlyArray<ValidationIssue> =>
-  toToolIssues(error);
-
-function formatIssueList(issues: ReadonlyArray<ValidationIssue>): string {
-  return issues
-    .map((issue) => `- ${issue.path === '' ? '(root)' : issue.path}: ${issue.message}`)
-    .join('\n');
-}
+export { toValidationIssues, type ValidationIssue };
 
 /**
  * A value is no valid event `eventName`. Thrown by `Event.make`, `fromJson`, `makeBound` and

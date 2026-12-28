@@ -116,6 +116,15 @@ describe('run_code', () => {
     ).toMatchObject({ output: expect.stringMatching(/circular/i) });
   });
 
+  test('says which tool failed when the code lets the error through', async () => {
+    const { runCode } = await inAgent();
+
+    expect(await runCode(`return tools.get_price({ item: 'ghost' })`)).toMatchObject({
+      ok: false,
+      error: { kind: 'execution_error', message: 'Tool "get_price" failed: No such item' },
+    });
+  });
+
   test('does not run what a person has to approve, and says so', async () => {
     const refunded: number[] = [];
     const refund = Tool.of({ name: 'refund', description: 'Gives money back' })
@@ -133,7 +142,7 @@ describe('run_code', () => {
       ok: false,
       error: {
         message:
-          'Tool "run_code" failed: Tool "refund" did not run: a person has to approve it, and ' +
+          'Tool "refund" did not run: a person has to approve it, and ' +
           'code cannot ask for that. Call the tool itself, not from code.',
       },
     });
@@ -152,11 +161,11 @@ describe('run_code', () => {
       ok: false,
       error: {
         kind: 'execution_error',
-        message: 'Tool "run_code" failed: nothing_there is not defined',
+        message: 'nothing_there is not defined',
       },
     });
     expect(await down.runCode('')).toMatchObject({
-      error: { message: 'Tool "run_code" failed: no sandbox left' },
+      error: { message: 'no sandbox left' },
     });
     const long = await runCode(`throw new Error('x'.repeat(200_000))`);
     expect(!long.ok && long.error.message.length).toBeLessThan(101_000);

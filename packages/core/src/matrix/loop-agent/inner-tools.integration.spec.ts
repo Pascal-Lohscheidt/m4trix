@@ -142,7 +142,7 @@ describe('a tool behind toolSearch', () => {
 
     expect(paid).not.toHaveBeenCalled();
     expect(resultsIn(model.requests[1])).toEqual({
-      p200: 'Tool "call_tool" failed: There is no tool "pay"',
+      p200: 'There is no tool "pay"',
     });
   });
 
@@ -164,7 +164,7 @@ describe('a tool behind toolSearch', () => {
       'call_tool',
     ]);
     expect(Object.values(resultsIn(model.requests[2]))).toEqual([
-      'Tool "call_tool" failed: There is no tool "pray"',
+      'There is no tool "pray"',
       expect.stringContaining('- name: '),
     ]);
   });
@@ -219,7 +219,7 @@ describe('a tool that code calls', () => {
     ]);
     expect(paid.mock.calls).toEqual([[5], [100]]);
     expect(resultsIn(model.requests[1])).toEqual({
-      code: [{ year: 1970 }, { year: 1970 }, 'This call was not run: too much.'],
+      code: [{ year: 1970 }, { year: 1970 }, 'Tool "pay" failed: This call was not run: too much.'],
     });
     // The page shows what the model did: it ran code.
     expect(run.of(ToolFinished)).toMatchObject([{ toolName: 'run_code' }]);

@@ -90,12 +90,8 @@ describe('skills', () => {
 
     expect(messageOf(await load('docx'))).toMatch(/Invalid input.*name: .*"pdf"/s);
     expect(messageOf(await read('docx', 'a.md'))).toMatch(/Invalid input.*skill: /s);
-    expect(messageOf(await read('pdf', 'a.md'))).toBe(
-      'Tool "read_skill_file" failed: No file a.md in pdf',
-    );
-    expect(messageOf(await read('pdf', 'logo.png'))).toBe(
-      'Tool "read_skill_file" failed: "logo.png" is not a text file',
-    );
+    expect(messageOf(await read('pdf', 'a.md'))).toBe('No file a.md in pdf');
+    expect(messageOf(await read('pdf', 'logo.png'))).toBe('"logo.png" is not a text file');
     expect(await read('pdf', 'long.txt')).toEqual({
       ok: true,
       output: `${'x'.repeat(100_000)}\n[cut here: 10 more characters]`,
@@ -217,7 +213,7 @@ describe('skillsFromDirectory', () => {
     });
     for (const path of ['link.txt', 'out/secret.txt', 'missing.md', 'scripts', 'SKILL.md/x']) {
       expect(messageOf(await agent.readFile('pdf', path))).toBe(
-        `Tool "read_skill_file" failed: The skill "pdf" has no file "${path}"`,
+        `The skill "pdf" has no file "${path}"`,
       );
     }
   });

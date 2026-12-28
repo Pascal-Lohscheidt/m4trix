@@ -405,7 +405,6 @@ export {
   ToolDefinitionError,
   ToolExecutionError,
   ToolInputError,
-  type ToolIssue,
   type ToolModelError,
   type ToolModelErrorKind,
   type ToolModelResult,

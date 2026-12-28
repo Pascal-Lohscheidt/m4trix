@@ -4,7 +4,7 @@ import { Agent } from './agent.js';
 import { AgentNetworkEvent } from './agent-network/agent-network-event.js';
 import { DependencyLayer } from './dependency-layer.js';
 import { AgentToolCollection, Tool, type ToolDefinition } from './tool.js';
-import type { ToolModelResult } from './tool-errors.js';
+import type { ToolModelError, ToolModelResult } from './tool-errors.js';
 import {
   ToolDefinitionError,
   ToolExecutionError,
@@ -13,6 +13,7 @@ import {
   ToolTimeoutError,
 } from './tool-errors.js';
 import type { RunTraceScope, TraceRunType } from './tracing/network-tracer.js';
+import type { ValidationIssue } from './validation-issue.js';
 
 describe('Tool', () => {
   test('creates tool definition with schema and dependency layers', () => {
@@ -535,8 +536,10 @@ describe('Tool typed errors', () => {
     expectTypeOf<ToolOutputError['_tag']>().toEqualTypeOf<'ToolOutputError'>();
     expectTypeOf<ToolExecutionError['_tag']>().toEqualTypeOf<'ToolExecutionError'>();
     expectTypeOf<ToolDefinitionError['_tag']>().toEqualTypeOf<'ToolDefinitionError'>();
-    expectTypeOf<ToolInputError['issues']>().toEqualTypeOf<
-      ReadonlyArray<{ readonly path: string; readonly message: string }>
+    expectTypeOf<ToolInputError['issues']>().toEqualTypeOf<ReadonlyArray<ValidationIssue>>();
+    expectTypeOf<ToolOutputError['issues']>().toEqualTypeOf<ReadonlyArray<ValidationIssue>>();
+    expectTypeOf<ToolModelError['issues']>().toEqualTypeOf<
+      ReadonlyArray<ValidationIssue> | undefined
     >();
     expectTypeOf<ToolExecutionError['cause']>().toEqualTypeOf<unknown>();
     expectTypeOf<ToolInputError>().toExtend<Error>();
@@ -572,14 +575,29 @@ describe('Tool executeForModel', () => {
     });
   });
 
-  test('returns execution_error with the message only, never a stack trace', async () => {
+  test('returns execution_error with what the tool threw only, never a stack trace', async () => {
     const result = await bound.executeForModel({ name: 'crash' });
 
+    // The model knows which tool it called; the error for your code says it.
     expect(result).toEqual({
       ok: false,
-      error: { kind: 'execution_error', message: 'Tool "greet" failed: greeter crashed' },
+      error: { kind: 'execution_error', message: 'greeter crashed' },
     });
     expect(JSON.stringify(result)).not.toMatch(/\n\s+at /);
+    await expect(bound.execute({ name: 'crash' })).rejects.toThrow(
+      'Tool "greet" failed: greeter crashed',
+    );
+  });
+
+  test('an error without a message is no empty result', async () => {
+    const silent = Tool.of({ name: 'silent', description: 'Throws nothing to read' }).define(() => {
+      throw new Error();
+    });
+
+    expect(await silent.bind({ layers: {} }).executeForModel({})).toEqual({
+      ok: false,
+      error: { kind: 'execution_error', message: 'The tool failed and did not say why' },
+    });
   });
 
   test('returns invalid_output without exposing the offending values', async () => {

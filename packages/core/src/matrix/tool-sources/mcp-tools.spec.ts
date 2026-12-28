@@ -241,7 +241,7 @@ describe.each([
 
     expect(await call(tools, 'srv_fail')).toEqual({
       ok: false,
-      error: { kind: 'execution_error', message: 'Tool "srv_fail" failed: The disk is full' },
+      error: { kind: 'execution_error', message: 'The disk is full' },
     });
     // The server checks the input.
     expect(await call(tools, 'srv_echo', { text: 7 })).toMatchObject({
@@ -711,7 +711,7 @@ describe('a result of an MCP server', () => {
       ok: false,
       error: {
         kind: 'execution_error',
-        message: 'Tool "it" failed: The server says the call failed, and not why.',
+        message: 'The server says the call failed, and not why.',
       },
     });
   });
@@ -959,7 +959,7 @@ describe('a client that does not keep its word', () => {
       output: '(no output)',
     });
     expect(await answer({ structuredContent: { code: 7 }, isError: true })).toMatchObject({
-      error: { message: 'Tool "it" failed: {"code":7}' },
+      error: { message: '{"code":7}' },
     });
     expect(await answer(undefined)).toEqual({ ok: true, output: '(no output)' });
     expect(await answer({ content: 'text' })).toEqual({ ok: true, output: '(no output)' });
@@ -1028,7 +1028,7 @@ describe('a client that does not keep its word', () => {
   test('fails with what is no error: it is handed on', async () => {
     const source = mcpTools(clientOf({ callTool: () => Promise.reject('no') }));
 
-    expect(await call(source, 'it')).toMatchObject({ error: { message: 'Tool "it" failed: no' } });
+    expect(await call(source, 'it')).toMatchObject({ error: { message: 'no' } });
   });
 });
 

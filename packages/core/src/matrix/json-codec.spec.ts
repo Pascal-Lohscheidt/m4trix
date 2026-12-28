@@ -21,7 +21,7 @@ import {
   unstorableIn,
   wireCodecOf,
 } from './json-codec.js';
-import { toToolIssues } from './tool-errors.js';
+import { toValidationIssues } from './validation-issue.js';
 
 const at = new Date('2026-01-02T03:04:05.000Z');
 const iso = '2026-01-02T03:04:05.000Z';
@@ -52,7 +52,7 @@ const written = (schema: S.Constraint, value: unknown): unknown => {
 const read = (schema: S.Constraint, json: unknown): unknown =>
   Result.getOrThrow(decodeJson(schema, json));
 const issuesOf = (result: Result.Result<unknown, S.SchemaError>) =>
-  Result.isFailure(result) ? toToolIssues(result.failure) : 'decoded';
+  Result.isFailure(result) ? toValidationIssues(result.failure) : 'decoded';
 
 describe('pathOf', () => {
   test('joins fields with dots and indexes in brackets; the root is empty', () => {

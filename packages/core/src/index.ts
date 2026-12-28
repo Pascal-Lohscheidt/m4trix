@@ -339,7 +339,6 @@ export {
   ToolExecutionError,
   ToolFinished,
   ToolInputError,
-  type ToolIssue,
   type ToolJsonSchema,
   type ToolModelError,
   type ToolModelErrorKind,

@@ -31,6 +31,13 @@ export type CodeToolOptions = {
   readonly run: CodeSandbox;
 };
 
+/** Code calls many tools and may let an error through: its message has to say which one failed. */
+function namingTool(tool: string, error: unknown): unknown {
+  const message = describeCause(error);
+  if (message.includes(JSON.stringify(tool))) return error;
+  return new Error(`Tool ${JSON.stringify(tool)} failed: ${message}`);
+}
+
 const DESCRIPTION = `Runs JavaScript that works with the functions below. Use it to chain several \
 calls, to do the same for many items, and to return only what matters of large results.
 
@@ -92,10 +99,16 @@ export function codeTool(options: CodeToolOptions): ToolSource {
             code.signal.throwIfAborted();
             count += 1;
             // A copy, that shares nothing with the sandbox.
-            return callTool(name, JSON.parse(jsonText(given ?? {})), {
-              signal: code.signal,
-              toolCallId: `${toolCallId}_${count}`,
-            });
+            const copy = JSON.parse(jsonText(given ?? {}));
+            try {
+              return await callTool(name, copy, {
+                signal: code.signal,
+                toolCallId: `${toolCallId}_${count}`,
+              });
+            } catch (error) {
+              code.signal.throwIfAborted();
+              throw namingTool(name, error);
+            }
           };
           const call = (name: string, given: unknown): Promise<unknown> => {
             const calling = start(name, given);

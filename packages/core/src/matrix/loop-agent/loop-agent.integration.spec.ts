@@ -160,7 +160,7 @@ describe('a turn', () => {
 
     expect(run.outcome.status).toBe('completed');
     const results = resultsIn(model.requests[1]);
-    expect(results['call-1']).toBe('Tool "fail" failed: out of order');
+    expect(results['call-1']).toBe('out of order');
     expect(results['call-2']).toMatch(/Invalid input for tool "add":\n- a: /);
     expect(results['call-3']).toMatch(/not valid JSON/);
     expect(results['call-4']).toBe(

@@ -186,10 +186,10 @@ describe('call_tool', () => {
     const { call } = await inAgent(toolSearch({ tools: [broken] }));
 
     expect(await call('constructor', {})).toMatchObject({
-      error: { message: 'Tool "call_tool" failed: There is no tool "constructor"' },
+      error: { message: 'There is no tool "constructor"' },
     });
     expect(await call('broken', {})).toMatchObject({
-      error: { message: 'Tool "call_tool" failed: Tool "broken" failed: disk full' },
+      error: { message: 'disk full' },
     });
   });
 
