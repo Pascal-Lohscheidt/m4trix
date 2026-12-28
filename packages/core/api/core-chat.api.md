@@ -152,6 +152,7 @@ export function createChat(input: CreateChatOptions): Chat;
 // @public (undocumented)
 export type CreateChatOptions = ChatRequestOptions & {
     readonly url: string;
+    readonly follow?: boolean;
 };
 
 // @public
@@ -195,6 +196,7 @@ export type RunEndEvent = Omit<ChatEventLike, 'name' | 'payload'> & ({
 // @public
 export type StoredChat = {
     readonly messages: ReadonlyArray<ChatMessage>;
+    readonly after: string;
     readonly lastEventId?: string;
 };
 

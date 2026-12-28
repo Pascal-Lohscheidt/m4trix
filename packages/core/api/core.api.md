@@ -2992,6 +2992,7 @@ export type StateViewOptions<State> = {
 // @public
 export type StoredChat = {
     readonly messages: ReadonlyArray<ChatMessage>;
+    readonly after: string;
     readonly lastEventId?: string;
 };
 
