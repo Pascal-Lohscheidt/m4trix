@@ -117,6 +117,7 @@ How many events the agent works on at once, over **all** runs of the network. Us
 - It counts per network object and process. Three instances of your server make three times as many calls.
 - Waiting for a turn counts for `maxDuration` of the run, but not as idle.
 - An agent keeps its turn until its logic returns, but for the time it waits in [`run`](#run): another event has its turn meanwhile. The agent goes on once it has a turn again. In a tool, that wait does not count for the `.timeout()`.
+- **The end of its run ends its turn as well.** Pass [`signal`](#logicfn) on to every call that takes long, such as one of a model. What does not stop then goes on in addition to the limit.
 - **Do not wait for another run of the same network in any other way,** such as `handle.outcome()` or `app.run`: when every turn is taken by an agent that waits, nothing goes on any more. The same happens when an agent uses `ask`, and the other agent runs an event that needs the first one. Use `run` there, or a higher limit. After ten seconds of such a wait, a warning in the [log](../guides/observability.md) names the agent.
 
 ## `emit`

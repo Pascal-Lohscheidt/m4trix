@@ -70,7 +70,7 @@ For a conversation as an agent needs it, a [fold](../concepts/context.md) is les
 
 <Snippet file="guides/reference/stores.ts" region="delete" title="clear-chat.ts" />
 
-`principalNamespace()` is the namespace of users who are not logged in, also exported as `ANONYMOUS_NAMESPACE`. Every folded state of the conversation is made anew at its next read.
+`principalNamespace()` is the namespace of users who are not logged in, also exported as `ANONYMOUS_NAMESPACE`. Every folded state of the conversation is made anew at its next read. Stop a run that is going on in it first: what it still writes begins the conversation again.
 
 What its sub-agents and other child runs said goes with it: they have conversations that belong to this one. A child run that was given a `contextId` keeps its history.
 

@@ -252,6 +252,8 @@ export class AgentBuilder<
    * the time it waits for a run it began with `run`, itself or in a tool: so an agent may run itself.
    * It goes on once it has a place again, before invocations that have not begun.
    *
+   * - The end of its run takes the place away. Pass `signal` on to all that takes long, such as the
+   *   call of a model: what goes on after that comes on top of `limit`.
    * - With a `run` still open, the invocation counts as one that waits. What it does all the same, it
    *   does without a place: a model call next to it, or what comes after
    *   `Promise.race([run(…), sleep(…)])`. Limit the run itself with its `maxDuration` instead.

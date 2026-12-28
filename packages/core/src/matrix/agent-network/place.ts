@@ -209,7 +209,7 @@ function createPlace(places: Places, runEnded: Effect.Effect<unknown>, waiter?: 
   const stop = (): void => {
     if (isStopped) return;
     isStopped = true;
-    // It keeps the place it has until the logic is over.
+    // The place it has is free with `end`, which the end of the run brings as well.
     if (state === 'queued' || isOver) places.leave(seeker);
     update();
   };
