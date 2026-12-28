@@ -39,6 +39,9 @@ export type ScriptedModel = ChatModel & {
   readonly requests: ReadonlyArray<ModelRequest>;
 };
 
+/** What a `scriptedModel` answers: its turns in order, or a function that says the next one. */
+export type ModelScript = ReadonlyArray<ScriptedTurn> | ((request: ModelRequest) => ScriptedTurn);
+
 /**
  * A model for tests: answers with the turns of a script, one per call, and keeps the requests.
  *
@@ -49,9 +52,16 @@ export type ScriptedModel = ChatModel & {
  * ]);
  * ```
  *
+ * For a demo, or a test that goes on for as long as it likes, give it a function: it gets each
+ * request and returns the turn that answers it.
+ *
+ * ```ts
+ * const model = scriptedModel(({ messages }) => `This is message ${messages.length}.`);
+ * ```
+ *
  * Its id is `scripted`. For two in one test: `{ ...scriptedModel([…]), id: 'backup' }`.
  */
-export function scriptedModel(turns: ReadonlyArray<ScriptedTurn>): ScriptedModel {
+export function scriptedModel(script: ModelScript): ScriptedModel {
   const requests: ModelRequest[] = [];
   let toolCalls = 0;
 
@@ -84,12 +94,21 @@ export function scriptedModel(turns: ReadonlyArray<ScriptedTurn>): ScriptedModel
     requests,
     async *stream(request, { signal } = {}) {
       signal?.throwIfAborted();
-      const turn = turns[requests.length];
       requests.push(JSON.parse(JSON.stringify(request)));
-      if (turn === undefined) throw new Error(scriptIsOver(turns.length, requests));
+      const turn = typeof script === 'function' ? script(request) : turnOf(script, requests);
       yield* untilAborted(play(typeof turn === 'string' ? { text: turn } : turn), signal);
     },
   };
+}
+
+/** The turn that answers the last of `requests`. */
+function turnOf(
+  turns: ReadonlyArray<ScriptedTurn>,
+  requests: ReadonlyArray<ModelRequest>,
+): ScriptedTurn {
+  const turn = turns[requests.length - 1];
+  if (turn === undefined) throw new Error(scriptIsOver(turns.length, requests));
+  return turn;
 }
 
 function scriptIsOver(turns: number, requests: ReadonlyArray<ModelRequest>): string {

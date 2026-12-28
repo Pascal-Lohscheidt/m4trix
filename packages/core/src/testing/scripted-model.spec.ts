@@ -122,6 +122,33 @@ describe('scriptedModel', () => {
     expect([message.model, usage.model]).toEqual(['backup', 'backup']);
   });
 
+  test('asks a function for each turn, with the request', async () => {
+    const lastOf = ({ messages }: ModelRequest) => messages[messages.length - 1]?.content;
+    const model = scriptedModel((asked) => {
+      expectTypeOf(asked).toEqualTypeOf<ModelRequest>();
+      if (lastOf(asked) === 'Look') return { toolCalls: [{ toolName: 'search' }] };
+      return `You said: ${lastOf(asked)}`;
+    });
+    const say = (content: string) =>
+      complete(model, { messages: [{ role: 'user', content }] }, { onText: () => {} });
+
+    expect((await say('Hi')).text).toBe('You said: Hi');
+    const [first, second] = [await say('Look'), await say('Look')];
+    expect([...first.toolCalls, ...second.toolCalls]).toMatchObject([
+      { toolCallId: 'call-1', toolName: 'search' },
+      { toolCallId: 'call-2', toolName: 'search' },
+    ]);
+    expect(model.requests.map(lastOf)).toEqual(['Hi', 'Look', 'Look']);
+  });
+
+  test('fails the call when its function throws', async () => {
+    const model = scriptedModel(() => {
+      throw new Error('no idea');
+    });
+    await expect(complete(model, request)).rejects.toThrow('no idea');
+    expect(model.requests).toHaveLength(1);
+  });
+
   test('says what was asked when the script is over', async () => {
     const model = scriptedModel(['a']);
     await complete(model, request);

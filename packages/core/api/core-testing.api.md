@@ -15,6 +15,9 @@ export type CreateStore = () => AgentNetworkStore | Promise<AgentNetworkStore>;
 export type CreateTransport = () => EventTransport | Promise<EventTransport>;
 
 // @public
+export type ModelScript = ReadonlyArray<ScriptedTurn> | ((request: ModelRequest) => ScriptedTurn);
+
+// @public
 export function runStoreContract(test: StoreContractTestApi, createStore: CreateStore): void;
 
 // @public
@@ -26,7 +29,7 @@ export type ScriptedModel = ChatModel & {
 };
 
 // @public
-export function scriptedModel(turns: ReadonlyArray<ScriptedTurn>): ScriptedModel;
+export function scriptedModel(script: ModelScript): ScriptedModel;
 
 // @public (undocumented)
 export type ScriptedToolCall = {

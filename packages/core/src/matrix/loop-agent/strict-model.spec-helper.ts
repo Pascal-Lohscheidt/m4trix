@@ -1,6 +1,6 @@
 import {
+  type ModelScript,
   type ScriptedModel,
-  type ScriptedTurn,
   scriptedModel,
 } from '../../testing/scripted-model.js';
 import { brokenRules } from '../chat/provider-rules.spec-helper.js';
@@ -32,10 +32,10 @@ export type StrictModel = ScriptedModel & {
  *   calls may only come after what it thought before it called them.
  */
 export function strictModel(
-  turns: ReadonlyArray<ScriptedTurn>,
+  script: ModelScript,
   thoughts: 'checks' | 'needs' = 'checks',
 ): StrictModel {
-  const model = scriptedModel(turns);
+  const model = scriptedModel(script);
   const refused: string[] = [];
   return {
     id: model.id,

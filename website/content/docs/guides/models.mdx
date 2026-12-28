@@ -103,6 +103,8 @@ A connection can fail after half of the text is on the screen. The retry starts 
 
 A turn is a text, or an object with `text`, `reasoning`, `toolCalls`, an `error` to fail with, or a promise to `waitFor`, for example to stop a run while the model is speaking.
 
+For a demo, give it a function instead. It gets each request and returns the turn: `scriptedModel(({ messages }) => …)`.
+
 ## Other SDKs
 
 Without the AI SDK, write the `ChatModel` yourself: an `id`, and a `stream(request, { signal })` that yields `text-delta`, `reasoning-delta` and `tool-call` parts and ends with a `finish`. Let errors through with their HTTP `status` and `headers`, as `openai` and `@anthropic-ai/sdk` throw them, turn off the SDK's own retries (`maxRetries: 0`), and `withRetry` knows what to do.
