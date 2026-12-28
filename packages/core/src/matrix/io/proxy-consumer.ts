@@ -40,7 +40,7 @@ import type {
 } from './types.js';
 
 /**
- * Options of `registerSSEStream()`. The run limits (`maxDepth`, `maxEvents`, `maxTokens`,
+ * Options of `registerSSEStream()`. The run limits (`maxDepth`, `maxEvents`, `maxRuns`, `maxTokens`,
  * `maxCostUsd`) apply to each exposed run and override those of the network, and of the app it is
  * exposed on (`app.expose`).
  */

@@ -163,10 +163,16 @@ function check(
   });
 }
 
+/** The run `first`, the one that was begun in, and so on up to the outermost. */
+function* andThoseAbove(first: RunInTree): Generator<RunInTree> {
+  for (let run: RunInTree | undefined = first; run; run = run.run.parent) yield run;
+}
+
 /**
  * Begins a run in the parent's, in order with the invocation's emits, and succeeds with what `use`
  * makes of it before anything happened in it. Fails, beginning nothing, when its id is in use or
- * the parent is over.
+ * the parent is over. Begins nothing either when it is one too many (`maxRuns`): that ends the run
+ * whose limit it is, and with it the invocation that waits for this.
  */
 function beginRun<A>(
   beginner: Beginner,
@@ -179,14 +185,22 @@ function beginRun<A>(
   return Effect.suspend(() => {
     const begun = Deferred.makeUnsafe<A, unknown>();
     const begin = Effect.suspend(() => {
+      if (parent.run.outcome) return Deferred.fail(begun, abortedBy(parent));
+      const line = [...andThoseAbove(parent)];
+      const full = line.filter(({ run }) => run.begunRuns >= run.limits.maxRuns);
+      for (const { meta, run } of full) {
+        // Each in its own queue: behind what its agents emitted, and never waiting for itself.
+        internals.enqueue(run, internals.failOnLimit(meta, 'runs', attached.agentId));
+      }
+      if (full.length > 0) return Effect.void;
       const link = linkOf(beginner, checked, how, () => claimed);
       let claimed: ClaimedRun;
       try {
-        if (parent.run.outcome) throw abortedBy(parent);
         claimed = starter.claim(checked, link.child);
       } catch (error) {
         return Deferred.fail(begun, error);
       }
+      for (const { run } of line) run.begunRuns++;
       link.hold();
       Deferred.doneUnsafe(begun, Exit.succeed(use(claimed)));
       // Said first: who reads the parent's events knows the run before the first of its events.

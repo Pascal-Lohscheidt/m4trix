@@ -54,8 +54,12 @@ export type PlaneInternals = {
   ) => Effect.Effect<void>;
   /** True when an agent of the plane listens to the event `name` by its name. */
   readonly isListenedTo: (name: string) => boolean;
-  /** Fails the run of `meta` for going over `limit`. */
-  readonly failOnLimit: (meta: RunMeta, limit: RunLimitName) => Effect.Effect<void>;
+  /** Fails the run of `meta` for going over `limit`, by the hand of `agentId`. */
+  readonly failOnLimit: (
+    meta: RunMeta,
+    limit: RunLimitName,
+    agentId?: string,
+  ) => Effect.Effect<void>;
   /**
    * Records a `reportUsage()` call of an invocation of `agentId` in `run`: adds it to the usage of
    * the run and of those it was begun in, passes it to `tracer.onUsage`, and fails each of these

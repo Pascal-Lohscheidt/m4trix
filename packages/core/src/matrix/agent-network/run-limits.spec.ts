@@ -472,11 +472,12 @@ describe('run limits', () => {
       expect(AgentNetwork.setup(() => {}).getRunLimits()).toEqual({
         maxDepth: 100,
         maxEvents: 1000,
+        maxRuns: 1000,
         maxTokens: Infinity,
         maxCostUsd: Infinity,
       });
       expect(AgentNetwork.setup(() => {}, { maxEvents: 50, maxCostUsd: 2 }).getRunLimits()).toEqual(
-        { maxDepth: 100, maxEvents: 50, maxTokens: Infinity, maxCostUsd: 2 },
+        { maxDepth: 100, maxEvents: 50, maxRuns: 1000, maxTokens: Infinity, maxCostUsd: 2 },
       );
     });
 
@@ -485,6 +486,7 @@ describe('run limits', () => {
         { maxDepth: -1 },
         { maxDepth: 1.5 },
         { maxEvents: Number.NaN },
+        { maxRuns: 1.5 },
         { maxTokens: -5 },
         { maxCostUsd: Number.NaN },
       ]) {
@@ -500,6 +502,7 @@ describe('run limits', () => {
       expectTypeOf<RunLimitOptions>().toEqualTypeOf<{
         maxDepth?: number;
         maxEvents?: number;
+        maxRuns?: number;
         maxTokens?: number;
         maxCostUsd?: number;
       }>();
@@ -512,12 +515,14 @@ describe('run limits', () => {
     test('the failed payload narrows to the exceeded limit on kind', () => {
       const payload = { error: { kind: 'agent-error' } } as RunFailedPayload;
       if (payload.error.kind === 'limit-exceeded') {
-        expectTypeOf(payload.error.limit).toEqualTypeOf<'depth' | 'events' | 'tokens' | 'cost'>();
+        expectTypeOf(payload.error.limit).toEqualTypeOf<
+          'depth' | 'events' | 'runs' | 'tokens' | 'cost'
+        >();
         expectTypeOf(payload.error.max).toEqualTypeOf<number>();
       } else {
         expectTypeOf(payload.error).not.toHaveProperty('limit');
       }
-      expectTypeOf<RunLimitName>().toEqualTypeOf<'depth' | 'events' | 'tokens' | 'cost'>();
+      expectTypeOf<RunLimitName>().toEqualTypeOf<'depth' | 'events' | 'runs' | 'tokens' | 'cost'>();
     });
   });
 });

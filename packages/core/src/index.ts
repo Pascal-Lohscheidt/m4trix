@@ -102,6 +102,7 @@ export {
   DEFAULT_RUN_MAX_DEPTH,
   DEFAULT_RUN_MAX_DURATION,
   DEFAULT_RUN_MAX_EVENTS,
+  DEFAULT_RUN_MAX_RUNS,
   type DeepReadonly,
   DependencyLayer,
   type DependencyLayerDef,

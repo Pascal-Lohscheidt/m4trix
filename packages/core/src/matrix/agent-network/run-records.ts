@@ -87,6 +87,8 @@ export type RunRecord = {
   parent: RunInTree | undefined;
   /** Such a run as its parent holds on to it, until that was told of its end. */
   asChild: ChildRun | undefined;
+  /** Runs begun in it so far, in those too, and so on, counted against `limits.maxRuns`. */
+  begunRuns: number;
   /** The runs begun in it that are not over yet. */
   readonly children: Set<ChildRun>;
 };
@@ -180,6 +182,7 @@ const newRunRecord = (limits: ResolvedRunLimits): RunRecord => ({
   unregister: undefined,
   parent: undefined,
   asChild: undefined,
+  begunRuns: 0,
   children: new Set(),
 });
 

@@ -524,6 +524,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       const max = {
         depth: limits.maxDepth,
         events: limits.maxEvents,
+        runs: limits.maxRuns,
         tokens: limits.maxTokens,
         cost: limits.maxCostUsd,
       }[limit];

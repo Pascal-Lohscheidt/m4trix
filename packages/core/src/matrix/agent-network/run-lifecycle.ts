@@ -74,6 +74,9 @@ export const DEFAULT_RUN_MAX_DEPTH = 100;
 /** Default `maxEvents` of a run: at most 1000 durable events. */
 export const DEFAULT_RUN_MAX_EVENTS = 1_000;
 
+/** Default `maxRuns` of a run: at most 1000 runs begun in it, and in those. */
+export const DEFAULT_RUN_MAX_RUNS = 1_000;
+
 /* ─── Run Limits ─── */
 
 /**
@@ -95,6 +98,12 @@ export type RunLimitOptions = {
    */
   maxEvents?: number;
   /**
+   * Max runs begun in a run with `ctx.run` and `ctx.start`, in those runs too, and so on: all
+   * together, over or not. One too many is not begun. The run whose limit it is fails, and those
+   * below it end with it. Default 1000.
+   */
+  maxRuns?: number;
+  /**
    * Max `totalTokens` reported with `reportUsage()` in a run and the runs begun in it. Off
    * (`Infinity`) by default.
    */
@@ -107,20 +116,25 @@ export type RunLimitOptions = {
 export type ResolvedRunLimits = Required<RunLimitOptions>;
 
 /** Which limit a run exceeded. */
-export type RunLimitName = 'depth' | 'events' | 'tokens' | 'cost';
+export type RunLimitName = 'depth' | 'events' | 'runs' | 'tokens' | 'cost';
 
 export const DEFAULT_RUN_LIMITS: ResolvedRunLimits = {
   maxDepth: DEFAULT_RUN_MAX_DEPTH,
   maxEvents: DEFAULT_RUN_MAX_EVENTS,
+  maxRuns: DEFAULT_RUN_MAX_RUNS,
   maxTokens: Number.POSITIVE_INFINITY,
   maxCostUsd: Number.POSITIVE_INFINITY,
 };
 
-const integerLimits: ReadonlySet<keyof RunLimitOptions> = new Set(['maxDepth', 'maxEvents']);
+const integerLimits: ReadonlySet<keyof RunLimitOptions> = new Set([
+  'maxDepth',
+  'maxEvents',
+  'maxRuns',
+]);
 
 /**
  * @internal The limits set in `options` (others left out), after checking each is a non-negative number
- * (an integer for `maxDepth` / `maxEvents`) or `Infinity`. Throws on invalid values.
+ * (an integer for `maxDepth`, `maxEvents` and `maxRuns`) or `Infinity`. Throws on invalid values.
  */
 export function pickRunLimits(
   options: RunLimitOptions | undefined,
@@ -153,11 +167,12 @@ export function resolveRunLimits(...layers: Array<RunLimitOptions | undefined>):
 const limitOption: Record<RunLimitName, keyof RunLimitOptions> = {
   depth: 'maxDepth',
   events: 'maxEvents',
+  runs: 'maxRuns',
   tokens: 'maxTokens',
   cost: 'maxCostUsd',
 };
 
-/** A run went past one of its limits (`maxDepth`, `maxEvents`, `maxTokens`, `maxCostUsd`). */
+/** A run went past one of its limits (`maxDepth`, `maxEvents`, `maxRuns`, `maxTokens`, `maxCostUsd`). */
 export class RunLimitExceededError extends Error {
   readonly _tag = 'RunLimitExceededError';
 
@@ -234,7 +249,10 @@ export type RunCompletedPayload = (
 
 export type RunFailedPayload = {
   error: SerializedRunError;
-  /** The agent that failed, called `fail()` or went over a usage budget; absent otherwise. */
+  /**
+   * The agent that failed, called `fail()`, or went over a usage budget or `maxRuns`; absent
+   * otherwise.
+   */
   agentId?: string;
 } & RunEndUsage;
 

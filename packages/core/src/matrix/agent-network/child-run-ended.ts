@@ -18,7 +18,7 @@ const RunError = S.Union([
   S.Struct({
     ...described,
     kind: S.Literal('limit-exceeded'),
-    limit: S.Literals(['depth', 'events', 'tokens', 'cost']),
+    limit: S.Literals(['depth', 'events', 'runs', 'tokens', 'cost']),
     max: S.Number,
   }),
   S.Struct({ ...described, kind: S.Literal('invalid-emit'), event: S.String }),
