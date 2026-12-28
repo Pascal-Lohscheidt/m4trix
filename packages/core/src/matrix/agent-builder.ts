@@ -40,8 +40,8 @@ export type EmitPayload<E extends EventDef> =
 /** Options of `.emits([...], options)`. */
 export type EmitsOptions = {
   /**
-   * The events only answer an `ask` (they reach the agent that waits, not a listener): the wiring
-   * check does not report them as unconsumed.
+   * The events only answer an `ask`, or are what the `until` of a `run` or `start` names: they reach
+   * the agent that waits, not a listener. The wiring check does not report them as unconsumed.
    */
   readonly reply?: boolean;
 };
@@ -194,8 +194,8 @@ export class AgentBuilder<
   }
 
   /**
-   * Declares events the agent may emit. With `{ reply: true }` they only answer an `ask`, so the
-   * wiring check does not expect a listener for them.
+   * Declares events the agent may emit. With `{ reply: true }` they only answer an `ask` or a
+   * `run`, so the wiring check does not expect a listener for them.
    */
   emits<E extends EventDef>(
     events: Array<E>,

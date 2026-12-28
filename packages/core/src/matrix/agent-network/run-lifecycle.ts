@@ -486,7 +486,11 @@ export class RunCancelledError extends Error {
   }
 }
 
-/** Reported to tracers for an agent invocation cut short because its run ended. */
+/**
+ * The run of an agent is over. What the agent still waits for rejects with this error: an `ask`, a
+ * `run`, or a read of the conversation that was to hold what it emitted last. Tracers get it for an
+ * invocation that was cut short because its run failed or was cancelled.
+ */
 export class AgentAbortedError extends Error {
   readonly _tag = 'AgentAbortedError';
 

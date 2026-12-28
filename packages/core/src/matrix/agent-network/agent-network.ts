@@ -78,7 +78,7 @@ export interface AnyAgent {
   /** Definitions of the events this agent listens to. */
   getListensToEvents?(): ReadonlyArray<EventDef>;
   /**
-   * Emitted events that only answer an `ask` (`.emits([...], { reply: true })`): the
+   * Emitted events that only answer an `ask` or a `run` (`.emits([...], { reply: true })`): the
    * wiring check does not report them as unconsumed.
    */
   getReplyEvents?(): readonly string[];

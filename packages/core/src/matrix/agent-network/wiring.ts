@@ -371,7 +371,7 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
         const landing = targets.map((c) => c.name as string);
         warnings.push({
           code: 'unconsumed-event',
-          message: `"${event}" emitted by ${describeAgent(reg.agent)} reaches no listening agent, no fold and no proxy on ${quote(landing)} (declare it with .emits([...], { reply: true }) if it only answers an ask)`,
+          message: `"${event}" emitted by ${describeAgent(reg.agent)} reaches no listening agent, no fold and no proxy on ${quote(landing)} (declare it with .emits([...], { reply: true }) if it only answers an ask or a run)`,
           agentId,
           event,
           channels: landing,

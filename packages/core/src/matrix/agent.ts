@@ -136,7 +136,7 @@ export type AgentDefinition<
   readonly logic: AgentLogic<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>;
   readonly listensTo: ReadonlyArray<EventDef>;
   readonly emits: ReadonlyArray<EventDef>;
-  /** Names of the `emits` that only answer an `ask` (see `EmitsOptions.reply`). */
+  /** Names of the `emits` declared with `{ reply: true }` (see `EmitsOptions.reply`). */
   readonly replyEvents: ReadonlyArray<string>;
   readonly dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
   readonly tools: ReadonlyArray<TTools>;

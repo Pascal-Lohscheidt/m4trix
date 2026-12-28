@@ -45,7 +45,7 @@ An array of [event definitions](agent-network-event.md). The agent gets an event
 
 An array of event definitions, the only ones it may emit. **An agent without `.emits()` may emit nothing.** TypeScript checks that, and so does the network while it runs, because payloads often come from a model.
 
-`.emits([Reply], { reply: true })` says that the event only answers an [`ask`](#ask). The [wiring check](agent-network.md#wiring-check) then does not look for a listener.
+`.emits([Reply], { reply: true })` says that the event only answers an [`ask`](#ask) or a [`run`](#run). The [wiring check](agent-network.md#wiring-check) then does not look for a listener.
 
 ### `.logic(fn)`
 

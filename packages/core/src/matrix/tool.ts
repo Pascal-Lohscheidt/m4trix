@@ -886,8 +886,8 @@ export class Tool<
   }
 
   /**
-   * Declares events the tool may emit. With `{ reply: true }` they only answer an `ask`, so the
-   * wiring check does not expect a listener for them.
+   * Declares events the tool may emit. With `{ reply: true }` they only answer an `ask` or a
+   * `run`, so the wiring check does not expect a listener for them.
    */
   emits<E extends EventDef>(
     events: Array<E>,
