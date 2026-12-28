@@ -26,24 +26,24 @@ async function shorten(
 ) {
   const summaryModel = scriptedModel(summaries);
   let compacted: ConversationState | undefined;
+  const emitted: string[] = [];
   const run = {
     triggerEvent: { name: UserMessage.name, meta: { ...trigger, contextId: 'chat' } },
     signal: new AbortController().signal,
     tracing: { startRun: () => ({ end: async () => {} }) },
     reportUsage: () => {},
-    folds: {
-      modelConversation: {
-        compact: async (next: (state: ConversationState) => Promise<ConversationState>) => {
-          compacted = await next(stored);
-          return compacted;
-        },
+    emit: ({ name }: { name: string }) => emitted.push(name),
+    conversation: {
+      compact: async (next: (state: ConversationState) => Promise<ConversationState>) => {
+        compacted = await next(stored);
+        return compacted;
       },
     },
   } as unknown as LoopRun;
   const config = { contextTokens: 2_000 } as LoopConfig;
   const turn = turnOf(state, trigger) as Turn;
   const fitting = await fitToBudget(config, run, turn, summaryModel, 'Be kind.');
-  return { fitting, compacted, asked: summaryModel.requests };
+  return { fitting, compacted, emitted, asked: summaryModel.requests };
 }
 
 describe('fitToBudget', () => {
@@ -55,8 +55,10 @@ describe('fitToBudget', () => {
 
   test('does not ask for a summary when another run of the chat made room meanwhile', async () => {
     const smaller: ConversationState = { summary: 'They sent x.', segments: segments.slice(-1) };
-    const { fitting, asked } = await shorten({ segments }, trigger, [], smaller);
+    const { fitting, asked, emitted } = await shorten({ segments }, trigger, [], smaller);
 
+    // That run has told of it.
+    expect(emitted).toEqual([]);
     expect(fitting).toEqual({ conversation: smaller, isKept: true });
     expect(asked).toHaveLength(0);
   });
@@ -82,9 +84,13 @@ describe('fitToBudget', () => {
       ),
     );
     const own = { eventId: 'e3', runId: 'r1' };
-    const { fitting, compacted, asked } = await shorten(state, own, ['One page.', 'Four pages.']);
+    const { fitting, compacted, emitted, asked } = await shorten(state, own, [
+      'One page.',
+      'Four pages.',
+    ]);
 
     expect(compacted?.summary).toBe('Four pages.');
+    expect(emitted).toEqual(['chat.conversation-summarized']);
     expect(compacted && ids(compacted)).toEqual(['e3', 'e8', 'other', 's5']);
     for (const id of ['e8', 'other']) {
       expect(compacted?.segments).toContain(state.segments.find((segment) => segment.id === id));

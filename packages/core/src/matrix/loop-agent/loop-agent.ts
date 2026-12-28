@@ -5,7 +5,8 @@ import {
   type AgentNetworkSetupOptions,
   type AnyAgent,
 } from '../agent-network/agent-network.js';
-import { ModelConversation } from '../chat/conversation.js';
+import type { AgentNetworkEventDef, EnvelopeLike } from '../agent-network/agent-network-event.js';
+import { ModelConversation, taskConversation } from '../chat/conversation.js';
 import { ANSWER_TOOL_NAME } from '../chat/event-names.js';
 import {
   ApprovalDecided,
@@ -21,18 +22,26 @@ import {
   ToolStarted,
   UserMessage,
 } from '../chat/events.js';
+import type { AnyContextFold } from '../context/context-fold.js';
 import type { DependencyLayerDef } from '../dependency-layer.js';
 import type { ChatModel } from '../model/chat-model.js';
 import { withRetry } from '../model/retry.js';
 import type { AnyToolDefinition } from '../tool.js';
 import { ToolDefinitionError } from '../tool-errors.js';
 import type { ToolSource } from '../tool-source.js';
+import { listedTools } from '../tool-sources/inner-tools.js';
 import type { LoopRun } from './loop-run.js';
 import type { LoopAgentDeps, LoopAgentOptions, LoopAgentTools, LoopConfig } from './options.js';
 import { runTurn } from './turn.js';
 import { answerToolFor } from './typed-answer.js';
 
 type AnyLayer = DependencyLayerDef<string, unknown, S.Constraint>;
+type AnyLoopAgentOptions = Omit<
+  LoopAgentOptions<never, LoopAgentTools, S.Constraint>,
+  'dependsOn'
+> & {
+  readonly dependsOn?: ReadonlyArray<AnyLayer>;
+};
 
 /** An agent made with `LoopAgent.of`. Register it in a network like any other. */
 export interface LoopAgent<TDeps extends AnyLayer = never, TOutput = never> extends AnyAgent {
@@ -42,7 +51,7 @@ export interface LoopAgent<TDeps extends AnyLayer = never, TOutput = never> exte
   readonly outputSchema: S.Schema<TOutput> | undefined;
 }
 
-const DEFAULT_MAX_STEPS = 50;
+export const DEFAULT_MAX_STEPS = 50;
 const DEFAULT_CONTEXT_TOKENS = 100_000;
 
 /**
@@ -72,42 +81,7 @@ export const LoopAgent = {
     name: string,
     options: LoopAgentOptions<TLayer, TTools, TOutput>,
   ): LoopAgent<LoopAgentDeps<TLayer, TTools>, S.Schema.Type<TOutput>> {
-    const { tools = [], dependsOn = [], emits = [], output, ...settings } = options;
-    const listed: LoopAgentTools = typeof tools === 'function' ? [] : tools;
-    const own = listed.filter(isTool);
-    const config = {
-      ...settings,
-      name,
-      maxSteps: options.maxSteps ?? DEFAULT_MAX_STEPS,
-      contextTokens: options.contextTokens ?? DEFAULT_CONTEXT_TOKENS,
-      retry: options.retry ?? {},
-      sources: typeof tools === 'function' ? tools : listed.filter((tool) => !isTool(tool)),
-      answerTool: output && answerToolFor(name, output),
-      // Its functions want the layers of this agent: `dependsOn` makes sure that they are there.
-    } as unknown as LoopConfig;
-    assertOptions(config, own);
-
-    const agent = Agent.of(name)
-      .listensTo([UserMessage, ApprovalDecided])
-      .emits([
-        TextDelta,
-        ReasoningDelta,
-        MessageDiscarded,
-        ModelRetried,
-        ConversationSummarized,
-        AssistantStep,
-        ToolStarted,
-        ToolFinished,
-        AssistantMessage,
-        ApprovalRequested,
-        ...emits,
-      ])
-      .dependsOn(dependsOn as ReadonlyArray<AnyLayer>)
-      .tools(config.answerTool ? [...own, config.answerTool] : own)
-      .folds([ModelConversation])
-      .logic((run) => runTurn(config, run as unknown as LoopRun))
-      .produce();
-    return Object.assign(agent, { outputSchema: output }) as never;
+    return makeLoopAgent(name, options as unknown as AnyLoopAgentOptions) as never;
   },
 
   /**
@@ -131,6 +105,79 @@ export const LoopAgent = {
     );
   },
 };
+
+/** What makes a loop agent work on the tasks of other agents, instead of in chats. */
+export type TaskRole = {
+  /** Brings the task. No other agent listens to it. */
+  readonly task: AgentNetworkEventDef<string, (typeof UserMessage)['payload']>;
+  /** Told of everything that the agent emits. */
+  readonly onEmit: (event: EnvelopeLike) => void;
+};
+
+/** @internal The loop agent of `LoopAgent.of`, or of `subAgentTool` with a `role`. */
+export function makeLoopAgent(
+  name: string,
+  options: AnyLoopAgentOptions,
+  role?: TaskRole,
+): LoopAgent<AnyLayer, unknown> {
+  const { tools = [], dependsOn = [], emits = [], output, ...settings } = options;
+  const listed: LoopAgentTools = typeof tools === 'function' ? [] : tools;
+  const own = listed.filter(isTool);
+  /** Tools of sources, as far as they are known: what they emit and bring has to be declared. */
+  const behind = listedTools(listed.filter((tool) => !isTool(tool)));
+  const config = {
+    ...settings,
+    name,
+    maxSteps: options.maxSteps ?? DEFAULT_MAX_STEPS,
+    contextTokens: options.contextTokens ?? DEFAULT_CONTEXT_TOKENS,
+    retry: options.retry ?? {},
+    sources: typeof tools === 'function' ? tools : listed.filter((tool) => !isTool(tool)),
+    isSubAgent: role !== undefined,
+    answerTool: output && answerToolFor(name, output),
+    // Its functions want the layers of this agent: `dependsOn` makes sure that they are there.
+  } as unknown as LoopConfig;
+  assertOptions(config, own);
+
+  const conversation = role ? taskConversation(name, role.task) : ModelConversation;
+  const spoken = [
+    TextDelta,
+    ReasoningDelta,
+    MessageDiscarded,
+    ModelRetried,
+    ConversationSummarized,
+    AssistantStep,
+    ToolStarted,
+    ToolFinished,
+    AssistantMessage,
+    ...(role ? [] : [ApprovalRequested]),
+    ...emits,
+    ...behind.flatMap(({ emitEvents }) => emitEvents),
+  ];
+  const agent = Agent.of(name)
+    .listensTo<AgentNetworkEventDef<string, S.Constraint>>(
+      role ? [role.task] : [UserMessage, ApprovalDecided],
+    )
+    // Who runs a sub-agent waits for it, so nobody else has to listen to what it says.
+    .emits(spoken, { reply: role !== undefined })
+    .dependsOn(dependsOn)
+    .tools(config.answerTool ? [...own, config.answerTool] : own)
+    .folds([conversation as AnyContextFold as typeof ModelConversation])
+    .logic((given) => {
+      const run = given as unknown as LoopRun & { folds: Record<string, LoopRun['conversation']> };
+      const { triggerEvent } = run;
+      const emit: LoopRun['emit'] = (event) => {
+        run.emit(event);
+        role?.onEmit({ ...event, meta: triggerEvent.meta });
+      };
+      return runTurn(config, { ...run, emit, conversation: run.folds[conversation.name] as never });
+    })
+    .produce();
+  const agents = [...agent.getAgents(), ...behind.flatMap((tool) => tool.agents ?? [])];
+  return Object.assign(agent, {
+    outputSchema: output as S.Schema<unknown> | undefined,
+    getAgents: () => [...new Set(agents)],
+  });
+}
 
 const isTool = (tool: AnyToolDefinition | ToolSource): tool is AnyToolDefinition =>
   typeof tool !== 'function';

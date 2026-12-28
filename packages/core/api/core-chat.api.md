@@ -27,6 +27,7 @@ export type ChatEventLike = {
         readonly eventId?: string;
         readonly runId?: string;
         readonly contextId?: string;
+        readonly parentRunId?: string;
     };
 };
 
@@ -68,6 +69,7 @@ export type ChatToolPart = {
     readonly output?: unknown;
     readonly approved?: boolean;
     readonly reason?: string;
+    readonly messages?: ReadonlyArray<ChatMessage>;
 };
 
 // @public (undocumented)

@@ -30,7 +30,9 @@ Each returns a new `Tool`. Only `.define` is needed.
 
 A definition that cannot work throws a `ToolDefinitionError` when your program starts: a bad name, an input that is not an object or has no JSON Schema, an invalid timeout or retry.
 
-[`Tool.fromJsonSchema`](../guides/tool-sources.md#a-tool-from-a-json-schema) makes a tool of a JSON Schema in one step.
+[`Tool.fromJsonSchema`](../guides/tool-sources.md#a-tool-from-a-json-schema) makes a tool of a JSON Schema in one step, and [`subAgentTool`](../guides/loop-agent.md#sub-agents) one of a loop agent.
+
+A finished tool can bring the agents that do its work, in `agents`. Every network that gets an agent with this tool registers them too.
 
 ## What the function gets
 

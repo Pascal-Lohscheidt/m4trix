@@ -23,7 +23,7 @@ It gets:
 
 ### `registerAgent`
 
-`registerAgent(agent).subscribe(channel).publishTo(channel)`. Call both as often as there are channels. An event that arrives over two channels is handled once.
+`registerAgent(agent).subscribe(channel).publishTo(channel)`. Call both as often as there are channels. An event that arrives over two channels is handled once. Agents that its [tools](tools.md#methods) bring, such as a [sub-agent](../guides/loop-agent.md#sub-agents), are added with it: they listen on the main channel and publish where it does.
 
 It takes what `.logic()` returned, or what [`.produce()`](agent.md#produceparams-options) did for an agent with params. `RegistrableAgent` is the type of all of these, whatever they listen to and emit: write it down for a list of agents, or for a function that returns one. `registerAgent` throws when an agent of that name is registered already, and when the agent needs a layer that the network does not have.
 

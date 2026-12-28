@@ -102,4 +102,10 @@ export type ChatToolPart = {
   readonly approved?: boolean;
   /** Why it needs an approval; once refused, the reason the user gave. */
   readonly reason?: string;
+  /**
+   * What the sub-agent of this call says and does (see `subAgentTool`), its own sub-agents
+   * included. Live only, from a stream with `children: true`: after a reload there is just the
+   * result, `output`. None before it has said something.
+   */
+  readonly messages?: ReadonlyArray<ChatMessage>;
 };

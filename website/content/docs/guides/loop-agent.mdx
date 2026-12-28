@@ -25,7 +25,7 @@ Only `model` is needed. It is a [`ChatModel`](models.md): one of the AI SDK, one
 - **`maxSteps`** (default 50) is how often the model may be called in a turn. In its last call it has to answer, and the answer has `stopped: 'max-steps'`.
 - **[Layers](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers)** that your tools use are passed when the network is started or exposed. When only your own functions among the options need one, name it in `dependsOn`.
 
-`tools` also takes [tool sources](tool-sources.md): an MCP server, skills, or your own function that returns tools, for example by `principal`. They are asked before every model call. Let them return the same tools during a chat unless you need others: see [below](#keep-the-start-of-a-request-the-same). What their tools need is not known beforehand: name their layers in `dependsOn` and the events they emit in `emits`.
+`tools` also takes [tool sources](tool-sources.md): an MCP server, skills, or your own function that returns tools, for example by `principal`. They are asked before every model call. Let them return the same tools during a chat unless you need others: see [below](#keep-the-start-of-a-request-the-same). What the tools of your own source or function need is not known beforehand: name their layers in `dependsOn` and the events they emit in `emits`.
 
 ## Stream it to a browser
 
@@ -38,6 +38,10 @@ In the browser, `applyChatEvent` turns the events into messages to show. It is a
 <Snippet file="guides/loop-agent/client.ts" region="client" title="chat.ts" />
 
 With React, `update` is the setter of a `useState<ReadonlyArray<ChatMessage>>([])`. Each message has `parts`: texts, reasoning and tool calls with their `state`. Those of the agent have a `status`, and the `runId` of the run that works on them.
+
+The `input` and `output` of a tool call are JSON. Where you have the tool itself, on a server or in a test, `inputOf` and `outputOf` give them typed, and `undefined` for a call of another tool:
+
+<Snippet file="guides/loop-agent/sub-agents.ts" region="part" title="describe.ts" />
 
 When the page loads, get the chat from the store. The same function makes the same messages of it:
 
@@ -66,6 +70,42 @@ The other calls of the step run first. Then the turn ends with an `ApprovalReque
 Whoever may write in a chat may decide in it. To let somebody else decide, check it in the `onRequest` of `registerSSEStream`.
 
 Tools with `needsApproval` are safe in agents you write yourself as well: `execute` rejects with a `ToolApprovalError` unless you pass `{ approved: true }`.
+
+## Sub-agents
+
+A sub-agent is a loop agent that works for another one. To the model it is a tool: the model writes a task and gets back what the sub-agent answers.
+
+<Snippet file="guides/loop-agent/sub-agents.ts" region="sub-agent" title="support.ts" />
+
+That is all: there is nothing to register. Use one when
+
+- **only the result matters.** A search can take twenty steps. In a sub-agent they stay out of the chat, which would send them along with every later request.
+- **the work needs something else,** such as a smaller model, a prompt of its own, or tools that the main agent should not have.
+- **several tasks do not depend on each other.** The model can hand out all of them in one step, and they run at the same time.
+
+For a task of one or two calls, give the agent the tools instead.
+
+- **It knows its task and nothing else.** Every call begins a conversation of its own, so the task has to say it all. The model is told that.
+- **It takes the options of `LoopAgent.of`.** It may have sub-agents too. With `output`, the result is a value instead of text:
+
+<Snippet file="guides/loop-agent/sub-agents.ts" region="output" title="compare.ts" />
+
+- **Limits:** a task has those of the turn it is called in, and what it uses counts towards that turn. Set `maxTokens`, `maxCostUsd`, `maxDuration` and the like to give a task its own. `maxSteps` is 50 here too.
+- **When it stops early or fails,** the model reads why and what the sub-agent had said by then: `It stopped after 50 steps; this is what it had: …`. For an error of its model it only reads that there was one, because everybody in the chat can read results.
+- **Nobody can be asked inside a sub-agent.** A tool that needs an approval does not run there. The sub-agent is told so, goes on without it, and says in its answer what is left to do. To ask about the whole task, give the sub-agent a `needsApproval` of its own.
+- **When the turn is stopped,** its sub-agents stop too.
+- **Behind [`toolSearch`](tool-sources.md#many-tools-search) and [`codeTool`](tool-sources.md#code-that-calls-tools)** it works when their `tools` are a list. A function that returns it is an error: the network has to know its agents when it starts.
+- **In an agent you write yourself** it is a tool like any other: `.tools([research])`.
+
+### Show what a sub-agent does
+
+By default the page shows the call and, at the end, its result. With `children: true` the stream also has what sub-agents say and do:
+
+<Snippet file="guides/loop-agent/sub-agents.ts" region="stream" title="app/api/chat/route.ts" />
+
+`applyChatEvent` puts that into the `messages` of the tool call: `ChatMessage`s like those of the chat, so you can show them with the same component. **They are only there live.** After a reload the call has its result and no `messages`.
+
+Whoever may follow the chat then sees everything its sub-agents write, and the results of their tools.
 
 ## Long chats
 

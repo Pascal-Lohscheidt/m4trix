@@ -1,5 +1,9 @@
 import { Schema as S } from 'effect';
-import { defineEvent, type EventMeta } from '../agent-network/agent-network-event.js';
+import {
+  type AgentNetworkEventDef,
+  defineEvent,
+  type EventMeta,
+} from '../agent-network/agent-network-event.js';
 import { type Segment, SegmentedFold, type SegmentedState } from '../context/segmented-fold.js';
 import type { ModelAssistantMessage, ModelToolCall } from '../model/chat-model.js';
 import { chatMessages } from './chat-messages.js';
@@ -192,15 +196,19 @@ type ConversationFold<Name extends string> = SegmentedFold<
 const RunFailed = defineEvent(RunEndName.failed, S.Unknown);
 const RunCancelled = defineEvent(RunEndName.cancelled, S.Unknown);
 
-const defineConversation = <const Name extends 'conversation' | 'modelConversation'>(
+/** An event that says what to do, as a `UserMessage` does in a chat. */
+type Opening = AgentNetworkEventDef<string, (typeof UserMessage)['payload']>;
+
+const defineConversation = <const Name extends string>(
   name: Name,
+  opening: Opening = UserMessage,
 ): ConversationFold<Name> =>
   SegmentedFold.of<Name, typeof Entry, typeof S.String, 'kind'>(name as never, {
     data: Entry,
     summary: S.String,
     tag: 'kind',
   })
-    .open(UserMessage, ({ meta, payload }) => ({
+    .open(opening as typeof UserMessage, ({ meta, payload }) => ({
       id: idOf(meta),
       data: { kind: 'user', runId: meta.runId, contextId: meta.contextId, ...payload },
     }))
@@ -279,3 +287,10 @@ export const Conversation: ConversationFold<'conversation'> = defineConversation
 /** What `LoopAgent` reads. Another fold, so that its compactions leave `Conversation` whole. */
 export const ModelConversation: ConversationFold<'modelConversation'> =
   defineConversation('modelConversation');
+
+/**
+ * What the sub-agent `agent` reads: the event `task` begins it, not a message of a user. A network
+ * takes no two different folds of one name, so it has the name of the agent in it.
+ */
+export const taskConversation = (agent: string, task: Opening): ConversationFold<string> =>
+  defineConversation(['modelConversation', ...agent.split('-')].join('$'), task);

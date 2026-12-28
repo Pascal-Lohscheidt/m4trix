@@ -6,7 +6,7 @@ import type { BoundTool, ToolSchema } from '../tool.js';
 import { describeCause } from '../tool-errors.js';
 import { cannotAsk, innerCallsOf, type RunInnerTool } from '../tool-sources/inner-tools.js';
 import type { LoopAgentContext, LoopConfig, LoopToolCall, LoopToolResult } from './options.js';
-import { changedResult, refused, resultOf } from './tool-results.js';
+import { changedResult, nobodyToAsk, refused, resultOf } from './tool-results.js';
 
 /** A call of a tool, by the model or by code that the model wrote. */
 export type ToolRun = {
@@ -53,6 +53,7 @@ export async function planRun(
   if (!isValid(tool.schema, input)) return plan;
   const reason = decision.approval;
   if (reason === undefined && !(await tool.needsApproval(input, { toolCallId }))) return plan;
+  if (config.isSubAgent) return { kind: 'reply', toolName, result: nobodyToAsk(toolName) };
   const approval = { toolCallId, toolName, input, ...(reason === undefined ? {} : { reason }) };
   return { kind: 'ask', approval };
 }

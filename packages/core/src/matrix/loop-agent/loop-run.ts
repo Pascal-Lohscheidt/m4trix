@@ -1,5 +1,5 @@
-import type { SegmentedFoldCompact } from '../context/fold-compaction.js';
 import type { ConversationEntry, ConversationState } from '../chat/conversation.js';
+import type { SegmentedFoldCompact } from '../context/fold-compaction.js';
 import type { Principal } from '../principal.js';
 import type { AgentToolCollection } from '../tool.js';
 import type { RunTraceScope } from '../tracing/network-tracer.js';
@@ -14,10 +14,9 @@ export type LoopRun = {
     readonly meta: Trigger & { readonly contextId: string };
   };
   readonly emit: (event: { readonly name: string; readonly payload: unknown }) => void;
-  readonly folds: {
-    readonly modelConversation: (() => Promise<ConversationState>) & {
-      readonly compact: SegmentedFoldCompact<ConversationEntry, string>;
-    };
+  /** Reads the conversation, with what the run has added to it. */
+  readonly conversation: (() => Promise<ConversationState>) & {
+    readonly compact: SegmentedFoldCompact<ConversationEntry, string>;
   };
   readonly tools: Pick<AgentToolCollection, 'with'>;
   readonly layers: unknown;

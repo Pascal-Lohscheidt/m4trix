@@ -5,10 +5,12 @@ import {
   call,
   conversationOf,
   historyOf,
+  inChild,
   inRun,
-  says,
   type StoredChatEvent,
+  says,
   type Unbound,
+  withoutSubAgents,
 } from './chat-history.spec-helper.js';
 import type { ChatMessage, ChatToolPart } from './chat-message.js';
 import { chatMessages } from './chat-messages.js';
@@ -457,6 +459,121 @@ describe('applyChatEvent', () => {
     const messages = follow(events);
 
     for (const old of events.slice(1, 3)) expect(applyChatEvent(messages, old)).toBe(messages);
+  });
+
+  describe('with the events of runs that tool calls began', () => {
+    const calls = inRun('r1', user('Hi'), step('m1', says('', call('a'), call('b'))));
+    const partOf = (messages: ReadonlyArray<ChatMessage>, id: string) => callsIn(messages)[id];
+    const task = { name: 'chat.task.research', payload: { text: 'Dig' } };
+
+    test('shows what a sub-agent says and does in the call it works for', () => {
+      const events = historyOf(
+        calls,
+        inChild('c1', 'r1/a', task, delta('s1', 'Loo')),
+        inChild('c2', 'r1/b', task, step('s2', says('Looking.', call('x')))),
+        inChild('c1', 'r1/a', delta('s1', 'king')),
+        inChild('c2', 'r1/b', finished('x', 1), answer('s3', 'Found.')),
+        inRun('r1', finished('b', 'Found.')),
+      );
+      const messages = follow(events);
+
+      expect(partOf(messages, 'a')).toMatchObject({
+        state: 'running',
+        messages: [
+          {
+            role: 'assistant',
+            status: 'running',
+            runId: 'c1',
+            contextId: 'a/c1',
+            parts: [{ type: 'text', text: 'Looking', streaming: true }],
+          },
+        ],
+      });
+      expect(partOf(messages, 'b')).toMatchObject({
+        state: 'done',
+        output: 'Found.',
+        messages: [
+          {
+            status: 'done',
+            parts: [
+              { type: 'text', text: 'Looking.' },
+              { type: 'tool-call', toolCallId: 'x', state: 'done' },
+              { type: 'text', text: 'Found.' },
+            ],
+          },
+        ],
+      });
+      // That is live only. Without it, a page that is loaded shows the same.
+      const own = events.filter(({ meta }) => meta.contextId === 'chat');
+      expect(withoutSubAgents(messages)).toEqual(chatMessages(conversationOf(own)));
+      expect(chatMessages(conversationOf(own))).toEqual(follow(own));
+    });
+
+    test('shows a sub-agent of a sub-agent in the call of that one', () => {
+      const messages = follow(
+        historyOf(
+          calls,
+          inChild('c1', 'r1/a', task, step('s1', says('', call('x')))),
+          inChild('d1', 'c1/x', task, answer('g1', 'Deep.')),
+        ),
+      );
+      const [reply] = partOf(messages, 'a')?.messages ?? [];
+
+      expect(callsIn(reply ? [reply] : []).x?.messages).toMatchObject([
+        { status: 'done', parts: [{ text: 'Deep.' }] },
+      ]);
+    });
+
+    test('goes on from a page that was loaded in the middle', () => {
+      const loaded = chatMessages(conversationOf(historyOf(calls)));
+      const messages = follow(
+        historyOf(inChild('c1', 'r1/a', finished('x', 1), answer('s2', 'Found.'))),
+        loaded,
+      );
+
+      expect(partOf(messages, 'a')?.messages).toMatchObject([{ parts: [{ text: 'Found.' }] }]);
+    });
+
+    test('shows nothing twice when a stream that goes on sends a sub-agent from its beginning', () => {
+      const stored = historyOf(
+        inChild('c1', 'r1/a', task, step('s1', says('Looking.', call('x'))), finished('x', 1)),
+      );
+      const before = follow([...historyOf(calls), ...stored]);
+
+      expect(stored.reduce<ReadonlyArray<ChatMessage>>(applyChatEvent, before)).toBe(before);
+      // Half a message is replaced by the whole one.
+      const streaming = follow([...historyOf(calls), ...inChild('c1', 'r1/a', delta('s1', 'Loo'))]);
+      expect(partOf(follow(stored, streaming), 'a')?.messages).toMatchObject([
+        { parts: [{ text: 'Looking.' }, { toolCallId: 'x', state: 'done' }] },
+      ]);
+    });
+
+    test('says that a sub-agent failed, and not that the turn did', () => {
+      const messages = follow(
+        historyOf(calls, inChild('c1', 'r1/a', task, step('s1', says('Hm.')), failed)),
+      );
+
+      expect(messages[1]).toMatchObject({ status: 'running' });
+      expect(partOf(messages, 'a')?.messages).toMatchObject([{ status: 'failed' }]);
+    });
+
+    test('changes nothing for any other run', () => {
+      const messages = follow(historyOf(calls));
+      const other = (contextId: string | undefined, parentRunId?: string) => ({
+        ...answer('o1', 'Not here.'),
+        meta: { runId: 'o1', contextId, parentRunId },
+      });
+
+      // One that code began has no call to be shown in.
+      for (const contextId of ['elsewhere', 'a_1/c1', 'nobody/c1', undefined]) {
+        expect(applyChatEvent(messages, other(contextId, 'r1'))).toBe(messages);
+      }
+      expect(applyChatEvent(messages, inChild('c1', 'r1/a', task)[0] as StoredChatEvent)).toBe(
+        messages,
+      );
+      // In the same conversation, what it says is a part of the chat.
+      expect(applyChatEvent(messages, other('chat', 'r1'))[1]).toMatchObject({ status: 'done' });
+    });
   });
 
   test('takes a user message without an id', () => {

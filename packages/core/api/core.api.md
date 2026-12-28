@@ -563,6 +563,7 @@ export type ChatEventLike = {
         readonly eventId?: string;
         readonly runId?: string;
         readonly contextId?: string;
+        readonly parentRunId?: string;
     };
 };
 
@@ -613,6 +614,7 @@ export type ChatToolPart = {
     readonly output?: unknown;
     readonly approved?: boolean;
     readonly reason?: string;
+    readonly messages?: ReadonlyArray<ChatMessage>;
 };
 
 // @public (undocumented)
@@ -2732,6 +2734,24 @@ export type StreamFactory = {
     (req: ExposeRequest): Promise<ExposedStream>;
     <T>(req: ExposeRequest, consumer: (stream: ExposedStream) => Promise<T>): Promise<T>;
 };
+
+// @public
+export type SubAgentOptions<TLayer extends AnyLayer$1 = never, TTools extends LoopAgentTools = [], TOutput extends S.Constraint = never> = LoopAgentOptions<TLayer, TTools, TOutput> & {
+    readonly description: string;
+    readonly needsApproval?: (input: {
+        readonly task: string;
+    }, ctx: ToolApprovalContext<LayersFromDeps<LoopAgentDeps<TLayer, TTools>>>) => boolean | Promise<boolean>;
+} & RunTimeoutOptions & RunLimitOptions;
+
+// @public
+export type SubAgentTool<TDeps extends AnyLayer$1 = never, TOutput = string> = ToolDefinition<{
+    readonly task: string;
+}, TOutput, TDeps, AgentNetworkEventDef<string, (typeof UserMessage)['payload']>>;
+
+// @public
+export function subAgentTool<TLayer extends AnyLayer$1 = never, const TTools extends LoopAgentTools = [], TOutput extends S.Constraint = never>(name: string, options: SubAgentOptions<TLayer, TTools, TOutput>): SubAgentTool<LoopAgentDeps<NoInfer<TLayer>, TTools>, [
+TOutput
+] extends [never] ? string : S.Schema.Type<TOutput>>;
 
 // @public
 export type SummaryOf<State extends AnySegmentedState> = Exclude<State['summary'], undefined>;

@@ -7,6 +7,7 @@ import {
   conversationOf,
   type StoredChatEvent,
   type Unbound,
+  withoutSubAgents,
 } from '../chat/chat-history.spec-helper.js';
 import type { ChatMessage, ChatToolPart } from '../chat/chat-message.js';
 import { chatMessages } from '../chat/chat-messages.js';
@@ -17,8 +18,8 @@ import {
   toolCallsOf,
 } from '../chat/conversation.js';
 import { AssistantStep } from '../chat/events.js';
-import type { ModelAssistantMessage } from '../model/chat-model.js';
 import type { DependencyLayerDef, LayerInstancesFromDeps } from '../dependency-layer.js';
+import type { ModelAssistantMessage } from '../model/chat-model.js';
 
 type AnyLayer = DependencyLayerDef<string, unknown, S.Constraint>;
 
@@ -27,6 +28,8 @@ export type ChatRun = {
   readonly outcome: RunOutcome;
   /** All events of the run, the deltas too, in order. */
   readonly events: ReadonlyArray<StoredChatEvent>;
+  /** Those of the runs begun in it. */
+  readonly inChildren: ReadonlyArray<StoredChatEvent>;
   /** The payloads of the events of this definition. */
   of<P>(event: { readonly name: string; readonly make: (payload: never) => { payload: P } }): P[];
 };
@@ -43,10 +46,12 @@ export async function openChat<TDeps extends AnyLayer = never>(
   layers?: LayerInstancesFromDeps<TDeps>,
 ) {
   const app = await network.start({ layers } as never);
-  const events: StoredChatEvent[] = [];
+  /** By chat, with those of the runs begun in it. */
+  const followed = new Map<string, StoredChatEvent[]>();
   let runs = 0;
 
-  const eventsOf = (contextId: string) => events.filter(({ meta }) => meta.contextId === contextId);
+  const eventsOf = (contextId: string) =>
+    (followed.get(contextId) ?? []).filter(({ meta }) => meta.contextId === contextId);
   /** The calls of the model in the order it made them. */
   const madeCalls = (contextId: string): StoredToolCall[] =>
     eventsOf(contextId).flatMap(({ name, payload }) =>
@@ -61,15 +66,19 @@ export async function openChat<TDeps extends AnyLayer = never>(
     const principal = principalId === undefined ? undefined : { id: principalId };
     const started = app.start(event, { runId, contextId, principal });
     const ended = started.then(async (run): Promise<ChatRun> => {
-      const own: StoredChatEvent[] = [];
-      for await (const received of run.events()) {
-        own.push(received);
-        events.push(received);
+      const all: StoredChatEvent[] = [];
+      const inChat = followed.get(contextId) ?? [];
+      followed.set(contextId, inChat);
+      for await (const received of run.events({ children: true })) {
+        all.push(received);
+        inChat.push(received);
       }
+      const own = all.filter(({ meta }) => meta.runId === runId);
       return {
         runId,
         outcome: await run.outcome(),
         events: own,
+        inChildren: all.filter(({ meta }) => meta.runId !== runId),
         of: ({ name }) => own.filter((e) => e.name === name).map(({ payload }) => payload) as never,
       };
     });
@@ -79,11 +88,18 @@ export async function openChat<TDeps extends AnyLayer = never>(
   return {
     start,
     send: (event: Unbound, options?: SendOptions) => start(event, options).ended,
-    /** What a page shows: followed live, and the same when it is loaded again. */
+    /**
+     * What a page shows: followed live, and the same when it is loaded again, but for what
+     * sub-agents say.
+     */
     messages(contextId = 'chat'): ReadonlyArray<ChatMessage> {
-      const followed = eventsOf(contextId).reduce<ReadonlyArray<ChatMessage>>(applyChatEvent, []);
-      expect(chatMessages(conversationOf(eventsOf(contextId)))).toEqual(followed);
-      return followed;
+      const live = (followed.get(contextId) ?? []).reduce<ReadonlyArray<ChatMessage>>(
+        applyChatEvent,
+        [],
+      );
+      const loaded = chatMessages(conversationOf(eventsOf(contextId)));
+      expect(loaded).toEqual(withoutSubAgents(live));
+      return live;
     },
     /** The tool calls the page shows, by the id that the model gave them. */
     calls(contextId = 'chat'): Record<string, ChatToolPart> {

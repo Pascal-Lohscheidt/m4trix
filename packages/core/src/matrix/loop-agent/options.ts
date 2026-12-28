@@ -9,7 +9,7 @@ import type { Principal } from '../principal.js';
 import type { AnyToolDefinition, ToolDeps, ToolSchema } from '../tool.js';
 import type { ToolSource } from '../tool-source.js';
 
-type AnyLayer = DependencyLayerDef<string, unknown, S.Constraint>;
+export type AnyLayer = DependencyLayerDef<string, unknown, S.Constraint>;
 type MaybePromise<T> = T | Promise<T>;
 
 /** What the functions among the options of a `LoopAgent` get: who asks, and in which chat. */
@@ -180,7 +180,7 @@ export type LoopAgentOptions<
   /**
    * Events that tools of a source or of a function emit. An agent declares what it may emit, and
    * what those tools do is not known before they are asked for. Those of the tools in `tools` are
-   * declared anyway.
+   * declared anyway, and so are those of a list that `toolSearch` or `codeTool` got.
    */
   readonly emits?: ReadonlyArray<AgentNetworkEventDef<string, S.Constraint>>;
 };
@@ -195,6 +195,8 @@ export type LoopConfig = Settings<never, S.Constraint> & {
   readonly sources:
     | LoopAgentTools
     | ((ctx: LoopAgentContext<never>) => MaybePromise<LoopAgentTools>);
+  /** It works on a task of another agent, so there is nobody who could approve a call. */
+  readonly isSubAgent: boolean;
   /** The tool the model answers with, when `output` is set. */
   readonly answerTool: AnyToolDefinition | undefined;
 };

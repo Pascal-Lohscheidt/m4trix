@@ -22,6 +22,13 @@ export const invalidJson = (): LoopToolResult => failure(INVALID_JSON);
 export const refused = (reason: string): LoopToolResult =>
   failure(`This call was not run: ${reason}`);
 
+/** For a sub-agent: nobody sees its question, so waiting for an answer would take for ever. */
+export const nobodyToAsk = (toolName: string): LoopToolResult =>
+  failure(
+    `Tool "${toolName}" did not run: a person has to approve it, and nobody can be asked here. ` +
+      'Go on without it, and say in your answer what is left to do.',
+  );
+
 export const cutOff = (): LoopToolResult =>
   refused(
     'your answer reached the limit of output tokens, so its input may not be complete. Call the ' +

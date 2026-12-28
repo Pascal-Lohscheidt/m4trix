@@ -1,4 +1,4 @@
-import { ApprovalRequested, UserMessage } from '../chat/events.js';
+import { ApprovalDecided, ApprovalRequested } from '../chat/events.js';
 import type { AgentToolCollection, AnyToolDefinition } from '../tool.js';
 import { contextOf, type LoopRun } from './loop-run.js';
 import { type Asked, askedIn, takeModelStep, toolsFor } from './model-step.js';
@@ -18,11 +18,11 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
   let asked: Asked | undefined;
   const ran = new Set<string>();
   const { name, meta: trigger } = run.triggerEvent;
-  /** A decision may leave nothing to do from the start; a message never does. */
-  let isExpected = name === UserMessage.name;
+  /** A decision may leave nothing to do from the start; a message or a task never does. */
+  let isExpected = name !== ApprovalDecided.name;
 
   while (true) {
-    const turn = turnOf(await run.folds.modelConversation(), trigger);
+    const turn = turnOf(await run.conversation(), trigger);
     if (!turn && isExpected) throw new Error(lostTurn(config.name));
     isExpected = true;
     const next = nextStep(turn, config.maxSteps);

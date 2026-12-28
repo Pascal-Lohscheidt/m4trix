@@ -220,7 +220,7 @@ async function storeAnswer(config: LoopConfig, run: LoopRun, answer: Answer): Pr
 const partsOf = ({ content }: ModelAssistantMessage) =>
   typeof content === 'string' ? [{ type: 'text' as const, text: content }] : content;
 
-const textOf = (message: ModelAssistantMessage): string =>
+export const textOf = (message: ModelAssistantMessage): string =>
   partsOf(message)
     .map((part) => (part.type === 'text' ? part.text : ''))
     .join('');

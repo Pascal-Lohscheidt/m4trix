@@ -1,7 +1,8 @@
 /**
  * Whole chats of a loop agent, with everything that can happen in one: tools that fail, calls that
  * are wrong, call ids that start anew in every answer, approvals in any order, a model that breaks
- * off, runs that are cancelled, and far more text than fits. Deterministic apart from when a cancel
+ * off, runs that are cancelled, sub-agents of which all of this is true too, and far more text than
+ * fits. Deterministic apart from when a cancel
  * arrives: fixed seeds of a fixed generator.
  */
 import { Schema as S } from 'effect';
@@ -19,7 +20,9 @@ import type { ChatModel, ModelFinishReason, ModelRequest } from '../model/chat-m
 import { Tool } from '../tool.js';
 import { LoopAgent } from './loop-agent.js';
 import { type ChatRun, chats } from './open-chat.spec-helper.js';
+import type { LoopAgentTools } from './options.js';
 import { strictModel } from './strict-model.spec-helper.js';
+import { subAgentTool } from './sub-agent-tool.js';
 
 const open = chats(afterEach);
 
@@ -34,6 +37,8 @@ type Options = {
    */
   readonly isRough?: boolean;
   readonly thoughts?: 'checks' | 'needs';
+  /** Whether the model has two sub-agents, and one of them the other. */
+  readonly hasSubAgents?: boolean;
 };
 
 type Asked = {
@@ -50,16 +55,19 @@ const PICTURE = { data: 'iVBORw0=', mediaType: 'image/png' };
 /** A chat of 25 things a user does, one after the other. */
 async function randomChat(options: Options) {
   const { seed, contextTokens, hasSummaries, isRough = false, thoughts } = options;
+  const { hasSubAgents = false } = options;
   const random = generator(seed);
   const pick = <T>(items: ReadonlyArray<T>): T => items[Math.floor(random() * items.length)] as T;
   const asked: Asked[] = [];
   /** The runs, with those that were at work at the same time in one array. */
   const rounds: Array<Array<ChatRun & { readonly isForbidden: boolean }>> = [];
-  /** What the user writes once the model was asked that many times. */
-  let interruption: { after: number; readonly send: () => void } | undefined;
+  /** What the user does once the model, or that of a sub-agent, was asked that many times. */
+  let interruption: { after: number; readonly act: () => void } | undefined;
   let calls = 0;
   /** The numbers of the calls that ran. Those of an answer that is not whole are below zero. */
   const ran = { read: [] as number[], ask: [] as number[] };
+  /** What sub-agents did, by how it ended for the one who gave them the task. */
+  const tasks = { done: 0, failed: 0, cutOff: 0, refused: 0, asked: [] as Asked[] };
   const allowed: number[] = [];
 
   const pageFor = (nr: number, length = 0) => ({
@@ -87,6 +95,57 @@ async function randomChat(options: Options) {
       throw new Error('out of order');
     });
 
+  const summaryModel: ChatModel = {
+    id: 'small',
+    stream: (request) =>
+      strictModel([hasSummaries || random() < 0.7 ? 'Short.' : '']).stream(request),
+  };
+  /** Works on the call with the number in its task, a few steps long. */
+  const worker = (name: string, others: LoopAgentTools) => {
+    const generators = new Map<unknown, () => number>();
+    const model: ChatModel = {
+      id: name,
+      async *stream(request, callOptions) {
+        const one: Asked = { request };
+        tasks.asked.push(one);
+        if (interruption && interruption.after-- === 0) interruption.act();
+        const task = request.messages.find(({ role }) => role === 'user')?.content;
+        // By the task: several work at the same time, in an order that nobody knows.
+        const own = generators.get(task) ?? generator(seed + JSON.stringify(task).length * 7);
+        generators.set(task, own);
+        const strict = strictModel([workOn(numberOf(task), own, name)], thoughts);
+        yield* strict.stream(request, callOptions);
+        if (strict.refused.length > 0) one.refused = strict.refused[0];
+      },
+    };
+    return subAgentTool(name, {
+      description: 'Works on a task',
+      model,
+      tools: [read, fail, ask, ...others],
+      maxSteps: 4,
+      contextTokens,
+      summaryModel,
+      retry: { attempts: 1 },
+    });
+  };
+  const inner = worker('inner', []);
+  const outer = worker('outer', [inner]);
+  const workOn = (nr: number, own: () => number, name: string): ScriptedTurn => {
+    const text = `This is for call ${nr}: ${'z'.repeat(Math.floor(own() * 900))}`;
+    if (own() < 0.08) return { text, error: new Error('model is down') };
+    if (own() < 0.08) return { text, finishReason: 'length' };
+    if (own() < 0.35) return { reasoning: 'Hm.', text };
+    calls += 1;
+    const made = [
+      { toolName: 'read', input: { nr: calls, length: Math.floor(own() * 3_000) } },
+      { toolName: 'fail', input: {} },
+      { toolName: 'ask', input: { nr: calls } },
+      ...(name === 'outer' ? [{ toolName: 'inner', input: { task: `Call ${calls}` } }] : []),
+    ];
+    const call = made[Math.floor(own() * made.length)] as (typeof made)[number];
+    return { text, toolCalls: [{ toolCallId: `functions.${call.toolName}:0`, ...call }] };
+  };
+
   const answer = (isDeclined: boolean): Exclude<ScriptedTurn, string> => {
     if (random() < 0.05) return { text: 'Well', error: new Error('model is down') };
     const broken: ModelFinishReason | undefined = random() < 0.08 ? 'length' : undefined;
@@ -103,6 +162,12 @@ async function randomChat(options: Options) {
         { toolName: 'fail', input: {} },
         { toolName: 'functions.read', input: { nr, length: 1 } },
         { toolName: 'ask', input: { nr } },
+        ...(hasSubAgents
+          ? ['inner', 'outer', 'outer'].map((toolName) => ({
+              toolName,
+              input: { task: `Call ${nr}` },
+            }))
+          : []),
       ]);
       return { toolCallId: `functions.${call.toolName}:${index}`, ...call };
     });
@@ -118,7 +183,7 @@ async function randomChat(options: Options) {
     async *stream(request, callOptions) {
       const one: Asked = { request };
       asked.push(one);
-      if (interruption && interruption.after-- === 0) interruption.send();
+      if (interruption && interruption.after-- === 0) interruption.act();
       const messages = JSON.stringify(request.messages);
       if (messages.split('"type":"file"').length - 1 > MOST_PICTURES) {
         one.refused = 'too many pictures';
@@ -142,15 +207,11 @@ async function randomChat(options: Options) {
   };
   const support = LoopAgent.of('support', {
     model,
-    tools: [read, fail, ask],
+    tools: [read, fail, ask, ...(hasSubAgents ? [inner, outer] : [])],
     system: 'Be kind.',
     maxSteps: 6,
     contextTokens,
-    summaryModel: {
-      id: 'small',
-      stream: (request) =>
-        strictModel([hasSummaries || random() < 0.7 ? 'Short.' : '']).stream(request),
-    },
+    summaryModel,
     retry: { attempts: 1 },
   });
   const chat = await open(LoopAgent.network(support));
@@ -185,15 +246,19 @@ async function randomChat(options: Options) {
     const round = [start(isDecision ? decides() : says())];
     if (isRough && random() < 0.2) {
       const event = says();
-      interruption = { after: pick([0, 0, 1, 2]), send: () => round.push(start(event)) };
+      interruption = { after: pick([0, 0, 1, 2]), act: () => round.push(start(event)) };
+    }
+    if (hasSubAgents && random() < 0.3) {
+      interruption = { after: pick([1, 2, 3, 4]), act: () => void round[0]?.cancel() };
     }
     if (random() < 0.1) await round[0]?.cancel();
     await round[0]?.ended;
     interruption = undefined;
     rounds.push(await Promise.all(round.map(({ ended }) => ended)));
   }
-  // The same live and loaded again: `messages` checks that.
-  chat.messages();
+  // The same live and loaded again: `messages` checks that. Nothing goes on any more, also not in
+  // a sub-agent.
+  expect(JSON.stringify(chat.messages())).not.toMatch(/:"running"|"streaming"/);
   // Whoever waits for a run gets an answer, or is asked.
   for (const run of rounds.flat()) {
     if (run.outcome.status !== 'completed') continue;
@@ -209,8 +274,27 @@ async function randomChat(options: Options) {
   for (const { nr, output, isError } of asked.flatMap(({ request }) => resultsIn(request))) {
     if (!isError) expect(JSON.stringify(output)).toContain(`This is for call ${nr}:`);
   }
-  return { asked, rounds };
+  // Nobody can be asked inside a sub-agent, so that number is in none of the lists.
+  for (const { toolName, output, isError } of tasks.asked.flatMap(({ request }) =>
+    resultsIn(request),
+  )) {
+    if (toolName !== 'ask') continue;
+    expect(isError).toBe(true);
+    expect(JSON.stringify(output)).toContain('nobody can be asked');
+    tasks.refused += 1;
+  }
+  for (const part of chat.messages().flatMap(({ parts }) => [...parts])) {
+    if (part.type !== 'tool-call' || !part.messages) continue;
+    if (part.state === 'done') tasks.done += 1;
+    if (part.state === 'failed') tasks.failed += 1;
+    if (part.state === 'interrupted') tasks.cutOff += 1;
+  }
+  return { asked, rounds, tasks };
 }
+
+/** The number of the call that a task is about. */
+const numberOf = (task: unknown): number =>
+  Number(/^"Call (-?\d+)/.exec(JSON.stringify(task))?.[1]);
 
 const sizeOf = ({ system, tools, messages }: ModelRequest): number =>
   approxTokenCount([system, tools, messages]);
@@ -222,7 +306,8 @@ function resultsIn({ messages }: ModelRequest) {
     if (typeof content === 'string') return [];
     return content.flatMap((part) => {
       if (part.type === 'tool-call') {
-        numbers.set(part.toolCallId, (part.input as { nr?: number } | undefined)?.nr);
+        const { nr, task } = (part.input ?? {}) as { nr?: number; task?: string };
+        numbers.set(part.toolCallId, task === undefined ? nr : numberOf(task));
       }
       return part.type === 'tool-result' ? [{ ...part, nr: numbers.get(part.toolCallId) }] : [];
     });
@@ -339,6 +424,30 @@ describe('any chat of a loop agent', () => {
           isForbidden = forbidden.lastIndexOf(true) > declined.lastIndexOf(true);
         }
       }
+    }
+    for (const times of Object.values(count)) expect(times).toBeGreaterThan(20);
+  }, 60_000);
+
+  test('goes on with sub-agents at work, whatever becomes of them', async () => {
+    const count = { done: 0, failed: 0, cutOff: 0, refused: 0 };
+    for (let seed = 1; seed <= 40; seed++) {
+      const { asked, rounds, tasks } = await randomChat({
+        seed,
+        contextTokens: 2_000,
+        hasSummaries: true,
+        hasSubAgents: true,
+        thoughts: seed % 2 === 0 ? 'checks' : 'needs',
+      });
+      expectOnlyFailures(rounds, 'model is down');
+      for (const { request, refused } of [...asked, ...tasks.asked]) {
+        expect(sizeOf(request)).toBeLessThan(2_050);
+        // As without sub-agents: a cut in the middle of a turn may cost a thought.
+        if (refused !== undefined) expect(refused).toMatch(/bound to a different conversation$/);
+      }
+      count.done += tasks.done;
+      count.failed += tasks.failed;
+      count.cutOff += tasks.cutOff;
+      count.refused += tasks.refused;
     }
     for (const times of Object.values(count)) expect(times).toBeGreaterThan(20);
   }, 60_000);

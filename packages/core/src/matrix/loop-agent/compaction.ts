@@ -39,7 +39,7 @@ export async function fitToBudget(
   let smaller: Turn | undefined;
   let hasNewSummary = false;
   try {
-    const compacted = await run.folds.modelConversation.compact(async (stored) => {
+    const compacted = await run.conversation.compact(async (stored) => {
       // It is called again when another run was faster.
       hasNewSummary = false;
       const now = turnOf(stored, trigger);
@@ -51,11 +51,11 @@ export async function fitToBudget(
       const segments = stored.segments.flatMap(({ id }) => kept.get(id) ?? []);
       return { segments, ...(summary === undefined ? {} : { summary }) };
     });
-    if (hasNewSummary) run.emit(ConversationSummarized.make({}));
     smaller = turnOf(compacted, trigger);
   } catch {
     run.signal.throwIfAborted();
   }
+  if (smaller && hasNewSummary) run.emit(ConversationSummarized.make({}));
   const conversation = smaller?.conversation ?? {
     summary: withNote(turn.conversation.summary),
     segments: shrunk.segments,

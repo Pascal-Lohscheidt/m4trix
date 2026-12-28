@@ -19,6 +19,7 @@ export type ChatEventLike = {
     readonly eventId?: string;
     readonly runId?: string;
     readonly contextId?: string;
+    readonly parentRunId?: string;
   };
 };
 
@@ -43,14 +44,64 @@ type Answer = {
  * into the conversation, such as half an answer, and leaves its turn `failed` or `cancelled` if it
  * did not get to the end. Importing it brings none of the runtime into your bundle.
  *
- * A stream with `children: true` carries several conversations: that of the run, and one for each
- * run begun in it. Keep the messages of each apart, by `event.meta.runId`.
+ * A stream with `children: true` also has the events of the runs begun in the run. Those of
+ * sub-agents go into the `messages` of their call (see `ChatToolPart`), which is live only: loading
+ * the page again shows the same without them. Those of other conversations change nothing.
  *
  * ```ts
  * for await (const event of events) setMessages((all) => applyChatEvent(all, event));
  * ```
  */
 export function applyChatEvent(messages: Messages, event: ChatEventLike): Messages {
+  return isOfAnotherChat(messages, event.meta)
+    ? inSubAgent(messages, event)
+    : applied(messages, event);
+}
+
+/**
+ * Whether a run speaks that was begun in another one and has a conversation of its own. Where
+ * nobody has spoken yet, whoever does begins the chat.
+ */
+function isOfAnotherChat(messages: Messages, meta: Meta): boolean {
+  if (meta?.parentRunId === undefined) return false;
+  const own = messages.map(({ contextId }) => contextId).filter((id) => id !== undefined);
+  return own.length > 0 && own[own.length - 1] !== meta.contextId;
+}
+
+/**
+ * `messages` with an event of a sub-agent in the call it works for, which may be a call of another
+ * sub-agent; as they were when there is no such call.
+ */
+function inSubAgent(messages: Messages, event: ChatEventLike): Messages {
+  const { contextId = '', parentRunId } = event.meta as NonNullable<Meta>;
+  // `subAgentTool` names a conversation after its call, with something of its own at the end.
+  const toolCallId = contextId.slice(0, contextId.lastIndexOf('/'));
+  for (let at = messages.length - 1; at >= 0; at--) {
+    const message = messages[at] as ChatMessage;
+    if (message.role === 'user') continue;
+    // Calls of two runs may have the same id.
+    const mayBeCaller = message.runId === undefined || message.runId === parentRunId;
+    for (let index = message.parts.length - 1; index >= 0; index--) {
+      const part = message.parts[index] as Part;
+      if (part.type !== 'tool-call') continue;
+      const before = part.messages ?? [];
+      const isCaller = mayBeCaller && part.toolCallId === toolCallId;
+      const after = isCaller ? applied(before, event) : inSubAgent(before, event);
+      if (after === before) {
+        if (isCaller) return messages;
+        continue;
+      }
+      const parts = [...message.parts];
+      parts[index] = { ...part, messages: after };
+      const next = [...messages];
+      next[at] = { ...message, parts };
+      return next;
+    }
+  }
+  return messages;
+}
+
+function applied(messages: Messages, event: ChatEventLike): Messages {
   const payload = event.payload as never;
   switch (event.name) {
     case ChatEventName.userMessage:

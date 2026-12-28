@@ -350,6 +350,11 @@ export type {
   LoopToolDecision,
   LoopToolResult,
 } from './loop-agent/options.js';
+export {
+  type SubAgentOptions,
+  type SubAgentTool,
+  subAgentTool,
+} from './loop-agent/sub-agent-tool.js';
 export { LoopAgentOutputError, outputOf } from './loop-agent/typed-answer.js';
 export type {
   NetworkMetric,

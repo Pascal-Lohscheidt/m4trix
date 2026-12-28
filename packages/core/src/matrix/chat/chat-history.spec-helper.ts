@@ -1,5 +1,6 @@
 import type { EventMeta } from '../agent-network/agent-network-event.js';
 import type { ModelAssistantMessage, ModelToolCall } from '../model/chat-model.js';
+import type { ChatMessage } from './chat-message.js';
 import { Conversation, type ConversationState } from './conversation.js';
 
 /** An event before it has a place in a history. */
@@ -10,6 +11,13 @@ export type StoredChatEvent = Unbound & { readonly meta: EventMeta };
 export const inRun = (runId: string, ...events: Unbound[]): StoredChatEvent[] =>
   events.map((event) => ({ ...event, meta: { runId, contextId: 'chat' } }));
 
+/** The events of a run begun by a call, `run/call`: it has a conversation of its own. */
+export const inChild = (runId: string, call: string, ...events: Unbound[]): StoredChatEvent[] => {
+  const [parentRunId, toolCallId] = call.split('/');
+  const meta = { runId, contextId: `${toolCallId}/${runId}`, parentRunId };
+  return events.map((event) => ({ ...event, meta }));
+};
+
 /** Runs one after the other, their events with the ids `e1`, `e2`, … */
 export const historyOf = (...runs: StoredChatEvent[][]): StoredChatEvent[] =>
   runs
@@ -19,6 +27,23 @@ export const historyOf = (...runs: StoredChatEvent[][]): StoredChatEvent[] =>
 /** The conversation these events make. */
 export const conversationOf = (events: ReadonlyArray<StoredChatEvent>): ConversationState =>
   Conversation.applyAll(Conversation.initialState(), events);
+
+/** What a page shows without what is live only: the messages of sub-agents. */
+export const withoutSubAgents = (
+  messages: ReadonlyArray<ChatMessage>,
+): ReadonlyArray<ChatMessage> =>
+  messages.map((message) =>
+    message.role === 'user'
+      ? message
+      : {
+          ...message,
+          parts: message.parts.map((part) => {
+            if (part.type !== 'tool-call') return part;
+            const { messages: _, ...stored } = part;
+            return stored;
+          }),
+        },
+  );
 
 export const call = (toolCallId: string, input: unknown = {}): ModelToolCall => ({
   type: 'tool-call',
