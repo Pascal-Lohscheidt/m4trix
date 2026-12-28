@@ -1,16 +1,15 @@
-import { applyChatEvent, type ChatEventLike } from './apply-chat-event.js';
+import type { ChatEventLike } from './apply-chat-event.js';
 import type { ChatMessage } from './chat-message.js';
 import type { ConversationEntry, ConversationState } from './conversation.js';
 import { ChatEventName, RunEndName } from './event-names.js';
+import { foldChatEvents } from './fold-chat-events.js';
 
 /**
  * The conversation as a page shows it: one entry per user message, one for what the agent said and
  * did after it. JSON, so your server can send it. In the browser, `applyChatEvent` goes on from it.
  */
 export function chatMessages({ segments }: ConversationState): ReadonlyArray<ChatMessage> {
-  return segments
-    .flatMap(({ id, data }) => eventsOf(id, data))
-    .reduce<ReadonlyArray<ChatMessage>>(applyChatEvent, []);
+  return foldChatEvents(segments.flatMap(({ id, data }) => eventsOf(id, data)));
 }
 
 /** The events an entry was folded from: so there is one place that says how a chat looks. */

@@ -1,0 +1,80 @@
+import { applyChatEvent, type ChatEventLike } from './apply-chat-event.js';
+import type { ChatMessage } from './chat-message.js';
+import { ChatEventName } from './event-names.js';
+
+/** Of so many messages at the end, the older half (or a little less) is set aside. */
+const LONG = 32;
+
+/** The ids an event may name in its payload, whichever event it is. */
+type Named = {
+  readonly messageId?: string;
+  readonly toolCallId?: string;
+  readonly calls?: ReadonlyArray<{ readonly toolCallId: string }>;
+};
+
+/**
+ * The messages after all `events`: what `applyChatEvent` makes of them one after the other, in a
+ * time that grows with their number, not with its square. For a whole chat on the server; in a page
+ * `applyChatEvent` is all it takes.
+ *
+ * An event is about the end of a chat, almost always. So it is applied to the last few messages
+ * only, unless it names something that is among the others.
+ */
+export function foldChatEvents(events: ReadonlyArray<ChatEventLike>): ReadonlyArray<ChatMessage> {
+  let settled: ChatMessage[] = [];
+  /** What follows them. Begins with a message of the user, unless nothing is settled yet. */
+  let recent: ReadonlyArray<ChatMessage> = [];
+  /** All ids that the settled ones have. */
+  const known = new Set<string>();
+  const isKnown = (id: string | undefined): boolean => id !== undefined && known.has(id);
+  const learn = (...ids: ReadonlyArray<string | undefined>): void => {
+    for (const id of ids) if (id !== undefined) known.add(id);
+  };
+
+  const isRecentCall = (id: string | undefined): boolean =>
+    recent.some(({ parts }) =>
+      parts.some((part) => part.type === 'tool-call' && part.toolCallId === id),
+    );
+
+  /** Whether `applyChatEvent` would have to look at the settled messages, too. */
+  const isAboutSettled = ({ name, payload, meta }: ChatEventLike): boolean => {
+    const last = recent[recent.length - 1];
+    // It may be of a sub-agent, that works for any call of the chat.
+    if (meta?.parentRunId !== undefined && last?.contextId !== meta.contextId) return true;
+    if (name === ChatEventName.userMessage) {
+      const id = meta?.eventId ?? meta?.runId;
+      // Without an id it gets one by its place.
+      return id === undefined || isKnown(id);
+    }
+    if (last?.runId === undefined && isKnown(meta?.runId)) return true;
+    const { messageId, toolCallId, calls = [] } = (payload ?? {}) as Named;
+    const callIds = [toolCallId, ...calls.map((call) => call.toolCallId)];
+    // The newest call with an id is meant, and models use them again.
+    return isKnown(messageId) || callIds.some((id) => isKnown(id) && !isRecentCall(id));
+  };
+
+  for (const event of events) {
+    if (settled.length > 0 && isAboutSettled(event)) {
+      const { length } = settled;
+      const all = applyChatEvent([...settled, ...recent], event);
+      settled = all.slice(0, length);
+      recent = all.slice(length);
+      // A decision gives a message to another run.
+      learn(event.meta?.runId);
+      continue;
+    }
+    recent = applyChatEvent(recent, event);
+    if (recent.length < LONG) continue;
+    const from = recent.findIndex(({ role }, at) => at >= LONG / 2 && role === 'user');
+    for (const message of recent.slice(0, Math.max(0, from))) {
+      settled.push(message);
+      learn(message.id, message.runId);
+      for (const part of message.parts) {
+        const { messageId, toolCallId } = part as Named;
+        learn(messageId, toolCallId);
+      }
+    }
+    recent = recent.slice(Math.max(0, from));
+  }
+  return [...settled, ...recent];
+}

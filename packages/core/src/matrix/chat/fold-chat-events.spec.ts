@@ -1,0 +1,148 @@
+/** A whole chat at once is the same as one event after the other, only faster. */
+import { describe, expect, test } from 'vitest';
+import { applyChatEvent, type ChatEventLike } from './apply-chat-event.js';
+import { call, historyOf, inChild, inRun, says } from './chat-history.spec-helper.js';
+import type { ChatMessage } from './chat-message.js';
+import {
+  ApprovalDecided,
+  ApprovalRequested,
+  AssistantMessage,
+  AssistantStep,
+  TextDelta,
+  ToolFinished,
+  UserMessage,
+} from './events.js';
+import { foldChatEvents } from './fold-chat-events.js';
+import { generator, randomHistory } from './random-history.spec-helper.js';
+
+const oneByOne = (events: ReadonlyArray<ChatEventLike>) =>
+  events.reduce<ReadonlyArray<ChatMessage>>(applyChatEvent, []);
+
+/** A chat of so many turns, each with a call of a tool. */
+const chatOf = (turns: number) =>
+  historyOf(
+    ...Array.from({ length: turns }, (_, at) =>
+      inRun(
+        `r${at}`,
+        UserMessage.make({ text: `Question ${at}` }),
+        AssistantStep.make({ messageId: `s${at}`, message: says('', call(`c${at}`)) }),
+        ToolFinished.make({ toolCallId: `c${at}`, toolName: 'refund', output: 'ok' }),
+        AssistantMessage.make({ messageId: `m${at}`, text: 'Done.', message: says('Done.') }),
+      ),
+    ),
+  );
+
+/** What happens in a chat of 60 turns after `events` that name something of its beginning. */
+const lateIn60Turns = (...events: ChatEventLike[]) => {
+  const all: ChatEventLike[] = [...chatOf(60), ...events];
+  expect(foldChatEvents(all)).toEqual(oneByOne(all));
+  return foldChatEvents(all);
+};
+
+describe('foldChatEvents', () => {
+  test('gives what applyChatEvent gives, whatever happened', () => {
+    let messages = 0;
+    for (let seed = 1; seed <= 150; seed++) {
+      const random = generator(seed);
+      const events = historyOf(randomHistory(seed, 400)).flatMap((event): ChatEventLike[] => {
+        const { meta } = event;
+        const dice = random();
+        // Some come twice, some do not say where they belong, some are of runs begun in others.
+        if (dice < 0.02) return [event, event];
+        if (dice < 0.04) return [{ name: event.name, payload: event.payload }];
+        if (dice < 0.06) return [{ ...event, meta: { runId: meta.runId } }];
+        if (dice < 0.1) return [{ ...event, meta: { ...meta, parentRunId: 'r1' } }];
+        if (dice < 0.14) {
+          const contextId = `${random() < 0.5 ? 'a' : 'refund:0'}/x`;
+          return [{ ...event, meta: { ...meta, contextId, parentRunId: `r${seed % 9}` } }];
+        }
+        return [event];
+      });
+      const folded = foldChatEvents(events);
+      const expected = oneByOne(events);
+      messages += expected.length;
+      if (JSON.stringify(folded) !== JSON.stringify(expected)) {
+        expect({ seed, folded }).toEqual({ seed, folded: expected });
+      }
+    }
+    expect(messages).toBeGreaterThan(150 * 50);
+  });
+
+  test('gives nothing for nothing', () => {
+    expect(foldChatEvents([])).toEqual([]);
+  });
+
+  describe('an event about something long ago', () => {
+    const inLateRun = (event: { name: string; payload: unknown }, eventId = 'late') => ({
+      ...event,
+      meta: { runId: 'r1', contextId: 'chat', eventId },
+    });
+
+    test('a call that was awaiting an approval is decided, and then done', () => {
+      const asked = historyOf(
+        inRun(
+          'asks',
+          UserMessage.make({ text: 'Refund it' }),
+          AssistantStep.make({ messageId: 'asks', message: says('', call('old')) }),
+          ApprovalRequested.make({
+            calls: [{ toolCallId: 'old', toolName: 'refund', input: {} }],
+          }),
+        ),
+      );
+      const others = historyOf(
+        ...Array.from({ length: 60 }, (_, at) =>
+          inRun(`u${at}`, UserMessage.make({ text: `And ${at}` })),
+        ),
+      ).map((event) => ({ ...event, meta: { ...event.meta, eventId: `u${event.meta.eventId}` } }));
+      const late = [
+        inLateRun(ApprovalDecided.make({ toolCallId: 'old', approved: true })),
+        inLateRun(ToolFinished.make({ toolCallId: 'old', toolName: 'refund', output: 'ok' }), 'l2'),
+      ];
+      const all = [...asked, ...others, ...late];
+      expect(foldChatEvents(all)).toEqual(oneByOne(all));
+    });
+
+    test('a message that is there already changes nothing', () => {
+      const delta = inLateRun(TextDelta.make({ messageId: 'm3', text: 'Do' }));
+      const [first] = chatOf(1);
+      const messages = lateIn60Turns(delta, first as ChatEventLike);
+      expect(messages).toHaveLength(120);
+      expect(messages).toEqual(oneByOne(chatOf(60)));
+    });
+
+    test('the newest call with an id is meant', () => {
+      const step = AssistantStep.make({ messageId: 'again', message: says('', call('c1')) });
+      const result = ToolFinished.make({ toolCallId: 'c1', toolName: 'refund', output: 'new' });
+      const messages = lateIn60Turns(
+        inLateRun(UserMessage.make({ text: 'Again' })),
+        inLateRun(step, 'l2'),
+        inLateRun(result, 'l3'),
+      );
+      expect(messages[3]).toMatchObject({ parts: [{ output: 'ok' }, {}] });
+      expect(messages.at(-1)).toMatchObject({ parts: [{ toolCallId: 'c1', output: 'new' }] });
+    });
+
+    test('a sub-agent works for a call', () => {
+      const said = UserMessage.make({ text: 'Look it up' });
+      const [event] = historyOf(inChild('child', 'r2/c2', said));
+      const messages = lateIn60Turns({
+        ...event,
+        meta: { ...event?.meta, eventId: 'late' },
+      } as never);
+      expect(messages[5]).toMatchObject({
+        parts: [{ messages: [{ parts: [{ text: 'Look it up' }] }] }, {}],
+      });
+    });
+  });
+
+  test('takes no more time for each event of a long chat than for one of a short one', () => {
+    const events = chatOf(8_000);
+    const times = [1, 2, 3].map(() => {
+      const from = performance.now();
+      expect(foldChatEvents(events)).toHaveLength(16_000);
+      return performance.now() - from;
+    });
+    // About 20 ms. One by one it is more than a second.
+    expect(Math.min(...times)).toBeLessThan(300);
+  });
+});
