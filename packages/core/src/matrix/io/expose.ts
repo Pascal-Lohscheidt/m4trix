@@ -28,7 +28,6 @@ import {
 import { recordRun } from '../agent-network/run-log.js';
 import {
   type ClaimedRun,
-  millisOf,
   pickTimeouts,
   principalMeta,
   type RunStarter,
@@ -37,6 +36,7 @@ import { NonJsonPayloadError } from '../agent-network/stored-payload.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
 import { isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import { assertLayersProvided, type DependencyLayerDef } from '../dependency-layer.js';
+import { millisOf } from '../duration.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import {
   guardNetworkTracer,

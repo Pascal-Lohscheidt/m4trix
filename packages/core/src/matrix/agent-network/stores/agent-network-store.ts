@@ -158,9 +158,9 @@ export interface AgentNetworkStore {
    */
   deleteContext?(key: AgentNetworkStoreKey): Promise<void>;
   /**
-   * Optional: the record of runs, which makes several processes on one store behave like one (see
-   * `RunLedger`). Without it, idempotent starts, one run at a time per conversation and stopping
-   * a run work within a process only.
+   * Optional: the record of runs, by which several processes on one store will behave like one (see
+   * `RunLedger`). Networks do not use it yet: whether a run is going on, and stopping or answering
+   * it, are matters of the process that runs it, with a `runs` or without.
    */
   readonly runs?: RunLedger;
 }

@@ -214,7 +214,11 @@ describe('.parallel(n)', () => {
       { onAgentError: 'continue' },
     ).start();
     const run = await app.start(Draft.make({ n: 0 }));
-    for (const n of [1, 2, 3, 4]) await app.reply({ runId: run.runId }, Draft.make({ n }));
+    const { runId, contextId } = run;
+    for (const n of [1, 2, 3, 4]) {
+      const draft = Draft.makeBound({ runId, contextId }, { n });
+      await Effect.runPromise(app.plane.publish(ChannelName('main'), draft));
+    }
 
     const names: string[] = [];
     for await (const { name } of run.events()) {

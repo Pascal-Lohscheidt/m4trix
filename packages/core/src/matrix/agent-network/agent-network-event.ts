@@ -69,9 +69,11 @@ export type AgentNetworkEventDef<EventName extends string, PayloadSchema extends
   readonly name: EventName;
   readonly payload: PayloadSchema;
   /**
-   * Transient events (token deltas, progress ticks) may be dropped under back-pressure: when an
-   * agent's mailbox for the run is full, a new transient event replaces the oldest buffered
-   * transient one instead of making the publisher wait. Defaults to `false`.
+   * Transient events (token deltas, progress ticks) are for whoever is there: agents and streams get
+   * them as they come, but they are never stored. So `ctx.history` and folds do not have them, and a
+   * client that reconnects is not sent those it missed. Under back-pressure they may be dropped: when
+   * an agent's mailbox for the run is full, a new one replaces the oldest buffered one instead of
+   * making the publisher wait. Defaults to `false`.
    */
   readonly transient: boolean;
 

@@ -264,7 +264,7 @@ The function gets:
 |--------|---|
 | `options` | What you passed to `register`. `channel` can be left out when only one channel has the mark |
 | `subscribeOutbound(handler, signal?)` | Calls `handler` with each event of the channel, in its [JSON form](#wire-format) and one at a time. Ends when the app stops or `signal` aborts, and rejects when `handler` throws. Errors have their full message here, as this is code of yours. It holds up no run: when 1000 events wait for it, it gets those and then rejects with a `SlowReaderError`. Only on `app.expose` |
-| `publishInbound(event, target?, { principal })` | Publishes an event that came in over your wire, as JSON. `target` is `'main'` or the name of a channel |
+| `publishInbound(event, target?, { principal })` | Publishes an event that came in over your wire, as JSON: `{ name, meta: { runId, contextId }, payload }`. It rejects with an `InvalidEventError` when any of it does not fit. Of `meta`, only these two, `correlationId` and `causationId` are up to the client, the rest is dropped. `target` is `'main'` or the name of a channel |
 | `publish`, `withMeta` | As [above](#the-handle), for events you made in code |
 | `createInteractiveStream(options)` | A whole handle, with the options of [`registerSSEStream`](#registerssestream-options). Return it, or spread it into your own |
 | `network`, `channels`, `plane` | |

@@ -40,7 +40,7 @@ An agent that calls [`ask`](patterns.md#ask-and-wait) can get its answer from a 
 <Snippet file="guides/auth/route.ts" region="answer" title="app/api/chat/route.ts" />
 
 - **You vouch for the principal here.** `reply` does not call `auth`, so check the session first, as above.
-- **`false`** means that no such run is going on in this process, or that it belongs to somebody else.
+- **`false`** means that nobody waits for this answer in this process: there was one already, the run is over, or it belongs to somebody else. Nothing was published then.
 - **`fromJson`** throws an `InvalidEventError` when the answer does not fit its event.
 
 The approvals of the [loop agent](loop-agent.md#ask-before-a-tool-runs) work without this route: there a decision starts a new run, and may come days later.

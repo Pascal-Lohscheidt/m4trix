@@ -201,6 +201,11 @@ export type TrackedRun = {
    * returns to stop that before the run ends.
    */
   readonly listen: (listener: RunListener, options?: { readonly children: boolean }) => () => void;
+  /**
+   * Whether an `ask` of the run still waits for `event`, which has that as its answer from then on:
+   * publish it, and no other one for it.
+   */
+  readonly takeAnswer: (event: Envelope) => boolean;
   /** Something is left to do in the run until what it returns is called, once. */
   readonly hold: () => () => void;
   /** Ends the run when nothing is left to do in it, or it takes too long (see `superviseRun`). */

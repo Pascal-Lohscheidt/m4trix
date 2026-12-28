@@ -81,7 +81,7 @@ type Registration = {
 
 const quote = (names: ReadonlyArray<string>): string => names.map((n) => `"${n}"`).join(', ');
 
-/** `agent "<id>" (listens to …; emits …)`: an unnamed agent's id is random, its events say which. */
+/** `agent "<name>" (listens to …; emits …)`: its name, and what helps to find it in the code. */
 function describeAgent(agent: AnyAgent): string {
   const listens = agent.getListensTo?.() ?? [];
   const emits = agent.getEmits?.().map((e) => e.name);

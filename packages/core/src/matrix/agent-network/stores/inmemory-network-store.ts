@@ -1,5 +1,6 @@
 import type { Clock } from 'effect';
-import * as Duration from 'effect/Duration';
+import type * as Duration from 'effect/Duration';
+import { toMillis } from '../../duration.js';
 import type {
   AgentNetworkStore,
   AgentNetworkStoreKey,
@@ -52,12 +53,7 @@ const keyOf = (key: AgentNetworkStoreKey): string => JSON.stringify([key.namespa
 const systemClock = { currentTimeMillisUnsafe: (): number => Date.now() };
 
 function resolveTtlMillis(ttl: Duration.Input): number {
-  let millis: number;
-  try {
-    millis = Duration.toMillis(ttl);
-  } catch {
-    millis = Number.NaN;
-  }
+  const millis = toMillis(ttl);
   if (!(millis > 0)) {
     throw new Error(
       `createInMemoryNetworkStore: ttl must be a positive duration or Infinity, got ${String(ttl)}`,

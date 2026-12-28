@@ -1,6 +1,7 @@
-import * as Duration from 'effect/Duration';
+import type * as Duration from 'effect/Duration';
 import type { Envelope } from '../../agent-network/event-plane.js';
 import { isRunEndEnvelope, streamFailedEnvelope } from '../../agent-network/run-lifecycle.js';
+import { toMillis } from '../../duration.js';
 import type { NetworkLogger } from '../../logger.js';
 import { tellClient } from '../client-errors.js';
 import { formatSSE, SSE_HEARTBEAT } from '../protocols/sse.js';
@@ -13,7 +14,7 @@ export const DEFAULT_SSE_HEARTBEAT = '15 seconds';
 export function heartbeatMillis(
   heartbeat: Duration.Input = DEFAULT_SSE_HEARTBEAT,
 ): number | undefined {
-  const millis = Duration.toMillis(heartbeat);
+  const millis = toMillis(heartbeat);
   if (millis === Number.POSITIVE_INFINITY) return undefined;
   if (!(millis > 0)) {
     throw new Error(

@@ -102,10 +102,7 @@ export function createEventPayloads(
   const acceptAs = (envelope: Envelope, payload: unknown): AcceptedPublish => {
     // Only the runtime says which agent emitted an event: a claim from outside is dropped.
     const { agent: claimed, ...meta } = envelope.meta;
-    const accepted =
-      payload === envelope.payload && claimed === undefined
-        ? envelope
-        : { ...envelope, meta, payload };
+    const accepted = { ...envelope, meta, payload };
     // Transient events are never stored.
     if (!isTransient(envelope.name)) {
       const schema = schemaOf(envelope.name);

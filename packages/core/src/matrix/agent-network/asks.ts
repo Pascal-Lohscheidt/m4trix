@@ -1,4 +1,5 @@
 import { Deferred, Effect, Exit, Scope } from 'effect';
+import { assertDuration } from '../duration.js';
 import type { Envelope } from './envelope.js';
 import type { EventTransport } from './event-transport.js';
 import {
@@ -19,6 +20,8 @@ type Ask = {
   readonly failure: Deferred.Deferred<never, AskFailedError>;
   /** `given-up`: its asker was told that no answer comes (a failure, a timeout). */
   state: 'open' | 'answered' | 'given-up';
+  /** Whether an event answers it, which it has then; unset until its request is on its way. */
+  isAnswer?: (candidate: Envelope) => boolean;
 };
 
 /**
@@ -52,6 +55,24 @@ export function failAsk(
   return ask !== undefined;
 }
 
+/**
+ * Whether one of `asks` still waits for `event`. It has its answer from then on: no other event is
+ * wanted for it, so publish this one.
+ */
+export function takeAnswer(asks: RunAsks, event: Envelope): boolean {
+  let hasFailed = false;
+  for (const ask of asks.values()) {
+    if (ask.state !== 'open') continue;
+    try {
+      if (ask.isAnswer?.(event)) return true;
+    } catch {
+      // Its own `where`. Who asked is told of it by the transport, once that has the event.
+      hasFailed = true;
+    }
+  }
+  return hasFailed;
+}
+
 type AskInRun = {
   readonly asks: RunAsks;
   readonly request: Envelope;
@@ -81,6 +102,7 @@ export function askInRun({
   enqueue,
 }: AskInRun): Effect.Effect<Envelope, AskTimeoutError | AskFailedError> {
   const names = awaitedNames(awaited, 'ask');
+  if (timeout !== undefined) assertDuration(timeout, 'ask: timeout');
   const { runId, principalId } = request.meta;
   const ask: Ask = {
     eventName: request.name,
@@ -112,7 +134,10 @@ export function askInRun({
     // Registered and published in order with the invocation's other emits; the timeout starts then.
     enqueue((publish) =>
       Scope.provide(transport.expectReply(request, isReply), waiting).pipe(
-        Effect.tap(() => publish),
+        Effect.tap(() => {
+          ask.isAnswer = isReply;
+          return publish;
+        }),
         Effect.flatMap((reply) => Deferred.succeed(published, reply)),
       ),
     );

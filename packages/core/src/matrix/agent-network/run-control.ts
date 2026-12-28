@@ -66,14 +66,21 @@ export function findRunning(
  * @internal Publishes `event` to `channel` (without one, only to who waits for it) in the run, with
  * `meta` on top of the run's own. `accept` says what form its payload has (see `acceptPublish`,
  * `acceptWire`). Rejects, publishing nothing, for an event that is refused (see `PublishError`).
- * `false` when the run did not take it.
+ * `false` when the run did not take it, or `isWanted` says that nobody waits for it: it is not
+ * published then.
  */
 export async function publishIntoRun(
   { plane, meta: runMeta, principalId }: RunningRun,
   channel: ChannelName | undefined,
   event: Pick<Envelope, 'name' | 'payload'>,
   meta: Partial<EventMeta>,
-  accept = acceptPublish,
+  {
+    accept = acceptPublish,
+    isWanted = () => true,
+  }: {
+    readonly accept?: typeof acceptPublish;
+    readonly isWanted?: (event: Envelope) => boolean;
+  } = {},
 ): Promise<boolean> {
   if (isReservedEventName(event.name)) throw new ReservedEventNameError(event.name);
   const accepted = accept(plane, {
@@ -82,6 +89,7 @@ export async function publishIntoRun(
     payload: event.payload,
   });
   if (Result.isFailure(accepted)) throw accepted.failure;
+  if (!isWanted(accepted.success)) return false;
   return Effect.runPromise(
     channel === undefined
       ? plane.publishToChannels([], accepted.success)
@@ -101,10 +109,13 @@ export async function replyToRun(
 ): Promise<boolean> {
   if (principal !== undefined) assertPrincipal(principal, 'reply');
   // Often what a client sent back: taken for what it says only as far as it is a string.
-  const contextId = stringOf(to.contextId);
-  const correlationId = stringOf(to.correlationId);
-  const causationId = stringOf(to.eventId);
-  const running = findRunning(network, { runId: to.runId, contextId }, principal?.id);
+  const said: Partial<Record<keyof ReplyTarget, unknown>> = to ?? {};
+  const runId = stringOf(said.runId);
+  const contextId = stringOf(said.contextId);
+  const correlationId = stringOf(said.correlationId);
+  const causationId = stringOf(said.eventId);
+  const running =
+    runId === undefined ? undefined : findRunning(network, { runId, contextId }, principal?.id);
   if (!running) return false;
   const main = network.getMainChannel();
   return publishIntoRun(
@@ -116,5 +127,6 @@ export async function replyToRun(
       ...(correlationId !== undefined && { correlationId }),
       ...(causationId !== undefined && { causationId }),
     },
+    { isWanted: running.run.takeAnswer },
   );
 }

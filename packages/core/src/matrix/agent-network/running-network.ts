@@ -8,6 +8,7 @@ import {
   type DependencyLayerDef,
   type LayerInstancesFromDeps,
 } from '../dependency-layer.js';
+import { millisOf } from '../duration.js';
 import { expose } from '../io/expose.js';
 import type {
   InteractiveProxyHandle,
@@ -32,7 +33,7 @@ import {
 import { pickRunLimits, type RunLimitOptions } from './run-lifecycle.js';
 import { foldReadReporter } from './run-metrics.js';
 import type { RunHandle, RunTimeouts, RunUntilOptions, StartRunOptions } from './run-options.js';
-import { answerOf, type ClaimedRun, millisOf, principalMeta, pickTimeouts } from './run-starter.js';
+import { answerOf, type ClaimedRun, principalMeta, pickTimeouts } from './run-starter.js';
 
 type LayerDef = DependencyLayerDef<string, unknown, S.Constraint>;
 
@@ -70,8 +71,9 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    * const outcome = await run.outcome();
    * ```
    *
-   * Rejects, starting nothing, with `NetworkStoppedError` after `stop()`, `RunIdInUseError`, and
-   * `InvalidEventError` for an event that does not match its schema.
+   * Rejects, starting nothing, with `NetworkStoppedError` after `stop()`, `RunIdInUseError`,
+   * `NoListenerError`, `InvalidEventError` for an event that does not match its schema, and
+   * `NonJsonPayloadError` for one that does but cannot be stored.
    */
   start(event: UnboundEvent, options?: StartRunOptions): Promise<RunHandle>;
   /**
@@ -90,9 +92,11 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
   ): Promise<AwaitedResult<TUntil>>;
   /**
    * Answers an agent's `ask` from outside: `to` is the `meta` of the event it asked with, as a
-   * client got it over its stream. `event` is published into that run. Resolves `false` when the
-   * run is not going on in this process or belongs to somebody else (never told apart); rejects,
-   * publishing nothing, with `InvalidEventError` for an event that does not match its schema.
+   * client got it over its stream. Resolves `true` when an `ask` that still waited took `event` as
+   * its answer; it is published into that run like any other then. Else `false`, and nothing is
+   * published: the ask has its answer or was given up, the run is not going on in this process or
+   * belongs to somebody else, or `to` is no such `meta` (never told apart). Rejects, publishing
+   * nothing, with `InvalidEventError` for an event that does not match its schema.
    *
    * ```ts
    * await app.reply(request.meta, ApprovalGiven.make({ approved: true }), { principal });

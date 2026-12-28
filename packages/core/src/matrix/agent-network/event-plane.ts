@@ -15,6 +15,7 @@ import * as Duration from 'effect/Duration';
 import { createFoldCache } from '../context/fold-cache.js';
 import { type FoldCheckpointPayload, isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import type { FoldCacheEntry } from '../context/fold-reader.js';
+import { assertDuration } from '../duration.js';
 import {
   guardNetworkTracer,
   type NetworkTracer,
@@ -27,7 +28,7 @@ import { handleEntry } from './agent-invocation.js';
 import type { AgentNetwork } from './agent-network.js';
 import type { AgentNetworkEventDef, EventMeta } from './agent-network-event.js';
 import { permitsOf } from './agent-permits.js';
-import { failAsk } from './asks.js';
+import { failAsk, takeAnswer } from './asks.js';
 import type { AttachedAgent } from './attached-agent.js';
 import { type ChannelName, type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
 import { endChildren } from './child-runs.js';
@@ -813,6 +814,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     ): Effect.Effect<Envelope, AskTimeoutError> =>
       Effect.scoped(
         Effect.gen(function* () {
+          const timeout = options?.timeout ?? DEFAULT_REPLY_TIMEOUT;
+          assertDuration(timeout, 'publishAndAwait: timeout');
           // Stamped first: the transport tells the request from its replies by `eventId`.
           const request = stampEnvelope(envelope, yield* Clock.currentTimeMillis);
           const reply = yield* transport.expectReply(request, match);
@@ -826,7 +829,6 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               asked = run;
             },
           });
-          const timeout = options?.timeout ?? DEFAULT_REPLY_TIMEOUT;
           return yield* awaitReplyWithin(reply, request.name, timeout);
         }),
       );
@@ -956,6 +958,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           told.add(listener);
           return () => told.delete(listener);
         },
+        takeAnswer: (event) => takeAnswer(run.asks, event),
         hold: () => {
           beginWork(run);
           return () => endWork(run);

@@ -1,6 +1,6 @@
-import { expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { RunEndedError } from './run-errors.js';
-import { agentFailureOutcome } from './run-lifecycle.js';
+import { agentFailureOutcome, type RunOutcome } from './run-lifecycle.js';
 
 test('a run that failed since one below it did says so once per level, not twice', () => {
   let error: unknown = new Error('library closed');
@@ -17,4 +17,26 @@ test('a run that failed since one below it did says so once per level, not twice
 test('one that was cancelled has no cause', () => {
   const outcome = { status: 'cancelled', payload: { reason: 'requested' } } as const;
   expect(new RunEndedError('run', outcome, ['done']).cause).toBeUndefined();
+});
+
+describe('RunEndedError', () => {
+  test.each<[RunOutcome, string]>([
+    [{ status: 'completed', payload: { reason: 'settled' } }, 'nothing was left to do in it'],
+    [
+      { status: 'completed', payload: { reason: 'agent', agentId: 'writer' } },
+      'agent "writer" completed it',
+    ],
+    [
+      { status: 'completed', payload: { reason: 'terminal-event', event: 'done' } },
+      '"done" ends every run of this network (endsOn)',
+    ],
+    [
+      { status: 'cancelled', payload: { reason: 'client-abort' } },
+      'it was cancelled (client-abort)',
+    ],
+  ])('says how the run ended: %j', (outcome, text) => {
+    const error = new RunEndedError('run-1', outcome, ['answer']);
+    expect(error.message).toContain(text);
+    expect(error).toMatchObject({ outcome, cause: undefined });
+  });
 });

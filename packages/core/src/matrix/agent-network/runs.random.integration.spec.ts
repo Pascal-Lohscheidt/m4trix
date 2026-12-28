@@ -4,7 +4,7 @@ import { Agent } from '../agent.js';
 import { registerSSEStream, type SseProxyHandle } from '../io/proxy-consumer.js';
 import type { ExposedStream } from '../io/types.js';
 import { AgentNetwork } from './agent-network.js';
-import { AgentNetworkEvent } from './agent-network-event.js';
+import { AgentNetworkEvent, type EventMeta } from './agent-network-event.js';
 import { inspectEventPlane } from './plane-internals.js';
 import { type Random, randomFrom } from './random.spec-helper.js';
 import { NetworkStoppedError, RunEndedError } from './run-errors.js';
@@ -98,8 +98,12 @@ const draw = (random: Random) =>
     pause: random.upTo(4),
   });
 
-/** What is checked once a run is over: how many of the calls to cancel it said they did. */
-type Fate = { readonly runId: string; readonly cancels: Array<Promise<boolean>> };
+/** What is checked once a run is over: how many of the calls to cancel or answer it said they did. */
+type Fate = {
+  readonly runId: string;
+  readonly cancels: Array<Promise<boolean>>;
+  readonly replies: Array<Promise<boolean>>;
+};
 
 /** Cancels the run at some time, or not; sometimes twice at a time, sometimes again later. */
 function maybeCancel(random: Random, fate: Fate, cancel: () => Promise<boolean>): Promise<void> {
@@ -116,8 +120,15 @@ function maybeCancel(random: Random, fate: Fate, cancel: () => Promise<boolean>)
   })();
 }
 
+/** Answers the approval of `meta` twice at a time. */
+async function approve(fate: Fate, reply: SseProxyHandle['reply'], meta: EventMeta): Promise<void> {
+  const replies = [reply(meta, Approved.make({})), reply(meta, Approved.make({}))];
+  fate.replies.push(...replies);
+  await Promise.all(replies);
+}
+
 /** A client that reads at its own pace, approves what it is asked, and may leave. */
-function client(random: Random, reply: SseProxyHandle['reply']) {
+function client(random: Random, fate: Fate, reply: SseProxyHandle['reply']) {
   const [pace, approves] = [random.upTo(3), random.chance(0.7)];
   const leaving = new AbortController();
   if (random.chance(0.3)) setTimeout(() => leaving.abort(), random.upTo(30));
@@ -128,7 +139,7 @@ function client(random: Random, reply: SseProxyHandle['reply']) {
     read: async (stream: ExposedStream) => {
       for await (const event of stream) {
         names.push(event.name);
-        if (event.name === 'approval' && approves) await reply(event.meta, Approved.make({}));
+        if (event.name === 'approval' && approves) await approve(fate, reply, event.meta);
         await sleep(pace);
       }
     },
@@ -137,8 +148,8 @@ function client(random: Random, reply: SseProxyHandle['reply']) {
 
 /** One streamed request, from its start to the end of its response. */
 async function request(random: Random, api: SseProxyHandle, runId: string, fates: Fate[]) {
-  const fate: Fate = { runId, cancels: [] };
-  const visitor = client(random, api.reply);
+  const fate: Fate = { runId, cancels: [], replies: [] };
+  const visitor = client(random, fate, api.reply);
   const body = JSON.stringify(draw(random).payload);
   const cancelling = maybeCancel(random, fate, () => api.cancel(runId));
   try {
@@ -170,7 +181,7 @@ async function request(random: Random, api: SseProxyHandle, runId: string, fates
 
 /** One run of `app.start` or `app.run`, whatever becomes of it. */
 async function own(random: Random, app: RunningNetwork, runId: string, fates: Fate[]) {
-  const fate: Fate = { runId, cancels: [] };
+  const fate: Fate = { runId, cancels: [], replies: [] };
   const event = draw(random);
   const leaving = new AbortController();
   if (random.chance(0.3)) setTimeout(() => leaving.abort(), random.upTo(30));
@@ -183,7 +194,7 @@ async function own(random: Random, app: RunningNetwork, runId: string, fates: Fa
       const names: string[] = [];
       for await (const { name, meta } of run.events()) {
         names.push(name);
-        if (name === 'approval') await app.reply(meta, Approved.make({}));
+        if (name === 'approval') await approve(fate, app.reply, meta);
         await sleep(pace);
       }
       expect(names.filter((name) => name.startsWith('m4trix:run.'))).toEqual([names.at(-1)]);
@@ -218,7 +229,7 @@ async function expectEnds(fates: Fate[], stored: Map<string, StoredEvent[]>): Pr
   expect(started.size).toBe(fates.length);
   // Nothing is stored of a run that was refused.
   expect([...stored.keys()].filter((runId) => !started.has(runId))).toEqual([]);
-  for (const { runId, cancels } of fates) {
+  for (const { runId, cancels, replies } of fates) {
     const events = stored.get(runId) ?? [];
     const ends = events.filter(isRunEndEnvelope);
     expect(ends, runId).toHaveLength(1);
@@ -226,6 +237,10 @@ async function expectEnds(fates: Fate[], stored: Map<string, StoredEvent[]>): Pr
     const cancelled = (await Promise.all(cancels)).filter(Boolean);
     const { reason } = ends[0]?.payload as { reason?: string };
     expect(cancelled, `${runId}: ${reason}`).toHaveLength(reason === 'requested' ? 1 : 0);
+    // One answer to what was asked once; whoever was told `false` left nothing in the run.
+    const answered = (await Promise.all(replies)).filter(Boolean).length;
+    expect(answered, runId).toBeLessThanOrEqual(1);
+    expect(events.filter(({ name }) => name === 'approved')).toHaveLength(answered);
   }
 }
 

@@ -110,8 +110,9 @@ describe('encode on append: the store gets a frozen JSON copy, encoded with the 
     const [stored] = await storedOf(store, 'measured');
     expect(stored?.payload).toEqual({ n: '2', at: '2026-01-01T00:00:00.000Z' });
     expect(deepFrozen(stored)).toBe(true);
-    // Agents get the decoded payload, the very object the emitter made.
-    expect(received).toBe(emitted);
+    // Agents get the decoded payload: values, as the emitter made them, in an object of their own.
+    expect(received).toEqual(emitted);
+    expect(received).not.toBe(emitted);
     expect(Object.isFrozen(received)).toBe(false);
   });
 

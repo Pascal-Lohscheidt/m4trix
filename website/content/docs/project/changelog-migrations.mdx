@@ -304,7 +304,7 @@ const answer = await app.run(Question.make({ text }), { until: Answer, contextId
 
 ### Custom proxies
 
-- **`publishInbound` takes JSON** as it came over the wire, decodes it, and refuses what does not match. For values, there is `publish`.
+- **`publishInbound` takes JSON** as it came over the wire, decodes it, and refuses what does not match, in `name` and `meta` too. What it says about `depth`, `ts`, `eventId` or `parentRunId` is dropped. For values, there is `publish`.
 - **The `plane`** that you handed to your proxy is `ctx.plane` now, when it is exposed with `app.expose`.
 - **`createInteractiveStream()`** returns a handle with `cancel` and `authorize` as well. Mocks of it need them.
 
@@ -354,6 +354,8 @@ The compiler does not find these. Go through the list once.
 
 - **A payload that does not match its schema is refused** wherever server code publishes: `emit`, `ask`, `app.*`, `plane.publish`, a proxy's `publish`. Before, `plane.publish` passed it on.
 - **`publish` on the handle of `network.expose()`** works without a started network, for a run that is going on in this process. Otherwise it resolves with `false`. Before, it threw.
+- **`app.reply` only answers.** It resolves with `false`, and publishes nothing, when no `ask` waits for the event. To put any other event into a run, use `publish` of the handle or `app.plane.publish`.
+- **An event is a copy.** An agent gets a payload that is equal to the one another agent emitted, but not the same object. What you change in yours after `emit` changes nothing, except in fields of `S.Unknown`.
 - **`null` for an optional field** in a request, a tool call or a stored event means that it is not there.
 
 ### Messages and errors
@@ -362,7 +364,7 @@ The compiler does not find these. Go through the list once.
 - **The texts of validation errors are different:** `Missing key` instead of `is missing`. Compare `path`, not `message`.
 - **Errors come as they were thrown.** `Effect.runPromise` no longer wraps them into a `FiberFailure`, so `instanceof` works.
 - **The id of an agent** in errors, traces and metrics is its name, not `agent-<uuid>`. Dashboards may need a new filter.
-- **A negative duration** is an error when the network is set up. Use `0`.
+- **A negative duration** is an error when the network is set up. Use `0`. So is `NaN`, also as the `timeout` of an `ask`.
 
 ### JSON that looks different
 

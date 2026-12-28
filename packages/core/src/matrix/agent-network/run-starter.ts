@@ -8,7 +8,7 @@ import {
   type Schema as S,
   type Scope,
 } from 'effect';
-import * as Duration from 'effect/Duration';
+import { millisOf } from '../duration.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import type { NetworkTracer } from '../tracing/network-tracer.js';
 import type { AgentNetwork } from './agent-network.js';
@@ -124,15 +124,6 @@ export type RunStarter = {
   /** Succeeds once nothing it was given to run is going on. */
   readonly awaitIdle: Effect.Effect<void>;
 };
-
-/** `duration` in milliseconds; throws for what is none. */
-export function millisOf(duration: Duration.Input, what: string): number {
-  const millis = Duration.fromInput(duration).pipe((option) =>
-    option._tag === 'Some' ? Duration.toMillis(option.value) : Number.NaN,
-  );
-  if (millis >= 0) return millis;
-  throw new Error(`${what} must be a duration such as '30 seconds', got ${String(duration)}`);
-}
 
 /** The timeouts set in `options` (others left out); throws for what is no duration. */
 export function pickTimeouts(options: RunTimeouts | undefined, where: string): RunTimeouts {

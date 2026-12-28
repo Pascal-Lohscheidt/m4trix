@@ -91,7 +91,7 @@ Answers an agent that waits in [`ask`](agent.md#ask):
 
 <Snippet file="guides/reference/running.ts" region="reply" title="approve.ts" />
 
-The first argument is the `meta` of the event it asked with, as your client got it. It resolves with `false` when there is no such run in this process, or when it belongs to somebody else. It rejects with an `InvalidEventError` for an event that is not valid.
+The first argument is the `meta` of the event it asked with, as your client got it. It resolves with `true` when an `ask` that still waited took the event. With `false`, nothing was published: somebody has answered already, the `ask` was given up, there is no such run in this process, or it belongs to somebody else. It rejects with an `InvalidEventError` for an event that is not valid.
 
 Pass the `principal` that your own login gave you, and never one from the request. See [Answer an agent from outside](../guides/auth-multitenant.md#answer-an-agent-from-outside).
 

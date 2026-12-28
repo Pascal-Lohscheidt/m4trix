@@ -74,17 +74,20 @@ export function readNested<A, E>(
 
 /**
  * @internal Checks that `value` is of the schema's type, as server code hands it over (an event's
- * payload from `Event.make`). One that is exactly of it passes by reference; fields the schema
- * does not know are dropped. The JSON form is not decoded: that is what `Event.fromJson` is for.
+ * payload from `Event.make`), and copies it as that does: changing `value` afterwards changes nothing
+ * but what the schema leaves open (`S.Unknown`). Fields the schema does not know are dropped. The
+ * JSON form is not decoded: that is what `Event.fromJson` is for.
  */
 export function acceptValue(
   schema: S.Constraint,
   value: unknown,
 ): Result.Result<unknown, ReadonlyArray<ValidationIssue>> {
   return readNested(() => {
-    const codec = jsonCodecOf(schema);
-    if (codec.isExact(value)) return Result.succeed(value);
-    return Result.mapError(codec.validate(value, { errors: 'all' }), toValidationIssues);
+    const { validate } = jsonCodecOf(schema);
+    // As it is, if it can be: a union may hold a member that fits only without some of its fields.
+    const exact = validate(value, { onExcessProperty: 'error' });
+    if (Result.isSuccess(exact)) return Result.succeed(exact.success);
+    return Result.mapError(validate(value, { errors: 'all' }), toValidationIssues);
   });
 }
 

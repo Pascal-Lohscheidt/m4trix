@@ -1,7 +1,11 @@
-import { Effect, type Layer, Result, type Schema as S } from 'effect';
+import { Effect, type Layer, Result, Schema as S } from 'effect';
 import type * as Duration from 'effect/Duration';
 import type { AgentNetwork } from '../agent-network/agent-network.js';
-import type { AgentNetworkEventDef, EventMeta } from '../agent-network/agent-network-event.js';
+import {
+  type AgentNetworkEventDef,
+  type EventMeta,
+  EventMetaSchema,
+} from '../agent-network/agent-network-event.js';
 import {
   Proxy as ChannelProxy,
   channelHasProxy,
@@ -30,6 +34,7 @@ import type { DependencyLayerDef, LayerInstancesFromDeps } from '../dependency-l
 import { ChannelName, type ChannelName as ChannelNameType } from '../identifiers/channel-name.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import type { NetworkTracer } from '../tracing/network-tracer.js';
+import { acceptJson, InvalidEventError } from '../validation.js';
 import type { ClientFailure } from './client-errors.js';
 import { openChannel } from './read-channel.js';
 import type {
@@ -47,6 +52,10 @@ import type {
 export type SseProxyConsumerOptions<
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
 > = {
+  /**
+   * Whose events to stream. Default: the channel with `proxy.sse()`, of which there has to be one
+   * only; without any, the channel `client`, else the first.
+   */
   channel?: ChannelNameType | string;
   /** Names of the only events to stream. The run's own end (`m4trix:run.*`) always comes too. */
   events?: string[];
@@ -60,6 +69,11 @@ export type SseProxyConsumerOptions<
    * came before by `meta.eventId`.
    */
   children?: boolean;
+  /**
+   * Whether a request is allowed, and whose it is: called before anything else is done with it, for
+   * `cancel` and `authorize` too. A refusal is a 401, or the `status` it says. Without it everybody
+   * is let in, and all requests share one anonymous history (see `AuthResult`).
+   */
   auth?: (req: ExposeRequest) => AuthResult | Promise<AuthResult>;
   /**
    * Events that start a run. Without `onRequest`, the request payload is decoded with the trigger
@@ -67,8 +81,18 @@ export type SseProxyConsumerOptions<
    * event the body is its payload; with several, the body names it: `{ name, payload }`.
    */
   triggerEvents?: ReadonlyArray<AgentNetworkEventDef<string, S.Constraint>>;
+  /**
+   * Begins the run of a request itself, by `emitStartEvent`, before it returns: for a request whose
+   * body is not the payload of a trigger event. A request it begins no run for is answered with a
+   * 204. Not called for one that resumes a run.
+   */
   onRequest?: <T = unknown>(ctx: OnRequestContext<T>) => void | Promise<void>;
+  /**
+   * The Effect layer the spans of a request go to. Default: the network's (`setup`). Not used on an
+   * app (`app.expose`), whose runs are traced by what it was started with.
+   */
   tracingLayer?: Layer.Layer<never>;
+  /** Told about the runs the handle starts. Default: the network's (`setup`), or the app's. */
   networkTracer?: NetworkTracer;
   /**
    * What the network's layers are made of, for the agents of `network.expose`; on an app
@@ -121,8 +145,10 @@ export type ProxyExposeContext<
    * Publishes an event that arrived over the proxy's wire, as `publish` of
    * `InteractiveProxyHandle` does, but its payload is the JSON form: it is decoded with the
    * event's schema, so agents get what an emit would give them. Rejects with `InvalidEventError`
-   * when it does not match. The rest of the event is taken as it came, except for its principal
-   * (see `ProxyPrincipalOptions`).
+   * for what does not match, in its `name` and `meta` as well. Of the `meta`, a client may say which
+   * run and conversation the event is for and what it answers (`runId`, `contextId`,
+   * `correlationId`, `causationId`); anything else is dropped, and `principal` says whose it is (see
+   * `ProxyPrincipalOptions`).
    */
   publishInbound: (
     envelope: Envelope,
@@ -131,9 +157,9 @@ export type ProxyExposeContext<
   ) => Promise<boolean>;
   /**
    * Calls `handler` with every event published to the proxy's channel, in its JSON form, until
-   * the app stops or `signal` aborts. It is code of yours: errors have their message in full. Needs an app (`app.expose`). Whatever `handler` takes, it
-   * holds back no run: once 1000 events wait for it, it gets those, and then the call rejects with
-   * `SlowReaderError`.
+   * the app stops or `signal` aborts. It is code of yours: errors have their message in full. Needs
+   * an app (`app.expose`). Whatever `handler` takes, it holds back no run: once 1000 events wait for
+   * it, it gets those, and then the call rejects with `SlowReaderError`.
    */
   subscribeOutbound: (
     handler: (envelope: Envelope) => void | Promise<void>,
@@ -199,9 +225,11 @@ export type InteractiveProxyHandle = ExposedAPI & {
   withMeta(meta: ProxyEventMeta, options?: ProxyPrincipalOptions): BoundProxyPublisher;
   /**
    * Answers an agent's `ask`: `to` is the `meta` of the event it asked with, as the client got it
-   * over its stream. Resolves `false` when the run is not going on in this process or belongs to
-   * somebody else; rejects with `InvalidEventError` for an event that does not match its schema. A
-   * server-side call: you vouch for `principal`.
+   * over its stream. Resolves `true` when an `ask` that still waited took it as its answer. Else
+   * `false`, and nothing is published: it has an answer or was given up, the run is not going on in
+   * this process or belongs to somebody else, or `to` says nothing of the kind. Rejects with
+   * `InvalidEventError` for an event that does not match its schema. A server-side call: you vouch
+   * for `principal`.
    */
   reply?(to: ReplyTarget, event: UnboundEvent, options?: ActingPrincipal): Promise<boolean>;
 };
@@ -358,12 +386,13 @@ export function createProxyExposeContext<
       if (!channel) {
         throw new Error('proxy.publishInbound target "main" requires a main channel');
       }
+      const event = readInbound(envelope);
       return publishAsPrincipal({
         plane,
         network: ctx.network,
         channel,
-        event: envelope,
-        meta: envelope.meta,
+        event,
+        meta: event.meta,
         principal: options?.principal,
         accept: acceptWire,
       });
@@ -376,6 +405,22 @@ export function createProxyExposeContext<
         signal,
       }),
   };
+}
+
+const { runId, contextId, correlationId, causationId } = EventMetaSchema.fields;
+
+/** What a client may say of an event besides its payload. */
+const InboundEvent = S.Struct({
+  name: S.NonEmptyString,
+  meta: S.Struct({ runId, contextId, correlationId, causationId }),
+});
+
+/** An event as it came over a proxy's wire. Throws `InvalidEventError` for what is none. */
+function readInbound(sent: unknown): Pick<Envelope, 'name' | 'meta' | 'payload'> {
+  const { name, payload } = (sent ?? {}) as { name?: unknown; payload?: unknown };
+  const read = acceptJson(InboundEvent, sent);
+  if (Result.isSuccess(read)) return { ...(read.success as typeof InboundEvent.Type), payload };
+  throw new InvalidEventError(typeof name === 'string' ? name : '(unnamed)', read.failure);
 }
 
 function resolvePublishTarget(
@@ -424,7 +469,7 @@ async function publishAsPrincipal(input: {
   }
   if (runId !== undefined) {
     const running = findRunning(network, { runId, contextId }, principal?.id);
-    if (running) return publishIntoRun(running, channel, event, meta, accept);
+    if (running) return publishIntoRun(running, channel, event, meta, { accept });
   }
   if (!plane) return false;
 

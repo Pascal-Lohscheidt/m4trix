@@ -202,7 +202,7 @@ describe('strict emit validation', () => {
     });
   });
 
-  test('a payload that already is exactly of the event type is published as is (same object)', async () => {
+  test('a payload is published as a copy, without what the event type does not know', async () => {
     const made = answer.make({ text: 'done' });
     const extra = { name: 'note', payload: { from: 'agent', debug: 'stripped' } };
     let published: Envelope[] = [];
@@ -221,7 +221,9 @@ describe('strict emit validation', () => {
 
     published = (await runOnce(network)).events;
 
-    expect(published.find((e) => e.name === 'answer')?.payload).toBe(made.payload);
+    const payload = published.find((e) => e.name === 'answer')?.payload;
+    expect(payload).toEqual(made.payload);
+    expect(payload).not.toBe(made.payload);
     // Excess properties are not part of the event: they are dropped.
     expect(published.find((e) => e.name === 'note')?.payload).toEqual({ from: 'agent' });
   });

@@ -1,5 +1,6 @@
 import type { Clock } from 'effect';
-import * as Duration from 'effect/Duration';
+import type * as Duration from 'effect/Duration';
+import { toMillis } from '../duration.js';
 
 /** Default `foldCache.maxEntries`: folded states kept per event plane. */
 export const DEFAULT_FOLD_CACHE_MAX_ENTRIES = 1_000;
@@ -81,12 +82,7 @@ export function resolveFoldCacheOptions(
     );
   }
   const ttl = options?.ttl ?? DEFAULT_FOLD_CACHE_TTL;
-  let ttlMillis: number;
-  try {
-    ttlMillis = Duration.toMillis(ttl);
-  } catch {
-    ttlMillis = Number.NaN;
-  }
+  const ttlMillis = toMillis(ttl);
   if (!(ttlMillis > 0)) {
     throw new Error(`${PREFIX}.ttl must be a positive duration or Infinity, got ${String(ttl)}`);
   }
