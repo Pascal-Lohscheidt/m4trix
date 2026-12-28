@@ -218,7 +218,7 @@ export type EventPlane = {
   readonly awaitRunEnd: (runId: string) => Effect.Effect<RunOutcome>;
   /**
    * The outcome of an ended run; `undefined` while the run is still going. The plane remembers
-   * the most recent ended runs only (see `ENDED_RUNS_REMEMBERED`).
+   * only the last 1000 that ended.
    */
   readonly getRunOutcome: (runId: string) => RunOutcome | undefined;
   /**
@@ -505,7 +505,6 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     /* ─── Publish ─── */
 
     const isTerminal = (envelope: Envelope): boolean =>
-      !isReservedEventName(envelope.name) &&
       terminalEvents.some((terminal) => {
         if (terminal.name !== envelope.name) return false;
         if (!terminal.when) return true;
@@ -524,13 +523,17 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     };
 
     /** Completes the envelope's run when it is a terminal event (`endsOn`, or its own `until`). */
-    const completeOnTerminal = (envelope: Envelope): Effect.Effect<void> =>
-      isTerminal(envelope) || isAwaited(envelope)
-        ? endRun(envelope.meta, {
-            status: 'completed',
-            payload: { reason: 'terminal-event', event: envelope.name },
-          }).pipe(Effect.asVoid)
-        : Effect.void;
+    const completeOnTerminal = (envelope: Envelope): Effect.Effect<void> => {
+      if (!isTerminal(envelope) && !isAwaited(envelope)) return Effect.void;
+      const { name, meta } = envelope;
+      const ending = startEnding(meta, runs.record(meta.runId), {
+        status: 'completed',
+        payload: { reason: 'terminal-event', event: name },
+      });
+      // Who tells of the end of a child run cannot wait for that of this one, which waits for it.
+      if (isReservedEventName(name)) return Effect.asVoid(ending);
+      return Effect.flatMap(ending, (fiber) => (fiber ? Fiber.join(fiber) : Effect.void));
+    };
 
     /**
      * Counts `envelope` against its run's limits. Returns the limit it would exceed instead; such

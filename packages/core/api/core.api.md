@@ -173,7 +173,6 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     getWiringOptions(): NetworkWiringOptions;
     // @internal
     registerAgentsOfTools(): void;
-    // (undocumented)
     static setup(callback: (ctx: AgentNetworkSetupContext) => void, options?: AgentNetworkSetupOptions): AgentNetwork<never>;
     start(...input: StartArgs<TDeps>): Promise<RunningNetwork<TDeps>>;
     startScoped(...input: StartArgs<TDeps>): Effect.Effect<RunningNetwork<TDeps>, never, Scope.Scope>;
@@ -2355,7 +2354,7 @@ export function registerCustomProxy<TDeps extends DependencyLayerDef<string, unk
     expose: (ctx: ProxyExposeContext<TDeps, TOptions>) => InteractiveProxyHandle;
 }): CustomProxyConsumer<TDeps, TOptions>;
 
-// @public (undocumented)
+// @public
 export function registerSSEStream<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, const TEvents extends TriggerEvents = TriggerEvents>(options?: SseProxyConsumerOptions<TDeps, TEvents>): SseProxyConsumer<TDeps>;
 
 // @public

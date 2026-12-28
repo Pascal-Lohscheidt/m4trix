@@ -96,7 +96,9 @@ export interface AnyAgent {
 /* ─── Agent Binding (returned by registerAgent) ─── */
 
 export type AgentBinding = {
+  /** Gives the agent the events of `channel` that it listens to. Once for each channel. */
   subscribe(channel: ConfiguredChannel): AgentBinding;
+  /** Where the events go that the agent emits. Once for each channel. */
   publishTo(channel: ConfiguredChannel): AgentBinding;
 };
 
@@ -221,8 +223,14 @@ function resolveSetupTracing(options?: AgentNetworkSetupOptions): {
 /* ─── Setup Context ─── */
 
 export type AgentNetworkSetupContext = {
+  /** The channel `main`, to which the event goes that begins a run. */
   mainChannel: ConfiguredChannel;
+  /**
+   * Another channel, or the same one when it is called again with that name. For events that not
+   * everybody is to get: `createChannel('client').proxy(proxy.sse())` is one that clients read.
+   */
   createChannel: (name: string) => ConfiguredChannel;
+  /** What `.proxy(…)` of a channel takes: `proxy.sse()` lets clients read it. */
   proxy: typeof ChannelProxy;
   /**
    * Adds an agent; chain `.subscribe(channel)` and `.publishTo(channel)` on what it returns. An
@@ -362,6 +370,19 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     return AgentNetworkBuilder.fromLayers(layersIn(layers));
   }
 
+  /**
+   * Makes a network of agents: `callback` puts them on channels. Nothing runs yet: that is for
+   * `network.start()`, or for the requests to `network.expose(…)`.
+   *
+   * ```ts
+   * const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+   *   registerAgent(answerer).subscribe(mainChannel).publishTo(mainChannel);
+   * });
+   * ```
+   *
+   * Agents that need layers: `AgentNetwork.dependsOn(Db).setup(…)`. Throws `NetworkWiringError` when
+   * channels and agents contradict each other, and warns of what looks wrong (see `validate()`).
+   */
   static setup(
     callback: (ctx: AgentNetworkSetupContext) => void,
     options?: AgentNetworkSetupOptions,
@@ -541,7 +562,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     return this._transport;
   }
 
-  /** NetworkTracer configured at setup time. Used by start() and expose() unless overridden. */
+  /** The `networkTracer` of the setup, which `expose` may replace for its runs. */
   getNetworkTracer(): NetworkTracer {
     return this._networkTracer;
   }
@@ -579,7 +600,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     return this._logger;
   }
 
-  /** Effect tracing layer configured at setup time. Used by start() and expose() unless overridden. */
+  /** The `tracingLayer` of the setup, which `expose` may replace for its requests. */
   getTracingLayer(): Layer.Layer<never> | undefined {
     return this._tracingLayer;
   }

@@ -834,7 +834,9 @@ export function expose<TDeps extends DependencyLayerDef<string, unknown, S.Const
     );
   }
 
-  throw new Error('expose: unsupported proxy consumer');
+  throw new Error(
+    'expose takes what registerSSEStream({ … }) returns, or the register(…) of a proxy kind',
+  );
 }
 
 /** Of a run that was begun in another one, whether it is a part of that one or was detached. */

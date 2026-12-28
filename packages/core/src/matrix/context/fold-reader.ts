@@ -19,11 +19,6 @@ import {
 import { compactor, type FoldAccessor } from './fold-compaction.js';
 
 /**
- * Reading folds: `ctx.folds.<name>()` folds the fold's events into its state, reusing the state
- * cached by earlier reads where there is one.
- */
-
-/**
  * `ctx.folds` of an agent with the `.folds([...])` folds `TFolds`: one accessor per fold, by its
  * name. Calling it resolves to the fold's state, read-only (`FoldReadStateOf`) and frozen: in a
  * network it is the cached state itself, shared by every reader. Stored events are decoded with

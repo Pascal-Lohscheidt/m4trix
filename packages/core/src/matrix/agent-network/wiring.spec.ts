@@ -192,7 +192,7 @@ describe('network wiring check', () => {
         // It listens to everything, and to this among it.
         registerAgent(observer).subscribe(mainChannel);
         endsOn(answer);
-        // Not every one of these ends it, and an event of the runtime never does.
+        // Not every one of these ends it.
         endsOn(done, () => false);
         endsOn(ChildRunEnded);
       },
@@ -212,6 +212,7 @@ describe('network wiring check', () => {
           agentId: 'saver',
           event: 'answer',
         },
+        expect.objectContaining({ code: 'terminal-event-listener', event: 'm4trix:child.ended' }),
       ],
     });
   });
@@ -1098,6 +1099,23 @@ describe('network wiring check', () => {
         ['secret', 'handled by fold "seen"'],
       ]);
     });
+  });
+
+  test('an agent that is on no channel is told how to get onto one', () => {
+    const network = AgentNetwork.setup(
+      ({ mainChannel, registerAgent }) => {
+        registerAgent(agent({ name: 'loner' }));
+        registerAgent(agent({ name: 'mute', emits: [note] })).subscribe(mainChannel);
+      },
+      { logger: recordingLogger() },
+    );
+
+    expect(network.validate().warnings.map(({ message }) => message.split(') ')[1])).toEqual([
+      'emits events but publishes to no channel, so they go nowhere: ' +
+        'registerAgent(agent).publishTo(channel)',
+      'is not subscribed to any channel, so it is never invoked: ' +
+        'registerAgent(agent).subscribe(mainChannel)',
+    ]);
   });
 
   describe('wiring.ignore', () => {

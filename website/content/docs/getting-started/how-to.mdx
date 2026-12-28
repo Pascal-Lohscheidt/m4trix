@@ -145,7 +145,7 @@ A test passes something small:
 
 <Snippet file="getting-started/how-to/services.mts" region="fake" title="network.test.ts" />
 
-- **Name a layer everywhere it is used:** on the agent or tool that uses it, and in `AgentNetwork.dependsOn(…)`. If one is missing, that is a type error, and `start()` throws.
+- **Name a layer everywhere it is used:** on the agent or tool that uses it, and in `AgentNetwork.dependsOn(…)`. `setup` throws when one is missing there. One that you do not pass to `start` is a type error, and `start` throws.
 - **Several layers:** `.dependsOn(Orders, Mail)`.
 - **With `expose()`** and no app, the layers go into `registerSSEStream({ layers })`.
 - **Settings with a schema:** `DependencyLayer.of({ name: 'Llm', config: S.Struct({ model: S.String }) })` adds a checked `config`: `Llm.make({ config: { model: 'gpt-6.3-astra' }, client })`. The value is then a copy of what you passed, so `make` refuses an instance of a class that would lose its methods. Put the instance into a field, like `client`.

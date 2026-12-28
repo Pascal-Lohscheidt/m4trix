@@ -1184,6 +1184,30 @@ describe('ChildRunEnded', () => {
     );
   });
 
+  test.each(['endsOn', 'until'] as const)('can be the event that ends a run: %s', async (how) => {
+    const starter = lead(async ({ start, signal }) => {
+      await start(Research.make({ topic: 'x' }), { until: Report });
+      await untilAborted({ signal });
+      return 'too late';
+    });
+    const network = AgentNetwork.setup(({ mainChannel, registerAgent, endsOn }) => {
+      for (const agent of [starter, researcher.logic(research)]) {
+        registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+      }
+      if (how === 'endsOn') endsOn(ChildRunEnded, ({ payload }) => payload.status === 'completed');
+    });
+    expect(network.validate()).toEqual({ errors: [], warnings: [] });
+    const app = await network.start();
+    apps.push(app);
+
+    const run = await app.start(Go.make({ n: 1 }), how === 'until' ? { until: ChildRunEnded } : {});
+
+    expect(await run.outcome()).toMatchObject({
+      status: 'completed',
+      payload: { reason: 'terminal-event', event: 'm4trix:child.ended' },
+    });
+  });
+
   test('its schema takes all that the runtime may say about a run', () => {
     type Payload = typeof ChildRunEnded.payload.Type;
     expectTypeOf<ChildEndedPayload>().toExtend<Payload>();

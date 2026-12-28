@@ -23,7 +23,7 @@ A clerk who gives refunds. It looks up what the order cost, asks for an approval
 - **`makeBound`** makes a whole event with its `meta`. A run id and a conversation id that you leave out are made up.
 - **`emit`** gets every event the agent emits. It is checked first: an event the agent does not declare, or a payload that does not fit, makes `invoke` reject with an [`EmitValidationError`](../api-reference/errors.md#emitvalidationerror).
 - **`ask`** answers in place of the network. Return the payload of the reply, or the whole event when the agent waits for one of several. It is not checked against the reply's schema.
-- **What you leave out does nothing:** the history is empty, `complete()` has no effect. `fail(error)` makes `invoke` reject with that error.
+- **What you leave out does nothing:** the history is empty, `complete()` has no effect. But `ask`, `run` and `start` reject, as there is nobody to answer. `fail(error)` makes `invoke` reject with that error.
 
 All options are in the [reference](../api-reference/agent.md#invoke).
 

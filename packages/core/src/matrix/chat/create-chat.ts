@@ -56,6 +56,7 @@ export type CreateChatOptions = ChatRequestOptions & {
 
 /** A chat on a page (`createChat`). Its functions need no `this`: hand them over as they are. */
 export type Chat = {
+  /** The chat as it is now. The same object until something changes, as `useSyncExternalStore` needs. */
   readonly getSnapshot: () => ChatSnapshot;
   /**
    * Calls `listener` after each change, until you call what it returns. The first one opens the

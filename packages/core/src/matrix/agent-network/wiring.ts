@@ -334,7 +334,7 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
       if (emits.every((event) => beginsRuns(reg, event.name))) continue;
       warnings.push({
         code: 'agent-publishes-nowhere',
-        message: `${describeAgent(reg.agent)} emits events but publishes to no channel (publishTo), so its emits go nowhere`,
+        message: `${describeAgent(reg.agent)} emits events but publishes to no channel, so they go nowhere: registerAgent(agent).publishTo(channel)`,
         agentId,
       });
       continue;
@@ -389,7 +389,7 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
     if (reg.subscribedTo.length === 0) {
       warnings.push({
         code: 'agent-not-subscribed',
-        message: `${describeAgent(reg.agent)} is not subscribed to any channel, so it is never invoked`,
+        message: `${describeAgent(reg.agent)} is not subscribed to any channel, so it is never invoked: registerAgent(agent).subscribe(mainChannel)`,
         agentId,
       });
       continue;
@@ -488,7 +488,8 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
     : undefined;
   if (emitted) {
     for (const event of terminalEvents) {
-      if (emitted.has(event)) continue;
+      // The network emits its own.
+      if (emitted.has(event) || isReservedEventName(event)) continue;
       warnings.push({
         code: 'terminal-event-not-emitted',
         message: `endsOn("${event}"): no agent emits "${event}", so runs only end on it when it is published from outside`,
@@ -497,11 +498,11 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
     }
   }
 
-  // The run is over before its last event gets to an agent. The runtime's own events end none.
+  // The run is over before its last event gets to an agent.
   const last = new Set(
     network
       .getTerminalEvents()
-      .filter(({ name, when }) => when === undefined && !isReservedEventName(name))
+      .filter(({ when }) => when === undefined)
       .map(({ name }) => name),
   );
   for (const { agent } of all) {
