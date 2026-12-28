@@ -1043,7 +1043,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         const asker = failAsk(run.asks, trigger, agentId, error);
         const failure = agentFailureOutcome(agentId, error);
         if (asker || agentErrorPolicy === 'continue') {
-          if (asker !== 'told') logFailure(logger, meta, failure, { goesOn: true });
+          if (asker !== 'told') logFailure(logger, meta, failure, { andRun: 'goes on' });
           const envelope: AgentErrorEnvelope = {
             name: RunLifecycleEvent.agentError,
             meta: { ...ownedMeta(meta), causationId: trigger.meta.eventId },

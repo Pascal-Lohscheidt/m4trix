@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { Effect, Schema as S } from 'effect';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
@@ -232,5 +234,223 @@ describe('an error of an agent that the run survives is logged', () => {
       wrongKey,
       { ...ids, agentId: 'helper', kind: 'agent-error' },
     );
+  });
+});
+
+describe('an agent that fails after its run has completed is logged', () => {
+  const Answer = AgentNetworkEvent.of('answer', S.Struct({}));
+  type Leader = {
+    readonly answer: () => void;
+    readonly complete: () => void;
+    readonly fail: (error: unknown) => void;
+    readonly signal: AbortSignal;
+  };
+  const leaderOf = (logic: (ctx: Leader) => Promise<void>) =>
+    Agent.of('leader')
+      .listensTo([Part])
+      .emits([Answer])
+      .logic(({ emit, complete, fail, signal }) =>
+        logic({ answer: () => emit(Answer.make({})), complete, fail, signal }).finally(isOver),
+      );
+
+  let isOver: () => void;
+  let over: Promise<void>;
+  beforeEach(() => {
+    over = new Promise((resolve) => {
+      isOver = resolve;
+    });
+  });
+
+  /** Runs `logic` to its end, in a run of its own or in one that another run begins. */
+  async function play(
+    logic: (ctx: Leader) => Promise<void>,
+    { asChild = false, ...options }: AgentNetworkSetupOptions & { asChild?: boolean } = {},
+  ): Promise<RunHandle> {
+    app = await AgentNetwork.setup(
+      ({ mainChannel, registerAgent }) => {
+        const parent = Agent.of('parent')
+          .listensTo([Go])
+          .emits([Part])
+          .logic(async ({ run }) => {
+            await run(Part.make({ how: '' }), { until: Answer, runId: 'child' });
+          });
+        registerAgent(parent).subscribe(mainChannel).publishTo(mainChannel);
+        registerAgent(leaderOf(logic)).subscribe(mainChannel).publishTo(mainChannel);
+      },
+      { ...options, logger: { warn: () => {}, error } },
+    ).start();
+    const handle = asChild
+      ? await app.start(Go.make({ how: '' }), ids)
+      : await app.start(Part.make({ how: '' }), { ...ids, until: Answer });
+    await over;
+    // What follows the end of the logic.
+    await new Promise((resolve) => setImmediate(resolve));
+    return handle;
+  }
+
+  const aborted = (signal: AbortSignal): Promise<void> =>
+    new Promise((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+
+  const itsError = [
+    '[m4trix] agent "leader" failed in run r (agent-error), which had completed before:',
+    wrongKey,
+    { ...ids, agentId: 'leader', kind: 'agent-error' },
+  ] as const;
+
+  const late: Array<[string, (ctx: Leader) => Promise<void>]> = [
+    [
+      'it went on after its answer',
+      async ({ answer, signal }) => {
+        answer();
+        await aborted(signal);
+        throw wrongKey;
+      },
+    ],
+    [
+      'it threw while its answer was on its way',
+      async ({ answer }) => {
+        answer();
+        throw wrongKey;
+      },
+    ],
+    [
+      'it had called complete()',
+      async ({ complete, signal }) => {
+        complete();
+        await aborted(signal);
+        throw wrongKey;
+      },
+    ],
+    [
+      'it calls fail(), and throws the same error',
+      async ({ answer, fail, signal }) => {
+        answer();
+        await aborted(signal);
+        fail(wrongKey);
+        throw wrongKey;
+      },
+    ],
+    [
+      'it calls fail() while its answer is on its way',
+      async ({ answer, fail }) => {
+        answer();
+        fail(wrongKey);
+      },
+    ],
+  ];
+
+  test.each(late)('once: %s', async (_, logic) => {
+    const run = await play(logic);
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    await app.stop();
+    expect(error).toHaveBeenCalledExactlyOnceWith(...itsError);
+  });
+
+  test('also with `onAgentError: "continue"`, and when others are not told either', async () => {
+    const run = await play(
+      async ({ answer }) => {
+        answer();
+        throw wrongKey;
+      },
+      { onAgentError: 'continue' },
+    );
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    await app.stop();
+    expect(error).toHaveBeenCalledExactlyOnceWith(...itsError);
+  });
+
+  test('also in a run that was begun in another one', async () => {
+    const run = await play(
+      async ({ answer, signal }) => {
+        answer();
+        await aborted(signal);
+        throw wrongKey;
+      },
+      { asChild: true },
+    );
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    await app.stop();
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      '[m4trix] agent "leader" failed in run child (agent-error), which had completed before:',
+      wrongKey,
+      expect.objectContaining({ runId: 'child', agentId: 'leader', kind: 'agent-error' }),
+    );
+  });
+
+  describe('but not when the end of the run is all that stopped it', () => {
+    const server = createServer(() => {
+      // Never answers.
+    });
+    let url: string;
+    beforeEach(async () => {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    });
+    afterEach(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+
+    const cutOff: Array<[string, (signal: AbortSignal) => Promise<unknown>]> = [
+      ['a fetch', (signal) => fetch(url, { signal })],
+      [
+        'a fetch in an error of its own',
+        (signal) =>
+          fetch(url, { signal }).catch((cause) => {
+            throw Object.assign(new Error('not saved'), {
+              cause: Object.assign(new Error('no connection'), { cause }),
+            });
+          }),
+      ],
+      ['signal.throwIfAborted()', (signal) => aborted(signal).then(() => signal.throwIfAborted())],
+    ];
+
+    test.each(cutOff)('%s', async (_, work) => {
+      let thrown: unknown;
+      const run = await play(async ({ answer, signal }) => {
+        answer();
+        await work(signal).catch((error) => {
+          thrown = error;
+          throw error;
+        });
+      });
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      await app.stop();
+      expect(thrown).toBeInstanceOf(Error);
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    test('whoever says so: fail() with the reason of the signal', async () => {
+      await play(async ({ answer, signal, fail }) => {
+        answer();
+        await aborted(signal);
+        fail(signal.reason);
+      });
+      await app.stop();
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    test('an error that has itself as its cause is one all the same', async () => {
+      const own: Error & { cause?: unknown } = new Error('not saved');
+      own.cause = own;
+      await play(async ({ answer, signal }) => {
+        answer();
+        await aborted(signal);
+        throw own;
+      });
+      await app.stop();
+      expect(error).toHaveBeenCalledExactlyOnceWith(expect.any(String), own, expect.anything());
+    });
+  });
+
+  test('nor when the run was cancelled or had failed: its end says enough', async () => {
+    const run = await play(async ({ fail, signal }) => {
+      fail(new Error('first'));
+      await aborted(signal);
+      throw wrongKey;
+    });
+    expect(await run.outcome()).toMatchObject({ status: 'failed' });
+    await app.stop();
+    expect(error).not.toHaveBeenCalled();
   });
 });

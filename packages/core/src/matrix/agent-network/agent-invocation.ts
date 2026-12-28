@@ -13,6 +13,7 @@ import { channelsOf, childRunsOf, triggerOf } from './child-runs.js';
 import type { Envelope } from './envelope.js';
 import { payloadForSpan } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
+import { isAbortOf, logFailure } from './failure-log.js';
 import { storeKeyOf } from './history.js';
 import { finishOf } from './last-words.js';
 import type { MailboxEntry, Turn } from './mailboxes.js';
@@ -147,6 +148,36 @@ export function handleEntry(
       );
     }
     throw error;
+  };
+  let isLateFailureLogged = false;
+  /** A run that has completed cannot fail any more, so nobody is told of what fails in it then. */
+  const logLateFailure = (error: unknown): void => {
+    if (run.outcome?.status !== 'completed' || isLateFailureLogged) return;
+    isLateFailureLogged = true;
+    logFailure(internals.logger, meta, agentFailureOutcome(agentId, error), {
+      andRun: 'had completed before',
+    });
+  };
+  /**
+   * Queues `report`, which tells the run of `error`, behind the invocation's emits: when one of them
+   * completes the run, or `complete()` does, that wins.
+   */
+  const enqueueFailure = (error: unknown, report: Effect.Effect<unknown>): void => {
+    // Also called when the queue is dropped, which is what the end of the run does with it.
+    const isLate = (): void => {
+      run.unstored.delete(isLate);
+      logLateFailure(error);
+    };
+    run.unstored.add(isLate);
+    const queued = internals.enqueue(
+      run,
+      Effect.suspend(() => {
+        if (run.outcome) return Effect.sync(isLate);
+        run.unstored.delete(isLate);
+        return Effect.asVoid(report);
+      }),
+    );
+    if (!queued) isLate();
   };
   /**
    * The channels the agent publishes to that accept `name`. Throws `EmitValidationError` (reason
@@ -306,9 +337,12 @@ export function handleEntry(
               .endRun(meta, { status: 'completed', payload: { reason: 'agent', agentId } })
               .pipe(Effect.asVoid),
           ),
-        fail: (error: unknown) =>
-          enqueue(plane.endRun(meta, agentFailureOutcome(agentId, error)).pipe(Effect.asVoid)),
+        fail: (error: unknown) => {
+          if (isAbortOf(signal, error)) return;
+          enqueueFailure(error, plane.endRun(meta, agentFailureOutcome(agentId, error)));
+        },
       });
+    let invocation: Promise<void> | undefined;
     let openCalls: OpenCalls | undefined;
     let finished: Effect.Effect<void> | undefined;
     const controller = new AbortController();
@@ -320,7 +354,7 @@ export function handleEntry(
         const scope = createCallScope(signal);
         openCalls = createOpenCalls(run, signal);
         finished = finishOf(signal, scope);
-        const invocation = invokeAgent(signal, scope, openCalls)
+        invocation = invokeAgent(signal, scope, openCalls)
           .catch(reportWrongLastWord)
           .finally(scope.end);
         // Its logic has run up to its first wait.
@@ -380,8 +414,7 @@ export function handleEntry(
         yield* Effect.promise(() =>
           networkTracer.onAgentInvokeEnd(scope, result.error as Error, { status: 'error' }),
         );
-        // Queued behind the invocation's emits, so a `complete()` it made still wins.
-        enqueue(plane.reportAgentError(envelope, agentId, result.error));
+        enqueueFailure(result.error, plane.reportAgentError(envelope, agentId, result.error));
         return;
       case 'aborted':
         // Cut short by a completed run is a normal shutdown; otherwise the span records why.
@@ -394,6 +427,9 @@ export function handleEntry(
             { status: outcomeTraceStatus(result.outcome) },
           ),
         );
+        invocation?.catch((error: unknown) => {
+          if (!isAbortOf(controller.signal, error)) logLateFailure(error);
+        });
         if (openCalls) yield* openCalls.told;
         if (finished && run.lastWords) yield* finished;
         return;
