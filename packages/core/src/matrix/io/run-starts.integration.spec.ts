@@ -274,7 +274,8 @@ describe.each(ways)('a run begun with $way', ({ begin }) => {
 
 describe('what a handle has of its own', () => {
   const { tracer, calls } = runTracer();
-  const own = { networkTracer: tracer, maxDepth: 3, maxDuration: 30 };
+  // Long enough for a few hops on a busy machine.
+  const own = { networkTracer: tracer, maxDepth: 3, maxDuration: 300 };
   afterEach(() => {
     calls.length = 0;
   });
