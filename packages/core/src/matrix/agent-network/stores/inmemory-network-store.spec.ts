@@ -1,6 +1,5 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { childContextPrefix } from '../child-context.js';
-import { RunLifecycleEvent } from '../run-lifecycle.js';
 import {
   type AgentNetworkStore,
   type AgentNetworkStoreKey,
@@ -10,12 +9,13 @@ import {
   type ReadContextOptions,
   type StoredEvent,
 } from './agent-network-store.js';
+import { unique } from './contract-fixtures.js';
 import {
   createInMemoryNetworkStore,
   DEFAULT_IN_MEMORY_STORE_MAX_CONTEXTS,
   DEFAULT_IN_MEMORY_STORE_TTL,
 } from './inmemory-network-store.js';
-import type { RunGuard } from './run-ledger.js';
+import type { RunGuard, RunLedger, RunRef } from './run-ledger.js';
 import { runStoreContract, type StoreContractTestApi } from './store-contract.js';
 
 describe('principalNamespace', () => {
@@ -188,9 +188,25 @@ describe('createInMemoryNetworkStore', () => {
         const store = createInMemoryNetworkStore({ maxContexts: 3 });
         const add = (contextId: string, name = 'e') =>
           store.append(key(contextId), event(contextId, name));
+        const runs = store.runs as RunLedger;
+        const goingOn = new Map<string, RunRef>();
         return {
           add,
-          end: (contextId: string) => add(contextId, RunLifecycleEvent.completed),
+          /** Begins a run in the conversation. */
+          begin: async (contextId: string) => {
+            const { run } = await runs.open({
+              key: key(contextId),
+              runId: unique('run'),
+              start: event(contextId, 'e'),
+              owner: 'process',
+              leaseMs: MINUTE,
+              group: 'network',
+              slot: 'exclusive',
+              data: null,
+            });
+            goingOn.set(contextId, run);
+          },
+          end: (contextId: string) => runs.close(goingOn.get(contextId) as RunRef),
           kept: async () => {
             const all = ['a', a1, a2, a3, 'b', 'c', 'd'];
             const names = await Promise.all(all.map((each) => contextNames(store, each)));
@@ -200,10 +216,10 @@ describe('createInMemoryNetworkStore', () => {
       };
 
       it('those that are over make room before a chat has to', async () => {
-        const { add, end, kept } = open();
+        const { add, begin, end, kept } = open();
         await add('a');
         for (const each of [a1, a2, a3]) {
-          await add(each);
+          await begin(each);
           await end(each);
         }
         expect(await kept()).toEqual(['a', a2, a3]);
@@ -216,28 +232,29 @@ describe('createInMemoryNetworkStore', () => {
         expect(await kept()).toEqual(['b', 'c', 'd']);
       });
 
-      it('those that go on are the last to go', async () => {
-        const { add, end, kept } = open();
-        for (const each of ['b', 'c', a1, a2]) await add(each);
+      it('those that go on stay, whatever else has to go', async () => {
+        const { add, begin, end, kept } = open();
+        for (const each of ['b', 'c']) await add(each);
+        for (const each of [a1, a2]) await begin(each);
         expect(await kept()).toEqual([a1, a2, 'c']);
 
         await end(a2);
         await add('d');
         expect(await kept()).toEqual([a1, 'c', 'd']);
-        await add(a3);
+        await begin(a3);
         expect(await kept()).toEqual([a1, a3, 'd']);
-        await add(a2);
+        await begin(a2);
         expect(await kept()).toEqual([a1, a2, a3]);
-        // Nothing else is left, and the cap holds.
+        // Nothing else is left: over the cap until one of them is over.
         await add('a');
-        expect(await kept()).toHaveLength(3);
+        expect(await kept()).toEqual(['a', a1, a2, a3]);
       });
 
       it('one in which another run has begun goes on', async () => {
-        const { add, end, kept } = open();
-        await add(a1);
+        const { add, begin, end, kept } = open();
+        await begin(a1);
         await end(a1);
-        await add(a1);
+        await begin(a1);
         for (const each of ['b', 'c', 'd']) await add(each);
 
         expect(await kept()).toEqual([a1, 'c', 'd']);
