@@ -1,8 +1,10 @@
 {
   "$schema": "https://turbo.build/schema.json",
+  "cacheMaxSize": "2GB",
   "tasks": {
     "@m4trix/core#build": {
-      "dependsOn": ["^build"]
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
     },
     "@m4trix/core#publish-package": {
       "dependsOn": ["^build"],
@@ -10,7 +12,8 @@
       "passThroughEnv": ["NPM_ID_TOKEN", "CIRCLECI"]
     },
     "@m4trix/evals#build": {
-      "dependsOn": ["^build"]
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
     },
     "@m4trix/evals#publish-package": {
       "dependsOn": ["^build"],
@@ -18,7 +21,8 @@
       "passThroughEnv": ["NPM_ID_TOKEN", "CIRCLECI"]
     },
     "@m4trix/stream#build": {
-      "dependsOn": ["^build"]
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
     },
     "@m4trix/stream#publish-package": {
       "dependsOn": ["^build"],
@@ -26,7 +30,8 @@
       "passThroughEnv": ["NPM_ID_TOKEN", "CIRCLECI"]
     },
     "@m4trix/react#build": {
-      "dependsOn": ["^build"]
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
     },
     "@m4trix/react#publish-package": {
       "dependsOn": ["^build"],
@@ -34,7 +39,8 @@
       "passThroughEnv": ["NPM_ID_TOKEN", "CIRCLECI"]
     },
     "@m4trix/tracing#build": {
-      "dependsOn": ["^build"]
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
     },
     "@m4trix/tracing#publish-package": {
       "dependsOn": ["^build"],
@@ -42,7 +48,8 @@
       "passThroughEnv": ["NPM_ID_TOKEN", "CIRCLECI"]
     },
     "@m4trix/trace-viewer#build": {
-      "dependsOn": ["^build"]
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
     },
     "@m4trix/trace-viewer#publish-package": {
       "dependsOn": ["^build"],
@@ -50,7 +57,8 @@
       "passThroughEnv": ["NPM_ID_TOKEN", "CIRCLECI"]
     },
     "@m4trix/ui#build": {
-      "dependsOn": ["^build"]
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
     },
     "@m4trix/ui#publish-package": {
       "dependsOn": ["^build"],
