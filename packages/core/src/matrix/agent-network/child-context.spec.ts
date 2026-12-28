@@ -41,6 +41,14 @@ describe('the conversation of a child run', () => {
     expect(toolCallOfContext(newChildContext('chat/1', call))).toBe(call);
   });
 
+  test('has no call in it whose id is too long for the index of a database', () => {
+    // Some proxies put what a model thought into the ids of its calls.
+    const id = newChildContext('chat-1', `call_1__thought__${'x'.repeat(5_000)}`);
+
+    expect(id).toMatch(/^chat-1\/m4trix:child\/[0-9a-f-]{36}$/);
+    expect(toolCallOfContext(newChildContext('chat-1', 'x'.repeat(200)))).toHaveLength(200);
+  });
+
   test('is told apart from every other one', () => {
     for (const id of [
       'chat-1',
