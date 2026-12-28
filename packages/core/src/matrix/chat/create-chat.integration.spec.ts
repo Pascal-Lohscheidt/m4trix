@@ -229,6 +229,7 @@ describe('createChat', () => {
       const { chat, untilStatus, lines: shown } = server.openPage();
       await untilStatus('ready');
       server.line.next('POST', answerLost);
+      server.line.next('POST', answers(409, { error: 'run_id_in_use' }));
       server.line.next('GET', answers(401));
       await chat.send('Hi');
       expect(await untilStatus('failed')).toMatchObject({ error: { status: 401 } });

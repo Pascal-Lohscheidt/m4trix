@@ -100,10 +100,11 @@ describe('runtime support (Node 20+, Edge)', () => {
     // wait for their turn (`isWaiting`), interrupt or steer: one that steers may be answered in a
     // run that the page did not start. 1 kB is for runs that read several messages, and for those
     // that no message began, such as reports. Less than that is for tasks in the background, which
-    // can be stopped one by one. Think twice before you raise it.
+    // can be stopped one by one. 0.4 kB are for sending again what a server that is gone did not
+    // begin. Think twice before you raise it.
     const code = outputFiles[0]?.contents ?? new Uint8Array();
-    expect(code.length).toBeLessThan(23_000);
-    expect(gzipSync(code).length).toBeLessThan(9_100);
+    expect(code.length).toBeLessThan(23_400);
+    expect(gzipSync(code).length).toBeLessThan(9_250);
   });
 
   test('./chat costs a page that only applies events no more than that function', async () => {

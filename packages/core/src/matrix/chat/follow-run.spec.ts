@@ -4,6 +4,7 @@ import { ChatError } from './chat-error.js';
 import { type FollowedEvent, type FollowRunOptions, followRun } from './follow-run.js';
 import { userMessage } from './page-events.js';
 import {
+  type Asked,
   answering,
   begun,
   completed,
@@ -24,6 +25,14 @@ const json = (status: number, body: unknown) => Response.json(body, { status });
 const one = event('one');
 const two = event('two');
 const three = event('three');
+
+/** What a server says first of a run that waits for its turn. */
+const waiting = 'id: chat/run-1/~start\n\n';
+const queued = event('m4trix:run.queued', { position: 1 }, { eventId: undefined });
+const cancelled = (reason: string) => event('m4trix:run.cancelled', { reason });
+
+const keysOf = (asked: ReadonlyArray<Asked>) =>
+  asked.map(({ headers }) => headers['idempotency-key']);
 
 /** Reads to the end. The time between two tries passes at once. */
 async function read(options: FollowRunOptions) {
@@ -143,12 +152,43 @@ describe('followRun', () => {
       ['the first byte', lostAfter()],
       ['the end of the first frame', lostAfter(begun.slice(0, -1))],
       ['a gateway had one from the server', json(504, {})],
-    ])('before %s, it does not send the start event again', async (_name, answer) => {
-      const { fetch, asked } = answering(answer);
-      const { error } = await read({ start, fetch });
-      expect(error).toBeInstanceOf(ChatError);
-      expect(error).toMatchObject({ name: 'ChatError', kind: 'disconnected' });
+    ])('before %s, it sends the start event again, with the same key', async (_name, answer) => {
+      const { fetch, asked } = answering(answer, stream(begun, durable(one), durable(completed)));
+      const { names, error } = await read({ start, fetch });
+      expect(error).toBeUndefined();
+      expect(names).toEqual(['one', completed.name]);
+      expect(asked.map(({ body }) => body)).toEqual([start, start]);
+      const [key] = keysOf(asked);
+      expect(key).toMatch(/^[0-9a-f]{32}$/);
+      expect(keysOf(asked)).toEqual([key, key]);
+    });
+
+    test('has a key for each run, and takes that of the page', async () => {
+      const { fetch, asked } = answering(
+        ...Array.from({ length: 4 }, () => () => stream(durable(completed))),
+      );
+      for (const headers of [undefined, undefined, { 'idempotency-key': 'mine' }]) {
+        await read({ start, fetch, headers });
+      }
+      await read({ lastEventId: positionOf(one), fetch });
+      const [first, second, ...others] = keysOf(asked);
+      expect(first).not.toBe(second);
+      // Who goes on with a run starts nothing.
+      expect(others).toEqual(['mine', undefined]);
+    });
+
+    test('does not send it again when events came without a position', async () => {
+      const { fetch, asked } = answering(lostAfter(transient(one)));
+      const { names, error } = await read({ start, fetch });
+      expect(names).toEqual(['one']);
+      expect(error).toMatchObject({ kind: 'disconnected' });
       expect(asked).toHaveLength(1);
+    });
+
+    test('says so when the server refuses it the second time', async () => {
+      const { fetch, asked } = answering(new TypeError('offline'), json(500, {}));
+      expect((await read({ start, fetch })).error).toMatchObject({ kind: 'refused', status: 500 });
+      expect(asked).toHaveLength(2);
     });
 
     test('sends it again to a server that stopped and says that it began nothing', async () => {
@@ -224,16 +264,17 @@ describe('followRun', () => {
       expect(Date.now() - from).toBeLessThan(31_000);
     });
 
-    test('gives up after about a minute without an answer, and does not begin a run twice', async () => {
+    test.each([
+      ['goes on', { lastEventId: positionOf(one) }],
+      ['starts', { start }],
+    ])('gives up after about a minute without an answer: one that %s', async (_name, options) => {
       const fetch = vi.fn(() => new Promise<Response>(() => {}));
       const from = Date.now();
-      const { error } = await read({ lastEventId: positionOf(one), fetch });
-      expect(error).toMatchObject({ kind: 'disconnected' });
+      const { error } = await read({ ...options, fetch });
+      expect(error).toBeInstanceOf(ChatError);
+      expect(error).toMatchObject({ name: 'ChatError', kind: 'disconnected' });
       expect(Date.now() - from).toBeLessThan(65_000);
-
-      fetch.mockClear();
-      expect((await read({ start, fetch })).error).toMatchObject({ kind: 'disconnected' });
-      expect(fetch).toHaveBeenCalledOnce();
+      expect(fetch).toHaveBeenCalledTimes(2);
     });
 
     test('waits for as long as the server asks for', async () => {
@@ -255,6 +296,61 @@ describe('followRun', () => {
       const { fetch, asked } = answering(answer.response);
       expect((await read({ start, fetch })).names).toEqual([completed.name]);
       expect(asked).toHaveLength(1);
+    });
+  });
+
+  describe('when the run waited for its turn in a server that is gone', () => {
+    const answers = () => stream(begun, durable(one), durable(completed));
+
+    test('another server does not know it: sends the start event again', async () => {
+      const { fetch, asked } = answering(
+        lostAfter(waiting, transient(queued)),
+        json(404, { error: 'run_not_found' }),
+        answers(),
+      );
+      const { names, error } = await read({ start, fetch });
+      expect(error).toBeUndefined();
+      expect(names).toEqual([queued.name, 'one', completed.name]);
+      expect(asked.map(({ headers }) => headers['last-event-id'])).toEqual([
+        undefined,
+        'chat/run-1/~start',
+        undefined,
+      ]);
+      expect(asked.map(({ body }) => body)).toEqual([start, undefined, start]);
+      const [key] = keysOf(asked);
+      expect(keysOf(asked)).toEqual([key, undefined, key]);
+    });
+
+    test('the server says that it stops: sends the start event again', async () => {
+      const { fetch, asked } = answering(
+        stream(waiting, transient(queued), transient(cancelled('shutdown'))),
+        json(503, { error: 'network_stopped' }),
+        answers(),
+      );
+      expect((await read({ start, fetch })).names).toEqual([queued.name, 'one', completed.name]);
+      expect(asked.map(({ body }) => body)).toEqual([start, start, start]);
+    });
+
+    test('ends when somebody has cancelled it', async () => {
+      const end = cancelled('requested');
+      const { fetch } = answering(stream(waiting, transient(queued), transient(end)));
+      expect((await read({ start, fetch })).names).toEqual([queued.name, end.name]);
+    });
+
+    test('ends when it had begun', async () => {
+      const end = cancelled('shutdown');
+      const { fetch } = answering(stream(waiting, durable(one), durable(end)));
+      expect((await read({ start, fetch })).names).toEqual(['one', end.name]);
+    });
+
+    test('says so when it does not know what started it', async () => {
+      const lastEventId = 'chat/run-1/~start';
+      const unknown = answering(json(404, { error: 'run_not_found' }));
+      const { error } = await read({ lastEventId, fetch: unknown.fetch });
+      expect(error).toMatchObject({ kind: 'refused', status: 404 });
+      const end = cancelled('shutdown');
+      const { fetch } = answering(stream(transient(end)));
+      expect((await read({ lastEventId, fetch })).names).toEqual([end.name]);
     });
   });
 

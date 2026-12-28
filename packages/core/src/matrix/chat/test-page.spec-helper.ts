@@ -211,8 +211,9 @@ export function testPages(afterEach: (fn: () => Promise<void>) => void) {
     script: ModelScript,
     options?: ChatEndpointOptions,
     tools?: Parameters<typeof supportChat>[2],
+    name?: string,
   ) => {
-    const support = supportChat(script, undefined, tools);
+    const support = supportChat(script, undefined, tools, name);
     const app = await support.network.start();
     apps.push(app);
     const line = network(chatEndpoint(app, options).fetch);
@@ -221,7 +222,7 @@ export function testPages(afterEach: (fn: () => Promise<void>) => void) {
     const restart = async (more: ModelScript, { isKilled = false } = {}): Promise<void> => {
       line.down();
       if (!isKilled) await Promise.all(apps.splice(apps.indexOf(app), 1).map((it) => it.stop()));
-      const next = await supportChat(more, support.store).network.start();
+      const next = await supportChat(more, support.store, undefined, name).network.start();
       apps.push(next);
       line.server = chatEndpoint(next, options).fetch;
       line.up();

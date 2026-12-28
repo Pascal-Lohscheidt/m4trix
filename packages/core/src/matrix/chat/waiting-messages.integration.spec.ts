@@ -481,6 +481,103 @@ describe('createChat, with messages that wait', () => {
     expect(line.starts()).toHaveLength(2);
   });
 
+  /** `Second` waits, and what the models are asked is `asked`. The server can be replaced. */
+  const waitingPage = async () => {
+    const { script, answer } = answersOnCue();
+    const asked: string[] = [];
+    const counting = (request: ModelRequest) => {
+      asked.push(saidIn(request));
+      return script(request);
+    };
+    const server = await open(counting, undefined, undefined, 'support');
+    const page = server.openPage();
+    await page.untilStatus('ready');
+    const first = await server.line.fetch('/api/chat?chat=42&run=First', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(userMessage('First')),
+    });
+    await vi.waitFor(() => expect(asked).toEqual(['First']));
+    // It answers on, but the page does not hear of it.
+    first.body?.pipeTo(new WritableStream()).catch(() => {});
+    await page.chat.send('Second');
+    await page.until(waits);
+    const shown = () => inShort(page.chat.getSnapshot().messages);
+    return { ...server, ...page, answer, asked, shown, script: counting };
+  };
+
+  test('a message that waited in a server which restarts is sent again', async () => {
+    const { restart, script, answer, asked, line, shown, history, untilSays, untilStatus } =
+      await waitingPage();
+    answer('Second');
+    await restart(script);
+    await untilSays('re: Second');
+    const { messages } = await untilStatus('ready');
+    expect(shown()).toEqual([
+      'user: First',
+      'assistant: re: First (cancelled)',
+      'user: Second',
+      'assistant: re: Second',
+    ]);
+    expect(asked).toEqual(['First', 'Second']);
+    expect(new Set(line.starts().map(({ payload }) => payload.text))).toEqual(
+      new Set(['First', 'Second']),
+    );
+    expect(history.some(({ error }) => error)).toBe(false);
+    expect(messages.filter(({ role }) => role === 'user')).toHaveLength(2);
+  });
+
+  test('and also when the page gets to another server, while the first one goes on', async () => {
+    const { restart, script, answer, asked, history, shown, until, untilStatus, line } =
+      await waitingPage();
+    await restart(script, { isKilled: true });
+    await vi.waitFor(() => expect(line.starts()).toHaveLength(3), 5_000);
+    await until(waits);
+    answer('First');
+    answer('Second');
+    await untilStatus('ready');
+    expect(shown()).toEqual([
+      'user: First',
+      'assistant: re: First',
+      'user: Second',
+      'assistant: re: Second',
+    ]);
+    // Both servers had it, and one of them answered.
+    expect(asked).toEqual(['First', 'Second']);
+    expect(history.some(({ error }) => error)).toBe(false);
+  });
+
+  test.each([
+    ['does not know yet that the server is gone', false],
+    ['has tried to send it again', true],
+  ])('but not when the user stops it: the page %s', async (_name, hasTried) => {
+    const { app, restart, script, chat, asked, history, shown, untilStatus, line } =
+      await waitingPage();
+    if (hasTried) {
+      await app.stop();
+      await vi.waitFor(() => expect(line.starts().length).toBeGreaterThan(2), 5_000);
+    }
+    line.down();
+    line.asked.length = 0;
+    const stopped = chat.stop();
+    await restart(script);
+    await stopped;
+    await untilStatus('ready');
+    expect(shown()).toEqual(['user: First', 'assistant: re: First (cancelled)']);
+    expect(line.starts()).toEqual([]);
+    expect(asked).toEqual(['First']);
+    expect(history.some(({ error }) => error)).toBe(false);
+  });
+
+  test('nor when the page is closed', async () => {
+    const { restart, script, chat, asked, line } = await waitingPage();
+    line.down();
+    chat.close();
+    await restart(script);
+    expect(line.starts()).toHaveLength(2);
+    expect(asked).toEqual(['First']);
+  });
+
   test('stop takes it back while it waits, and stops nothing else', async () => {
     const { one, two, answer, shown, model, network } = await twoPages();
     await two.chat.send('Second');

@@ -18,6 +18,8 @@ type Init = {
   readonly method: 'GET' | 'POST' | 'DELETE';
   readonly headers?: Record<string, string>;
   readonly body?: string;
+  /** By which the server knows the request again. One in the headers of the page goes before it. */
+  readonly idempotencyKey?: string;
   readonly signal?: AbortSignal;
   /** Sent also when the page is left at this moment. */
   readonly keepalive?: boolean;
@@ -103,12 +105,13 @@ function inTime<T>(work: Promise<T>, limit: number, signal?: AbortSignal): Promi
  */
 export async function request(
   url: string,
-  { signal, headers: own, ...init }: Init,
+  { signal, headers: own, idempotencyKey, ...init }: Init,
   { headers, fetch = globalThis.fetch }: ChatRequestOptions,
 ): Promise<Response> {
   const line = new AbortController();
   const ask = async (): Promise<Response> => {
     const all = await headersFrom(headers);
+    if (idempotencyKey && !all.has('Idempotency-Key')) all.set('Idempotency-Key', idempotencyKey);
     for (const [name, value] of Object.entries(own ?? {})) all.set(name, value);
     line.signal.throwIfAborted();
     return fetch(url, { ...init, headers: all, signal: line.signal });
@@ -179,6 +182,12 @@ export async function textOf(response: Response, signal?: AbortSignal): Promise<
   for await (const piece of piecesOf(response, ANSWER_LIMIT, signal)) text += piece;
   return text;
 }
+
+/** `randomUUID` is not there on a page without https, such as a phone that looks at your laptop. */
+export const newId = (): string =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
 
 /** What `text` says as JSON; `undefined` when it is none. */
 export function parseJson(text: string): unknown {

@@ -1,5 +1,12 @@
 import { ChatError } from './chat-error.js';
-import { type ChatRequestOptions, parseJson, patience, piecesOf, request } from './chat-request.js';
+import {
+  type ChatRequestOptions,
+  newId,
+  parseJson,
+  patience,
+  piecesOf,
+  request,
+} from './chat-request.js';
 import { RunEndName } from './event-names.js';
 import { isRunEnd, type RunEndEvent } from './page-events.js';
 import { type SseFrame, sseParser } from './sse-parser.js';
@@ -60,9 +67,11 @@ const TRIES_TO_FIND = 3;
  *
  * When the connection is lost it goes on where it was, waiting longer after each try, for up to a
  * minute. It counts as lost when no answer begins within 30 seconds, and after 45 seconds without a
- * sign, for which the endpoints have their `heartbeat`. The start event is sent once: when the
- * connection is lost before the server has said that the run began, nobody knows whether it did,
- * and the iteration ends with an error. Nothing is sent before you read.
+ * sign, for which the endpoints have their `heartbeat`. When it is lost before the server has said
+ * that the run began, or the run waited for its turn in a server that is gone, the start event is
+ * sent again. That does not begin a second run: each call has an `Idempotency-Key` of its own, by
+ * which the server knows it again. For one that outlives the page, give the header in `headers`.
+ * Nothing is sent before you read.
  *
  * Throws `ChatError`: `refused` for an answer that is an error, `disconnected` when the server
  * could not be reached (again). A run that fails is not an error here: its last event says so.
@@ -80,15 +89,19 @@ export async function* followRun(
 }
 
 /**
- * Like `followRun`, piece by piece, with positions that no event came with. With `isSentOnce` it
- * never sends the start event again, not even to a server that says it did not take it.
+ * Like `followRun`, piece by piece, with positions that no event came with. With `once` the start
+ * event has that `key`. Until the server had it, who called this has to send it again; after that
+ * it is sent again as long as `maySendAgain`, and when it may not, the iteration ends.
  */
 export async function* follow(
   url: string,
   { start, lastEventId, signal, ...requests }: FollowRunOptions,
-  isSentOnce = false,
+  once?: { readonly key: string; readonly maySendAgain: () => boolean },
 ): AsyncGenerator<Followed, void, void> {
   let position = lastEventId;
+  const idempotencyKey = once?.key ?? newId();
+  /** Whether the start event may be sent again: not when events would come a second time. */
+  let canSendAgain = lastEventId === undefined && !once;
   const patient = patience();
   /** How often the server did not know how the run goes on, one time after the other. */
   let misses = 0;
@@ -110,6 +123,8 @@ export async function* follow(
   while (!signal?.aborted) {
     let lost = new ChatError('disconnected', 'The connection was lost');
     let cutOff: Followed | undefined;
+    /** The run waited for its turn, and there is none any more. */
+    let isGone = false;
     try {
       const response = await request(
         url,
@@ -121,7 +136,7 @@ export async function* follow(
             Accept: 'text/event-stream',
             ...(position ? { 'Last-Event-ID': position } : { 'Content-Type': 'application/json' }),
           },
-          body: position ? undefined : JSON.stringify(start ?? {}),
+          ...(!position && { body: JSON.stringify(start ?? {}), idempotencyKey }),
         },
         requests,
       );
@@ -131,11 +146,16 @@ export async function* follow(
         const events: FollowedEvent[] = [];
         for (const { id, data } of frames) {
           const isBegin = position === undefined && data === undefined;
+          const isWaiting = isBeforeRun(position);
           position = id ?? position;
-          if (isBegin) yield { events, lastEventId: position };
+          if (isBegin) {
+            canSendAgain = true;
+            yield { events, lastEventId: position };
+          }
           const event = data === undefined ? undefined : eventIn(data);
           if (!event) continue;
           if (isCutOff(event)) cutOff = { events: [event], lastEventId: position };
+          else if (isWaiting && isShutDown(event) && canSendAgain) isGone = true;
           else events.push(event);
         }
         // A server begins with a comment. That says that it is there, not that it gets any further.
@@ -143,29 +163,38 @@ export async function* follow(
         isFirst = false;
         if (events.length > 0) {
           misses = 0;
+          if (position === undefined) canSendAgain = false;
           yield { events, lastEventId: position };
         }
         if (events.some(isTheEnd)) return;
       }
     } catch (error) {
       lost = error as ChatError;
-      if (lost.kind !== 'disconnected' && !isServerError(lost)) throw lost;
+      isGone = lost.code === 'run_not_found' && isBeforeRun(position) && canSendAgain;
+      if (lost.kind !== 'disconnected' && !isServerError(lost) && !isGone) throw lost;
     }
     if (signal?.aborted) return;
+    if (isGone) position = undefined;
     if (cutOff) misses += 1;
     if (cutOff && (position === undefined || misses > TRIES_TO_FIND)) {
       yield cutOff;
       return;
     }
-    if (position === undefined && (isSentOnce || !isUntouched(lost))) throw lost;
+    const isLost = lost.kind === 'disconnected' || isGone;
+    if (position === undefined && !(isLost && canSendAgain)) throw lost;
     if (!(await patient.wait(lost, signal))) throw lost;
+    if (position === undefined && once?.maySendAgain() === false) return;
   }
 }
 
 const isServerError = ({ status = 0 }: ChatError): boolean => status >= 500;
 
-/** The server was stopping and says that it began nothing, so the start event may be sent again. */
-const isUntouched = ({ code }: ChatError): boolean => code === 'network_stopped';
+/** Whether a position is that before the first event of a run, which waits for its turn. */
+const isBeforeRun = (position: string | undefined): boolean => /\/~[^/]*$/.test(position ?? '');
+
+/** The end of a run with its server. */
+const isShutDown = (event: FollowedEvent): boolean =>
+  isTheEnd(event) && event.name === RunEndName.cancelled && event.payload.reason === 'shutdown';
 
 /** The end of the run the stream is about, not of one begun in it. */
 export const isTheEnd = (event: FollowedEvent): event is FollowedEvent & RunEndEvent =>

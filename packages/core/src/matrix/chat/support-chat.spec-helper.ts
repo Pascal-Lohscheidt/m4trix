@@ -22,11 +22,15 @@ export const refunds = (amount: number) => ({
   toolCallId: `r${amount}`,
 });
 
-/** An agent that answers with the script, and has a tool that needs an approval, and `more`. */
+/**
+ * An agent that answers with the script, and has a tool that needs an approval, and `more`. Those
+ * with one `name` on one store have their conversations together.
+ */
 export function supportChat(
   script: ModelScript,
   store: AgentNetworkStore = createInMemoryNetworkStore(),
   more: ReadonlyArray<SubAgentTool> = [],
+  name?: string,
 ) {
   const refunded: number[] = [];
   const refund = Tool.of({ name: 'refund', description: 'Gives money back' })
@@ -40,6 +44,7 @@ export function supportChat(
   const model = scriptedModel(script);
   const network = LoopAgent.network(LoopAgent.of('support', { model, tools: [refund, ...more] }), {
     store,
+    ...(name !== undefined && { name }),
     logger: { debug() {}, info() {}, warn() {}, error() {} },
   });
   return { network, model, refunded, store };

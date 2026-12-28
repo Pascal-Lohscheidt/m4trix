@@ -71,9 +71,13 @@ const openPage = async (script: ModelScript) => {
 };
 
 describe('a message that the server has', () => {
+  /** What a server says that knows the run only by the chat: it cannot give its stream again. */
+  const inUse = answers(409, { error: 'run_id_in_use' });
+
   test('stays on the page, also when nothing else can be loaded', async () => {
     const { chat, line, lines } = await openPage(['Hello.']);
     line.next('POST', answerLost);
+    line.next('POST', inUse);
     line.next('GET', answers(500));
     const sent = outcomeOf(chat.send('Hi'));
     await pass(SECOND);
@@ -91,6 +95,7 @@ describe('a message that the server has', () => {
   test('stays there too when the page is closed before it is loaded', async () => {
     const { chat, line, lines } = await openPage(['Hello.']);
     line.next('POST', answerLost);
+    line.next('POST', inUse);
     line.next('GET', noAnswer);
     const sent = outcomeOf(chat.send('Hi'));
     await pass(SECOND);
@@ -105,8 +110,6 @@ describe('a message that the server has', () => {
   });
 
   describe('but that its chat does not show yet', () => {
-    const inUse = answers(409, { error: 'run_id_in_use' });
-
     test('it asks again until it does', async () => {
       const { chat, line, lines, history } = await openPage(['Hello.']);
       line.next('POST', async (request, server) => {

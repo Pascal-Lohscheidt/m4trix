@@ -5,6 +5,7 @@ import type { ChatMessage, ChatToolPart } from './chat-message.js';
 import {
   ANSWER_LIMIT,
   type ChatRequestOptions,
+  newId,
   parseJson,
   patience,
   request,
@@ -299,7 +300,8 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     let end: RunEndEvent | undefined;
     let current = runId;
     const target = sending ? withId(url, 'run', runId) : url;
-    for await (const { events, lastEventId } of follow(target, { ...options, ...how }, true)) {
+    const once = { key: runId, maySendAgain: () => !stops.has(runId) };
+    for await (const { events, lastEventId } of follow(target, { ...options, ...how }, once)) {
       if (sending?.state === 'posted') {
         const [contextId, , eventId] = lastEventId ? partsOf(lastEventId) : [];
         arrive(sending);
@@ -327,7 +329,12 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
       end = events.find(isTheEnd);
       if (!end) update();
     }
-    if (!end || how.signal.aborted) return;
+    if (how.signal.aborted) return;
+    if (!end) {
+      // It waited in a server that is gone, and the user has stopped it since.
+      if (sending?.state === 'settled') await load();
+      return;
+    }
     over.add(runId).add(current);
     ring();
     const reason = end.name === RunEndName.cancelled ? end.payload.reason : undefined;
@@ -739,12 +746,6 @@ function isIn(messages: ReadonlyArray<ChatMessage>, sending: Sending): boolean {
   if (toolCallId !== undefined && !awaits(messages, toolCallId)) return true;
   return messages.some(({ runId }) => runId === sending.runId);
 }
-
-/** `randomUUID` is not there on a page without https, such as a phone that looks at your laptop. */
-const newId = (): string =>
-  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-    byte.toString(16).padStart(2, '0'),
-  ).join('');
 
 const withId = (url: string, name: 'run' | 'call', id: string): string =>
   `${url}${url.includes('?') ? '&' : '?'}${name}=${encodeURIComponent(id)}`;
