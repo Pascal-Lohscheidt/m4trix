@@ -1,8 +1,8 @@
 /**
  * Whole chats in which the user writes and decides at every moment, also while the agent is at work
- * (`whenBusy: 'steer'`): before it asks the model, while that writes, while tools run, in the
- * instant the turn ends, while an approval is open, two at once. Fixed seeds of a fixed generator;
- * how the moments fall is up to the machine.
+ * (`whenBusy: 'steer'`): before it asks the model, while that writes, while tools run, while older
+ * turns are summarized, in the instant the turn ends, while an approval is open, two at once. Fixed
+ * seeds of a fixed generator; how the moments fall is up to the machine.
  */
 import { Schema as S } from 'effect';
 import { afterEach, describe, expect, test, vi } from 'vitest';
@@ -28,8 +28,15 @@ import { strictModel } from './strict-model.spec-helper.js';
 const open = chats(afterEach);
 
 /** When the user does something while the agent is at work. */
-const MOMENTS = ['at once', 'streaming', 'tool', 'end of an answer', 'stopped'] as const;
-type Moment = (typeof MOMENTS)[number];
+const MOMENTS = ['at once', 'streaming', 'tool', 'end of an answer'] as const;
+type Moment = (typeof MOMENTS)[number] | 'summary';
+
+type Options = {
+  /** Whether another agent takes its time for each message, so that several wait. */
+  readonly hasListener?: boolean;
+  /** Whether the model takes so little that older turns are summarized again and again. */
+  readonly isTight?: boolean;
+};
 
 const turns = async (count: number): Promise<void> => {
   for (let i = 0; i < count; i++) await new Promise((resolve) => setImmediate(resolve));
@@ -38,7 +45,7 @@ const ticks = async (count: number): Promise<void> => {
   for (let i = 0; i < count; i++) await Promise.resolve();
 };
 
-async function randomChat(seed: number, hasListener: boolean) {
+async function randomChat(seed: number, { hasListener = false, isTight = false }: Options) {
   const [users, models] = [generator(seed), generator(seed * 7 + 3)];
   const upTo = (count: number): number => Math.floor(users() * (count + 1));
   const oneOf = <T>(items: ReadonlyArray<T>): T => items[upTo(items.length - 1)] as T;
@@ -49,6 +56,9 @@ async function randomChat(seed: number, hasListener: boolean) {
   const ran = { read: [] as number[], ask: [] as number[] };
   let messages = 0;
   let calls = 0;
+  let summaries = 0;
+  /** How often the user did something while one was written. */
+  let meanwhile = 0;
   let isHealthy = false;
   /** What the user does at the next such moment. */
   let plan: { readonly at: Moment; after: number; readonly act: () => void } | undefined;
@@ -56,6 +66,7 @@ async function randomChat(seed: number, hasListener: boolean) {
     if (plan?.at !== moment || plan.after-- > 0) return;
     const { act } = plan;
     plan = undefined;
+    if (moment === 'summary') meanwhile += 1;
     act();
   };
 
@@ -68,7 +79,7 @@ async function randomChat(seed: number, hasListener: boolean) {
       reach('tool');
       await turns(input.nr % 3);
       if (input.nr % 7 === 0) throw new Error('out of order');
-      return `page ${input.nr}`;
+      return `page ${input.nr} ${'x'.repeat(isTight ? 900 : 0)}`;
     });
   const ask = Tool.of({ name: 'ask', description: 'Asks first' })
     .input(nr)
@@ -113,7 +124,22 @@ async function randomChat(seed: number, hasListener: boolean) {
       }
     },
   };
-  const support = LoopAgent.of('support', { model, tools: [read, ask], maxSteps: 5, retry: false });
+  const summaryModel: ChatModel = {
+    id: 'small',
+    async *stream(request, options) {
+      summaries += 1;
+      reach('summary');
+      await turns(summaries % 4);
+      yield* strictModel(['Short.']).stream(request, options);
+    },
+  };
+  const support = LoopAgent.of('support', {
+    model,
+    tools: [read, ask],
+    maxSteps: 5,
+    retry: false,
+    ...(isTight ? { contextTokens: 1_000, summaryModel } : {}),
+  });
   const listener = Agent.of('listener')
     .listensTo([UserMessage])
     .logic(async () => {});
@@ -159,7 +185,7 @@ async function randomChat(seed: number, hasListener: boolean) {
       const done = gate();
       const [before, isTwo, isStop] = [upTo(6), users() < 0.25, users() < 0.12];
       const isDecision = users() < 0.3;
-      const moment = oneOf(MOMENTS.slice(0, 4));
+      const moment: Moment = isTight && users() < 0.3 ? 'summary' : oneOf(MOMENTS);
       const act = (): void => {
         void ticks(before)
           .then(() => (moment === 'end of an answer' ? turns(before % 3) : undefined))
@@ -187,7 +213,7 @@ async function randomChat(seed: number, hasListener: boolean) {
     expect(network.getRunRegistry().size()).toBe(0);
   });
   const runs = [...new Set(await Promise.all(sent))];
-  return { chat, runs, asked, refused, ran, allowed, messages };
+  return { chat, runs, asked, refused, ran, allowed, messages, meanwhile };
 }
 
 /** The messages of the user in a request, and those of them that the model is to answer. */
@@ -204,19 +230,29 @@ function readIn({ messages }: ModelRequest): { readonly all: number[]; readonly 
 const upTo = (count: number): number[] => Array.from({ length: count }, (_, i) => i + 1);
 
 describe('a chat in which the user writes at any moment', () => {
-  test.each([
-    ['the agent is the only one that listens', false],
-    ['another agent has time for each message', true],
+  test.each<[string, Options]>([
+    ['the agent is the only one that listens', {}],
+    ['another agent has time for each message', { hasListener: true }],
+    ['its older turns are summarized meanwhile', { hasListener: true, isTight: true }],
   ])(
     'goes on with each message once, where %s',
-    async (_, hasListener) => {
+    async (_, options) => {
+      const { hasListener, isTight } = options;
       const count = { steered: 0, unread: 0, refused: 0, decided: 0, failed: 0, cancelled: 0 };
+      let inSummaries = 0;
       for (let seed = 1; seed <= 60; seed++) {
-        const { chat, runs, asked, refused, ran, allowed, messages } = await randomChat(
+        const { chat, runs, asked, refused, ran, allowed, messages, meanwhile } = await randomChat(
           seed,
-          hasListener,
+          options,
         );
-        expect({ seed, refused }).toEqual({ seed, refused: [] });
+        inSummaries += meanwhile;
+        // After a cut some models take back no thought. The others have the one that they need.
+        const isExpected = (reason: string) =>
+          isTight && seed % 2 === 0 && /^\d+ thinking blocks are bound to/.test(reason);
+        expect({ seed, refused: refused.filter((reason) => !isExpected(reason)) }).toEqual({
+          seed,
+          refused: [],
+        });
         for (const { outcome } of runs) {
           if (outcome.status === 'failed') {
             expect(outcome.error).toHaveProperty('message', 'model is down');
@@ -233,12 +269,14 @@ describe('a chat in which the user writes at any moment', () => {
         // Stopped before anybody had read it.
         if (!runs.some(({ outcome }) => outcome.status === 'cancelled'))
           expect(isGone.size).toBe(0);
-        /** Whether the answer to a request is in the conversation, as a whole. */
-        const isStored = (index: number): boolean =>
-          JSON.stringify(segments).includes(`Answer ${index + 1}.`);
+        /** Whether what came of a request is in the conversation, as a whole. */
+        const isStored = (index: number, ofKind = segments): boolean =>
+          JSON.stringify(ofKind).includes(`Answer ${index + 1}.`);
+        const answers = segments.filter(({ data }) => data.kind === 'answer');
         const reads = asked.map(readIn);
         for (const { all } of reads) {
-          expect(all).toEqual(written.slice(0, all.length));
+          const from = isTight ? written.indexOf(Number(all[0])) : 0;
+          expect(all).toEqual(written.slice(from, from + all.length));
         }
         for (const nr of written) {
           const at = reads.flatMap(({ newest }, index) => (newest.includes(nr) ? [index] : []));
@@ -250,8 +288,21 @@ describe('a chat in which the user writes at any moment', () => {
           if (hasListener && run?.outcome.status === 'cancelled' && at.length === 0) continue;
           expect(at.length, what).toBeGreaterThan(0);
           // Again only when no answer came of it, and until one does.
-          expect(at, what).toEqual(at.map((_, index) => Number(at[0]) + index));
-          expect(at.slice(0, -1).filter(isStored), what).toEqual([]);
+          const [first = 0, last = first] = [at[0], at[at.length - 1]];
+          const before = asked.flatMap((_, index) =>
+            index >= first && index < last ? [index] : [],
+          );
+          expect(
+            before.filter((index) => isStored(index, answers)),
+            what,
+          ).toEqual([]);
+          // A summary takes the steps of a turn, but not the messages that it is about.
+          if (isTight) continue;
+          expect(at, what).toEqual([...before, last]);
+          expect(
+            before.filter((index) => isStored(index)),
+            what,
+          ).toEqual([]);
         }
 
         // The same live and loaded again, and nobody is at work.
@@ -277,6 +328,7 @@ describe('a chat in which the user writes at any moment', () => {
         }
       }
       for (const [what, times] of Object.entries(count)) expect(times, what).toBeGreaterThan(5);
+      if (isTight) expect(inSummaries).toBeGreaterThan(5);
     },
     120_000,
   );

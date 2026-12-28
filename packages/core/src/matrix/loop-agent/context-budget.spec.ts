@@ -278,7 +278,13 @@ describe('shrink', () => {
       const more = [user('And?'), ...many(3, 1_000, 3)];
       const said = AssistantStep.make({
         messageId: 'said',
-        message: { role: 'assistant', content: [{ type: 'reasoning', text: 'Hm.' }] },
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'reasoning', text: 'Hm.' },
+            { type: 'text', text: 'Done.' },
+          ],
+        },
       });
       const keptOf = (...events: Parameters<typeof inRun>[1][]) => {
         const state = conversationOf(
@@ -301,17 +307,27 @@ describe('shrink', () => {
     });
   });
 
+  test('leaves its thought to the step with the newest calls, whatever has come after them', () => {
+    const over = TaskFinished.make({ toolCallId: 's1', toolName: 'refund', output: 'Found.' });
+    const events = [...many(6, 1_000), over, user('Be brief')];
+    const state = conversationOf(historyOf(inRun('r1', user('Hi'), ...events)));
+    const { segments } = shrink(turnIn(state), 1_000, room(1_000)) ?? {};
+
+    expect(ids(segments)).toEqual(['e1', 's5', 's6', 'e14', 'e15']);
+    expect(stepsWith(segments)).toEqual({ thoughts: ['s6'], counts: [] });
+  });
+
   test('leaves its thought to the step before the turn: another run may be in the middle of it', () => {
     const state = conversationOf(
       historyOf(
         inRun('r0', user('x'.repeat(8_000)), ...many(2, 100)),
-        inRun('r1', user('Meanwhile')),
+        inRun('r1', user('Meanwhile'), ...many(1, 100, 3)),
       ),
     );
     const { segments } = shrink(turnIn(state, 'e6'), 10_000, room(2_000)) ?? {};
 
-    expect(ids(segments)).toEqual(['s1', 's2', 'e6']);
-    expect(stepsWith(segments).thoughts).toEqual(['s2']);
+    expect(ids(segments)).toEqual(['s1', 's2', 'e6', 's3']);
+    expect(stepsWith(segments).thoughts).toEqual(['s2', 's3']);
   });
 
   test('counts a file by itself, however many bytes it has', () => {

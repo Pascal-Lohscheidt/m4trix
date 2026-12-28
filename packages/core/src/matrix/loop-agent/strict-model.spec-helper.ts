@@ -28,8 +28,8 @@ export type StrictModel = ScriptedModel & {
  * - `checks` (Claude from Fable 5.1 and Opus 5.5 on): a thought may only come back after exactly
  *   the prompt, the tools and the messages it was thought after ("Prefix checks on thinking blocks"
  *   in Anthropic's documentation). Any older ones may be missing, but none in between.
- * - `needs` (Claude with `thinking: { type: 'enabled' }`, such as Haiku 4.5): the results of tool
- *   calls may only come after what it thought before it called them.
+ * - `needs` (Claude with `thinking: { type: 'enabled' }`, such as Haiku 4.5): the last message of the
+ *   model has to begin with what it thought, when it called tools in it.
  *
  * No provider knows what a user has written. This does: a note of the app about a task has to be a
  * text of its own that says so (`misleadingNotes`).
@@ -128,11 +128,12 @@ function checkThoughts(request: ModelRequest): { valid: number | null; lost: num
   return { valid, lost };
 }
 
-/** Whether the calls that the request brings the results of, if any, have their thoughts. */
+/** Whether the newest message of the model has its thought when there are calls in it. */
 function hasOpenThought(messages: ReadonlyArray<ModelMessage>): boolean {
-  const [step, results] = messages.slice(-2);
-  if (results?.role !== 'tool' || typeof step?.content !== 'object') return true;
-  return step.content[0]?.type === 'reasoning';
+  const [newest] = messages.filter(({ role }) => role === 'assistant').slice(-1);
+  if (typeof newest?.content !== 'object') return true;
+  const hasCalls = newest.content.some(({ type }) => type === 'tool-call');
+  return !hasCalls || newest.content[0]?.type === 'reasoning';
 }
 
 /** The text a request ends with: what the model is to answer. */

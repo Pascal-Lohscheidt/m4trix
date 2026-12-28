@@ -4,7 +4,7 @@ import {
   isSaid,
   toolCallsOf,
 } from '../chat/conversation.js';
-import { withoutThoughts } from '../chat/left-out.js';
+import { newestCalls, withoutThoughts } from '../chat/left-out.js';
 import type { RenderedMessage } from '../chat/model-messages.js';
 import { approxTokenCount } from '../context/view.js';
 import type { ModelMessage } from '../model/chat-model.js';
@@ -172,11 +172,8 @@ export function shrink(
 
   /** What comes after this one was thought, and counted, after something else. */
   const same = older.length > 0 ? -1 : cut;
-  // Some models want back what they thought before they called a tool, together with its result. The
-  // step right before the turn may be one that another run is still at.
-  const [first = 0] = asked;
-  const isOfOther = whole[first - 1]?.data.runId !== whole[first]?.data.runId;
-  const open = [shortened.length - 1, ...(isOfOther ? [first - 1] : [])];
+  // The step before the turn may be one that another run is still at.
+  const open = [newestCalls(whole), newestCalls(whole.slice(0, asked[0]))];
   const segments = shortened.flatMap((segment, index) => {
     if (!isKept(index)) return [];
     if (index <= same) return [segment];

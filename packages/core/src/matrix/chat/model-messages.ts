@@ -17,7 +17,7 @@ import {
   type StoredToolCall,
   toolCallsOf,
 } from './conversation.js';
-import { noteFor, withoutRefused } from './left-out.js';
+import { isEmpty, noteFor, withoutRefused } from './left-out.js';
 
 export type ModelMessagesOptions = {
   /**
@@ -194,13 +194,12 @@ function sendableAnswer(entry: SaidEntry, callIds: Set<string>): ModelAssistantM
     entry.kind === 'answer' && entry.stopped !== undefined && entry.stopped !== 'max-steps';
   // The signature of a thought comes last, so one that was cut off has none.
   const message: ModelAssistantMessage = isCutOff ? withoutReasoning(entry.message) : entry.message;
-  if (typeof message.content === 'string') {
-    return message.content.trim() === '' ? undefined : message;
-  }
+  if (isEmpty(message)) return undefined;
+  if (typeof message.content === 'string') return message;
   const content = message.content
     .filter((part) => part.type !== 'text' || part.text.trim() !== '')
     .map((part) => (part.type === 'tool-call' ? sendableCall(part, callIds) : part));
-  return content.some((part) => part.type !== 'reasoning') ? { ...message, content } : undefined;
+  return { ...message, content };
 }
 
 /**

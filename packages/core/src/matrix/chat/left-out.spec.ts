@@ -206,6 +206,28 @@ describe('withoutOlderFiles', () => {
     ]);
   });
 
+  test('keeps the thought before the newest calls, whatever has come after them', () => {
+    const state = conversation(
+      inRun('r1', user('Hi', 'a.png'), step('a'), begun('a'), step('b'), finished('b')),
+      inRun('r1', over('a'), user('Be brief', 'b.png'), user('Please')),
+    );
+
+    expect(textsOf(withoutOlderFiles(state))).toEqual([
+      'Hi\n(The file "a.png" was left out.)',
+      '[a]',
+      'Hm. [b]',
+      '<task a>',
+      'Be brief\n(The file "b.png" was left out.)',
+      'Please',
+    ]);
+    // It has said something since, so nothing hangs on that thought any more.
+    const answered = conversation(
+      inRun('r1', user('Hi', 'a.png'), step('b'), finished('b'), answer('One.')),
+      inRun('r2', user('And?')),
+    );
+    expect(textsOf(withoutOlderFiles(answered))?.slice(1, 3)).toEqual(['[b]', 'One.']);
+  });
+
   test('is nothing when there are no older files', () => {
     expect(withoutOlderFiles(conversation(inRun('r1', user('Hi', 'a.png'))))).toBeUndefined();
     expect(

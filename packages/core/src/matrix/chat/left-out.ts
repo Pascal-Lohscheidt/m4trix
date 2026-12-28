@@ -1,3 +1,4 @@
+import type { ModelAssistantMessage } from '../model/chat-model.js';
 import { withoutReasoning } from '../model/reasoning.js';
 import {
   type ConversationEntry,
@@ -5,6 +6,7 @@ import {
   isSaid,
   lastIndex,
   type SaidEntry,
+  toolCallsOf,
 } from './conversation.js';
 import { ANSWER_TOOL_NAME } from './event-names.js';
 
@@ -36,10 +38,7 @@ export function withoutRefused(state: ConversationState): ConversationState {
  * messages, and without what the model thought after them. `undefined` when there are none.
  */
 export function withoutOlderFiles(state: ConversationState): ConversationState | undefined {
-  const last = state.segments.length - 1;
-  // With the results of a step some models want back what they thought before it.
-  const isOpen = state.segments[last]?.data.kind === 'step';
-  const segments = leaveOut(state.segments, isOpen ? last : last + 1, 'files');
+  const segments = leaveOut(state.segments, state.segments.length, 'files');
   const isLess = segments.some(
     (segment, index) => segment.data.kind === 'user' && segment !== state.segments[index],
   );
@@ -47,13 +46,36 @@ export function withoutOlderFiles(state: ConversationState): ConversationState |
 }
 
 /**
+ * The index of what the model said last, if there are calls in it; -1 for none. With their results
+ * some models want back what they thought before them, whatever the user has written since.
+ */
+export function newestCalls(segments: Segments): number {
+  const index = lastIndex(
+    segments,
+    (data) => isSaid(data) && data.stopped !== 'content-filter' && !isEmpty(data.message),
+  );
+  const data = segments[index]?.data;
+  return data && isSaid(data) && toolCallsOf(data.message).length > 0 ? index : -1;
+}
+
+/** Whether there is nothing but thoughts in it. No request has such a message. */
+export const isEmpty = ({ content }: ModelAssistantMessage): boolean =>
+  typeof content === 'string'
+    ? content.trim() === ''
+    : content.every(
+        (part) => part.type !== 'tool-call' && (part.type !== 'text' || part.text.trim() === ''),
+      );
+
+/**
  * `segments` without what the model thought before the one at `end`. With `files` also without the
- * files of all messages of users before it but the newest, which it is about.
+ * files of all messages of users before it but the newest, which it is about. Then what it thought
+ * before its newest calls stays: a model that does not take it back after that says so.
  */
 function leaveOut(segments: Segments, end: number, what: LeftOut): Segments {
   const newest = lastIndex(segments.slice(0, end), ({ kind }) => kind === 'user');
+  const calls = what === 'files' ? newestCalls(segments) : -1;
   return segments.map((segment, index) => {
-    if (index >= end) return segment;
+    if (index >= end || index === calls) return segment;
     if (segment.data.kind !== 'user') return withoutThoughts(segment);
     return what === 'files' && index < newest ? withoutFiles(segment, segment.data) : segment;
   });
