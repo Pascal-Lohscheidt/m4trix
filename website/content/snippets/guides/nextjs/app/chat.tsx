@@ -22,7 +22,7 @@ function OneChat({ id }: { id: string }) {
 
   function onSubmit(event: FormEvent) {
     event.preventDefault();
-    if (status === 'running' || text.trim() === '') return;
+    if (text.trim() === '') return;
     // If the server does not get it, the user has it back, before what was typed since.
     chat.send(text).catch(() => setText((typed) => `${text} ${typed}`.trim()));
     setText('');
@@ -49,8 +49,16 @@ function OneChat({ id }: { id: string }) {
 type MessageProps = { message: ChatMessage; decide: (id: string, approved: boolean) => void };
 
 function Message({ message, decide }: MessageProps) {
+  // The agent is still at work, and has not read it.
+  const isWaiting = message.role === 'user' && message.isWaiting;
   return message.parts.map((part, index) => {
-    if (part.type === 'text') return <p key={index}>{part.text}</p>;
+    if (part.type === 'text') {
+      return (
+        <p key={index}>
+          {part.text} {isWaiting && <small>waiting</small>}
+        </p>
+      );
+    }
     if (part.type !== 'tool-call') return null;
     return (
       <p key={index}>

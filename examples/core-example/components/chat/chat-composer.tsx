@@ -14,7 +14,7 @@ export function ChatComposer(props: ChatComposerProps) {
 
   function submit() {
     const text = input.trim();
-    if (!text || isRunning || status === 'loading') return;
+    if (!text || status === 'loading') return;
     setInput('');
     // If the server does not get it, it is no longer among the messages: the user has it back,
     // before what was typed since.
@@ -50,31 +50,36 @@ export function ChatComposer(props: ChatComposerProps) {
           }}
           placeholder="Type a message..."
         />
+        {isRunning && (
+          <button
+            type="button"
+            onClick={stop}
+            className="h-11 shrink-0 rounded-xl border border-zinc-300 px-5 font-medium text-sm text-zinc-900 hover:bg-zinc-100 dark:border-zinc-600 dark:text-zinc-100 dark:hover:bg-zinc-800"
+          >
+            Stop
+          </button>
+        )}
         <button
           type="button"
-          onClick={isRunning ? stop : submit}
-          disabled={status === 'loading' || (!isRunning && !input.trim())}
-          aria-label={isRunning ? 'Stop' : 'Send'}
+          onClick={submit}
+          disabled={status === 'loading' || !input.trim()}
+          aria-label="Send"
           className="flex h-11 shrink-0 items-center justify-center rounded-xl bg-zinc-900 px-5 font-medium text-white transition-opacity hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
         >
-          {isRunning ? (
-            <span className="text-sm">Stop</span>
-          ) : (
-            <svg
-              aria-hidden="true"
-              className="h-5 w-5"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M12 19l9 2-9-18-9 2 9 18z"
-              />
-            </svg>
-          )}
+          <svg
+            aria-hidden="true"
+            className="h-5 w-5"
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={2}
+              d="M12 19l9 2-9-18-9 2 9 18z"
+            />
+          </svg>
         </button>
       </div>
     </div>

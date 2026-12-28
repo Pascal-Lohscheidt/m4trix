@@ -10,7 +10,10 @@ export function SseChat({ chatId }: { chatId: string }) {
 }
 
 function OneChat({ chatId }: { chatId: string }) {
-  const [chat] = useState(() => createChat({ url: `/sse/api?chat=${encodeURIComponent(chatId)}` }));
+  // With `follow`, what happens in another tab is here at once. It costs one connection per page.
+  const [chat] = useState(() =>
+    createChat({ url: `/sse/api?chat=${encodeURIComponent(chatId)}`, follow: true }),
+  );
   const snapshot = useSyncExternalStore(chat.subscribe, chat.getSnapshot, chat.getSnapshot);
 
   return <AgentChatUi chat={{ ...chat, ...snapshot }} newChatHref="/sse" />;

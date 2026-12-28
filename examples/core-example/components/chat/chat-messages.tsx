@@ -29,6 +29,9 @@ export function ChatMessages({ messages, status, decide }: ChatMessagesProps) {
               >
                 <Parts message={message} status={status} decide={decide} />
                 {message.role === 'assistant' && <CutOff status={message.status} />}
+                {message.role === 'user' && message.isWaiting && (
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">Not read yet.</p>
+                )}
               </div>
             ))}
           </div>

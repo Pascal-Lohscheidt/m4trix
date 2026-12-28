@@ -51,12 +51,13 @@ With React, that is `useSyncExternalStore`:
 `createChat` is about one chat for good. That is what the `key` is for: for another `id`, React makes a new `OneChat`. Without it the page would stay in the first chat, and send to it.
 
 - **`messages`** have `parts`: texts, reasoning and tool calls with their `state`. What the user has just sent is among them at once.
-- **`status`** is `loading`, `ready`, `running`, `awaiting-approval` or `failed`. While it is `running`, `send` throws and sends nothing: let the user wait or press stop. After `chat.stop()` you may send at once.
-- **`send` rejects** when the server did not take the message. It is no longer in `messages` then, so give the text back to the user. That can also be because another tab is waiting for an answer in this chat.
+- **`status`** is `loading`, `ready`, `running`, `awaiting-approval` or `failed`. While it is `running`, show a stop button.
+- **`send` works at any time.** While the agent is at work, the message has `isWaiting: true` until [the agent takes it](#a-message-during-a-turn). Show the user that it is not read yet.
+- **`send` rejects** when the server did not take the message. It is no longer in `messages` then, so give the text back to the user.
 - **A lost connection** is taken up again where it was. When the server cannot be reached for about a minute, the status is `failed`, and `chat.reload()` tries again.
 - **After a reload** in the middle of an answer the page goes on with it. It shows what is written from then on, and the whole text once the answer is there.
 - **When a run has failed,** `error` says so as long as the page is open. After a reload it is only in the last message, as its `status`.
-- **A second tab** shows what happened in the first when the user comes back to it. A message that is sent there while the first still waits for its answer has `isWaiting: true` until its turn comes. Show the user that it is not read yet.
+- **A second tab** shows what happened in the first when the user comes back to it, or [at once](#what-happens-elsewhere).
 - **The login** goes along as a cookie. For a token, pass a function. A 401 is a `failed` with the `error.status`; after the login call `chat.reload()`:
 
 <Snippet file="guides/loop-agent/client.ts" region="token" title="chat.ts" />
@@ -78,11 +79,29 @@ The agent leaves out web URLs unless you allow them, because your server might b
 - **[A turn that was stopped](#when-the-user-stops-a-turn)** keeps what was said, and the next message goes on from there.
 - **A turn may take 10 minutes,** then it fails. For longer ones pass `maxDuration` to `chatEndpoint`. It takes all [limits and options of a stream](../api-reference/chat.md#chatendpoint).
 
-`@m4trix/core/chat` brings nothing of the server into your bundle, and is about 8 KB. All it has is in the [reference](../api-reference/chat.md). For a page with a state of its own there are its two halves: [`followRun`](streaming.md#read-it-with-followrun) reads the events of a run, and `applyChatEvent`, a pure function, puts one into the messages. Apply the `userMessage(text)` you send at once, and the page shows it before the server has it.
+`@m4trix/core/chat` brings nothing of the server into your bundle, and is about 11 KB, compressed. All it has is in the [reference](../api-reference/chat.md). For a page with a state of its own there are its two halves: [`followRun`](streaming.md#read-it-with-followrun) reads the events of a run, and `applyChatEvent`, a pure function, puts one into the messages. Apply the `userMessage(text)` you send at once, and the page shows it before the server has it.
 
 The `input` and `output` of a tool call are JSON. Where you have the tool itself, on a server or in a test, `inputOf` and `outputOf` give them typed, and `undefined` for a call of another tool:
 
 <Snippet file="guides/loop-agent/sub-agents.ts" region="part" title="describe.ts" />
+
+### What happens elsewhere
+
+Not every run begins on the page that shows the chat. The user has a second tab or a phone. Your server begins a run. A [task in the background](#sub-agents-in-the-background) is over, and the agent tells the user. A page can learn of that in two ways:
+
+| | Without `follow` (default) | With `follow: true` |
+| --- | --- | --- |
+| Shows what it has begun itself | at once | at once |
+| Shows what began elsewhere | when the user comes back to the page, or sends a message | at once |
+| Needs a connection | while a run goes on that it knows of | for as long as the page is open |
+
+<Snippet file="guides/loop-agent/client.ts" region="follow" title="chat.ts" />
+
+**Take `follow: true`** when the agent has tasks in the background, when several people write in one chat, or when your server begins runs. **Leave it off** when one user writes and waits for the answer: then it only costs a connection.
+
+- **Serve such pages with HTTP/2.** With HTTP/1.1 a browser has six connections to a host, for all tabs together: [Connections](deployment.md#connections).
+- **A hidden page** gives its connection back when nothing goes on in the chat. It shows what it has missed as soon as the user comes back to it. While a task is at work in the background, it keeps the connection.
+- **With several servers,** the page has to reach the one that has the run: [Scaling out](deployment.md#scaling-out).
 
 ## Ask before a tool runs
 
@@ -147,7 +166,7 @@ A turn waits for its sub-agents. When a task takes minutes, let it go on without
 2. When the task is over, the agent emits a `TaskFinished` with the `output`. The model reads that as a note of your app, not as words of the user. When a user writes such a note, the model reads it as a quote.
 3. The model tells the user what came of it: in the turn that goes on, or in one of its own when nobody has written.
 
-- **On the page** the call has `background: 'running'`, and then `'done'` or `'failed'` with the `output`. `createChat` shows what the agent says about it when the user comes back to the page. To show it at once, [follow the whole chat](streaming.md#one-stream-for-a-whole-chat).
+- **On the page** the call has `background: 'running'`, and then `'done'` or `'failed'` with the `output`. With [`follow: true`](#what-happens-elsewhere) the page shows at once what the agent says about it, otherwise when the user comes back to the page.
 - **While an approval is open,** what came of a task is only stored. The model reads it once the user has decided.
 - **"Stop" stops the turn, and not the task.** For that there is a stop of its own. The model says nothing about a task that was stopped, and reads it with the next message:
 
@@ -217,14 +236,16 @@ An answer that does not fit goes back to the model with what is wrong. After thr
 
 ## A message during a turn
 
-`createChat` lets the user write only when the turn is over, or stopped. A message can come sooner all the same: from another tab, or from a client of your own. `whenBusy` says what happens then:
+The user may write while the agent is still at work. `whenBusy` says what happens to the message:
 
 | `whenBusy` | The agent | For a chat in which |
 | --- | --- | --- |
 | `'queue'` (default) | finishes its turn, and reads the message in the next one | each message is a task of its own |
 | `'steer'` | reads the message before its next model call, and answers both in one turn | the user adds something or corrects the agent. Most chat products want this |
 | `'interrupt'` | stops, and begins a new turn with the message | a new message means "no, not that" |
-| `'reject'` | gets nothing. The server answers with a 409 | nobody may write meanwhile |
+| `'reject'` | gets nothing. The server answers with a 409, and `send` rejects | nobody may write meanwhile |
+
+Until the agent takes the message, it has `isWaiting: true`, on every page of the chat. `chat.stop()` ends the turn and takes the message back. When the user leaves before its turn has come, the message stays in the chat. If nobody is back by then, the agent does not answer it, but reads it with the next message.
 
 ### Let it read the message in its turn
 
@@ -232,7 +253,6 @@ An answer that does not fit goes back to the model with what is wrong. After thr
 
 - **Nothing is cut off.** The tools that run finish first. The model reads their results, then the message.
 - **When the model is writing its answer,** it writes to the end, and then goes on with the message. On the page the message stands after this answer.
-- **Until the agent has read it,** the message has `isWaiting: true` on the page, and `stop()` takes it back.
 - **`maxSteps`** counts from the newest message.
 - **A tool that [asks first](#ask-before-a-tool-runs)** does not ask when a message came in the same step. The call is refused, as when the user writes instead of deciding.
 - **When it comes after the last look** of the agent, it starts the next turn.

@@ -22,6 +22,14 @@ A network is a part of your server, so it goes wherever your [Next.js](nextjs.md
 - **Idle connections.** While nothing happens, a comment (`: ping`) is sent every 8 seconds, so that nobody closes the connection. Change that with the option `heartbeat` of the endpoint.
 - **Long responses.** If your proxy limits how long a response may take, set that limit above the `maxDuration` of your runs. The stream of a [whole conversation](streaming.md#one-stream-for-a-whole-chat) has no end. When the proxy cuts it off, the client comes back and gets what was stored in the meantime.
 
+### Connections
+
+A stream holds a connection for as long as it is open. That of a run ends with the run. That of a [whole chat](loop-agent.md#what-happens-elsewhere) stays until the page is closed.
+
+- **Use HTTP/2 between the browser and your proxy.** With HTTP/1.1 a browser opens six connections to a host, for all tabs together. When six windows each hold one, the seventh stays empty, and none of them can send anything: the requests wait in the browser, and no error says why. With HTTP/2 there can be about a hundred streams.
+- **HTTP/2 needs `https`,** and Node.js, `next start` and `next dev` do not speak it by themselves. The proxy in front does. Caddy and most hosts have it turned on, nginx needs `http2 on;`. The proxy may use HTTP/1.1 to your server: the limit is one of browsers.
+- **The proxy and the server hold one connection for each open page.** Look at their limits when many users follow their chats, for example at `worker_connections` of nginx.
+
 ## Restarts and deploys
 
 A run is in the memory of its process. When the process ends, the run ends. Let it finish first:

@@ -115,6 +115,8 @@ Go on reading after `stop()`: the stream ends with `m4trix:run.cancelled` and th
 
 The streams above are about one run: a page sends a question and reads its answer. A second tab sees nothing of it, and no page sees a run that your server begins by itself.
 
+**For the chat of a [loop agent](loop-agent.md) this is one option:** `createChat({ url, follow: true })`, see [What happens elsewhere](loop-agent.md#what-happens-elsewhere). What follows is for events of your own.
+
 When you need that, let each page open one stream for the whole chat, and send the questions without one. The stream has the events of all runs in the conversation, whoever begins them, and it stays open between them.
 
 ### The server
@@ -154,7 +156,7 @@ In Next.js, another route file or a page may get its own copy of the app, which 
 - **It gives up when the answer is an error:** a 404, when the event it had last was deleted or has expired, or the 502 of a proxy while you deploy. Then load the chat again after a moment, and follow it from there.
 - **When the user logs out,** close the stream. An open one goes on, as [`auth` is only asked when it opens](../api-reference/io-adapters.md#ask-auth-again).
 - **As long as one page follows the chat, its runs go on.** When the last one is closed, the `reconnectWindow` begins. For answers that should be finished in any case, set `reconnectWindow: Infinity`: they are in the history when the user comes back.
-- **Every open page keeps one connection.** With HTTP/1.1 a browser opens only six to one host, for all tabs together. With HTTP/2 there can be about a hundred.
+- **Every open page keeps one connection.** Serve it with HTTP/2, see [Connections](deployment.md#connections).
 - **Your own code** can follow a conversation too, with [`app.events`](../api-reference/running-network.md#follow-a-conversation).
 
 What the server answers in each case is in the [reference](../api-reference/io-adapters.md#conversationhandler).

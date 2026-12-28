@@ -17,7 +17,7 @@ export type ChatUserMessage = {
    * The agent has not read it: its run waits until those before it are over, or, with
    * `whenBusy: 'steer'`, until the agent looks for messages.
    * Such messages are at the end of the chat, in the order in which they will be read. One that is
-   * stopped or interrupted before its turn is gone from the chat.
+   * stopped before its turn is gone from the chat.
    */
   readonly isWaiting?: true;
 };

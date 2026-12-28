@@ -14,7 +14,7 @@ sidebarTitle: "Chat Endpoint and Client"
 |--------|---------|---|
 | `auth(request, { event })` | everybody | Who a request is from: `{ allowed: true, principal }` or `{ allowed: false, status?, message? }`. Asked first, once for every request. The chats are those of the `principal`. **Without `auth`, whoever knows the id of a chat can read it, write in it, stop it and decide in it.** `await event()` is [what is sent](io-adapters.md#what-is-sent): the `UserMessage` or the `ApprovalDecided`, or `undefined` |
 | `chatId(request)` | `chat` in the query | Which chat it is about |
-| `whenBusy` | that of the network | What happens to a message that comes while a run goes on in the chat, from another tab for example. By default it [waits for its turn](running-network.md#when-the-conversation-is-busy). Which value fits which chat is in [A message during a turn](../guides/loop-agent.md#a-message-during-a-turn). With `'steer'`, an agent of your own has to [look into its `inbox`](../concepts/networks.md#talk-to-an-agent-at-work). `'parallel'` is not for chats: a page shows one answer at a time |
+| `whenBusy` | that of the network | What happens to a message that comes while a run goes on in the chat. By default it [waits for its turn](running-network.md#when-the-conversation-is-busy). Which value fits which chat is in [A message during a turn](../guides/loop-agent.md#a-message-during-a-turn). With `'steer'`, an agent of your own has to [look into its `inbox`](../concepts/networks.md#talk-to-an-agent-at-work). `'parallel'` is not for chats: a page shows one answer at a time |
 | `idempotencyKey(event)` | for a decision `approval:<toolCallId>`, for a message the header `Idempotency-Key` | What makes two requests [the same one](io-adapters.md#send-a-request-again). So a call is decided once: whoever decides second gets the run of the first decision, whatever they said. When your function returns `undefined`, the default counts |
 | `children` | `false` | Also send what [sub-agents](../guides/loop-agent.md#show-what-a-sub-agent-does) do |
 | `maxDuration`, `idleTimeout`, `maxTokens`, `reconnectWindow`, … | | As for [`registerSSEStream`](io-adapters.md#registerssestream-options) |
@@ -24,10 +24,11 @@ It returns `GET`, `POST` and `DELETE` for a route file of Next.js, and `fetch`, 
 
 | Request | Answer |
 |---------|--------|
-| `GET ?chat=42` | The chat, a `StoredChat`: `{ messages, lastEventId? }`. With `lastEventId` a run is going on, and this is where to go on from. Messages that wait for their turn are the last ones, with `isWaiting: true`. Has an `ETag`: with that as `If-None-Match`, the answer is a 304 without a body when nothing has happened since |
-| `POST ?chat=42` with an event | Starts a run with a [`UserMessage` or an `ApprovalDecided`](../guides/loop-agent.md#an-agent-of-your-own), and [streams](io-adapters.md#wire-format) it. `run` in the query is an id for the run that the page has chosen. With the header [`Idempotency-Key`](io-adapters.md#send-a-request-again), the event counts once, however often it is sent |
+| `GET ?chat=42` | The chat, a `StoredChat`: `{ messages, after, lastEventId? }`. The [stream of the whole chat](#the-stream-of-the-whole-chat) goes on from `after`. With `lastEventId` a run is going on, and this is where to go on from in the stream of that run. Messages that wait for their turn are the last ones, with `isWaiting: true`. Has an `ETag`: with that as `If-None-Match`, the answer is a 304 without a body when nothing has happened since |
+| `GET ?chat=42` with `Accept: text/event-stream` | [The stream of the whole chat](#the-stream-of-the-whole-chat) |
+| `POST ?chat=42` with an event | Starts a run with a [`UserMessage` or an `ApprovalDecided`](../guides/loop-agent.md#an-agent-of-your-own), and [streams](io-adapters.md#wire-format) it. With `Accept: application/json` there is no stream, but a [202](io-adapters.md#start-without-a-stream) as soon as the server has the event. `run` in the query is an id for the run that the page has chosen. With the header [`Idempotency-Key`](io-adapters.md#send-a-request-again), the event counts once, however often it is sent |
 | `POST ?chat=42` with `Last-Event-ID` | [Goes on](io-adapters.md#resuming-a-stream-last-event-id) with a run |
-| `DELETE ?chat=42` | Stops what goes on and what waits in the chat, or only the run named by `run`. [Tasks in the background](../guides/loop-agent.md#sub-agents-in-the-background) go on |
+| `DELETE ?chat=42` | Stops what goes on and what waits in the chat, or only the run named by `run`. For several runs, `run` may be there several times. [Tasks in the background](../guides/loop-agent.md#sub-agents-in-the-background) go on |
 | `DELETE ?chat=42&call=…` | Stops only the task that this tool call has begun in the background. `call` is its `toolCallId` |
 
 | Status | Body | When |
@@ -44,12 +45,29 @@ Any other error goes to your server. How large a request may be is up to your se
 
 Servers that share a store answer the messages of a chat [one after the other](running-network.md#with-several-servers), wherever they arrive. But a run can only be followed live and stopped where it goes on. So send the requests of a chat to the same server: [Scaling out](../guides/deployment.md#scaling-out).
 
+### The stream of the whole chat
+
+It has the events of all runs in the chat, whoever begins them, and stays open between them. It never begins a run. `createChat` reads it with [`follow: true`](#createchat). In a client of your own:
+
+1. Load the chat with a `GET`.
+2. Open the stream with its `after` as `Last-Event-ID`. Nothing is missing in between, and nothing comes twice. Without a position the stream begins now.
+3. Send messages with `Accept: application/json`, or you get their events twice.
+4. When the stream ends, open it again after the last `id` you got. When the answer is a 404, load the chat again.
+
+It has two things on top of the [events of the runs](io-adapters.md#wire-format), and `applyChatEvent` knows both:
+
+- **`m4trix:chat.runs`** is always the first event. Its payload `{ running, waiting }` has the ids of the runs that go on and of those that wait. When you show a message that waits, and its run is not among them any more, load the chat again: it may have been stopped while you were away.
+- **`m4trix:run.queued`** has what waits as `event` in its payload, so every page can show a message that has not had its turn yet.
+
+Whoever reads it counts as a reader of every run in the chat, so these go on. `auth` is asked when it opens, and [not again](io-adapters.md#ask-auth-again). Each open stream is a connection: see [Connections](../guides/deployment.md#connections). What the server answers in each case is that of a [`conversationHandler`](io-adapters.md#conversationhandler).
+
 ## `createChat`
 
-`createChat({ url, headers?, fetch? })`, from `@m4trix/core/chat`. `url` has the id of the chat: `/api/chat?chat=42`.
+`createChat({ url, follow?, headers?, fetch? })`, from `@m4trix/core/chat`. `url` has the id of the chat: `/api/chat?chat=42`.
 
 | Option | |
 |--------|---|
+| `follow` | `true` shows at once what this page has not begun: from another tab, from your server, from a [task in the background](../guides/loop-agent.md#sub-agents-in-the-background). Default `false`: the page looks for that when the user comes back to it. When to take which is in [What happens elsewhere](../guides/loop-agent.md#what-happens-elsewhere) |
 | `headers` | Sent with every request. A function, which may be async, is asked each time: for tokens. When it throws, the request fails with that error |
 | `fetch` | In place of the one of the browser, for example to send cookies to [another origin](io-adapters.md#pages-on-another-origin) |
 
@@ -57,25 +75,27 @@ Servers that share a store answer the messages of a chat [one after the other](r
 |--------|---|
 | `getSnapshot()` | `{ messages, status, error? }`, a new object after each change |
 | `subscribe(listener)` | Calls `listener` after each change, until you call what it returns. The first one opens the chat, and when the last one is gone it is closed |
-| `send(text, { files? })` | Sends a message. Resolves when the server has it. **Throws a `ChatError` (`busy`) while a run goes on**, unless you called `stop()` |
-| `decide(toolCallId, approved, reason?)` | Answers a tool call that awaits an approval. Does nothing for any other. When somebody else was first, the page shows their decision. A decision can also come [from another place](../guides/approvals.md#with-the-loop-agent) |
-| `stop()` | Stops the run that goes on, also one that another tab has begun. [What the model has said so far stays](../guides/loop-agent.md#when-the-user-stops-a-turn). A message that has not arrived yet is not sent any more. Rejects when the server cannot be reached: the run may go on then |
+| `send(text, { files? })` | Sends a message, also while a run goes on. Resolves when the server has it. Several are sent one after the other |
+| `decide(toolCallId, approved, reason?)` | Answers a tool call that awaits an approval. Does nothing for any other. It is sent when no run goes on. When somebody else was first, the page shows their decision. A decision can also come [from another place](../guides/approvals.md#with-the-loop-agent) |
+| `stop()` | Stops the run that goes on, also one that another tab has begun. [What the model has said so far stays](../guides/loop-agent.md#when-the-user-stops-a-turn). It also takes back what this page has sent since: a message that waits is gone, and one that has not arrived yet is not sent any more. What another page has sent stays. Rejects when the server cannot be reached: the run may go on then |
 | `stop({ toolCallId })` | Stops the task that this call has begun [in the background](../guides/loop-agent.md#sub-agents-in-the-background), and nothing else. The call then has `background: 'failed'`. Does nothing when no task is at work |
 | `reload()` | Loads the chat again, after it `failed` |
 | `close()` | Stops following. The run goes on for the `reconnectWindow` |
 
 **It is about one chat for good.** In React, give the component that calls `createChat` the id of the chat as its `key`: with another `id` alone, React keeps the component and its state, and with it the first chat. See [the component of the guide](../guides/loop-agent.md#stream-it-to-a-browser).
 
-**A message is in `messages`** from `send` until the chat has it, or the promise rejects:
+**A message is in `messages`** as soon as you call `send`. While a run goes on, it has `isWaiting: true` until the agent takes it: [`whenBusy`](../guides/loop-agent.md#a-message-during-a-turn) of the endpoint says when that is. When the promise rejects, the message is gone from `messages`, so give the text back to the user:
 
 | Rejects with | Why | In `error` of the snapshot |
 |--------------|-----|----------------------------|
-| `busy` | Another tab has begun a run. The page found that out after `send` | no |
+| `busy` | A run goes on, and the endpoint has `whenBusy: 'reject'`. Or the message could not be sent for two minutes, because of what is before it | no |
 | `stopped` | You called `stop()` before the server had it | no |
 | `disconnected` | The server cannot be reached. The message may have arrived all the same: `reload()` shows it then | yes |
 | `refused` | The server answered with an error, or a file could not be read | yes |
 
 You need not wait for the promise: nothing complains when it rejects.
+
+**A message that the server has stays in the chat.** When its page is closed before it is its turn, it is stored all the same, and the user finds it there. When the server stops before that, the page sends it again.
 
 **How long it waits:**
 
@@ -86,7 +106,7 @@ You need not wait for the promise: nothing complains when it rejects.
 |----------|---|
 | `loading` | The messages are not there yet |
 | `ready` | The user may write |
-| `running` | Something was sent, or a run goes on |
+| `running` | Something was sent, or a run goes on, whoever began it. The user may write all the same |
 | `awaiting-approval` | It goes on once the calls with this `state` are decided. The user may write something else instead |
 | `failed` | See `error`. The user may write. After a reload, a run that failed is only in its message: `status: 'failed'` |
 
@@ -95,8 +115,10 @@ It makes no request before the first `subscribe` or `send`, so you can create it
 ### Known limits
 
 - **What is written during a reload or a lost connection** is not shown until the step of the model is done. Then the whole text comes.
-- **A run that this page has not begun** is shown when the user comes back to the page, not while it goes on: one of another tab, or one in which the agent tells what came of a [task in the background](../guides/loop-agent.md#sub-agents-in-the-background).
-- **When two tabs send at the same moment,** one message waits until the other one is answered. Meanwhile it has `isWaiting: true` in `messages`, and `stop()` takes it back. The page it was written on shows the other message and its answer once its own is answered or taken back.
+- **A run that this page has not begun** is shown when the user comes back to the page, unless you set `follow: true`. When this page sends a message while such a run goes on, it shows that run too.
+- **A run on another server** is not shown live, also with `follow: true`: see [Scaling out](../guides/deployment.md#scaling-out).
+- **A message that waits is in no store yet.** When the server stops then, and the page that sent it is closed, it is lost.
+- **With `whenBusy: 'steer'`** a message can be there twice for a moment, until the page has the answer to its request.
 - **A chat is loaded as a whole.** There are no pages of older messages.
 - **What sub-agents do** (`children: true`) is shown live only.
 - **The browser has to read responses as a stream.** The `fetch` of React Native cannot: pass one that can as `fetch`.
@@ -120,7 +142,7 @@ It connects again up to 10 times and for about a minute, waiting from a quarter 
 
 ## `applyChatEvent`
 
-`applyChatEvent(messages, event)` returns the messages one event later. It is pure, so it fits a reducer or a setter of React. Start with the `messages` of a `GET`, or with `[]`. Events that change nothing return the same array. A message whose run waits (`m4trix:run.queued`) gets `isWaiting: true` and stays at the end until its turn. When the run is stopped before that, the message is gone. What you send with `userMessage` or `approvalDecided` you can apply at once, before the server has it. When somebody else has decided first, the stream puts their decision in the place of yours.
+`applyChatEvent(messages, event)` returns the messages one event later. It is pure, so it fits a reducer or a setter of React. Start with the `messages` of a `GET`, or with `[]`. Events that change nothing return the same array. A message whose run waits (`m4trix:run.queued`) gets `isWaiting: true` and stays at the end until its turn. In the [stream of the whole chat](#the-stream-of-the-whole-chat) that event brings the message along. When the run is stopped before that, the message is gone. What you send with `userMessage` or `approvalDecided` you can apply at once, before the server has it. When somebody else has decided first, the stream puts their decision in the place of yours.
 
 ## `ChatError`
 
@@ -131,5 +153,5 @@ What `error` of a chat is, and what `followRun` throws. Its `message` is for you
 | `refused` | The server answered with an error, a file could not be read, or your `headers` failed | `status`, and `code`: the `error` in the body. For the other two, `cause` |
 | `disconnected` | The server could not be reached, or not again. A run may still go on there | `cause` |
 | `failed` | The run ended without an answer | `failure`: the `error` of [`m4trix:run.failed`](io-adapters.md#run-lifecycle) |
-| `busy` | A run goes on, so nothing was sent | |
+| `busy` | A run goes on, and the message was not taken | |
 | `stopped` | `stop()` came before the server had the message | |

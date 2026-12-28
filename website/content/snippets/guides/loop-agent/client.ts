@@ -13,15 +13,20 @@ chat.subscribe(() => show(chat.getSnapshot())); // { messages, status, error }
 
 export async function submit() {
   const text = input.value.trim();
-  if (text === '' || chat.getSnapshot().status === 'running') return;
+  if (text === '') return;
   const sent = chat.send(text);
   input.value = '';
   // If the server does not get it, the user has it back, before what was typed since.
   await sent.catch(() => (input.value = `${text} ${input.value}`.trim()));
 }
+
 // #endregion client
 
 import type { ChatSnapshot, ChatToolPart } from '@m4trix/core/chat';
+
+// #region follow
+createChat({ url: '/api/chat?chat=42', follow: true });
+// #endregion follow
 
 // #region files
 chat.send('What is on this picture?', { files: files.files });

@@ -2,7 +2,8 @@
 
 The support chat of a small book shop, built with `LoopAgent` from `@m4trix/core`. It shows the
 answer and the reasoning while they are written, the tool calls, and a refund that waits for your
-yes or no. You can stop a turn, reload the page, and lose the connection for a moment.
+yes or no. You can write while it answers, stop a turn, reload the page, and lose the connection for
+a moment. A second window shows the same chat as it goes on.
 
 ## Run it
 
@@ -18,7 +19,9 @@ Open [http://localhost:3000/sse](http://localhost:3000/sse) and try:
 
 - `Where are 1001 and 1002?` for two tool calls
 - `Refund 1002` for a call that needs your approval
-- `Tell me a story` for a long answer that you can stop, or reload the page in
+- `Tell me a story` for a long answer that you can stop, or reload the page in. What you write
+  meanwhile waits until it is over
+- The same address in a second window, next to the first one
 
 This needs no API key: without one, a small script (`demo-model.ts`) stands in for the language
 model. To talk to a real one, put your key in `examples/core-example/.env.local` and start again:
@@ -47,11 +50,12 @@ The server is in `app/sse/api`:
 On the page, `app/sse/sse-chat.tsx` makes a chat with `createChat` and hands it to
 `components/chat`, which shows it. `createChat` loads the messages, sends, follows the answer as a
 stream of events (server-sent events), connects again after a lost connection, and goes on in the
-middle of an answer after a reload.
+middle of an answer after a reload. With `follow: true` it also shows at once what another window
+does.
 
 A turn that needs an approval ends; your decision starts the next one. That is why an approval can
 wait as long as it has to, even through a restart of the server when the chats are in Postgres. You
-can also open the chat in two tabs, and approve in one what you asked for in the other.
+can also approve in one window what you asked for in the other.
 
 There is no login. Whoever knows the id of a chat can read it: see the comment in `route.ts` for
 where to add one.
