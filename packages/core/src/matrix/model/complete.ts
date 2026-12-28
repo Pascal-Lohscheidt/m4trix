@@ -103,8 +103,8 @@ export async function complete(
 
 type Block = { type: 'text' | 'reasoning'; text: string; providerData?: ProviderData };
 
-/** Puts the parts of one answer together. */
-function collectAnswer() {
+/** @internal Puts the parts of one answer together. */
+export function collectAnswer() {
   const content: Array<Block | ModelToolCall> = [];
   const byId = new Map<string, Block>();
   /** The text or reasoning that a delta without an id continues. */

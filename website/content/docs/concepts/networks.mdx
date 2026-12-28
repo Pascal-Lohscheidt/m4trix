@@ -96,7 +96,7 @@ A run ends once. The first of these counts:
 
 **Nothing is left to do** once every event is delivered, no agent is at work or waits for an `ask`, and the runs that its agents began are over. A run that has no `endsOn` and no `until` is then complete at once. If it should stay open for events from outside, such as a second message from a client, give it an `idleTimeout`: it is complete when none came for that long.
 
-However a run ends, every agent's `signal` aborts, and `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled` is the last event on every channel. What an agent emits after that is dropped.
+However a run ends, every agent's `signal` aborts, and `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled` is the last event on every channel. After a cancel, an agent still has a moment to [finish](../guides/error-handling-observability.md#finish-after-a-stop): what it emits then comes before that last event. Otherwise, what an agent emits after the end is dropped.
 
 Timeouts and limits can be set for all runs in `network.start()` and `registerSSEStream()`, and for one run in `app.start()`. `Infinity` turns one off.
 

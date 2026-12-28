@@ -297,6 +297,49 @@ describe('modelMessages', () => {
     });
   });
 
+  describe('an answer that was stopped in the middle', () => {
+    const stopped = (text: string, how: 'cancelled' | 'max-steps' | 'length' = 'cancelled') =>
+      AssistantMessage.make({
+        messageId: 'm1',
+        text,
+        message: { role: 'assistant', content: text },
+        stopped: how,
+      });
+    const note = { type: 'text', text: expect.stringMatching(/^\(Your answer .* was cut off/) };
+
+    test('is followed by a note, in the next message of the user', () => {
+      const messages = requestAfter([user('Hi'), stopped('Hel')], [user('Hm?'), answer('Yes?')]);
+      expect(messages).toMatchObject([
+        { role: 'user', content: 'Hi' },
+        { role: 'assistant', content: 'Hel' },
+        { role: 'user', content: [note, { type: 'text', text: 'Hm?' }] },
+        { role: 'assistant' },
+        { role: 'user', content: 'And now?' },
+      ]);
+    });
+
+    test('has none until there is a next message', () => {
+      const events = historyOf(inRun('r1', user('Hi'), stopped('Hel')));
+      expect(modelMessages(conversationOf(events))).toHaveLength(2);
+    });
+
+    test('has none when there is nothing of it, or when it says so itself', () => {
+      expect(requestAfter([user('Hi'), stopped(' ')])).toEqual([
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Hi' },
+            { type: 'text', text: 'And now?' },
+          ],
+        },
+      ]);
+      for (const how of ['max-steps', 'length'] as const) {
+        const [, , next] = requestAfter([user('Hi'), stopped('Hel', how)]);
+        expect(next).toEqual({ role: 'user', content: 'And now?' });
+      }
+    });
+  });
+
   describe('files', () => {
     const image = { data: 'iVBORw0=', mediaType: 'image/png' };
     const withFiles = (...files: Array<typeof image & { filename?: string }>) =>

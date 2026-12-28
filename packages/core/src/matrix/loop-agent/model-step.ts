@@ -127,10 +127,18 @@ async function askModel(
   const request = requestOf(modelMessages(conversation, config));
   const changed = (await config.beforeModel?.(request, ctx)) ?? request;
   if ('answer' in changed) return { byHook: changed.answer };
+  /** The message as it is stored: as the hook wants it. */
+  const checked = async (message: ModelAssistantMessage): Promise<ModelAssistantMessage> => {
+    const edited = (await config.afterModel?.(message, ctx)) ?? message;
+    const isEdited = JSON.stringify(edited.content) !== JSON.stringify(message.content);
+    const ids = new Set(toolCallsOf(message).map(({ toolCallId }) => toolCallId));
+    // The provider would go by the reasoning and the ids, and so by the answer before the change.
+    return withOwnCallIds(isEdited ? withoutReasoning(edited) : edited, ids);
+  };
 
   let completion: Awaited<ReturnType<typeof streamAnswer>>;
   try {
-    completion = await streamAnswer(run, model, changed);
+    completion = await streamAnswer(run, model, changed, checked);
   } catch (error) {
     const less = isRefusedRequest(error) ? withoutOlderFiles(conversation) : undefined;
     if (!less) throw error;
@@ -139,15 +147,10 @@ async function askModel(
     });
     return { ...answer, leftOut: 'files' };
   }
-  const { message } = completion;
-  const edited = (await config.afterModel?.(message, ctx)) ?? message;
-  const isEdited = JSON.stringify(edited.content) !== JSON.stringify(message.content);
-  const ids = new Set(toolCallsOf(message).map(({ toolCallId }) => toolCallId));
-  return {
-    ...completion,
-    // The provider would go by the reasoning and the ids, and so by the answer before the change.
-    message: withOwnCallIds(isEdited ? withoutReasoning(edited) : edited, ids),
-  };
+  const { messageId } = completion;
+  const message = checked(completion.message);
+  run.drafts(() => ({ messageId, message }));
+  return { ...completion, message: await message };
 }
 
 const newestOf = ({ conversation: { segments } }: Turn) => {
@@ -217,7 +220,7 @@ async function storeAnswer(config: LoopConfig, run: LoopRun, answer: Answer): Pr
   return true;
 }
 
-const partsOf = ({ content }: ModelAssistantMessage) =>
+export const partsOf = ({ content }: ModelAssistantMessage) =>
   typeof content === 'string' ? [{ type: 'text' as const, text: content }] : content;
 
 export const textOf = (message: ModelAssistantMessage): string =>

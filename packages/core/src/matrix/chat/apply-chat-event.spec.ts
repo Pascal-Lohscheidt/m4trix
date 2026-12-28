@@ -159,6 +159,22 @@ describe('chat messages', () => {
     expect(callsIn(late).b).toMatchObject({ state: 'done', output: 2 });
   });
 
+  test('of a run that was cancelled in the middle of the answer have what there is of it', () => {
+    const half = AssistantMessage.make({
+      messageId: 'm1',
+      text: 'Hel',
+      message: says('Hel'),
+      stopped: 'cancelled',
+    });
+    const turn = [user('Hi'), delta('m1', 'Hel'), half];
+    const [, reply] = shows([...turn, cancelled]);
+    expect(reply).toMatchObject({ status: 'cancelled', stopped: 'cancelled' });
+    expect(reply?.parts).toEqual([{ type: 'text', messageId: 'm1', text: 'Hel' }]);
+    // The end of the run says nothing new, and neither does the next message.
+    expect(shows(turn)[1]).toEqual(reply);
+    expect(shows([...turn, cancelled], [user('Go on')])[1]).toEqual(reply);
+  });
+
   describe.each([
     ['failed', failed],
     ['cancelled', cancelled],

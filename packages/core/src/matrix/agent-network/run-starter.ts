@@ -19,6 +19,7 @@ import type { Envelope, RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import { logFailure } from './failure-log.js';
 import { assertGivenIds } from './given-ids.js';
+import { isLastWord } from './last-words.js';
 import {
   acceptPublish,
   assertOpen,
@@ -315,7 +316,7 @@ export const createRunStarter = (own: {
       if (names) {
         run.listen((envelope) => {
           const isStart = envelope.meta.eventId === startId;
-          if (!isStart && names.has(envelope.name)) answer ??= envelope;
+          if (!isStart && names.has(envelope.name) && !isLastWord(envelope)) answer ??= envelope;
         });
       }
       const outcome = async (): Promise<RunOutcome> => {

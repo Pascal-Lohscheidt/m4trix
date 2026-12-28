@@ -16,6 +16,7 @@ import { createFoldCache } from '../context/fold-cache.js';
 import { type FoldCheckpointPayload, isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import type { FoldCacheEntry } from '../context/fold-reader.js';
 import { assertDuration } from '../duration.js';
+import { describeCause } from '../tool-errors.js';
 import {
   guardNetworkTracer,
   type NetworkTracer,
@@ -42,6 +43,13 @@ import { createEventPayloads, payloadForSpan } from './event-payloads.js';
 import { createInMemoryTransport, type EventTransport } from './event-transport.js';
 import { logFailure } from './failure-log.js';
 import { createEventHistory, type EventHistory, type HistoryScope, storeKeyOf } from './history.js';
+import {
+  closeLastWords,
+  isLastWord,
+  lastWordsPublished,
+  markLastWord,
+  openLastWords,
+} from './last-words.js';
 import { closeMailboxes, createMailboxes, type MailboxEntry } from './mailboxes.js';
 import {
   type BeginRun,
@@ -168,8 +176,9 @@ export type EventPlane = {
   readonly history: (scope: HistoryScope) => EventHistory;
   readonly shutdown: Effect.Effect<void>;
   /**
-   * Ends a run once: aborts its in-flight agent invocations, waits for them to settle, then
-   * publishes the run-end lifecycle event to every channel and releases the run's state.
+   * Ends a run once: aborts its in-flight agent invocations, waits for them to settle and, after a
+   * cancel, for their last words, then publishes the run-end lifecycle event to every channel and
+   * releases the run's state.
    * Returns `false` (and does nothing) when the run had already ended.
    */
   readonly endRun: (meta: RunMeta, outcome: RunOutcome) => Effect.Effect<boolean>;
@@ -210,7 +219,7 @@ const DEFAULT_REPLY_TIMEOUT = '30 seconds';
 const STORE_WRITE_ATTEMPTS = 3;
 const STORE_RETRY_BASE = Duration.millis(10);
 
-/** Upper bound `endRun` waits for aborted invocations to finish their tracing. */
+/** Upper bound `endRun` waits for aborted invocations: for their tracing, and their last words. */
 const SETTLE_TIMEOUT = Duration.seconds(5);
 
 /**
@@ -657,6 +666,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       readonly onTaken?: (run: RunRecord) => void;
       /** Runs once the event is told to who listens: a durable one when it is stored. */
       readonly onStored?: () => void;
+      /** It is also taken when the run was cancelled, as one of its last words. */
+      readonly canBeLast?: boolean;
       /** Agents get the event. Default: `true`, but for the runtime's own. */
       readonly toAgents?: boolean;
       /** Of the run, when the event begins one. */
@@ -702,6 +713,14 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         return options.waitForRoom ? asWork(run, publishing) : publishing;
       });
 
+    /** No event says so: the run was cancelled, whatever else goes wrong in it. */
+    const warnOfLostWord = ({ name, meta }: Envelope, why: string): void =>
+      logger.warn(
+        `[m4trix] dropped "${name}", which agent "${meta.agent}" emitted after the run ` +
+          `${meta.runId} was cancelled: ${why}`,
+        { event: name, agentId: meta.agent, runId: meta.runId },
+      );
+
     /** Publishes `envelope` in `run`, unless that is over. */
     const publishInto = (
       run: RunRecord,
@@ -715,8 +734,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         const { start } = run;
         const isStart = start !== undefined && start.id === envelope.meta.eventId;
         // The run's end is its last event: nothing is added to one that is over. Only the runtime
-        // still has something to say until then.
-        if (isRuntimes ? run.isClosed : run.outcome) return Effect.succeed(false);
+        // still has something to say until then, and agents their last words.
+        const lastWords = options.canBeLast ? run.lastWords : undefined;
+        if (isRuntimes ? run.isClosed : run.outcome && !lastWords) return Effect.succeed(false);
         if (!isRuntimes && start && !isStart && !Deferred.isDoneUnsafe(start.isStored)) {
           return Effect.andThen(
             Deferred.await(start.isStored),
@@ -724,7 +744,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           );
         }
         const exceeded = admit(run, envelope, now);
-        if (exceeded) return failOnLimit(envelope.meta, exceeded).pipe(Effect.as(false));
+        if (exceeded) {
+          if (lastWords) warnOfLostWord(envelope, `the run is over its limit of ${exceeded}`);
+          return failOnLimit(envelope.meta, exceeded).pipe(Effect.as(false));
+        }
+        if (lastWords) markLastWord(lastWords, envelope);
         onTaken?.(run);
         if (isRunEndEnvelope(envelope)) run.isClosed = true;
         // A fold checkpoint is published to no channel: stored and traced (once, with channel
@@ -765,8 +789,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         return writeInOrder(run, envelope, targets, tell).pipe(
           Effect.matchEffect({
             onSuccess: () => deliver,
-            onFailure: (error) =>
-              endRun(envelope.meta, storeErrorOutcome(error)).pipe(Effect.as(false)),
+            onFailure: (error) => {
+              if (lastWords)
+                warnOfLostWord(envelope, `it could not be stored: ${describeCause(error.cause)}`);
+              return endRun(envelope.meta, storeErrorOutcome(error)).pipe(Effect.as(false));
+            },
           }),
         );
       });
@@ -826,7 +853,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           assertDuration(timeout, 'publishAndAwait: timeout');
           // Stamped first: the transport tells the request from its replies by `eventId`.
           const request = stampEnvelope(envelope, yield* Clock.currentTimeMillis);
-          const reply = yield* transport.expectReply(request, match);
+          const reply = yield* transport.expectReply(
+            request,
+            (candidate) => !isLastWord(candidate) && match(candidate),
+          );
           // The run it is an event of goes on for as long as its reply is waited for.
           let asked: RunRecord | undefined;
           yield* Effect.addFinalizer(() => (asked ? finishWork(asked) : Effect.void));
@@ -889,8 +919,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         // The run-end event reports the usage spent until now.
         const outcome = withRunUsage(requested, run.usage && snapshotUsage(run.usage));
         run.outcome = outcome;
+        openLastWords(run);
         if (run.start) Deferred.doneUnsafe(run.start.isStored, Exit.void);
-        recordRunMetrics(metric, run, outcome, now);
         // Queued events will not run; publishers waiting for room go free.
         closeMailboxes(run);
         const { asChild } = run;
@@ -907,11 +937,20 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         };
         const endAfter = (childrenSettled: Effect.Effect<void>): Effect.Effect<void> =>
           invocationsSettled.pipe(
+            Effect.andThen(Effect.sync(() => closeLastWords(run))),
             Effect.andThen(childrenSettled),
             // Ends with it. A store that hangs must not hang who waits for the run to be over.
             Effect.andThen(
               Effect.forkChild(Effect.sync(conclude).pipe(Effect.delay(RUN_END_WRITE_TIMEOUT))),
             ),
+            Effect.andThen(
+              lastWordsPublished(
+                run,
+                (effect) => internals.enqueue(run, effect),
+                RUN_END_WRITE_TIMEOUT,
+              ),
+            ),
+            Effect.andThen(Effect.sync(() => recordRunMetrics(metric, run, outcome, now))),
             Effect.andThen(
               publishToChannelsWith(allChannels, runEndEnvelope(ownedMeta(meta), outcome), {
                 waitForRoom: true,
@@ -1068,8 +1107,12 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         if (!isQueued) endWork(run);
         return isQueued;
       },
-      publishFromRun: (targetChannels, envelope, onStored) =>
-        publishToChannelsWith(targetChannels, envelope, { waitForRoom: false, onStored }),
+      publishFromRun: (targetChannels, envelope, onStored, canBeLast) =>
+        publishToChannelsWith(targetChannels, envelope, {
+          waitForRoom: false,
+          onStored,
+          canBeLast,
+        }),
       tellRun: (envelope, { toAgents }) => {
         // Agents that came with a tool are on no other channel.
         const tasks = toAgents ? runs.record(envelope.meta.runId).asChild?.tasks : undefined;

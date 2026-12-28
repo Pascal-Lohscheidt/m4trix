@@ -268,11 +268,17 @@ describe('createChat', () => {
       await server.restart(['Hello again.']);
       const { error } = await untilStatus('failed');
       expect(error).toMatchObject({ kind: 'failed', message: 'The run was cancelled: shutdown' });
-      expect(shown()).toEqual(['user: Hi', 'assistant: (cancelled)']);
+      expect(shown()).toEqual(['user: Hi', 'assistant: Hel (cancelled)']);
 
       await chat.send('Are you there?');
       expect(await untilStatus('ready')).not.toHaveProperty('error');
-      expect(shown().slice(2)).toEqual(['user: Are you there?', 'assistant: Hello again.']);
+      // What it had said by then is kept.
+      expect(shown()).toEqual([
+        'user: Hi',
+        'assistant: Hel (cancelled)',
+        'user: Are you there?',
+        'assistant: Hello again.',
+      ]);
     });
   });
 
@@ -308,7 +314,7 @@ describe('createChat', () => {
       expect(await untilStatus('ready')).not.toHaveProperty('error');
       expect(shown()).toEqual([
         'user: Hi',
-        'assistant: (cancelled)',
+        'assistant: Hel (cancelled)',
         'user: Something else',
         'assistant: Bye.',
       ]);

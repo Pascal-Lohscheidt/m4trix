@@ -69,7 +69,7 @@ They are sent as base64, which is a third larger. **m4trix does not limit how la
 
 The agent leaves out web URLs unless you allow them, because your server might be the one to fetch them. Allow those you trust with its option `allowFileUrl: (url) => boolean`. The URL has to work for as long as the chat goes on: it is sent to the model again in later turns.
 
-- **A turn that was stopped** does no harm: the next message goes on from what was stored.
+- **[A turn that was stopped](#when-the-user-stops-a-turn)** keeps what was said, and the next message goes on from there.
 - **A turn may take 10 minutes,** then it fails. For longer ones pass `maxDuration` to `chatEndpoint`. It takes all [limits and options of a stream](../api-reference/chat.md#chatendpoint).
 
 `@m4trix/core/chat` brings nothing of the server into your bundle, and is about 8 KB. All it has is in the [reference](../api-reference/chat.md). For a page with a state of its own there are its two halves: [`followRun`](streaming.md#read-it-with-followrun) reads the events of a run, and `applyChatEvent`, a pure function, puts one into the messages. Apply the `userMessage(text)` you send at once, and the page shows it before the server has it.
@@ -127,7 +127,7 @@ For a task of one or two calls, give the agent the tools instead.
 - **When it stops early or fails,** the model reads why and what the sub-agent had said by then: `It stopped after 50 steps; this is what it had: …`. For an error of its model it only reads that there was one, because everybody in the chat can read results. The error itself is [in the log](observability.md#failures-that-are-logged).
 - **Nobody can be asked inside a sub-agent.** A tool that needs an approval does not run there. The sub-agent is told so, goes on without it, and says in its answer what is left to do. To ask about the whole task, give the sub-agent a `needsApproval` of its own, and take it off the tools inside: a yes to the task is none to them.
 - **It has [guardrails](#guardrails-and-logs) of its own.** Those of the agent that calls it see the task and the result, and nothing in between.
-- **When the turn is stopped,** its sub-agents stop too.
+- **When the turn is stopped,** its sub-agents stop too. What they had said stays in their own conversations.
 - **Behind [`toolSearch`](tool-sources.md#many-tools-search) and [`codeTool`](tool-sources.md#code-that-calls-tools)** it works when their `tools` are a list. Name the layers its tools need in `dependsOn` of the agent that has it. A function that returns it is an error: the network has to know its agents when it starts.
 - **In an agent you write yourself** it is a tool like any other: `.tools([research])`.
 
@@ -170,6 +170,7 @@ Four functions around the model and the tools. All are optional and may be async
 
 - **One that throws fails the run.** Nothing passes a guardrail that is down.
 - **`afterModel` comes after the text was streamed.** What it returns replaces the text on the page, but the user may have seen it. A changed answer loses what the model thought, because that led to the old one.
+- **`afterModel` also gets half an answer,** when the user [stops the turn](#when-the-user-stops-a-turn) in the middle of one. `signal` is aborted then. When it throws, the half is not kept.
 - **`beforeTool` is not asked again** about a call that a person has approved.
 - **`beforeTool` and `afterTool` see every tool that runs,** by its own name, also behind `toolSearch` and `codeTool`. The tools of a [sub-agent](#sub-agents) only go through the functions of that one. Give it the same functions when a rule is for both.
 - **Whoever may read the chat may read tool results,** and the messages of errors that your tools throw. Take out in `afterTool` what is not for them. The [trace](observability.md#traces) has what the tool returned.
@@ -185,6 +186,17 @@ With `output`, the answer is a value of a schema instead of text:
 <Snippet file="guides/loop-agent/output.ts" region="read" title="show.ts" />
 
 An answer that does not fit goes back to the model with what is wrong. After three of them the run fails with a `LoopAgentOutputError`.
+
+## When the user stops a turn
+
+What the model has said so far becomes the answer of the turn, with `stopped: 'cancelled'`:
+
+- **The page** shows the same as before the stop, also when it is loaded again. The message has the `status: 'cancelled'`. Show the user that it is not whole.
+- **The model** reads it in the next turn, with a note that it was cut off. So the user can write "go on", or "no, the other one".
+- **Tools** that were running have no result. The model is told that they [may have done something](#when-something-fails). A call that the model was still writing never runs.
+- **When the model had only begun to think,** there is no answer. Then the message has the steps before it, or nothing.
+
+It is the same when the client leaves for good, and when the server stops with `app.stop()`. When the process is killed, the half answer is lost.
 
 ## When something fails
 

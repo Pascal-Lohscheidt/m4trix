@@ -86,6 +86,36 @@ describe('foldChatEvents', () => {
     expect(messages).toBeGreaterThan(150 * 50);
   });
 
+  test('gives the same for turns that the user stopped, with or without half an answer', () => {
+    const cancelled = { name: 'm4trix:run.cancelled', payload: { reason: 'requested' } };
+    const half = says('Let me');
+    const events = historyOf(
+      ...Array.from({ length: 60 }, (_, at) => {
+        const messageId = `m${at}`;
+        const answer = AssistantMessage.make({
+          messageId,
+          text: 'Let me',
+          message: half,
+          stopped: 'cancelled',
+        });
+        return inRun(
+          `r${at}`,
+          UserMessage.make({ text: `Question ${at}` }),
+          TextDelta.make({ messageId, text: 'Let me' }),
+          ...(at % 2 === 0 ? [answer, cancelled] : [cancelled]),
+        );
+      }),
+    );
+    const messages = foldChatEvents(events);
+    expect(messages).toEqual(oneByOne(events));
+    const answers = messages.flatMap((message) => (message.role === 'assistant' ? [message] : []));
+    expect(answers).toHaveLength(60);
+    expect(new Set(answers.map(({ status }) => status))).toEqual(new Set(['cancelled']));
+    expect(answers[0]).toMatchObject({ stopped: 'cancelled', parts: [{ text: 'Let me' }] });
+    expect(answers[1]).toMatchObject({ parts: [] });
+    expect(answers[1]).not.toHaveProperty('stopped');
+  });
+
   test('gives nothing for nothing', () => {
     expect(foldChatEvents([])).toEqual([]);
   });

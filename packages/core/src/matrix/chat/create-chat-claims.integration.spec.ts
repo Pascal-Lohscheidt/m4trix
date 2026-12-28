@@ -413,7 +413,8 @@ describe('after stop()', () => {
     await pass(MINUTE);
     expect(sent.outcome).toBe('done');
     expect(chat.getSnapshot().status).toBe('ready');
-    expect(lines()).toEqual(['user: Hi', 'assistant: (cancelled)']);
+    // With what it had said until then.
+    expect(lines()).toEqual(['user: Hi', 'assistant: Hel (cancelled)']);
     expect(line.starts()).toHaveLength(1);
   });
 

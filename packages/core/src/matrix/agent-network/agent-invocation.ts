@@ -4,7 +4,7 @@ import { createFoldReader } from '../context/fold-reader.js';
 import type { Principal } from '../principal.js';
 import type { NetworkTraceStatus } from '../tracing/network-tracer.js';
 import type { UsageReport, UsageSource } from '../usage.js';
-import { EmitValidationError } from '../validation.js';
+import { EmitValidationError, isEmitValidationError } from '../validation.js';
 import type { EventMeta } from './agent-network-event.js';
 import { askInRun } from './asks.js';
 import type { AttachedAgent } from './attached-agent.js';
@@ -14,6 +14,7 @@ import type { Envelope } from './envelope.js';
 import { payloadForSpan } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
 import { storeKeyOf } from './history.js';
+import { finishOf } from './last-words.js';
 import type { MailboxEntry, Turn } from './mailboxes.js';
 import { createOpenCalls, type OpenCalls } from './open-calls.js';
 import { type Place, withPlace } from './place.js';
@@ -37,7 +38,8 @@ type InvocationResult =
 /**
  * Handles one mailbox entry: invokes the agent with the envelope as `triggerEvent` (within the
  * agent's concurrency cap), traces it, and applies the failure policy. The invocation races the
- * end of its run: when the run ends first it is interrupted, which aborts the agent's `signal`.
+ * end of its run: when the run ends first it is interrupted, which aborts the agent's `signal`. If the
+ * run was cancelled, the entry is handled once the agent has said its last words.
  */
 export function handleEntry(
   plane: EventPlane,
@@ -61,17 +63,19 @@ export function handleEntry(
   const unstored = new Set<Promise<void>>();
   // Set once one of its emits was dropped instead of stored: no later read can include it.
   let lostEmit = false;
-  // Emits that reach the outbox after the run ended are dropped on purpose.
+  // Emits that reach the outbox after the run ended are dropped on purpose, but for last words.
   const publishForRun = (
     targets: readonly ConfiguredChannel[],
     fullEnvelope: Envelope,
     settle: (stored: boolean) => void,
+    { isRequest = false } = {},
   ): Effect.Effect<void> =>
-    Effect.suspend(() =>
-      runEnded()
-        ? Effect.void
-        : internals.publishFromRun(targets, fullEnvelope, () => settle(true)).pipe(Effect.asVoid),
-    );
+    Effect.suspend(() => {
+      const canBeLast = !isRequest && !internals.isTransient(fullEnvelope.name);
+      if (runEnded() && !(canBeLast && run.lastWords)) return Effect.void;
+      const onStored = (): void => settle(true);
+      return Effect.asVoid(internals.publishFromRun(targets, fullEnvelope, onStored, canBeLast));
+    });
   /**
    * Queues `publish` (an emit of event `name`) on the run's outbox. A durable emit is tracked from
    * the call on, so a read right after it waits for it. It always settles: with `true` once
@@ -121,6 +125,9 @@ export function handleEntry(
     if (run.outcome) controller.abort();
     else if (!entry.transient) run.leftBehind.add(controller);
   };
+  /** Whether an event of `invocation` is one of the last words of the run, which was cancelled. */
+  const takesLastWord = (name: string, invocation: CallScope): boolean =>
+    run.lastWords?.isOpen === true && !invocation.isOver() && !internals.isTransient(name);
   /** Nothing an agent emits after the end of its run is published. It should know when it had time. */
   const reportLateEmit = (name: string, { payload }: RunOutcome): void => {
     if (!('reason' in payload) || payload.reason !== 'settled') return;
@@ -129,6 +136,17 @@ export function handleEntry(
         'left to do in the run, so that is complete. Let the logic wait for what it still emits.',
       { event: name, agentId, runId: meta.runId },
     );
+  };
+  /** An emit that is no event of the agent fails its run, but not one that was cancelled before. */
+  const reportWrongLastWord = (error: unknown): never => {
+    if (run.lastWords && isEmitValidationError(error)) {
+      internals.logger.warn(
+        `[m4trix] agent "${agentId}" had a wrong event for the cancelled run ${meta.runId}, ` +
+          `which is not published: ${error.message}`,
+        { agentId, event: error.eventName, runId: meta.runId },
+      );
+    }
+    throw error;
   };
   /**
    * The channels the agent publishes to that accept `name`. Throws `EmitValidationError` (reason
@@ -212,7 +230,9 @@ export function handleEntry(
       agent.invoke({
         triggerEvent: triggerOf(envelope),
         emit: (userEvent: { name: string; payload: unknown }) => {
-          if (run.outcome) return reportLateEmit(userEvent.name, run.outcome);
+          if (run.outcome && !takesLastWord(userEvent.name, invocation)) {
+            return reportLateEmit(userEvent.name, run.outcome);
+          }
           const targets = targetsFor(userEvent.name);
           const published: Envelope = {
             name: userEvent.name,
@@ -250,7 +270,7 @@ export function handleEntry(
             transport: internals.transport,
             enqueue: (around) =>
               enqueueEmit(userEvent.name, (settle) =>
-                around(publishForRun(targets, request, settle)),
+                around(publishForRun(targets, request, settle, { isRequest: true })),
               ),
           });
           return awaitedResult(awaited, await openCalls.settle(answer, invocation));
@@ -290,21 +310,27 @@ export function handleEntry(
           enqueue(plane.endRun(meta, agentFailureOutcome(agentId, error)).pipe(Effect.asVoid)),
       });
     let openCalls: OpenCalls | undefined;
+    let finished: Effect.Effect<void> | undefined;
     const controller = new AbortController();
-    const invoke = Effect.tryPromise({
+    const begin = Effect.tryPromise({
       try: (interrupted) => {
         const { signal } = controller;
         interrupted.addEventListener('abort', () => controller.abort(), { once: true });
         if (place) signal.addEventListener('abort', place.stop, { once: true });
         const scope = createCallScope(signal);
         openCalls = createOpenCalls(run, signal);
-        const invocation = invokeAgent(signal, scope, openCalls).finally(scope.end);
+        finished = finishOf(signal, scope);
+        const invocation = invokeAgent(signal, scope, openCalls)
+          .catch(reportWrongLastWord)
+          .finally(scope.end);
         // Its logic has run up to its first wait.
         turn?.begun();
         return invocation;
       },
       catch: (error: unknown) => error,
     });
+    // The run may have been cancelled while its start was traced: that has no last words then.
+    const invoke = Effect.suspend(() => (run.lastWords ? Effect.never : begin));
 
     const traced = Effect.withSpan('agent.listen', {
       attributes: {
@@ -369,6 +395,7 @@ export function handleEntry(
           ),
         );
         if (openCalls) yield* openCalls.told;
+        if (finished && run.lastWords) yield* finished;
         return;
     }
   });

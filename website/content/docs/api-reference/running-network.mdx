@@ -97,7 +97,7 @@ Pass the `principal` that your own login gave you, and never one from the reques
 
 ## `cancel`
 
-`await app.cancel(runId, { principal })` stops a run: the `signal` of its agents aborts, and it ends as `cancelled` with the reason `requested`. `false` means that there is no such run in this process, that it is over, or that it belongs to somebody else.
+`await app.cancel(runId, { principal })` stops a run: the `signal` of its agents aborts, they may [finish](../guides/error-handling-observability.md#finish-after-a-stop), and it ends as `cancelled` with the reason `requested`. `false` means that there is no such run in this process, that it is over, or that it belongs to somebody else.
 
 For a stop button there is a [ready handler](io-adapters.md#cancelhandler).
 
@@ -119,7 +119,7 @@ Starts no more runs, waits for those that are going on, and frees everything:
 
 <Snippet file="guides/reference/running.ts" region="stop" title="server.ts" />
 
-- **`drain`** is how long to wait for runs. By default not at all: they are cancelled, with the reason `shutdown`.
+- **`drain`** is how long to wait for runs. By default not at all: they are cancelled, with the reason `shutdown`. Agents then have up to 5 seconds to [finish](../guides/error-handling-observability.md#finish-after-a-stop).
 - **After the runs** it waits up to 5 seconds more until their traces are written and their streams are sent.
 - **A second call** returns the same promise. With a shorter `drain` it ends the first one sooner.
 

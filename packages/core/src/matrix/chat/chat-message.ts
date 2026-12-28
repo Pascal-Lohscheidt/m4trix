@@ -31,7 +31,8 @@ export type ChatAssistantMessage = {
    * - `awaiting-approval`: it goes on when the calls in this state are decided.
    * - `done`: the answer is there. `stopped` says why, if it is not whole.
    * - `failed`: its run failed. Why is in the run's `m4trix:run.failed`, for those who follow it.
-   * - `cancelled`: its run was cancelled, e.g. with a stop button.
+   * - `cancelled`: its run was cancelled, e.g. with a stop button. What the model had said by then
+   *   is there; if it was in the middle of an answer, `stopped` is `cancelled` too.
    * - `interrupted`: the user wrote before it had ended.
    */
   readonly status:

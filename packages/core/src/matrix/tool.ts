@@ -101,7 +101,11 @@ export type ToolExecutionContext<TInput, TLayers, TEmits extends EventDef = neve
    */
   readonly start: StartFn<EmitPayload<TEmits>>;
   readonly toolCallId: string;
-  /** The calling agent's signal: aborted when its run ends. Never aborts for unbound use. */
+  /**
+   * The calling agent's signal: aborted when its run ends. Never aborts for unbound use. After a
+   * cancel, the tool may finish and emit what is left to say, as the agent may (see
+   * `AgentRunControls.signal`), for as long as the agent waits for it.
+   */
   readonly signal: AbortSignal;
   /** Ends the calling agent's run as completed (e.g. a `final_answer` tool). No-op outside a run. */
   readonly complete: () => void;
@@ -1069,7 +1073,7 @@ export class Tool<
             }
             const calling = { call: traced, agents: this.agents };
             const runOnce = async (attemptSignal: AbortSignal) => {
-              const attempt = createCallScope(attemptSignal, placed);
+              const attempt = createCallScope(attemptSignal, placed, signal);
               try {
                 return await fn({
                   input: decodedInput.success,
@@ -1079,7 +1083,11 @@ export class Tool<
                   run: guardRun(rawRun, guard, attempt, calling),
                   start: guardStart(rawStart, guard, calling),
                   toolCallId,
-                  signal: attemptSignal,
+                  // Who has it knows when the run is cancelled.
+                  get signal() {
+                    attempt.heed();
+                    return attemptSignal;
+                  },
                   complete,
                   reportUsage: (usage) => options.reportUsage?.(usage, { tool: traced }),
                   principal: options.principal,

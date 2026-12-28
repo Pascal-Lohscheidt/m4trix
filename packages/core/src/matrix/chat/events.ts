@@ -150,7 +150,8 @@ export const ToolFinished = AgentNetworkEvent.of(
 
 /**
  * The answer; ends the turn. `text` is all of its text. `output` is there when the agent gives
- * typed answers (read it with `outputOf`), `stopped` when the turn ended before the model was done.
+ * typed answers (read it with `outputOf`), `stopped` when the turn ended before the model was done:
+ * after a cancel (`cancelled`) the message has what the model had said by then.
  */
 export const AssistantMessage = AgentNetworkEvent.of(
   ChatEventName.assistantMessage,

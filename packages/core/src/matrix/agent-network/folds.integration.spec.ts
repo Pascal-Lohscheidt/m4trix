@@ -825,9 +825,10 @@ describe('folds in a network', () => {
     });
 
     test.each([
+      // It cancels the run, which waits for what was emitted by then.
       ['its scope closes', false],
       ['plane.shutdown runs', true],
-    ])('the network stops before the emits are stored (%s): cancelled', async (_, shutdown) => {
+    ])('the network stops before the emits are stored (%s)', async (_, shutdown) => {
       let read: Promise<Lines> | undefined;
       let appending = false;
       let answer!: () => void;
@@ -846,8 +847,8 @@ describe('folds in a network', () => {
             .emits([Step])
             .folds([Steps])
             .logic(async ({ folds, emit, signal }) => {
-              // The first append returns once the run is over; the second emit waits behind it in
-              // the outbox.
+              // The first append returns once the run was cancelled; the second emit waits behind it
+              // in the outbox.
               signal.addEventListener('abort', answer);
               emit(Step.make({ n: 1 }));
               emit(Step.make({ n: 2 }));
@@ -877,7 +878,8 @@ describe('folds in a network', () => {
         }).pipe(Effect.scoped),
       );
 
-      await expect(read).rejects.toEqual(new AgentAbortedError('cancelled'));
+      if (shutdown) await expect(read).rejects.toEqual(new AgentAbortedError('cancelled'));
+      else expect(await read).toEqual(['user: go', 'step 1', 'step 2']);
     });
   });
 

@@ -611,7 +611,8 @@ describe('a child run and its parent', () => {
     await vi.waitFor(() => expect(errors).toHaveLength(2));
 
     for (const error of errors) expect(error).toBeInstanceOf(AgentAbortedError);
-    expect(namesOf(await eventsOf(run))).toEqual(['go', 'm4trix:run.cancelled']);
+    // What it says after that are its last words.
+    expect(namesOf(await eventsOf(run))).toEqual(['go', 'done', 'm4trix:run.cancelled']);
   });
 
   test('nor does one whose agent has just ended it', async () => {

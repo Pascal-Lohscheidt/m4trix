@@ -274,7 +274,7 @@ describe('m4trix-code', () => {
     await program.answer('> ', 'First');
     await program.until('Half an ans');
     program.input.write('\x03');
-    await program.until('not kept');
+    await program.until('That is kept');
     await program.until('✗ turn cancelled');
 
     await program.answer('> ', 'Second');
@@ -286,7 +286,7 @@ describe('m4trix-code', () => {
 
     await program.answer('> ', 'Third');
     await program.until('Where were we?');
-    expect(JSON.stringify(model.requests[1]?.messages)).not.toContain('Half an ans');
+    expect(JSON.stringify(model.requests[1]?.messages)).toContain('Half an ans');
     expect(resultsIn(model, 2)).toMatchObject([
       { isError: true, output: expect.stringContaining('may have taken effect') },
     ]);

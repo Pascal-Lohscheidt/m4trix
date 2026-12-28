@@ -42,8 +42,9 @@ type Answer = {
  *
  * Pure. Events that are not of a chat change nothing, and neither do those of the last turn that it
  * has applied already, so a stream may start with them. The end of a run takes back what never got
- * into the conversation, such as half an answer, and leaves its turn `failed` or `cancelled` if it
- * did not get to the end. Importing it brings none of the runtime into your bundle.
+ * into the conversation, such as half an answer of a run that failed, and leaves its turn `failed`
+ * or `cancelled` if it did not get to the end. Importing it brings none of the runtime into your
+ * bundle.
  *
  * To show at once what the user does, apply the `UserMessage` or the `ApprovalDecided` yourself,
  * without `meta`, before the server has it. The events of its run then tell where it belongs, and a
@@ -252,7 +253,7 @@ function answered(messages: Messages, answer: Answer, meta: Meta, isEnd: boolean
     role: 'assistant',
     // Where no user has written, whoever speaks begins a turn.
     ...placeOf(settled[0] === reply ? { ...reply, ...meta } : reply),
-    status: isEnd ? 'done' : 'running',
+    status: isEnd ? (stopped === 'cancelled' ? 'cancelled' : 'done') : 'running',
     // A step that broke off is followed by another try.
     ...(isEnd && stopped !== undefined ? { stopped } : {}),
     ...(output === undefined ? {} : { output }),

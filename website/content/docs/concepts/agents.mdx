@@ -23,7 +23,7 @@ An agent does nothing until it is [registered in a network](networks.md).
 | `emit(event)` | Publishes an event. Returns at once |
 | `ask(event, Reply)` | Publishes an event and waits for the reply: [below](#ask-another-agent) |
 | `run(event, { until })`, `start(event)` | Begin a [run of its own](../guides/sub-agents.md#a-run-of-its-own) with an event, and wait for its result or not |
-| `signal` | Aborts when the run ends. Pass it to `fetch` and to your model |
+| `signal` | Aborts when the run ends. Pass it to `fetch` and to your model. After a stop, it is the moment to [finish](../guides/error-handling-observability.md#finish-after-a-stop) |
 | `tools` | The [tools](../getting-started/how-to.md#how-to-add-tools-to-an-agent) of `.tools()` |
 | `layers` | The [services](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers) of `.dependsOn()` |
 | `history` | The stored events of the [run and the conversation](../getting-started/how-to.md#how-to-use-the-conversation-in-an-agent) |

@@ -108,6 +108,14 @@ export type AgentRunControls = {
   /**
    * Aborted when the invocation's run ends (completed, failed, cancelled, timed out) or the
    * network shuts down. Pass it to fetch/LLM calls so they stop with the run.
+   *
+   * When the run was cancelled, this is the moment to finish: keep what was said so far, give back
+   * what was reserved. The durable events that the agent emits until it returns are still stored and
+   * streamed, before the end of the run, which waits up to 5 seconds for that. No agent gets them,
+   * and they answer no `ask`. After any other end of the run nothing it emits is kept.
+   *
+   * Return soon after it aborts. The end of the run does not wait for an agent that never reads its
+   * `signal`.
    */
   signal: AbortSignal;
   /** Ends the run as completed, after this invocation's earlier emits are published. */
@@ -385,7 +393,11 @@ export class Agent<
         ),
         principal,
         tracing: tracingScope,
-        signal,
+        // Who has it knows when the run is cancelled.
+        get signal() {
+          invocation.heed();
+          return signal;
+        },
         complete,
         fail,
         reportUsage: (usage) => reportUsage(usage),

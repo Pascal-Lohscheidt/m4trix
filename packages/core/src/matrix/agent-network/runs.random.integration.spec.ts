@@ -54,7 +54,9 @@ const worker = Agent.of('worker')
       await ask(Approval.make({}), Approved);
       emit(Answered.make({}));
     }
-    if (task === 'wait') await new Promise((resolve) => signal.addEventListener('abort', resolve));
+    if (task === 'wait' && !signal.aborted) {
+      await new Promise((resolve) => signal.addEventListener('abort', resolve));
+    }
   });
 
 const checker = Agent.of('checker')

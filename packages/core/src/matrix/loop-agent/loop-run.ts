@@ -1,11 +1,19 @@
 import type { ConversationEntry, ConversationState } from '../chat/conversation.js';
 import type { SegmentedFoldCompact } from '../context/fold-compaction.js';
+import type { ModelAssistantMessage } from '../model/chat-model.js';
 import type { Principal } from '../principal.js';
 import type { AgentToolCollection } from '../tool.js';
 import type { RunTraceScope } from '../tracing/network-tracer.js';
 import type { UsageReport } from '../usage.js';
 import type { Trigger } from './next-step.js';
 import type { LoopAgentContext } from './options.js';
+
+/** A message of the model that is not in the conversation yet, as far as there is one. */
+export type Draft = {
+  readonly messageId: string;
+  /** As it would be stored. */
+  readonly message: Promise<ModelAssistantMessage>;
+};
 
 /** What the runtime gives an invocation of the loop: its side of `.logic()`. */
 export type LoopRun = {
@@ -25,6 +33,11 @@ export type LoopRun = {
   readonly signal: AbortSignal;
   readonly complete: () => void;
   readonly reportUsage: (usage: UsageReport) => void;
+  /**
+   * Says what the model is saying, before it is a step or an answer: that is all there will be of it
+   * when the run is cancelled. `draft` is called once at most.
+   */
+  readonly drafts: (draft: () => Draft) => void;
 };
 
 /** What the functions of the user get. */

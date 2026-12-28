@@ -50,7 +50,7 @@ your message ─▶ run ─▶ the model answers ─▶ done
 - **A question left open** stays in the conversation. A session that was closed there asks again when it is opened. When you write a new message instead, the call is refused.
 - **The workspace** keeps the file tools inside its directory. A command can do whatever you can, so read it before you allow it.
 - **Ctrl+C** cancels the turn, with every process its command started. Without a turn it leaves, and so does a second one when the turn does not end.
-- **After a turn that was cancelled or failed**, the terminal says what the model will know in the next one: a half-written answer is gone, and a call that was running may have taken effect. Both come from core (`applyChatEvent` here, `modelMessages` for the model), so they agree.
+- **After a turn that was cancelled or failed**, the terminal says what the model will know in the next one: half an answer is kept when you stopped it and gone when the turn failed, and a call that was running may have taken effect. Both come from core (`applyChatEvent` here, `modelMessages` for the model), so they agree.
 
 ## Long conversations
 

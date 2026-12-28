@@ -5,7 +5,12 @@ import type {
   ModelPart,
   ModelRequest,
 } from '../model/chat-model.js';
-import { type CompleteOptions, complete, type ModelCompletion } from '../model/complete.js';
+import {
+  type CompleteOptions,
+  collectAnswer,
+  complete,
+  type ModelCompletion,
+} from '../model/complete.js';
 import { isDeclinedRequest } from '../model/provider-errors.js';
 import type { LoopRun } from './loop-run.js';
 
@@ -60,15 +65,25 @@ export function withOwnCallIds(
   return { ...message, content };
 }
 
-/** Calls the model for an answer of the turn, which users see while it is written. */
+/**
+ * Calls the model for an answer of the turn, which users see while it is written. `checked` gives the
+ * message that is stored if the turn is stopped by then.
+ */
 export async function streamAnswer(
   run: LoopRun,
   model: ChatModel,
   request: ModelRequest,
+  checked: (soFar: ModelAssistantMessage) => Promise<ModelAssistantMessage>,
 ): Promise<Completion & { readonly messageId: string }> {
   let messageId = crypto.randomUUID();
+  let soFar = collectAnswer();
+  run.drafts(() => ({
+    messageId,
+    message: checked({ role: 'assistant', content: soFar.content(), model: model.id }),
+  }));
   const completion = await callModel(run, model, request, {
     onPart: (part: ModelPart) => {
+      if (part.type !== 'finish') soFar.add(part);
       if (part.type !== 'text-delta' && part.type !== 'reasoning-delta') return;
       // Some only bring what the provider wants back.
       if (part.text === '') return;
@@ -78,6 +93,7 @@ export async function streamAnswer(
     onRestart: () => {
       run.emit(MessageDiscarded.make({ messageId }));
       messageId = crypto.randomUUID();
+      soFar = collectAnswer();
     },
   });
   return { ...completion, messageId };

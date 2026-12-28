@@ -1,3 +1,4 @@
+import { workersOf } from './agent-network/last-words.js';
 import type { PlacedCall } from './agent-network/place.js';
 
 /**
@@ -15,12 +16,21 @@ export type CallScope = {
   readonly isOver: () => boolean;
   /** Says that it is over. */
   readonly end: () => void;
+  /** Says that it knows of a stop from now on. The end of a cancelled run waits for it then. */
+  readonly heed: () => void;
   /** For a tool call: what it does to the place of the agent it works for. */
   readonly placed: PlacedCall | undefined;
 };
 
-/** @internal The scope of one call, which is told to stop by `signal`. */
-export function createCallScope(signal: AbortSignal, placed?: PlacedCall): CallScope {
+/**
+ * @internal The scope of one call, which is told to stop by `signal`. `invocation` is the signal of
+ * the invocation that it is a part of, if that is another one.
+ */
+export function createCallScope(
+  signal: AbortSignal,
+  placed?: PlacedCall,
+  invocation = signal,
+): CallScope {
   // One listener on the signal, however many there are here: Node.js warns of more than ten.
   const listeners = new Set<() => void>();
   let isOver = false;
@@ -32,7 +42,7 @@ export function createCallScope(signal: AbortSignal, placed?: PlacedCall): CallS
       listener();
     }
   };
-  return {
+  const scope: CallScope = {
     isStopped: () => isOver || signal.aborted,
     onStop: (listener) => {
       if (listeners.size === 0) signal.addEventListener('abort', stop);
@@ -48,7 +58,10 @@ export function createCallScope(signal: AbortSignal, placed?: PlacedCall): CallS
     end: () => {
       isOver = true;
       if (listeners.size > 0) stop();
+      workersOf(invocation)?.left(scope);
     },
+    heed: () => workersOf(invocation)?.heeds(scope),
     placed,
   };
+  return scope;
 }

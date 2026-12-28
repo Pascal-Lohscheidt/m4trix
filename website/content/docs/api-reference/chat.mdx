@@ -55,7 +55,7 @@ A run can only be followed and stopped where it goes on. With several servers, s
 | `subscribe(listener)` | Calls `listener` after each change, until you call what it returns. The first one opens the chat, and when the last one is gone it is closed |
 | `send(text, { files? })` | Sends a message. Resolves when the server has it. **Throws a `ChatError` (`busy`) while a run goes on**, unless you called `stop()` |
 | `decide(toolCallId, approved, reason?)` | Answers a tool call that awaits an approval. Does nothing for any other |
-| `stop()` | Stops the run that goes on, also one that another tab has begun. A message that has not arrived yet is not sent any more. Rejects when the server cannot be reached: the run may go on then |
+| `stop()` | Stops the run that goes on, also one that another tab has begun. [What the model has said so far stays](../guides/loop-agent.md#when-the-user-stops-a-turn). A message that has not arrived yet is not sent any more. Rejects when the server cannot be reached: the run may go on then |
 | `reload()` | Loads the chat again, after it `failed` |
 | `close()` | Stops following. The run goes on for the `reconnectWindow` |
 
@@ -90,7 +90,6 @@ It makes no request before the first `subscribe` or `send`, so you can create it
 ### Known limits
 
 - **What is written during a reload or a lost connection** is not shown until the step of the model is done. Then the whole text comes.
-- **`stop()` drops the half of an answer** that is already written.
 - **A run of another tab** is shown when the user comes back to the page, not while it goes on in the background.
 - **Two tabs that send at the same moment** start two runs. A page that is loaded then follows the one that said something last.
 - **A chat is loaded as a whole.** There are no pages of older messages.

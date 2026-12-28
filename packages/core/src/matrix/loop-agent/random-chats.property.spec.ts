@@ -39,6 +39,8 @@ type Options = {
   readonly thoughts?: 'checks' | 'needs';
   /** Whether the model has two sub-agents, and one of them the other. */
   readonly hasSubAgents?: boolean;
+  /** Whether users stop some answers in the middle. */
+  readonly isStopped?: boolean;
 };
 
 type Asked = {
@@ -55,7 +57,7 @@ const PICTURE = { data: 'iVBORw0=', mediaType: 'image/png' };
 /** A chat of 25 things a user does, one after the other. */
 async function randomChat(options: Options) {
   const { seed, contextTokens, hasSummaries, isRough = false, thoughts } = options;
-  const { hasSubAgents = false } = options;
+  const { hasSubAgents = false, isStopped = false } = options;
   const random = generator(seed);
   const pick = <T>(items: ReadonlyArray<T>): T => items[Math.floor(random() * items.length)] as T;
   const asked: Asked[] = [];
@@ -63,6 +65,14 @@ async function randomChat(options: Options) {
   const rounds: Array<Array<ChatRun & { readonly isForbidden: boolean }>> = [];
   /** What the user does once the model, or that of a sub-agent, was asked that many times. */
   let interruption: { after: number; readonly act: () => void } | undefined;
+  /** Stops the turn once that many parts of answers have come, of the agent or of its sub-agents. */
+  let stop: { after: number; readonly by: 'agent' | 'sub-agent'; act: () => void } | undefined;
+  async function* untilStop<T>(by: string, parts: AsyncIterable<T>): AsyncGenerator<T> {
+    for await (const part of parts) {
+      yield part;
+      if (stop?.by === by && stop.after-- === 0) stop.act();
+    }
+  }
   let calls = 0;
   /** The numbers of the calls that ran. Those of an answer that is not whole are below zero. */
   const ran = { read: [] as number[], ask: [] as number[] };
@@ -114,7 +124,7 @@ async function randomChat(options: Options) {
         const own = generators.get(task) ?? generator(seed + JSON.stringify(task).length * 7);
         generators.set(task, own);
         const strict = strictModel([workOn(numberOf(task), own, name)], thoughts);
-        yield* strict.stream(request, callOptions);
+        yield* untilStop('sub-agent', strict.stream(request, callOptions));
         if (strict.refused.length > 0) one.refused = strict.refused[0];
       },
     };
@@ -195,7 +205,7 @@ async function randomChat(options: Options) {
       }
       const strict = strictModel([{ ...usageOf(request), ...answer(isDeclined) }], thoughts);
       try {
-        for await (const part of strict.stream(request, callOptions)) {
+        for await (const part of untilStop('agent', strict.stream(request, callOptions))) {
           if (part.type === 'finish') one.isAnswered = true;
           yield part;
         }
@@ -251,9 +261,14 @@ async function randomChat(options: Options) {
     if (hasSubAgents && random() < 0.3) {
       interruption = { after: pick([1, 2, 3, 4]), act: () => void round[0]?.cancel() };
     }
+    if (isStopped && random() < 0.6) {
+      const by = hasSubAgents && random() < 0.6 ? 'sub-agent' : 'agent';
+      stop = { after: pick([1, 1, 2, 4]), by, act: () => void round[0]?.cancel() };
+    }
     if (random() < 0.1) await round[0]?.cancel();
     await round[0]?.ended;
     interruption = undefined;
+    stop = undefined;
     rounds.push(await Promise.all(round.map(({ ended }) => ended)));
   }
   // The same live and loaded again: `messages` checks that. Nothing goes on any more, also not in
@@ -423,6 +438,45 @@ describe('any chat of a loop agent', () => {
           count.declined += 1;
           isForbidden = forbidden.lastIndexOf(true) > declined.lastIndexOf(true);
         }
+      }
+    }
+    for (const times of Object.values(count)) expect(times).toBeGreaterThan(20);
+  }, 60_000);
+
+  test('goes on after answers that were stopped in the middle, and the model knows', async () => {
+    const count = { stopped: 0, noted: 0, inSubAgents: 0 };
+    for (let seed = 1; seed <= 40; seed++) {
+      const { asked, rounds, tasks } = await randomChat({
+        seed,
+        contextTokens: 6_000,
+        hasSummaries: seed % 3 !== 0,
+        isRough: seed % 2 === 0,
+        hasSubAgents: seed % 5 !== 0,
+        isStopped: true,
+        thoughts: seed % 4 < 2 ? 'checks' : 'needs',
+      });
+      expectOnlyFailures(rounds, 'model is down');
+      for (const { refused } of [...asked, ...tasks.asked]) {
+        if (refused === undefined) continue;
+        expect(refused).toMatch(/too many pictures|bound to a different conversation/);
+      }
+      for (const run of rounds.flat()) {
+        const said = run.of(AssistantMessage).filter(({ stopped }) => stopped === 'cancelled');
+        if (run.outcome.status === 'cancelled') count.stopped += said.length;
+        else expect(said).toEqual([]);
+        count.inSubAgents += run.inChildren.filter(
+          ({ payload }) => (payload as { stopped?: string }).stopped === 'cancelled',
+        ).length;
+      }
+      for (const { request } of asked) {
+        // At most one note in a message, where the answer is that it is about.
+        request.messages.forEach((message, index) => {
+          const notes =
+            JSON.stringify(message.content).split('(Your answer before this').length - 1;
+          expect(notes).toBeLessThanOrEqual(1);
+          if (notes === 1) expect(request.messages[index - 1]?.role).toBe('assistant');
+          count.noted += notes;
+        });
       }
     }
     for (const times of Object.values(count)) expect(times).toBeGreaterThan(20);

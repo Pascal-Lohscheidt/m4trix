@@ -9,6 +9,7 @@ import type { RunTimeouts } from '../agent-network/run-options.js';
 import { pickTimeouts } from '../agent-network/run-starter.js';
 import { AssistantMessage, AssistantStep, UserMessage } from '../chat/events.js';
 import type { LayersFromDeps } from '../dependency-layer.js';
+import type { ModelAssistantMessage } from '../model/chat-model.js';
 import { Tool, type ToolApprovalContext, type ToolDefinition } from '../tool.js';
 import { DEFAULT_MAX_STEPS, makeLoopAgent } from './loop-agent.js';
 import { textOf } from './model-step.js';
@@ -102,13 +103,14 @@ export function subAgentTool<
 
   const task = AgentNetworkEvent.of(`chat.task.${name}`, UserMessage.payload);
   /** What the sub-agent has said so far on each task that it works on, by run. */
-  const said = new Map<string, string[]>();
+  const said = new Map<string, { readonly steps: string[]; answer: string }>();
   const agent = makeLoopAgent(name, both as never, {
     task,
-    onEmit: (event) => {
-      if (event.name !== AssistantStep.name) return;
-      const { message } = event.payload as ReturnType<typeof AssistantStep.make>['payload'];
-      said.get(event.meta.runId)?.push(textOf(message));
+    onEmit: ({ name: event, payload, meta }) => {
+      const own = said.get(meta.runId);
+      const { message } = payload as { message: ModelAssistantMessage };
+      if (event === AssistantStep.name) own?.steps.push(textOf(message));
+      if (event === AssistantMessage.name && own) own.answer = textOf(message);
     },
   });
 
@@ -120,8 +122,8 @@ export function subAgentTool<
   const asking = needsApproval ? tool.needsApproval(needsApproval as never) : tool;
   const definition = asking.define(async ({ input, run }) => {
     const runId = crypto.randomUUID();
-    const texts: string[] = [];
-    said.set(runId, texts);
+    const own = { steps: [] as string[], answer: '' };
+    said.set(runId, own);
     try {
       const until = AssistantMessage;
       const answer = await run(task.make({ text: input.task }), { ...both, until, runId });
@@ -133,9 +135,12 @@ export function subAgentTool<
       } else if (text.trim() !== '') {
         return reason ? endedEarly(reason, [text]) : text;
       }
-      throw new Error(endedEarly(reason, [...texts, text]));
+      throw new Error(endedEarly(reason, [...own.steps, text]));
     } catch (error) {
       if (!(error instanceof RunEndedError)) throw error;
+      // The half sentence is in its conversation, too. After any other end it is nowhere.
+      const wasStopped = error.outcome.status === 'cancelled';
+      const texts = wasStopped ? [...own.steps, own.answer] : own.steps;
       throw Object.assign(new Error(endedEarly(failedReason(error), texts)), { cause: error });
     } finally {
       said.delete(runId);

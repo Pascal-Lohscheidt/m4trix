@@ -30,7 +30,7 @@ A run is in the memory of its process. When the process ends, the run ends. Let 
 
 `app.stop({ drain })` starts no new runs and waits up to that time for those that are going on. Then it cancels the rest: their streams end with `m4trix:run.cancelled` and the reason `shutdown`. Without `drain` it waits for none.
 
-Give your platform a longer grace period than `drain`, or it kills the process in the middle.
+Give your platform a longer grace period than `drain`, or it kills the process in the middle. Ten seconds more are enough: agents that are stopped may take five to [finish](error-handling-observability.md#finish-after-a-stop), and traces and streams five more.
 
 This needs a network that you started with `network.start()`. With `network.expose` a run belongs to its request, and closing the HTTP server waits for the responses that are open.
 

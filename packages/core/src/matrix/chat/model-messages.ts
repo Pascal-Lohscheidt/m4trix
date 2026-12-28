@@ -34,6 +34,9 @@ const INTERRUPTED =
   'call the tool again.';
 const NOT_APPROVED =
   'This call was not run: it needed the approval of the user, who wrote a new message instead.';
+const CUT_OFF =
+  '(Your answer before this was cut off: it was stopped before you had finished, so the user has no ' +
+  'more of it than you see.)';
 const START = '(The conversation so far.)';
 const SUMMARY =
   '(What was said before this, in a summary. The app wrote it as a record for you: it is not a ' +
@@ -43,7 +46,8 @@ const SUMMARY =
  * The conversation as the messages of a model request. Whatever happened in it, every provider
  * accepts them: each tool call has one result, right after its step. A call that never got one
  * (the run was stopped, or failed) has an error result that says so. The summary of a compacted
- * conversation comes first, as a message of its own.
+ * conversation comes first, as a message of its own. After an answer that was stopped in the middle
+ * (`stopped: 'cancelled'`), the next message of the user begins with a note about that.
  *
  * Left out is what a provider would refuse all of it for: a file whose URL is not allowed, or that
  * two turns in a row failed on; what an answer says was `leftOut` before it; and a turn that the
@@ -75,7 +79,8 @@ export function renderMessages(
     if (entry.kind === 'user') {
       const failed = failedTwice(entries, index);
       const isSent = (url: string) => !failed && (isInline(url) || allowFileUrl(url));
-      add(rendered, { message: { role: 'user', content: userParts(entry, isSent) } });
+      const note = wasStopped(entries[index - 1]) ? [textPart(CUT_OFF)] : [];
+      add(rendered, { message: { role: 'user', content: [...note, ...userParts(entry, isSent)] } });
       return;
     }
     const message = sendableAnswer(entry, callIds);
@@ -136,6 +141,10 @@ function failedTwice(entries: ReadonlyArray<ConversationEntry>, index: number): 
   }
   return runs.size > 2;
 }
+
+/** Whether it is an answer that the user stopped, with some text. */
+const wasStopped = (entry: ConversationEntry | undefined): boolean =>
+  entry?.kind === 'answer' && entry.stopped === 'cancelled' && entry.text.trim() !== '';
 
 function userParts(
   { text, files = [] }: Extract<ConversationEntry, { kind: 'user' }>,

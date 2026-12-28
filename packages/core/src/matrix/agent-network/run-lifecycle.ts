@@ -11,7 +11,8 @@ export { isReservedEventName, RESERVED_EVENT_PREFIX } from './reserved-events.js
 /**
  * Names of the events the runtime publishes about a run. `completed`, `failed` and
  * `cancelled` end a run: each is published once, after which the run's stream closes and
- * further emits for the run are dropped. `agentError` reports an agent failure the run survives:
+ * further emits for the run are dropped. (What its agents still say once the run is cancelled comes
+ * before that: see `AgentRunControls.signal`.) `agentError` reports an agent failure the run survives:
  * the policy is `onAgentError: 'continue'`, or the agent failed while it handled an `ask`.
  * `childStarted` and `childEnded` say that a run began in this one (`ctx.run`, `ctx.start`) and that
  * it is over.

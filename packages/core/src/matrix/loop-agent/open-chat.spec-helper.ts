@@ -38,6 +38,7 @@ type SendOptions = {
   readonly runId?: string;
   readonly contextId?: string;
   readonly principalId?: string;
+  readonly maxDuration?: number;
 };
 
 /** A chat with a started network. */
@@ -62,9 +63,9 @@ export async function openChat<TDeps extends AnyLayer = never>(
 
   /** Starts a run of its own with the event. `ended` resolves once all is over. */
   const start = (event: Unbound, options: SendOptions = {}) => {
-    const { runId = `run-${++runs}`, contextId = 'chat', principalId } = options;
+    const { runId = `run-${++runs}`, contextId = 'chat', principalId, ...limits } = options;
     const principal = principalId === undefined ? undefined : { id: principalId };
-    const started = app.start(event, { runId, contextId, principal });
+    const started = app.start(event, { runId, contextId, principal, ...limits });
     const ended = started.then(async (run): Promise<ChatRun> => {
       const all: StoredChatEvent[] = [];
       const inChat = followed.get(contextId) ?? [];
@@ -88,15 +89,15 @@ export async function openChat<TDeps extends AnyLayer = never>(
   return {
     start,
     send: (event: Unbound, options?: SendOptions) => start(event, options).ended,
+    /** What a page shows that follows the chat, also in the middle of an answer. */
+    live: (contextId = 'chat'): ReadonlyArray<ChatMessage> =>
+      (followed.get(contextId) ?? []).reduce<ReadonlyArray<ChatMessage>>(applyChatEvent, []),
     /**
      * What a page shows: followed live, and the same when it is loaded again, but for what
      * sub-agents say.
      */
     messages(contextId = 'chat'): ReadonlyArray<ChatMessage> {
-      const live = (followed.get(contextId) ?? []).reduce<ReadonlyArray<ChatMessage>>(
-        applyChatEvent,
-        [],
-      );
+      const live = this.live(contextId);
       const loaded = chatMessages(conversationOf(eventsOf(contextId)));
       expect(loaded).toEqual(withoutSubAgents(live));
       return live;

@@ -465,7 +465,7 @@ describe('when something fails', () => {
     expect((await first.ended).outcome.status).toBe('cancelled');
 
     const second = chat.start(says('And now?'));
-    await vi.waitFor(() => expect(model.requests).toHaveLength(2));
+    await vi.waitFor(() => expect(chat.live()[3]).toMatchObject({ parts: [{ text: 'All' }] }));
     await second.cancel();
     expect((await second.ended).outcome.status).toBe('cancelled');
     expect(resultsIn(model.requests[1])).toEqual({
@@ -473,7 +473,6 @@ describe('when something fails', () => {
       'call-2': expect.stringMatching(/interrupted.*may have taken effect/),
     });
     expect(chat.calls()['call-2']).toMatchObject({ state: 'interrupted' });
-    // The second had not said a word yet.
     expect(chat.messages().map((message) => 'status' in message && message.status)).toEqual([
       false,
       'cancelled',
@@ -485,10 +484,11 @@ describe('when something fails', () => {
     expect((await chat.send(says('Hello?'))).of(AssistantMessage)).toMatchObject([
       { text: 'Fine.' },
     ]);
-    // What was cut off is not in the conversation, so the two questions are one message.
-    expect(lastMessageOf(model.requests[2])?.content).toMatchObject([
-      { text: 'And now?' },
-      { text: 'Hello?' },
+    // It knows what it had begun to say, and that nobody has heard the rest.
+    expect(model.requests[2]?.messages.slice(-3)).toMatchObject([
+      { role: 'user', content: 'And now?' },
+      { role: 'assistant', content: [{ text: 'All' }] },
+      { role: 'user', content: [{ text: expect.stringContaining('cut off') }, { text: 'Hello?' }] },
     ]);
   });
 

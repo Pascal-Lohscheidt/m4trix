@@ -29,6 +29,8 @@ export function createOpenCalls(run: RunRecord, signal: AbortSignal): OpenCalls 
         const fiber = Effect.runFork(work);
         let stopListening = (): void => {};
         const stop = (): void => {
+          // The call rejects, so who waits for it knows.
+          scope.heed();
           const told = new Promise<void>((done) => {
             setTimeout(() => {
               if (!scope.isOver()) {

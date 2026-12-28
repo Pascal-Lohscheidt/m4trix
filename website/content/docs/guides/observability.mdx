@@ -24,7 +24,7 @@ Only `warn` is required. `error` falls back to `warn`; `debug` and `info` are dr
 
 | Level | What |
 |-------|------|
-| `warn` | A wiring that looks wrong, a request with an event that no agent listens to, an event that a channel refused, an `endsOn` condition that threw, an agent that [may be waiting for itself](sub-agents.md#what-goes-wrong), a usage report with invalid numbers, a tracer or a metrics handler that failed |
+| `warn` | A wiring that looks wrong, a request with an event that no agent listens to, an event that a channel refused, an event that could not be kept when an agent [finished after a stop](error-handling-observability.md#finish-after-a-stop), an `endsOn` condition that threw, an agent that [may be waiting for itself](sub-agents.md#what-goes-wrong), a usage report with invalid numbers, a tracer or a metrics handler that failed |
 | `error` | A failure that [no code of yours gets](#failures-that-are-logged), an event the store could not keep, a stream that broke after the response had started, a channel subscriber that failed |
 
 ### Failures that are logged

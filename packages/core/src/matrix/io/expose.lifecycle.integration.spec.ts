@@ -525,7 +525,7 @@ describe('expose run lifecycle', () => {
                 signals.agent = signal;
                 emit(progressEvent.make({ step: 1 }));
                 await tools.toTools()[0]?.execute({});
-                // The run is over: this emit is dropped on purpose.
+                // The client is gone, so nobody sees it. It is kept, before the end of the run.
                 emit(progressEvent.make({ step: 2 }));
               }),
           )
@@ -578,6 +578,7 @@ describe('expose run lifecycle', () => {
       expect(stored.map((e) => [e.name, e.payload])).toEqual([
         ['request', { request: 'q' }],
         ['progress', { step: 1 }],
+        ['progress', { step: 2 }],
         [RunLifecycleEvent.cancelled, { reason: 'client-abort' }],
       ]);
     });

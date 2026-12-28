@@ -40,12 +40,14 @@ export type PlaneInternals = {
   /**
    * Publishes an event a run's agent emitted. Unlike `publishToChannels`, it never waits for room
    * in a full mailbox (see `OfferToMailbox`), so the run's outbox cannot stall behind one busy
-   * agent. `onStored` is called once a durable event is in the store, before it is delivered.
+   * agent. `onStored` is called once a durable event is in the store, before it is delivered. With
+   * `canBeLast` it is also taken as one of the last words of a run that was cancelled.
    */
   readonly publishFromRun: (
     channels: readonly ConfiguredChannel[],
     envelope: Envelope,
     onStored: () => void,
+    canBeLast?: boolean,
   ) => Effect.Effect<boolean>;
   /**
    * Publishes what the runtime has to say about a run that goes on, to every channel; with

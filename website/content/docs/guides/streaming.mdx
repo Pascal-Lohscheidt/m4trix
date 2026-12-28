@@ -95,7 +95,7 @@ Every event names its run in `meta.runId`. Keep it while you read the stream:
 
 <Snippet file="guides/streaming/client.ts" region="stop" title="ask.ts" />
 
-Go on reading after `stop()`: the stream ends with `m4trix:run.cancelled` and the reason `requested`.
+Go on reading after `stop()`: the stream ends with `m4trix:run.cancelled` and the reason `requested`. Before that, an agent may send what it has so far. Write yours so that it does, or the half answer is gone when the page is loaded again: [Finish after a stop](error-handling-observability.md#finish-after-a-stop).
 
 | Answer | When |
 |--------|------|

@@ -85,6 +85,9 @@ export type LoopAgentHooks<TLayers = Readonly<Record<string, unknown>>> = {
    * Gets what the model answered before anything of it is stored or run. Return a changed answer to
    * replace it: `{ ...answer, content }`. What the model thought goes with a change, because it led
    * to something else. The user may have seen the text already, while it was written: it is replaced.
+   *
+   * It also gets half an answer, when the turn is stopped in the middle of one: `ctx.signal` is
+   * aborted then. If it throws, the half is not stored.
    */
   readonly afterModel?: (
     answer: ModelAssistantMessage,

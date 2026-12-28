@@ -26,7 +26,7 @@ This is the [route from the last page](run-expected-output.md#the-route).
 
 Name the last event with `endsOn`, so that a run without an answer fails instead of looking complete.
 
-When a run ends, the `signal` of every agent in it is aborted. Pass it on to `fetch` and to your model, and they stop too.
+When a run ends, the `signal` of every agent in it is aborted. Pass it on to `fetch` and to your model, and they stop too. When someone stopped the run, an agent can still [keep what it has so far](../guides/error-handling-observability.md#finish-after-a-stop).
 
 [Run Lifecycle](../api-reference/io-adapters.md#run-lifecycle) has the details, and how to change the limits.
 

@@ -104,8 +104,9 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    */
   reply(to: ReplyTarget, event: UnboundEvent, options?: ActingPrincipal): Promise<boolean>;
   /**
-   * Stops a run that is still going, e.g. for a "Stop" button: its agents' `signal`s abort, and it
-   * ends with `m4trix:run.cancelled`, reason `requested`. Finds every run of the network in this
+   * Stops a run that is still going, e.g. for a "Stop" button: its agents' `signal`s abort, they
+   * finish (see `AgentRunControls.signal`), and it ends with `m4trix:run.cancelled`, reason
+   * `requested`. Finds every run of the network in this
    * process. Resolves `false` when there is none or it belongs to somebody else.
    */
   cancel(runId: string, options?: ActingPrincipal): Promise<boolean>;

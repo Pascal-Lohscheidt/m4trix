@@ -5,6 +5,7 @@ import type { RunUsage } from '../usage.js';
 import type { RunAsks } from './asks.js';
 import type { ChildRun } from './child-runs.js';
 import type { RunMeta } from './envelope.js';
+import type { LastWords } from './last-words.js';
 import type { Mailbox } from './mailboxes.js';
 import type { RunListener } from './plane-internals.js';
 import type { ResolvedRunLimits, RunOutcome } from './run-lifecycle.js';
@@ -27,6 +28,8 @@ export type RunRecord = {
   outcome: RunOutcome | undefined;
   /** Its run-end event is on its way to the store: nothing follows it. */
   isClosed: boolean;
+  /** What its agents still have to say, from when it was cancelled until all of that is published. */
+  lastWords: LastWords | undefined;
   /** Invocations `endRun` waits for (each settles once its tracing is done). */
   readonly invocations: Set<Deferred.Deferred<void>>;
   /** What aborts the signals of invocations that are over, at the end of the run. */
@@ -195,6 +198,7 @@ const newRunRecord = (limits: ResolvedRunLimits): RunRecord => ({
   concluded: Deferred.makeUnsafe<void>(),
   outcome: undefined,
   isClosed: false,
+  lastWords: undefined,
   invocations: new Set(),
   leftBehind: new Set(),
   pending: 0,

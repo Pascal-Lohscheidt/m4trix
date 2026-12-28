@@ -153,7 +153,10 @@ export function createScreen(output: NodeJS.WritableStream & { isTTY?: boolean }
       } else if (AssistantMessage.is(event)) {
         endLine();
         const { stopped } = event.payload;
-        if (stopped) line(stopped === 'max-steps' ? OUT_OF_STEPS : `Cut off (${stopped}).`, yellow);
+        if (stopped === 'cancelled') note('That is kept: the model will know what it had said.');
+        else if (stopped) {
+          line(stopped === 'max-steps' ? OUT_OF_STEPS : `Cut off (${stopped}).`, yellow);
+        }
       } else if (isRunEndEnvelope(event)) {
         tokens.input += event.payload.usage?.inputTokens ?? 0;
         tokens.output += event.payload.usage?.outputTokens ?? 0;

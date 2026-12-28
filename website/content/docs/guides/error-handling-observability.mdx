@@ -15,7 +15,7 @@ Catch an error when the run can go on, or when the client should get something b
 <Snippet file="guides/errors/agent.ts" region="own-event" title="searcher.ts" />
 
 - **`fail(error)`** ends the run as failed without throwing.
-- **`signal.aborted`** says that the run is over already. An error is then only the call that was cut off.
+- **`signal.aborted`** says that the run is over already. An error is then only the call that was cut off. After a stop there is still time to [keep what was said](#finish-after-a-stop).
 - **Declare the event** in `emits` and on the channel to the client.
 
 A call that fails for a moment is worth another try: [tools](patterns.md#retries) and [models](models.md#retry-and-fallback) have a retry of their own.
@@ -139,7 +139,23 @@ A run is cancelled when somebody [stops](streaming.md#stop-button) it, when its 
 const response = await fetch(url, { signal });
 ```
 
-What an agent emits after that is dropped. The run ends with `m4trix:run.cancelled`, which is stored like any other event, and tracers see the run as `cancelled`, not as an error.
+The run ends with `m4trix:run.cancelled`, which is stored like any other event, and tracers see the run as `cancelled`, not as an error.
+
+### Finish after a stop
+
+Someone stops an answer in the middle. The user has read the first half, so keep it. The moment for that is when `signal` aborts:
+
+<Snippet file="guides/errors/stop.ts" region="last-words" title="writer.ts" />
+
+What an agent emits from then on until it returns is stored and streamed, before the end of the run. Use it to keep what was said, or to give back what was reserved.
+
+- **It starts nothing.** No agent gets these events, and they answer nobody who waits. `ask`, `run` and `start` reject, `complete()` and `fail()` do nothing, and the run stays cancelled.
+- **Transient events are dropped.** The others are checked and count for `maxEvents`, as always. One that is wrong is dropped, with a warning in the [log](observability.md#logger).
+- **There are 5 seconds.** The end of the run waits that long at most, and drops what comes later. So return soon.
+- **Only an agent that uses its `signal` is waited for,** itself or in a tool, or one that waits for an `ask`, a `run` or a `start`. The run of any other agent ends at once.
+- **Only after a cancel.** A run that has failed or is complete is over: what its agents emit then is dropped.
+
+The [loop agent](loop-agent.md#when-the-user-stops-a-turn) does this for you.
 
 ## Observability hooks
 

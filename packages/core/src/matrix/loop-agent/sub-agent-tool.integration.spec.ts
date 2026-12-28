@@ -394,37 +394,44 @@ describe('a sub-agent that does not get to its answer', () => {
     });
   });
 
-  test('says so when it alone was cancelled', async () => {
-    const isWorking = gate<string>();
-    const child = strictModel(({ messages }) => ({
-      text: 'Never.',
-      waitFor: new Promise(() => {
-        isWorking.resolve(String(messages[0]?.content));
-      }),
-    }));
+  test.each([
+    ['', 'It stopped because it was cancelled, without an answer'],
+    [
+      'They are',
+      'It stopped because it was cancelled; this is what it had: Looking up whales.\n\nThey are',
+    ],
+  ])('says so when it alone was cancelled, with what it was saying (%j)', async (text, output) => {
+    const isAtIt = gate<void>();
+    const child = strictModel([
+      ...(text === '' ? [] : [looksUp('whales')]),
+      {
+        text,
+        get waitFor() {
+          isAtIt.resolve();
+          return new Promise(() => {});
+        },
+      },
+    ]);
     const support = LoopAgent.of('support', {
       model: strictModel(handsOut(['research', 'Dig'])),
-      tools: [subAgentTool('research', { description, model: child })],
+      tools: [subAgentTool('research', { description, model: child, tools: [look] })],
     });
     const app = await LoopAgent.network(support, quiet).start();
     const run = await app.start(says('Go'), { contextId: 'chat' });
-    await isWorking.promise;
-    for await (const { name, payload } of run.events()) {
-      if (name === RunLifecycleEvent.childStarted) {
-        await app.cancel((payload as ChildStartedPayload).runId);
-      }
+    let research: Partial<ChildStartedPayload> = {};
+    const inResearch: string[] = [];
+    void isAtIt.promise.then(() => app.cancel(research.runId as string));
+    for await (const { name, payload, meta } of run.events({ children: true })) {
+      if (name === RunLifecycleEvent.childStarted) research = payload as ChildStartedPayload;
+      if (meta.runId === research.runId) inResearch.push(name);
     }
 
     expect(chatMessages(await app.fold(Conversation, { contextId: 'chat' }))[1]).toMatchObject({
       status: 'done',
-      parts: [
-        {
-          state: 'failed',
-          output: 'It stopped because it was cancelled, without an answer',
-        },
-        { type: 'text' },
-      ],
+      parts: [{ state: 'failed', output }, { type: 'text' }],
     });
+    // It is in the conversation of the sub-agent, too.
+    expect(inResearch.includes(AssistantMessage.name)).toBe(text !== '');
     await app.stop();
     expect(logged).not.toHaveBeenCalled();
   });
@@ -515,7 +522,9 @@ describe('a sub-agent that does not get to its answer', () => {
 
     const first = chat.start(says('Go'));
     const signal = await isWorking.promise;
+    const askedAt = performance.now();
     await first.cancel();
+    expect(performance.now() - askedAt).toBeLessThan(1_000);
     expect((await first.ended).outcome.status).toBe('cancelled');
     expect(signal.aborted).toBe(true);
     expect(chat.calls().t1).toMatchObject({ state: 'interrupted' });

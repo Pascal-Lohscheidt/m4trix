@@ -30,6 +30,7 @@ import type { AnyToolDefinition } from '../tool.js';
 import { ToolDefinitionError } from '../tool-errors.js';
 import type { ToolSource } from '../tool-source.js';
 import { listedTools } from '../tool-sources/inner-tools.js';
+import { untilStopped } from './last-words.js';
 import type { LoopRun } from './loop-run.js';
 import type { LoopAgentDeps, LoopAgentOptions, LoopAgentTools, LoopConfig } from './options.js';
 import { runTurn } from './turn.js';
@@ -58,6 +59,7 @@ const DEFAULT_CONTEXT_TOKENS = 100_000;
  * A chat agent: a model that calls your tools until it has an answer. It listens to `UserMessage`
  * and `ApprovalDecided`, and speaks the other chat events. What it knows of a chat is the stored
  * conversation, so a turn that was cut off, by an error or by the user, does no harm to the next.
+ * When the user stops it, what the model has said so far is its answer (`stopped: 'cancelled'`).
  *
  * ```ts
  * const support = LoopAgent.of('support', {
@@ -171,7 +173,8 @@ export function makeLoopAgent(
       };
       try {
         const reading = run.folds[conversation.name] as LoopRun['conversation'];
-        await runTurn(config, { ...run, emit, conversation: reading });
+        const turnRun = { ...run, emit, conversation: reading };
+        await untilStopped(turnRun, (own) => runTurn(config, own));
       } catch (error) {
         // Whoever gave it the task waits for the end of the run, which `onAgentError` may leave out.
         if (role) given.fail(error);

@@ -64,7 +64,7 @@ A function, usually async, that is called once for each event. It returns nothin
 | `folds` | Its [folds](#foldsfolds), by name |
 | `history` | The stored events of the run and the conversation, see [History](stores.md#read-the-history) |
 | `principal` | Who the run acts for: what [`auth`](io-adapters.md#auth) returned. `undefined` when nobody is logged in |
-| `signal` | An `AbortSignal`, aborted when the run ends. Pass it to `fetch` and to model calls |
+| `signal` | An `AbortSignal`, aborted when the run ends. Pass it to `fetch` and to model calls. After a stop, the agent may [finish](../guides/error-handling-observability.md#finish-after-a-stop) |
 | `complete()` | Ends the run as completed, after what was emitted so far |
 | `fail(error)` | Ends the run as failed, whatever `onAgentError` says |
 | `reportUsage(usage)` | Adds tokens and cost to the run, see [Usage](types-advanced.md#usage) |
@@ -117,7 +117,7 @@ How many events the agent works on at once, over **all** runs of the network. Us
 - It counts per network object and process. Three instances of your server make three times as many calls.
 - Waiting for a turn counts for `maxDuration` of the run, but not as idle.
 - An agent keeps its turn until its logic returns, but for the time it waits in [`run`](#run): another event has its turn meanwhile. The agent goes on once it has a turn again. In a tool, that wait does not count for the `.timeout()`.
-- **The end of its run ends its turn as well.** Pass [`signal`](#logicfn) on to every call that takes long, such as one of a model. What does not stop then goes on in addition to the limit.
+- **The end of its run ends its turn as well,** after a stop once the agent has [finished](../guides/error-handling-observability.md#finish-after-a-stop). Pass [`signal`](#logicfn) on to every call that takes long, such as one of a model. What does not stop then goes on in addition to the limit.
 - **Do not wait for another run of the same network in any other way,** such as `handle.outcome()` or `app.run`: when every turn is taken by an agent that waits, nothing goes on any more. The same happens when an agent uses `ask`, and the other agent runs an event that needs the first one. Use `run` there, or a higher limit. After ten seconds of such a wait, a warning in the [log](../guides/observability.md) names the agent.
 
 ## `emit`
