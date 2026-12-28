@@ -164,7 +164,7 @@ Three more do not end the run:
 |-------|---------|------|
 | `m4trix:agent.error` | `{ agentId, trigger, error: { name, message } }` | An agent threw, and the network has [`onAgentError: 'continue'`](agent-network.md#setup-options), or the agent was at work on an [`ask`](agent.md#ask) |
 | `m4trix:child.started` | `{ runId, contextId, event, agent }` | `agent` began a child run with `event`. The ids are those of the child run |
-| `m4trix:child.ended` | The same, and `status`, `result?`, `error?`, `usage?` | The child run is over. `result` is the event it was to run [`until`](agent.md#run), as JSON |
+| `m4trix:child.ended` | The same, and `status`, `result?`, `error?`, `usage?` | The child run is over. `result` says which event it ended with, of those it was to run [`until`](agent.md#run): `{ name, meta: { eventId } }`, without the payload |
 
 The `kind` of the error in `m4trix:run.failed` says why the run failed:
 
@@ -190,7 +190,7 @@ In code, use the names and guards:
 
 ### Child runs
 
-An agent can begin [a run of its own](agent.md#run). By default the client gets two events of it: `m4trix:child.started` and `m4trix:child.ended`. The second has the `result` in it, also when that was only published on other channels.
+An agent can begin [a run of its own](agent.md#run). By default the client gets two events of it: `m4trix:child.started` and `m4trix:child.ended`. The second says which event was the result, but not what is in it. The client gets that event itself when it is on its channel, and `children` is `true`.
 
 With `children: true` it gets the events of the child run too, and those of runs begun in that one:
 

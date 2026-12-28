@@ -116,7 +116,8 @@ How many events the agent works on at once, over **all** runs of the network. Us
 - `limit` is a positive integer or `Infinity`. Anything else throws.
 - It counts per network object and process. Three instances of your server make three times as many calls.
 - Waiting for a turn counts for `maxDuration` of the run, but not as idle.
-- An agent keeps its turn until its logic returns, but for the time it waits in [`run`](#run). **Do not wait for another run of the same network in any other way,** such as `handle.outcome()` or `app.run`: when every turn is taken by an agent that waits, nothing goes on any more.
+- An agent keeps its turn until its logic returns, but for the time it waits in [`run`](#run): another event has its turn meanwhile. The agent goes on once it has a turn again. In a tool, that wait does not count for the `.timeout()`.
+- **Do not wait for another run of the same network in any other way,** such as `handle.outcome()` or `app.run`: when every turn is taken by an agent that waits, nothing goes on any more. The same happens when an agent uses `ask`, and the other agent runs an event that needs the first one. Use `run` there, or a higher limit.
 
 ## `emit`
 
@@ -162,9 +163,9 @@ See [Ask and wait](../guides/patterns.md#ask-and-wait) for a run you can step th
 
 - **What it gives you.** As for `ask`: the payload of `until`, or for a list the event.
 - **`event`** is one of `.emits()`. It is published on the main channel, whatever the agent publishes to, and an agent has to listen there.
-- **Options** are those of [`app.start`](running-network.md#start), but for the `principal`: that is always the one of this run. Limits and timeouts you leave out are those of the app. With the `contextId` of an earlier run, it goes on with that conversation.
+- **Options** are those of [`app.start`](running-network.md#start), but for the `principal`: that is always the one of this run. Limits you leave out, and `maxDuration`, are those of this run. An `idleTimeout` you leave out is the one of the app. To wait only so long, set a `maxDuration`. With the `contextId` of an earlier run, it goes on with that conversation.
 - **It ends with the call.** When the agent returns, fails or is aborted, or the tool that called `run` is over or timed out, the child run is cancelled with the reason `parent-ended`.
-- **Its usage counts here too,** budgets included, and `maxDepth` counts on.
+- **Its usage counts here too,** budgets included. `maxDepth` counts from the outermost start, and is never higher than the one of this run.
 
 It rejects with
 
@@ -188,7 +189,7 @@ The child run goes on when the agent is done, until this run ends. This run is n
 | `runId`, `contextId` | The child run, and its conversation |
 | `event`, `agent` | The name of the event it began with, and of the agent that began it |
 | `status` | `completed`, `failed` or `cancelled` |
-| `result` | The event of `until`, as JSON. `Findings.decode(result)` makes a typed one of it. Missing when none came |
+| `result` | The event of `until`, as JSON. `Findings.decode(result)` makes a typed one of it. Missing when none came. Only the agent gets it whole: streams and stored events have its name and its `eventId` |
 | `error` | Why it failed: `name`, `message` and [`kind`](io-adapters.md#run-lifecycle) |
 | `usage` | What it used, if anything was reported |
 

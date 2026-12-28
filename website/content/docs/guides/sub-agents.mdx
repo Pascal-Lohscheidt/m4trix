@@ -56,8 +56,8 @@ An assistant gets a question that takes forty pages to answer. It gives it to a 
 
 `run` begins a run with your event, waits for the event in `until`, and gives you its payload. Steps 3 to 6 above are the child run.
 
-- **It has a conversation of its own.** The researcher sees nothing of what was said before, so put everything it has to know into `research`. The assistant's conversation keeps that there was a child run and what it ended with, but none of the pages.
-- **It has limits of its own:** 200,000 tokens and five minutes here. For those you leave out it gets the ones of the app, not those of the run it was begun in.
+- **It has a conversation of its own.** The researcher sees nothing of what was said before, so put everything it has to know into `research`. The assistant's conversation keeps that there was a child run and which event ended it, but neither the pages nor the `findings`. What should stay in it, the assistant emits itself, here its `answer`.
+- **It has limits of its own:** 200,000 tokens and five minutes here. Those you leave out are the same as for the run it was begun in, except `idleTimeout`: there the one of the app holds. To wait only so long and no longer, set `maxDuration`.
 - **It begins on the main channel,** wherever the assistant publishes to. The researcher has to listen there.
 - **It acts for the same user,** with the same `principal` and the same layers.
 - **It can go on later.** Pass a `contextId`, and pass the same one next time: the researcher then finds in its `history` what it did before.
@@ -85,7 +85,8 @@ Take `ask` for a question and its answer, and `run` for a task with many steps.
 
 - **`await start(…)`** resolves as soon as the run has begun, with a handle: `runId`, `contextId`, `events()`, `outcome()` and `cancel()`.
 - **`ChildRunEnded`** is for agents that name it in `.listensTo()`. `status` says how the run ended, `event` and `runId` which one it was, `error` what went wrong, and `result` is the event of `until`. `Built.decode(result)` gives you its payload with types. It only comes for `start`.
-- **The run has to go on until then.** When it ends, its child runs are cancelled. That is why `released` ends it here, and not `notes`. While the build goes on, the run does not count as idle.
+- **Only the agent that listens gets the whole result.** In a stream, and in the stored events, `result` only says which event it was.
+- **The run has to go on until then.** When it ends, its child runs are cancelled. In a chat that is the end of the turn. That is why `released` ends the run here, and not `notes`. While the build goes on, the run does not count as idle.
 
 For work that should go on after the answer, do not begin it in the run: call [`app.start`](../api-reference/running-network.md#start) from your own code.
 
@@ -96,10 +97,12 @@ A child run is still part of the run it was begun in:
 | | |
 |---|---|
 | `maxTokens`, `maxCostUsd` | What a child run uses counts for all runs above it too. One that goes over its budget fails, and its child runs are cancelled |
-| `maxDuration` | Each run has its own, but a child run never outlives the run above it |
-| `maxDepth` | Goes on counting in the child run, so agents that begin runs in a circle reach it |
+| `maxDuration` | Each run has its own clock, but a child run never outlives the run above it |
+| `maxDepth` | Counts from the outermost start, so agents that begin runs in a circle reach it. A child run can have a lower one than the run above it, not a higher one |
 | `maxEvents` | Counts the events of each run alone |
 | `endsOn` | Holds for child runs as well. If the researcher emitted an `answer`, its run would end there, without `findings` |
+
+At most `maxRuns` runs, 1000 by default, may be begun in a run, those of all levels together: the one too many fails it with the kind `limit-exceeded`.
 
 `usage` at the end of a run includes its child runs. The run above ends with 38,400 tokens, and all of them are the researcher's.
 
@@ -130,7 +133,7 @@ A stream has the same option. To show the pages while they are read, publish the
 
 <Snippet file="guides/sub-agents/client.ts" region="client" title="chat.ts" />
 
-- **Name the `events` for the client.** Without that list it also gets `m4trix:child.ended`, with or without `children`. The result of the child run is in it, here the `findings`, although they were never published to the client's channel.
+- **Name the `events` for the client.** Without that list it also gets `m4trix:child.started` and `m4trix:child.ended`, with or without `children`. They name the agent and the events of the child run, but do not say what was in its result.
 - **`meta.parentRunId`** is only in events of a child run. Without the list the client also gets the `m4trix:run.completed` of each child run. Do not close the stream on that one.
 - **After a reconnect,** the stored events of a child run that is still going on come again from its beginning. `meta.eventId` says which ones you had.
 
@@ -156,10 +159,21 @@ chat                      38,400 tokens, $0.04
 | No agent listens to the event you `ask` with, or the one that does emits no answer | Nothing, until `timeout` or `maxDuration` |
 | No agent on the main channel listens to the event of `run` or `start` | A `NoListenerError`, at once |
 | A child run goes over its budget | The child run fails, and `run` rejects with a `RunEndedError`. This run can [go on](#go-on-without-the-result) |
+| A part fails, or the run ends, before anybody awaits the join | Node.js ends the whole process, because of an unhandled rejection. [Await it where you make it](#a-join-that-is-awaited-later) |
 | This run is cancelled, fails or goes over its budget | Its child runs end first, with `m4trix:run.cancelled` and the reason `parent-ended`. `signal` aborts in all of their agents |
 | Agents begin runs in a circle | At `maxDepth`, 100 unless you set it, the innermost run fails, and with it every run above whose agent does not catch that. The error of the outermost has the kind `agent-error`. Follow `cause` to the last one: it is the `RunLimitExceededError` |
 | An agent returns without waiting for `run` | The child run is cancelled at once. For work that goes on, use `start` |
+| The run completes while a run begun with `start` is going on | That one is cancelled, with the reason `parent-ended`. In a chat this happens at the end of the turn |
 | An agent with `.concurrency(1)` waits for `handle.outcome()` of a run that needs the same agent | Nothing goes on until `maxDuration`. Wait with `run` instead: the agent gives up its place meanwhile |
+| An agent with `.concurrency(1)` asks another one, and that one runs an event that the first one handles | The first agent waits for itself, until `maxDuration`. Use `run` instead of `ask` in it, or a higher number |
+
+### A join that is awaited later
+
+The editor has something else to do while the drafts are written. If a draft fails in the meantime, or the client leaves and that other work does not stop by `signal`, `drafts` rejects before anybody awaits it. Node.js then ends the process, with every other run in it. One line prevents that:
+
+<Snippet file="guides/sub-agents/later.ts" region="later" title="editor.ts" />
+
+Without other work in between, you do not need it: write `await Promise.all(…)` at once.
 
 ### Go on without the result
 
