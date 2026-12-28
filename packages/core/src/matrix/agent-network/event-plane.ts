@@ -125,6 +125,7 @@ import { createRunStreams } from './run-streams.js';
 import { superviseRun } from './run-supervisor.js';
 import { createSkipReporter } from './skipped-events.js';
 import { createPlaneSteering, createSteerer, offerIn, type Steerer } from './steering.js';
+import { STORE_RETRY_BASE, STORE_WRITE_ATTEMPTS } from './store-attempts.js';
 import type { NonJsonPayloadError } from './stored-payload.js';
 import type {
   AgentNetworkStore,
@@ -252,13 +253,6 @@ const EVENTS_WAITING = 1_000;
 
 /** Default `timeout` of `publishAndAwait`: who waits from outside is in no run that could end. */
 const DEFAULT_REPLY_TIMEOUT = '30 seconds';
-
-/**
- * A durable event's store write is tried this often, waiting `STORE_RETRY_BASE` and then twice as
- * long between tries, before its run fails with kind `store-error`.
- */
-const STORE_WRITE_ATTEMPTS = 3;
-const STORE_RETRY_BASE = Duration.millis(10);
 
 /** Upper bound `endRun` waits for aborted invocations: for their tracing, and their last words. */
 const SETTLE_TIMEOUT = Duration.seconds(5);

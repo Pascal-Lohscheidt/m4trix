@@ -22,6 +22,7 @@ import type { RunInTree } from './run-records.js';
 import type { Conversation, RunningRun, RunRegistry } from './run-registry.js';
 import { createRunElsewhere, type RunElsewhere } from './runs-elsewhere.js';
 import type { Steerer } from './steering.js';
+import { askStoreAgain } from './store-attempts.js';
 import type {
   AgentNetworkStore,
   AgentNetworkStoreKey,
@@ -543,12 +544,16 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
   const assertIsNew = async (place: Place): Promise<void> => {
     const { key, request } = place;
     const { meta, idempotencyKey, isIdGiven } = request;
-    const other = await ledger.find({
+    const wanted = {
       namespace: key.namespace,
       group: group(),
       ...(idempotencyKey !== undefined && { idempotencyKey }),
       ...(isIdGiven && { runId: meta.runId }),
-    });
+    };
+    const other = await askStoreAgain(
+      () => ledger.find(wanted),
+      () => !request.isOver(),
+    );
     if (other) throw refusalOf(place, other);
   };
 

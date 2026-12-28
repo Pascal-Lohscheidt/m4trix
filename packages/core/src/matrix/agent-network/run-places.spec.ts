@@ -365,6 +365,47 @@ test('one whose conversation was made for it waits all the same when others are 
   expect(places.waitingIn({ namespace: 'anonymous', contextId })).toEqual([]);
 });
 
+describe('a run that cannot be looked up at once', () => {
+  /** `a` waits for its turn behind another one. The first `failures` lookups for it fail. */
+  const start = async (failures: number) => {
+    let left = failures;
+    const find = vi.fn();
+    const all = createPlaces((ledger) => ({
+      find: async (by) => {
+        find();
+        if (left-- > 0) throw new Error('not now');
+        return ledger.find(by);
+      },
+    }));
+    const other = all.run('other');
+    await other.take();
+    const a = all.run('a', { idempotencyKey: 'a' });
+    return { ...all, find, other, a, taking: a.take() };
+  };
+
+  test('is looked up again', async () => {
+    const { places, find, other, a, taking } = await start(2);
+    await vi.waitFor(() => expect(find).toHaveBeenCalledTimes(3));
+    await other.close();
+    expect(await taking).toBe(true);
+    await a.close();
+    expect(await places.inspect()).toEqual(nothingLeft);
+  });
+
+  test('fails when that is of no use', async () => {
+    const { find, taking } = await start(3);
+    await expect(taking).rejects.toThrow('not now');
+    expect(find).toHaveBeenCalledTimes(3);
+  });
+
+  test('is not looked up again when it is over', async () => {
+    const { find, a, taking } = await start(3);
+    a.end();
+    await expect(taking).rejects.toThrow('not now');
+    expect(find).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('a run that interrupts, and is interrupted while its id is looked up', () => {
   test('leaves those alone that came after it', async () => {
     const looked = gate();
