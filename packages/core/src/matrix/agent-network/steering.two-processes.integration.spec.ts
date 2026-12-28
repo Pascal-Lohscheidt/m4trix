@@ -7,3 +7,4 @@ import { shareTalks } from './when-busy.spec-helper.js';
 
 shareTalks();
 await import('./steering.integration.spec.js');
+await import('./steering.ends.integration.spec.js');

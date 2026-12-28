@@ -8,7 +8,15 @@ import { ConversationBusyError } from './run-errors.js';
 import { type ChildEndedPayload, RunLifecycleEvent } from './run-lifecycle.js';
 import type { ChildRunOptions, RunFn, StartFn } from './run-options.js';
 import type { RunningNetwork } from './running-network.js';
-import { collect, createTalk, names, Said, Say, say } from './when-busy.spec-helper.js';
+import {
+  areTalksShared,
+  collect,
+  createTalk,
+  names,
+  Said,
+  Say,
+  say,
+} from './when-busy.spec-helper.js';
 
 const Go = AgentNetworkEvent.of('go', S.Struct({ task: S.String }));
 const Done = AgentNetworkEvent.of('done', S.Struct({}));
@@ -35,7 +43,7 @@ const open = async (
       emit(Done.make({}));
     });
   const talk = createTalk({ ...options, agents: [lead] });
-  const app = await talk.network.start();
+  const app = await talk.startApp();
   apps.push(app);
   return { ...talk, app };
 };
@@ -126,37 +134,41 @@ describe('a run begun in another conversation', () => {
     await talk.expectNothingLeft();
   });
 
-  test('is said to wait once to who follows that conversation, whenever that began', async () => {
-    let letGo = (): void => {};
-    const isWritten = new Promise<void>((resolve) => {
-      letGo = resolve;
-    });
-    const talk = await open(
-      { outer: ({ run }) => run(...saying('child', { contextId: 'b' })) },
-      {
-        beforeAppend: ({ name }) =>
-          name === RunLifecycleEvent.childStarted ? isWritten : undefined,
-      },
-    );
-    const other = await talk.app.start(say('other'), { contextId: 'b' });
-    await talk.app.start(go('outer'), { contextId: 'a' });
-    await vi.waitFor(async () => {
-      expect(await talk.network.getRunPlaces().inspect()).toEqual({ open: 2, inLine: 1 });
-    });
-    // It waits, but its parent has not said that there is such a run.
-    const events = talk.app.events({ contextId: 'b' })[Symbol.asyncIterator]();
-    const first = events.next();
-    expect((await first).value).toMatchObject({ name: RunLifecycleEvent.queued });
-    letGo();
-    talk.releaseAll();
-    await other.outcome();
-    const seen: string[] = [];
-    while (seen.at(-1) !== RunLifecycleEvent.completed || seen.length < 5) {
-      seen.push((await events.next()).value?.name ?? '');
-    }
-    expect(seen).toEqual(['said', 'm4trix:run.completed', 'say', 'said', 'm4trix:run.completed']);
-    await events.return?.();
-  });
+  // It is for the plane of the run that waits.
+  test.skipIf(areTalksShared())(
+    'is said to wait once to who follows that conversation, whenever that began',
+    async () => {
+      let letGo = (): void => {};
+      const isWritten = new Promise<void>((resolve) => {
+        letGo = resolve;
+      });
+      const talk = await open(
+        { outer: ({ run }) => run(...saying('child', { contextId: 'b' })) },
+        {
+          beforeAppend: ({ name }) =>
+            name === RunLifecycleEvent.childStarted ? isWritten : undefined,
+        },
+      );
+      const other = await talk.app.start(say('other'), { contextId: 'b' });
+      await talk.app.start(go('outer'), { contextId: 'a' });
+      await vi.waitFor(async () => {
+        expect(await talk.network.getRunPlaces().inspect()).toEqual({ open: 2, inLine: 1 });
+      });
+      // It waits, but its parent has not said that there is such a run.
+      const events = talk.app.events({ contextId: 'b' })[Symbol.asyncIterator]();
+      const first = events.next();
+      expect((await first).value).toMatchObject({ name: RunLifecycleEvent.queued });
+      letGo();
+      talk.releaseAll();
+      await other.outcome();
+      const seen: string[] = [];
+      while (seen.at(-1) !== RunLifecycleEvent.completed || seen.length < 5) {
+        seen.push((await events.next()).value?.name ?? '');
+      }
+      expect(seen).toEqual(['said', 'm4trix:run.completed', 'say', 'said', 'm4trix:run.completed']);
+      await events.return?.();
+    },
+  );
 
   test('two of one run at once take turns there', async () => {
     const talk = await open({
@@ -248,7 +260,7 @@ describe('a run begun in another conversation', () => {
         child = (await start(say('child'), { contextId: 'b', until: Said })).runId;
       });
     const talk = createTalk({ agents: [listener, starter] });
-    const app = await talk.network.start();
+    const app = await talk.startApp();
     apps.push(app);
     const other = await app.start(say('other'), { contextId: 'b' });
     await vi.waitFor(() => expect(talk.heard).toEqual(['other']));
@@ -263,37 +275,43 @@ describe('a run begun in another conversation', () => {
 });
 
 describe('a wait that would never end', () => {
-  test('is refused at once: two runs that each begin one in the conversation of the other', async () => {
-    const results: Array<PromiseSettledResult<unknown>> = [];
-    const met: Array<() => void> = [];
-    /** Both are at work before either begins its run. */
-    const meet = () =>
-      new Promise<void>((resolve) => {
-        met.push(resolve);
-        if (met.length === 2) for (const go of met) go();
-      });
-    const into =
-      (contextId: string): Task =>
-      async ({ run }) => {
-        await meet();
-        results.push(...(await Promise.allSettled([run(...saying('child', { contextId }))])));
-      };
-    const talk = await open({ one: into('b'), two: into('a') });
-    talk.releaseAll();
-    const one = await talk.app.start(go('one'), { contextId: 'a' });
-    const two = await talk.app.start(go('two'), { contextId: 'b' });
-    expect(await one.outcome()).toMatchObject({ status: 'completed' });
-    expect(await two.outcome()).toMatchObject({ status: 'completed' });
+  // No process sees the runs of both: they end by their `maxDuration`.
+  test.skipIf(areTalksShared())(
+    'is refused at once: two runs that each begin one in the conversation of the other',
+    async () => {
+      const results: Array<PromiseSettledResult<unknown>> = [];
+      const met: Array<() => void> = [];
+      /** Both are at work before either begins its run. */
+      const meet = () =>
+        new Promise<void>((resolve) => {
+          met.push(resolve);
+          if (met.length === 2) for (const go of met) go();
+        });
+      const into =
+        (contextId: string): Task =>
+        async ({ run }) => {
+          await meet();
+          results.push(...(await Promise.allSettled([run(...saying('child', { contextId }))])));
+        };
+      const talk = await open({ one: into('b'), two: into('a') });
+      talk.releaseAll();
+      const one = await talk.app.start(go('one'), { contextId: 'a' });
+      const two = await talk.app.start(go('two'), { contextId: 'b' });
+      expect(await one.outcome()).toMatchObject({ status: 'completed' });
+      expect(await two.outcome()).toMatchObject({ status: 'completed' });
 
-    // The second one closes the circle. Without it the first one gets its place.
-    expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
-    const { reason } = results.find(({ status }) => status === 'rejected') as PromiseRejectedResult;
-    expect(reason).toBeInstanceOf(ConversationBusyError);
-    expect(reason.message).toContain(
-      'that waits for a run this one is begun in, so they could wait for each other forever',
-    );
-    await talk.expectNothingLeft();
-  });
+      // The second one closes the circle. Without it the first one gets its place.
+      expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+      const { reason } = results.find(
+        ({ status }) => status === 'rejected',
+      ) as PromiseRejectedResult;
+      expect(reason).toBeInstanceOf(ConversationBusyError);
+      expect(reason.message).toContain(
+        'that waits for a run this one is begun in, so they could wait for each other forever',
+      );
+      await talk.expectNothingLeft();
+    },
+  );
 
   test("with 'interrupt' too, and nobody is cancelled for it", async () => {
     const refusals: unknown[] = [];
@@ -319,7 +337,8 @@ describe('a wait that would never end', () => {
     await talk.expectNothingLeft();
   });
 
-  test('also over a run that waits itself', async () => {
+  // The same.
+  test.skipIf(areTalksShared())('also over a run that waits itself', async () => {
     const refusals: unknown[] = [];
     let begin = (): void => {};
     const begun = new Promise<void>((resolve) => {

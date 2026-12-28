@@ -1,9 +1,10 @@
 import { Schema as S } from 'effect';
 import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { Agent } from '../../agent.js';
-import { AgentNetwork } from '../../agent-network/agent-network.js';
+import { AgentNetwork, type AgentNetworkSetupOptions } from '../../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../../agent-network/agent-network-event.js';
 import { RunLifecycleEvent } from '../../agent-network/run-lifecycle.js';
+import { createInMemoryNetworkStore } from '../../agent-network/stores/inmemory-network-store.js';
 import { registerSSEStream, type SseProxyHandle } from '../proxy-consumer.js';
 import type { AuthResult, ExposedAPI, ExposeRequest } from '../types.js';
 import {
@@ -18,7 +19,7 @@ const start = AgentNetworkEvent.of('start', S.Struct({}));
 const working = AgentNetworkEvent.of('working', S.Struct({}));
 
 /** start -> worker: says it is working, then works until its signal aborts. */
-function workingNetwork(): AgentNetwork {
+function workingNetwork(setup?: AgentNetworkSetupOptions): AgentNetwork {
   return AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent }) => {
     registerAgent(
       Agent.of('worker')
@@ -31,8 +32,20 @@ function workingNetwork(): AgentNetwork {
     )
       .subscribe(mainChannel)
       .publishTo(createChannel('client').proxy(proxy.sse()));
-  });
+  }, setup);
 }
+
+type Consumer = ReturnType<typeof registerSSEStream>;
+const inOneProcess = (consumer: Consumer): SseProxyHandle => workingNetwork().expose(consumer);
+/** The runs go on in one process, and all else is asked of another one. */
+const inTwoProcesses = (consumer: Consumer): SseProxyHandle => {
+  const store = createInMemoryNetworkStore({ durable: true });
+  // Its process hears of a stop within a tenth of a second.
+  const expose = () =>
+    workingNetwork({ store, name: 'support', lease: '500 millis' }).expose(consumer);
+  const { createStream } = expose();
+  return { ...expose(), createStream };
+};
 
 /** The user a request names (`x-user`), `blocked` is forbidden, none is not signed in. */
 const userAuth = (req: ExposeRequest): AuthResult => {
@@ -116,9 +129,11 @@ const express = async (
 const runNotFound = { status: 404, body: '{"error":"run_not_found"}' };
 
 describe.each([
-  ['FetchEndpoint', next],
-  ['ExpressEndpoint', express],
-] as const)('%s.from(api).cancelHandler()', (_name, stop) => {
+  ['FetchEndpoint', next, inOneProcess],
+  ['ExpressEndpoint', express, inOneProcess],
+  ['FetchEndpoint, for runs of another process:', next, inTwoProcesses],
+  ['ExpressEndpoint, for runs of another process:', express, inTwoProcesses],
+] as const)('%s.from(api).cancelHandler()', (_name, stop, expose) => {
   const open: Array<() => Promise<void>> = [];
 
   /** Starts run `runId` of `user` and waits until its agent works. */
@@ -150,9 +165,7 @@ describe.each([
   });
 
   test('stops the run the JSON body names, for its principal', async () => {
-    const api = workingNetwork().expose(
-      registerSSEStream({ triggerEvents: [start], auth: userAuth }),
-    );
+    const api = expose(registerSSEStream({ triggerEvents: [start], auth: userAuth }));
     const run = await startRun(api, 'r', 'alice');
 
     expect(await stop(api, { user: 'bob', body: { runId: 'r' } })).toMatchObject(runNotFound);
@@ -168,7 +181,7 @@ describe.each([
   });
 
   test('takes the run id from the query without one in the body', async () => {
-    const api = workingNetwork().expose(registerSSEStream({ triggerEvents: [start] }));
+    const api = expose(registerSSEStream({ triggerEvents: [start] }));
     await startRun(api, 'a/b');
     await startRun(api, 'c');
 
@@ -179,7 +192,7 @@ describe.each([
   });
 
   test('may be any method, e.g. DELETE on the route that streams', async () => {
-    const api = workingNetwork().expose(registerSSEStream({ triggerEvents: [start] }));
+    const api = expose(registerSSEStream({ triggerEvents: [start] }));
     await startRun(api, 'a');
     await startRun(api, 'b');
 
@@ -191,7 +204,7 @@ describe.each([
 
   test('its requestToRunId alone says which run, when given; auth decides about that one', async () => {
     const auth = vi.fn((_req: ExposeRequest): AuthResult => ({ allowed: true }));
-    const api = workingNetwork().expose(registerSSEStream({ triggerEvents: [start], auth }));
+    const api = expose(registerSSEStream({ triggerEvents: [start], auth }));
     await startRun(api, 'mapped');
     const other = await startRun(api, 'other');
     const request = { url: 'http://test/runs/mapped?runId=other', body: { runId: 'other' } };
@@ -215,7 +228,7 @@ describe.each([
 
   test("the endpoint's requestToRunId is for its streams: a stop request does not ask it", async () => {
     const requestToRunId = vi.fn(() => crypto.randomUUID());
-    const api = workingNetwork().expose(registerSSEStream({ triggerEvents: [start] }));
+    const api = expose(registerSSEStream({ triggerEvents: [start] }));
     await startRun(api, 'r');
 
     const answer = await stop(api, { body: { runId: 'r' } }, { endpoint: { requestToRunId } });
@@ -225,7 +238,7 @@ describe.each([
   });
 
   test('a request that names two runs is refused, and stops neither', async () => {
-    const api = workingNetwork().expose(registerSSEStream({ triggerEvents: [start] }));
+    const api = expose(registerSSEStream({ triggerEvents: [start] }));
     const runs = [await startRun(api, 'a'), await startRun(api, 'b')];
     const url = 'http://test/stop?runId=b';
 
@@ -241,9 +254,7 @@ describe.each([
   });
 
   test("answers the handle's auth like the stream does, before anything else", async () => {
-    const api = workingNetwork().expose(
-      registerSSEStream({ triggerEvents: [start], auth: userAuth }),
-    );
+    const api = expose(registerSSEStream({ triggerEvents: [start], auth: userAuth }));
     const run = await startRun(api, 'r', 'alice');
 
     const requests: StopRequest[] = [{ body: { runId: 'r' } }, {}, { body: '{"runId":' }];
@@ -258,7 +269,7 @@ describe.each([
   });
 
   test('a request without a run id, or with malformed JSON, is a 400', async () => {
-    const api = workingNetwork().expose(registerSSEStream({ triggerEvents: [start] }));
+    const api = expose(registerSSEStream({ triggerEvents: [start] }));
 
     for (const body of [undefined, {}, { runId: '' }, null, 'null', '[]']) {
       const answer = await stop(api, { body });
@@ -275,7 +286,7 @@ describe.each([
 
   test("auth can still read the request's body", async () => {
     const bodies: unknown[] = [];
-    const api = workingNetwork().expose(
+    const api = expose(
       registerSSEStream({
         triggerEvents: [start],
         auth: async (req) => {
@@ -291,7 +302,7 @@ describe.each([
   });
 
   test('a handle that cannot cancel, or cannot authorize, is refused when the route is set up', async () => {
-    const api = workingNetwork().expose(registerSSEStream({ triggerEvents: [start] }));
+    const api = expose(registerSSEStream({ triggerEvents: [start] }));
     const { cancel: _cancel, ...withoutCancel } = api;
     const { authorize: _authorize, ...withoutAuthorize } = api;
 

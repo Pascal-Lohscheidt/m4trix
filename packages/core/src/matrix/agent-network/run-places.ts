@@ -637,7 +637,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     const ahead = aheadOf(entry);
     const refuse = (why?: string): never => {
       const first = ahead[0]?.place.request.meta.runId;
-      const inTheWay = runId ?? holdersIn(entry.place)[0]?.meta.runId ?? first;
+      const goingOn = holdersIn(entry.place)[0]?.meta.runId ?? lineWith(entry)?.inTheWay;
+      const inTheWay = runId ?? goingOn ?? first;
       throw new ConversationBusyError(meta.contextId, inTheWay as string, why);
     };
     if (policy === 'reject') refuse();

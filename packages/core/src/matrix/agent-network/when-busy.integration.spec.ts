@@ -13,7 +13,16 @@ import { RunLifecycleEvent, type RunQueuedPayload } from './run-lifecycle.js';
 import type { RunHandle, StartRunOptions } from './run-options.js';
 import type { NetworkStartOptions, RunningNetwork } from './running-network.js';
 import type { BusyPolicy, WhenBusy } from './when-busy.js';
-import { collect, createTalk, names, Said, Say, say, type Talk } from './when-busy.spec-helper.js';
+import {
+  areTalksShared,
+  collect,
+  createTalk,
+  names,
+  Said,
+  Say,
+  say,
+  type Talk,
+} from './when-busy.spec-helper.js';
 
 const contextId = 'c';
 const inC = (options?: StartRunOptions): StartRunOptions => ({ contextId, ...options });
@@ -37,7 +46,7 @@ afterEach(async () => {
 });
 
 const started = async (talk: Talk, options?: NetworkStartOptions): Promise<RunningNetwork> => {
-  const app = await talk.network.start(options);
+  const app = await talk.startApp(options);
   apps.push(app);
   return app;
 };
@@ -239,7 +248,8 @@ describe("whenBusy: 'reject'", () => {
     // Nobody but the caller hears of it.
     expect(talk.runsStored()).toEqual([first.runId]);
     expect(talk.traced.begun).toEqual([first.runId]);
-    expect(inspectEventPlane(talk.app.plane)).toMatchObject({ activeRuns: 1, rememberedRuns: 0 });
+    const activeRuns = areTalksShared() ? 0 : 1;
+    expect(inspectEventPlane(talk.app.plane)).toMatchObject({ activeRuns, rememberedRuns: 0 });
 
     talk.releaseAll();
     await first.outcome();
@@ -310,7 +320,7 @@ describe("whenBusy: 'interrupt'", () => {
   test('of ten started at once the last one is left', async () => {
     const talk = await open({ setup: { whenBusy: 'interrupt' } });
     const runs = await Promise.all(texts(10).map((text) => talk.app.start(say(text), inC())));
-    talk.releaseAll();
+    talk.release('10');
     const outcomes = await Promise.all(runs.map((run) => run.outcome()));
     expect(outcomes.slice(0, -1)).toEqual(
       texts(9).map(() => expect.objectContaining(cancelled('interrupted'))),
@@ -454,10 +464,11 @@ describe('what whenBusy a run has', () => {
       [expect.objectContaining({ name: 'say', payload: { text: '1' } })],
     ]);
     await expect(talk.app.start(say('2'), inC())).rejects.toThrow(ConversationBusyError);
-    talk.releaseAll();
+    talk.release('stop');
     const last = await talk.app.start(say('stop'), inC());
     expect(await first.outcome()).toMatchObject(cancelled('interrupted'));
     expect(await last.outcome()).toMatchObject(settled);
+    talk.releaseAll();
 
     whenBusy.mockClear();
     await (await talk.app.start(say('4'))).outcome();
@@ -525,7 +536,8 @@ describe('a conversation is not busy', () => {
     const runs = await Promise.all(texts(10).map((text) => talk.app.start(say(text))));
     expect(new Set(runs.map((run) => run.contextId)).size).toBe(10);
     await vi.waitFor(() => expect(talk.atWork.size).toBe(10));
-    expect(await talk.network.getRunPlaces().inspect()).toEqual({ open: 10, inLine: 0 });
+    const here = areTalksShared() ? 1 : 10;
+    expect(await talk.network.getRunPlaces().inspect()).toEqual({ open: here, inLine: 0 });
     talk.releaseAll();
     for (const run of runs) expect(await run.outcome()).toMatchObject(settled);
     await talk.expectNothingLeft();

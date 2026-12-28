@@ -6,12 +6,11 @@ import { AgentNetworkEvent } from './agent-network-event.js';
 import { ChannelName } from './channel.js';
 import { ChildRunEnded } from './child-run-ended.js';
 import { createDoors } from './detached-runs.spec-helper.js';
-import { storeKeyOf } from './history.js';
 import { inspectEventPlane } from './plane-internals.js';
 import { type Random, randomFrom } from './random.spec-helper.js';
 import type { StartRunOptions } from './run-options.js';
 import type { RunningNetwork } from './running-network.js';
-import { createTalk, Said, Say, say } from './when-busy.spec-helper.js';
+import { areTalksShared, createTalk, Said, Say, say } from './when-busy.spec-helper.js';
 
 /**
  * What steers a run goes to an agent that has nothing to do: but not while somebody else is at work
@@ -41,17 +40,13 @@ afterEach(async () => {
 
 const open = async (options: Parameters<typeof createTalk>[0]) => {
   const talk = createTalk({ hasSpeaker: false, ...options });
-  const app = await talk.network.start();
+  const app = await talk.startApp();
   apps.push(app);
   return {
     ...talk,
     app,
     /** Waits until so many wait in the conversation. */
-    inLine: (count: number) =>
-      vi.waitFor(() => {
-        const key = storeKeyOf({ contextId });
-        expect(talk.network.getRunPlaces().waitingIn(key)).toHaveLength(count);
-      }),
+    inLine: (count: number) => talk.inLine(contextId, count),
     /** The name and the text of all that is stored. */
     log: (contextId = 'c') =>
       talk.stored
@@ -272,7 +267,8 @@ describe('a message that comes while an answer is on its way', () => {
     await talk.expectNothingLeft();
   });
 
-  test('or once nobody waits for that any more', async () => {
+  // Another process is not told that: it waits for the answer itself.
+  test.skipIf(areTalksShared())('or once nobody waits for that any more', async () => {
     const { doors, agents } = createParallelSpeaker();
     const talk = await open({ agents });
     doors.open('1');
@@ -341,41 +337,45 @@ describe('a message that comes while an answer is on its way', () => {
     await talk.expectNothingLeft();
   });
 
-  test('it is sent back when something else begins at the moment it is let in', async () => {
-    let onCheck: (() => void) | undefined;
-    const isText = S.makeFilter(() => {
-      onCheck?.();
-      return true;
-    });
-    const Message = AgentNetworkEvent.of('message', S.Struct({ text: S.String.check(isText) }));
-    // Quick with a task, and not so quick with a message.
-    const desk = Agent.of('desk')
-      .listensTo([Message, Task])
-      .emits([Said])
-      .parallel(2)
-      .logic(async ({ triggerEvent: { name, payload }, emit }) => {
-        if (payload.text === 'open') return;
-        if (name === 'message') await new Promise((resolve) => setTimeout(resolve, 20));
-        emit(Said.make(payload));
+  // It needs the plane of the run.
+  test.skipIf(areTalksShared())(
+    'it is sent back when something else begins at the moment it is let in',
+    async () => {
+      let onCheck: (() => void) | undefined;
+      const isText = S.makeFilter(() => {
+        onCheck?.();
+        return true;
       });
-    const talk = await open({ agents: [desk], endsOn: [Said] });
-    const { runId } = await talk.app.start(Message.make({ text: 'open' }), { contextId });
-    await vi.waitFor(() => expect(pendingIn(talk.app)).toBe(0));
-    const starting = talk.app.start(Message.make({ text: 'hi' }), steer());
-    // It was checked when it was sent. The next time is on its way into the run.
-    onCheck = () => {
-      onCheck = undefined;
-      const task = Task.makeBound({ runId, contextId }, { text: 'do' });
-      void Effect.runPromise(talk.app.plane.publish(ChannelName('main'), task));
-    };
-    await (await starting).outcome();
-    expect(onCheck).toBeUndefined();
-    expect(talk.log()).toEqual([
-      ...['message open', 'task do', 'said do', 'completed'],
-      ...['message hi', 'said hi', 'completed'],
-    ]);
-    await talk.expectNothingLeft();
-  });
+      const Message = AgentNetworkEvent.of('message', S.Struct({ text: S.String.check(isText) }));
+      // Quick with a task, and not so quick with a message.
+      const desk = Agent.of('desk')
+        .listensTo([Message, Task])
+        .emits([Said])
+        .parallel(2)
+        .logic(async ({ triggerEvent: { name, payload }, emit }) => {
+          if (payload.text === 'open') return;
+          if (name === 'message') await new Promise((resolve) => setTimeout(resolve, 20));
+          emit(Said.make(payload));
+        });
+      const talk = await open({ agents: [desk], endsOn: [Said] });
+      const { runId } = await talk.app.start(Message.make({ text: 'open' }), { contextId });
+      await vi.waitFor(() => expect(pendingIn(talk.app)).toBe(0));
+      const starting = talk.app.start(Message.make({ text: 'hi' }), steer());
+      // It was checked when it was sent. The next time is on its way into the run.
+      onCheck = () => {
+        onCheck = undefined;
+        const task = Task.makeBound({ runId, contextId }, { text: 'do' });
+        void Effect.runPromise(talk.app.plane.publish(ChannelName('main'), task));
+      };
+      await (await starting).outcome();
+      expect(onCheck).toBeUndefined();
+      expect(talk.log()).toEqual([
+        ...['message open', 'task do', 'said do', 'completed'],
+        ...['message hi', 'said hi', 'completed'],
+      ]);
+      await talk.expectNothingLeft();
+    },
+  );
 
   test('one that waits is not tried again and again', async () => {
     let checked = 0;
