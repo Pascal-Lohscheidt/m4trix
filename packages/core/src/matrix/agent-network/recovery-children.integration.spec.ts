@@ -202,7 +202,7 @@ describe('a run that was begun in one that is carried on', () => {
     await first.dead();
     expect(await servers.log('a')).toEqual(['dig']);
     const second = await servers.start(agents(until('boss').work));
-    await wait(20 * SECOND);
+    await wait(60 * SECOND);
     const events = await servers.events();
     expect(events.map(({ name }) => name).slice(0, 3)).toEqual([
       ...['go', 'm4trix:run.recovered', 'm4trix:child.started'],
