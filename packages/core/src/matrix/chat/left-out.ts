@@ -3,6 +3,7 @@ import {
   type ConversationEntry,
   type ConversationState,
   isSaid,
+  lastIndex,
   type SaidEntry,
 } from './conversation.js';
 import { ANSWER_TOOL_NAME } from './event-names.js';
@@ -76,7 +77,7 @@ function withoutFiles(segment: Segment, { files = [], ...entry }: UserEntry): Se
   return { id: segment.id, data: { ...entry, text } };
 }
 
-const isDeclined = (data: ConversationEntry): boolean =>
+const isDeclined = (data: ConversationEntry): data is SaidEntry =>
   isSaid(data) && data.stopped === 'content-filter';
 
 /**
@@ -84,7 +85,7 @@ const isDeclined = (data: ConversationEntry): boolean =>
  * takes its place; what tools did stays done, and is in it. The answer stays too, with nothing in
  * it: its run is over.
  */
-function withoutTurnOf(segments: Segments, answer: ConversationEntry): Segments {
+function withoutTurnOf(segments: Segments, answer: SaidEntry): Segments {
   const end = segments.findIndex(({ data }) => data === answer);
   const own = turnUpTo(segments, end);
   const [start = end] = own;
@@ -103,7 +104,8 @@ function withoutTurnOf(segments: Segments, answer: ConversationEntry): Segments 
     const { runId, contextId } = data;
     if (index === end) {
       const message = { role: 'assistant' as const, content: '' };
-      return [{ id, data: { kind: 'answer', runId, contextId, message, text: '' } }];
+      const { number } = answer;
+      return [{ id, data: { kind: 'answer', runId, contextId, number, message, text: '' } }];
     }
     if (index === start) return [{ id, data: { kind: 'user', runId, contextId, text } }];
     return gone.has(index) ? [] : [{ id, data }];
@@ -161,12 +163,4 @@ function ofRunUpTo(segments: Segments, end: number): number[] {
       data.kind === 'step' && (isSure ? data.decidedBy !== undefined : data.decidedIn === runId),
   );
   return decided < 0 ? own : [...ofRunUpTo(segments, decided), ...own];
-}
-
-function lastIndex(segments: Segments, matches: (data: ConversationEntry) => boolean): number {
-  for (let index = segments.length - 1; index >= 0; index--) {
-    const segment = segments[index];
-    if (segment && matches(segment.data)) return index;
-  }
-  return -1;
 }

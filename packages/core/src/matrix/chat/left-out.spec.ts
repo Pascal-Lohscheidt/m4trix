@@ -132,7 +132,7 @@ describe('withoutRefused', () => {
       expect(note?.data).toMatchObject({ kind: 'user', runId: 'r2' });
       expect(note?.data).toHaveProperty('text', expect.stringMatching(/tools were called.*refund/));
       // The run that was declined finds its end, so it does not begin anew.
-      expect(end?.data).toMatchObject({ kind: 'answer', runId: 'r2' });
+      expect(end?.data).toMatchObject({ kind: 'answer', runId: 'r2', number: 2 });
       expect(end?.data).not.toHaveProperty('stopped');
       expect(withoutRefused(withoutRefused(state))).toEqual(withoutRefused(state));
     });

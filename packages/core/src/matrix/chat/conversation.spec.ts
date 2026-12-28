@@ -8,12 +8,13 @@ import {
   saidFor,
   says,
 } from './chat-history.spec-helper.js';
-import { Conversation, stepsSoFar, toolCallsOf } from './conversation.js';
+import { Conversation, callsSoFar, toolCallsOf } from './conversation.js';
 import {
   ApprovalDecided,
   ApprovalRequested,
   AssistantMessage,
   AssistantStep,
+  TaskFinished,
   TextDelta,
   ToolFinished,
   ToolStarted,
@@ -27,12 +28,18 @@ const answer = (messageId: string, text: string) =>
   AssistantMessage.make({ messageId, text, message: says(text) });
 const result = (toolCallId: string, output: unknown) =>
   ToolFinished.make({ toolCallId, toolName: 'refund', output });
+const over = (toolCallId: string) =>
+  TaskFinished.make({ toolCallId, toolName: 'refund', output: 'Found.' });
 const request = (...ids: string[]) =>
   ApprovalRequested.make({
     calls: ids.map((toolCallId) => ({ toolCallId, toolName: 'refund', input: { id: toolCallId } })),
   });
 const decide = (toolCallId: string, approved: boolean, reason?: string) =>
   ApprovalDecided.make({ toolCallId, approved, reason });
+
+/** Which call of the model each entry says it comes from: 0 for the messages of the user. */
+const numbersIn = ({ segments }: ReturnType<typeof conversationOf>) =>
+  segments.map(({ data }) => (data.kind === 'user' ? 0 : data.number));
 
 /** The step with this id, as the conversation holds it. */
 const stepOf = (conversation: ReturnType<typeof conversationOf>, id: string) => {
@@ -110,21 +117,36 @@ describe('Conversation', () => {
     ]);
   });
 
-  test('counts the steps since the user wrote, also when a decision continues in another run', () => {
-    const history = historyOf(
-      inRun('r1', user('Hi'), step('m1', 'a'), step('m2', 'b'), request('b')),
-      inRun('r2', decide('b', true), step('m3', 'c'), user('And?'), step('m4', 'd')),
-      inRun('r3', user('Next'), step('m5', 'e')),
-    );
-    const { segments } = conversationOf(history);
+  describe('counts the calls of the model since the user wrote', () => {
+    test('also when a decision continues in another run', () => {
+      const conversation = conversationOf(
+        historyOf(
+          inRun('r1', user('Hi'), step('m1', 'a'), step('m2', 'b'), request('b')),
+          inRun('r2', decide('b', true), step('m3', 'c'), user('And?'), answer('m4', 'Yes.')),
+          inRun('r3', user('Next'), step('m5', 'e')),
+        ),
+      );
+      expect(numbersIn(conversation)).toEqual([0, 1, 2, 3, 0, 1, 0, 1]);
 
-    expect(segments.flatMap(({ data }) => (data.kind === 'step' ? [data.number] : []))).toEqual([
-      1, 2, 3, 1, 1,
-    ]);
-    expect(stepsSoFar(segments, 'r3')).toBe(1);
-    expect(stepsSoFar(segments.slice(0, 5), 'r2')).toBe(0);
-    expect(stepsSoFar(segments, 'r4')).toBe(1);
-    expect(stepsSoFar([], 'r1')).toBe(0);
+      const { segments } = conversation;
+      expect(callsSoFar(segments, 'r3')).toBe(1);
+      expect(callsSoFar(segments.slice(0, 5), 'r2')).toBe(0);
+      expect(callsSoFar(segments, 'r4')).toBe(1);
+      expect(callsSoFar([], 'r1')).toBe(0);
+    });
+
+    test('and goes on when the agent tells what came of its tasks', () => {
+      const conversation = conversationOf(
+        historyOf(
+          inRun('r1', user('Hi'), step('m1', 'a', 'b'), over('a'), answer('m2', 'Begun.')),
+          inRun('r2', over('b'), step('m3', 'c', 'd'), answer('m4', 'More.')),
+          // Two at once: the model reads both in its next call.
+          inRun('r3', over('c'), over('d'), step('m5', 'e'), user('And?'), answer('m6', 'Yes.')),
+          inRun('r4', over('e'), answer('m7', 'Told.')),
+        ),
+      );
+      expect(numbersIn(conversation)).toEqual([0, 1, 1, 2, 2, 3, 4, 4, 4, 5, 0, 1, 1, 2]);
+    });
   });
 
   test('has a step before the message that the model had not read for it', () => {
@@ -137,9 +159,7 @@ describe('Conversation', () => {
     const { segments } = conversationOf(history);
 
     expect(segments.map(({ id }) => id)).toEqual(['e1', 'm1', 'm2', 'e3', 'e4', 'm3', 'e8']);
-    expect(segments.map(({ data }) => (data.kind === 'step' ? data.number : 0))).toEqual([
-      0, 1, 2, 0, 0, 1, 0,
-    ]);
+    expect(numbersIn(conversationOf(history))).toEqual([0, 1, 2, 0, 0, 1, 0]);
     expect(stepOf(conversationOf(history), 'm2')).not.toHaveProperty('unread');
     expect(stepOf(conversationOf(history), 'm2').results).toHaveLength(1);
   });
@@ -181,18 +201,16 @@ describe('Conversation', () => {
     ).toEqual([undefined, undefined, 'q', 'e2', undefined]);
   });
 
-  test('does not count the steps of a turn that goes on at the same time', () => {
+  test('does not count what is said in a turn that goes on at the same time', () => {
     const history = historyOf(
-      inRun('r1', user('Hi'), step('m1', 'a')),
-      inRun('r2', user('Quick question')),
-      inRun('r1', step('m2', 'b')),
-      inRun('r2', step('m3', 'c')),
+      inRun('r1', user('Hi'), step('m1', 'a'), request('a')),
+      inRun('r2', decide('a', true)),
+      inRun('r3', user('Quick question')),
+      inRun('r2', step('m2', 'b')),
+      inRun('r3', step('m3', 'c')),
+      inRun('r2', answer('m4', 'Done.')),
     );
-    const { segments } = conversationOf(history);
-
-    expect(segments.flatMap(({ data }) => (data.kind === 'step' ? [data.number] : []))).toEqual([
-      1, 2, 1,
-    ]);
+    expect(numbersIn(conversationOf(history))).toEqual([0, 1, 0, 2, 1, 3]);
   });
 
   describe('decisions', () => {

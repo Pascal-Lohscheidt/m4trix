@@ -88,7 +88,7 @@ const read = (during: () => Promise<unknown>) =>
       return 'a page';
     });
 
-type Options = LoopAgentHooks & { readonly tools: LoopAgentTools };
+type Options = LoopAgentHooks & { readonly tools: LoopAgentTools; readonly maxSteps?: number };
 const chatOf = async (script: ModelScript, options: Options) => {
   const model = strictModel(script);
   const support = LoopAgent.of('support', { model, retry: false, ...options });
@@ -247,6 +247,33 @@ describe('a sub-agent in the background', () => {
       'About dogs',
       'About emus',
     ]);
+  });
+
+  test('leads to the next one only as often as `maxSteps` lets the model go on by itself', async () => {
+    const child = strictModel(() => 'Nothing yet.');
+    const research = subAgentTool('research', { description, model: child, background: true });
+    /** Tries again whenever one is over. */
+    const script = (request: ModelRequest): ScriptedTurn =>
+      request.toolChoice === 'none' || lastMessageOf(request)?.role === 'tool'
+        ? 'Not yet.'
+        : digs('Again');
+    const { model, chat } = await chatOf(script, { tools: [research], maxSteps: 6 });
+    await (await chat.send(says('Tell me when it is there'))).outcome();
+    await told(chat, 3);
+    await chat.quiet();
+
+    // Three times a call and what it says to that. After that it only tells of the last one.
+    expect(model.requests).toHaveLength(7);
+    expect(chat.begun()).toHaveLength(3);
+    const [last] = chat.of(AssistantMessage).slice(-1);
+    expect(last).toMatchObject({ text: 'Not yet.', stopped: 'max-steps' });
+
+    // The user wants to know more: that counts anew.
+    await (await chat.send(says('And now?'))).outcome();
+    await told(chat, 6);
+    await chat.quiet();
+    expect(model.requests).toHaveLength(14);
+    await chat.page();
   });
 
   test('answers with a value when it has an output schema', async () => {

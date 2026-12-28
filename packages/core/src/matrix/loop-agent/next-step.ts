@@ -160,8 +160,11 @@ export function nextStep(turn: Turn | undefined, maxSteps: number): NextStep {
     const result = invalid[invalid.length - 1]?.results[0];
     return { kind: 'give-up', problem: String(result?.output ?? 'It wrote text instead.') };
   }
-  const { number = 0 } = steps[steps.length - 1] ?? {};
-  return { kind: 'call-model', callsLeft: Math.max(1, maxSteps - number) };
+  // What came of a task may lead to the next one, and so on: the calls of all runs count, until the
+  // user writes again. The model always has one more, to tell what came of those that are left.
+  const last = segments[segments.length - 1]?.data;
+  const calls = !last || last.kind === 'user' ? 0 : last.number;
+  return { kind: 'call-model', callsLeft: Math.max(1, maxSteps - calls) };
 }
 
 /** Whether a call waits for the user to say yes or no, and they have not written since. */

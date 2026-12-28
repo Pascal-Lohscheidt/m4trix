@@ -190,9 +190,13 @@ describe('nextStep', () => {
     const turn = [user(), step('m1', 'a'), begun('a')];
     const report = [over('a')];
 
-    test('has the model say something about it, with all of its steps for that', () => {
+    test('has the model say something about it, with the calls that the user left it', () => {
       const own = runs([...turn, answer('m2')], report);
-      expect(nextOf(own, 'e5', 3)).toEqual({ kind: 'call-model', callsLeft: 3 });
+      expect(nextOf(own, 'e5', 4)).toEqual({ kind: 'call-model', callsLeft: 2 });
+      // Always one more, so that the user hears of it.
+      expect(nextOf(own, 'e5', 2)).toEqual({ kind: 'call-model', callsLeft: 1 });
+      const again = runs([...turn, answer('m2')], [...report, step('m3', 'b'), result('b')]);
+      expect(nextOf(again, 'e5', 4)).toEqual({ kind: 'call-model', callsLeft: 1 });
       const looksUp = runs([...turn, answer('m2')], [...report, step('m3', 'b')]);
       expect(nextOf(looksUp, 'e5', 3)).toMatchObject({ kind: 'run-calls' });
       const said = runs([...turn, answer('m2')], [...report, answer('m3')]);

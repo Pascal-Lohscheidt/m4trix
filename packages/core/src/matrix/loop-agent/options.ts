@@ -144,7 +144,10 @@ type Settings<TLayers, TOutput extends S.Constraint> = Pick<
    * reads all of the conversation anew instead of from its cache, and Claude loses what it thought.
    */
   readonly system?: string | ((ctx: LoopAgentContext<TLayers>) => MaybePromise<string>);
-  /** How many times the model may be called in a turn. In the last one it has to answer. Default 50. */
+  /**
+   * How many times the model may be called for a message of the user. In the last call it has to
+   * answer. When it tells later what came of a task in the background, that counts on. Default 50.
+   */
   readonly maxSteps?: number;
   /**
    * How many tokens a request may take, by the provider's count. Default 100,000. In a longer

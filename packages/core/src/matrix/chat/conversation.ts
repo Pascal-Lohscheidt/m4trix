@@ -46,15 +46,18 @@ const UserEntry = S.Struct({
 /** The event that it was said for: the message, the decision or the end of a task. */
 const causationId = S.optional(S.String);
 
+/**
+ * Which call of the model it comes from, counted from 1 since the user wrote last, over all runs. A
+ * summary may have replaced those before it.
+ */
+const number = S.Number;
+
 const StepEntry = S.Struct({
   kind: S.Literal('step'),
   runId: S.String,
   contextId: S.String,
   causationId,
-  /**
-   * Which step it is since the user wrote last, from 1. A summary may have replaced those before it.
-   */
-  number: S.Number,
+  number,
   message: AssistantContent,
   followUp: S.optional(S.String),
   stopped: S.optional(S.Literals(['length', 'content-filter'])),
@@ -85,6 +88,7 @@ const AnswerEntry = S.Struct({
   runId: S.String,
   contextId: S.String,
   causationId,
+  number,
   message: AssistantContent,
   text: S.String,
   output: S.optional(S.Unknown),
@@ -98,6 +102,8 @@ const TaskEntry = S.Struct({
   kind: S.Literal('task'),
   runId: S.String,
   contextId: S.String,
+  /** That of the last call of the model before it. */
+  number,
   toolCallId: S.String,
   toolName: S.String,
   output: S.Unknown,
@@ -143,38 +149,39 @@ const isShown = (data: ConversationEntry): boolean =>
   data.kind === 'answer' ||
   (data.kind === 'step' && (data.cutOff !== undefined || !isSilent(data.message)));
 
-/**
- * How many steps the run `runId` has made since the user wrote last. A run that a decision started
- * goes on with the turn of the run before it.
- */
-export function stepsSoFar(segments: Segments, runId: string): number {
-  const own = findNewestStep(segments, (step) => [step.runId, runOf(step)].includes(runId));
-  if (own) {
-    const since = segments.slice(own.index + 1);
-    const isAsked = since.some(({ data }) => data.kind === 'user' && data.runId === runId);
-    return isAsked ? 0 : own.step.number;
-  }
-  const isNewTurn = segments.some(({ data }) => data.runId === runId);
-  const newest = segments[segments.length - 1]?.data;
-  return !isNewTurn && newest?.kind === 'step' ? newest.number : 0;
+/** The index of the last entry that `matches`; -1 without one. */
+export function lastIndex(
+  segments: Segments,
+  matches: (data: ConversationEntry) => boolean,
+): number {
+  let index = segments.length - 1;
+  while (index >= 0 && !matches((segments[index] as Segment<ConversationEntry>).data)) index -= 1;
+  return index;
 }
 
-function findNewestStep(
-  segments: Segments,
-  matches: (step: ConversationStep) => boolean,
-): { readonly step: ConversationStep; readonly index: number } | undefined {
-  for (let index = segments.length - 1; index >= 0; index--) {
-    const step = segments[index]?.data;
-    if (step?.kind === 'step' && matches(step)) return { step, index };
-  }
-  return undefined;
+/**
+ * How often the model was called since the user wrote last, for what the run `runId` says next. One
+ * that a decision or the end of a task has begun goes on with what other runs have said.
+ */
+export function callsSoFar(segments: Segments, runId: string): number {
+  const own = lastIndex(segments, (data) => runOf(data) === runId);
+  const newest = segments[own < 0 ? segments.length - 1 : own]?.data;
+  return !newest || newest.kind === 'user' ? 0 : newest.number;
 }
 
 /** The newest step that made the call. */
-const findCall = (segments: Segments, toolCallId: string): ReturnType<typeof findNewestStep> =>
-  findNewestStep(segments, ({ message }) =>
-    toolCallsOf(message).some((call) => call.toolCallId === toolCallId),
+function findCall(
+  segments: Segments,
+  toolCallId: string,
+): { readonly step: ConversationStep; readonly index: number } | undefined {
+  const madeIt = (call: ModelToolCall): boolean => call.toolCallId === toolCallId;
+  const index = lastIndex(
+    segments,
+    (data) => data.kind === 'step' && toolCallsOf(data.message).some(madeIt),
   );
+  const step = segments[index]?.data;
+  return step?.kind === 'step' ? { step, index } : undefined;
+}
 
 /** `state` with `change` applied to the newest step that made the call; as it was without one. */
 function changeStepOf(
@@ -274,28 +281,31 @@ const withResult = (
       : { ...step, results: [...step.results, result] },
   );
 
+type Place = 'runId' | 'contextId' | 'causationId' | 'number';
+type Said = Omit<ConversationStep, Place> | Omit<typeof AnswerEntry.Type, Place>;
+
 /**
- * `state` with an entry for what the model has said, which `make` gets to be behind `before`. The
- * message `unread`, which it had not read for that, comes after it, unless somebody has seen to that.
+ * `state` with what the model has `said`. The message `unread`, which it had not read for that, comes
+ * after it, unless somebody has seen to that.
  */
 function withSaid(
   state: ConversationState,
+  { runId, contextId, causationId }: EventMeta,
   { messageId, unread }: { readonly messageId: string; readonly unread?: string },
-  make: (before: Segments) => SaidEntry,
+  said: Said,
 ): ConversationState {
   const { segments } = state;
   const at = segments.findIndex(({ id }) => id === unread);
   const before = at < 0 || wasSeenTo(state, at) ? segments : segments.slice(0, at);
-  const said = { id: messageId, data: make(before) };
-  return { ...state, segments: [...before, said, ...segments.slice(before.length)] };
+  const place = {
+    runId,
+    contextId,
+    ...(causationId === undefined ? {} : { causationId }),
+    number: callsSoFar(before, runId) + 1,
+  };
+  const entry = { id: messageId, data: { ...said, ...place } };
+  return { ...state, segments: [...before, entry, ...segments.slice(before.length)] };
 }
-
-/** In which run it was said, and for which event of that. */
-const saidIn = ({ runId, contextId, causationId }: EventMeta) => ({
-  runId,
-  contextId,
-  ...(causationId === undefined ? {} : { causationId }),
-});
 
 type ConversationFold<Name extends string> = SegmentedFold<
   Name,
@@ -342,14 +352,12 @@ const defineConversation = <const Name extends string>(
       },
     }))
     .on(AssistantStep, (state, { meta, payload: { messageId, unread, ...step } }) =>
-      withSaid(state, { messageId, unread }, (before) => ({
-        kind: 'step',
-        ...saidIn(meta),
-        number: stepsSoFar(before, meta.runId) + 1,
-        ...step,
-        results: [],
-        approvals: [],
-      })),
+      withSaid(
+        state,
+        meta,
+        { messageId, unread },
+        { kind: 'step', ...step, results: [], approvals: [] },
+      ),
     )
     .on(ToolFinished, (state, { payload }) => withResult(state, payload))
     .on(TaskFinished, (state, { meta: { eventId, runId, contextId }, payload }) => {
@@ -366,7 +374,7 @@ const defineConversation = <const Name extends string>(
       const { segments, ...rest } = withResult(state, begun);
       const task: Segment<ConversationEntry> = {
         id: eventId ?? `task:${toolCallId}`,
-        data: { kind: 'task', runId, contextId, ...payload },
+        data: { kind: 'task', runId, contextId, number: callsSoFar(segments, runId), ...payload },
       };
       return { ...rest, segments: [...segments, task] };
     })
@@ -400,11 +408,7 @@ const defineConversation = <const Name extends string>(
       ),
     )
     .on(AssistantMessage, (state, { meta, payload: { messageId, unread, ...answer } }) =>
-      withSaid(state, { messageId, unread }, () => ({
-        kind: 'answer',
-        ...saidIn(meta),
-        ...answer,
-      })),
+      withSaid(state, meta, { messageId, unread }, { kind: 'answer', ...answer }),
     )
     .on(RunFailed, (state, { meta }) => cutOffBy(state, meta.runId, 'failed'))
     .on(RunCancelled, (state, { meta }) => cutOffBy(state, meta.runId, 'cancelled'));

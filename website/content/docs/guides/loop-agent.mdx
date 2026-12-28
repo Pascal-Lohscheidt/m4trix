@@ -22,7 +22,7 @@ Only `model` is needed. It is a [`ChatModel`](models.md): one of the AI SDK, one
 
 - **All calls of a step run at the same time.** Their results go back to the model, which answers or calls more tools.
 - **Errors go to the model too:** a tool that throws, input that does not fit, a tool that does not exist. It then tries something else.
-- **`maxSteps`** (default 50) is how often the model may be called in a turn. In its last call it has to answer, and the answer has `stopped: 'max-steps'`.
+- **`maxSteps`** (default 50) is how often the model may be called for a message of the user. In the last call it has to answer, and the answer has `stopped: 'max-steps'`.
 - **[Layers](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers)** that your tools use are passed when the network is started or exposed. When only your own functions among the options need one, name it in `dependsOn`.
 
 `tools` also takes [tool sources](tool-sources.md): an MCP server, skills, or your own function that returns tools, for example by `principal`. They are asked before every model call. Let them return the same tools during a chat unless you need others: see [below](#keep-the-start-of-a-request-the-same). What the tools of your own source or function need is not known beforehand: name their layers in `dependsOn` and the events they emit in `emits`.
@@ -152,6 +152,7 @@ A turn waits for its sub-agents. When a task takes minutes, let it go on without
 <Snippet file="guides/loop-agent/background.ts" region="stop" title="chat.ts" />
 
 - **It has limits of its own.** What it uses does not count for the turn. Without a `maxDuration` it may take 10 minutes.
+- **One task can lead to the next** with nobody there: the model reads what came of the first one, and begins another. `maxSteps` puts an end to that, as it counts all calls of the model since the user wrote last. After that many, the model begins nothing more, and only tells what came of the tasks that were still at work.
 - **It goes on in this process only.** When the app stops, its tasks end. The agent then says nothing about them, and the page shows them as `'running'`.
 - **Without anybody to tell, the turn waits** as if there were no `background`: in a sub-agent, in [code](tool-sources.md#code-that-calls-tools), and in an agent you write yourself. That one can [begin the work itself](sub-agents.md#work-that-outlives-the-run).
 - **When you delete the chat** with [`app.deleteConversation`](../api-reference/stores.md#delete-a-conversation), its tasks end too.
