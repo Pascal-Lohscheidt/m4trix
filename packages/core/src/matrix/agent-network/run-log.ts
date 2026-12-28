@@ -170,18 +170,85 @@ export function createRunLog(ofRun: string, isTransient: (name: string) => boole
   };
 }
 
-/** A run whose events are recorded, the plane it is on, and what its run-end event says of it. */
-export type RecordedRun = {
-  readonly plane: EventPlane;
-  readonly run: TrackedRun;
-  readonly meta: EventMeta;
+/** What of a run is recorded. */
+export type RecordOptions = {
+  readonly children: boolean;
+  readonly accepts?: (event: Envelope, channels: readonly string[] | undefined) => boolean;
+  readonly fromStore: (event: StoredEvent) => Envelope | undefined;
 };
+
+/** A run whose events are recorded: the plane it is on, and what its run-end event says of it. */
+type RecordedRun = { readonly plane: EventPlane; readonly meta: EventMeta };
+
+export type Recording = {
+  readonly log: RunLog;
+  /** The run it is about now. */
+  readonly recorded: () => RecordedRun;
+  readonly stop: () => void;
+};
+
+/** What makes the log of a run: of what happens here, and of what the store has of it. */
+function createRecorder(first: RecordedRun, { children, accepts, fromStore }: RecordOptions) {
+  const log = createRunLog(first.meta.runId, (name) => isTransientEvent(first.plane, name));
+  let recorded = first;
+  /** The event since which it is about that run, unless it is so from the first one on. */
+  let since: string | undefined;
+  const add = (envelope: Envelope, channels: readonly string[] | undefined): void => {
+    const isItsEnd = envelope.meta.runId === recorded.meta.runId && isRunEndEnvelope(envelope);
+    if (isItsEnd || !accepts || accepts(envelope, channels)) log.add(envelope);
+  };
+  /** Adds what `elsewhere` has and the log has not. */
+  const addStored = async (elsewhere: RunElsewhere, seen: Set<string>): Promise<void> => {
+    for (const event of await elsewhere.read(seen, { children, since })) {
+      if (event.meta.eventId !== undefined) seen.add(event.meta.eventId);
+      const envelope = fromStore(event);
+      if (envelope) add(envelope, event.channels);
+    }
+  };
+  let stopWaiting = (): void => {};
+  return {
+    log,
+    add,
+    addStored,
+    recorded: () => recorded,
+    /** From now on it is about the run `next`, from the event `startId` on. */
+    goOnIn: (next: RecordedRun, startId: string): void => {
+      recorded = next;
+      since = startId;
+      log.goOnWith(next.meta.runId);
+    },
+    /** Goes on with what `elsewhere` has of the run, for as long as the app is there. */
+    goOnElsewhere: (elsewhere: RunElsewhere): void => {
+      const { plane } = recorded;
+      const meta = { ...recorded.meta, ...elsewhere.meta };
+      recorded = { plane, meta };
+      const stopped = Effect.runFork(Effect.map(runStreams(plane).finished, log.end));
+      stopWaiting = () => stopped.interruptUnsafe();
+      const seen = new Set(log.ids());
+      const looking = elsewhere.look(async (end) => {
+        await addStored(elsewhere, seen);
+        if (!end) return;
+        // The store may not have it.
+        log.add(runEndEnvelope(meta, end));
+        stopWaiting();
+      });
+      log.goOnWith(meta.runId, looking);
+    },
+    stop: (): void => {
+      stopWaiting();
+      log.end();
+    },
+  };
+}
 
 /**
  * Records `run`, which goes on on `plane`, from now on, up to its run-end event: of its own events and,
  * with `children`, those of the runs begun in it, the ones `accepts` lets in (all without it).
  * `meta` is what its run-end event says of it when the store did not keep that in time. Call `stop`
  * when nobody reads the log any more.
+ *
+ * With `before` the run began earlier: what that has of it comes first, and `queuedAs`, what was said
+ * last of its turn if it still waits.
  *
  * When another run takes the event that this one was to begin with (see `Steerer`), it goes on with
  * that one, from the event on. When this process loses the run, it goes on with what another one
@@ -191,35 +258,37 @@ export function recordRun(
   plane: EventPlane,
   run: TrackedRun,
   meta: EventMeta,
-  options: {
-    readonly children: boolean;
-    readonly accepts?: (event: Envelope, channels: readonly string[] | undefined) => boolean;
-    readonly fromStore: (event: StoredEvent) => Envelope | undefined;
+  {
+    before,
+    ...options
+  }: RecordOptions & {
+    readonly before?: { readonly stored: RunElsewhere; readonly queuedAs: Envelope | undefined };
   },
-): {
-  readonly log: RunLog;
-  /** The run it is about now. */
-  readonly recorded: () => RecordedRun;
-  readonly stop: () => void;
-} {
-  const { children, accepts, fromStore } = options;
-  const log = createRunLog(meta.runId, (name) => isTransientEvent(plane, name));
-  let recorded: RecordedRun = { plane, run, meta };
-  /** The event since which it is about that run, unless it is so from the first one on. */
-  let since: string | undefined;
+): Recording {
+  const recorder = createRecorder({ plane, meta }, options);
+  const { log, add, addStored, recorded, goOnIn, goOnElsewhere } = recorder;
+  /** What has happened meanwhile, until the log has what was before. */
+  let meanwhile: Array<() => void> | undefined = before && [];
+  const inTurn = (step: () => void): void => {
+    if (meanwhile) meanwhile.push(step);
+    else step();
+  };
+  const seen = new Set<string>();
   const stops = new Set<() => void>();
 
-  const add = (envelope: Envelope, channels: readonly string[] | undefined): void => {
-    const isItsEnd = envelope.meta.runId === recorded.meta.runId && isRunEndEnvelope(envelope);
-    if (isItsEnd || !accepts || accepts(envelope, channels)) log.add(envelope);
-  };
   /** Adds the events of a run, from the first one `isOn` is true for. */
-  const listenTo = ({ run }: RecordedRun, isOn: (envelope: Envelope) => boolean) => {
+  const listenTo = (run: TrackedRun, isOn: (envelope: Envelope) => boolean) => {
     const stopListening = run.listen(
       (envelope, channels) => {
-        if (isOn(envelope)) add(envelope, channels);
+        if (!isOn(envelope)) return;
+        // That it is over says nothing when it goes on as the one of another process.
+        const isItsEnd = envelope.meta.runId === meta.runId && isRunEndEnvelope(envelope);
+        if (isItsEnd && run.isDuplicate()) return;
+        inTurn(() => {
+          if (!seen.has(envelope.meta.eventId ?? '')) add(envelope, channels);
+        });
       },
-      { children },
+      { children: options.children },
     );
     stops.add(stopListening);
     return () => {
@@ -227,49 +296,43 @@ export function recordRun(
       stopListening();
     };
   };
-  /** Goes on with what `elsewhere` has of the run, for as long as the app is there. */
-  const goOnElsewhere = ({ plane, meta }: RecordedRun, elsewhere: RunElsewhere): void => {
-    const stopped = Effect.runFork(Effect.map(runStreams(plane).finished, log.end));
-    const stopWaiting = (): void => stopped.interruptUnsafe();
-    stops.add(stopWaiting);
-    const seen = new Set(log.ids());
-    log.goOnWith(
-      meta.runId,
-      elsewhere.look(async (end) => {
-        for (const event of await elsewhere.read(seen, { children, since })) {
-          if (event.meta.eventId !== undefined) seen.add(event.meta.eventId);
-          const envelope = fromStore(event);
-          if (envelope) add(envelope, event.channels);
-        }
-        if (!end) return;
-        // The store may not have it.
-        log.add(runEndEnvelope(meta, end));
-        stopWaiting();
-      }),
-    );
-  };
   /** Its run-end event is there by then, unless the store took too long to keep it. */
-  const awaitItsEnd = (ending: RecordedRun): void => {
+  const awaitItsEnd = (run: TrackedRun): void => {
+    const ending = recorded();
     const waiting = Effect.runFork(
-      Effect.map(ending.run.awaitConcluded, () => {
-        // It was no run then, when another one has its event.
-        if (recorded !== ending) return;
-        const elsewhere = ending.run.elsewhere();
-        if (elsewhere) goOnElsewhere(ending, elsewhere);
-        else log.add(runEndEnvelope(ending.meta, ending.run.outcome() as RunOutcome));
-      }),
+      Effect.map(run.awaitConcluded, () =>
+        inTurn(() => {
+          // It was no run then, when another one has its event.
+          if (recorded() !== ending) return;
+          const elsewhere = run.elsewhere();
+          if (elsewhere) goOnElsewhere(elsewhere);
+          else log.add(runEndEnvelope(ending.meta, run.outcome() as RunOutcome));
+        }),
+      ),
     );
     stops.add(() => waiting.interruptUnsafe());
   };
 
-  listenTo(recorded, () => true);
-  awaitItsEnd(recorded);
+  listenTo(run, () => true);
+  // Before anything that is stored: while it waits, nothing of it is.
+  if (before?.queuedAs) add(before.queuedAs, undefined);
+  const looking = before?.stored.look(async () => {
+    await addStored(before.stored, seen);
+    looking?.pause();
+    const steps = meanwhile;
+    meanwhile = undefined;
+    for (const step of steps ?? []) step();
+  });
+  if (looking) {
+    looking.resume();
+    stops.add(looking.pause);
+  }
+  awaitItsEnd(run);
   run.steerer?.onMove(({ plane, run: taker, meta: takerMeta, principalId, parent }) => {
-    const startId = run.steerer?.event.meta.eventId;
+    const startId = run.steerer?.event.meta.eventId as string;
     let isOn = false;
     const taking: RecordedRun = {
       plane,
-      run: taker,
       meta: {
         ...takerMeta,
         ...(principalId !== undefined && { principalId }),
@@ -278,27 +341,37 @@ export function recordRun(
     };
     const goOn = (): void => {
       isOn = true;
-      recorded = taking;
-      since = startId;
-      log.goOnWith(taking.meta.runId);
+      goOnIn(taking, startId);
     };
-    const leave = listenTo(taking, (envelope) => {
+    const leave = listenTo(taker, (envelope) => {
       if (envelope.meta.eventId === startId) goOn();
       return isOn;
     });
     return (isStored) => {
       if (!isStored) return leave();
       goOn();
-      awaitItsEnd(taking);
+      awaitItsEnd(taker);
     };
   });
   return {
     log,
-    recorded: () => recorded,
+    recorded,
     stop: () => {
       for (const stop of stops) stop();
       stops.clear();
-      log.end();
+      recorder.stop();
     },
   };
+}
+
+/** Records a run that is not in this process, from its first event on, while somebody reads that. */
+export function recordElsewhere(
+  plane: EventPlane,
+  elsewhere: RunElsewhere,
+  meta: EventMeta,
+  options: RecordOptions,
+): Recording {
+  const { goOnElsewhere, ...recording } = createRecorder({ plane, meta }, options);
+  goOnElsewhere(elsewhere);
+  return recording;
 }

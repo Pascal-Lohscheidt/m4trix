@@ -6,7 +6,12 @@ import type { Envelope, RunMeta } from './envelope.js';
 import { storeKeyOf } from './history.js';
 import { beatOf, createOwnership, type Ownership } from './ownership.js';
 import { type RunData, resultOf } from './run-data.js';
-import { ConversationBusyError, RunIdInUseError } from './run-errors.js';
+import {
+  ConversationBusyError,
+  DuplicateRunError,
+  type EarlierRun,
+  RunIdInUseError,
+} from './run-errors.js';
 import type { RunInTree } from './run-records.js';
 import type { Conversation, RunningRun, RunRegistry } from './run-registry.js';
 import { createRunElsewhere, type RunElsewhere } from './runs-elsewhere.js';
@@ -22,6 +27,7 @@ import {
   RunFencedError,
   type RunGuard,
   type RunLedger,
+  type RunRecord,
   type RunRef,
   type RunSlot,
 } from './stores/run-ledger.js';
@@ -45,6 +51,8 @@ export type PlaceRequest = {
   readonly isAlone: boolean;
   /** Its id was chosen by who starts it, so another run may have it. */
   readonly isIdGiven: boolean;
+  /** What the ledger is to know of its `idempotencyKey` (see `ledgerKeyOf`). */
+  readonly idempotencyKey?: string | undefined;
   /** The run it is begun in. */
   readonly parent: RunInTree | undefined;
   /**
@@ -101,8 +109,8 @@ export type RunPlace = {
   /**
    * Resolves with `true` once the run has its place, after waiting for it if need be; with `false`
    * when the run was over before. `ask` calls `open`, however often it takes to get an answer.
-   * Rejects with `ConversationBusyError` or `RunIdInUseError` when it gets none, and with what `ask`
-   * rejects with.
+   * Rejects with `ConversationBusyError`, `RunIdInUseError` or `DuplicateRunError` when it gets none,
+   * and with what `ask` rejects with.
    */
   readonly take: (ask: () => Promise<PlaceAnswer>) => Promise<boolean>;
   /** Asks the ledger once, which stores `start` when it opens the run. A transient one is left out. */
@@ -143,6 +151,11 @@ export type RunPlace = {
 export type RunPlaces = {
   /** A place for a run that is to begin. From here on it has its turn, before all that come later. */
   readonly claim: (request: PlaceRequest) => RunPlace;
+  /** The run that was begun with the key, wherever that was. */
+  readonly findStarted: (
+    idempotencyKey: string,
+    principalId: string | undefined,
+  ) => Promise<EarlierRun | undefined>;
   /** The events with which the runs would begin that wait in the conversation, in their order. */
   readonly waitingIn: (key: AgentNetworkStoreKey) => readonly Envelope[];
   /**
@@ -428,19 +441,53 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     }
   };
 
+  const earlierRunOf = ({ runId, key, data }: RunRecord): EarlierRun => ({
+    runId,
+    contextId: key.contextId,
+    startId: (data as RunData).start.eventId,
+  });
+
+  const findStarted: RunPlaces['findStarted'] = async (idempotencyKey, principalId) => {
+    const { namespace } = storeKeyOf({ contextId: '', principalId });
+    const found = await ledger.find({ namespace, group: group(), idempotencyKey });
+    return found && earlierRunOf(found);
+  };
+
+  /** Why the run gets no place: `other` has its key or its id. */
+  const refusalOf = (
+    { meta, idempotencyKey }: Place['request'],
+    other: RunRecord,
+  ): DuplicateRunError | RunIdInUseError => {
+    const isSameStart = idempotencyKey !== undefined && other.idempotencyKey === idempotencyKey;
+    return isSameStart
+      ? new DuplicateRunError(earlierRunOf(other))
+      : new RunIdInUseError(meta.runId);
+  };
+
+  /** For a run that does not ask for its place yet: throws when another one has its key or its id. */
+  const assertIsNew = async ({ key, request }: Place): Promise<void> => {
+    const { meta, idempotencyKey, isIdGiven } = request;
+    const other = await ledger.find({
+      namespace: key.namespace,
+      group: group(),
+      ...(idempotencyKey !== undefined && { idempotencyKey }),
+      ...(isIdGiven && { runId: meta.runId }),
+    });
+    if (other) throw refusalOf(request, other);
+  };
+
   /** Resolves with `true` once the run in line has its place, with `false` when it is over before. */
   const awaitTurn = async (entry: Entry, ask: () => Promise<PlaceAnswer>): Promise<boolean> => {
     const { place } = entry;
-    const { meta, policy, isOver, isIdGiven, ended, together = [], steerer } = place.request;
+    const { request } = place;
+    const { policy, isOver, isIdGiven, idempotencyKey, ended, together = [], steerer } = request;
     const isFirst = (): boolean => lineWith(entry)?.entries[0] === entry;
     const isInterrupting = policy === 'interrupt';
-    // Its id is looked at when it asks. When it waits or ends others before, that comes too late.
-    const isTooLate =
-      !isFirst() || (isInterrupting && othersIn(place).length > 0) || goingOnWith(place);
-    if (isIdGiven && isTooLate) {
-      const { runId } = meta;
-      const { namespace } = place.key;
-      if (await ledger.find({ namespace, group: group(), runId })) throw new RunIdInUseError(runId);
+    // Both are looked at when it asks. When it waits or ends others before, that comes too late.
+    if (isIdGiven || idempotencyKey !== undefined) {
+      const isTooLate =
+        !isFirst() || (isInterrupting && othersIn(place).length > 0) || goingOnWith(place);
+      if (isTooLate) await assertIsNew(place);
     }
     let isWatched = false;
     for (;;) {
@@ -460,7 +507,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       if ((mayGoIn || (isFirst() && !leader)) && !steerer?.isMoving()) {
         const { status, run } = await askFor(place, ask);
         if (status === 'opened') return true;
-        if (status === 'duplicate') throw new RunIdInUseError(meta.runId);
+        if (status === 'duplicate') throw refusalOf(request, run);
         if (isOver()) return false;
         inTheWay = run.runId;
       }
@@ -489,7 +536,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
   };
 
   const claim = ({ event, data, ...request }: PlaceRequest): RunPlace => {
-    const { meta, principalId, parent, together = [], ownership = ownershipOfNetwork } = request;
+    const { meta, principalId, parent, together = [], idempotencyKey } = request;
+    const { ownership = ownershipOfNetwork } = request;
     const { runId } = meta;
     const key = storeKeyOf({ contextId: meta.contextId, principalId });
     const slot = slotOf(request);
@@ -572,9 +620,9 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         try {
           if (!entry) {
             if (place.request.isOver()) return false;
-            const { status } = await askFor(place, ask);
+            const { status, run } = await askFor(place, ask);
             if (status === 'opened') return true;
-            if (status === 'duplicate') throw new RunIdInUseError(runId);
+            if (status === 'duplicate') throw refusalOf(request, run);
             // Somebody else begins runs in the conversation that was made for this one.
             entry = lineUp(place, start as Envelope);
           }
@@ -600,6 +648,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
               runId,
               ...(start && { start }),
               slot: isCovered(place) ? 'shared' : slot,
+              ...(idempotencyKey !== undefined && { idempotencyKey }),
               ...(parentRef && { parent: parentRef }),
               data,
             },
@@ -655,6 +704,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
 
   return {
     claim,
+    findStarted,
     waitingIn: (key) =>
       entriesIn(key)
         .filter(({ since }) => since !== undefined)

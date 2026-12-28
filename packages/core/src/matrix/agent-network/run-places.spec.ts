@@ -97,6 +97,7 @@ function createPlaces(wrap: (ledger: RunLedger) => Partial<RunLedger> = () => ({
       outcome: () =>
         isOver ? { status: 'cancelled', payload: { reason: 'requested' } } : undefined,
       elsewhere: () => undefined,
+      isDuplicate: () => false,
       accepted: Effect.void,
       neverBegan: () => false,
       steerer: undefined,

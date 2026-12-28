@@ -72,6 +72,8 @@ import { type AskTimeoutError, awaitReplyWithin } from './replies.js';
 import { runDataOf } from './run-data.js';
 import {
   ConversationBusyError,
+  DuplicateRunError,
+  type EarlierRun,
   NetworkStoppedError,
   RunIdInUseError,
   SlowReaderError,
@@ -114,6 +116,7 @@ import {
   type RunStart,
   stopWaiting,
 } from './run-records.js';
+import type { Conversation } from './run-registry.js';
 import { createRunStarter, type RunStarter } from './run-starter.js';
 import { createRunStreams } from './run-streams.js';
 import { superviseRun } from './run-supervisor.js';
@@ -328,7 +331,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     let beginRun: BeginRun | undefined;
 
     /** Puts a run into the network's registry once its owner and conversation are known. */
-    const register = (runId: string, run: RunRecord): void => {
+    const register = (runId: string, run: RunRecord, idempotencyKey?: string): void => {
       const { owner, contextId } = run;
       if (run.unregister || run.outcome || shutDown || !owner || contextId === undefined) return;
       const meta = { runId, contextId };
@@ -342,6 +345,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         parent: run.parent?.meta,
         ...(origin && { detachedFrom: { runId: origin.runId, contextId: origin.contextId } }),
         place: run.place,
+        idempotencyKey,
       });
     };
 
@@ -991,7 +995,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       event: string,
       error: unknown,
     ): Effect.Effect<unknown> => {
-      const isRefusal = error instanceof ConversationBusyError || error instanceof RunIdInUseError;
+      const isRefusal =
+        error instanceof ConversationBusyError ||
+        error instanceof RunIdInUseError ||
+        error instanceof DuplicateRunError;
       if (isRefusal && !run.outcome && !Deferred.isDoneUnsafe(start.accepted)) {
         return Effect.sync(() => {
           run.steerer?.close();
@@ -1001,6 +1008,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       if (error instanceof NetworkStoppedError) {
         return endRun({ runId, contextId }, cancelled('shutdown'));
       }
+      if (error instanceof DuplicateRunError) return becomeEarlier(runId, run, error.earlier);
       const cause =
         error instanceof NetworkStoreError ? error : new NetworkStoreError(event, error);
       const failed = Effect.suspend(() => endRun({ runId, contextId }, storeErrorOutcome(cause)));
@@ -1010,6 +1018,28 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         ? Effect.andThen(leaveRun(parent.meta, parent.run), failed)
         : failed;
     };
+
+    /**
+     * The run waited, which was told, and is the one of another process now. Who reads the conversation
+     * is told that it is over, but not when both have the same id: that one goes on.
+     */
+    const becomeEarlier = (
+      runId: string,
+      run: RunRecord,
+      earlier: EarlierRun,
+    ): Effect.Effect<unknown> =>
+      Effect.suspend(() => {
+        if (run.outcome) return Effect.void;
+        const meta = { runId, contextId: earlier.contextId };
+        run.earlier = earlier;
+        if (earlier.runId === runId) {
+          run.neverBegan = true;
+          run.isCut = true;
+          run.isLost = true;
+          run.place?.lose();
+        }
+        return endRun(meta, cancelled('requested'));
+      });
 
     /**
      * Forgets a run in which nothing has happened, as there is none: it was refused, which only who
@@ -1474,20 +1504,22 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       return Effect.suspend(() => endAndWait(meta, runs.record(meta.runId), outcome));
     }
 
-    const elsewhereOf = ({ runId, contextId }: RunMeta, { owner }: RunRecord): RunElsewhere =>
+    const elsewhereOf = (run: RunMeta & Conversation): RunElsewhere =>
       network
         .getRunPlaces(store)
-        .elsewhere(
-          { runId, contextId, ...metaOfPrincipal(owner?.principalId) },
-          { ownership: options.ownership, isStopped: () => shutDown },
-        );
+        .elsewhere(run, { ownership: options.ownership, isStopped: () => shutDown });
 
     const trackRun = (meta: RunMeta, run: RunRecord): TrackedRun => {
       const awaitConcluded = Deferred.await(run.concluded);
       const { place } = run;
       return {
         outcome: () => run.outcome,
-        elsewhere: () => (run.isLost ? elsewhereOf(meta, run) : undefined),
+        elsewhere: () => {
+          if (!run.isLost && !run.earlier) return undefined;
+          const { runId, contextId } = run.earlier ?? meta;
+          return elsewhereOf({ runId, contextId, ...metaOfPrincipal(run.owner?.principalId) });
+        },
+        isDuplicate: () => run.earlier !== undefined,
         accepted: run.start ? Deferred.await(run.start.accepted) : Effect.void,
         steerer: run.steerer,
         askers: run.askers,
@@ -1538,7 +1570,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         const outcome = yield* Deferred.await(run.ended);
         if (!run.isLost) return outcome;
         const meta = { runId, contextId: run.contextId as string };
-        return yield* Effect.promise(() => elsewhereOf(meta, run).outcome());
+        const elsewhere = elsewhereOf({ ...meta, ...metaOfPrincipal(run.owner?.principalId) });
+        return yield* Effect.promise(elsewhere.outcome);
       });
 
     /** How the run ended, as far as it did that here. */
@@ -1766,6 +1799,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           policy: claim.policy,
           isAlone: claim.isAlone,
           isIdGiven: claim.isIdGiven,
+          idempotencyKey: claim.idempotencyKey,
           parent: run.parent,
           together: claim.together?.flatMap((other) => runs.find(other)?.place ?? []),
           isOver: () => run.outcome !== undefined,
@@ -1774,7 +1808,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           steerer: run.steerer,
           onLost: () => Effect.runFork(leaveRun(meta, run)),
         });
-        register(meta.runId, run);
+        register(meta.runId, run, claim.idempotencyKey);
         return trackRun(meta, run);
       },
       publishOutside: publish,
@@ -1803,6 +1837,15 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         }
       },
       reportSkip: createSkipReporter(logger, metric),
+      elsewhere: elsewhereOf,
+      findStarted: (...start) => network.getRunPlaces(store).findStarted(...start),
+      forgetUnbegun: (runId) => {
+        const run = runs.find(runId);
+        if (!run?.neverBegan) return false;
+        unregister(run);
+        runs.forget(runId);
+        return true;
+      },
       waitingIn: (key) => network.getRunPlaces(store).waitingIn(key),
       whereTo: (runId) => network.getRunRegistry().whereTo(runId),
       runInfo: (runId) => {
@@ -1814,6 +1857,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             startId: run.start?.id,
             queuedAs: run.queuedAs,
             outcome: outcomeHere(run),
+            earlier: run.earlier,
           }
         );
       },

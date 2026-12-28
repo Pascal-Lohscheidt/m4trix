@@ -1143,6 +1143,8 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       await store.deleteContext(key);
 
       expect(await runs.get(key, runId)).toEqual(undefined);
+      const byKey = { namespace: key.namespace, group: run.group, idempotencyKey: 'order-1' };
+      expect(await runs.find({ ...byKey, runId })).toEqual(undefined);
       expect(await runs.owned(owner)).toEqual([]);
       const writes: Array<Promise<unknown>> = [
         store.append(key, makeEvent(key, runId, 'b'), run),

@@ -1,3 +1,4 @@
+import { Effect } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 import {
   Answer,
@@ -65,8 +66,9 @@ describe('a run that another process has taken over', () => {
   });
 
   it('goes on for who has its handle, with what the other process makes of it', async () => {
-    const { shared, worker, run, events, theirs } = await lostRun();
+    const { shared, worker, process, run, events, theirs } = await lostRun();
     const outcome = run.outcome();
+    const onPlane = Effect.runPromise(process.app.plane.awaitRunEnd(run.runId));
     worker.goOn();
     await vi.waitFor(() => expect(worker.state.isAborted).toBe(true));
     let isOver = false;
@@ -85,6 +87,7 @@ describe('a run that another process has taken over', () => {
       status: 'completed',
       payload: { reason: 'agent', agentId: 'worker' },
     });
+    expect(await soon(onPlane)).toEqual(await soon(outcome));
     await soon(events.done);
     expect(events.names().slice(4)).toEqual(['answer', 'm4trix:run.completed']);
     // As agents get it, not as it is stored.

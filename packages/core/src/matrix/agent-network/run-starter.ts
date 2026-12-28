@@ -25,12 +25,18 @@ import {
 import { type AwaitedEvents, type AwaitedResult, awaitedNames, awaitedResult } from './replies.js';
 import type { UnboundEvent } from './run-control.js';
 import {
-  type ConversationBusyError,
+  ConversationBusyError,
   NoListenerError,
   RunEndedError,
   RunIdInUseError,
 } from './run-errors.js';
-import { createHandleReader, createRunHandle, findStoredAnswer, outcomeOf } from './run-handle.js';
+import {
+  createHandleReader,
+  createRunHandle,
+  findStoredAnswer,
+  handledRun,
+  outcomeOf,
+} from './run-handle.js';
 import {
   isReservedEventName,
   outcomeError,
@@ -44,6 +50,7 @@ import {
 import { recordRun } from './run-log.js';
 import type { RunHandle, RunTimeouts, StartRunOptions } from './run-options.js';
 import type { RunRefusal } from './run-records.js';
+import { ledgerKeyOf } from './start-once.js';
 import type { Steerer } from './steering.js';
 import { type BusyPolicy, pickWhenBusy, policyFor } from './when-busy.js';
 
@@ -99,6 +106,8 @@ export type CheckedRun = {
   readonly isAlone: boolean;
   readonly isIdGiven: boolean;
   readonly together?: readonly string[] | undefined;
+  /** What the ledger is to know of its `idempotencyKey` (see `ledgerKeyOf`). */
+  readonly idempotencyKey?: string | undefined;
   /** What cancels it, and with which reason. */
   readonly stops: ReadonlyArray<readonly [AbortSignal, 'client-abort' | 'parent-ended']>;
   readonly tracer: NetworkTracer;
@@ -128,7 +137,9 @@ export type ClaimedRun = {
   readonly delivered: Effect.Effect<boolean, unknown>;
   /** The event it was to run `until`, once that came. */
   readonly answer: () => Envelope | undefined;
-  /** The same of a run that has `ended` in another process, where nobody here could hear it. */
+  /** Resolves with how it ends, wherever that is. */
+  readonly outcome: () => Promise<RunOutcome>;
+  /** Its answer when it has `ended` in another process, where nobody here could hear it. */
   readonly storedAnswer: (ended: RunOutcome) => Promise<Envelope | undefined>;
   /**
    * Records its events from now on. Succeeds with its handle once it is sure that there is such a
@@ -184,16 +195,24 @@ export const principalMeta = (principal: Principal | undefined): { principalId?:
  * that. It does not end that run, and neither does `signal`: that only ends the waiting.
  */
 export async function answerOf<TUntil extends AwaitedEvents>(
-  { meta, run, answer, storedAnswer }: ClaimedRun,
+  {
+    meta,
+    run,
+    outcome,
+    answer,
+    storedAnswer,
+  }: Pick<ClaimedRun, 'meta' | 'outcome' | 'answer' | 'storedAnswer'> & {
+    readonly run?: TrackedRun | undefined;
+  },
   until: TUntil,
   caller: string,
   signal?: AbortSignal,
 ): Promise<AwaitedResult<TUntil>> {
   const names = awaitedNames(until, caller);
-  const taken = run.steerer && awaitAnswerOfTaker(run.steerer, until, names, signal);
-  await Effect.runPromise(run.accepted);
+  const taken = run?.steerer && awaitAnswerOfTaker(run.steerer, until, names, signal);
+  if (run) await Effect.runPromise(run.accepted);
   const itsOwn = async () => {
-    const ended = await outcomeOf(run);
+    const ended = await outcome();
     return { runId: meta.runId, ended, answered: answer() ?? (await storedAnswer(ended)) };
   };
   const { runId, answered, ended } = (await taken) ?? (await itsOwn());
@@ -243,14 +262,15 @@ async function awaitAnswerOfTaker(
       ),
       signal && { signal },
     );
-    answered ??= ended && (await findStoredAnswer({ run, plane, ended, until, startId }));
+    const elsewhere = ended && run.elsewhere();
+    answered ??= elsewhere && (await findStoredAnswer(elsewhere, { plane, ended, until, startId }));
+    return { runId: meta.runId, ended: ended ?? (run.outcome() as RunOutcome), answered };
   } catch (error) {
     signal?.throwIfAborted();
     throw error;
   } finally {
     stop();
   }
-  return { runId: meta.runId, ended: run.outcome() as RunOutcome, answered };
 }
 
 /** True when an agent listens to `event` on the channel `main`: only then it can start a run. */
@@ -286,7 +306,6 @@ export const createRunStarter = (own: {
     const main = network.getMainChannel();
     const scope = yield* Effect.scope;
     const context = yield* Effect.context<never>();
-    const runPromise = Effect.runPromiseWith(context);
     const runFork = Effect.runForkWith(context);
     const running = yield* FiberSet.make<void, never>();
     const readStored = createHandleReader(plane);
@@ -387,6 +406,14 @@ export const createRunStarter = (own: {
         isAlone: made.contextId,
         isIdGiven: !made.runId,
         together: request.together,
+        // That of the run it is begun in covers it.
+        ...(options.idempotencyKey !== undefined &&
+          !begunBy && {
+            idempotencyKey: ledgerKeyOf(
+              options.idempotencyKey,
+              made.contextId ? undefined : meta.contextId,
+            ),
+          }),
         stops: [
           ...(signal ? [[signal, 'client-abort'] as const] : []),
           ...(begunBy?.within ? [[begunBy.within, 'parent-ended'] as const] : []),
@@ -434,6 +461,7 @@ export const createRunStarter = (own: {
         isAlone: checked.isAlone,
         isIdGiven: checked.isIdGiven,
         together: checked.together,
+        idempotencyKey: checked.idempotencyKey,
         trace: traceStart,
         limits,
         timeouts: checked.timeouts,
@@ -447,8 +475,10 @@ export const createRunStarter = (own: {
           if (!isStart && names.has(envelope.name) && !isLastWord(envelope)) answer ??= envelope;
         });
       }
-      const storedAnswer: ClaimedRun['storedAnswer'] = async (ended) =>
-        until && findStoredAnswer({ run, plane, ended, until, startId });
+      const storedAnswer: ClaimedRun['storedAnswer'] = async (ended) => {
+        const elsewhere = run.elsewhere();
+        return elsewhere && until && findStoredAnswer(elsewhere, { plane, ended, until, startId });
+      };
 
       const listening = stops.map(([signal, reason]) => {
         const stop = (): void => {
@@ -512,14 +542,17 @@ export const createRunStarter = (own: {
       }).pipe(Effect.ensuring(Deferred.succeed(carriedOut, undefined)));
 
       const follow = (): Effect.Effect<RunHandle, RunRefusal> => {
-        const { log, recorded } = recordRun(
+        const { log } = recordRun(
           plane,
           run,
           { ...meta, ...principalMeta(principal), ...(parent && { parentRunId: parent.runId }) },
           { children: true, fromStore: readStored },
         );
-        return Effect.map(Effect.andThen(run.accepted, run.steerer?.taken ?? Effect.void), () =>
-          createRunHandle({ ...recorded(), log, startedAs: runId, runPromise }),
+        const { taken } = run.steerer ?? { taken: Effect.undefined };
+        return Effect.map(Effect.andThen(run.accepted, taken), (taker) =>
+          createRunHandle(handledRun(taker?.run ?? run, taker?.meta ?? meta), {
+            ...{ contextId: meta.contextId, log, startedAs: runId },
+          }),
         );
       };
 
@@ -531,6 +564,7 @@ export const createRunStarter = (own: {
         carryOut,
         carriedOut: Deferred.await(carriedOut),
         delivered: Deferred.await(delivered),
+        outcome: () => outcomeOf(run),
         answer: () => answer,
         storedAnswer,
         follow,
@@ -547,7 +581,7 @@ export const createRunStarter = (own: {
       { name, meta }: Envelope,
       refusal: RunRefusal,
     ): Effect.Effect<boolean, ConversationBusyError> => {
-      if (!(refusal instanceof RunIdInUseError)) return Effect.fail(refusal);
+      if (refusal instanceof ConversationBusyError) return Effect.fail(refusal);
       internalsOf(plane).logger.warn(`[m4trix] refused ${name}: ${refusal.message}`, {
         event: name,
         runId: meta.runId,

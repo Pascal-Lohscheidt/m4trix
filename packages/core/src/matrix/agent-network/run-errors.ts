@@ -1,3 +1,4 @@
+import type { RunMeta } from './envelope.js';
 import type { FailedOutcome, RunCompletedPayload, RunOutcome } from './run-lifecycle.js';
 
 /** The network was stopped (`app.stop()`): it starts no new runs. */
@@ -17,7 +18,7 @@ export class NetworkStoppedError extends Error {
   }
 }
 
-/** A run was to start with the `runId` of one that goes on, or that just ended, whoever's it is. */
+/** A run was to start with the `runId` of another one: every run has one of its own, also later. */
 export class RunIdInUseError extends Error {
   readonly _tag = 'RunIdInUseError' as const;
   /** What `FetchEndpoint` and `ExpressEndpoint` answer a request with that would start the run. */
@@ -31,6 +32,19 @@ export class RunIdInUseError extends Error {
   /** The response body: `{ error: 'run_id_in_use' }`. */
   toJSON(): { readonly error: 'run_id_in_use' } {
     return { error: 'run_id_in_use' };
+  }
+}
+
+/** @internal A run that a start with the same key began before. `startId`: the event it began with. */
+export type EarlierRun = RunMeta & { readonly startId: string };
+
+/** @internal The run was not begun, as there is one with its `idempotencyKey`. No caller sees this. */
+export class DuplicateRunError extends Error {
+  readonly _tag = 'DuplicateRunError' as const;
+
+  constructor(readonly earlier: EarlierRun) {
+    super(`The run ${JSON.stringify(earlier.runId)} was started with the same idempotencyKey`);
+    this.name = 'DuplicateRunError';
   }
 }
 

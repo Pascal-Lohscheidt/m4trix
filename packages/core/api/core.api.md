@@ -770,7 +770,7 @@ export const ChildRunEnded: AgentNetworkEventDef<"m4trix:child.ended", S.Struct<
 }>>;
 
 // @public
-export type ChildRunOptions = Omit<StartRunOptions, 'principal'> & {
+export type ChildRunOptions = Omit<StartRunOptions, 'principal' | 'idempotencyKey'> & {
     detached?: boolean;
 };
 
@@ -2495,6 +2495,7 @@ export type RunGuard = {
 export type RunHandle = {
     readonly runId: string;
     readonly contextId: string;
+    readonly duplicate: boolean;
     outcome(): Promise<RunOutcome>;
     cancel(): Promise<boolean>;
     events(options?: RunEventsOptions): AsyncIterable<Envelope>;
@@ -2534,6 +2535,12 @@ export interface RunLedger {
     }): Promise<readonly RunRecord[]>;
     close(run: RunRef, end?: CloseRun): Promise<readonly RunMessage[]>;
     readonly durable: boolean;
+    find(names: {
+        readonly namespace: string;
+        readonly group: string;
+        readonly idempotencyKey?: string;
+        readonly runId?: string;
+    }): Promise<RunRecord | undefined>;
     get(key: AgentNetworkStoreKey, runId: string): Promise<RunRecord | undefined>;
     heartbeat(beat: {
         readonly owner: string;
@@ -2967,6 +2974,7 @@ export type StartRunOptions = {
     contextId?: string;
     whenBusy?: WhenBusy;
     runId?: string;
+    idempotencyKey?: string;
     principal?: Principal;
     signal?: AbortSignal;
 } & RunTimeouts & RunLimitOptions;

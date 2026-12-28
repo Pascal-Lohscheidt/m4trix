@@ -19,6 +19,8 @@ export type RunningRun = {
   readonly detachedFrom?: RunMeta;
   /** Its place in the conversation; `undefined` on a plane whose agents nobody started. */
   readonly place?: RunPlace | undefined;
+  /** What the ledger knows of its `idempotencyKey` (see `ledgerKeyOf`). */
+  readonly idempotencyKey?: string | undefined;
 };
 
 /** A conversation of a principal; without one, of anonymous runs. */
@@ -38,6 +40,14 @@ export type RunRegistry = {
    * run-end event is not stored yet).
    */
   readonly find: (runId: string, principalId: string | undefined) => RunningRun | undefined;
+  /**
+   * The run of `principalId` that was started with the `idempotencyKey`. None that was cancelled
+   * before it began: it is as if it had not been started.
+   */
+  readonly startedWith: (
+    idempotencyKey: string,
+    principalId: string | undefined,
+  ) => RunningRun | undefined;
   /** The runs on `plane`, those just ending included. */
   readonly on: (plane: EventPlane) => readonly RunningRun[];
   /**
@@ -104,6 +114,13 @@ export function createRunRegistry(): RunRegistry {
       const running = runs.get(runId);
       return running?.principalId === principalId ? running : undefined;
     },
+    startedWith: (idempotencyKey, principalId) =>
+      [...runs.values()].find(
+        (running) =>
+          running.idempotencyKey === idempotencyKey &&
+          running.principalId === principalId &&
+          !(running.run.outcome() && running.place?.hasBegun() === false),
+      ),
     on: (plane) => [...runs.values()].filter((run) => run.plane === plane),
     begunIn: ({ contextId, principalId, runId }) =>
       [...runs.values()].filter(({ parent, detachedFrom, ...running }) => {

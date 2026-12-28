@@ -43,6 +43,7 @@ import { pickRunLimits, type RunLimitOptions } from './run-lifecycle.js';
 import { foldReadReporter } from './run-metrics.js';
 import type { RunHandle, RunTimeouts, RunUntilOptions, StartRunOptions } from './run-options.js';
 import { answerOf, type ClaimedRun, pickTimeouts, principalMeta } from './run-starter.js';
+import { startOnce } from './start-once.js';
 
 type LayerDef = DependencyLayerDef<string, unknown, S.Constraint>;
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
@@ -246,19 +247,17 @@ export function startNetwork<TDeps extends LayerDef>(
     const runPromise = Effect.runPromiseWith(context);
     const runFork = Effect.runForkWith(context);
 
-    /** Starts a run with what `use` makes of it before anything happened in it. */
+    /** Starts a run with what `use` makes of it before anything happened in it (see `startOnce`). */
     const startRun = <A>(
       caller: string,
       event: UnboundEvent,
       runOptions: StartRunOptions | undefined,
       use: (claimed: ClaimedRun) => A,
-    ): A => {
+    ) => {
       // First of all: a stopped app checks nothing any more.
       assertOpen(plane);
-      const claimed = starter.claim(starter.check({ caller, event, options: runOptions }));
-      const used = use(claimed);
-      starter.fork(claimed.carryOut);
-      return used;
+      const checked = starter.check({ caller, event, options: runOptions });
+      return startOnce({ network: anyNetwork, plane, starter }, checked, use);
     };
 
     /** Resolved once the time to drain is up. */
@@ -325,15 +324,18 @@ export function startNetwork<TDeps extends LayerDef>(
 
     const app: RunningNetwork<TDeps> = {
       start: async (event, startOptions) => {
-        const handle = startRun('app.start', event, startOptions, (claimed) => claimed.follow());
-        // Stored, waiting, or over before (its store failed, it was cancelled at once).
-        return runPromise(handle);
+        const run = await startRun('app.start', event, startOptions, (claimed) => claimed.follow());
+        return runPromise('started' in run ? run.started : run.first.follow());
       },
       run: async (event, runOptions) => {
         const { until, signal } = runOptions;
-        return startRun('app.run', event, runOptions, (claimed) =>
-          answerOf(claimed, until, 'app.run', signal),
-        );
+        const run = await startRun('app.run', event, runOptions, (claimed) => {
+          const answer = answerOf(claimed, until, 'app.run', signal);
+          // When it is refused, the start says so.
+          answer.catch(() => {});
+          return answer;
+        });
+        return 'started' in run ? run.started : answerOf(run.first, until, 'app.run', signal);
       },
       reply: (to, event, replyOptions) => replyToRun(anyNetwork, to, event, replyOptions),
       cancel: (runId, cancelOptions) => cancelRunningRun(anyNetwork, runId, cancelOptions),

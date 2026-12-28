@@ -65,6 +65,18 @@ export type StartRunOptions = {
    * it has 1 to 255 characters.
    */
   runId?: string;
+  /**
+   * Names this start, so that it may come twice: a request that is sent again, a webhook. The second
+   * start with the same key starts nothing. It gets the first run, whether that waits, goes on or is
+   * over, waits for nothing itself, and says so with `duplicate: true`. `events()` begins with the
+   * first event of the run then, but transient ones that are past are gone. The event of the second
+   * start is checked, but not used, and of its options only `signal` and `until` are.
+   *
+   * Use a new key for everything that is to happen (1 to 255 characters). It counts for one principal
+   * and for the `contextId` that you give; without one, for the starts that name none. It is free
+   * again when the conversation is deleted, or when the first start came to nothing.
+   */
+  idempotencyKey?: string;
   /** Who the run acts for (`ctx.principal`): its events and history are only theirs. */
   principal?: Principal;
   /** Aborting it cancels the run (`m4trix:run.cancelled`, reason `client-abort`). */
@@ -100,6 +112,12 @@ export type RunHandle = {
   readonly runId: string;
   readonly contextId: string;
   /**
+   * True when a start before this one had the same `idempotencyKey`: this is the run of that one. A
+   * run that waits for its turn may still turn into the one that another process began with the key
+   * at the same time. Then this changes, and `runId`.
+   */
+  readonly duplicate: boolean;
+  /**
    * Resolves with how the run ended, once it has. Never rejects: a failed run is an outcome. When
    * nobody asks for it, or reads the `events()` up to the last one, the `logger` gets a failure:
    * ask right after `app.start()`, or in an agent before its logic is done.
@@ -124,7 +142,7 @@ export type RunHandle = {
 
 /**
  * Options of `ctx.start()`: those of `app.start()`, but for the principal, which is that of the run
- * it is called in.
+ * it is called in, and the `idempotencyKey`.
  *
  * What holds for that run holds for this one, unless you give it its own: every limit, and
  * `maxDuration`. Only `idleTimeout` is the app's when left out, and only for a run that waits for an
@@ -134,7 +152,7 @@ export type RunHandle = {
  * A `detached` run is one of the app: it has the limits and timeouts of that, unless you give it its
  * own.
  */
-export type ChildRunOptions = Omit<StartRunOptions, 'principal'> & {
+export type ChildRunOptions = Omit<StartRunOptions, 'principal' | 'idempotencyKey'> & {
   /** Has the run go on when the one is over that it is started in (see `StartFn`). */
   detached?: boolean;
 };

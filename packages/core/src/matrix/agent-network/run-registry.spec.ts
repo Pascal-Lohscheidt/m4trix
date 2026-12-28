@@ -16,6 +16,7 @@ function runOn(plane = newPlane(), runId = 'r', principalId?: string): RunningRu
   const run: TrackedRun = {
     outcome: () => undefined,
     elsewhere: () => undefined,
+    isDuplicate: () => false,
     accepted: Effect.never,
     neverBegan: () => false,
     steerer: undefined,

@@ -18,7 +18,7 @@ import type { EventPlane } from './event-plane.js';
 import type { EventTransport } from './event-transport.js';
 import type { EventHistory, HistoryScope } from './history.js';
 import type { AwaitedEvents } from './replies.js';
-import { type ConversationBusyError, NetworkStoppedError } from './run-errors.js';
+import { type ConversationBusyError, type EarlierRun, NetworkStoppedError } from './run-errors.js';
 import type {
   RunCancelledPayload,
   RunLifecycleEnvelope,
@@ -29,7 +29,7 @@ import type {
 } from './run-lifecycle.js';
 import type { RunTimeouts } from './run-options.js';
 import type { RunRecord, RunRefusal } from './run-records.js';
-import type { RunRegistry } from './run-registry.js';
+import type { Conversation, RunRegistry } from './run-registry.js';
 import type { RunStreams } from './run-streams.js';
 import type { RunElsewhere } from './runs-elsewhere.js';
 import type { PlaneSteering, Steerer } from './steering.js';
@@ -132,6 +132,18 @@ export type PlaneInternals = {
   readonly isKept: (envelope: Envelope) => boolean;
   /** See `inspectRun`. */
   readonly runInfo: (runId: string) => RunInfo | undefined;
+  /** A run that is not in this process, as the store has it. */
+  readonly elsewhere: (run: RunMeta & Conversation) => RunElsewhere;
+  /** See `RunPlaces`. */
+  readonly findStarted: (
+    idempotencyKey: string,
+    principalId: string | undefined,
+  ) => Promise<EarlierRun | undefined>;
+  /**
+   * Frees the id of a run that was over before it began, and has nothing left to say. `false`: the
+   * plane knows no such run.
+   */
+  readonly forgetUnbegun: (runId: string) => boolean;
   /** See `waitingIn`. */
   readonly waitingIn: (key: AgentNetworkStoreKey) => readonly Envelope[];
   /** See `RunRegistry`. */
@@ -188,6 +200,8 @@ export type RunClaim = {
   readonly isIdGiven: boolean;
   /** The runs of the plane that have their turn in the conversation together with it. */
   readonly together?: readonly string[] | undefined;
+  /** See `RunningRun`. */
+  readonly idempotencyKey?: string | undefined;
   /** Tells its tracer that it begins, the first time only: not before it has its place. */
   readonly trace: Effect.Effect<void>;
 };
@@ -232,6 +246,8 @@ export type RunInfo = {
   /** What was said last of where the run stands in line, while it waits for its place. */
   readonly queuedAs: RunQueuedEnvelope | undefined;
   readonly outcome: RunOutcome | undefined;
+  /** The run it turned out to be (see `TrackedRun.isDuplicate`). */
+  readonly earlier: EarlierRun | undefined;
 };
 
 /**
@@ -242,10 +258,12 @@ export type TrackedRun = {
   /** `undefined` while the run is going on. Of one that this process has lost it says nothing. */
   readonly outcome: () => RunOutcome | undefined;
   /**
-   * The run as the store has it, once this process has lost it: it is over here, with nothing said of
-   * its end, and goes on in another one.
+   * The run as the store has it, once this process has lost it, or it is one of another process
+   * (`isDuplicate`): it is over here, with nothing said of its end, and goes on there.
    */
   readonly elsewhere: () => RunElsewhere | undefined;
+  /** True once it turned out, while it waited, that another process has begun one with its key. */
+  readonly isDuplicate: () => boolean;
   /**
    * Succeeds once the event the run begins with is stored, or it waits for its place in the
    * conversation, or it is over. Fails when it is refused: it is no run then.

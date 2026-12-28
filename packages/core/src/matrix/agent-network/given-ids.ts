@@ -11,7 +11,12 @@ const NOT_TEXT = 'must be well-formed Unicode without NUL characters';
 export const isText = (id: string): boolean => !NO_TEXT.test(id);
 
 /** The ids that a run is given by who starts it. It gets new ones for those that are left out. */
-export type GivenIds = { readonly runId?: string; readonly contextId?: string };
+export type GivenIds = {
+  readonly runId?: string;
+  readonly contextId?: string;
+  /** Names the start, not the run. */
+  readonly idempotencyKey?: string;
+};
 
 /**
  * Why `id` is none, unless it is one. That of the conversation of a child run was made here: it may
@@ -28,7 +33,7 @@ function problemOf(id: unknown): string | undefined {
 export const idProblems = (
   ids: GivenIds,
 ): ReadonlyArray<{ readonly name: keyof GivenIds; readonly message: string }> =>
-  (['runId', 'contextId'] as const).flatMap((name) => {
+  (['runId', 'contextId', 'idempotencyKey'] as const).flatMap((name) => {
     const message = ids[name] === undefined ? undefined : problemOf(ids[name]);
     return message === undefined ? [] : [{ name, message }];
   });

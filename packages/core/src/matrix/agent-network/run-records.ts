@@ -9,7 +9,12 @@ import type { RunMeta } from './envelope.js';
 import type { LastWords } from './last-words.js';
 import type { Mailbox } from './mailboxes.js';
 import type { RunListener } from './plane-internals.js';
-import type { ConversationBusyError, RunIdInUseError } from './run-errors.js';
+import type {
+  ConversationBusyError,
+  DuplicateRunError,
+  EarlierRun,
+  RunIdInUseError,
+} from './run-errors.js';
 import type { ResolvedRunLimits, RunOutcome, RunQueuedEnvelope } from './run-lifecycle.js';
 import type { RunPlace } from './run-places.js';
 import type { Steerer } from './steering.js';
@@ -133,6 +138,8 @@ export type RunRecord = {
    * started it. Only its handle and its streams say how it ended.
    */
   neverBegan: boolean;
+  /** While it waited, another process began one with its key: it is that one from then on. */
+  earlier: EarlierRun | undefined;
   /** The events that complete the run, on top of the network's `endsOn` (see `RunClaim`). */
   until: ReadonlySet<string> | undefined;
   /** The events that have steered the run and whose answer somebody waits for. */
@@ -155,7 +162,7 @@ export type RunRecord = {
 export type RunInTree = { readonly meta: RunMeta; readonly run: RunRecord };
 
 /** Why a run did not become one. */
-export type RunRefusal = ConversationBusyError | RunIdInUseError;
+export type RunRefusal = ConversationBusyError | RunIdInUseError | DuplicateRunError;
 
 /** The event a run begins with. Whatever else is published in it waits until that is stored. */
 export type RunStart = {
@@ -188,7 +195,7 @@ export type RunRecords = {
   readonly active: () => Iterable<RunRecord>;
   /** Moves an ended run to the remembered ones. */
   readonly remember: (runId: string, run: RunRecord) => void;
-  /** Drops a run that was refused, as if the plane had never seen it. */
+  /** Drops a run that never began, as if the plane had never seen it. */
   readonly forget: (runId: string) => void;
   readonly activeCount: () => number;
   readonly rememberedCount: () => number;
@@ -241,6 +248,7 @@ export function createRunRecords(limits: ResolvedRunLimits): RunRecords {
     },
     forget: (runId) => {
       runs.delete(runId);
+      endedRuns.delete(runId);
     },
     activeCount: () => runs.size,
     rememberedCount: () => endedRuns.size,
@@ -286,6 +294,7 @@ const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
   waitedUntil: undefined,
   queuedAs: undefined,
   neverBegan: false,
+  earlier: undefined,
   until: undefined,
   awaiting: new Set(),
   asks: new Map(),

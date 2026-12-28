@@ -16,6 +16,7 @@ export type Looking = { readonly resume: () => void; readonly pause: () => void 
  * wants to know something has to look, again and again.
  */
 export type RunElsewhere = {
+  readonly meta: RunMeta;
   /** Resolves with how the run ended, once it has. */
   readonly outcome: () => Promise<RunOutcome>;
   /**
@@ -111,6 +112,7 @@ export function createRunElsewhere(options: {
   };
 
   return {
+    meta: { runId, contextId: run.contextId },
     look,
     outcome: () =>
       new Promise((resolve) => {
