@@ -8,6 +8,7 @@ import { type ChildStartedPayload, RunLifecycleEvent } from '../agent-network/ru
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import type { ChatToolPart } from '../chat/chat-message.js';
+import { chatMessages } from '../chat/chat-messages.js';
 import { Conversation } from '../chat/conversation.js';
 import { ANSWER_TOOL_NAME } from '../chat/event-names.js';
 import {
@@ -17,7 +18,6 @@ import {
   ToolFinished,
   UserMessage,
 } from '../chat/events.js';
-import { chatMessages } from '../chat/chat-messages.js';
 import { DependencyLayer } from '../dependency-layer.js';
 import type { ModelRequest } from '../model/chat-model.js';
 import { Tool } from '../tool.js';
@@ -376,6 +376,23 @@ describe('a sub-agent that does not get to its answer', () => {
       isError: true,
       output: 'It stopped because of an error; this is what it had: ' + 'Looking up a.',
     });
+  });
+
+  test('says so at once in a network that goes on after errors', async () => {
+    const research = subAgentTool('research', {
+      description,
+      model: strictModel(() => ({ error: new Error('down') })),
+      retry: false,
+    });
+    const support = supportWith(handsOut(['research', 'Whales?']), [research]);
+    const options = { ...quiet, onAgentError: 'continue', idleTimeout: '1 hour' } as const;
+    const chat = await open(LoopAgent.network(support, options));
+    const run = await chat.send(says('Go'));
+
+    expect(run.of(ToolFinished)).toMatchObject([
+      { isError: true, output: 'It stopped because of an error, without an answer' },
+    ]);
+    expect(run.outcome.status).toBe('completed');
   });
 
   test('has no value where it should have had one', async () => {

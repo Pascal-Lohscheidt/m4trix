@@ -162,14 +162,21 @@ export function makeLoopAgent(
     .dependsOn(dependsOn)
     .tools(config.answerTool ? [...own, config.answerTool] : own)
     .folds([conversation as AnyContextFold as typeof ModelConversation])
-    .logic((given) => {
+    .logic(async (given) => {
       const run = given as unknown as LoopRun & { folds: Record<string, LoopRun['conversation']> };
       const { triggerEvent } = run;
       const emit: LoopRun['emit'] = (event) => {
         run.emit(event);
         role?.onEmit({ ...event, meta: triggerEvent.meta });
       };
-      return runTurn(config, { ...run, emit, conversation: run.folds[conversation.name] as never });
+      try {
+        const reading = run.folds[conversation.name] as LoopRun['conversation'];
+        await runTurn(config, { ...run, emit, conversation: reading });
+      } catch (error) {
+        // Whoever gave it the task waits for the end of the run, which `onAgentError` may leave out.
+        if (role) given.fail(error);
+        throw error;
+      }
     })
     .produce();
   const agents = [...agent.getAgents(), ...behind.flatMap((tool) => tool.agents ?? [])];
