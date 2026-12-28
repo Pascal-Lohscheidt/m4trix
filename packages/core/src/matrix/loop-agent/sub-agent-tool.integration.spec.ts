@@ -267,6 +267,34 @@ describe('a sub-agent', () => {
   });
 });
 
+test('sub-agents at work keep their conversations, however full the store is', async () => {
+  // Each looks up three words, one step after the other, and then has them all.
+  const child = strictModel(({ messages }) => {
+    const results = messages.filter(({ role }) => role === 'tool').length;
+    return results < 3 ? looksUp(`word ${results}`) : `${messages[0]?.content}: ${results} words`;
+  });
+  const research = subAgentTool('research', { description, model: child, tools: [look] });
+  const support = LoopAgent.of('support', {
+    model: strictModel((request) =>
+      request.messages[0]?.content === 'Hi'
+        ? 'Hello.'
+        : handsOut(['research', 'A'], ['research', 'B'], ['research', 'C'])(request),
+    ),
+    tools: [research],
+    retry: false,
+  });
+  const store = createInMemoryNetworkStore({ maxContexts: 5 });
+  const chat = await open(LoopAgent.network(support, { ...quiet, store }));
+  for (let i = 0; i < 5; i++) await chat.send(says('Hi'), { contextId: `chat-${i}` });
+  const run = await chat.send(says('Go'));
+
+  expect(run.of(AssistantMessage)).toMatchObject([
+    { text: '"A: 3 words" "B: 3 words" "C: 3 words"' },
+  ]);
+  expect(child.requests).toHaveLength(12);
+  expect(warn).not.toHaveBeenCalled();
+});
+
 test('what sub-agents read and said is deleted with the chat', async () => {
   const inner = subAgentTool('inner', { description, model: strictModel(() => 'Deep.') });
   const model = strictModel(handsOut(['inner', 'Dig']));

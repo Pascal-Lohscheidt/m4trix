@@ -2,6 +2,7 @@ import type { Clock } from 'effect';
 import type * as Duration from 'effect/Duration';
 import { toMillis } from '../../duration.js';
 import { childContextPrefix, isChildContext } from '../child-context.js';
+import { isRunEndEnvelope } from '../run-lifecycle.js';
 import type {
   AgentNetworkStore,
   AgentNetworkStoreKey,
@@ -25,8 +26,9 @@ export type InMemoryNetworkStoreOptions = {
   ttl?: Duration.Input;
   /**
    * Max contexts kept (the same `contextId` in two namespaces counts twice). A new context over
-   * the cap evicts the least recently used one (read or written), those of child runs before any
-   * other. Default 1000; `Infinity` for no cap.
+   * the cap evicts the least recently used one (read or written): first those of child runs that
+   * are over, then chats, and those of child runs that go on last. Default 1000; `Infinity` for no
+   * cap.
    */
   maxContexts?: number;
   /**
@@ -50,6 +52,12 @@ type ContextLog = {
 };
 
 const keyOf = (key: AgentNetworkStoreKey): string => JSON.stringify([key.namespace, key.contextId]);
+
+/** Whether the last thing that happened in a context is that a run ended. */
+const hasEnded = ({ events }: ContextLog): boolean => {
+  const last = events[events.length - 1];
+  return last !== undefined && isRunEndEnvelope(last);
+};
 
 const systemClock = { currentTimeMillisUnsafe: (): number => Date.now() };
 
@@ -132,15 +140,21 @@ export const createInMemoryNetworkStore = (
   };
 
   /**
-   * Drops the least recently used contexts over the cap, but not `added` or a busy one. Those of
-   * child runs go first: their results are in the conversation that began them.
+   * The contexts in the order in which they have to go. Those of child runs go first once these are
+   * over, as their results are in the conversation that began them. Until then they are all that
+   * the agents in them know, so they go last.
    */
+  function* leastWanted(): Iterable<ContextLog> {
+    for (const log of children.values()) if (hasEnded(log)) yield log;
+    yield* chats.values();
+    yield* children.values();
+  }
+
+  /** Drops what is over the cap, but not `added` or a busy one. */
   const evict = (added: ContextLog): void => {
-    for (const logs of [children, chats]) {
-      for (const log of logs.values()) {
-        if (chats.size + children.size <= maxContexts) return;
-        if (log !== added && !ledger.isBusy(log.key)) drop(log);
-      }
+    for (const log of leastWanted()) {
+      if (chats.size + children.size <= maxContexts) return;
+      if (log !== added && !ledger.isBusy(log.key)) drop(log);
     }
   };
 

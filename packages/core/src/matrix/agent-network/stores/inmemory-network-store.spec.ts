@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { childContextPrefix } from '../child-context.js';
+import { RunLifecycleEvent } from '../run-lifecycle.js';
 import {
   type AgentNetworkStore,
   type AgentNetworkStoreKey,
@@ -176,26 +177,71 @@ describe('createInMemoryNetworkStore', () => {
       expect(await contextNames(store, 'old')).toEqual([]);
     });
 
-    it('conversations of child runs make room before a chat has to', async () => {
-      const store = createInMemoryNetworkStore({ maxContexts: 3 });
+    describe('with conversations of child runs', () => {
       const child = (chat: string, name: string) => `${childContextPrefix(chat)}${name}`;
-      const add = (contextId: string) => store.append(key(contextId), event(contextId, 'e'));
-      const kept = async () => {
-        const all = ['a', child('a', '1'), child('a', '2'), child('a', '3'), 'b', 'c', 'd'];
-        const names = await Promise.all(all.map((each) => contextNames(store, each)));
-        return all.filter((_, at) => names[at]?.length);
+      const [a1, a2, a3] = ['1', '2', '3'].map((name) => child('a', name)) as [
+        string,
+        string,
+        string,
+      ];
+      const open = () => {
+        const store = createInMemoryNetworkStore({ maxContexts: 3 });
+        const add = (contextId: string, name = 'e') =>
+          store.append(key(contextId), event(contextId, name));
+        return {
+          add,
+          end: (contextId: string) => add(contextId, RunLifecycleEvent.completed),
+          kept: async () => {
+            const all = ['a', a1, a2, a3, 'b', 'c', 'd'];
+            const names = await Promise.all(all.map((each) => contextNames(store, each)));
+            return all.filter((_, at) => names[at]?.length);
+          },
+        };
       };
-      await add('a');
-      // The newest one stays: its run has just begun.
-      for (const name of ['1', '2', '3']) await add(child('a', name));
-      expect(await kept()).toEqual(['a', child('a', '2'), child('a', '3')]);
 
-      await add('b');
-      expect(await kept()).toEqual(['a', child('a', '3'), 'b']);
-      await add('c');
-      expect(await kept()).toEqual(['a', 'b', 'c']);
-      await add('d');
-      expect(await kept()).toEqual(['b', 'c', 'd']);
+      it('those that are over make room before a chat has to', async () => {
+        const { add, end, kept } = open();
+        await add('a');
+        for (const each of [a1, a2, a3]) {
+          await add(each);
+          await end(each);
+        }
+        expect(await kept()).toEqual(['a', a2, a3]);
+
+        await add('b');
+        expect(await kept()).toEqual(['a', a3, 'b']);
+        await add('c');
+        expect(await kept()).toEqual(['a', 'b', 'c']);
+        await add('d');
+        expect(await kept()).toEqual(['b', 'c', 'd']);
+      });
+
+      it('those that go on are the last to go', async () => {
+        const { add, end, kept } = open();
+        for (const each of ['b', 'c', a1, a2]) await add(each);
+        expect(await kept()).toEqual([a1, a2, 'c']);
+
+        await end(a2);
+        await add('d');
+        expect(await kept()).toEqual([a1, 'c', 'd']);
+        await add(a3);
+        expect(await kept()).toEqual([a1, a3, 'd']);
+        await add(a2);
+        expect(await kept()).toEqual([a1, a2, a3]);
+        // Nothing else is left, and the cap holds.
+        await add('a');
+        expect(await kept()).toHaveLength(3);
+      });
+
+      it('one in which another run has begun goes on', async () => {
+        const { add, end, kept } = open();
+        await add(a1);
+        await end(a1);
+        await add(a1);
+        for (const each of ['b', 'c', 'd']) await add(each);
+
+        expect(await kept()).toEqual([a1, 'c', 'd']);
+      });
     });
 
     it('defaults to 1000 contexts', async () => {
