@@ -10,6 +10,7 @@ import {
   toLayerArray,
 } from './dependency-layer.js';
 import { decodeWire } from './json-codec.js';
+import type { ModelMessage } from './model/chat-model.js';
 import type { Principal } from './principal.js';
 import {
   describeCause,
@@ -33,6 +34,7 @@ import {
   toAnthropicTools,
   toOpenAITools,
 } from './tool-formatters.js';
+import type { ToolSource, ToolSourceContext } from './tool-source.js';
 import type { RunSpan, RunTraceScope } from './tracing/network-tracer.js';
 import type { UsageReport, UsageReporter } from './usage.js';
 import {
@@ -95,6 +97,11 @@ export type ToolRunControls = {
   readonly agentId?: string;
   /** Told about every invalid emit of the tools, so it fails the agent's invocation. */
   readonly onInvalidEmit?: (error: EmitValidationError) => void;
+  /** The run and the conversation the tools work for. */
+  readonly runId?: string;
+  readonly contextId?: string;
+  /** Names of the events the agent declares: tools added with `with()` may emit no others. */
+  readonly emits?: ReadonlyArray<string>;
 };
 
 type ToolExecuteFn<TInput, TOutput, TLayers, TEmits extends EventDef> = (
@@ -439,6 +446,65 @@ export class AgentToolCollection<
    */
   toAiSdk<TSchema>(helpers: AiSdkHelpers<TSchema>): Record<string, AiSdkTool<TSchema>> {
     return toAiSdkTools(this.toTools(), helpers);
+  }
+
+  /**
+   * These tools and `more`: tools, and sources that say which ones to use now (see `ToolSource`).
+   * All of them work alike, with the agent's layers, signal, principal and trace. Give the
+   * conversation as `messages` to sources that go by it. This collection stays as it is.
+   *
+   * ```ts
+   * const all = await tools.with([mcpTools(github)], { messages });
+   * const answer = await complete(model, { messages, tools: all.toJsonSchemas() }, { signal });
+   * ```
+   *
+   * Rejects with the error of a source, and with a `ToolDefinitionError` when two tools share a
+   * name, or when one needs a layer or emits an event that the agent does not declare.
+   */
+  async with(
+    more: ReadonlyArray<AnyToolDefinition | ToolSource>,
+    options: { readonly messages?: ReadonlyArray<ModelMessage> } = {},
+  ): Promise<AgentToolCollection<TTools | AnyToolDefinition, TAgentDeps, TAgentEmit>> {
+    const { principal, emits } = this.#runControls;
+    const layers = this.#layers as Readonly<Record<string, unknown>>;
+    const ctx: ToolSourceContext = {
+      messages: options.messages ?? [],
+      principal,
+      layers,
+      runId: this.#runControls.runId ?? crypto.randomUUID(),
+      contextId: this.#runControls.contextId ?? crypto.randomUUID(),
+      signal: this.#runControls.signal ?? new AbortController().signal,
+    };
+    const added = await Promise.all(
+      more.map(async (item) => (typeof item === 'function' ? item(ctx) : [item])),
+    );
+    const definitions = [...this.#definitions, ...added.flat()];
+    const names = new Set<string>();
+    for (const { schema, dependencyLayers, emitEvents } of definitions) {
+      const { name } = schema;
+      const refuse = (reason: string) => new ToolDefinitionError(name, reason);
+      if (names.has(name)) {
+        throw refuse(`Two tools are named "${name}": the model could not tell them apart`);
+      }
+      names.add(name);
+      const layer = dependencyLayers.find((needed) => !(needed.name in layers));
+      if (layer) {
+        throw refuse(
+          `Tool "${name}" needs the layer "${layer.name}": declare it on the agent with .dependsOn()`,
+        );
+      }
+      const event = emits && emitEvents.find((emitted) => !emits.includes(emitted.name));
+      if (event) {
+        throw refuse(`Tool "${name}" emits "${event.name}": declare it on the agent with .emits()`);
+      }
+    }
+    return new AgentToolCollection<TTools | AnyToolDefinition, TAgentDeps, TAgentEmit>(
+      definitions,
+      this.#layers,
+      this.#emit,
+      this.#emitAndAwait,
+      this.#runControls,
+    );
   }
 
   toTools(): ReadonlyArray<BoundTool> {

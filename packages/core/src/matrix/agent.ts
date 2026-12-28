@@ -138,6 +138,8 @@ export class Agent<
   #listensToEvents: ReadonlyArray<EventDef>;
   #replyEvents: readonly string[];
   #folds: ReadonlyArray<AnyContextFold>;
+  /** Names of `getEmits()`, for the tools an invocation adds. */
+  #declaredEmits: readonly string[];
 
   /**
    * Starts building an agent named `name`: chain `.listensTo([...])`, `.logic(...)` and so on, then
@@ -173,6 +175,7 @@ export class Agent<
     this.#listensToEvents = runtimeOptions?.listensToEvents ?? [];
     this.#replyEvents = runtimeOptions?.replyEvents ?? [];
     this.#folds = runtimeOptions?.folds ?? [];
+    this.#declaredEmits = this.getEmits().map((def) => def.name);
   }
 
   /** The folds `ctx.folds` reads (`.folds([...])`), in declaration order. */
@@ -293,7 +296,8 @@ export class Agent<
         ? (triggerEvent.meta as { runId?: string; contextId?: string })
         : undefined;
 
-    const tracingScope = tracing ?? noopRunTraceScope(triggerMeta);
+    const { runId = crypto.randomUUID(), contextId = crypto.randomUUID() } = triggerMeta ?? {};
+    const tracingScope = tracing ?? noopRunTraceScope({ runId, contextId });
     try {
       await this.#logic({
         params: this.#params,
@@ -310,6 +314,9 @@ export class Agent<
           tracing: tracingScope,
           reportUsage,
           principal,
+          runId,
+          contextId,
+          emits: this.#declaredEmits,
         }),
         history: history ?? emptyEventHistory,
         folds: foldAccessors(

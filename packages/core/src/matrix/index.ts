@@ -338,6 +338,7 @@ export {
   toAnthropicTools,
   toOpenAITools,
 } from './tool-formatters.js';
+export type { ToolSource, ToolSourceContext } from './tool-source.js';
 export {
   consoleNetworkTracer,
   type NetworkTraceEndOptions,

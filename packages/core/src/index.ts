@@ -293,6 +293,8 @@ export {
   type ToolRetryOptions,
   type ToolRunControls,
   type ToolSchema,
+  type ToolSource,
+  type ToolSourceContext,
   ToolTimeoutError,
   type TraceRunType,
   toAiSdkTools,

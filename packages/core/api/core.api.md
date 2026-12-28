@@ -291,6 +291,9 @@ export class AgentToolCollection<TTools extends AnyToolDefinition = never, TAgen
     toTools(): ReadonlyArray<BoundTool>;
     // (undocumented)
     toToolSchemas(): ReadonlyArray<TTools['schema']>;
+    with(more: ReadonlyArray<AnyToolDefinition | ToolSource>, options?: {
+        readonly messages?: ReadonlyArray<ModelMessage>;
+    }): Promise<AgentToolCollection<TTools | AnyToolDefinition, TAgentDeps, TAgentEmit>>;
 }
 
 // @public
@@ -2171,6 +2174,9 @@ export type ToolRunControls = {
     readonly principal?: Principal;
     readonly agentId?: string;
     readonly onInvalidEmit?: (error: EmitValidationError) => void;
+    readonly runId?: string;
+    readonly contextId?: string;
+    readonly emits?: ReadonlyArray<string>;
 };
 
 // @public (undocumented)
@@ -2179,6 +2185,19 @@ export type ToolSchema<TInput = unknown, TOutput = unknown> = {
     readonly description: string;
     readonly input: S.Schema<TInput>;
     readonly output: S.Schema<TOutput>;
+};
+
+// @public
+export type ToolSource = (ctx: ToolSourceContext) => ReadonlyArray<AnyToolDefinition> | Promise<ReadonlyArray<AnyToolDefinition>>;
+
+// @public
+export type ToolSourceContext = {
+    readonly messages: ReadonlyArray<ModelMessage>;
+    readonly principal: Principal | undefined;
+    readonly layers: Readonly<Record<string, unknown>>;
+    readonly runId: string;
+    readonly contextId: string;
+    readonly signal: AbortSignal;
 };
 
 // @public
