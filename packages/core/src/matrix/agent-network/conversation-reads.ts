@@ -191,8 +191,12 @@ async function findEvent(log: ConversationLog, event: EventPosition): Promise<Lo
  */
 async function findBeginning(log: LiveLog, event: EventPosition): Promise<LogPosition> {
   const { contextId, principalId } = log.conversation;
-  const { runId, eventId } = event;
   if (event.contextId !== contextId) throw new PositionNotFoundError(contextId);
+  const { eventId } = event;
+  // While it waited, nobody could know that another run would take it.
+  const taker = log.registry.whereTo(event.runId);
+  const isTaken = taker?.contextId === contextId && taker.principalId === principalId;
+  const { runId } = isTaken ? taker : event;
   // Looked at before the store is searched: the run may begin meanwhile.
   const running = log.registry.find(runId, principalId);
   const now = running && (await findNow(log));
@@ -204,11 +208,12 @@ async function findBeginning(log: LiveLog, event: EventPosition): Promise<LogPos
       isFound = meta.eventId === eventId && meta.runId === runId;
       return false;
     },
-    () => hasEvent(log, event),
+    () => hasEvent(log, { ...event, runId }),
   );
   if (isFound) return found;
   // One that was cancelled while it waited is not in the conversation.
-  if (now && (!running.run.outcome() || running.place?.hasBegun())) return now;
+  const { run, place } = running ?? {};
+  if (now && (!run?.outcome() || place?.hasBegun() || run.steerer?.isTaken())) return now;
   throw new PositionNotFoundError(contextId);
 }
 

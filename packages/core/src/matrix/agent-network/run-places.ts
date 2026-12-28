@@ -7,6 +7,7 @@ import type { RunningRun, RunRegistry } from './run-registry.js';
 import type { AgentNetworkStoreKey, StoredEvent } from './stores/agent-network-store.js';
 import type { ProcessRunLedger } from './stores/process-run-ledger.js';
 import type { OpenRunResult, RunRef, RunSlot } from './stores/run-ledger.js';
+import type { Steerer } from './steering.js';
 import type { BusyPolicy } from './when-busy.js';
 
 /** How many runs may wait in one conversation. */
@@ -39,6 +40,8 @@ export type PlaceRequest = {
   readonly ended: () => Promise<unknown>;
   /** Told when it has to wait, and then whenever its position (from 1) changes. */
   readonly onWaiting: (position: number) => void;
+  /** For an event that steers. While that is on its way into another run, it is not its turn. */
+  readonly steerer: Steerer | undefined;
 };
 
 /**
@@ -99,6 +102,13 @@ export type RunPlaces = {
   readonly claim: (request: PlaceRequest) => RunPlace;
   /** The events with which the runs would begin that wait in the conversation, in their order. */
   readonly waitingIn: (key: AgentNetworkStoreKey) => readonly Envelope[];
+  /**
+   * Those of them that a run in the conversation may take instead (see `Steerer`), in their order:
+   * none that came after one of which it is not known yet whether it waits.
+   */
+  readonly steerersIn: (key: AgentNetworkStoreKey) => readonly Steerer[];
+  /** Whether there are any in line, in whichever conversation. */
+  readonly areSteered: () => boolean;
   /** For tests: how many runs are open, and how many are in line. */
   readonly inspect: () => Promise<{ readonly open: number; readonly inLine: number }>;
 };
@@ -136,6 +146,7 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
   const entries = new WeakMap<RunPlace, Entry>();
   /** The last turn that was given to somebody. */
   let turns = 0;
+  let steerers = 0;
 
   /* ─── Who else is there ─── */
 
@@ -220,6 +231,7 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
   const lineUp = (place: Place, event: Envelope): Entry => {
     const entry: Entry = { place, event, since: undefined, position: undefined, wake: () => {} };
     entries.set(place, entry);
+    if (place.request.steerer) steerers++;
     const id = idOf(place.key);
     const line = lines.get(id) ?? { id, entries: [] };
     lines.set(id, line);
@@ -258,7 +270,7 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
   };
 
   const leave = (entry: Entry): void => {
-    entries.delete(entry.place);
+    if (entries.delete(entry.place) && entry.place.request.steerer) steerers--;
     const line = lineWith(entry);
     if (line) {
       line.entries.splice(line.entries.indexOf(entry), 1);
@@ -294,7 +306,7 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
       );
     }
     const waiting = ahead.filter(({ since }) => since !== undefined);
-    if (policy === 'queue' && waiting.length >= MAX_WAITING) {
+    if ((policy === 'queue' || policy === 'steer') && waiting.length >= MAX_WAITING) {
       refuse(`${MAX_WAITING} runs wait there already`);
     }
   };
@@ -314,7 +326,7 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
   /** Resolves with `true` once the run in line has its place, with `false` when it is over before. */
   const awaitTurn = async (entry: Entry, ask: () => Promise<OpenRunResult>): Promise<boolean> => {
     const { place } = entry;
-    const { meta, policy, isOver, isIdGiven, ended, together = [] } = place.request;
+    const { meta, policy, isOver, isIdGiven, ended, together = [], steerer } = place.request;
     const isFirst = (): boolean => lineWith(entry)?.entries[0] === entry;
     const isInterrupting = policy === 'interrupt';
     // Its id is looked at when it asks. When it waits or ends others before, that comes too late.
@@ -336,7 +348,7 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
         interruptThoseBefore(entry);
       }
       let inTheWay: string | undefined;
-      if (mayGoIn || (isFirst() && !leader)) {
+      if ((mayGoIn || (isFirst() && !leader)) && !steerer?.isMoving()) {
         const { status, run } = await ask();
         if (status === 'opened') return true;
         if (status === 'duplicate') throw new RunIdInUseError(meta.runId);
@@ -472,12 +484,24 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
     return place;
   };
 
+  /** Without those that are over, or taken by another run, and about to leave the line. */
+  const entriesIn = (key: AgentNetworkStoreKey): readonly Entry[] =>
+    (lines.get(idOf(key))?.entries ?? []).filter(({ place }) => !place.request.isOver());
+
   return {
     claim,
     waitingIn: (key) =>
-      (lines.get(idOf(key))?.entries ?? [])
-        .filter(({ place }) => place.isWaiting())
+      entriesIn(key)
+        .filter(({ since }) => since !== undefined)
         .map(({ event }) => event),
+    steerersIn: (key) => {
+      const steering = entriesIn(key).filter(({ place }) => place.request.steerer !== undefined);
+      const unsure = steering.findIndex(({ since }) => since === undefined);
+      return steering
+        .slice(0, unsure < 0 ? undefined : unsure)
+        .flatMap(({ place }) => place.request.steerer ?? []);
+    },
+    areSteered: () => steerers > 0,
     inspect: async () => ({
       open: (await ledger.owned(owner)).length,
       inLine: [...lines.values()].reduce((sum, line) => sum + line.entries.length, 0),

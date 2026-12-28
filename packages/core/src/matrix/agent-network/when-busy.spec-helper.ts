@@ -4,7 +4,7 @@ import { Agent } from '../agent.js';
 import type { NetworkMetric } from '../metrics.js';
 import { noopNetworkTracer } from '../tracing/network-tracer.js';
 import { AgentNetwork, type AgentNetworkSetupOptions, type AnyAgent } from './agent-network.js';
-import { AgentNetworkEvent } from './agent-network-event.js';
+import { AgentNetworkEvent, type AgentNetworkEventDef } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
 import { isRunEndEnvelope } from './run-lifecycle.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
@@ -28,10 +28,20 @@ type TalkOptions = {
   /** What the store does before it keeps an event. */
   readonly beforeAppend?: (event: StoredEvent) => Promise<void> | void;
   readonly agents?: ReadonlyArray<AnyAgent | { produce: () => AnyAgent }>;
+  /** Whether it has the agent that answers. Default `true`. */
+  readonly hasSpeaker?: boolean;
+  /** The events that complete a run. Default: none, a run is complete when nothing is left to do. */
+  readonly endsOn?: ReadonlyArray<AgentNetworkEventDef<string, S.Constraint>>;
 };
 
 /** A network with one agent, which answers each `say` with `said` once the test lets it. */
-export function createTalk({ setup, beforeAppend, agents = [] }: TalkOptions = {}) {
+export function createTalk({
+  setup,
+  beforeAppend,
+  agents = [],
+  hasSpeaker = true,
+  endsOn = [],
+}: TalkOptions = {}) {
   const inner = createInMemoryNetworkStore();
   /** What the store has, over all conversations, in its order. */
   const stored: StoredEvent[] = [];
@@ -78,8 +88,9 @@ export function createTalk({ setup, beforeAppend, agents = [] }: TalkOptions = {
   /** The ids of the runs the tracer was told of. */
   const traced = { begun: [] as string[], ended: [] as string[] };
   const network = AgentNetwork.setup(
-    ({ mainChannel, registerAgent }) => {
-      for (const agent of [speaker, ...agents]) {
+    ({ mainChannel, registerAgent, endsOn: endOn }) => {
+      for (const event of endsOn) endOn(event);
+      for (const agent of [...(hasSpeaker ? [speaker] : []), ...agents]) {
         registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
       }
     },

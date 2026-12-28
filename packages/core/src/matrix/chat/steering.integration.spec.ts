@@ -1,0 +1,207 @@
+// @vitest-environment node
+/**
+ * A chat in which the agent reads what the user writes while it is at work (`whenBusy: 'steer'`):
+ * one that is written by hand, with a model that it asks in a loop.
+ */
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { scriptedModel } from '../../testing/scripted-model.js';
+import { Agent } from '../agent.js';
+import { AgentNetwork } from '../agent-network/agent-network.js';
+import type { RunningNetwork } from '../agent-network/running-network.js';
+import type { ModelMessage, ModelRequest } from '../model/chat-model.js';
+import { complete } from '../model/complete.js';
+import { chatEndpoint } from './chat-endpoint.js';
+import type { ChatMessage } from './chat-message.js';
+import { type Chat, createChat } from './create-chat.js';
+import { AssistantMessage, AssistantStep, TextDelta, UserMessage } from './events.js';
+import { gate } from './support-chat.spec-helper.js';
+import { lines, network as lineTo } from './test-page.spec-helper.js';
+
+const closers: Array<() => unknown> = [];
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
+});
+
+const saidIn = ({ messages }: ModelRequest): string => messages.at(-1)?.content as string;
+
+/** A chat with an agent that asks its model again as long as the user has written something new. */
+async function open() {
+  const gates = new Map<string, ReturnType<typeof gate>>();
+  const gateOf = (text: string) => {
+    const known = gates.get(text) ?? gate();
+    gates.set(text, known);
+    return known;
+  };
+  const model = scriptedModel((request) => {
+    const text = saidIn(request);
+    return { text: `re: ${text}`, waitFor: gateOf(text).opened };
+  });
+  const assistant = Agent.of('assistant')
+    .listensTo([UserMessage])
+    .emits([TextDelta, AssistantStep, AssistantMessage])
+    .logic(async ({ triggerEvent, inbox, emit, signal }) => {
+      const messages: ModelMessage[] = [{ role: 'user', content: triggerEvent.payload.text }];
+      for (;;) {
+        const messageId = crypto.randomUUID();
+        const { message, text } = await complete(
+          model,
+          { messages },
+          { signal, onText: (delta) => emit(TextDelta.make({ messageId, text: delta })) },
+        );
+        if (!inbox.has([UserMessage])) {
+          return emit(AssistantMessage.make({ messageId, message, text }));
+        }
+        emit(AssistantStep.make({ messageId, message }));
+        messages.push(message);
+        for (const { payload } of inbox.take([UserMessage])) {
+          messages.push({ role: 'user', content: payload.text });
+        }
+      }
+    });
+  const network = AgentNetwork.setup(({ mainChannel, proxy, registerAgent, endsOn }) => {
+    mainChannel.proxy(proxy.sse());
+    registerAgent(assistant).subscribe(mainChannel).publishTo(mainChannel);
+    endsOn(AssistantMessage);
+  });
+  const app: RunningNetwork = await network.start();
+  closers.push(() => app.stop());
+  const line = lineTo(chatEndpoint(app, { whenBusy: 'steer' }).fetch);
+  const openPage = () => {
+    const chat: Chat = createChat({ url: '/api/chat?chat=42', fetch: line.fetch });
+    closers.unshift(() => chat.close());
+    // It loads once somebody looks.
+    chat.subscribe(() => {});
+    const shown = () => {
+      const { messages } = chat.getSnapshot();
+      return lines(messages).map(
+        (text, at) => `${text}${isWaiting(messages[at]) ? ' (waits)' : ''}`,
+      );
+    };
+    return {
+      chat,
+      shown,
+      shows: (expected: string[]) => vi.waitFor(() => expect(shown()).toEqual(expected)),
+      is: (status: string) => vi.waitFor(() => expect(chat.getSnapshot().status).toBe(status)),
+    };
+  };
+  return { app, network, model, line, openPage, answer: (text: string) => gateOf(text).open() };
+}
+
+const isWaiting = (message: ChatMessage | undefined): boolean =>
+  message?.role === 'user' && message.isWaiting === true;
+
+/** `First` is being answered, on the page `one`; `two` was opened before that. */
+async function openWithTwoPages() {
+  const server = await open();
+  const [one, two] = [server.openPage(), server.openPage()];
+  await Promise.all([one.is('ready'), two.is('ready')]);
+  await one.chat.send('First');
+  await one.shows(['user: First', 'assistant: re: First']);
+  return { ...server, one, two };
+}
+
+const whole = ['user: First', 'assistant: re: First', 'user: Second', 'assistant: re: Second'];
+
+describe("a chat with whenBusy: 'steer'", () => {
+  test('the agent reads the message in the middle of its turn, and answers both', async () => {
+    const { one, two, model, answer, openPage, network } = await openWithTwoPages();
+    await two.chat.send('Second');
+    await two.shows(['user: Second (waits)']);
+    const three = openPage();
+    await three.shows(['user: First', 'user: Second (waits)']);
+    expect(two.chat.getSnapshot().status).toBe('running');
+
+    answer('First');
+    await one.shows(whole);
+    await three.shows(whole);
+    await two.shows(whole.slice(2));
+    answer('Second');
+    await Promise.all([one, two, three].map((page) => page.is('ready')));
+
+    expect(model.requests).toHaveLength(2);
+    expect(model.requests[1]?.messages.map(({ role }) => role)).toEqual([
+      'user',
+      'assistant',
+      'user',
+    ]);
+    // It was one run, and every page shows what one shows that is loaded now.
+    const four = openPage();
+    await four.is('ready');
+    expect(four.shown()).toEqual(whole);
+    const { messages } = four.chat.getSnapshot();
+    expect(new Set(messages.map(({ runId }) => runId)).size).toBe(1);
+    expect(three.chat.getSnapshot().messages).toEqual(messages);
+    expect(one.chat.getSnapshot().messages).toEqual(messages);
+    await vi.waitFor(async () => {
+      expect(await network.getRunPlaces().inspect()).toEqual({ open: 0, inLine: 0 });
+      expect(network.getRunRegistry().size()).toBe(0);
+    });
+  });
+
+  test('stop takes back a message that nobody has read, and nothing else', async () => {
+    const { two, answer, model, openPage } = await openWithTwoPages();
+    await two.chat.send('Second');
+    await two.shows(['user: Second (waits)']);
+    await two.chat.stop();
+    // The turn it was meant for goes on, and the page follows that now.
+    await two.shows(['user: First']);
+    answer('First');
+    await two.is('ready');
+    await two.chat.send('Third');
+    answer('Third');
+    await two.is('ready');
+    expect(two.shown()).toEqual([...whole.slice(0, 2), 'user: Third', 'assistant: re: Third']);
+    expect(model.requests).toHaveLength(2);
+    const three = openPage();
+    await three.is('ready');
+    expect(three.shown()).toEqual(two.shown());
+  });
+
+  test('whenever it comes, it is answered once: in that turn, or in the next one', async () => {
+    const runs = new Set<number>();
+    for (let ticks = 0; ticks < 10; ticks++) {
+      const { one, two, answer, model, openPage } = await openWithTwoPages();
+      const sending = two.chat.send('Second');
+      for (let tick = 0; tick < ticks; tick++) await new Promise((next) => setImmediate(next));
+      answer('First');
+      answer('Second');
+      await sending;
+      await Promise.all([one.is('ready'), two.is('ready')]);
+      await vi.waitFor(() => expect(two.shown().slice(-2)).toEqual(whole.slice(2)));
+      const three = openPage();
+      await three.is('ready');
+      expect(three.shown()).toEqual(whole);
+      expect(model.requests).toHaveLength(2);
+      runs.add(new Set(three.chat.getSnapshot().messages.map(({ runId }) => runId)).size);
+    }
+    expect([...runs].sort()).toEqual([1, 2]);
+  });
+
+  test('stop ends the turn that has read the message, also when it was sent with another id', async () => {
+    const { one, two, answer, model } = await openWithTwoPages();
+    await two.chat.send('Second');
+    await two.shows(['user: Second (waits)']);
+    answer('First');
+    await two.shows(['user: Second', 'assistant: re: Second']);
+    await two.chat.stop();
+    await Promise.all([one.is('ready'), two.is('ready')]);
+    expect(two.shown().slice(-2)).toEqual(['user: Second', 'assistant: (cancelled)']);
+    expect(model.requests).toHaveLength(2);
+  });
+
+  test('a page whose line breaks meanwhile comes back to the turn that has it', async () => {
+    const { two, answer, line } = await openWithTwoPages();
+    await two.chat.send('Second');
+    await two.shows(['user: Second (waits)']);
+    line.down();
+    answer('First');
+    line.up();
+    // What the model has said of its answer by then is not told again.
+    await two.shows(['user: Second']);
+    answer('Second');
+    await two.is('ready');
+    // What it had to wait for is there as well, in the end.
+    expect(two.shown()).toEqual(whole);
+    expect(line.starts()).toHaveLength(2);
+  });
+});

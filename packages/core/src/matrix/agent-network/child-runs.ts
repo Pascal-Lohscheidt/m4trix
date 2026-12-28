@@ -135,14 +135,13 @@ export function childRunsOf(beginner: Beginner): {
       const checked = check(beginner, 'ctx.start', event, options, tool);
       const work = Effect.gen(function* () {
         const how = { isAwaited: false, by: tool?.call };
-        const { handle, accepted } = yield* beginRun(beginner, checked, how, (child) => {
+        const handle = yield* beginRun(beginner, checked, how, (child) => {
           // The agent has time to ask until it is done, unless one is told of its end anyway.
           if (internals.isListenedTo(RunLifecycleEvent.childEnded)) child.askers.asked();
           else if (!invocation.isOver()) invocation.onStop(child.askers.hold());
-          return { handle: child.follow(), accepted: child.run.accepted };
+          return child.follow();
         });
-        yield* accepted;
-        return handle;
+        return yield* handle;
       });
       return openCalls.settle(work, invocation);
     },

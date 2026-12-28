@@ -1,6 +1,7 @@
 import { Effect } from 'effect';
 import { describe, expect, test } from 'vitest';
 import { AgentNetwork } from './agent-network.js';
+import { createAskers } from './askers.js';
 import { createEventPlane } from './event-plane.js';
 import type { TrackedRun } from './plane-internals.js';
 import { createRunRegistry, type RunningRun } from './run-registry.js';
@@ -14,6 +15,8 @@ function runOn(plane = newPlane(), runId = 'r', principalId?: string): RunningRu
     outcome: () => undefined,
     accepted: Effect.never,
     neverBegan: () => false,
+    steerer: undefined,
+    askers: createAskers(),
     awaitEnd: Effect.never,
     awaitConcluded: Effect.never,
     cancel: () => Effect.succeed(false),
@@ -115,6 +118,20 @@ describe('the registry of running runs', () => {
     expect(registry.begunIn({ contextId: 'c' })).toEqual([first, second]);
     expect(registry.begunIn({ contextId: 'c', runId: 'b' })).toEqual([second]);
     expect(registry.begunIn({ contextId: 'c', runId: 'c' })).toEqual([]);
+  });
+
+  test('knows which run has the event that another one was to begin with, for the newest 1,000', () => {
+    const registry = createRunRegistry();
+    registry.steered('second', runOn(undefined, 'r', 'eve'));
+    registry.steered('third', runOn());
+    expect(registry.whereTo('second')).toEqual({
+      ...{ runId: 'r', contextId: 'c', principalId: 'eve' },
+    });
+    expect(registry.whereTo('third')).toEqual({ runId: 'r', contextId: 'c' });
+    expect(registry.whereTo('r')).toBeUndefined();
+    for (let i = 0; i < 999; i++) registry.steered(`later ${i}`, runOn());
+    expect(registry.whereTo('second')).toBeUndefined();
+    expect(registry.whereTo('third')).toBeDefined();
   });
 
   test('a run that is over leaves a later one of its id alone', () => {

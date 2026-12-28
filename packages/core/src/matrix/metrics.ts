@@ -30,7 +30,8 @@ type Metric<
  *   `parent-ended` / `interrupted`).
  * - `m4trix.run.wait.duration_ms`: how long a run waited for its conversation, told when it begins.
  *   Only of runs that had to wait (see `WhenBusy`), with what they did there: `queue` for those that
- *   waited for their turn, `interrupt` for those that waited until the others were cancelled.
+ *   waited for their turn, `interrupt` for those that waited until the others were cancelled, `steer`
+ *   for an event that waited until a run took it, or until one began with it.
  * - `m4trix.run.events`: events published in the run, once per `durability` at run end.
  * - `m4trix.run.tokens` / `m4trix.run.cost_usd`: the run's reported usage at run end (only when
  *   something was reported), without that of the runs begun in it: those report their own.
@@ -60,7 +61,7 @@ export type NetworkMetric =
       'm4trix.run.wait.duration_ms',
       'histogram',
       'ms',
-      { readonly whenBusy: 'queue' | 'interrupt' }
+      { readonly whenBusy: 'queue' | 'interrupt' | 'steer' }
     >
   | Metric<
       'm4trix.run.events',

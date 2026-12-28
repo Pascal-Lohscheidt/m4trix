@@ -15,6 +15,8 @@ export type RunLog = {
    * later ones are left out.
    */
   readonly add: (envelope: Envelope) => void;
+  /** From now on it is about the run `runId`, in which that goes on what this one was to begin with. */
+  readonly goOnWith: (runId: string) => void;
   /**
    * Reads the log from its first event on, then what is added, up to the run-end event: the run's
    * own events, with `children` those of the runs begun in it too. Every reader has a position of
@@ -45,7 +47,8 @@ const lanes = (): { readonly durable: Lane; readonly transient: Lane } => ({
 });
 
 /** Creates the log of the run `runId`. */
-export function createRunLog(runId: string, isTransient: (name: string) => boolean): RunLog {
+export function createRunLog(ofRun: string, isTransient: (name: string) => boolean): RunLog {
+  let runId = ofRun;
   const own = lanes();
   const others = lanes();
   /** An event's place among all of them. */
@@ -128,17 +131,30 @@ export function createRunLog(runId: string, isTransient: (name: string) => boole
 
   return {
     add,
+    goOnWith: (next) => {
+      runId = next;
+    },
     read: (accepts = () => true, options = { children: false }) => ({
       [Symbol.asyncIterator]: () => read(accepts, options),
     }),
   };
 }
 
+/** A run whose events are recorded, the plane it is on, and what its run-end event says of it. */
+export type RecordedRun = {
+  readonly plane: EventPlane;
+  readonly run: TrackedRun;
+  readonly meta: EventMeta;
+};
+
 /**
  * Records `run`, which goes on on `plane`, from now on, up to its run-end event: of its own events and,
  * with `children`, those of the runs begun in it, the ones `accepts` lets in (all without it).
  * `meta` is what its run-end event says of it when the store did not keep that in time. Call `stop`
  * when nobody reads the log any more.
+ *
+ * When another run takes the event that this one was to begin with (see `Steerer`), it goes on with
+ * that one, from the event on.
  */
 export function recordRun(
   plane: EventPlane,
@@ -151,27 +167,79 @@ export function recordRun(
     readonly children: boolean;
     readonly accepts?: (...event: Parameters<RunListener>) => boolean;
   },
-): { readonly log: RunLog; readonly stop: () => void } {
-  const { runId } = meta;
-  const log = createRunLog(runId, (name) => isTransientEvent(plane, name));
-  const stopListening = run.listen(
-    (envelope, channels) => {
-      const isItsEnd = envelope.meta.runId === runId && isRunEndEnvelope(envelope);
-      if (isItsEnd || !accepts || accepts(envelope, channels)) log.add(envelope);
-    },
-    { children },
-  );
-  // Its run-end event is there by then, unless the store took too long to keep it.
-  const ending = Effect.runFork(
-    Effect.map(run.awaitConcluded, () =>
-      log.add(runEndEnvelope(meta, run.outcome() as RunOutcome)),
-    ),
-  );
+): {
+  readonly log: RunLog;
+  /** The run it is about now. */
+  readonly recorded: () => RecordedRun;
+  readonly stop: () => void;
+} {
+  const log = createRunLog(meta.runId, (name) => isTransientEvent(plane, name));
+  let recorded: RecordedRun = { plane, run, meta };
+  const stops = new Set<() => void>();
+
+  /** Adds the events of a run, from the first one `isOn` is true for. */
+  const listenTo = ({ run, meta }: RecordedRun, isOn: (envelope: Envelope) => boolean) => {
+    const stopListening = run.listen(
+      (envelope, channels) => {
+        if (!isOn(envelope)) return;
+        const isItsEnd = envelope.meta.runId === meta.runId && isRunEndEnvelope(envelope);
+        if (isItsEnd || !accepts || accepts(envelope, channels)) log.add(envelope);
+      },
+      { children },
+    );
+    stops.add(stopListening);
+    return () => {
+      stops.delete(stopListening);
+      stopListening();
+    };
+  };
+  /** Its run-end event is there by then, unless the store took too long to keep it. */
+  const awaitItsEnd = (ending: RecordedRun): void => {
+    const waiting = Effect.runFork(
+      Effect.map(ending.run.awaitConcluded, () => {
+        // It was no run then, when another one has its event.
+        if (recorded !== ending) return;
+        log.add(runEndEnvelope(ending.meta, ending.run.outcome() as RunOutcome));
+      }),
+    );
+    stops.add(() => waiting.interruptUnsafe());
+  };
+
+  listenTo(recorded, () => true);
+  awaitItsEnd(recorded);
+  run.steerer?.onMove(({ plane, run: taker, meta: takerMeta, principalId, parent }) => {
+    const startId = run.steerer?.event.meta.eventId;
+    let isOn = false;
+    const taking: RecordedRun = {
+      plane,
+      run: taker,
+      meta: {
+        ...takerMeta,
+        ...(principalId !== undefined && { principalId }),
+        ...(parent && { parentRunId: parent.runId }),
+      },
+    };
+    const goOn = (): void => {
+      isOn = true;
+      recorded = taking;
+      log.goOnWith(taking.meta.runId);
+    };
+    const leave = listenTo(taking, (envelope) => {
+      if (envelope.meta.eventId === startId) goOn();
+      return isOn;
+    });
+    return (isStored) => {
+      if (!isStored) return leave();
+      goOn();
+      awaitItsEnd(taking);
+    };
+  });
   return {
     log,
+    recorded: () => recorded,
     stop: () => {
-      stopListening();
-      ending.interruptUnsafe();
+      for (const stop of stops) stop();
+      stops.clear();
     },
   };
 }

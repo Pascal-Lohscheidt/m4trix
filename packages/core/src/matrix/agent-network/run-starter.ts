@@ -1,20 +1,11 @@
-import {
-  Cause,
-  Deferred,
-  Effect,
-  Exit,
-  FiberSet,
-  Result,
-  type Schema as S,
-  type Scope,
-} from 'effect';
+import { Cause, Deferred, Effect, Exit, FiberSet, Result, type Scope } from 'effect';
 import { millisOf } from '../duration.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import type { NetworkTracer } from '../tracing/network-tracer.js';
 import type { AgentNetwork } from './agent-network.js';
-import type { AgentNetworkEventDef, EventMeta } from './agent-network-event.js';
-import { type Askers, createAskers } from './askers.js';
-import { type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
+import type { EventMeta } from './agent-network-event.js';
+import type { Askers } from './askers.js';
+import { type ChannelName, type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
 import type { ChildRun } from './child-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
@@ -39,7 +30,6 @@ import {
 } from './run-errors.js';
 import {
   isReservedEventName,
-  isRunEndEnvelope,
   outcomeError,
   outcomeTraceStatus,
   pickRunLimits,
@@ -47,12 +37,12 @@ import {
   type RunLimitOptions,
   type RunOutcome,
 } from './run-lifecycle.js';
+import { createRunHandle, outcomeOf } from './run-handle.js';
 import { recordRun } from './run-log.js';
-import type { RunEventsOptions, RunHandle, RunTimeouts, StartRunOptions } from './run-options.js';
+import type { RunHandle, RunTimeouts, StartRunOptions } from './run-options.js';
 import type { RunRefusal } from './run-records.js';
+import type { Steerer } from './steering.js';
 import { type BusyPolicy, pickWhenBusy, policyFor } from './when-busy.js';
-
-type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
 type StartRequest = {
   /** Who starts the run, for messages: `app.start`. */
@@ -90,6 +80,8 @@ export type CheckedRun = {
   readonly event: Envelope;
   /** Publishes it; succeeds with whether it was taken. */
   readonly publish: Effect.Effect<boolean, unknown>;
+  /** The channels on which that is. */
+  readonly channels: readonly ChannelName[];
   /** See `StartRequest`. */
   readonly to: ReadonlyArray<ConfiguredChannel>;
   readonly principal: Principal | undefined;
@@ -129,11 +121,13 @@ export type ClaimedRun = {
    * was over before.
    */
   readonly delivered: Effect.Effect<boolean, unknown>;
-  readonly outcome: () => Promise<RunOutcome>;
   /** The event it was to run `until`, once that came. */
   readonly answer: () => Envelope | undefined;
-  /** Records its events from now on, for the handle it returns. */
-  readonly follow: () => RunHandle;
+  /**
+   * Records its events from now on. Succeeds with its handle once it is sure that there is such a
+   * run; when it steers, with that of the run that has its event. Fails when it is refused.
+   */
+  readonly follow: () => Effect.Effect<RunHandle, RunRefusal>;
   /** Those who may ask how it ends. */
   readonly askers: Askers;
 };
@@ -177,18 +171,70 @@ export const principalMeta = (principal: Principal | undefined): { principalId?:
 
 /**
  * The answer of a run started to wait for `until`. Throws `RunEndedError` when it gave none, and why
- * it was refused when there is no such run.
+ * it was refused when there is no such run. To be called before anything has happened in it.
+ *
+ * When another run takes the event (see `Steerer`), it is the first one that comes in there after
+ * that. It does not end that run, and neither does `signal`: that only ends the waiting.
  */
 export async function answerOf<TUntil extends AwaitedEvents>(
-  { meta, run, outcome, answer }: ClaimedRun,
+  { meta, run, answer }: ClaimedRun,
   until: TUntil,
   caller: string,
+  signal?: AbortSignal,
 ): Promise<AwaitedResult<TUntil>> {
+  const names = awaitedNames(until, caller);
+  const taken = run.steerer && awaitAnswerOfTaker(run.steerer, until, names, signal);
   await Effect.runPromise(run.accepted);
-  const ended = await outcome();
-  const found = answer();
-  if (!found) throw new RunEndedError(meta.runId, ended, awaitedNames(until, caller));
-  return awaitedResult(until, found) as AwaitedResult<TUntil>;
+  const { runId, answered, ended } = (await taken) ?? {
+    runId: meta.runId,
+    ended: await outcomeOf(run),
+    answered: answer(),
+  };
+  if (!answered) throw new RunEndedError(runId, ended, names);
+  return awaitedResult(until, answered) as AwaitedResult<TUntil>;
+}
+
+/** What the run that takes the event answers, or how it ends without. `undefined`: none takes it. */
+async function awaitAnswerOfTaker(
+  { event, onMove, taken }: Steerer,
+  until: AwaitedEvents,
+  names: ReadonlySet<string>,
+  signal: AbortSignal | undefined,
+) {
+  const isAnswered = Deferred.makeUnsafe<void>();
+  let answered: Envelope | undefined;
+  let stopListening = (): void => {};
+  onMove(({ plane, run }) => {
+    internalsOf(plane).expectEvents(until);
+    let isOn = false;
+    const stop = run.listen((envelope) => {
+      if (isOn && names.has(envelope.name) && !isLastWord(envelope)) {
+        answered ??= envelope;
+        Deferred.doneUnsafe(isAnswered, Exit.void);
+      }
+      isOn ||= envelope.meta.eventId === event.meta.eventId;
+    });
+    return (isStored) => {
+      if (isStored) stopListening = stop;
+      else stop();
+    };
+  });
+  const taker = await Effect.runPromise(taken);
+  if (!taker) return undefined;
+  const { run, meta } = taker;
+  run.askers.asked();
+  try {
+    await Effect.runPromise(
+      Effect.raceFirst(Deferred.await(isAnswered), run.awaitConcluded),
+      signal && { signal },
+    );
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error;
+  } finally {
+    stopListening();
+  }
+  return { runId: meta.runId, ended: run.outcome() as RunOutcome, answered };
 }
 
 /** True when an agent listens to `event` on the channel `main`: only then it can start a run. */
@@ -304,9 +350,12 @@ export const createRunStarter = (own: {
       }
       const channel = to.length === 0 ? mainFor(request) : undefined;
       const whenBusy = pickWhenBusy(options.whenBusy, caller) ?? network.getWhenBusy();
+      // In a conversation of its own nobody has to be asked.
+      const policy = made.contextId ? 'queue' : policyFor(whenBusy, start, caller);
       return {
         meta,
         event: start,
+        channels: (channel ? [channel] : to).map(({ name }) => name),
         to,
         publish:
           channel && !begunBy
@@ -316,8 +365,8 @@ export const createRunStarter = (own: {
         limits,
         timeouts,
         until,
-        // In a conversation of its own nobody has to be asked.
-        policy: made.contextId ? 'queue' : policyFor(whenBusy, start, caller),
+        // The run it is begun in waits for it: it has to be one.
+        policy: begunBy && policy === 'steer' ? 'queue' : policy,
         isAlone: made.contextId,
         isIdGiven: !made.runId,
         together: request.together,
@@ -340,7 +389,11 @@ export const createRunStarter = (own: {
       // Those that ended long ago are only known to the ledger, which is asked for a place.
       const known = internalsOf(plane).runInfo(runId);
       const isKnown = known?.startId !== undefined || known?.outcome !== undefined;
-      if (isKnown || network.getRunRegistry().has(runId)) throw new RunIdInUseError(runId);
+      const registry = network.getRunRegistry();
+      // One that another run has the event of was sent before: it is not to be sent twice.
+      if (isKnown || registry.has(runId) || registry.whereTo(runId)) {
+        throw new RunIdInUseError(runId);
+      }
 
       // Claimed in the same tick as checked: no other call gets its id.
       const startId = event.meta.eventId as string;
@@ -363,6 +416,7 @@ export const createRunStarter = (own: {
         meta,
         principal,
         event,
+        channels: checked.channels,
         policy: checked.policy,
         isAlone: checked.isAlone,
         isIdGiven: checked.isIdGiven,
@@ -380,12 +434,6 @@ export const createRunStarter = (own: {
           if (!isStart && names.has(envelope.name) && !isLastWord(envelope)) answer ??= envelope;
         });
       }
-      const askers = createAskers();
-      const outcome = async (): Promise<RunOutcome> => {
-        askers.asked();
-        await runPromise(run.awaitConcluded);
-        return run.outcome() as RunOutcome;
-      };
 
       const listening = stops.map(([signal, reason]) => {
         const stop = (): void => {
@@ -426,7 +474,7 @@ export const createRunStarter = (own: {
         if (ended.status === 'failed') {
           const { logger } = internalsOf(plane);
           if (checked.isUnattended) logFailure(logger, meta, ended);
-          else askers.failed(() => logFailure(logger, meta, ended, { isUnasked: true }));
+          else run.askers.failed(() => logFailure(logger, meta, ended, { isUnasked: true }));
         }
         yield* Effect.promise(() =>
           tracer.onRunEnd(meta, outcomeError(ended), { status: outcomeTraceStatus(ended) }),
@@ -435,42 +483,16 @@ export const createRunStarter = (own: {
         if (!parent) yield* Effect.promise(() => tracer.flush());
       }).pipe(Effect.ensuring(Deferred.succeed(carriedOut, undefined)));
 
-      const follow = (): RunHandle => {
-        const { log } = recordRun(
+      const follow = (): Effect.Effect<RunHandle, RunRefusal> => {
+        const { log, recorded } = recordRun(
           plane,
           run,
           { ...meta, ...principalMeta(principal), ...(parent && { parentRunId: parent.runId }) },
           { children: true },
         );
-        const eventsOf = (
-          only: ReadonlyArray<EventDef> | undefined,
-          { children = false }: RunEventsOptions = {},
-        ): AsyncIterable<Envelope> => {
-          const names = only && new Set(only.map((def) => def.name));
-          const accepts = (envelope: Envelope): boolean => {
-            if (names && !names.has(envelope.name)) return false;
-            if (envelope.meta.runId === runId && isRunEndEnvelope(envelope)) askers.asked();
-            return true;
-          };
-          const onReader = () => {
-            const letGo = askers.hold();
-            // What follows the loop goes on first: it may ask.
-            return () => setTimeout(letGo, 0);
-          };
-          return log.read(accepts, { children, onReader });
-        };
-        return {
-          ...meta,
-          outcome,
-          cancel: () => runPromise(run.cancel('requested')),
-          events: ((
-            first?: ReadonlyArray<EventDef> | RunEventsOptions,
-            second?: RunEventsOptions,
-          ) =>
-            first === undefined || 'length' in first
-              ? eventsOf(first, second)
-              : eventsOf(undefined, first)) as RunHandle['events'],
-        };
+        return Effect.map(Effect.andThen(run.accepted, run.steerer?.taken ?? Effect.void), () =>
+          createRunHandle({ ...recorded(), log, startedAs: runId, runPromise }),
+        );
       };
 
       return {
@@ -481,10 +503,9 @@ export const createRunStarter = (own: {
         carryOut,
         carriedOut: Deferred.await(carriedOut),
         delivered: Deferred.await(delivered),
-        outcome,
         answer: () => answer,
         follow,
-        askers,
+        askers: run.askers,
       };
     };
 
@@ -505,13 +526,14 @@ export const createRunStarter = (own: {
       return Effect.succeed(false);
     };
 
-    const begin: BeginRun = (event, publish, settings) =>
+    const begin: BeginRun = (event, channels, publish, settings) =>
       Effect.suspend(() => {
         const { runId, contextId, principalId } = event.meta;
         try {
           const { run, carryOut, delivered } = claim({
             meta: { runId, contextId },
             event,
+            channels,
             to: [],
             publish,
             principal:

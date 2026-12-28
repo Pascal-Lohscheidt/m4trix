@@ -71,7 +71,8 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
   /**
    * Starts a run with `event`, published to the main channel, and resolves with a handle to follow
    * it once the event is stored, or as soon as the run has to wait for another one in its
-   * conversation (see `whenBusy`).
+   * conversation (see `whenBusy`). With `whenBusy: 'steer'` it resolves once a run has the event: that
+   * can take as long as an agent is at work.
    *
    * ```ts
    * const run = await app.start(Question.make({ text }), { contextId });
@@ -92,6 +93,9 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    * ```ts
    * const { text } = await app.run(Question.make({ text: 'Hi' }), { until: Answer });
    * ```
+   *
+   * With `whenBusy: 'steer'` it is the first one after the event in the run that has it, which goes on
+   * then.
    *
    * Rejects with `RunEndedError` when the run ends without one, and like `start`. In an agent, use
    * `ctx.run`: `app.run` in the conversation of the agent's own run would wait for that run, and that
@@ -119,7 +123,8 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    * `signal`s abort, they finish (see `AgentRunControls.signal`), and it ends with
    * `m4trix:run.cancelled`, reason `requested`. Finds every run of the network in this process.
    * Resolves `false` when there is none, when it is being stopped already, or belongs to somebody
-   * else.
+   * else. An event that steers (`whenBusy`) is stopped by its own `runId` while it waits; once a run
+   * has taken it, by the id of that run.
    */
   cancel(runId: string, options?: ActingPrincipal): Promise<boolean>;
   /**
@@ -165,6 +170,8 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    *
    * A run that waits for its turn (see `whenBusy`) is there as `m4trix:run.queued`. That is not stored,
    * and neither is the end of a run that is stopped while it waits: they are nothing to go on `after`.
+   * The `meta.causationId` of `m4trix:run.queued` is the `eventId` of the event that waits. With
+   * `'steer'` that event may come in another run.
    */
   events<const E extends EventDef>(
     scope: ConversationScope,
@@ -309,17 +316,15 @@ export function startNetwork<TDeps extends LayerDef>(
 
     const app: RunningNetwork<TDeps> = {
       start: async (event, startOptions) => {
-        const { handle, accepted } = startRun('app.start', event, startOptions, (claimed) => ({
-          handle: claimed.follow(),
-          accepted: claimed.run.accepted,
-        }));
+        const handle = startRun('app.start', event, startOptions, (claimed) => claimed.follow());
         // Stored, waiting, or over before (its store failed, it was cancelled at once).
-        await runPromise(accepted);
-        return handle;
+        return runPromise(handle);
       },
       run: async (event, runOptions) => {
-        const claimed = startRun('app.run', event, runOptions, (run) => run);
-        return answerOf(claimed, runOptions.until, 'app.run');
+        const { until, signal } = runOptions;
+        return startRun('app.run', event, runOptions, (claimed) =>
+          answerOf(claimed, until, 'app.run', signal),
+        );
       },
       reply: (to, event, replyOptions) => replyToRun(anyNetwork, to, event, replyOptions),
       cancel: (runId, cancelOptions) => cancelRunningRun(anyNetwork, runId, cancelOptions),

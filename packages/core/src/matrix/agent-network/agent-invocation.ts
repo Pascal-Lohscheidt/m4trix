@@ -1,6 +1,7 @@
 import { Cause, Clock, Deferred, Effect, Exit } from 'effect';
 import { type CallScope, createCallScope } from '../call-scope.js';
 import { createFoldReader } from '../context/fold-reader.js';
+import { type AgentInbox, wantsOnly } from '../inbox.js';
 import type { Principal } from '../principal.js';
 import { inSpan } from '../spans.js';
 import type { NetworkTraceStatus } from '../tracing/network-tracer.js';
@@ -17,7 +18,7 @@ import type { EventPlane } from './event-plane.js';
 import { isAbortOf, logFailure } from './failure-log.js';
 import { storeKeyOf } from './history.js';
 import { finishedInTime, finishOf, takesLastWords } from './last-words.js';
-import type { MailboxEntry, Turn } from './mailboxes.js';
+import { type MailboxEntry, type Turn, takeFromMailbox, waitsInMailbox } from './mailboxes.js';
 import { createOpenCalls, type OpenCalls } from './open-calls.js';
 import { type Place, withPlace } from './place.js';
 import type { PlaneInternals } from './plane-internals.js';
@@ -79,7 +80,7 @@ export function handleEntry(
       return Effect.asVoid(internals.publishFromRun(targets, fullEnvelope, onStored, canBeLast));
     });
   /**
-   * Queues `publish` (an emit of event `name`) on the run's outbox. A durable emit is tracked from
+   * Queues `publish` (an emit of event `name`) on the run's outbox; `false` when that is closed. A durable emit is tracked from
    * the call on, so a read right after it waits for it. It always settles: with `true` once
    * stored, else with `false` (refused, over a limit, the store failed, the run ended first, or the
    * outbox was dropped with the emit still in it).
@@ -87,7 +88,7 @@ export function handleEntry(
   const enqueueEmit = (
     name: string,
     publish: (settle: (stored: boolean) => void) => Effect.Effect<void>,
-  ): void => {
+  ): boolean => {
     let settle = (_stored: boolean): void => {};
     if (!internals.isTransient(name)) {
       let resolve!: () => void;
@@ -108,6 +109,7 @@ export function handleEntry(
       publish(settle).pipe(Effect.ensuring(Effect.sync(() => settle(false)))),
     );
     if (!queued) settle(false);
+    return queued;
   };
   /**
    * Read-your-writes: resolves once the emits the invocation issued so far are settled. Rejects
@@ -218,11 +220,31 @@ export function handleEntry(
     beforeRead: () => (unstored.size === 0 && !lostEmit ? undefined : awaitOwnEmits()),
     // The runtime publishes a fold's checkpoint for the invocation, in order with its emits: so
     // the read after it waits for it, and it never outruns an emit made before the compaction.
-    publishCheckpoint: ({ name, payload }) =>
-      enqueueEmit(name, (settle) => publishForRun([], { name, meta: emitMeta, payload }, settle)),
+    publishCheckpoint: ({ name, payload }) => {
+      enqueueEmit(name, (settle) => publishForRun([], { name, meta: emitMeta, payload }, settle));
+    },
     // Old history never breaks a read: what does not decode is left out, and reported.
     onSkip: internals.reportSkip,
     onRead: foldReadReporter(internals.metric),
+  });
+  /** `ctx.inbox` of an invocation, until that `isOver`. What is stored already comes first. */
+  const inboxOf = (isOver: () => boolean): AgentInbox<Envelope> => ({
+    take: (only?: ReadonlyArray<{ readonly name: string }>): Envelope[] => {
+      if (run.outcome || isOver()) return [];
+      const wants = wantsOnly(only);
+      const taken = takeFromMailbox(attached, run, wants);
+      for (const { envelope, publish, drop } of internals.steering.take(attached, run, wants)) {
+        if (enqueueEmit(envelope.name, (settle) => publish(() => settle(true)))) {
+          taken.push(envelope);
+        } else drop();
+      }
+      return taken.map(triggerOf);
+    },
+    has: (only) => {
+      if (run.outcome || isOver()) return false;
+      const wants = wantsOnly(only);
+      return waitsInMailbox(attached, run, wants) || internals.steering.waits(attached, run, wants);
+    },
   });
   const invokeAndTrace = Effect.fnUntraced(function* (place: Place | undefined) {
     const scope = yield* Effect.promise(() =>
@@ -291,10 +313,11 @@ export function handleEntry(
             awaited,
             options,
             transport: internals.transport,
-            enqueue: (around) =>
+            enqueue: (around) => {
               enqueueEmit(userEvent.name, (settle) =>
                 around(publishForRun(targets, request, settle, { isRequest: true })),
-              ),
+              );
+            },
           });
           return awaitedResult(awaited, await openCalls.settle(answer, invocation));
         },
@@ -312,6 +335,7 @@ export function handleEntry(
         layers,
         history,
         foldReader,
+        inbox: inboxOf(() => signal.aborted || invocation.isOver()),
         hasAgent: internals.hasAgent,
         principal,
         tracing: scope,

@@ -16,6 +16,7 @@ import {
   foldAccessors,
 } from './context/fold-reader.js';
 import type { DependencyLayerDef, LayersFromDeps } from './dependency-layer.js';
+import { type AgentInbox, inboxFrom } from './inbox.js';
 import type { Principal } from './principal.js';
 import { AgentToolCollection, type AnyToolDefinition } from './tool.js';
 import { noopRunTraceScope, type RunTraceScope } from './tracing/network-tracer.js';
@@ -86,6 +87,11 @@ export type AgentContext<
    * `folds.<name>.compact(...)` replaces a fold's state for good (see `FoldCompact`).
    */
   folds: FoldAccessors<TFolds>;
+  /**
+   * What waits for the agent in the run while it is at work: `inbox.take()` takes it, so that the
+   * agent need not be done first to read it (see `AgentInbox`).
+   */
+  inbox: AgentInbox<TTriggerEvent>;
   /** Who the run acts for (from `auth`); `undefined` for anonymous runs. */
   principal: Principal | undefined;
   tracing: RunTraceScope;
@@ -178,6 +184,11 @@ export type AgentInvokeOptions<
    * folds `history` from scratch.
    */
   foldReader?: FoldReader;
+  /**
+   * The events that wait for the agent. It takes them out of the list, to which you may add some
+   * while it is at work. A network passes an inbox.
+   */
+  inbox?: TTriggerEvent[] | AgentInbox<TTriggerEvent>;
   /**
    * Whether an agent that a tool of `tools.with(…)` brings is there; a network passes one. Without
    * it, every such tool is taken.
@@ -365,6 +376,7 @@ export class Agent<
     const { runId = crypto.randomUUID(), contextId = crypto.randomUUID() } = triggerMeta ?? {};
     const tracingScope = tracing ?? noopRunTraceScope({ runId, contextId });
     const invocation = createCallScope(signal);
+    const inbox = options?.inbox ?? [];
     try {
       await logic({
         params,
@@ -395,6 +407,7 @@ export class Agent<
           folds as ReadonlyArray<TFolds>,
           options?.foldReader ?? createFoldReader({ history: history ?? emptyEventHistory }),
         ),
+        inbox: Array.isArray(inbox) ? inboxFrom(inbox) : inbox,
         principal,
         tracing: tracingScope,
         // Who has it knows when the run is cancelled.

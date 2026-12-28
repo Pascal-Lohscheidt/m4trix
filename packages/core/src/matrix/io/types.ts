@@ -117,7 +117,8 @@ export type ExposedStream = AsyncIterable<Envelope> & {
   /**
    * The run the stream is about: the stream ends with it. With `children: true` events of the runs
    * begun in it come as well, their ends (`m4trix:run.*`) included. Absent on a stream of all
-   * that is published to a channel.
+   * that is published to a channel. With `whenBusy: 'steer'` it is the run that has the event: another
+   * one as soon as a run takes it that goes on already.
    */
   readonly runId?: string;
   /**
@@ -165,6 +166,7 @@ export type StreamFactory = <T>(
 
 /** A run that a request has begun without a stream of its own, and where to go on with it. */
 export type AcceptedRun = {
+  /** With `whenBusy: 'steer'` the id for as long as the event waits: another run may take it. */
   readonly runId: string;
   readonly contextId: string;
   /**

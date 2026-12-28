@@ -136,7 +136,8 @@ const idOf = ({ meta }: Event): string => meta.eventId as string;
 async function play(seed: number) {
   const random = randomFrom(seed);
   const { store, inner } = createStore(random);
-  const network = createNetwork(store, random.oneOf(['parallel', 'queue']));
+  const whenBusy = random.oneOf<BusyPolicy>(['parallel', 'queue', 'steer']);
+  const network = createNetwork(store, whenBusy);
   // For runs that wait for an answer which never comes.
   const idleTimeout = '50 millis';
   const apps = (await Promise.all([
@@ -237,7 +238,7 @@ async function play(seed: number) {
   await (await start({ steps: [], child: undefined, end: 'nothing' })).outcome();
   const all = await stored();
   last = idOf(all[all.length - 1] as StoredEvent);
-  return { network, apps, visits, handles, stored: all, inner, hasOutsiders, readers };
+  return { network, apps, visits, handles, stored: all, inner, hasOutsiders, readers, whenBusy };
 }
 
 /** The numbers of the events of each run, in the order they came. */
@@ -253,7 +254,8 @@ function numbersByRun(events: ReadonlyArray<Envelope>): Map<string, number[]> {
 }
 
 async function check(seed: number): Promise<void> {
-  const { network, apps, visits, handles, stored, inner, hasOutsiders, readers } = await play(seed);
+  const played = await play(seed);
+  const { network, apps, visits, handles, stored, inner, hasOutsiders, readers, whenBusy } = played;
   const ids = stored.map(idOf);
   const begun = new Set(stored.map(({ meta }) => meta.runId));
   // Who has had everything by now waits for more: that ends with the apps.
@@ -277,7 +279,8 @@ async function check(seed: number): Promise<void> {
 
     const all = events.map(idOf);
     expect(new Set(all).size).toBe(all.length);
-    for (const numbers of numbersByRun(events).values()) {
+    // What steers begins its numbers anew in the run that takes it.
+    for (const numbers of whenBusy === 'steer' ? [] : numbersByRun(events).values()) {
       expect(numbers).toEqual([...numbers].sort((a, b) => a - b));
     }
     if (!children) {
@@ -301,7 +304,7 @@ async function check(seed: number): Promise<void> {
       const inStore = await inner.readRun({ namespace: 'anonymous', contextId }, runId);
       expect(ofRun.map(idOf)).toEqual(inStore.map(idOf));
     }
-    if (!isSteady) continue;
+    if (!isSteady || whenBusy === 'steer') continue;
     // Who was always there has every token, too: as many as the handle of each run.
     const seen = numbersByRun(events);
     for (const handle of handles) {

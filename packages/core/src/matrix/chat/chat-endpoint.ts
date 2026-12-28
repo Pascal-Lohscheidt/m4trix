@@ -2,7 +2,7 @@ import type { Schema as S } from 'effect';
 import type { Envelope } from '../agent-network/envelope.js';
 import { idBefore, sseEventId } from '../agent-network/event-position.js';
 import { storeKeyOf } from '../agent-network/history.js';
-import { waitingIn } from '../agent-network/plane-internals.js';
+import { waitingIn, whereTo } from '../agent-network/plane-internals.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
 import type { DependencyLayerDef } from '../dependency-layer.js';
@@ -264,12 +264,14 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
   }, sentWithPost);
 
   const DELETE = route(async ({ chat, runId }, { running }) => {
+    // A page that sent one that steers may not know yet that a run has it.
+    const { runId: wanted = runId } = (runId && whereTo(running.plane, runId)) || {};
     const waiting = lineOf(running, chat).map(({ meta }) => meta.runId);
     const { events } = await running.history(chat).context({ names });
     // Those that wait first, or they would begin when the run before them is over.
     const stopped = await Promise.all(
       [...new Set([...waiting, ...goingOn(events)])]
-        .filter((id) => runId === undefined || runId === id)
+        .filter((id) => wanted === undefined || wanted === id)
         .map((id) => running.cancel(id, chat)),
     );
     if (!stopped.includes(true)) throw new ExposeRunNotFoundError();

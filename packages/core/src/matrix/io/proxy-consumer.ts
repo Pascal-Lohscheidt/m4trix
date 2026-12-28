@@ -123,7 +123,10 @@ export type SseProxyConsumerOptions<
    * What happens to a request that starts a run in a conversation (`contextId`) in which another one
    * is going on (see `WhenBusy`). Default: as set up for the network, `'queue'` without that. The
    * stream of a run that waits opens at once, with `m4trix:run.queued` as its first event. With
-   * `'reject'` the request is answered with a 409 (`ConversationBusyError`).
+   * `'steer'` the same goes for an event that waits. Its stream then has that event, in whichever run
+   * it is read, and what follows until the end of that run. A client that leaves does not stop a run
+   * that went on before. With `'reject'` the request is answered with a 409
+   * (`ConversationBusyError`).
    */
   whenBusy?: WhenBusy;
   /**

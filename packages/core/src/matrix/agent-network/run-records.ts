@@ -2,6 +2,7 @@ import { Deferred, Effect, Exit, Queue } from 'effect';
 import type * as Duration from 'effect/Duration';
 import type { Principal } from '../principal.js';
 import type { RunUsage } from '../usage.js';
+import { type Askers, createAskers } from './askers.js';
 import type { RunAsks } from './asks.js';
 import type { ChildRun } from './child-runs.js';
 import type { RunMeta } from './envelope.js';
@@ -11,6 +12,7 @@ import type { RunListener } from './plane-internals.js';
 import type { ConversationBusyError, RunIdInUseError } from './run-errors.js';
 import type { ResolvedRunLimits, RunOutcome, RunQueuedEnvelope } from './run-lifecycle.js';
 import type { RunPlace } from './run-places.js';
+import type { Steerer } from './steering.js';
 
 /**
  * How many ended runs a plane remembers after releasing their state, so that late events for
@@ -23,6 +25,7 @@ export type Outbox = Queue.Queue<Effect.Effect<void>>;
 
 /** Everything a plane holds about one run. */
 export type RunRecord = {
+  readonly runId: string;
   readonly ended: Deferred.Deferred<RunOutcome>;
   /** See `TrackedRun.awaitConcluded`. */
   readonly concluded: Deferred.Deferred<void>;
@@ -105,6 +108,10 @@ export type RunRecord = {
    * `undefined` on a plane whose agents nobody started.
    */
   place: RunPlace | undefined;
+  /** The event it is to begin with, while that waits for a run to steer instead. */
+  steerer: Steerer | undefined;
+  /** Those who may ask how it ends. */
+  readonly askers: Askers;
   /** While it waits for that place, which counts towards no time it may take; done after that. */
   waiting: Deferred.Deferred<void> | undefined;
   /** Clock time of when it was no longer to wait; unset for one that never was. */
@@ -144,6 +151,8 @@ export type RunStart = {
   /** Done once the run has its place, waits for it, or is over. Fails when it is refused. */
   readonly accepted: Deferred.Deferred<void, RunRefusal>;
   readonly isStored: Deferred.Deferred<void>;
+  /** The agents that listen to it have it. */
+  isDelivered: boolean;
   /** Tells the run's tracer that it begins, the first time only. */
   trace: Effect.Effect<void>;
 };
@@ -189,7 +198,7 @@ export function createRunRecords(limits: ResolvedRunLimits): RunRecords {
     record: (runId) => {
       let record = find(runId);
       if (!record) {
-        record = newRunRecord(limits);
+        record = newRunRecord(runId, limits);
         runs.set(runId, record);
         for (const seen of expected.get(runId) ?? []) seen(record);
         expected.delete(runId);
@@ -227,7 +236,8 @@ export function createRunRecords(limits: ResolvedRunLimits): RunRecords {
   };
 }
 
-const newRunRecord = (limits: ResolvedRunLimits): RunRecord => ({
+const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
+  runId,
   ended: Deferred.makeUnsafe<RunOutcome>(),
   concluded: Deferred.makeUnsafe<void>(),
   outcome: undefined,
@@ -256,6 +266,8 @@ const newRunRecord = (limits: ResolvedRunLimits): RunRecord => ({
   treeListeners: new Set(),
   start: undefined,
   place: undefined,
+  steerer: undefined,
+  askers: createAskers(),
   waiting: undefined,
   waitedUntil: undefined,
   queuedAs: undefined,

@@ -445,9 +445,9 @@ describe('what whenBusy a run has', () => {
       throw boom;
     };
     await expect(talk.app.start(say('1'), inC({ whenBusy: throwing }))).rejects.toBe(boom);
-    const wrong = (() => 'steer') as unknown as WhenBusy;
+    const wrong = (() => 'wait') as unknown as WhenBusy;
     await expect(talk.app.start(say('1'), inC({ whenBusy: wrong }))).rejects.toThrow(
-      'app.start: whenBusy must be one of "queue", "reject", "interrupt", "parallel", got steer',
+      'app.start: whenBusy must be one of "queue", "reject", "interrupt", "steer", "parallel", got wait',
     );
     const promised = (async () => 'queue') as unknown as WhenBusy;
     await expect(talk.app.start(say('1'), inC({ whenBusy: promised }))).rejects.toThrow(
@@ -460,7 +460,7 @@ describe('what whenBusy a run has', () => {
   test('anything else is refused where it is given', async () => {
     const wrong = 'wait' as WhenBusy;
     expect(() => createTalk({ setup: { whenBusy: wrong } })).toThrow(
-      'whenBusy must be one of "queue", "reject", "interrupt", "parallel", got wait',
+      'whenBusy must be one of "queue", "reject", "interrupt", "steer", "parallel", got wait',
     );
     const { app } = await open();
     await expect(app.start(say('1'), { whenBusy: wrong })).rejects.toThrow('app.start: whenBusy');
@@ -468,7 +468,9 @@ describe('what whenBusy a run has', () => {
 
   test('its types, and what is exported', () => {
     expectTypeOf<StartRunOptions['whenBusy']>().toEqualTypeOf<WhenBusy | undefined>();
-    expectTypeOf<BusyPolicy>().toEqualTypeOf<'queue' | 'reject' | 'interrupt' | 'parallel'>();
+    expectTypeOf<BusyPolicy>().toEqualTypeOf<
+      'queue' | 'reject' | 'interrupt' | 'steer' | 'parallel'
+    >();
     expectTypeOf<WhenBusy>().toEqualTypeOf<BusyPolicy | ((event: Envelope) => BusyPolicy)>();
     expectTypeOf<RunQueuedPayload>().toEqualTypeOf<{ position: number }>();
     for (const all of [root, matrix]) {

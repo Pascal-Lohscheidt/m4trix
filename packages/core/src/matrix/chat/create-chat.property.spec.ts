@@ -7,7 +7,8 @@
  * Whatever happened, a page claims nothing that is not so (`check`), and in the end all pages show
  * what the server has. Fixed seeds of a fixed generator, and a clock that the test moves.
  *
- * What one page sends while the run of another one goes on waits for its turn, or interrupts it.
+ * What one page sends while the run of another one goes on waits for its turn, steers that run or
+ * interrupts it.
  * Stopped or interrupted before its turn, or left by its page for too long, it is gone from the chat.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -34,6 +35,8 @@ import {
 const open = testPages(afterEach);
 
 const SEEDS = 150;
+/** Each has a third of the seeds. */
+const POLICIES = ['interrupt', 'queue', 'steer'] as const;
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 /** A user who sent something, or pressed stop, knows by then what came of it. */
@@ -93,15 +96,18 @@ type Server = Awaited<ReturnType<typeof open>> & {
   readonly isGone: (text: string) => boolean;
 };
 
-/** The places that the runs of messages got, by their texts. */
+/** The places that the runs of messages got, by their texts, and whether another run has them. */
 function placesOf({ network }: Pick<Server, 'network'>) {
   const places = network.getRunPlaces();
-  const byText = new Map<string, RunPlace[]>();
+  const byText = new Map<string, Array<{ place: RunPlace; isTaken: () => boolean }>>();
   const { claim } = places;
   vi.spyOn(places, 'claim').mockImplementation((request) => {
     const place = claim(request);
     const { text } = request.event.payload as { text?: string };
-    if (text !== undefined) byText.set(text, [...(byText.get(text) ?? []), place]);
+    if (text !== undefined) {
+      const isTaken = () => request.steerer?.isTaken() ?? false;
+      byText.set(text, [...(byText.get(text) ?? []), { place, isTaken }]);
+    }
     return place;
   });
   return byText;
@@ -249,11 +255,16 @@ async function randomPages(seed: number) {
     const toolCalls = Array.from({ length: chance() < 0.5 ? 1 : 2 }, () => refunds(++calls));
     return { text, toolCalls };
   };
-  const opened = await open(answer, { whenBusy: seed % 3 === 0 ? 'interrupt' : 'queue' });
+  const opened = await open(answer, { whenBusy: POLICIES[seed % 3] });
   const places = placesOf(opened);
   const isGone = (text: string) => {
     const all = places.get(text) ?? [];
-    return all.length > 0 && all.every((place) => place.hasBegun() === false && !place.isWaiting());
+    return (
+      all.length > 0 &&
+      all.every(({ place, isTaken }) => {
+        return place.hasBegun() === false && !place.isWaiting() && !isTaken();
+      })
+    );
   };
   const server: Server = { ...opened, isGone };
   const { line } = server;

@@ -54,6 +54,10 @@ export type StartRunOptions = {
   /**
    * What to do while another run goes on in the conversation (see `WhenBusy`). Default: as set up
    * for the network, `'queue'` without that: it waits its turn.
+   *
+   * With `'steer'` all other options are for a run that starts with the event. When a run that goes
+   * on takes it, that keeps its own limits and timeouts, and no `signal` or `until` of this call ends
+   * it.
    */
   whenBusy?: WhenBusy;
   /**
@@ -84,8 +88,12 @@ export type RunEventsOptions = {
   children?: boolean;
 };
 
-/** A run started with `app.start()` or `ctx.start()`. */
+/**
+ * A run started with `app.start()` or `ctx.start()`. With `whenBusy: 'steer'` it can be one that went
+ * on already and has taken the event: then all of this is about that run.
+ */
 export type RunHandle = {
+  /** With `'steer'` not always the one you gave: that is for a run that starts with the event. */
   readonly runId: string;
   readonly contextId: string;
   /**
@@ -98,7 +106,7 @@ export type RunHandle = {
   cancel(): Promise<boolean>;
   /**
    * The run's events, from its start event to its run-end event (`m4trix:run.*`), after which the
-   * iteration ends. It starts from the beginning whenever and as often as it is called: durable
+   * iteration ends. Of a run that has taken the event (`'steer'`), from that event on. It starts from the beginning whenever and as often as it is called: durable
    * events are all there, of the transient ones (token deltas) the newest 1000. Reading slowly, or
    * not at all, never holds back the run. Payloads are values, as agents get them.
    */

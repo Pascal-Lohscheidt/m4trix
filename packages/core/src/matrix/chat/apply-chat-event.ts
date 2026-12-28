@@ -25,6 +25,7 @@ export type ChatEventLike = {
   readonly payload?: unknown;
   readonly meta?: {
     readonly eventId?: string;
+    readonly causationId?: string;
     readonly runId?: string;
     readonly contextId?: string;
     readonly parentRunId?: string;
@@ -80,7 +81,9 @@ export function applyChatEvent(messages: Messages, event: ChatEventLike): Messag
     // Nobody is cut short by one that comes after those that wait.
     return next === messages ? messages : [...messages, ...next.slice(-1)];
   }
-  const own = startedBy(event.meta, messages);
+  // One that steers waits for a run of its own, but may be in that of another one then.
+  const steering = isMessage && line.find(({ id }) => id === event.meta?.eventId);
+  const own = steering ? (steering as ChatUserMessage) : startedBy(event.meta, messages);
   const isAnother = isMessage && own?.runId === undefined && !isShownAs(own, partsOf(event));
   if (!own || isAnother || !line.includes(own)) {
     const next = inChat(chat, event);
@@ -127,6 +130,8 @@ function queued(messages: Messages, meta: Meta): Messages {
   if (!message || message.isWaiting) return messages;
   const waiting = {
     ...message,
+    // That of its event: whichever run has that in the end, it is this message.
+    id: meta?.causationId ?? message.id,
     ...placeOf({ ...meta, ...placeOf(message) }),
     isWaiting: true as const,
   };

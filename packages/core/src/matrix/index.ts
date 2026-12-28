@@ -316,6 +316,7 @@ export {
   LayerName,
   type LayersFromDeps,
 } from './dependency-layer.js';
+export type { AgentInbox } from './inbox.js';
 export {
   type AcceptedRun,
   type AuthContext,

@@ -77,6 +77,13 @@ export type ToolSchema<TInput = unknown, TOutput = unknown> = {
 
 export type ToolEmitFn<TEvent = never> = (event: TEvent) => void;
 
+/**
+ * What a tool gets for a call.
+ *
+ * It has no `inbox`: what waits is the agent's, which knows what to make of it. If a tool took a
+ * message, the model that called it would never see it. Let the agent look between two calls, and
+ * give the tool what it needs as `input`.
+ */
 export type ToolExecutionContext<TInput, TLayers, TEmits extends EventDef = never> = {
   readonly input: TInput;
   readonly layers: TLayers;

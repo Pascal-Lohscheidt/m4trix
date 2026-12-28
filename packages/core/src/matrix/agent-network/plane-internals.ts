@@ -8,6 +8,7 @@ import type { Principal } from '../principal.js';
 import type { NetworkTracer, RunTraceScope } from '../tracing/network-tracer.js';
 import type { ReportDetails, UsageReport } from '../usage.js';
 import type { AnyAgent } from './agent-network.js';
+import type { Askers } from './askers.js';
 import type { AttachedAgent } from './attached-agent.js';
 import type { ChannelName, ConfiguredChannel } from './channel.js';
 import type { ChildRun } from './child-runs.js';
@@ -27,7 +28,9 @@ import type {
 } from './run-lifecycle.js';
 import type { RunTimeouts } from './run-options.js';
 import type { RunRecord, RunRefusal } from './run-records.js';
+import type { RunRegistry } from './run-registry.js';
 import type { RunStreams } from './run-streams.js';
+import type { PlaneSteering, Steerer } from './steering.js';
 import type { AgentNetworkStoreKey } from './stores/agent-network-store.js';
 import type { BusyPolicy, WhenBusy } from './when-busy.js';
 
@@ -60,6 +63,10 @@ export type PlaneInternals = {
     envelope: RunLifecycleEnvelope,
     options: { readonly toAgents: boolean },
   ) => Effect.Effect<void>;
+  /** See `PlaneSteering`. */
+  readonly steering: PlaneSteering;
+  /** Has the run take what waits for it, if that goes on here (see `PlaneSteering.offer`). */
+  readonly offerTo: (runId: string) => void;
   /** True when an agent of the plane listens to the event `name` by its name. */
   readonly isListenedTo: (name: string) => boolean;
   /** True when the plane has this very agent. */
@@ -120,6 +127,8 @@ export type PlaneInternals = {
   readonly runInfo: (runId: string) => RunInfo | undefined;
   /** See `waitingIn`. */
   readonly waitingIn: (key: AgentNetworkStoreKey) => readonly Envelope[];
+  /** See `RunRegistry`. */
+  readonly whereTo: RunRegistry['whereTo'];
   /**
    * Called when the plane's agents stop: its runs go on nowhere any more. Their unstored emits
    * settle as not stored (their outboxes are gone), and they leave the network's registry.
@@ -151,6 +160,8 @@ export type RunClaim = {
   readonly meta: RunMeta;
   /** The event it begins with, which has an `eventId`. */
   readonly event: Envelope;
+  /** The channels on which that is published. */
+  readonly channels: readonly ChannelName[];
   /** Whose run it is; anonymous without one. */
   readonly principal: Principal | undefined;
   /** Its limits, over those of the plane. */
@@ -188,11 +199,13 @@ export type RunSettings = {
 };
 
 /**
- * @internal Begins a run with `event`, which `publish` publishes, and succeeds with whether it was
- * taken, once it is delivered or the run is over. Fails when it must not wait for its conversation.
+ * @internal Begins a run with `event`, which `publish` publishes to `channels`, and succeeds with
+ * whether it was taken, once it is delivered or the run is over. Fails when it must not wait for its
+ * conversation.
  */
 export type BeginRun = (
   event: Envelope,
+  channels: readonly ChannelName[],
   publish: Effect.Effect<boolean>,
   settings: RunSettings,
 ) => Effect.Effect<boolean, ConversationBusyError>;
@@ -222,6 +235,10 @@ export type TrackedRun = {
    * conversation, or it is over. Fails when it is refused: it is no run then.
    */
   readonly accepted: Effect.Effect<void, RunRefusal>;
+  /** For an event that steers, and begins this run when no other one takes it. */
+  readonly steerer: Steerer | undefined;
+  /** Those who may ask how it ends. */
+  readonly askers: Askers;
   /** True for a run that was cancelled before it began: it is not traced. */
   readonly neverBegan: () => boolean;
   /** Succeeds with the run's outcome once it has ended. */
@@ -342,6 +359,10 @@ export const inspectRun = (plane: EventPlane, runId: string): RunInfo | undefine
  */
 export const waitingIn = (plane: EventPlane, key: AgentNetworkStoreKey): readonly Envelope[] =>
   internalsOf(plane).waitingIn(key);
+
+/** @internal The run that has the event with which the run `runId` was to begin (see `RunRegistry`). */
+export const whereTo = (plane: EventPlane, runId: string): ReturnType<RunRegistry['whereTo']> =>
+  internalsOf(plane).whereTo(runId);
 
 /**
  * @internal Makes `claim.meta` a run going on on `plane` (see `RunRegistry`), before its first event

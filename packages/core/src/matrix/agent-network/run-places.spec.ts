@@ -2,6 +2,7 @@ import { Effect } from 'effect';
 import { describe, expect, test } from 'vitest';
 import { AgentNetwork } from './agent-network.js';
 import type { Envelope } from './envelope.js';
+import { createAskers } from './askers.js';
 import { createEventPlane } from './event-plane.js';
 import type { TrackedRun } from './plane-internals.js';
 import { ConversationBusyError, RunIdInUseError } from './run-errors.js';
@@ -68,6 +69,7 @@ function createPlaces(wrap: (ledger: ProcessRunLedger) => Partial<ProcessRunLedg
       isOver: () => isOver,
       ended: () => over.opened,
       onWaiting: (position) => void positions.push(position),
+      steerer: undefined,
       ...options,
     });
     const tracked: TrackedRun = {
@@ -75,6 +77,8 @@ function createPlaces(wrap: (ledger: ProcessRunLedger) => Partial<ProcessRunLedg
         isOver ? { status: 'cancelled', payload: { reason: 'requested' } } : undefined,
       accepted: Effect.void,
       neverBegan: () => false,
+      steerer: undefined,
+      askers: createAskers(),
       awaitEnd: Effect.never,
       awaitConcluded: Effect.never,
       cancel: (reason) =>

@@ -2,100 +2,23 @@ import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { ConversationBusyError } from '../agent-network/run-errors.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { WhenBusy } from '../agent-network/when-busy.js';
-import { createTalk, Say, say, type Talk } from '../agent-network/when-busy.spec-helper.js';
-import { FetchEndpoint } from './adapters/fetch-endpoint.js';
+import { createTalk, say } from '../agent-network/when-busy.spec-helper.js';
 import { sseEventId } from './expose.js';
-import { openPage, type Page } from './page.spec-helper.js';
+import type { Page } from './page.spec-helper.js';
 import {
   type InteractiveProxyHandle,
   registerCustomProxy,
   registerSSEStream,
   type SseProxyConsumerOptions,
-  type SseProxyHandle,
 } from './proxy-consumer.js';
+import { cleanUp, worlds } from './worlds.spec-helper.js';
 
 /**
  * One run at a time in a conversation, over HTTP: for an app, whose requests share a plane, and for
  * `network.expose`, where every request has one of its own.
  */
 
-const cleanUps: Array<() => Promise<unknown>> = [];
-afterEach(async () => {
-  for (const cleanUp of cleanUps.splice(0)) await cleanUp();
-});
-
-const url = (params: Record<string, string>): string =>
-  `http://test/api?${new URLSearchParams(params)}`;
-
-const paramOf = (request: Request, name: string): string =>
-  new URL(request.url).searchParams.get(name) ?? crypto.randomUUID();
-
-type World = {
-  readonly api: SseProxyHandle;
-  readonly send: (
-    text: string,
-    options?: { contextId?: string; runId?: string; user?: string; signal?: AbortSignal },
-  ) => Page;
-  readonly comeBack: (lastEventId: string, user?: string) => Page;
-  readonly stop: (runId: string) => Promise<Response>;
-  readonly app: RunningNetwork | undefined;
-};
-
-const worlds: ReadonlyArray<
-  [string, (talk: Talk, options: SseProxyConsumerOptions) => Promise<World>]
-> = (['app.expose', 'network.expose'] as const).map((name) => [
-  name,
-  async (talk, options) => {
-    const consumer = registerSSEStream({
-      triggerEvents: [Say],
-      auth: ({ request }) => {
-        const user = request?.headers.get('x-user');
-        return { allowed: true, ...(user && { principal: { id: user } }) };
-      },
-      ...options,
-    });
-    const app = name === 'app.expose' ? await talk.network.start() : undefined;
-    if (app) cleanUps.push(() => app.stop());
-    const api = app ? app.expose(consumer) : talk.network.expose(consumer);
-    const endpoint = FetchEndpoint.from(api, {
-      requestToContextId: (request) => paramOf(request, 'chat'),
-      requestToRunId: (request) => paramOf(request, 'run'),
-    });
-    const handler = endpoint.handler();
-    const headers = (user: string | undefined) => ({ ...(user && { 'x-user': user }) });
-    const pages: Page[] = [];
-    const open = (request: Request, signal?: AbortSignal): Page => {
-      const page = openPage(handler, request, signal);
-      pages.push(page);
-      return page;
-    };
-    cleanUps.unshift(async () => {
-      talk.releaseAll();
-      for (const page of pages) page.leave();
-    });
-    return {
-      api,
-      app,
-      send: (text, { contextId = 'c', runId, user, signal } = {}) =>
-        open(
-          new Request(url({ chat: contextId, ...(runId && { run: runId }) }), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...headers(user) },
-            body: JSON.stringify({ text }),
-          }),
-          signal,
-        ),
-      comeBack: (lastEventId, user) =>
-        open(
-          new Request(url({}), {
-            method: 'POST',
-            headers: { 'Last-Event-ID': lastEventId, ...headers(user) },
-          }),
-        ),
-      stop: (runId) => endpoint.cancelHandler()(new Request(url({ runId }), { method: 'DELETE' })),
-    };
-  },
-]);
+afterEach(cleanUp);
 
 const whole = ['say', 'said', 'm4trix:run.completed'];
 

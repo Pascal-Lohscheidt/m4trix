@@ -5,6 +5,7 @@ import type { AgentNetworkEventDef } from './agent-network-event.js';
 import type { ChannelName, ConfiguredChannel } from './channel.js';
 import type { Envelope } from './envelope.js';
 import type { Places } from './place.js';
+import { isReservedEventName } from './reserved-events.js';
 import type { RunStarter } from './run-starter.js';
 
 /** An agent started on a plane by `startAgents`. */
@@ -38,6 +39,13 @@ export type AttachedAgent = {
   /** The agent's own definitions of the events it emits (its tools' included), by name. */
   readonly emitDefs: ReadonlyMap<string, AgentNetworkEventDef<string, S.Constraint>>;
 };
+
+/**
+ * Whether the agent gets events of this name, on the channels it is subscribed to: the runtime's own
+ * only when it says so.
+ */
+export const hears = ({ listensTo }: AttachedAgent, name: string): boolean =>
+  listensTo.includes(name) || (listensTo.length === 0 && !isReservedEventName(name));
 
 /**
  * Forks `effect` into the agents' scope, running with the context of `startAgents`. The fork may

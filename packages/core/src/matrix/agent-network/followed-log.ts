@@ -244,9 +244,11 @@ export function followLog(input: {
     const run = heard.get(runId);
     const isEarly = place < 0 && isBeingWritten(runId, eventId);
     const end = isEarly ? waiting.length : place;
-    const before = waiting.findIndex(
-      ({ envelope, isTransient }, at) => at < end && isTransient && envelope.meta.runId === runId,
-    );
+    /** Of its own run, or that it waits: another run may have taken it since. */
+    const isAboutIt = ({ envelope }: ToldEvent): boolean =>
+      envelope.meta.runId === runId ||
+      (envelope.name === RunLifecycleEvent.queued && envelope.meta.causationId === eventId);
+    const before = waiting.findIndex((told, at) => at < end && told.isTransient && isAboutIt(told));
     if (before >= 0) return giveTold(before);
     index++;
     last = eventId;

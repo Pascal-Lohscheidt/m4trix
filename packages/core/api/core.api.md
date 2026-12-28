@@ -104,6 +104,7 @@ export type AgentContext<TParams = unknown, TTriggerEvent = never, TEmitEvent = 
     tools: AgentToolCollection<TTools, TDeps, TEmitEvent>;
     history: EventHistory;
     folds: FoldAccessors<TFolds>;
+    inbox: AgentInbox<TTriggerEvent>;
     principal: Principal | undefined;
     tracing: RunTraceScope;
 } & AgentRunControls;
@@ -127,6 +128,13 @@ export type AgentErrorPayload = {
 
 // @public
 export type AgentErrorPolicy = 'fail' | 'continue';
+
+// @public
+export type AgentInbox<TEvent> = {
+    take(): TEvent[];
+    take<const E extends Takeable<NameOf<TEvent>>>(only: ReadonlyArray<E>): EventEnvelope<E>[];
+    has(only?: ReadonlyArray<Takeable<NameOf<TEvent>>>): boolean;
+};
 
 // @public (undocumented)
 export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> {
@@ -554,7 +562,7 @@ export type BoundTool<TInput = unknown, TOutput = unknown> = {
 };
 
 // @public
-export type BusyPolicy = 'queue' | 'reject' | 'interrupt' | 'parallel';
+export type BusyPolicy = 'queue' | 'reject' | 'interrupt' | 'steer' | 'parallel';
 
 // @public
 export type CallableTool<TInput = unknown, TOutput = unknown> = {
@@ -613,6 +621,7 @@ export type ChatEventLike = {
     readonly payload?: unknown;
     readonly meta?: {
         readonly eventId?: string;
+        readonly causationId?: string;
         readonly runId?: string;
         readonly contextId?: string;
         readonly parentRunId?: string;
@@ -1967,7 +1976,7 @@ export type NetworkMetric = Metric<'m4trix.run.duration_ms', 'histogram', 'ms', 
     readonly status: RunMetricStatus;
     readonly reason: string;
 }> | Metric<'m4trix.run.wait.duration_ms', 'histogram', 'ms', {
-    readonly whenBusy: 'queue' | 'interrupt';
+    readonly whenBusy: 'queue' | 'interrupt' | 'steer';
 }> | Metric<'m4trix.run.events', 'histogram', '{event}', {
     readonly status: RunMetricStatus;
     readonly durability: 'durable' | 'transient';
@@ -3086,7 +3095,7 @@ export type ToolExecuteOptions = {
     readonly approved?: boolean;
 };
 
-// @public (undocumented)
+// @public
 export type ToolExecutionContext<TInput, TLayers, TEmits extends EventDef$3 = never> = {
     readonly input: TInput;
     readonly layers: TLayers;

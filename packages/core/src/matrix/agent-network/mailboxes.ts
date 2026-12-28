@@ -4,7 +4,7 @@ import type { NetworkMetricHandler } from '../metrics.js';
 import { type AttachedAgent, forkForAgent } from './attached-agent.js';
 import type { ChannelName } from './channel.js';
 import type { Envelope } from './envelope.js';
-import { beginWork, finishWork, type Outbox, type RunRecord } from './run-records.js';
+import { beginWork, endWork, type Outbox, type RunRecord } from './run-records.js';
 import { LONG_WAIT, watchForAskedBack } from './stuck-wait.js';
 
 export type MailboxEntry = {
@@ -48,6 +48,8 @@ type MailboxesOptions = {
     /** With several workers only: one worker is always in order. */
     turn: Turn | undefined,
   ) => Effect.Effect<void>;
+  /** Called when an agent has less to do in a run than it may, before that is over for it. */
+  readonly onTime: (run: RunRecord) => void;
   /** Whether one of the agents emits events of this name. */
   readonly isEmitted: (eventName: string) => boolean;
   readonly logger: Required<NetworkLogger>;
@@ -75,7 +77,7 @@ export type OfferToMailbox = (
 
 /** The mailboxes of a plane's agents, one per (agent, run): returns the way into them. */
 export function createMailboxes(options: MailboxesOptions): OfferToMailbox {
-  const { capacity, handle, isEmitted, logger, metric } = options;
+  const { capacity, handle, onTime, isEmitted, logger, metric } = options;
 
   /**
    * One worker: runs the agent on the mailbox's events one by one, and stops once it is empty. The
@@ -86,14 +88,21 @@ export function createMailboxes(options: MailboxesOptions): OfferToMailbox {
     run: RunRecord,
     mailbox: Mailbox,
   ): Effect.Effect<void> => {
+    let isDone = false;
+    /** In one step: whoever has something for the agent finds it at work, or with time for it. */
+    const stop = (): void => {
+      isDone = true;
+      mailbox.workers--;
+      if (mailbox.workers === 0 && run.mailboxes.get(agent.agentId) === mailbox) {
+        run.mailboxes.delete(agent.agentId);
+      }
+      onTime(run);
+    };
     /** Takes an entry to handle, with its turn: so turns are in the order of the events. */
     const next = Effect.sync((): Effect.Effect<void> | undefined => {
       const entry = mailbox.entries.shift();
       if (!entry) {
-        mailbox.workers--;
-        if (mailbox.workers === 0 && run.mailboxes.get(agent.agentId) === mailbox) {
-          run.mailboxes.delete(agent.agentId);
-        }
+        stop();
         return undefined;
       }
       wakeWaiting(mailbox);
@@ -101,11 +110,19 @@ export function createMailboxes(options: MailboxesOptions): OfferToMailbox {
       const turn = takeTurn(mailbox);
       return handle(agent, run, entry, turn).pipe(Effect.ensuring(Effect.sync(turn.begun)));
     });
+    const finish = Effect.sync(() => {
+      // Before the run may be over for lack of anything to do.
+      if (mailbox.entries.length === 0) stop();
+      endWork(run);
+    });
     const loop = (): Effect.Effect<void> =>
       Effect.flatMap(next, (handling) =>
         handling === undefined
           ? Effect.void
-          : handling.pipe(Effect.ensuring(finishWork(run)), Effect.andThen(Effect.suspend(loop))),
+          : handling.pipe(
+              Effect.ensuring(finish),
+              Effect.andThen(Effect.suspend(() => (isDone ? Effect.void : loop()))),
+            ),
       );
     return loop();
   };
@@ -192,6 +209,38 @@ export function createMailboxes(options: MailboxesOptions): OfferToMailbox {
     );
 
   return offer;
+}
+
+/**
+ * Whether the agent has less to do in the run than it may do at once, with `more` events on their
+ * way to it.
+ */
+export const hasTime = (agent: AttachedAgent, run: RunRecord, more: number): boolean =>
+  (run.mailboxes.get(agent.agentId)?.workers ?? 0) + more < agent.parallel;
+
+/** Whether the agent has events in its mailbox that it `wants`, by their name. */
+export const waitsInMailbox = (
+  agent: AttachedAgent,
+  run: RunRecord,
+  wants: (name: string) => boolean,
+): boolean =>
+  run.mailboxes.get(agent.agentId)?.entries.some(({ envelope }) => wants(envelope.name)) ?? false;
+
+/** Takes the events of its mailbox that the agent `wants`, by their name: it handles them now. */
+export function takeFromMailbox(
+  agent: AttachedAgent,
+  run: RunRecord,
+  wants: (name: string) => boolean,
+): Envelope[] {
+  const mailbox = run.mailboxes.get(agent.agentId);
+  if (!mailbox) return [];
+  const taken = mailbox.entries.filter(({ envelope }) => wants(envelope.name));
+  if (taken.length === 0) return [];
+  const left = mailbox.entries.filter((entry) => !taken.includes(entry));
+  mailbox.entries.splice(0, mailbox.entries.length, ...left);
+  for (const _ of taken) endWork(run);
+  wakeWaiting(mailbox);
+  return taken.map(({ envelope }) => envelope);
 }
 
 /** Drops the run's queued events and releases publishers waiting for mailbox room. */

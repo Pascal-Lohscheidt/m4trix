@@ -286,6 +286,7 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     sending?: Sending,
   ): Promise<void> => {
     let end: RunEndEvent | undefined;
+    let current = runId;
     const target = sending ? withRun(url, runId) : url;
     for await (const { events, lastEventId } of follow(target, { ...options, ...how }, true)) {
       if (sending?.state === 'posted') {
@@ -306,11 +307,17 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
       // What the run before it does is not among its events.
       if (events.some(({ name }) => name === RUN_QUEUED)) isBehind = true;
       settleKnown();
+      // What steers is taken by a run that goes on already.
+      const own = events.filter(({ meta }) => meta.parentRunId === undefined).pop();
+      if (own) {
+        current = own.meta.runId;
+        followed &&= current;
+      }
       end = events.find(isTheEnd);
       if (!end) update();
     }
     if (!end || how.signal.aborted) return;
-    over.add(runId);
+    over.add(runId).add(current);
     ring();
     const reason = end.name === RunEndName.cancelled ? end.payload.reason : undefined;
     // Nor is what the run does that it had to make way for.
@@ -328,7 +335,7 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     if (!goesOn && (!isBehind || isSending() || (failure && isGone))) return;
     await load({ isQuiet: true });
     // Nothing else has happened since.
-    if (failure && followed === runId && !isSending()) error = failure;
+    if (failure && followed === current && !isSending()) error = failure;
   };
 
   /**

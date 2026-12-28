@@ -16,7 +16,8 @@ export { isReservedEventName, RESERVED_EVENT_PREFIX } from './reserved-events.js
  * the policy is `onAgentError: 'continue'`, or the agent failed while it handled an `ask`.
  * `childStarted` and `childEnded` say that a run began in this one (`ctx.run`, `ctx.start`) and that
  * it is over. `queued` says that the run has not begun yet, as its conversation is busy (see
- * `WhenBusy`): the only one that is never stored.
+ * `WhenBusy`): the only one that is never stored. Its `meta.causationId` is the `eventId` of the event
+ * that waits: with `whenBusy: 'steer'` that may come in another run, and this one never begins.
  */
 export const RunLifecycleEvent = {
   queued: 'm4trix:run.queued',
@@ -290,7 +291,7 @@ export type RunCancelledPayload = {
 /**
  * The run waits: another one is going on in its conversation. The event it starts with is not
  * stored yet. Comes again whenever the `position` changes; then the run begins with its start event,
- * or is cancelled.
+ * is cancelled, or, with `whenBusy: 'steer'`, another run has its event.
  */
 export type RunQueuedPayload = {
   /** 1 for the run that is next. */

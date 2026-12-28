@@ -60,6 +60,17 @@ const [first, second, third] = ['One', 'Two', 'Three'].map((text, at) =>
   eventsOf(inRun(`r${at + 1}`, user(text))),
 ) as [StoredChatEvent[], StoredChatEvent[], StoredChatEvent[]];
 const queued = (runId: string, position?: number) => inRun(runId, waits(position));
+/** As the server says it: with the id of the event that waits. */
+const lineUp = ({ meta }: StoredChatEvent, position?: number) =>
+  queued(meta.runId, position).map((event) => ({
+    ...event,
+    meta: { ...event.meta, causationId: meta.eventId },
+  }));
+/** The event as the run that goes on has it, which has taken it (`whenBusy: 'steer'`). */
+const takenBy = (runId: string, event: StoredChatEvent): StoredChatEvent => ({
+  ...event,
+  meta: { ...event.meta, runId },
+});
 
 describe('a message whose run waits', () => {
   test('stays at the end, while the run before it goes on', () => {
@@ -174,6 +185,44 @@ describe('a message whose run waits', () => {
     expect(inShort(cutShort)).toEqual(['One', '> Look,interrupted!', 'Two']);
   });
 
+  describe('and that the run before it takes', () => {
+    const [two, three] = [...second, ...third] as [StoredChatEvent, StoredChatEvent];
+    const working = applied([...first, ...inRun('r1', step('m1', says('Look', call('a'))))]);
+
+    test('is where that has read it, and does not wait any more', () => {
+      const waiting = applied([two, ...lineUp(two), three, ...lineUp(three, 2)], working);
+      expect(inShort(waiting)).toEqual(['One', '> Look,running', '?Two', '?Three']);
+      const messages = applied(
+        [...inRun('r1', finished('a')), takenBy('r1', two), ...inRun('r1', delta('m2', 'Both'))],
+        waiting,
+      );
+      expect(inShort(messages)).toEqual(['One', '> Look,done!', 'Two', '> Both', '?Three']);
+      expect(messages[2]).toEqual({
+        id: 'r2-message',
+        role: 'user',
+        runId: 'r1',
+        contextId: 'chat',
+        parts: [{ type: 'text', text: 'Two' }],
+      });
+      // A stream that starts before it changes nothing.
+      expect(applied([takenBy('r1', two)], messages)).toBe(messages);
+    });
+
+    test('may be taken before one that has waited longer', () => {
+      const waiting = applied([two, ...lineUp(two), three, ...lineUp(three, 2)], working);
+      const messages = applied([takenBy('r1', three), takenBy('r1', two)], waiting);
+      expect(inShort(messages)).toEqual(['One', '> Look,interrupted!', 'Three', 'Two']);
+    });
+
+    test('is the one that the page has shown before the server had it', () => {
+      const waiting = applied([user('Two'), ...lineUp(two)], working);
+      expect(waiting[2]).toMatchObject({ id: 'r2-message', runId: 'r2', isWaiting: true });
+      const messages = applied(inRun('r1', finished('a')).concat(takenBy('r1', two)), waiting);
+      expect(inShort(messages)).toEqual(['One', '> Look,done!', 'Two']);
+      expect(messages[2]).toMatchObject({ id: 'r2-message', runId: 'r1' });
+    });
+  });
+
   describe('on a page that shows at once what the user does', () => {
     const working = applied([...first, ...inRun('r1', step('m1', says('Look', call('a'))))]);
 
@@ -247,7 +296,7 @@ test('a page shows the same, whether it followed the chat or was loaded just now
     let count = 0;
     let followed: ReadonlyArray<ChatMessage> = [];
     const loaded = () =>
-      foldChatEvents([...stored, ...line.flatMap((event) => [event, ...queued(event.meta.runId)])]);
+      foldChatEvents([...stored, ...line.flatMap((event) => [event, ...lineUp(event)])]);
     const store = (...events: StoredChatEvent[]) => {
       stored.push(...events);
       followed = applied(events, followed);
@@ -262,7 +311,7 @@ test('a page shows the same, whether it followed the chat or was loaded just now
           store(event);
         } else {
           line.push(event);
-          followed = applied([event, ...queued(event.meta.runId, line.length)], followed);
+          followed = applied([event, ...lineUp(event, line.length)], followed);
         }
       } else if (dice < 0.4) {
         const at = Math.floor(random() * line.length);
@@ -275,7 +324,11 @@ test('a page shows the same, whether it followed the chat or was loaded just now
         goingOn = next.meta.runId;
         isAsking = false;
         store(next);
-      } else if (dice < 0.6) {
+      } else if (dice < 0.5 && line.length > 0) {
+        // It steers.
+        isAsking = false;
+        store(takenBy(goingOn, line.shift() as StoredChatEvent));
+      } else if (dice < 0.65) {
         store(...eventsOf(inRun(goingOn, step(`m${count}`, says('Look', call(`c${count}`))))));
         if (random() < 0.5) continue;
         isAsking = true;

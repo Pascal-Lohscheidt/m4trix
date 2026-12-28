@@ -36,7 +36,7 @@ import type { AgentNetwork } from './agent-network.js';
 import type { AgentNetworkEventDef, EventMeta } from './agent-network-event.js';
 import { permitsOf } from './agent-permits.js';
 import { failAsk, takeAnswer } from './asks.js';
-import type { AttachedAgent } from './attached-agent.js';
+import { type AttachedAgent, hears } from './attached-agent.js';
 import {
   type ChannelName,
   type ConfiguredChannel,
@@ -110,6 +110,7 @@ import { createRunStarter, type RunStarter } from './run-starter.js';
 import { createRunStreams } from './run-streams.js';
 import { superviseRun } from './run-supervisor.js';
 import { createSkipReporter } from './skipped-events.js';
+import { createPlaneSteering, createSteerer, offerIn } from './steering.js';
 import type { NonJsonPayloadError } from './stored-payload.js';
 import type {
   AgentNetworkStore,
@@ -412,6 +413,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     const offer = createMailboxes({
       capacity,
       handle: (agent, run, entry, turn) => handleEntry(plane, internals, agent, run, entry, turn),
+      onTime: (run) => internals.steering.offer(run),
       isEmitted: (eventName) => [...agents].some(({ emitDefs }) => emitDefs.has(eventName)),
       logger,
       metric,
@@ -432,11 +434,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         // An ended run starts no invocations.
         if (run.outcome) return Effect.void;
         const transient = transientEvents.has(envelope.name);
-        const listensToAll = (agent: AttachedAgent): boolean =>
-          agent.listensTo.length === 0 && !isReservedEventName(envelope.name);
         const deliveries: Array<[AttachedAgent, MailboxEntry]> = [];
         for (const agent of agents) {
-          if (!agent.listensTo.includes(envelope.name) && !listensToAll(agent)) continue;
+          if (!hears(agent, envelope.name)) continue;
           const channel = targets.find((target) => agent.subscribedTo.has(target));
           if (channel === undefined || agent.delivered.has(envelope)) continue;
           agent.delivered.add(envelope);
@@ -777,7 +777,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     const tellWaiting = (
       meta: RunMeta,
       run: RunRecord,
-      { accepted }: RunStart,
+      { id, accepted }: RunStart,
       position: number,
     ): void => {
       run.waiting ??= Deferred.makeUnsafe();
@@ -787,7 +787,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         return;
       }
       const envelope = stampEnvelope(
-        { name: RunLifecycleEvent.queued, meta: ownedMeta(meta), payload: { position } },
+        {
+          name: RunLifecycleEvent.queued,
+          meta: { ...ownedMeta(meta), causationId: id },
+          payload: { position },
+        },
         Date.now(),
       ) as RunQueuedEnvelope;
       run.queuedAs = envelope;
@@ -799,6 +803,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         return transport.publish(channelNames, envelope);
       });
       Effect.runFork(run.asChild ? Effect.andThen(run.asChild.introduced, tell) : tell);
+      if (run.steerer) offerIn(network.getRunRegistry(), envelope.meta);
     };
 
     /**
@@ -829,7 +834,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               ),
         );
         if (answer.status !== 'opened') run.writing = undefined;
-        if (answer.status === 'busy') run.waiting ??= Deferred.makeUnsafe();
+        if (answer.status === 'busy') {
+          run.waiting ??= Deferred.makeUnsafe();
+          // A run may have begun there meanwhile.
+          if (run.steerer) offerIn(network.getRunRegistry(), envelope.meta);
+        }
         return answer;
       };
       return inOrder(
@@ -840,17 +849,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             catch: (error) => error,
           });
           if (!hasBegun) return false;
+          run.steerer?.close();
           run.queuedAs = undefined;
-          const since = place.waitingSince();
-          if (since !== undefined) {
-            metric?.({
-              name: 'm4trix.run.wait.duration_ms',
-              kind: 'histogram',
-              unit: 'ms',
-              value: Math.max(0, Date.now() - since),
-              attributes: { whenBusy: place.policy === 'interrupt' ? 'interrupt' : 'queue' },
-            });
-          }
+          recordWait(place);
           Deferred.doneUnsafe(accepted, Exit.void);
           // Who reads the events of its parent knows it before its first own one.
           if (run.asChild) yield* run.asChild.introduced;
@@ -858,6 +859,19 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           return true;
         }),
       );
+    };
+
+    /** Reports how long the run waited, once that is over. */
+    const recordWait = ({ policy, waitingSince }: RunPlace): void => {
+      const since = waitingSince();
+      if (since === undefined) return;
+      metric?.({
+        name: 'm4trix.run.wait.duration_ms',
+        kind: 'histogram',
+        unit: 'ms',
+        value: Math.max(0, Date.now() - since),
+        attributes: { whenBusy: policy === 'parallel' || policy === 'reject' ? 'queue' : policy },
+      });
     };
 
     /** What becomes of a run that did not get its place, because of `error`. */
@@ -870,26 +884,27 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     ): Effect.Effect<unknown> => {
       const isRefusal = error instanceof ConversationBusyError || error instanceof RunIdInUseError;
       if (isRefusal && !run.outcome && !Deferred.isDoneUnsafe(start.accepted)) {
-        return Effect.sync(() => dropRefused(runId, run, start, error));
+        return Effect.sync(() => {
+          run.steerer?.close();
+          drop(run, start, error);
+        });
       }
       const cause =
         error instanceof NetworkStoreError ? error : new NetworkStoreError(event, error);
       return endRun({ runId, contextId }, storeErrorOutcome(cause));
     };
 
-    /** Forgets a run that was refused: nothing has happened in it, and only who began it is told. */
-    const dropRefused = (
-      runId: string,
-      run: RunRecord,
-      { accepted, isStored }: RunStart,
-      refusal: RunRefusal,
-    ): void => {
+    /**
+     * Forgets a run in which nothing has happened, as there is none: it was refused, which only who
+     * began it is told, or another one has taken its event.
+     */
+    const drop = (run: RunRecord, { accepted, isStored }: RunStart, refusal?: RunRefusal): void => {
       const outcome = cancelled('requested');
       run.outcome = outcome;
       run.neverBegan = true;
       unregister(run);
-      runs.forget(runId);
-      Deferred.doneUnsafe(accepted, Exit.fail(refusal));
+      runs.forget(run.runId);
+      Deferred.doneUnsafe(accepted, refusal ? Exit.fail(refusal) : Exit.void);
       Deferred.doneUnsafe(isStored, Exit.void);
       Deferred.doneUnsafe(run.ended, Exit.succeed(outcome));
       Deferred.doneUnsafe(run.concluded, Exit.void);
@@ -924,6 +939,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       readonly canBeLast?: boolean;
       /** Agents get the event. Default: `true`, but for the runtime's own. */
       readonly toAgents?: boolean;
+      /** This one has it already. */
+      readonly takenBy?: AttachedAgent | undefined;
     };
 
     const publishTo = (
@@ -998,7 +1015,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         const targets = acceptingChannels(requested, published);
         if (targets.length === 0 && requested.length > 0) return Effect.succeed(false);
         const envelope = stampEnvelope(published, now);
-        return beginRun(envelope, publishTo(targets, envelope, outside), settings);
+        return beginRun(envelope, targets, publishTo(targets, envelope, outside), settings);
       });
 
     /** Publishes `envelope` in `run`, unless that is over. */
@@ -1031,6 +1048,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         if (lastWords) markLastWord(lastWords, envelope);
         onTaken?.(run);
         if (isRunEndEnvelope(envelope)) run.isClosed = true;
+        options.takenBy?.delivered.add(envelope);
         // A fold checkpoint is published to no channel: stored and traced (once, with channel
         // ''), never delivered, not even to reply waiters.
         const checkpoint = isFoldCheckpointEvent(envelope);
@@ -1066,6 +1084,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               ? deliverToAgents(targets, envelope, waitForRoom)
               : Effect.void,
           ),
+          Effect.andThen(isStart ? Effect.sync(() => hasDelivered(run, start)) : Effect.void),
           // Subscribers of the target channels, and reply waiters (also for no channel at all).
           Effect.andThen(checkpoint ? Effect.void : transport.publish(targets, envelope)),
           Effect.andThen(completeOnTerminal(envelope)),
@@ -1079,6 +1098,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
                   hasBegun ? start.trace : Effect.void,
                   Effect.suspend(() => {
                     Deferred.doneUnsafe(start.isStored, Exit.void);
+                    // Another run has the event, and has delivered it.
+                    if (!hasBegun && run.steerer?.isTaken()) return Effect.succeed(true);
                     // Over meanwhile (a slow `onRunStart`): nothing may follow a run's end.
                     return run.outcome ? Effect.succeed(false) : deliver;
                   }),
@@ -1115,6 +1136,12 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         );
         return seeThrough(publishing);
       });
+
+    /** From here on what waits in the conversation may steer the run: its agents have what is first. */
+    const hasDelivered = (run: RunRecord, start: RunStart): void => {
+      start.isDelivered = true;
+      internals.steering.offer(run);
+    };
 
     const inPublishSpan = <E>(
       publishing: Effect.Effect<boolean, E>,
@@ -1236,6 +1263,14 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     ): Effect.Effect<Fiber.Fiber<void> | undefined> =>
       Effect.flatMap(Clock.currentTimeMillis, (now) => {
         if (run.outcome || (ifQuiet && run.pending > 0)) return Effect.succeed(undefined);
+        if (run.steerer?.isMoving()) {
+          // There may be no run any more once that is known.
+          return Effect.andThen(
+            run.steerer.settled,
+            startEnding(meta, run, requested, { ifQuiet }),
+          );
+        }
+        run.steerer?.close();
         // The run-end event reports the usage spent until now.
         const outcome = withRunUsage(requested, run.usage && snapshotUsage(run.usage));
         run.outcome = outcome;
@@ -1326,6 +1361,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       return {
         outcome: () => run.outcome,
         accepted: run.start ? Deferred.await(run.start.accepted) : Effect.void,
+        steerer: run.steerer,
+        askers: run.askers,
         neverBegan: () => run.neverBegan,
         awaitEnd: Deferred.await(run.ended),
         awaitConcluded,
@@ -1454,6 +1491,21 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           toAgents,
         }).pipe(Effect.asVoid);
       },
+      steering: createPlaneSteering({
+        agents,
+        registry: network.getRunRegistry(),
+        places: () => network.getRunPlaces(store),
+        accept: payloads.accept,
+        stamp: (envelope) => stampEnvelope(envelope, Date.now()),
+        publish: (targets, envelope, options) =>
+          inPublishSpan(publishTo(targets, envelope, { waitForRoom: false, ...options }), envelope),
+        enqueue: (run, effect) => internals.enqueue(run, effect),
+        isSpent: (run) => exceededBudget(run) !== undefined,
+      }),
+      offerTo: (runId) => {
+        const run = runs.find(runId);
+        if (run) internals.steering.offer(run);
+      },
       isListenedTo: (name) => [...agents].some((agent) => agent.listensTo.includes(name)),
       hasAgent: (wanted) => [...agents].some(({ agent }) => agent === wanted),
       tasksOf: (wanted, event) =>
@@ -1496,7 +1548,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         if (source?.checkLater) source.checkLater(check);
         else queueMicrotask(check);
       },
-      claimRun: ({ meta, event, principal, limits, maxDuration, until, child, ...claim }) => {
+      claimRun: ({ meta, principal, limits, maxDuration, until, child, ...claim }) => {
         const run = runs.record(meta.runId);
         run.asChild = child;
         run.parent = child?.parent;
@@ -1504,18 +1556,40 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         run.contextId = meta.contextId;
         run.limits = resolveRunLimits(run.limits, limits);
         run.maxDuration = maxDuration;
+        const event = stampEnvelope(claim.event, Date.now());
         const start: RunStart = {
           id: event.meta.eventId as string,
           accepted: Deferred.makeUnsafe(),
           isStored: Deferred.makeUnsafe(),
+          isDelivered: false,
           trace: claim.trace,
         };
         run.start = start;
         run.until = until;
+        if (claim.policy === 'steer') {
+          const here = ownedMeta(meta);
+          run.steerer = createSteerer({
+            event,
+            channels: claim.channels,
+            isBeginning: () => run.writing !== undefined,
+            onTaken: (taker) => {
+              if (run.place) recordWait(run.place);
+              drop(run, start);
+              network.getRunRegistry().steered(meta.runId, taker);
+              // Those behind it may go on elsewhere.
+              offerIn(network.getRunRegistry(), here);
+            },
+            onRefused: (refusing) => {
+              run.place?.passOn();
+              // Another one may have begun meanwhile.
+              if (refusing.run.outcome()) offerIn(network.getRunRegistry(), here);
+            },
+          });
+        }
         run.place = network.getRunPlaces(store).claim({
           meta,
           principalId: principal?.id,
-          event: stampEnvelope(event, Date.now()),
+          event,
           policy: claim.policy,
           isAlone: claim.isAlone,
           isIdGiven: claim.isIdGiven,
@@ -1524,6 +1598,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           isOver: () => run.outcome !== undefined,
           ended: () => Effect.runPromise(Deferred.await(run.ended)),
           onWaiting: (position) => tellWaiting(meta, run, start, position),
+          steerer: run.steerer,
         });
         register(meta.runId, run);
         return trackRun(meta, run);
@@ -1554,6 +1629,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       },
       reportSkip: createSkipReporter(logger, metric),
       waitingIn: (key) => network.getRunPlaces(store).waitingIn(key),
+      whereTo: (runId) => network.getRunRegistry().whereTo(runId),
       runInfo: (runId) => {
         const run = runs.find(runId);
         return (

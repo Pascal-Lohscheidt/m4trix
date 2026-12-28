@@ -57,6 +57,7 @@ export type ChatEventLike = {
     readonly payload?: unknown;
     readonly meta?: {
         readonly eventId?: string;
+        readonly causationId?: string;
         readonly runId?: string;
         readonly contextId?: string;
         readonly parentRunId?: string;

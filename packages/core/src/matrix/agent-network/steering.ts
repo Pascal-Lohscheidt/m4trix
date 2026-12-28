@@ -1,0 +1,301 @@
+import { Deferred, Effect, Exit, Fiber, Result } from 'effect';
+import type { EventMeta } from './agent-network-event.js';
+import { type AttachedAgent, hears } from './attached-agent.js';
+import type { ChannelName } from './channel.js';
+import type { Envelope } from './envelope.js';
+import type { AcceptedPublish } from './event-payloads.js';
+import { storeKeyOf } from './history.js';
+import { hasTime } from './mailboxes.js';
+import { internalsOf } from './plane-internals.js';
+import type { RunPlaces } from './run-places.js';
+import type { RunRecord } from './run-records.js';
+import type { RunningRun, RunRegistry } from './run-registry.js';
+import { isReservedEventName } from './reserved-events.js';
+
+/**
+ * Steering: an event for the run that goes on in a conversation (`whenBusy: 'steer'`), whose agents
+ * may be at work.
+ *
+ * Such an event is in line for its conversation like a run that waits for its turn (see `RunPlaces`),
+ * and when that comes, it begins one. Until then it is outside the log, and is published in the run
+ * that goes on as soon as an agent there has time for it, or takes it (`ctx.inbox`). The one or the
+ * other: while it is on its way into a run it has no turn, and it is on its way into one at a time.
+ */
+
+/** An event that steers, for as long as nobody handles it. */
+export type Steerer = {
+  /** The event as a run would begin with it. */
+  readonly event: Envelope;
+  /** Where it is published. */
+  readonly channels: readonly ChannelName[];
+  /** Nobody has it: it is not on its way into a run, nor about to begin one. */
+  readonly isFree: () => boolean;
+  /** It is on its way into a run, or into the run `runId`, which may still refuse it. */
+  readonly isMoving: (runId?: string) => boolean;
+  /** Succeeds once it is not on its way any more. */
+  readonly settled: Effect.Effect<void>;
+  /**
+   * It is on its way into `run` from now on. Call what this returns with whether it is stored there;
+   * only the first call counts.
+   */
+  readonly moveInto: (run: RunningRun) => (isStored: boolean) => void;
+  /**
+   * Has `follow` called with each run it is on its way into, now or later, before that has it. What
+   * `follow` returns is called with whether the run took it, as soon as that is known.
+   */
+  readonly onMove: (follow: (run: RunningRun) => (isStored: boolean) => void) => void;
+  readonly isTaken: () => boolean;
+  /** Succeeds with the run that took it; with `undefined` when it begins its own, or is over. */
+  readonly taken: Effect.Effect<RunningRun | undefined>;
+  /** No run takes it any more. */
+  readonly close: () => void;
+};
+
+export function createSteerer(own: {
+  readonly event: Envelope;
+  readonly channels: readonly ChannelName[];
+  /** Whether a run is about to begin with it. */
+  readonly isBeginning: () => boolean;
+  /** Called when a run has taken it, before anybody else knows. */
+  readonly onTaken: (run: RunningRun) => void;
+  /** Called when `run` did not take it, so it goes on waiting. */
+  readonly onRefused: (run: RunningRun) => void;
+}): Steerer {
+  const { event, channels, isBeginning, onTaken, onRefused } = own;
+  const taken = Deferred.makeUnsafe<RunningRun | undefined>();
+  const followers: Array<(run: RunningRun) => (isStored: boolean) => void> = [];
+  /** Where it is on its way to, and who is to be told whether it got there. */
+  let moving:
+    | {
+        readonly into: RunningRun;
+        readonly told: Array<(isStored: boolean) => void>;
+        readonly isSettled: Deferred.Deferred<void>;
+      }
+    | undefined;
+  let isTaken = false;
+  return {
+    event,
+    channels,
+    isFree: () => !moving && !Deferred.isDoneUnsafe(taken) && !isBeginning(),
+    isMoving: (runId) =>
+      moving !== undefined && (runId === undefined || moving.into.meta.runId === runId),
+    settled: Effect.suspend(() => (moving ? Deferred.await(moving.isSettled) : Effect.void)),
+    moveInto: (run) => {
+      const move = {
+        into: run,
+        told: followers.map((follow) => follow(run)),
+        isSettled: Deferred.makeUnsafe<void>(),
+      };
+      moving = move;
+      return (isStored) => {
+        if (moving !== move) return;
+        moving = undefined;
+        isTaken = isStored;
+        for (const tell of move.told) tell(isStored);
+        if (isStored) {
+          onTaken(run);
+          Deferred.doneUnsafe(taken, Exit.succeed(run));
+        } else onRefused(run);
+        Deferred.doneUnsafe(move.isSettled, Exit.void);
+      };
+    },
+    onMove: (follow) => {
+      followers.push(follow);
+      if (moving) moving.told.push(follow(moving.into));
+    },
+    isTaken: () => isTaken,
+    taken: Deferred.await(taken),
+    close: () => {
+      Deferred.doneUnsafe(taken, Exit.succeed(undefined));
+    },
+  };
+}
+
+/** An event that an agent has taken before it was published. */
+export type TakenEvent = {
+  /** As it is published in the agent's run. */
+  readonly envelope: Envelope;
+  /** Publishes it there; calls `onStored` once it is stored. To be carried out in the run's outbox. */
+  readonly publish: (onStored: () => void) => Effect.Effect<void>;
+  /** To be called when that will never be. */
+  readonly drop: () => void;
+};
+
+/** Has the runs that go on in the conversation of `meta` take what waits there. */
+export function offerIn(registry: RunRegistry, { contextId, principalId }: EventMeta): void {
+  for (const running of registry.all()) {
+    if (running.meta.contextId !== contextId || running.principalId !== principalId) continue;
+    internalsOf(running.plane).offerTo(running.meta.runId);
+  }
+}
+
+/** What the runs of a plane have to do with the events that steer them. */
+export type PlaneSteering = {
+  /**
+   * Publishes in the run what waits for it in its conversation, as far as the agents have time for
+   * it. To be called whenever that may have changed: it does nothing where nobody steers.
+   */
+  readonly offer: (run: RunRecord) => void;
+  /** Whether something waits that `agent` listens to and `wants`, by its name. */
+  readonly waits: (
+    agent: AttachedAgent,
+    run: RunRecord,
+    wants: (name: string) => boolean,
+  ) => boolean;
+  /** Takes it, in the order it came. */
+  readonly take: (
+    agent: AttachedAgent,
+    run: RunRecord,
+    wants: (name: string) => boolean,
+  ) => readonly TakenEvent[];
+};
+
+export function createPlaneSteering(own: {
+  readonly agents: ReadonlySet<AttachedAgent>;
+  readonly registry: RunRegistry;
+  readonly places: () => RunPlaces;
+  readonly accept: (envelope: Envelope) => AcceptedPublish;
+  readonly stamp: (envelope: Envelope) => Envelope;
+  /** Publishes in a run that goes on, as what its own agents emit; `takenBy` does not get it. */
+  readonly publish: (
+    channels: readonly ChannelName[],
+    envelope: Envelope,
+    options: { readonly onStored: () => void; readonly takenBy: AttachedAgent | undefined },
+  ) => Effect.Effect<boolean>;
+  readonly enqueue: (run: RunRecord, effect: Effect.Effect<void>) => boolean;
+  /** The run has used up its budget: no agent begins anything in it, and it is about to end. */
+  readonly isSpent: (run: RunRecord) => boolean;
+}): PlaneSteering {
+  const { agents, registry, places, accept, stamp, publish, enqueue, isSpent } = own;
+  /** The agents of a run that are about to get an event, and how many. They have no time for more. */
+  const reserved = new WeakMap<RunRecord, Map<AttachedAgent, number>>();
+  const reserve = (run: RunRecord, agent: AttachedAgent, delta: number): void => {
+    const ofRun = reserved.get(run) ?? new Map<AttachedAgent, number>();
+    reserved.set(run, ofRun.set(agent, (ofRun.get(agent) ?? 0) + delta));
+  };
+
+  /** For each run what gives back the events that are in its queue, the first one first. */
+  const queued = new WeakMap<RunRecord, Set<() => void>>();
+
+  const listenersOf = ({ event, channels }: Steerer): AttachedAgent[] =>
+    [...agents].filter(
+      (agent) =>
+        hears(agent, event.name) && channels.some((channel) => agent.subscribedTo.has(channel)),
+    );
+
+  /**
+   * Those that wait and could go on in the run, unless it is over or a part of another one: up to
+   * one that may have its turn somewhere else, or those after it would come before it.
+   */
+  const waitingFor = (run: RunRecord): readonly Steerer[] => {
+    const { place, owner, contextId, outcome } = run;
+    if (!place || outcome || place.slot === 'none' || !place.ref() || isSpent(run)) return [];
+    const key = storeKeyOf({ contextId: contextId as string, principalId: owner?.principalId });
+    const waiting = places().steerersIn(key);
+    const isElsewhere = (it: Steerer): boolean => !it.isFree() && !it.isMoving(run.runId);
+    const end = waiting.findIndex(isElsewhere);
+    return waiting.slice(0, end < 0 ? undefined : end).filter((steerer) => steerer.isFree());
+  };
+
+  /** `event` as one of the run; `undefined` when the plane does not take it. */
+  const asEventOf = ({ meta, parent }: RunningRun, event: Envelope): Envelope | undefined => {
+    const { parentRunId: _, ...own } = event.meta;
+    const envelope: Envelope = {
+      ...event,
+      meta: { ...own, ...meta, ...(parent && { parentRunId: parent.runId }) },
+    };
+    // The runtime's own are as it made them.
+    if (isReservedEventName(event.name)) return stamp(envelope);
+    const accepted = accept(envelope);
+    return Result.isSuccess(accepted) ? stamp(accepted.success) : undefined;
+  };
+
+  const move = (
+    steerer: Steerer,
+    run: RunRecord,
+    takenBy?: AttachedAgent,
+  ): TakenEvent | undefined => {
+    const running = registry.find(run.runId, run.owner?.principalId);
+    const envelope = running && asEventOf(running, steerer.event);
+    if (!running || !envelope) return undefined;
+    const settle = steerer.moveInto(running);
+    const queue = queued.get(run) ?? new Set();
+    queued.set(run, queue);
+    // Whoever drops the queue calls it. Once the event is on its way it is the store that knows.
+    const drop = (): void => {
+      run.unstored.delete(drop);
+      if (queue.delete(drop)) settle(false);
+    };
+    run.unstored.add(drop);
+    queue.add(drop);
+    return {
+      envelope,
+      publish: (onStored) =>
+        Effect.suspend(() => {
+          // Nobody would get it there. What an agent has taken after it goes back as well, as when
+          // the run had ended by then: it would come first otherwise.
+          if (!takenBy && isSpent(run)) for (const giveBack of [...queue]) giveBack();
+          if (!queue.delete(drop)) return Effect.void;
+          run.unstored.delete(drop);
+          const stored = (): void => {
+            settle(true);
+            onStored();
+          };
+          // On its own: the store may take it although the run is over before it says so.
+          return publish(steerer.channels, envelope, { onStored: stored, takenBy }).pipe(
+            Effect.ensuring(Effect.sync(() => settle(false))),
+            Effect.forkDetach({ startImmediately: true }),
+            Effect.flatMap(Fiber.join),
+            Effect.asVoid,
+          );
+        }),
+      drop,
+    };
+  };
+
+  const offer = (run: RunRecord): void => {
+    // Before the event it begins with, an agent only seems to have time.
+    if (!places().areSteered() || !run.start?.isDelivered) return;
+    for (const steerer of waitingFor(run)) {
+      const listeners = listenersOf(steerer);
+      const free = listeners.filter((agent) =>
+        hasTime(agent, run, reserved.get(run)?.get(agent) ?? 0),
+      );
+      // One that nobody listens to is only to be kept: there is nothing to wait for.
+      if (free.length === 0 && listeners.length > 0) continue;
+      const moving = move(steerer, run);
+      if (!moving) continue;
+      for (const agent of free) reserve(run, agent, 1);
+      const publishing = moving
+        .publish(() => {})
+        .pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              for (const agent of free) reserve(run, agent, -1);
+              // They may be done with it already.
+              offer(run);
+            }),
+          ),
+        );
+      if (!enqueue(run, publishing)) moving.drop();
+    }
+  };
+
+  const forAgent = (
+    agent: AttachedAgent,
+    run: RunRecord,
+    wants: (name: string) => boolean,
+  ): readonly Steerer[] =>
+    places().areSteered()
+      ? waitingFor(run).filter(
+          (steerer) => wants(steerer.event.name) && listenersOf(steerer).includes(agent),
+        )
+      : [];
+
+  return {
+    offer,
+    waits: (...wanted) => forAgent(...wanted).length > 0,
+    take: (agent, run, wants) =>
+      forAgent(agent, run, wants).flatMap((steerer) => move(steerer, run, agent) ?? []),
+  };
+}

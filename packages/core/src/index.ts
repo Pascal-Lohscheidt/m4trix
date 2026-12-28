@@ -14,6 +14,7 @@ export {
   type AgentErrorEnvelope,
   type AgentErrorPayload,
   type AgentErrorPolicy,
+  type AgentInbox,
   AgentNetwork,
   AgentNetworkBuilder,
   AgentNetworkEvent,

@@ -56,6 +56,12 @@ export type RunRegistry = {
   readonly all: () => Iterable<RunningRun>;
   /** True for the id of one of them, whoever it belongs to: no other run gets it. */
   readonly has: (runId: string) => boolean;
+  /**
+   * The run `runId` was to begin with an event that `taker` has taken instead: who only knows that
+   * id finds the event with `whereTo`. Of the newest ones only.
+   */
+  readonly steered: (runId: string, taker: RunningRun) => void;
+  readonly whereTo: (runId: string) => (Conversation & { readonly runId: string }) | undefined;
   /** How many runs are in it, those just ending included. */
   readonly size: () => number;
 };
@@ -69,8 +75,12 @@ type Watcher = {
 const keyOf = ({ contextId, principalId }: Conversation): string =>
   JSON.stringify([contextId, principalId]);
 
+/** How many ids of events that steered are remembered: enough for who lost its connection. */
+const STEERED_REMEMBERED = 1_000;
+
 export function createRunRegistry(): RunRegistry {
   const runs = new Map<string, RunningRun>();
+  const steered = new Map<string, Conversation & { readonly runId: string }>();
   const watching = new Map<string, Set<Watcher>>();
   const watchersOf = ({ meta: { contextId }, principalId }: RunningRun): Iterable<Watcher> => [
     ...(watching.get(keyOf({ contextId, principalId })) ?? []),
@@ -124,6 +134,13 @@ export function createRunRegistry(): RunRegistry {
     watchers: () => [...watching.values()].reduce((sum, { size }) => sum + size, 0),
     all: () => runs.values(),
     has: (runId) => runs.has(runId),
+    steered: (runId, { meta, principalId }) => {
+      steered.set(runId, { ...meta, ...(principalId !== undefined && { principalId }) });
+      if (steered.size <= STEERED_REMEMBERED) return;
+      const [oldest] = steered.keys();
+      if (oldest !== undefined) steered.delete(oldest);
+    },
+    whereTo: (runId) => steered.get(runId),
     size: () => runs.size,
   };
 }
