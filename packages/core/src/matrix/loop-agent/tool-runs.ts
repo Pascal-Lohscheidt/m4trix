@@ -1,5 +1,6 @@
 import { Result } from 'effect';
 import type { ConversationStep } from '../chat/conversation.js';
+import { inputOf } from '../chat/typed-parts.js';
 import { decodeWire } from '../json-codec.js';
 import type { BoundTool, ToolSchema } from '../tool.js';
 import { describeCause } from '../tool-errors.js';
@@ -109,9 +110,5 @@ const hookCall = ({ toolCallId, tool, input }: ToolRun): LoopToolCall => ({
   toolCallId,
   toolName: tool.schema.name,
   input,
-  inputOf: ({ schema }) => {
-    if (schema.name !== tool.schema.name) return undefined;
-    const decoded = decodeWire(schema.input, input);
-    return Result.isSuccess(decoded) ? (decoded.success as never) : undefined;
-  },
+  inputOf: (one) => inputOf(one, { toolName: tool.schema.name, input }),
 });

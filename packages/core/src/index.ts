@@ -158,6 +158,7 @@ export {
   type InteractiveProxyHandle,
   type InvalidFoldName,
   type InvalidSegmentTag,
+  inputOf,
   isDependencyLayerInstance,
   isEmitValidationError,
   isFoldCheckpointEvent,

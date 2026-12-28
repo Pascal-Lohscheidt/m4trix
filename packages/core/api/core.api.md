@@ -1373,6 +1373,11 @@ export type InMemoryNetworkStoreOptions = {
 };
 
 // @public
+export function inputOf<TInput>(tool: {
+    readonly schema: ToolSchema<TInput, unknown>;
+}, part: Pick<ChatToolPart, 'toolName' | 'input'>): TInput | undefined;
+
+// @public
 export type InteractiveProxyHandle = ExposedAPI & {
     readonly plane?: EventPlane;
     publish(event: UnboundEvent | Envelope, opts?: PublishInboundOptions): Promise<boolean>;
@@ -1983,11 +1988,14 @@ export type OpenRunResult = {
 };
 
 // @public
-export function outputOf<TOutput>(agent: {
-    readonly outputSchema: S.Schema<TOutput> | undefined;
-}, message: {
+export function outputOf<TOutput>(agent: TypedAgent<TOutput>, message: {
     readonly output?: unknown;
 }): TOutput | undefined;
+
+// @public
+export function outputOf<TOutput>(tool: {
+    readonly schema: ToolSchema<unknown, TOutput>;
+}, part: Pick<ChatToolPart, 'toolName' | 'state' | 'output'>): TOutput | undefined;
 
 // @public
 export type PostgresQuery = (text: string, params: Array<string | null>) => Promise<{

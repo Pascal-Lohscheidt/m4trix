@@ -1,9 +1,11 @@
 import { Result, Schema as S } from 'effect';
 import { storedPayloadOf } from '../agent-network/stored-payload.js';
+import type { ChatToolPart } from '../chat/chat-message.js';
 import { ANSWER_TOOL_NAME } from '../chat/event-names.js';
+import { toolOutputOf } from '../chat/typed-parts.js';
 import { jsonCodecOf } from '../json-codec.js';
 import type { ModelToolCall } from '../model/chat-model.js';
-import { type AnyToolDefinition, Tool } from '../tool.js';
+import { type AnyToolDefinition, Tool, type ToolSchema } from '../tool.js';
 import { ToolDefinitionError } from '../tool-errors.js';
 import { INVALID_JSON } from './tool-results.js';
 
@@ -54,6 +56,8 @@ export async function readAnswer(
   return { output: Result.getOrThrow(storedPayloadOf(tool.schema.input, result.output)) };
 }
 
+type TypedAgent<TOutput> = { readonly outputSchema: S.Schema<TOutput> | undefined };
+
 /**
  * The typed answer in an `AssistantMessage` of `agent`, as a value of its `output` schema (a `Date`
  * where the schema has one, not its JSON). `undefined` when the message has none, because the turn
@@ -65,9 +69,23 @@ export async function readAnswer(
  * ```
  */
 export function outputOf<TOutput>(
-  agent: { readonly outputSchema: S.Schema<TOutput> | undefined },
+  agent: TypedAgent<TOutput>,
   message: { readonly output?: unknown },
-): TOutput | undefined {
-  if (!agent.outputSchema || message.output === undefined) return undefined;
-  return Result.getOrThrow(jsonCodecOf(agent.outputSchema).decode(message.output)) as TOutput;
+): TOutput | undefined;
+/**
+ * The result of a tool call on a page (a `ChatToolPart`), typed, when it is a call of `tool` that is
+ * done. `undefined` for a call of another tool, for one that failed, and for a stored result that the
+ * tool would not return any more. For the input there is `inputOf`.
+ */
+export function outputOf<TOutput>(
+  tool: { readonly schema: ToolSchema<unknown, TOutput> },
+  part: Pick<ChatToolPart, 'toolName' | 'state' | 'output'>,
+): TOutput | undefined;
+export function outputOf(
+  by: TypedAgent<unknown> | { readonly schema: ToolSchema },
+  given: { readonly output?: unknown },
+): unknown {
+  if ('schema' in by) return toolOutputOf(by, given as ChatToolPart);
+  if (!by.outputSchema || given.output === undefined) return undefined;
+  return Result.getOrThrow(jsonCodecOf(by.outputSchema).decode(given.output));
 }

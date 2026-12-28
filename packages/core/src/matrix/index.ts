@@ -196,6 +196,7 @@ export {
   UserMessage,
 } from './chat/events.js';
 export { type ModelMessagesOptions, modelMessages } from './chat/model-messages.js';
+export { inputOf } from './chat/typed-parts.js';
 export { consoleTracer, consoleTracerLayer } from './console-tracer.js';
 export {
   type AnyContextFold,
