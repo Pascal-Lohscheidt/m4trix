@@ -150,7 +150,7 @@ describe('foldChatEvents', () => {
       expect(foldChatEvents(events)).toHaveLength(16_000);
       return performance.now() - from;
     });
-    // About 20 ms. One by one it is more than a second.
+    // About 30 ms. One by one it is more than a second.
     expect(Math.min(...times)).toBeLessThan(300);
   });
 });
