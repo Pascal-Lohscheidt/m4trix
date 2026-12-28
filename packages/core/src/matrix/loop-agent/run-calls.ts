@@ -4,8 +4,22 @@ import type { BoundTool } from '../tool.js';
 import type { LoopRun } from './loop-run.js';
 import type { PendingCall } from './next-step.js';
 import type { LoopAgentContext, LoopConfig, LoopToolResult } from './options.js';
-import { cutOff, invalidJson, noSuchTool, refused } from './tool-results.js';
-import { type Approval, innermost, type Plan, planRun, runTool } from './tool-runs.js';
+import {
+  cutOff,
+  invalidJson,
+  noSuchTool,
+  refused,
+  toolHasChanged,
+  toolIsGone,
+} from './tool-results.js';
+import {
+  type Approval,
+  innermost,
+  isAsApproved,
+  type Plan,
+  planRun,
+  runTool,
+} from './tool-runs.js';
 import { readAnswer } from './typed-answer.js';
 
 /**
@@ -55,13 +69,15 @@ async function planFor(
     return reply('problem' in answer ? { output: problem, isError: true } : refused(problem));
   }
   const tool = tools.find(({ schema }) => schema.name === toolName);
-  if (!tool) return reply(noSuchTool(toolName, tools));
-  if (invalidInput !== undefined) return reply(invalidJson());
-
-  const asked = innermost({ toolCallId, tool, input });
-  // What was approved is this tool with this input, and nothing else.
-  if (approved && approved.toolName === asked.tool.schema.name) {
-    return { kind: 'run', run: { ...asked, input: approved.input } };
+  const asked = tool && innermost({ toolCallId, tool, input });
+  if (approved) {
+    // What was approved is this tool with this input, and nothing else.
+    const { toolName: name, input: seen } = approved;
+    if (asked?.tool.schema.name !== name) return reply(toolIsGone(name, tools));
+    if (!isAsApproved(asked.tool.schema, seen)) return reply(toolHasChanged(name));
+    return { kind: 'run', run: { ...asked, input: seen } };
   }
+  if (!asked) return reply(noSuchTool(toolName, tools));
+  if (invalidInput !== undefined) return reply(invalidJson());
   return planRun(config, ctx, asked);
 }

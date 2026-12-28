@@ -1,4 +1,6 @@
 import { Result } from 'effect';
+import { isSameJson } from '../agent-network/same-json.js';
+import { storedPayloadOf } from '../agent-network/stored-payload.js';
 import type { ConversationStep } from '../chat/conversation.js';
 import { inputOf } from '../chat/typed-parts.js';
 import { decodeWire } from '../json-codec.js';
@@ -55,9 +57,27 @@ export async function planRun(
   const reason = decision.approval;
   if (reason === undefined && !(await tool.needsApproval(input, { toolCallId }))) return plan;
   if (config.isSubAgent) return { kind: 'reply', toolName, result: nobodyToAsk(toolName) };
-  const approval = { toolCallId, toolName, input, ...(reason === undefined ? {} : { reason }) };
-  return { kind: 'ask', approval };
+  const shown = shownInput(tool.schema, input);
+  const why = reason === undefined ? {} : { reason };
+  return { kind: 'ask', approval: { toolCallId, toolName, input: shown, ...why } };
 }
+
+/**
+ * The input of a call as a person sees it who has to approve it: as the tool gets it, without what it
+ * does not take and with what it adds. One that cannot be written like that is shown as it came.
+ */
+function shownInput({ input: schema }: ToolSchema, input: unknown): unknown {
+  const written = (json: unknown) =>
+    Result.flatMap(decodeWire(schema, json), (value) => storedPayloadOf(schema, value));
+  const once = written(input);
+  if (Result.isFailure(once)) return input;
+  const again = written(once.success);
+  return Result.isSuccess(again) && isSameJson(again.success, once.success) ? once.success : input;
+}
+
+/** Whether the tool still gets what a person has approved: the app may have a new version since. */
+export const isAsApproved = (schema: ToolSchema, input: unknown): boolean =>
+  isValid(schema, input) && isSameJson(shownInput(schema, input), input);
 
 /** What a call came to. With `background` it has only begun a task: the result of that comes later. */
 type CallResult = LoopToolResult & { readonly background?: true };

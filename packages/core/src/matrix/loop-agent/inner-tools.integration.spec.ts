@@ -142,7 +142,9 @@ describe('a tool behind toolSearch', () => {
 
     expect(paid).not.toHaveBeenCalled();
     expect(resultsIn(model.requests[1])).toEqual({
-      p200: 'There is no tool "pay"',
+      p200:
+        'This call was approved, but it was not run: there is no tool "pay" any more. ' +
+        'Your tools are: search_tools, call_tool.',
     });
   });
 

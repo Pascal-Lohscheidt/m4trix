@@ -213,7 +213,7 @@ describe('a call that needs an approval', () => {
     const last = await (await start([look])).send(allows(second.idOf('r20')));
     expect(last.of(AssistantMessage)).toMatchObject([{ text: 'Sorry.' }]);
     expect(resultsIn(model.requests[2])).toMatchObject({
-      r20: 'There is no tool "refund". Your tools are: look.',
+      r20: expect.stringContaining('there is no tool "refund" any more. Your tools are: look.'),
     });
   });
 

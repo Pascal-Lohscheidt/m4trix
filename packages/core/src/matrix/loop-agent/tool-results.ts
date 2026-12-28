@@ -11,12 +11,27 @@ const failure = (output: string): LoopToolResult => ({ output, isError: true });
 export const INVALID_JSON =
   'The input of this call is not valid JSON. Call the tool again with all of its input.';
 
-export function noSuchTool(name: string, tools: ReadonlyArray<BoundTool>): LoopToolResult {
+export const noSuchTool = (name: string, tools: ReadonlyArray<BoundTool>): LoopToolResult =>
+  failure(`There is no tool "${name}". ${namesOf(tools)}`);
+
+const namesOf = (tools: ReadonlyArray<BoundTool>): string => {
   const names = tools.map(({ schema }) => schema.name).join(', ');
-  return failure(
-    `There is no tool "${name}". ${names ? `Your tools are: ${names}.` : 'You have no tools.'}`,
+  return names ? `Your tools are: ${names}.` : 'You have no tools.';
+};
+
+const approvedInVain = (reason: string): LoopToolResult =>
+  failure(`This call was approved, but it was not run: ${reason}`);
+
+/** For a call that was approved when the app still had the tool. */
+export const toolIsGone = (name: string, tools: ReadonlyArray<BoundTool>): LoopToolResult =>
+  approvedInVain(`there is no tool "${name}" any more. ${namesOf(tools)}`);
+
+/** For one that was approved when the tool took another input. */
+export const toolHasChanged = (name: string): LoopToolResult =>
+  approvedInVain(
+    `the tool "${name}" has changed since, and would not get the input that the user has seen. ` +
+      'Call it again, and they are asked about that.',
   );
-}
 
 export const invalidJson = (): LoopToolResult => failure(INVALID_JSON);
 

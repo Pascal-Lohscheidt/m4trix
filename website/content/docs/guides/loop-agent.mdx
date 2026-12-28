@@ -94,7 +94,7 @@ The other calls of the step run first. Then the turn ends with an `ApprovalReque
 
 Each answer is an event, `ApprovalDecided`, that starts a run.
 
-- **Once all are decided,** the allowed calls run with exactly the input that was shown. Until then they have the `state: 'approved'`. For a refused one, the model gets the `reason`.
+- **Once all are decided,** the allowed calls run with exactly the input that was shown. That is the input as the tool gets it: with the defaults of its schema, without fields that the schema does not have. Until then these calls have the `state: 'approved'`. For a refused one, the model gets the `reason`.
 - **A new message instead of a decision** refuses what is open. The model is told.
 - **The first decision counts.** A second one, from another tab or after a double click, begins nothing: it gets the run of the first one, and both tabs show that. One about an unknown call runs nothing.
 - **It can take days.** The question is in the store, so any server can go on from the answer.
