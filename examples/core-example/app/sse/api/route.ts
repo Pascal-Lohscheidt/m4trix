@@ -1,33 +1,10 @@
-import { NextEndpoint, registerSSEStream } from '@m4trix/core/matrix';
-import { network } from './network';
-import { MessageEvent } from './events';
+import { getChat } from './chat';
 
-const api = network.expose(
-  registerSSEStream({
-    channel: 'client',
-    triggerEvents: [MessageEvent],
-    // The contextId comes from the client (x-correlation-id below), so history is namespaced by
-    // the principal auth returns: a client only reaches its own principal's conversations. This
-    // demo has no login, so every request is anonymous and shares one namespace (anyone who knows
-    // a correlation id reads that conversation). With sessions, return the user instead:
-    //   return { allowed: true, principal: { id: session.userId } };
-    auth: async () => ({ allowed: true }),
-    onRequest: ({ emitStartEvent, req, payload }) =>
-      emitStartEvent({
-        contextId: req.contextId ?? crypto.randomUUID(),
-        runId: req.runId ?? crypto.randomUUID(),
-        event: MessageEvent.make({
-          message: (payload as { request?: string }).request ?? '',
-          role: 'user',
-        }),
-      }),
-  }),
-);
+/** The chat so far, for a page that loads. */
+export const GET = async (request: Request) => (await getChat()).load(request);
 
-const handler = NextEndpoint.from(api, {
-  requestToContextId: (req) => req.headers.get('x-correlation-id') ?? crypto.randomUUID(),
-  requestToRunId: () => crypto.randomUUID(),
-}).handler();
+/** Takes a message or a decision, and streams what the agent does until its turn is over. */
+export const POST = async (request: Request) => (await getChat()).stream(request);
 
-export const GET = handler;
-export const POST = handler;
+/** The stop button. */
+export const DELETE = async (request: Request) => (await getChat()).stop(request);

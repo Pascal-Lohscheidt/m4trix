@@ -1,64 +1,49 @@
 import { AgentNetworkEvent, S } from '@m4trix/core';
 
-export const MessageEvent = AgentNetworkEvent.of(
-  'message',
-  S.Struct({ message: S.String, role: S.String }),
+/** What the user writes. It starts a turn. */
+export const Prompt = AgentNetworkEvent.of('prompt', S.Struct({ text: S.String }));
+
+/** The whole answer of the assistant. It ends the turn. */
+export const Reply = AgentNetworkEvent.of('reply', S.Struct({ text: S.String }));
+
+/** A piece of the answer while it is written. It is only shown, so it need not be stored. */
+export const ReplyDelta = AgentNetworkEvent.of('reply-delta', S.Struct({ text: S.String }), {
+  transient: true,
+});
+
+export const ToolStarted = AgentNetworkEvent.of(
+  'tool-started',
+  S.Struct({ toolCallId: S.String, toolName: S.String }),
 );
 
-export const MessageStreamChunkEvent = AgentNetworkEvent.of(
-  'message-stream-chunk',
-  S.Struct({ chunk: S.String, isFinal: S.Boolean, role: S.String }),
+export const ToolFinished = AgentNetworkEvent.of(
+  'tool-finished',
+  S.Struct({ toolCallId: S.String, toolName: S.String, error: S.optional(S.String) }),
 );
 
-export const ToolUsedEvent = AgentNetworkEvent.of(
-  'tool-used',
-  S.Struct({
-    toolCallId: S.String,
-    toolName: S.String,
-    phase: S.Literal('start', 'end'),
-    input: S.optional(S.Unknown),
-    output: S.optional(S.Unknown),
-    error: S.optional(S.String),
-  }),
-);
-
-/** Published on the sub channel to start a background sub-agent run. */
+/** Asks the background sub-agent to do something. */
 export const SubAgentTaskRequested = AgentNetworkEvent.of(
   'sub-agent-task-requested',
-  S.Struct({
-    taskId: S.String,
-    prompt: S.String,
-  }),
+  S.Struct({ prompt: S.String }),
 );
 
-/** Emitted when a background sub-agent finishes; completes matching emitAndAwait. */
 export const SubAgentTaskCompleted = AgentNetworkEvent.of(
   'sub-agent-task-completed',
-  S.Struct({
-    taskId: S.String,
-    status: S.Literal('completed', 'failed'),
-    result: S.String,
-    error: S.optional(S.String),
-  }),
+  S.Struct({ result: S.String }),
 );
 
-/** Streamed to the CLI when a tool wants to run a shell command (human approval required). */
+export const SubAgentTaskFailed = AgentNetworkEvent.of(
+  'sub-agent-task-failed',
+  S.Struct({ error: S.String }),
+);
+
+/** Asks the user whether a shell command may run. */
 export const CommandApprovalRequested = AgentNetworkEvent.of(
   'command-approval-requested',
-  S.Struct({
-    requestId: S.String,
-    command: S.String,
-    cwd: S.String,
-    reason: S.optional(S.String),
-  }),
+  S.Struct({ command: S.String, cwd: S.String, reason: S.optional(S.String) }),
 );
 
-/** Published by the CLI after the user approves or denies; completes emitAndAwait in the tool. */
 export const CommandApprovalResolved = AgentNetworkEvent.of(
   'command-approval-resolved',
-  S.Struct({
-    requestId: S.String,
-    approved: S.Boolean,
-    denialReason: S.optional(S.String),
-  }),
+  S.Struct({ approved: S.Boolean }),
 );

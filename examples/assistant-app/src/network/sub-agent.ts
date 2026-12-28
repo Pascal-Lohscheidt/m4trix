@@ -1,82 +1,37 @@
-import { AgentFactory } from '@m4trix/core';
-
-import { coreAssistantTools } from './assistant-tools.js';
-import { SubAgentTaskCompleted, SubAgentTaskRequested, ToolUsedEvent } from './events.js';
+import { Agent } from '@m4trix/core';
+import { sharedTools } from './assistant-tools.js';
+import { AgentMemory, describeMemory } from './dependency-layers/agent-memory.js';
 import {
-  createAssistantReactAgent,
-  streamReactAgentReply,
-} from './langchain/react-agent.js';
+  SubAgentTaskCompleted,
+  SubAgentTaskFailed,
+  SubAgentTaskRequested,
+  ToolFinished,
+  ToolStarted,
+} from './events.js';
+import { runReactAgent } from './langchain/react-agent.js';
 
-function formatMemoryContext(snapshot: {
-  systemPrompt: string;
-  memories: ReadonlyArray<{ id: string; title: string; content: string }>;
-}): string {
-  const sections = [`### System Prompt Memory\n${snapshot.systemPrompt.trim()}`];
+const SYSTEM_PROMPT = `You are a background sub-agent. Complete the task described in the user message using the available tools. Be thorough but concise in your final answer.`;
 
-  if (snapshot.memories.length > 0) {
-    sections.push(
-      `### Memories\n${snapshot.memories
-        .map((memory) => `- ${memory.id}: ${memory.title}\n${memory.content}`)
-        .join('\n')}`,
-    );
-  }
-
-  return sections.join('\n\n');
-}
-
-const SUB_AGENT_SYSTEM_NOTE = `You are a background sub-agent. Complete the task described in the user message using the available tools. Be thorough but concise in your final answer.`;
-
-/**
- * Long-running worker agent: listens on the sub channel, runs the same tool surface as
- * the main assistant, and emits SubAgentTaskCompleted so the spawn tool's emitAndAwait resolves.
- * Its tools' ToolUsedEvents stream to the client; they carry the spawn request's correlationId
- * (emits inherit their trigger's), which is how the CLI tells them from the assistant's own.
- */
-export const backgroundSubAgent = AgentFactory.run()
+/** Does what the tool `spawnSubAgent` asks for, with the tools of the assistant. */
+export const subAgent = Agent.of('sub-agent')
   .listensTo([SubAgentTaskRequested])
-  .emits([ToolUsedEvent])
-  // Only the spawn tool's emitAndAwait waits for it: no listener expected.
-  .emits([SubAgentTaskCompleted], { reply: true })
-  .tools([...coreAssistantTools])
-  .logic(async ({ triggerEvent, emit, tools, layers, tracing, signal }) => {
-    if (!SubAgentTaskRequested.is(triggerEvent)) {
-      return;
-    }
-
-    const { taskId, prompt } = triggerEvent.payload;
-
+  .emits([ToolStarted, ToolFinished])
+  .emits([SubAgentTaskCompleted, SubAgentTaskFailed], { reply: true })
+  .dependsOn(AgentMemory)
+  .tools(sharedTools)
+  .logic(async ({ triggerEvent, layers, tools, emit, tracing, signal }) => {
     try {
-      await layers.WithAgentMemoryLayer.init();
-      const memoryContext = formatMemoryContext(await layers.WithAgentMemoryLayer.loadSnapshot());
-      const reactAgent = createAssistantReactAgent(tools.toTools(), {
-        memoryContext: `${SUB_AGENT_SYSTEM_NOTE}\n\n${memoryContext}`,
-      });
-
-      const result = await streamReactAgentReply({
-        agent: reactAgent,
-        messages: [{ role: 'user', content: prompt }],
+      const result = await runReactAgent({
+        systemPrompt: `${SYSTEM_PROMPT}\n\n${await describeMemory(layers.AgentMemory)}`,
+        messages: [{ role: 'user', content: triggerEvent.payload.prompt }],
+        tools: tools.toTools(),
+        emit,
         tracing,
         signal,
-        onToken: () => {},
       });
-
-      emit(
-        SubAgentTaskCompleted.make({
-          taskId,
-          status: 'completed',
-          result,
-        }),
-      );
+      emit(SubAgentTaskCompleted.make({ result }));
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      emit(
-        SubAgentTaskCompleted.make({
-          taskId,
-          status: 'failed',
-          result: '',
-          error: message,
-        }),
-      );
+      // Thrown, it would end the whole turn. This way the assistant hears of it and can go on.
+      emit(SubAgentTaskFailed.make({ error: String(error) }));
     }
-  })
-  .produce({});
+  });

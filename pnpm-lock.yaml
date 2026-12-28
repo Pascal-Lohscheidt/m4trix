@@ -156,17 +156,11 @@ importers:
         specifier: ^16.4.7
         version: 16.6.1
       effect:
-        specifier: ^3.22.1
-        version: 3.22.6
+        specifier: ^4.2.2
+        version: 4.2.2
       langchain:
         specifier: '>=0.3.37'
         version: 1.4.2(@langchain/core@1.1.48(@opentelemetry/api@1.9.0)(openai@6.41.0(ws@8.23.1)(zod@3.25.67))(ws@8.23.1))(@opentelemetry/api@1.9.0)(openai@6.41.0(ws@8.23.1)(zod@3.25.67))(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(ws@8.23.1)(zod-to-json-schema@3.25.2(zod@3.25.67))
-      rxjs:
-        specifier: ^7.8.2
-        version: 7.8.2
-      toolweave:
-        specifier: ^0.2.1
-        version: 0.2.1(@langchain/core@1.1.48(@opentelemetry/api@1.9.0)(openai@6.41.0(ws@8.23.1)(zod@3.25.67))(ws@8.23.1))(typescript@5.8.3)(zod@3.25.67)
       zod:
         specifier: ^3.23.8
         version: 3.25.67
@@ -186,27 +180,30 @@ importers:
 
   examples/core-example:
     dependencies:
+      '@ai-sdk/openai':
+        specifier: ^3.0.151
+        version: 3.0.151(zod@3.25.76)
       '@m4trix/core':
         specifier: workspace:*
         version: link:../../packages/core
+      ai:
+        specifier: ^6.0.354
+        version: 6.0.354(zod@3.25.76)
       effect:
-        specifier: ^3.22.1
-        version: 3.22.6
+        specifier: ^4.2.2
+        version: 4.2.2
       next:
         specifier: 16.2.6
         version: 16.2.6(@babel/core@7.29.0)(@opentelemetry/api@1.9.0)(@playwright/test@1.53.2)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
-      openai:
-        specifier: ^6.22.0
-        version: 6.22.0(ws@8.23.1)(zod@3.25.76)
+      postgres:
+        specifier: ^4.4.0
+        version: 4.4.0
       react:
         specifier: 19.2.3
         version: 19.2.3
       react-dom:
         specifier: 19.2.3
         version: 19.2.3(react@19.2.3)
-      rxjs:
-        specifier: ^7.8.2
-        version: 7.8.2
     devDependencies:
       '@tailwindcss/postcss':
         specifier: ^4
@@ -835,6 +832,12 @@ packages:
 
   '@ai-sdk/gateway@3.0.259':
     resolution: {integrity: sha512-5ZRruUcZJ2g1Dc6S1+KwsdDb7w1amkLFHvTltM3S/fs18UPNRSNUb2TTdqrVK+nUh2hhEKdAtN27jrme7ds7ZQ==}
+    engines: {node: '>=18'}
+    peerDependencies:
+      zod: ^3.25.76 || ^4.1.8
+
+  '@ai-sdk/openai@3.0.151':
+    resolution: {integrity: sha512-2pwqKEUkPGFBiz3jrHX/9fL3bEPEC1iO8Eh3V1NKlyHfFqO/wlqjX76Pcao/63McfEc1PeNx/VwHqdD65cndnA==}
     engines: {node: '>=18'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -1983,12 +1986,6 @@ packages:
 
   '@internationalized/string@3.2.8':
     resolution: {integrity: sha512-NdbMQUSfXLYIQol5VyMtinm9pZDciiMfN7RtmSuSB78io1hqwJ0naYfxyW6vgxWBkzWymQa/3uLDlbfmshtCaA==}
-
-  '@jitl/quickjs-ffi-types@0.32.0':
-    resolution: {integrity: sha512-v9T+GQpmk43VDJ7d72sf0Nexhk+ArvtUihW27dy7lqAl0zBObFKtSBBIm5RBjwIhE8VwsPPm9PNuvPvNqLWUEg==}
-
-  '@jitl/quickjs-singlefile-mjs-release-sync@0.32.0':
-    resolution: {integrity: sha512-h9g2Dri6WxKNjX6a1+sFAafOVxj1n5YIA1GAzMoSdIqK1M8cG07tz3GxKVC3Gbdutz14uQ3oc3Q2lll8otInhA==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -3566,10 +3563,6 @@ packages:
   algoliasearch@5.52.1:
     resolution: {integrity: sha512-fHA8+kXTbjagw3jkLiaS7KKrH8qe2DyOsiUhGlN4cdT77PEsfqXZl7ewDk1hsg+pJnPlnE50XtLxjR91iJOpmg==}
     engines: {node: '>= 14.0.0'}
-
-  amaro@1.1.11:
-    resolution: {integrity: sha512-Tg8KzTpeCUQ23RNSuA2GeVRxHhkHyq8U9jNpKRjiMQKY2C9iJ7pLlGw2iRy4nNMYtB+tkLghk3swCo13O68zDg==}
-    engines: {node: '>=22'}
 
   animejs@4.0.1:
     resolution: {integrity: sha512-QbNbOrToapaZ7ebNuQpRgOhEGeyg/r8+bOUKbaaDNI/64XyjDrguVWW6Xgnt8PX+HHs0aAi34WpetczSbRZ3dQ==}
@@ -5612,18 +5605,6 @@ packages:
   oniguruma-to-es@4.3.6:
     resolution: {integrity: sha512-csuQ9x3Yr0cEIs/Zgx/OEt9iBw9vqIunAPQkx19R/fiMq2oGVTgcMqO/V3Ybqefr1TBvosI6jU539ksaBULJyA==}
 
-  openai@6.22.0:
-    resolution: {integrity: sha512-7Yvy17F33Bi9RutWbsaYt5hJEEJ/krRPOrwan+f9aCPuMat1WVsb2VNSII5W1EksKT6fF69TG/xj4XzodK3JZw==}
-    hasBin: true
-    peerDependencies:
-      ws: ^8.23.0
-      zod: ^3.25 || ^4.0
-    peerDependenciesMeta:
-      ws:
-        optional: true
-      zod:
-        optional: true
-
   openai@6.41.0:
     resolution: {integrity: sha512-IGWPopZq6Rjoynjfb3NSLf/z2MTw7UiOsm9TAjPGAjUESH7Uq41Trg4QWehBEn58p74i+m7uoRPV2vXcpPXhyA==}
     peerDependencies:
@@ -5895,9 +5876,6 @@ packages:
 
   queue-microtask@1.2.3:
     resolution: {integrity: sha512-NuaNSa6flKT5JaSYQzJok04JzTL1CA6aGhv5rfLW3PgqA+M2ChpZQnAC8h8i4ZFkBS8X5RqkDBHA7r4hej3K9A==}
-
-  quickjs-emscripten-core@0.32.0:
-    resolution: {integrity: sha512-QFnPfjFey8EqknSrSxe1hZrf1/8z7/6s1QzGOmKo6++02r7QRRX7ZoyNaZh7JuVjWsVW87KnQrbZqnHkOAzUyg==}
 
   range-parser@1.3.0:
     resolution: {integrity: sha512-hek2mFQpPuI4E1BBKrSto+BU3e3x4xuarsbiwr3+lf7p44juvFMV0XFWQAP3xUyqXA4RrXLIoaSUGbSt056ZMw==}
@@ -6456,22 +6434,6 @@ packages:
     resolution: {integrity: sha512-o5sSPKEkg/DIQNmH43V0/uerLrpzVedkUh8tGNvaeXpfpuwjKenlSox/2O/BTlZUtEe+JG7s5YhEz608PlAHRA==}
     engines: {node: '>=0.6'}
 
-  toolweave@0.2.1:
-    resolution: {integrity: sha512-pIWQz6Oful5SZpC4O9T4wKBtSUDStIzD31nrCvTZmW4SEYim9PnfvlTb32a/+t/yfSweLAF++VTba3qhvvvYvg==}
-    engines: {node: '>=20'}
-    peerDependencies:
-      '@langchain/core': '>=0.3.0'
-      '@typescript/native-preview': '*'
-      typescript: '>=5.5.0 <7'
-      zod: ^4.0.0
-    peerDependenciesMeta:
-      '@langchain/core':
-        optional: true
-      '@typescript/native-preview':
-        optional: true
-      typescript:
-        optional: true
-
   tough-cookie@5.1.2:
     resolution: {integrity: sha512-FVDYdxtnj0G6Qm/DhNPSb8Ju59ULcup3tuJxkFb5K8Bv2pUXILbf0xZWU8PX8Ov19OXljbUyveOFwRMwkXzO+A==}
     engines: {node: '>=16'}
@@ -6950,6 +6912,13 @@ snapshots:
       '@ai-sdk/provider-utils': 3.0.7(zod@4.6.7)
       zod: 4.6.7
 
+  '@ai-sdk/gateway@3.0.259(zod@3.25.76)':
+    dependencies:
+      '@ai-sdk/provider': 3.0.19
+      '@ai-sdk/provider-utils': 4.0.69(zod@3.25.76)
+      '@vercel/oidc': 3.2.0
+      zod: 3.25.76
+
   '@ai-sdk/gateway@3.0.259(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
@@ -6957,12 +6926,26 @@ snapshots:
       '@vercel/oidc': 3.2.0
       zod: 4.6.7
 
+  '@ai-sdk/openai@3.0.151(zod@3.25.76)':
+    dependencies:
+      '@ai-sdk/provider': 3.0.19
+      '@ai-sdk/provider-utils': 4.0.69(zod@3.25.76)
+      zod: 3.25.76
+
   '@ai-sdk/provider-utils@3.0.7(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 2.0.0
       '@standard-schema/spec': 1.1.0
       eventsource-parser: 3.0.6
       zod: 4.6.7
+
+  '@ai-sdk/provider-utils@4.0.69(zod@3.25.76)':
+    dependencies:
+      '@ai-sdk/provider': 3.0.19
+      '@standard-schema/spec': 1.1.0
+      eventsource-parser: 3.1.1
+      undici: 6.29.2
+      zod: 3.25.76
 
   '@ai-sdk/provider-utils@4.0.69(zod@4.6.7)':
     dependencies:
@@ -8325,12 +8308,6 @@ snapshots:
   '@internationalized/string@3.2.8':
     dependencies:
       '@swc/helpers': 0.5.15
-
-  '@jitl/quickjs-ffi-types@0.32.0': {}
-
-  '@jitl/quickjs-singlefile-mjs-release-sync@0.32.0':
-    dependencies:
-      '@jitl/quickjs-ffi-types': 0.32.0
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
@@ -10149,6 +10126,14 @@ snapshots:
       '@opentelemetry/api': 1.9.0
       zod: 4.6.7
 
+  ai@6.0.354(zod@3.25.76):
+    dependencies:
+      '@ai-sdk/gateway': 3.0.259(zod@3.25.76)
+      '@ai-sdk/provider': 3.0.19
+      '@ai-sdk/provider-utils': 4.0.69(zod@3.25.76)
+      '@opentelemetry/api': 1.9.0
+      zod: 3.25.76
+
   ai@6.0.354(zod@4.6.7):
     dependencies:
       '@ai-sdk/gateway': 3.0.259(zod@4.6.7)
@@ -10202,8 +10187,6 @@ snapshots:
       '@algolia/requester-browser-xhr': 5.52.1
       '@algolia/requester-fetch': 5.52.1
       '@algolia/requester-node-http': 5.52.1
-
-  amaro@1.1.11: {}
 
   animejs@4.0.1: {}
 
@@ -12943,11 +12926,6 @@ snapshots:
       regex: 6.1.0
       regex-recursion: 6.0.2
 
-  openai@6.22.0(ws@8.23.1)(zod@3.25.76):
-    optionalDependencies:
-      ws: 8.23.1
-      zod: 3.25.76
-
   openai@6.41.0(ws@8.23.1)(zod@3.25.67):
     optionalDependencies:
       ws: 8.23.1
@@ -13149,10 +13127,6 @@ snapshots:
       side-channel: 1.1.1
 
   queue-microtask@1.2.3: {}
-
-  quickjs-emscripten-core@0.32.0:
-    dependencies:
-      '@jitl/quickjs-ffi-types': 0.32.0
 
   range-parser@1.3.0: {}
 
@@ -13950,16 +13924,6 @@ snapshots:
       is-number: 7.0.0
 
   toidentifier@1.0.1: {}
-
-  toolweave@0.2.1(@langchain/core@1.1.48(@opentelemetry/api@1.9.0)(openai@6.41.0(ws@8.23.1)(zod@3.25.67))(ws@8.23.1))(typescript@5.8.3)(zod@3.25.67):
-    dependencies:
-      '@jitl/quickjs-singlefile-mjs-release-sync': 0.32.0
-      amaro: 1.1.11
-      quickjs-emscripten-core: 0.32.0
-      zod: 3.25.67
-    optionalDependencies:
-      '@langchain/core': 1.1.48(@opentelemetry/api@1.9.0)(openai@6.41.0(ws@8.23.1)(zod@3.25.67))(ws@8.23.1)
-      typescript: 5.8.3
 
   tough-cookie@5.1.2:
     dependencies:

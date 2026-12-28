@@ -1,47 +1,30 @@
 #!/usr/bin/env node
-import { spawn, type ChildProcess } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createAssistantClient } from './client/trpc.js';
-import { runChatRepl } from './cli-chat.js';
 import { CliParseError, cliHelpText, parseCliArgs } from './cli-args.js';
+import { runChatRepl } from './cli-chat.js';
+import { createAssistantClient } from './client/trpc.js';
 import { configureProcessLogging, withQuietNodeEnv } from './logging.js';
 
 const program = 'm4trix-assistant';
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-function resolveServerCommand(
-  port: number,
-  withLogs: boolean,
-): { command: string; args: string[]; cwd: string } {
-  const isDev = process.env.ASSISTANT_DEV === '1';
+/** The server runs in a process of its own: from `dist`, or in dev from the sources. */
+function spawnServer(port: number): ChildProcess {
   const builtServer = join(packageRoot, 'dist/server-entry.js');
+  const fromSources = process.env.ASSISTANT_DEV === '1' || !existsSync(builtServer);
+  const [command, script] = fromSources
+    ? ['tsx', join(packageRoot, 'src/server-entry.ts')]
+    : [process.execPath, builtServer];
 
-  const logArgs = withLogs ? ['--with-logs'] : [];
-
-  if (isDev || !existsSync(builtServer)) {
-    return {
-      command: process.platform === 'win32' ? 'npx' : 'tsx',
-      args:
-        process.platform === 'win32'
-          ? [
-              'tsx',
-              join(packageRoot, 'src/server-entry.ts'),
-              '--port',
-              String(port),
-              ...logArgs,
-            ]
-          : [join(packageRoot, 'src/server-entry.ts'), '--port', String(port), ...logArgs],
-      cwd: packageRoot,
-    };
-  }
-
-  return {
-    command: process.execPath,
-    args: [builtServer, '--port', String(port), ...logArgs],
+  return spawn(command, [script, '--port', String(port)], {
     cwd: packageRoot,
-  };
+    env: withQuietNodeEnv(),
+    stdio: ['ignore', 'inherit', 'inherit'],
+    shell: fromSources && process.platform === 'win32', // there `tsx` is a script
+  });
 }
 
 async function waitForServer(port: number, timeoutMs = 10_000): Promise<void> {
@@ -60,69 +43,36 @@ async function waitForServer(port: number, timeoutMs = 10_000): Promise<void> {
   throw new Error(`Server did not become ready on port ${port} within ${timeoutMs}ms`);
 }
 
-function spawnServer(port: number, withLogs: boolean): ChildProcess {
-  const { command, args, cwd } = resolveServerCommand(port, withLogs);
-  const child = spawn(command, args, {
-    cwd,
-    env: withQuietNodeEnv({
-      ...process.env,
-      ...(withLogs ? { ASSISTANT_WITH_LOGS: '1' } : {}),
-    }),
-    stdio: ['ignore', 'inherit', 'inherit'],
-  });
+async function main(): Promise<void> {
+  const { port, withLogs, help } = parseCliArgs(process.argv);
+  if (help) {
+    console.log(cliHelpText(program));
+    return;
+  }
+  if (withLogs) process.env.ASSISTANT_WITH_LOGS = '1'; // the server gets it too
+  configureProcessLogging();
 
-  child.on('error', (error) => {
-    process.stderr.write(`${program}: failed to spawn server — ${error.message}\n`);
-    process.exit(1);
-  });
+  const server = spawnServer(port);
+  server.on('error', (error) => fail(`failed to start the server: ${error.message}`));
+  server.on('exit', () => fail('the server has stopped'));
+  // However this process ends, the server ends with it.
+  process.on('exit', () => server.kill());
+  process.on('SIGINT', () => process.exit());
+  process.on('SIGTERM', () => process.exit());
 
-  return child;
+  await waitForServer(port);
+  await runChatRepl(createAssistantClient(port));
+  process.exit();
 }
 
-async function main(): Promise<void> {
-  let cfg: ReturnType<typeof parseCliArgs>;
-  try {
-    cfg = parseCliArgs(process.argv);
-    if (cfg.withLogs) {
-      process.env.ASSISTANT_WITH_LOGS = '1';
-    }
-    configureProcessLogging();
-  } catch (error) {
-    if (error instanceof CliParseError && error.message === 'HELP') {
-      console.log(cliHelpText(program));
-      process.exit(0);
-    }
-    if (error instanceof CliParseError) {
-      process.stderr.write(`${program}: ${error.message}\n`);
-      process.exit(2);
-    }
-    throw error;
-  }
-
-  const server = spawnServer(cfg.port, cfg.withLogs);
-
-  const shutdown = (): void => {
-    if (!server.killed) {
-      server.kill('SIGTERM');
-    }
-  };
-
-  process.on('SIGINT', () => {
-    shutdown();
-    process.exit(0);
-  });
-  process.on('SIGTERM', shutdown);
-
-  try {
-    await waitForServer(cfg.port);
-    const client = createAssistantClient(cfg.port);
-    await runChatRepl(client);
-  } finally {
-    shutdown();
-  }
+function fail(message: string, code = 1): never {
+  process.stderr.write(`${program}: ${message}\n`);
+  process.exit(code);
 }
 
 main().catch((error) => {
-  process.stderr.write(`${program}: ${error instanceof Error ? error.message : String(error)}\n`);
-  process.exit(1);
+  fail(
+    error instanceof Error ? error.message : String(error),
+    error instanceof CliParseError ? 2 : 1,
+  );
 });

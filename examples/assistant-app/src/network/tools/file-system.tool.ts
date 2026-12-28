@@ -1,192 +1,67 @@
 import { S, Tool } from '@m4trix/core';
+import { FileSystem } from '../dependency-layers/file-system.js';
 
-import { WithFileSystemLayer } from '../dependency-layers/with-file-system.js';
-import { ToolUsedEvent } from '../events.js';
+/** Of longer files the model gets the beginning. */
+const MAX_LENGTH = 12_000;
 
-const fileSystemEntrySchema = S.Struct({
-  name: S.String,
-  path: S.String,
-  type: S.Literal('file', 'directory', 'other'),
-});
+const Path = S.String.annotate({ description: 'Path under the configured filesystem root' });
 
-export const listDirectoryTool = Tool.of({
+const listDirectory = Tool.of({
   name: 'listDirectory',
   description:
     'List files and folders in a directory under the configured filesystem root. Use "." for the root directory.',
 })
-  .emits([ToolUsedEvent])
-  .input(S.Struct({ path: S.optional(S.String) }))
-  .output(S.Struct({ entries: S.Array(fileSystemEntrySchema) }))
-  .dependsOn(WithFileSystemLayer)
-  .define(async ({ input, layers, emit, toolCallId }) => {
-    const path = input.path ?? '.';
-    emit(
-      ToolUsedEvent.make({
-        toolCallId,
-        toolName: 'listDirectory',
-        phase: 'start',
-        input: { path },
-      }),
-    );
-
-    try {
-      const entries = await layers.WithFileSystemLayer.listDirectory(path);
-      const output = { entries };
-      emit(
-        ToolUsedEvent.make({
-          toolCallId,
-          toolName: 'listDirectory',
-          phase: 'end',
-          output,
+  .input(S.Struct({ path: Path }))
+  .output(
+    S.Struct({
+      entries: S.Array(
+        S.Struct({
+          name: S.String,
+          path: S.String,
+          type: S.Literals(['file', 'directory', 'other']),
         }),
-      );
-      return output;
-    } catch (error) {
-      emit(
-        ToolUsedEvent.make({
-          toolCallId,
-          toolName: 'listDirectory',
-          phase: 'end',
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-      throw error;
-    }
-  });
+      ),
+    }),
+  )
+  .dependsOn(FileSystem)
+  .define(async ({ input, layers }) => ({
+    entries: await layers.FileSystem.listDirectory(input.path),
+  }));
 
-export const readTextFileTool = Tool.of({
+const readTextFile = Tool.of({
   name: 'readTextFile',
   description: 'Read a UTF-8 text file under the configured filesystem root.',
 })
-  .emits([ToolUsedEvent])
-  .input(S.Struct({ path: S.String }))
-  .output(S.Struct({ path: S.String, content: S.String }))
-  .dependsOn(WithFileSystemLayer)
-  .define(async ({ input, layers, emit, toolCallId }) => {
-    emit(
-      ToolUsedEvent.make({
-        toolCallId,
-        toolName: 'readTextFile',
-        phase: 'start',
-        input: { path: input.path },
-      }),
-    );
-
-    try {
-      const content = await layers.WithFileSystemLayer.readTextFile(input.path);
-      const output = { path: input.path, content };
-      emit(
-        ToolUsedEvent.make({
-          toolCallId,
-          toolName: 'readTextFile',
-          phase: 'end',
-          output: { path: output.path, bytes: Buffer.byteLength(content, 'utf8') },
-        }),
-      );
-      return output;
-    } catch (error) {
-      emit(
-        ToolUsedEvent.make({
-          toolCallId,
-          toolName: 'readTextFile',
-          phase: 'end',
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-      throw error;
-    }
+  .input(S.Struct({ path: Path }))
+  .output(S.Struct({ content: S.String, truncated: S.Boolean }))
+  .dependsOn(FileSystem)
+  .define(async ({ input, layers }) => {
+    const content = await layers.FileSystem.readTextFile(input.path);
+    return { content: content.slice(0, MAX_LENGTH), truncated: content.length > MAX_LENGTH };
   });
 
-export const writeTextFileTool = Tool.of({
+const writeTextFile = Tool.of({
   name: 'writeTextFile',
   description:
     'Write UTF-8 text to a file under the configured filesystem root, creating parent directories as needed.',
 })
-  .emits([ToolUsedEvent])
-  .input(S.Struct({ path: S.String, contents: S.String }))
-  .output(S.Struct({ path: S.String, written: S.Boolean }))
-  .dependsOn(WithFileSystemLayer)
-  .define(async ({ input, layers, emit, toolCallId }) => {
-    emit(
-      ToolUsedEvent.make({
-        toolCallId,
-        toolName: 'writeTextFile',
-        phase: 'start',
-        input: { path: input.path, bytes: Buffer.byteLength(input.contents, 'utf8') },
-      }),
-    );
-
-    try {
-      await layers.WithFileSystemLayer.writeTextFile(input.path, input.contents);
-      const output = { path: input.path, written: true };
-      emit(
-        ToolUsedEvent.make({
-          toolCallId,
-          toolName: 'writeTextFile',
-          phase: 'end',
-          output,
-        }),
-      );
-      return output;
-    } catch (error) {
-      emit(
-        ToolUsedEvent.make({
-          toolCallId,
-          toolName: 'writeTextFile',
-          phase: 'end',
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-      throw error;
-    }
+  .input(S.Struct({ path: Path, contents: S.String }))
+  .output(S.Struct({ written: S.Boolean }))
+  .dependsOn(FileSystem)
+  .define(async ({ input, layers }) => {
+    await layers.FileSystem.writeTextFile(input.path, input.contents);
+    return { written: true };
   });
 
-export const fileExistsTool = Tool.of({
+const fileExists = Tool.of({
   name: 'fileExists',
   description: 'Check whether a file or directory exists under the configured filesystem root.',
 })
-  .emits([ToolUsedEvent])
-  .input(S.Struct({ path: S.String }))
-  .output(S.Struct({ path: S.String, exists: S.Boolean }))
-  .dependsOn(WithFileSystemLayer)
-  .define(async ({ input, layers, emit, toolCallId }) => {
-    emit(
-      ToolUsedEvent.make({
-        toolCallId,
-        toolName: 'fileExists',
-        phase: 'start',
-        input: { path: input.path },
-      }),
-    );
+  .input(S.Struct({ path: Path }))
+  .output(S.Struct({ exists: S.Boolean }))
+  .dependsOn(FileSystem)
+  .define(async ({ input, layers }) => ({
+    exists: await layers.FileSystem.fileExists(input.path),
+  }));
 
-    try {
-      const exists = await layers.WithFileSystemLayer.fileExists(input.path);
-      const output = { path: input.path, exists };
-      emit(
-        ToolUsedEvent.make({
-          toolCallId,
-          toolName: 'fileExists',
-          phase: 'end',
-          output,
-        }),
-      );
-      return output;
-    } catch (error) {
-      emit(
-        ToolUsedEvent.make({
-          toolCallId,
-          toolName: 'fileExists',
-          phase: 'end',
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-      throw error;
-    }
-  });
-
-export const fileSystemTools = [
-  listDirectoryTool,
-  readTextFileTool,
-  writeTextFileTool,
-  fileExistsTool,
-];
+export const fileSystemTools = [listDirectory, readTextFile, writeTextFile, fileExists] as const;

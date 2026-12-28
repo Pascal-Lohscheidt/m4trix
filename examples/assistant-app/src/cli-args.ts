@@ -1,47 +1,29 @@
+import { parseArgs } from 'node:util';
+
 export const DEFAULT_PORT = 4320;
 
-export type ParsedCli = {
-  port: number;
-  withLogs: boolean;
-};
+export class CliParseError extends Error {}
 
-export class CliParseError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'CliParseError';
+export type CliArgs = { port: number; withLogs: boolean; help: boolean };
+
+export function parseCliArgs(argv: string[]): CliArgs {
+  try {
+    const { values } = parseArgs({
+      args: argv.slice(2),
+      options: {
+        port: { type: 'string', default: String(DEFAULT_PORT) },
+        'with-logs': { type: 'boolean', default: false },
+        help: { type: 'boolean', short: 'h', default: false },
+      },
+    });
+    const port = Number(values.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`Invalid --port "${values.port}"`);
+    }
+    return { port, withLogs: values['with-logs'] ?? false, help: values.help ?? false };
+  } catch (error) {
+    throw new CliParseError(error instanceof Error ? error.message : String(error));
   }
-}
-
-export function parseCliArgs(argv: string[]): ParsedCli {
-  const args = argv.slice(2);
-  let port = DEFAULT_PORT;
-  let withLogs = false;
-
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === '--with-logs') {
-      withLogs = true;
-      continue;
-    }
-    if (arg === '--port') {
-      const value = args[++i];
-      if (!value) throw new CliParseError('--port requires a value');
-      const parsed = Number(value);
-      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
-        throw new CliParseError(`Invalid --port "${value}"`);
-      }
-      port = parsed;
-      continue;
-    }
-    if (arg === '--help' || arg === '-h') {
-      throw new CliParseError('HELP');
-    }
-    if (arg.startsWith('-')) {
-      throw new CliParseError(`Unknown flag "${arg}"`);
-    }
-  }
-
-  return { port, withLogs };
 }
 
 export function cliHelpText(program: string): string {
