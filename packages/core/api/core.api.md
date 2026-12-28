@@ -131,6 +131,8 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     getAgentErrorPolicy(): AgentErrorPolicy;
     // (undocumented)
     getAgentRegistrations(): Map<string, AgentRegistration>;
+    // @internal
+    getBoundedStore(): AgentNetworkStore;
     // (undocumented)
     getChannels(): Map<string, ConfiguredChannel>;
     // (undocumented)
@@ -227,6 +229,7 @@ export type AgentNetworkSetupOptions = {
     tracingLayer?: Layer.Layer<never>;
     onAgentError?: AgentErrorPolicy;
     store?: AgentNetworkStore;
+    storeTimeout?: Duration.Input;
     logger?: NetworkLogger;
     transport?: EventTransport;
     onMetric?: (metric: NetworkMetric) => void;
@@ -1007,6 +1010,9 @@ export const DEFAULT_RUN_MAX_EVENTS = 1000;
 
 // @public
 export const DEFAULT_RUN_MAX_RUNS = 1000;
+
+// @public
+export const DEFAULT_STORE_TIMEOUT: Duration.Input;
 
 // @public (undocumented)
 export function defineProxyKind<const K extends string>(kind: K, defaults?: {
@@ -2842,6 +2848,17 @@ export type StoredEvent<Name extends string = string, Payload = unknown> = {
 
 // @public
 export type StoredEventOf<E extends EventDef$8> = E extends AgentNetworkEventDef<infer Name, infer Payload> ? StoredEvent<Name, JsonOf<Payload['Encoded']>> : never;
+
+// @public
+export class StoreTimeoutError extends Error {
+    constructor(
+    call: string, timeoutMillis: number);
+    readonly call: string;
+    // (undocumented)
+    readonly _tag: "StoreTimeoutError";
+    // (undocumented)
+    readonly timeoutMillis: number;
+}
 
 // @public
 export type StreamFactory = <T>(req: ExposeRequest, consumer: (stream: ExposedStream) => Promise<T>) => Promise<T>;

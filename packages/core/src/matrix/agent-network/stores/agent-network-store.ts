@@ -88,8 +88,10 @@ export type EventPage<TEvent = StoredEvent> = {
  * history in Redis, Postgres, etc., and pass it as `AgentNetwork.setup(cb, { store })`; check an
  * implementation with `runStoreContract` from `@m4trix/core/testing`.
  *
- * The runtime appends each durable event before delivering it, and never has two appends for the
- * same run in flight; appends to different runs or contexts may run concurrently.
+ * The runtime appends each durable event before delivering it, and waits for one append of a run
+ * before the next one, but not longer than the `storeTimeout` of the network: after that the same
+ * event or the next one may come while the first append is still in flight. Appends to different
+ * runs or contexts may run concurrently.
  *
  * What the runtime relies on:
  * - Events are JSON-compatible (see `StoredEvent`): store them as JSON and return them unchanged,

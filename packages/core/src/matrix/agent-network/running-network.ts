@@ -175,7 +175,7 @@ export function startNetwork<TDeps extends LayerDef>(
     const plane = yield* createEventPlane({
       network: anyNetwork,
       capacity: options?.capacity,
-      store: network.getStore(),
+      store: network.getBoundedStore(),
       networkTracer,
       limits,
     });

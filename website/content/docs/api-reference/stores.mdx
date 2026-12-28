@@ -50,8 +50,27 @@ For a conversation as an agent needs it, a [fold](../concepts/context.md) is les
 
 - **Stored first, then delivered.** An agent finds the event it works on in the history, and everything before it.
 - **In order.** The events of a run are stored in the order they were published.
-- **Three tries.** If an event still cannot be stored, nobody gets it, and the run fails with `store-error`. Clients get a general message; the error of the store is the `cause` in your traces.
+- **Three tries.** If an event still cannot be stored, nobody gets it, and the run fails with `store-error`. Clients get a general message; the error of the store is the `cause` in your traces. How long one try may take is [below](#when-the-store-is-slow).
 - **Encoded.** The payload is stored as JSON, encoded with its schema. An event that [does not fit into JSON](agent-network-event.md#in-the-store-and-on-the-wire) is refused before anything is stored.
+
+## When the store is slow
+
+The network waits 10 seconds for each answer of the store. To change that, set `storeTimeout` at [setup](agent-network.md#setup-options): a duration, or `Infinity` to wait for as long as it takes.
+
+| What takes longer | What happens |
+|-------------------|--------------|
+| Reading: `history`, `app.history`, a [fold](../concepts/context.md) | It rejects with a `StoreTimeoutError`. Its `call` says which method of the store did not answer |
+| Storing an event | This try has failed. After three of them the run fails with `store-error`, so half a minute after the event |
+| Storing the end of a run | Streams and `outcome()` do not wait for it longer than 5 seconds. If it cannot be stored, the [`logger`](../guides/observability.md#logger) gets an `error` |
+| A client [reconnects](io-adapters.md#resuming-a-stream-last-event-id) | Its request fails with the status 500. The [chat of a page](chat.md) tries again by itself |
+
+**The store does not know that the network has stopped waiting.** If it was only busy, it still does what it was asked:
+
+- An event that was sent more than once is stored once.
+- When a run failed with `store-error`, its event may arrive later. Then the history has an event that no agent and no client got, perhaps after the end of the run.
+- Every new try is more work for a store that is busy already. So give your database driver a timeout too, shorter than `storeTimeout`: then the database stops working on what nobody waits for. For Postgres, see [Timeouts](../guides/postgres-store.md#timeouts).
+
+If your store sometimes needs more than 10 seconds and that is fine for your users, choose a longer `storeTimeout`.
 
 ## The store in memory
 
@@ -100,7 +119,7 @@ type AgentNetworkStoreKey = { readonly namespace: string; readonly contextId: st
 - **Once per `eventId`.** When the conversation has an event with this `meta.eventId`, resolve and store nothing. A write can arrive although it looked as if it failed.
 - **Give back what you got:** the same JSON, with `channels`. Do not turn date strings into dates. `channels` decides what a client gets that [reconnects](io-adapters.md#resuming-a-stream-last-event-id).
 - **The event is frozen.** To add a field, copy it.
-- **In one run** the network waits for each append before the next one. Different runs of a conversation append at the same time.
+- **In one run** the network waits for each append before the next one, but no longer than [`storeTimeout`](#when-the-store-is-slow). After that the same event, or the next one, may come while you are still at work on the first. Different runs of a conversation append at the same time.
 
 **`readContext`** works as [above](#pages), with these rules:
 

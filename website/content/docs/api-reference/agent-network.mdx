@@ -43,6 +43,7 @@ An agent can also end its run with `complete()`. A run that waits for an event o
 | `maxDepth`, `maxEvents`, `maxRuns` | `100`, `1000`, `1000` | [Limits of every run](../guides/error-handling-observability.md#run-limits-usage-and-budgets) |
 | `maxTokens`, `maxCostUsd` | off | The same, for what was reported with `reportUsage` |
 | `store` | in memory | Where the [history](stores.md) is kept |
+| `storeTimeout` | `'10 seconds'` | How long the network waits for [each answer of the store](stores.md#when-the-store-is-slow) |
 | `foldCache` | 1000 states, 30 minutes | `{ maxEntries, ttl }` of the [state of folds](../concepts/context.md#caching-and-consistency) in memory |
 | `logger` | `console` | Gets [what went wrong](../guides/observability.md#logger) and your code is not told otherwise |
 | `onMetric` | | Gets every [measurement](../guides/observability.md#metrics) |

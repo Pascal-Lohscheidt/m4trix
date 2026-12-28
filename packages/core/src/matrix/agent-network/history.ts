@@ -74,7 +74,8 @@ export type HistoryScope = {
  * them (`StoredEvent`): read-only, their payloads encoded with their event's schema (a `Date`
  * under `S.Date` is an ISO string); decode one with its event's schema (`Event.decode(event)`)
  * when the schema transforms. Context folds decode for you. Ask with the events' definitions, and
- * the events you get are typed by them (see `StoredEventOf`).
+ * the events you get are typed by them (see `StoredEventOf`). A read rejects with a
+ * `StoreTimeoutError` when the store takes longer than the `storeTimeout` of the network.
  */
 export type EventHistory = {
   /** The durable events of the current run so far, in publish order, its trigger included. */

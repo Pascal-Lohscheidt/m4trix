@@ -321,7 +321,7 @@ export function createInteractiveStream<
     children = false,
   } = options;
   const anyNetwork = network as unknown as AgentNetwork;
-  const store = network.getStore();
+  const store = network.getBoundedStore();
   const logger = network.getLogger();
   // Checked once, up front: what is wrong here is a setup error, not a failed request.
   const caller = 'registerSSEStream';

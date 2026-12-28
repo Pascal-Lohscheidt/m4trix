@@ -21,6 +21,7 @@ import {
 } from './run-lifecycle.js';
 import type { RunHandle } from './run-options.js';
 import type { RunningNetwork } from './running-network.js';
+import type { AgentNetworkStoreKey } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 const Go = AgentNetworkEvent.of('go', S.Struct({ n: S.Number }));
@@ -926,7 +927,7 @@ describe('a run whose end meets that of its children', () => {
 
   test('the store hangs: the tree is over all the same, and complete once it answers', async () => {
     const inner = createInMemoryNetworkStore();
-    const stored: Envelope[] = [];
+    const keys = new Map<string, AgentNetworkStoreKey>();
     const answers = gate();
     let hangs = false;
     let atWork = 0;
@@ -950,7 +951,7 @@ describe('a run whose end meets that of its children', () => {
           ...inner,
           append: async (key, event) => {
             if (hangs && event.meta.parentRunId) await answers.wait;
-            stored.push(event);
+            keys.set(event.meta.runId, key);
             await inner.append(key, event);
           },
         },
@@ -978,10 +979,9 @@ describe('a run whose end meets that of its children', () => {
 
     answers.open();
     await vi.waitFor(() => expect(inspectEventPlane(app.plane)).toMatchObject(NOTHING_LEFT));
-    const runs = [...new Set(stored.map(({ meta }) => meta.runId))];
-    expect(runs).toHaveLength(3);
-    for (const runId of runs) {
-      const own = stored.filter(({ meta }) => meta.runId === runId);
+    expect(keys.size).toBe(3);
+    for (const [runId, key] of keys) {
+      const own = await inner.readRun(key, runId);
       expect(own.filter(isRunEndEnvelope)).toEqual([own.at(-1)]);
     }
   });

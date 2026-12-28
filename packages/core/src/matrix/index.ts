@@ -133,6 +133,10 @@ export {
   type StoredEvent,
 } from './agent-network/stores/agent-network-store.js';
 export {
+  DEFAULT_STORE_TIMEOUT,
+  StoreTimeoutError,
+} from './agent-network/stores/bounded-store.js';
+export {
   createInMemoryNetworkStore,
   DEFAULT_IN_MEMORY_STORE_MAX_CONTEXTS,
   DEFAULT_IN_MEMORY_STORE_TTL,

@@ -1,5 +1,6 @@
 import type { Schema as S } from 'effect';
 import { Effect, type Layer, type Scope } from 'effect';
+import type * as Duration from 'effect/Duration';
 import type { EventEnvelope } from '../agent-builder.js';
 import { consoleTracerLayer } from '../console-tracer.js';
 import type { AnyContextFold } from '../context/context-fold.js';
@@ -40,6 +41,7 @@ import {
 import { createRunRegistry, type RunRegistry } from './run-registry.js';
 import { type NetworkStartOptions, type RunningNetwork, startNetwork } from './running-network.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
+import { boundStore, DEFAULT_STORE_TIMEOUT } from './stores/bounded-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import {
   assertWiring,
@@ -117,6 +119,13 @@ export type AgentNetworkSetupOptions = {
    * (`start()`, `expose()`). Defaults to a bounded in-memory store (`createInMemoryNetworkStore`).
    */
   store?: AgentNetworkStore;
+  /**
+   * How long the network waits for one answer of the store: default `'10 seconds'`, `Infinity` for
+   * as long as it takes. A read that takes longer rejects with a `StoreTimeoutError`. A write counts
+   * as failed: it is tried three times, then the run fails with kind `store-error`. The store is not
+   * told, so it may still do what it was asked.
+   */
+  storeTimeout?: Duration.Input;
   /**
    * Receives what your code is not told otherwise: wiring warnings, refused publishes, store and
    * tracer failures, stream errors, failures of runs that nobody waits for (see `NetworkLogger`).
@@ -296,6 +305,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
   private channels: Map<ChannelName, ConfiguredChannel> = new Map();
   private agentRegistrations: Map<string, AgentRegistration> = new Map();
   private _store: AgentNetworkStore;
+  private readonly _boundedStore: AgentNetworkStore;
   private _networkTracer: NetworkTracer;
   private _tracingLayer: Layer.Layer<never> | undefined;
   private _dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
@@ -314,6 +324,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>> = [],
   ) {
     this._store = options?.store ?? createInMemoryNetworkStore();
+    this._boundedStore = boundStore(this._store, options?.storeTimeout ?? DEFAULT_STORE_TIMEOUT);
     const tracing = resolveSetupTracing(options);
     this._networkTracer = tracing.networkTracer;
     this._tracingLayer = tracing.tracingLayer;
@@ -467,6 +478,11 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
   /** Store defined at network setup time. Shared across all event planes created for this network. */
   getStore(): AgentNetworkStore {
     return this._store;
+  }
+
+  /** @internal The store as the runtime uses it: no call takes longer than `storeTimeout`. */
+  getBoundedStore(): AgentNetworkStore {
+    return this._boundedStore;
   }
 
   /** Options of the wiring check configured at setup time (`wiring`). */

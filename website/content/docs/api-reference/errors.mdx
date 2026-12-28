@@ -39,7 +39,7 @@ When an agent fails with the `RunEndedError` of a run it began, that error is th
 | [`EmitValidationError`](#emitvalidationerror) | `invalid-emit` | |
 | `RunTimeoutError` | `idle-timeout`, `max-duration` | `kind`, `timeoutMillis`, `awaited`: the events it waited for |
 | `RunLimitExceededError` | `limit-exceeded` | `limit`, `max` |
-| `NetworkStoreError` | `store-error` | `eventName`, and as `cause` the error of the store |
+| `NetworkStoreError` | `store-error` | `eventName`, and as `cause` the error of the store, or a [`StoreTimeoutError`](#stores) |
 
 Two more you only see in a [tracer](types-advanced.md#networktracer) or a stream: `RunCancelledError` (`reason`) is the error of a cancelled run, and `RunUnavailableError` the name in the last event of a stream that [cannot be resumed](io-adapters.md#resuming-a-stream-last-event-id) here.
 
@@ -106,4 +106,7 @@ All but the first give their body with `toJSON()`, so `Response.json(error)` is 
 
 ## Stores
 
-`RunFencedError` (`runId`) is what a store with a [record of runs](stores.md#a-record-of-runs) refuses a write with, when the run belongs to another process by now.
+| Error | When | Fields |
+|-------|------|--------|
+| `StoreTimeoutError` | `history`, `app.history` or a [fold](../concepts/context.md): the store [did not answer in time](stores.md#when-the-store-is-slow) | `call`: the method of the store, such as `readContext`; `timeoutMillis` |
+| `RunFencedError` | A store with a [record of runs](stores.md#a-record-of-runs) refuses to write, because the run belongs to another process by now | `runId` |

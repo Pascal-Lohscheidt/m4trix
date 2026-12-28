@@ -49,6 +49,20 @@ const network = AgentNetwork.setup(setup, { store });
 - Reject when a statement fails. The network then tries to store the event again; an event that had arrived after all is not stored twice.
 - Keep the isolation level at `READ COMMITTED`, the default of Postgres. With a stricter one nothing gets lost, but statements that meet fail with a serialization error.
 
+## Timeouts
+
+Without a timeout, a driver may wait forever: for a free connection, or for a statement that is blocked. The network stops waiting after [`storeTimeout`](../api-reference/stores.md#when-the-store-is-slow), 10 seconds, but the statement goes on in Postgres. So set shorter timeouts in the driver. With `pg`:
+
+```ts
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  connectionTimeoutMillis: 3_000, // to wait for a connection
+  statement_timeout: 5_000, // then Postgres cancels the statement
+});
+```
+
+Together they should be shorter than `storeTimeout`. Then the network gets the error of the driver, which says what is wrong, and Postgres does not work on statements that nobody waits for.
+
 ## Tables and migrations
 
 `store.setup()` creates the tables, and upgrades them after an update of `@m4trix/core`. It does nothing on tables that are up to date, and several processes may call it at the same time, so calling it at every start is fine. An old process that starts during a deploy leaves newer tables alone.
