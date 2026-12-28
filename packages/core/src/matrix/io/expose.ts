@@ -316,12 +316,12 @@ export function createInteractiveStream<
 
   const [channel] = channels;
   if (!channel) throw new Error('expose: no channels to subscribe to');
-  // Start events go to the main channel (else the first one): it must accept the triggers.
-  const startChannel = network.getMainChannel() ?? network.getChannels().get(channel);
+  // Start events go to the main channel: it must accept the triggers.
+  const main = network.getMainChannel();
   for (const def of triggerEvents) {
-    if (startChannel && !channelAcceptsEvent(startChannel, def.name)) {
+    if (main && !channelAcceptsEvent(main, def.name)) {
       throw new Error(
-        `expose: trigger event "${def.name}" is not accepted by channel "${startChannel.name}" (channel.events([...]))`,
+        `expose: trigger event "${def.name}" is not accepted by channel "${main.name}" (channel.events([...]))`,
       );
     }
   }
@@ -514,9 +514,8 @@ export function createInteractiveStream<
         caller: 'expose',
         event,
         options: { ...meta, ...limits, ...timeouts, principal },
-        to: startChannel,
         tracer,
-        isUnattended: true,
+        byRequest: true,
       });
     } catch (error) {
       throw invalidStart(error, at);

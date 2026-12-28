@@ -48,15 +48,10 @@ type StartRequest = {
   readonly caller: string;
   readonly event: Pick<UnboundEvent, 'name' | 'payload'>;
   readonly options: StartRunOptions | undefined;
-  /**
-   * The channel its event goes to. Without it that is the main one, on which an agent has to
-   * listen to it.
-   */
-  readonly to?: ConfiguredChannel;
   /** Told when it begins and ends. Default: the app's. */
   readonly tracer?: NetworkTracer;
-  /** Nobody who starts it is told how it ends: when it fails, that is logged. */
-  readonly isUnattended?: boolean;
+  /** A request starts it: no agent has to listen to its event, and a failure is logged. */
+  readonly byRequest?: boolean;
   /** For a run begun in another one. */
   readonly begunBy?: {
     /** What its start event says of who emits it. */
@@ -82,7 +77,7 @@ export type CheckedRun = {
   /** What cancels it, and with which reason. */
   readonly stops: ReadonlyArray<readonly [AbortSignal, 'client-abort' | 'parent-ended']>;
   readonly tracer: NetworkTracer;
-  /** See `StartRequest`. */
+  /** Nobody who began it is told how it ends: when it fails, that is logged. */
   readonly isUnattended: boolean;
 };
 
@@ -187,7 +182,7 @@ export const createRunStarter = (own: {
     const running = yield* FiberSet.make<void, never>();
 
     const check = (request: StartRequest): CheckedRun => {
-      const { caller, event, options = {}, begunBy, to } = request;
+      const { caller, event, options = {}, begunBy, byRequest = false } = request;
       const { principal, signal, until } = options;
       signal?.throwIfAborted();
       begunBy?.within?.throwIfAborted();
@@ -225,23 +220,20 @@ export const createRunStarter = (own: {
         if (Result.isFailure(accepted)) throw accepted.failure;
         start = accepted.success;
       }
-      const channel = to ?? main;
-      if (!channel || !channelAcceptsEvent(channel, event.name)) {
-        const [which, setup] =
-          channel === main
-            ? ['the main channel', 'mainChannel']
-            : [`channel "${channel?.name}"`, 'channel'];
+      if (!main || !channelAcceptsEvent(main, event.name)) {
         throw new Error(
-          `${caller}: ${which} does not accept ${JSON.stringify(event.name)} (${setup}.events([...]))`,
+          `${caller}: the main channel does not accept ${JSON.stringify(event.name)} (mainChannel.events([...]))`,
         );
       }
-      if (!to && !hasListener(network, channel, event.name)) throw new NoListenerError(event.name);
+      if (!byRequest && !hasListener(network, main, event.name)) {
+        throw new NoListenerError(event.name);
+      }
       return {
         meta,
         event: start,
         publish: begunBy
-          ? internalsOf(plane).publishFromRun([channel], start, () => {})
-          : plane.publish(channel.name, start),
+          ? internalsOf(plane).publishFromRun([main], start, () => {})
+          : plane.publish(main.name, start),
         principal,
         limits,
         timeouts,
@@ -251,7 +243,7 @@ export const createRunStarter = (own: {
           ...(begunBy?.within ? [[begunBy.within, 'parent-ended'] as const] : []),
         ],
         tracer: request.tracer ?? own.tracer,
-        isUnattended: request.isUnattended ?? false,
+        isUnattended: byRequest,
       };
     };
 

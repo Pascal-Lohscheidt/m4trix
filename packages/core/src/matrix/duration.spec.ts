@@ -1,5 +1,5 @@
-import type * as Duration from 'effect/Duration';
 import { Effect, Schema as S } from 'effect';
+import type * as Duration from 'effect/Duration';
 import { describe, expect, test } from 'vitest';
 import { Agent } from './agent.js';
 import { AgentNetwork } from './agent-network/agent-network.js';

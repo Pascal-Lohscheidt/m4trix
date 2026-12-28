@@ -33,7 +33,7 @@ import {
 import { pickRunLimits, type RunLimitOptions } from './run-lifecycle.js';
 import { foldReadReporter } from './run-metrics.js';
 import type { RunHandle, RunTimeouts, RunUntilOptions, StartRunOptions } from './run-options.js';
-import { answerOf, type ClaimedRun, principalMeta, pickTimeouts } from './run-starter.js';
+import { answerOf, type ClaimedRun, pickTimeouts, principalMeta } from './run-starter.js';
 
 type LayerDef = DependencyLayerDef<string, unknown, S.Constraint>;
 

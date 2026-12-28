@@ -47,6 +47,7 @@ import {
   type TrackedRun,
 } from './plane-internals.js';
 import { type AskTimeoutError, awaitReplyWithin } from './replies.js';
+import { SlowReaderError } from './run-errors.js';
 import {
   type AgentErrorEnvelope,
   agentFailureOutcome,
@@ -67,7 +68,6 @@ import {
   withRunUsage,
 } from './run-lifecycle.js';
 import { recordRunMetrics } from './run-metrics.js';
-import { SlowReaderError } from './run-errors.js';
 import type { RunTimeouts } from './run-options.js';
 import {
   asWork,

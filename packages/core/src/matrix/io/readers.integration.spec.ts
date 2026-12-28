@@ -6,8 +6,8 @@ import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import type { Envelope } from '../agent-network/event-plane.js';
 import { RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
-import { SlowReaderError } from '../index.js';
 import { ChannelName } from '../identifiers/channel-name.js';
+import { SlowReaderError } from '../index.js';
 import {
   type InteractiveProxyHandle,
   type ProxyExposeContext,
