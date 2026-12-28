@@ -3,10 +3,10 @@ import type { NetworkLogger } from '../../logger.js';
 import { refusalAnswer } from '../expose-errors.js';
 import type { ExposedAPI, ExposeRequest } from '../types.js';
 import { CANCELLED_BODY, cancelCapable, cancelRequestedRun } from './cancel-request.js';
-import { conversationStreamsOf, followedBy } from './conversation-request.js';
+import { conversationsOf, followedBy } from './conversation-request.js';
 import { type ExposedAPISource, handleOf } from './handle-source.js';
-import { heartbeatMillis, pipeSSE } from './sse-writer.js';
-import { type StreamSource, startWithoutStream } from './start-request.js';
+import { heartbeatMillis, pipeSSE, SSE_HEADERS } from './sse-writer.js';
+import { answerWithoutStream, type StreamSource } from './start-request.js';
 
 /** Minimal Express-like request (compatible with express.Request) */
 export type ExpressRequest = {
@@ -150,6 +150,9 @@ export const ExpressEndpoint = {
       res.setHeader('Content-Type', 'application/json');
       res.status(status).send(body);
     };
+    const sendStreamHeaders = (res: ExpressResponse): void => {
+      for (const [name, value] of Object.entries(SSE_HEADERS)) res.setHeader(name, value);
+    };
     /**
      * Answers a request that failed before its response started. The error is never rethrown: an
      * async handler's rejection would go unhandled in Express 4.
@@ -224,21 +227,23 @@ export const ExpressEndpoint = {
             res.status(204).end();
           };
           const source = await prepared();
-          const begun = await startWithoutStream(source, exposeReq);
-          if (begun?.status === 202) {
+          const answer = await answerWithoutStream(source, exposeReq);
+          if (answer?.status === 200) {
             ended = true;
-            sendJson(res, 202, JSON.stringify(begun.run));
+            sendStreamHeaders(res);
+            res.end();
             return;
           }
-          if (begun) return nothing();
+          if (answer?.status === 202) {
+            ended = true;
+            sendJson(res, 202, JSON.stringify(answer.run));
+            return;
+          }
+          if (answer) return nothing();
           await source.createStream(exposeReq, async (stream) => {
             if (stream.isEmpty) return nothing();
-            // Set SSE headers only after auth has passed
-            res.setHeader('Content-Type', 'text/event-stream');
-            res.setHeader('Cache-Control', 'no-cache');
-            res.setHeader('Connection', 'keep-alive');
-            // Tells nginx (and proxies that follow it) not to buffer the stream.
-            res.setHeader('X-Accel-Buffering', 'no');
+            // Only now: until here the request may be refused.
+            sendStreamHeaders(res);
             res.flushHeaders?.();
             streaming = true;
 
@@ -274,7 +279,7 @@ export const ExpressEndpoint = {
       conversationHandler() {
         const contextIdOf = followedBy(options.requestToContextId, 'ExpressEndpoint');
         return streamRoute(
-          (api) => ({ createStream: conversationStreamsOf(api, 'ExpressEndpoint') }),
+          (api) => conversationsOf(api, 'ExpressEndpoint'),
           (req) => ({ contextId: contextIdOf(req) }),
         );
       },

@@ -7,6 +7,7 @@ import { AgentNetworkEvent } from '../../agent-network/agent-network-event.js';
 import type { Envelope } from '../../agent-network/envelope.js';
 import { RunLifecycleEvent } from '../../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../../agent-network/running-network.js';
+import type { AgentNetworkStore } from '../../agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from '../../agent-network/stores/inmemory-network-store.js';
 import { ExposeNotAcceptableError } from '../expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from '../proxy-consumer.js';
@@ -19,6 +20,8 @@ import { FetchEndpoint } from './fetch-endpoint.js';
 const Ask = AgentNetworkEvent.of('ask', S.Struct({ text: S.String }));
 const Answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }));
 const { completed, cancelled } = RunLifecycleEvent;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const apps: RunningNetwork[] = [];
 afterEach(async () => {
@@ -256,6 +259,37 @@ describe.each([
       expect(await answer).toMatchObject({ status: 500, text: expect.stringContaining('store') });
   }, 20_000);
 
+  test.each([
+    ['is stored in the end', true],
+    ['is not', false],
+  ])('is told what became of its run when the app stops meanwhile: its event %s', async (_, isStored) => {
+    const store = createInMemoryNetworkStore();
+    let decide = (): void => {};
+    const decided = new Promise<void>((resolve) => {
+      decide = resolve;
+    });
+    const append = vi.fn<AgentNetworkStore['append']>(async (...args) => {
+      await decided;
+      if (!isStored) throw new Error('the store is away');
+      return store.append(...args);
+    });
+    const { app, api, eventsIn } = await start({}, { store: { ...store, append }, logger: silent });
+    const answer = send(api, JSON_ONLY);
+    await vi.waitFor(() => expect(append).toHaveBeenCalled());
+    const stopping = app.stop();
+    await sleep(20);
+    decide();
+    // With a 503 the client may send it again, to the next process.
+    const { status, text } = await answer;
+    expect([status, JSON.parse(text)]).toEqual(
+      isStored
+        ? [202, expect.objectContaining({ runId: 'run' })]
+        : [503, { error: 'network_stopped' }],
+    );
+    await stopping;
+    expect(await eventsIn()).toEqual(isStored ? ['ask', cancelled] : []);
+  });
+
   test('needs a reader for its run like any other: without one, it ends with the window', async () => {
     const { api, app, eventsIn } = await start({ reconnectWindow: 30 });
     await send(api, JSON_ONLY);
@@ -271,12 +305,52 @@ describe.each([
     })();
     await send(second.api, JSON_ONLY);
     await vi.waitFor(() => expect(names).toEqual(['ask']));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await sleep(20);
     second.letGo();
     await reading;
     expect(names).toEqual(['ask', 'answer', completed]);
     await iterator.return?.();
     expect(app).toBeDefined();
+  });
+
+  test('that begins several runs: each of them needs a reader, and none ends with another', async () => {
+    const beginTwo = async (reconnectWindow: number) => {
+      const started = await start({
+        triggerEvents: [],
+        reconnectWindow,
+        onRequest: ({ emitStartEvent }) => {
+          for (const id of ['first', 'second']) {
+            emitStartEvent({ event: Ask.make({ text: id }), runId: id, contextId: id });
+          }
+        },
+      });
+      const iterator = started.app.events({ contextId: 'second' })[Symbol.asyncIterator]();
+      const following = iterator.next();
+      const accepted = JSON.parse((await send(started.api, JSON_ONLY)).text) as AcceptedRun;
+      expect(accepted).toMatchObject({ runId: 'first', contextId: 'first' });
+      await following;
+      return { ...started, iterator };
+    };
+
+    const { app, eventsIn, letGo } = await beginTwo(Number.POSITIVE_INFINITY);
+    await app.cancel('first');
+    await sleep(20);
+    expect(await eventsIn('second')).toEqual(['ask']);
+    letGo();
+    await vi.waitFor(async () =>
+      expect(await eventsIn('second')).toEqual(['ask', 'answer', completed]),
+    );
+
+    const second = await beginTwo(30);
+    await vi.waitFor(async () =>
+      expect(await second.eventsIn('first')).toEqual(['ask', cancelled]),
+    );
+    await sleep(60);
+    expect(await second.eventsIn('second')).toEqual(['ask']);
+    await second.iterator.return?.();
+    await vi.waitFor(async () =>
+      expect(await second.eventsIn('second')).toEqual(['ask', cancelled]),
+    );
   });
 });
 

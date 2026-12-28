@@ -6,6 +6,7 @@ import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import { newChildContext } from '../agent-network/child-context.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { chatEndpoint } from '../chat/chat-endpoint.js';
+import { ContextFold } from '../context/context-fold.js';
 import { InvalidEventError } from '../validation.js';
 import { FetchEndpoint, type FetchEndpointOptions } from './adapters/fetch-endpoint.js';
 import {
@@ -23,6 +24,15 @@ const Passed = AgentNetworkEvent.of('passed', S.Struct({}));
 const LONGEST = 'x'.repeat(255);
 const TOO_LONG = 'x'.repeat(256);
 const message = 'must be a string of 1 to 255 characters';
+const notText = 'must be well-formed Unicode without NUL characters';
+
+/** What is no id, and what is said of it. */
+const noIds = [
+  ['that is too long', TOO_LONG, message],
+  ['that is empty', '', message],
+  ['with a NUL character', 'a\0b', notText],
+  ['with half a surrogate pair', 'a\ud83db', notText],
+] as const;
 
 /** `asked` is answered with the conversation it is in; `passed` is asked on in the same one. */
 function answeringNetwork() {
@@ -77,21 +87,21 @@ describe.each(['network.expose', 'app.expose'])('a request to %s', (how) => {
     return { status: response.status, body, store };
   };
 
-  test.each([
-    ['contextId', 'requestToContextId', TOO_LONG],
-    ['contextId', 'requestToContextId', ''],
-    ['runId', 'requestToRunId', TOO_LONG],
-    ['runId', 'requestToRunId', ''],
-  ] as const)('with a %s from %s that is no id begins nothing', async (path, option, id) => {
-    const { status, body, store } = await answerTo({
-      requestToContextId: () => 'chat',
-      [option]: () => id,
-    });
+  describe.each([
+    ['contextId', 'requestToContextId'],
+    ['runId', 'requestToRunId'],
+  ] as const)('with a %s from %s', (path, option) => {
+    test.each(noIds)('%s begins nothing', async (_, id, message) => {
+      const { status, body, store } = await answerTo({
+        requestToContextId: () => 'chat',
+        [option]: () => id,
+      });
 
-    expect(status).toBe(400);
-    expect(JSON.parse(body)).toEqual({ error: 'invalid_request', issues: [{ path, message }] });
-    expect(await storedIn(store, 'chat')).toBe(0);
-    expect(await storedIn(store, id)).toBe(0);
+      expect(status).toBe(400);
+      expect(JSON.parse(body)).toEqual({ error: 'invalid_request', issues: [{ path, message }] });
+      expect(await storedIn(store, 'chat')).toBe(0);
+      expect(await storedIn(store, id)).toBe(0);
+    });
   });
 
   test('is told of both ids at once', async () => {
@@ -175,23 +185,20 @@ test.each(['GET', 'POST', 'DELETE'])('%s of a chat endpoint has no such chat', a
 });
 
 describe('app.start and app.run', () => {
-  test.each([
-    ['contextId', TOO_LONG],
-    ['contextId', ''],
-    ['runId', TOO_LONG],
-    ['runId', ''],
-  ])('refuse a %s that is no id', async (key, id) => {
-    const { network, store } = answeringNetwork();
-    const app = await network.start();
+  describe.each(['contextId', 'runId'])('refuse a %s', (key) => {
+    test.each(noIds)('%s', async (_, id, message) => {
+      const { network, store } = answeringNetwork();
+      const app = await network.start();
 
-    await expect(app.start(Asked.make({}), { [key]: id })).rejects.toThrow(
-      `app.start: ${key} ${message}`,
-    );
-    await expect(app.run(Asked.make({}), { until: Answered, [key]: id })).rejects.toThrow(
-      `app.run: ${key} ${message}`,
-    );
-    expect(await storedIn(store, id)).toBe(0);
-    await app.stop();
+      await expect(app.start(Asked.make({}), { [key]: id })).rejects.toThrow(
+        `app.start: ${key} ${message}`,
+      );
+      await expect(app.run(Asked.make({}), { until: Answered, [key]: id })).rejects.toThrow(
+        `app.run: ${key} ${message}`,
+      );
+      expect(await storedIn(store, id)).toBe(0);
+      await app.stop();
+    });
   });
 
   test('may go on with the conversation of a child run, whose id is longer', async () => {
@@ -207,6 +214,47 @@ describe('app.start and app.run', () => {
     expect(await app.run(Passed.make({}), { until: Answered, contextId })).toEqual({
       in: contextId,
     });
+    await app.stop();
+  });
+});
+
+describe('app.events, app.history and app.fold', () => {
+  const HowOften = ContextFold.of('howOften')
+    .initial(() => 0)
+    .on(Asked, (count) => count + 1);
+
+  test.each([
+    ['none', undefined, 'must be a non-empty string'],
+    ['an empty one', '', 'must be a non-empty string'],
+    ['one that is no string', 1, 'must be a non-empty string'],
+    ['one with a NUL character', 'a\0b', notText],
+    ['one with half a surrogate pair', 'a\ud83db', notText],
+  ])('refuse %s for the contextId', async (_, contextId, problem) => {
+    const { network } = answeringNetwork();
+    const app = await network.start();
+    const scope = { contextId } as { contextId: string };
+
+    expect(() => app.events(scope)).toThrow(`app.events: contextId ${problem}`);
+    expect(() => app.history(scope)).toThrow(`app.history: contextId ${problem}`);
+    await expect(app.fold(HowOften, scope)).rejects.toThrow(`app.fold: contextId ${problem}`);
+    await app.stop();
+  });
+
+  test('read a conversation of any id, such as one from before there was a limit', async () => {
+    const { network, store } = answeringNetwork();
+    const app = await network.start();
+    const meta = { runId: 'r', contextId: TOO_LONG, eventId: 'e' };
+    await store.append(
+      { namespace: 'anonymous', contextId: TOO_LONG },
+      { name: 'asked', meta, payload: {} },
+    );
+
+    expect((await app.history(meta).context()).events).toHaveLength(1);
+    expect(await app.fold(HowOften, meta)).toBe(1);
+    for await (const event of app.events(meta, { after: { contextId: TOO_LONG } })) {
+      expect(event).toMatchObject({ name: 'asked', meta });
+      break;
+    }
     await app.stop();
   });
 });

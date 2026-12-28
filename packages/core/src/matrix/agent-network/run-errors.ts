@@ -82,8 +82,8 @@ export class NoListenerError extends Error {
 
 /**
  * A conversation was to be followed from an event on that it does not have (any more): it was
- * deleted or it expired, also while it was followed, or the event is not one of it. Whoever follows
- * it has to load it again.
+ * deleted or it expired, also while it was followed, or the event is not one of it, or a transient
+ * one, which is never stored. Whoever follows it has to load it again.
  */
 export class PositionNotFoundError extends Error {
   readonly _tag = 'PositionNotFoundError' as const;
@@ -92,8 +92,9 @@ export class PositionNotFoundError extends Error {
 
   constructor(readonly contextId: string) {
     super(
-      `The conversation ${JSON.stringify(contextId)} does not have the event to go on after (any ` +
-        'more): load it again',
+      `The conversation ${JSON.stringify(contextId)} does not have the event to go on after: it was ` +
+        'deleted or has expired, or the event is a transient one, which is never stored. Load the ' +
+        'conversation again',
     );
     this.name = 'PositionNotFoundError';
   }

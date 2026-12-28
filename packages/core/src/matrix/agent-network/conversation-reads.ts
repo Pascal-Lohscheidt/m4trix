@@ -4,6 +4,7 @@ import {
   type EventPosition,
   type ParsedPosition,
   parseSseEventId,
+  sseEventId,
 } from './event-position.js';
 import { storeKeyOf } from './history.js';
 import { isTransientEvent } from './plane-internals.js';
@@ -40,12 +41,21 @@ export const persistently = <A>(read: () => Promise<A>, signal?: AbortSignal): P
     { signal },
   );
 
+/** The log of a conversation. */
+export type ConversationLog = {
+  readonly store: AgentNetworkStore;
+  readonly conversation: Conversation;
+  /** Ends every read of it that goes on, which rejects then. */
+  readonly signal?: AbortSignal;
+};
+
+/** The log, and who knows the runs that go on in the conversation. */
+type LiveLog = ConversationLog & { readonly registry: RunRegistry };
+
 /** Reads a page of the conversation. */
 async function readPage(
-  store: AgentNetworkStore,
-  conversation: Conversation,
+  { store, conversation, signal }: ConversationLog,
   options: ReadContextOptions,
-  signal?: AbortSignal,
 ): Promise<EventPage> {
   const page = await persistently(
     () => store.readContext(storeKeyOf(conversation), options),
@@ -57,6 +67,10 @@ async function readPage(
   }
   return page;
 }
+
+/** Reads what one run has in the conversation. */
+const readRun = ({ store, conversation, signal }: ConversationLog, runId: string) =>
+  persistently(() => store.readRun(storeKeyOf(conversation), runId), signal);
 
 /** A place in the log of a conversation, right after an event. */
 export type LogPosition = {
@@ -71,16 +85,21 @@ export type LogPosition = {
 /** Before the first event. */
 const BEGINNING: LogPosition = { after: undefined, next: [], cursor: undefined };
 
-/** Reads the conversation backwards to its newest event that is `wanted`, or to its beginning. */
+/**
+ * Reads the conversation backwards to its newest event that is `wanted`, or to its beginning. Asks
+ * `isThere` whether there is one before it reads more than a page: it may be long.
+ */
 async function lookBack(
-  read: (options: ReadContextOptions) => Promise<EventPage>,
+  log: ConversationLog,
   wanted: (event: StoredEvent) => boolean,
+  isThere: () => Promise<boolean>,
 ): Promise<LogPosition> {
   let next: readonly StoredEvent[] = [];
   let cursor: string | undefined;
   let before: string | undefined;
   for (;;) {
-    const page = await read({ limit: PAGE, ...(before !== undefined && { before }) });
+    const isFirst = before === undefined;
+    const page = await readPage(log, { limit: PAGE, ...(before !== undefined && { before }) });
     if (page.events.length > 0) {
       next = page.events;
       cursor = page.head;
@@ -91,7 +110,9 @@ async function lookBack(
       return { after: positionOf(event), next: page.events.slice(index + 1), cursor };
     }
     before = page.cursor;
-    if (before === undefined) return { after: undefined, next, cursor };
+    if (before === undefined || (isFirst && !(await isThere()))) {
+      return { after: undefined, next, cursor };
+    }
   }
 }
 const positionOf = ({ meta: { contextId, runId, eventId } }: StoredEvent): EventPosition => ({
@@ -100,18 +121,18 @@ const positionOf = ({ meta: { contextId, runId, eventId } }: StoredEvent): Event
   eventId,
 });
 
+/** Whether the run has the event: known after one read, however long the conversation is. */
+const hasEvent = async (log: ConversationLog, { runId, eventId }: EventPosition) =>
+  (await readRun(log, runId)).some(({ meta }) => meta.eventId === eventId);
+
 /**
  * Where a conversation is now: whatever is told of its runs from this call on comes after it, also
  * when the store has it already.
  */
-export async function findNow(
-  store: AgentNetworkStore,
-  registry: RunRegistry,
-  conversation: Conversation,
-): Promise<LogPosition> {
+export async function findNow(log: LiveLog): Promise<LogPosition> {
   const told = new Set<string | undefined>();
   const writers = new Set<() => string | undefined>();
-  const stopWatching = registry.watch(conversation, ({ plane, run }) => {
+  const stopWatching = log.registry.watch(log.conversation, ({ plane, run }) => {
     const stopListening = run.listen(({ name, meta }) => {
       if (!isTransientEvent(plane, name)) told.add(meta.eventId);
     });
@@ -124,7 +145,7 @@ export async function findNow(
   const isNew = ({ meta: { eventId } }: StoredEvent): boolean =>
     told.has(eventId) || [...writers].some((writing) => writing() === eventId);
   try {
-    const { events, head } = await readPage(store, conversation, { limit: 1 });
+    const { events, head } = await readPage(log, { limit: 1 });
     const [newest] = events;
     // Mostly nothing has happened meanwhile, nor is about to.
     if (told.size === 0 && [...writers].every((writing) => writing() === undefined)) {
@@ -135,10 +156,7 @@ export async function findNow(
     let cursor: string | undefined;
     let before: string | undefined;
     for (;;) {
-      const page = await readPage(store, conversation, {
-        limit: PAGE,
-        ...(before !== undefined && { before }),
-      });
+      const page = await readPage(log, { limit: PAGE, ...(before !== undefined && { before }) });
       cursor ??= page.head;
       const first = page.events.findIndex(isNew);
       const last = page.events[first < 0 ? page.events.length - 1 : first - 1];
@@ -153,43 +171,40 @@ export async function findNow(
 }
 
 /** Where the event is in the conversation, or `PositionNotFoundError`. */
-export async function findEvent(
-  store: AgentNetworkStore,
-  conversation: Conversation,
-  { contextId, runId, eventId }: EventPosition,
-): Promise<LogPosition> {
-  if (contextId === conversation.contextId && eventId !== undefined) {
+async function findEvent(log: ConversationLog, event: EventPosition): Promise<LogPosition> {
+  const { contextId } = log.conversation;
+  const { runId, eventId } = event;
+  if (event.contextId === contextId && eventId !== undefined) {
     const found = await lookBack(
-      (options) => readPage(store, conversation, options),
+      log,
       ({ meta }) => meta.eventId === eventId && meta.runId === runId,
+      () => hasEvent(log, event),
     );
     if (found.after) return found;
   }
-  throw new PositionNotFoundError(conversation.contextId);
+  throw new PositionNotFoundError(contextId);
 }
 
 /**
  * The place before the event that a run begins with (`idBefore`), or `PositionNotFoundError`. A run
  * that waits for its turn has none in the store yet: it will come after all there is now.
  */
-async function findBeginning(
-  store: AgentNetworkStore,
-  registry: RunRegistry,
-  conversation: Conversation,
-  { contextId, runId, eventId }: EventPosition,
-): Promise<LogPosition> {
-  if (contextId !== conversation.contextId) throw new PositionNotFoundError(conversation.contextId);
+async function findBeginning(log: LiveLog, event: EventPosition): Promise<LogPosition> {
+  const { contextId, principalId } = log.conversation;
+  const { runId, eventId } = event;
+  if (event.contextId !== contextId) throw new PositionNotFoundError(contextId);
   // Looked at before the store is searched: the run may begin meanwhile.
-  const running = registry.find(runId, conversation.principalId);
-  const now = running && (await findNow(store, registry, conversation));
+  const running = log.registry.find(runId, principalId);
+  const now = running && (await findNow(log));
   let isFound = false;
   const found = await lookBack(
-    (options) => readPage(store, conversation, options),
+    log,
     ({ meta }) => {
       if (isFound) return true;
       isFound = meta.eventId === eventId && meta.runId === runId;
       return false;
     },
+    () => hasEvent(log, event),
   );
   if (isFound) return found;
   // One that was cancelled while it waited is not in the conversation.
@@ -198,45 +213,35 @@ async function findBeginning(
 }
 
 /** The place an SSE id names. */
-const findParsed = (
-  store: AgentNetworkStore,
-  registry: RunRegistry,
-  conversation: Conversation,
-  position: ParsedPosition,
-): Promise<LogPosition> =>
-  position.isBefore
-    ? findBeginning(store, registry, conversation, position)
-    : findEvent(store, conversation, position);
+const findParsed = (log: LiveLog, position: ParsedPosition): Promise<LogPosition> =>
+  position.isBefore ? findBeginning(log, position) : findEvent(log, position);
 
-/** The place an app names: an event by its meta or its SSE id, or a cursor of the history. */
+/**
+ * The place an app names: an event by its meta or its SSE id, the conversation itself for the place
+ * before its first event, or a cursor of the history.
+ */
 export async function findPosition(
-  store: AgentNetworkStore,
-  registry: RunRegistry,
-  conversation: Conversation,
-  after: EventPosition | string,
+  log: LiveLog,
+  after: (Pick<EventPosition, 'contextId'> & Partial<EventPosition>) | string,
 ): Promise<LogPosition> {
-  if (typeof after !== 'string') return findEvent(store, conversation, after);
-  const { contextId } = conversation;
+  // One without an id is nowhere.
+  if (typeof after !== 'string') return findId(log, sseEventId(after) ?? '');
+  const { contextId } = log.conversation;
   if (after === beginningId(contextId)) return BEGINNING;
   const event = parseSseEventId(after);
   // Cursors may look like anything, so also like the id of an event of another conversation.
   return event?.contextId === contextId
-    ? findParsed(store, registry, conversation, event)
+    ? findParsed(log, event)
     : { after: undefined, next: [], cursor: after };
 }
 
 /** The place an SSE id names, or `PositionNotFoundError`. For ids that come from a client. */
-export async function findId(
-  store: AgentNetworkStore,
-  registry: RunRegistry,
-  conversation: Conversation,
-  id: string,
-): Promise<LogPosition> {
-  const { contextId } = conversation;
+export async function findId(log: LiveLog, id: string): Promise<LogPosition> {
+  const { contextId } = log.conversation;
   if (id === beginningId(contextId)) return BEGINNING;
   const position = parseSseEventId(id);
   if (!position) throw new PositionNotFoundError(contextId);
-  return findParsed(store, registry, conversation, position);
+  return findParsed(log, position);
 }
 
 /** What came of reading a log on. */
@@ -251,12 +256,9 @@ export type LogRead = {
  * with `PositionNotFoundError` once the store does not know the place any more.
  */
 export function readOnFrom(
-  store: AgentNetworkStore,
-  conversation: Conversation,
+  log: ConversationLog,
   position: Promise<LogPosition>,
-  signal: AbortSignal,
 ): () => Promise<LogRead> {
-  const read = (options: ReadContextOptions) => readPage(store, conversation, options, signal);
   let cursor: string | undefined;
   let isPlaced = false;
   return async () => {
@@ -268,12 +270,16 @@ export function readOnFrom(
     }
     if (cursor === undefined) {
       // There is no cursor before the first event: it has to be looked for.
-      const beginning = await lookBack(read, () => false);
+      const beginning = await lookBack(
+        log,
+        () => false,
+        async () => true,
+      );
       cursor = beginning.cursor;
       return { events: beginning.next, isAll: beginning.next.length === 0 };
     }
-    const page = await read({ after: cursor, limit: PAGE });
-    if (page.reset) throw new PositionNotFoundError(conversation.contextId);
+    const page = await readPage(log, { after: cursor, limit: PAGE });
+    if (page.reset) throw new PositionNotFoundError(log.conversation.contextId);
     cursor = page.head ?? cursor;
     return { events: page.events, isAll: page.events.length < PAGE };
   };
@@ -284,14 +290,9 @@ export function readOnFrom(
  * or all of it.
  */
 export const readOfRun =
-  (
-    store: AgentNetworkStore,
-    conversation: Conversation,
-    runId: string,
-    signal: AbortSignal,
-  ): ((after: string | undefined) => Promise<LogRead>) =>
+  (log: ConversationLog, runId: string): ((after: string | undefined) => Promise<LogRead>) =>
   async (after) => {
-    const events = await persistently(() => store.readRun(storeKeyOf(conversation), runId), signal);
+    const events = await readRun(log, runId);
     const index = events.findIndex(({ meta }) => meta.eventId === after);
     return { events: after === undefined ? events : events.slice(index + 1), isAll: true };
   };

@@ -60,7 +60,10 @@ export type SseProxyConsumerOptions<
    * only; without any, the channel `client`, else the first.
    */
   channel?: ChannelNameType | string;
-  /** Names of the only events to stream. The run's own end (`m4trix:run.*`) always comes too. */
+  /**
+   * Names of the only events to stream; without any, all of the channel. The run's own end
+   * (`m4trix:run.*`) always comes too.
+   */
   events?: string[];
   /**
    * Stream the events of the runs begun in the run as well (`ctx.run`, `ctx.start`), and of those

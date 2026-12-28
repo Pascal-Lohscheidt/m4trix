@@ -65,7 +65,7 @@ The network waits 10 seconds for each answer of the store. To change that, set `
 | Storing an event | This try has failed. After three of them the run fails with `store-error`, so half a minute after the event |
 | Storing the end of a run | Streams and `outcome()` do not wait for it longer than 5 seconds. If it cannot be stored, the [`logger`](../guides/observability.md#logger) gets an `error` |
 | Storing the last events before [`app.stop()`](running-network.md#stop) | The app stops without the answer. The `logger` gets a `warn`: the store may lack the last events of some runs |
-| A client [reconnects](io-adapters.md#resuming-a-stream-last-event-id) | Its request fails with the status 500. The [chat of a page](chat.md) tries again by itself |
+| Reading for a client that [comes back](io-adapters.md#resuming-a-stream-last-event-id) | Its stream closes without an event. `EventSource`, `followRun` and the [chat of a page](chat.md) try again by themselves |
 
 **The store does not know that the network has stopped waiting.** If it was only busy, it still does what it was asked:
 
@@ -130,6 +130,7 @@ type AgentNetworkStoreKey = { readonly namespace: string; readonly contextId: st
 - **New events come after every cursor you have given out.** That is easy to get wrong in a database: a sequence number is given before the transaction commits, so a lower number can appear after a higher one. Give numbers one after the other per conversation.
 - **An `after` that you do not know,** or of a conversation that was deleted since, is no error. Return the conversation from its start, with `reset: true`. So a cursor has to say which history it belongs to.
 - **With `names`,** cursors still mean positions among all events.
+- **A page is full while there are more events.** When there are fewer than `limit`, the network takes it for the last one. Some databases end a page early, DynamoDB after 1 MB: read on then until you have enough.
 
 **Optional:** `readLatest`, when your database finds the newest event of a name quickly. Otherwise the network reads a page with `limit: 1`. `deleteContext`, to delete a conversation, and with it all whose `contextId` begins with `childContextPrefix(contextId)`: those of its child runs. `runs`, [see below](#a-record-of-runs). Only stores with `runs` get a `guard`.
 

@@ -47,10 +47,20 @@ export function conversationStreams(input: {
     if (issues.length > 0) throw new ExposeValidationError(issues);
     const conversation = { contextId, ...principalMeta(principal) };
     const lastEventId = positionOf(req);
+    const signal = signalOf(req);
+    const log = { store, registry, conversation, signal };
+    const position = lastEventId === undefined ? findNow(log) : findId(log, lastEventId);
     // Before there is an answer: a position that is not there is a 404.
-    const position = await (lastEventId === undefined
-      ? findNow(store, registry, conversation)
-      : findId(store, registry, conversation, lastEventId));
+    const startId = await position.then(
+      ({ after }) => (after ? sseEventId(after) : beginningId(contextId)),
+      (error) => {
+        const isUnknown = lastEventId === undefined || error instanceof PositionNotFoundError;
+        if (isUnknown && !signal?.aborted) throw error;
+        // The store failed. Reading the stream fails with that, too, and ends it, so an
+        // `EventSource` comes back. An error for an answer would keep it away for good.
+        return lastEventId;
+      },
+    );
 
     const ids = new WeakMap<Envelope, string>();
     const view = (event: FollowedEvent, isInConversation: boolean): Envelope | undefined => {
@@ -73,7 +83,7 @@ export function conversationStreams(input: {
       registry,
       store,
       conversation,
-      position: Promise.resolve(position),
+      position,
       fromNow: lastEventId === undefined,
       children,
       view,
@@ -85,7 +95,7 @@ export function conversationStreams(input: {
 
     const stream: ExposedStream = {
       contextId,
-      startId: position.after ? sseEventId(position.after) : beginningId(contextId),
+      startId,
       idOf: (envelope) => ids.get(envelope),
       errorMessage,
       async *[Symbol.asyncIterator](): AsyncIterableIterator<Envelope> {
@@ -97,8 +107,8 @@ export function conversationStreams(input: {
             yield next.value;
           }
         } catch (error) {
-          // The conversation is gone. The client is told so when it comes back.
-          if (!(error instanceof PositionNotFoundError)) throw error;
+          // The client is gone, or the conversation: then it is told so when it comes back.
+          if (!signal?.aborted && !(error instanceof PositionNotFoundError)) throw error;
         }
       },
     };

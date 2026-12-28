@@ -16,7 +16,7 @@ import { idBefore, parseSseEventId, sseEventId } from '../agent-network/event-po
 import { storeKeyOf } from '../agent-network/history.js';
 import { assertOpen, internalsOf, type TrackedRun } from '../agent-network/plane-internals.js';
 import { cancelRunningRun, replyToRun, type UnboundEvent } from '../agent-network/run-control.js';
-import { SlowReaderError } from '../agent-network/run-errors.js';
+import { NetworkStoppedError, SlowReaderError } from '../agent-network/run-errors.js';
 import {
   DEFAULT_RECONNECT_WINDOW,
   isRunEndEnvelope,
@@ -475,7 +475,7 @@ export function createInteractiveStream<
                 runId: made.has(meta.runId),
                 contextId: made.has(meta.contextId) && others.length === 0,
               },
-              // They end with the first one, so none of them would begin if it waited for that.
+              // On a stream they end with the first one: if they waited for it, none would begin.
               whenBusy: others.length > 0 ? 'parallel' : settings.whenBusy,
             }),
           );
@@ -540,21 +540,28 @@ export function createInteractiveStream<
       /**
        * Once the stream stops being read (or nothing came of it), the runs still going are
        * cancelled: at once, or when the streamed one had no other stream for `reconnectWindow`.
+       * Without a stream none is about the others: each has that window for itself.
        * Waits until they are over, in every respect.
        */
       const endRuns = Effect.suspend(() => {
         const [streamed] = runs;
         if (!streamed) return Effect.void;
-        const { awaitEnd } = streamed.run;
-        const isAbandoned = runStreams(plane).awaitAbandoned(streamed.meta.runId, reconnectMillis);
         const reason = signal?.aborted ? 'client-abort' : 'stream-closed';
+        const cancel = ({ run, carriedOut }: ClaimedRun) =>
+          Effect.andThen(run.cancel(reason), carriedOut);
+        /** Until the run is over or has no reader any more. */
+        const whileRead = ({ run, meta }: ClaimedRun) =>
+          Effect.raceFirst(
+            run.awaitEnd,
+            runStreams(plane).awaitAbandoned(meta.runId, reconnectMillis),
+          );
+        const atOnce = { concurrency: 'unbounded', discard: true } as const;
+        if (isAlone && isStreaming) {
+          return Effect.forEach(runs, (run) => Effect.andThen(whileRead(run), cancel(run)), atOnce);
+        }
         return Effect.andThen(
-          isStreaming ? Effect.raceFirst(awaitEnd, isAbandoned) : Effect.void,
-          Effect.forEach(
-            runs,
-            ({ run, carriedOut }) => Effect.andThen(run.cancel(reason), carriedOut),
-            { concurrency: 'unbounded', discard: true },
-          ),
+          isStreaming ? whileRead(streamed) : Effect.void,
+          Effect.forEach(runs, cancel, atOnce),
         );
       });
       return yield* Effect.scoped(streaming).pipe(Effect.ensuring(endRuns));
@@ -582,11 +589,14 @@ export function createInteractiveStream<
   const assertBegun = async ({ meta, event, run }: ClaimedRun): Promise<void> => {
     const outcome = run.outcome();
     if (!outcome) return;
+    // The app may have stopped while the store was still at it.
+    await Effect.runPromise(run.awaitConcluded);
     const { principalId } = event.meta;
     const key = storeKeyOf({ contextId: meta.contextId, principalId });
     const stored = await store.readRun(key, meta.runId);
-    const hasBegun = stored.some(({ meta: { eventId } }) => eventId === event.meta.eventId);
-    if (!hasBegun) throw outcomeError(outcome);
+    if (stored.some(({ meta: { eventId } }) => eventId === event.meta.eventId)) return;
+    const isShutDown = outcome.status === 'cancelled' && outcome.payload.reason === 'shutdown';
+    throw isShutDown ? new NetworkStoppedError() : outcomeError(outcome);
   };
 
   /** Checks what a request is to start a run with. A wrong event is a 400. */
@@ -652,15 +662,27 @@ export function createInteractiveStream<
       const ofRun = running && (yield* streamOf(running.plane, running.run, meta));
       const queuedAs = running && inspectRun(running.plane, runId)?.queuedAs;
 
-      const stored = yield* Effect.promise(() =>
-        readReplay({
-          readRun: (run) =>
-            store.readRun(storeKeyOf({ contextId: run.contextId, principalId }), run.runId),
-          run: { runId, contextId },
-          position: target.eventId,
-          children,
-        }),
+      const read = yield* Effect.result(
+        runOwn(() =>
+          readReplay({
+            readRun: (run) =>
+              store.readRun(storeKeyOf({ contextId: run.contextId, principalId }), run.runId),
+            run: { runId, contextId },
+            position: target.eventId,
+            children,
+          }),
+        ),
       );
+      if (Result.isFailure(read)) {
+        // The id is what a client says it is.
+        const which = JSON.stringify(runId);
+        logger.error(`[m4trix] Could not read run ${which} for who came back to it:`, read.failure);
+        // A stream that is over, so an `EventSource` comes back once more. An error for an answer
+        // would keep it away for good.
+        const over = { runId, idOf: () => undefined, errorMessage, children };
+        return yield* runOwn(() => consumer(createExposedStream(over)));
+      }
+      const stored = read.success;
       const plane = running?.plane ?? app?.plane;
       const inspected = plane && inspectRun(plane, runId);
       const isIts = inspected?.principalId === principalId && inspected?.contextId === contextId;

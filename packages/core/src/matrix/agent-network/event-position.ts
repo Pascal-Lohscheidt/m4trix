@@ -1,4 +1,5 @@
 import type { EventMeta } from './agent-network-event.js';
+import { isText } from './given-ids.js';
 
 /**
  * SSE ids: where an event is in the log of its conversation, as clients send it back
@@ -14,11 +15,15 @@ export type EventPosition = Pick<EventMeta, 'contextId' | 'runId' | 'eventId'>;
  * `Last-Event-ID`; it identifies the run by itself, so resuming works whatever `requestToRunId`
  * returns. Ids are never trusted beyond that: a resume reads the store in the namespace of the
  * request's own principal.
+ *
+ * For a `contextId` alone it is the id of the place before the first event of the conversation:
+ * where the stream of one goes on that had no events when it was loaded.
  */
 export function sseEventId(
-  meta: Pick<EventMeta, 'contextId' | 'runId' | 'eventId'>,
+  meta: Pick<EventMeta, 'contextId'> & Partial<Pick<EventMeta, 'runId' | 'eventId'>>,
 ): string | undefined {
-  if (meta.eventId === undefined) return undefined;
+  if (meta.runId === undefined && meta.eventId === undefined) return beginningId(meta.contextId);
+  if (meta.runId === undefined || meta.eventId === undefined) return undefined;
   const [contextId, runId, eventId] = [meta.contextId, meta.runId, meta.eventId].map(
     encodeURIComponent,
   ) as [string, string, string];
@@ -45,8 +50,10 @@ export function parseSseEventId(id: string): ParsedPosition | undefined {
   const isBefore = last.startsWith('~');
   if (isBefore) parts[2] = last.slice(1);
   try {
-    const [contextId, runId, eventId] = parts.map(decodeURIComponent);
-    if (!contextId || !runId || !eventId) return undefined;
+    const ids = parts.map(decodeURIComponent);
+    // One that is no text is in no store, and a database would fail to look for it.
+    if (!ids.every((part) => part !== '' && isText(part))) return undefined;
+    const [contextId, runId, eventId] = ids as [string, string, string];
     return { contextId, runId, eventId, isBefore };
   } catch {
     return undefined;

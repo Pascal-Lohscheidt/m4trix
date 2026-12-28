@@ -1,15 +1,19 @@
-import type { ExposedAPI, StreamFactory } from '../types.js';
+import type { ExposedAPI } from '../types.js';
+import type { StreamSource } from './start-request.js';
 
-/** @internal What makes the streams of a `conversationHandler()`; throws for a handle without it. */
-export function conversationStreamsOf(api: ExposedAPI, adapter: string): StreamFactory {
-  const { createConversationStream } = api;
+/** @internal What a `conversationHandler()` answers with; throws for a handle that cannot. */
+export function conversationsOf(api: ExposedAPI, adapter: string): StreamSource {
+  const { createConversationStream, authorize } = api;
   if (!createConversationStream) {
     throw new Error(
       `${adapter}.conversationHandler: the handle has no createConversationStream(). A custom ` +
         'proxy passes on that of createInteractiveStream(), or brings its own',
     );
   }
-  return createConversationStream.bind(api);
+  return {
+    createStream: createConversationStream.bind(api),
+    authorize: authorize?.bind(api),
+  };
 }
 
 /** @internal `requestToContextId`, which says what a `conversationHandler()` is to follow. */

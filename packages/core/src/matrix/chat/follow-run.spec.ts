@@ -437,6 +437,15 @@ describe('followRun', () => {
     expect(fixed.asked[0]?.headers).toMatchObject({ 'x-client': 'page' });
   });
 
+  test('asks for a stream, whatever the page says it accepts', async () => {
+    // With this alone the server would begin the run and answer without its events.
+    const headers = { Accept: 'application/json', 'X-Tab': '1' };
+    const { fetch, asked } = answering(lostAfter(begun), stream(durable(completed)));
+    await read({ start, headers, fetch });
+    const sent = { accept: 'text/event-stream', 'x-tab': '1' };
+    expect(asked).toMatchObject([{ headers: sent }, { headers: sent }]);
+  });
+
   test('uses the global fetch without another', async () => {
     const { fetch, asked } = answering(stream(durable(completed)));
     vi.stubGlobal('fetch', fetch);

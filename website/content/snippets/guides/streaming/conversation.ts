@@ -49,6 +49,7 @@ export async function load(chat: string, principal: Principal) {
     .history({ contextId: chat, principal })
     .context({ events: [Question, Answer], limit: 100 });
   const last = events.at(-1);
-  return { events, lastEventId: last && sseEventId(last.meta) };
+  // In a new chat: the place before its first event.
+  return { events, lastEventId: sseEventId(last?.meta ?? { contextId: chat }) };
 }
 // #endregion load

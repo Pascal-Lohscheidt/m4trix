@@ -1,4 +1,4 @@
-import { Schema as S } from 'effect';
+import { Schema as S, SchemaGetter } from 'effect';
 import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import type { EventEnvelope } from '../agent-builder.js';
@@ -213,16 +213,52 @@ describe('app.events: after an event', () => {
     await second.stop();
   });
 
-  test('however far back it is', async () => {
-    const { app, store } = await start();
+  test.each<[string, NonNullable<FollowOptions['after']>]>([
+    ['the conversation alone', scope],
+    ['the SSE id of that', sseEventId(scope) as string],
+  ])('given %s: all from its first event on, also when it had none yet', async (_, after) => {
+    const { app } = await start();
+    const early = read(app.events(scope, { after }));
+    await (await app.start(Ask.make({ text: 'one' }), scope)).outcome();
+    // As who loaded it when it was empty, and comes to follow it after something has happened.
+    const late = read(app.events(scope, { after }));
+    for (const { names } of [early, late]) {
+      await vi.waitFor(() => expect(names()).toContain(completed));
+    }
+    expect(early.texts()).toEqual(wholeRun('one'));
+    expect(idsOf(late.seen)).toEqual(idsOf(early.seen.filter(isDurable)));
+    await early.stop();
+    await late.stop();
+  });
+
+  /** The conversation `long`, of one run with 450 events, and how often the store is read. */
+  async function longConversation() {
+    const inner = createInMemoryNetworkStore();
+    const reads = { pages: 0, runs: 0 };
+    const store: AgentNetworkStore = {
+      ...inner,
+      readContext: (...args) => {
+        reads.pages++;
+        return inner.readContext(...args);
+      },
+      readRun: (...args) => {
+        reads.runs++;
+        return inner.readRun(...args);
+      },
+    };
+    const { app } = await start({ store });
     const key = { namespace: 'anonymous', contextId: 'long' };
     const event = (index: number): StoredEvent => ({
       name: 'answer',
       meta: { runId: 'r', contextId: 'long', eventId: `e${index}` },
       payload: { text: String(index) },
     });
-    for (let index = 0; index < 450; index++) await store.append(key, event(index));
+    for (let index = 0; index < 450; index++) await inner.append(key, event(index));
+    return { app, event, reads };
+  }
 
+  test('however far back it is', async () => {
+    const { app, event } = await longConversation();
     for (const from of [0, 99, 100, 249, 349, 448]) {
       const following = read(app.events({ contextId: 'long' }, { after: event(from).meta }));
       await vi.waitFor(() => expect(following.seen).toHaveLength(449 - from));
@@ -231,6 +267,17 @@ describe('app.events: after an event', () => {
       );
       await following.stop();
     }
+  });
+
+  test.each<[string, NonNullable<FollowOptions['after']>]>([
+    ['of a run', { contextId: 'long', runId: 'r', eventId: 'none' }],
+    ['of no run', { contextId: 'long', runId: 'none', eventId: 'e1' }],
+    ['before the first of a run', 'long/r/~none'],
+  ])('looks through no long conversation for an event it does not have (%s)', async (_, after) => {
+    const { app, reads } = await longConversation();
+    const following = read(app.events({ contextId: 'long' }, { after }));
+    await expect(following.done).rejects.toThrow(PositionNotFoundError);
+    expect(reads).toEqual({ pages: 1, runs: 1 });
   });
 
   test('rejects when the conversation does not have it', async () => {
@@ -242,6 +289,9 @@ describe('app.events: after an event', () => {
       { ...first.meta, runId: 'other' },
       { ...first.meta, eventId: undefined },
       { ...first.meta, contextId: 'other' },
+      { contextId: 'other' },
+      { contextId: 'chat', runId: first.meta.runId },
+      { contextId: 'chat', eventId: first.meta.eventId },
       sseEventId({ ...first.meta, contextId: 'other' }) as string,
       'chat/%/x',
       'nonsense',
@@ -334,6 +384,8 @@ describe('app.events: which events', () => {
     const { app } = await start();
     const events = ['answer'] as unknown as [typeof Answer];
     expect(() => app.events(scope, { events })).toThrow('events must be an array of events');
+    // It would wait for ever, for nothing.
+    expect(() => app.events(scope, { events: [] })).toThrow('app.events: events is empty');
     const principal = 'eve' as never;
     expect(() => app.events({ ...scope, principal })).toThrow('app.events');
   });
@@ -377,6 +429,34 @@ describe('app.events: which events', () => {
     const left = logger.warn.mock.calls.filter(([text]) => String(text).includes('left out'));
     expect(left).toHaveLength(1);
     expect(left[0]?.[0]).toContain('answer');
+  });
+
+  test('one whose schema throws is left out, too, and ends nothing', async () => {
+    const Address = S.String.pipe(
+      S.decodeTo(S.instanceOf(URL), {
+        decode: SchemaGetter.transform((text) => new URL(text)),
+        encode: SchemaGetter.transform((url) => url.href),
+      }),
+    );
+    const Link = AgentNetworkEvent.of('link', S.Struct({ to: Address }));
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const { app, store } = await start({ logger });
+    const links = ['no address', 'https://a.test/', 'neither', 'https://b.test/'];
+    for (const [index, to] of links.entries()) {
+      const meta = { runId: 'r', contextId: 'chat', eventId: `${index}` };
+      const event = { name: 'link', meta, payload: { to } };
+      await store.append({ namespace: 'anonymous', contextId: 'chat' }, event);
+    }
+    const following = read(app.events(scope, { after: scope, events: [Link, Answer] }));
+    await vi.waitFor(() => expect(following.seen).toHaveLength(2));
+    await (await app.start(Ask.make({ text: 'one' }), scope)).outcome();
+    await vi.waitFor(() => expect(following.names()).toEqual(['link', 'link', 'answer']));
+    expect(following.seen[0]?.payload).toEqual({ to: new URL('https://a.test/') });
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('left out "link" (0)'),
+      expect.objectContaining({ event: 'link' }),
+    );
+    await following.stop();
   });
 });
 

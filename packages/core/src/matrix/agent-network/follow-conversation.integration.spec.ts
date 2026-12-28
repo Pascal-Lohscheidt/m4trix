@@ -276,6 +276,37 @@ describe('who follows a conversation whose store is odd', () => {
     await reading.stop();
   });
 
+  test('has the end of a run once, too, when it arrives in the store much later', async () => {
+    const store = createInMemoryNetworkStore();
+    const late: Array<() => Promise<void>> = [];
+    const ends: Envelope[] = [];
+    // The store does not have the first one when it says no, and has it two runs later.
+    const append: AgentNetworkStore['append'] = async (into, event, guard) => {
+      if (event.name !== completed || ends.length > 0) return store.append(into, event, guard);
+      late.push(() => store.append(into, event));
+      throw new Error('the store says no');
+    };
+    const { app } = await start(
+      { talk: ({ say }) => void say(1) },
+      { ...store, runs: undefined, append },
+    );
+    const reading = reader(app);
+    const talk = async (): Promise<Envelope[]> => {
+      const seen = reading.readRuns();
+      await (await app.start(Do.make({ what: 'talk' }), scope)).outcome();
+      const events = await seen;
+      ends.push(...events.filter(({ name }) => name === completed));
+      return events;
+    };
+    const run = ['do', 'said', completed];
+    for (const _ of range(0, 2)) expect(namesOf(await talk())).toEqual(run);
+    await late[0]?.();
+    for (const _ of range(0, 2)) expect(namesOf(await talk())).toEqual(run);
+    expect(new Set(idsOf(ends)).size).toBe(4);
+    expect((await app.history(scope).context()).events).toHaveLength(12);
+    await reading.stop();
+  });
+
   test('ends with an error when a page has events and no head', async () => {
     const store = createInMemoryNetworkStore();
     const { app } = await start(
@@ -290,6 +321,17 @@ describe('who follows a conversation whose store is odd', () => {
     );
     await (await app.start(Do.make({ what: 'talk' }), scope)).outcome();
     await expect(reader(app).next()).rejects.toThrow('without a head');
+  });
+
+  test('ends with an error when a page has something else than events', async () => {
+    const store = createInMemoryNetworkStore();
+    const { app } = await start(
+      { talk: ({ say }) => void say(1) },
+      { ...store, readContext: async () => ({ events: [{} as StoredEvent], head: '1' }) },
+    );
+    const reading = reader(app, { after: scope });
+    await expect(reading.next()).rejects.toThrow(TypeError);
+    await expect(reading.next()).rejects.toThrow('It has ended');
   });
 
   test('misses nothing of what is told while the store looks for the last event', async () => {

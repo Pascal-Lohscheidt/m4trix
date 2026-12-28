@@ -40,6 +40,9 @@ export type ReadContextOptions = {
    * Max events to return. Reading backward (without `after`): the newest `limit` (before
    * `before`, when given). Reading forward (with `after`): the oldest `limit` after the cursor.
    * Default: all of them.
+   *
+   * Fewer events than that mean that there are no more in this direction. When a page of your
+   * database can end before that (DynamoDB: after 1 MB), read on until there are `limit` events.
    */
   readonly limit?: number;
   /** A `cursor` from an earlier page: only events appended before that page are returned. */

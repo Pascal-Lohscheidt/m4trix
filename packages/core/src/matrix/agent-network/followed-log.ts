@@ -137,10 +137,10 @@ export function followLog(input: {
   /** The last durable event told that is not in `waiting` any more: only the store has it. */
   let droppedAt = 0;
   /**
-   * Events that the store did not take, given as they were told, and their numbers. It may turn out
-   * that it has them.
+   * Events that the store did not take, given as they were told: the newest of them. It may turn out
+   * that it has them, also much later, as a write that failed may arrive.
    */
-  const given = new Map<string | undefined, number>();
+  const given = new Set<string | undefined>();
   let ready: FollowedEvent | undefined;
 
   const inHeld = {
@@ -197,10 +197,8 @@ export function followLog(input: {
   const read = (): void => {
     if (isReading) return;
     isReading = true;
-    // It would have been in what was read since.
-    for (const [eventId, number] of given) if (number <= readUntil) given.delete(eventId);
     const startedAt = held.told;
-    readOn(last).then(({ events, isAll }) => {
+    const go = ({ events, isAll }: LogRead): void => {
       isReading = false;
       page = events;
       index = 0;
@@ -214,7 +212,8 @@ export function followLog(input: {
         last = events[index - 1]?.meta.eventId;
       }
       onChange();
-    }, onFailure);
+    };
+    readOn(last).then(go).catch(onFailure);
   };
 
   const isBeingWritten = (runId: string, eventId: string | undefined): boolean =>
@@ -280,7 +279,9 @@ export function followLog(input: {
       const { envelope, plane } = first;
       const { eventId } = envelope.meta;
       if (!internalsOf(plane).isKept(envelope)) {
-        given.set(eventId, first.number);
+        given.add(eventId);
+        const [oldest] = given;
+        if (given.size > EVENTS_HELD) given.delete(oldest);
         return giveTold(0);
       }
       if (isOfOneRun) {

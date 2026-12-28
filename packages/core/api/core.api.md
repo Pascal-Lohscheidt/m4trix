@@ -1520,7 +1520,7 @@ export type FoldStateOf<F> = F extends {
 
 // @public
 export type FollowOptions = RunEventsOptions & {
-    readonly after?: Pick<EventMeta, 'contextId' | 'runId' | 'eventId'> | string;
+    readonly after?: (Pick<EventMeta, 'contextId'> & Partial<Pick<EventMeta, 'runId' | 'eventId'>>) | string;
 };
 
 // @public
@@ -2891,7 +2891,7 @@ export class SlowReaderError extends Error {
 export const SSE_HEARTBEAT = ": ping\n\n";
 
 // @public
-export function sseEventId(meta: Pick<EventMeta, 'contextId' | 'runId' | 'eventId'>): string | undefined;
+export function sseEventId(meta: Pick<EventMeta, 'contextId'> & Partial<Pick<EventMeta, 'runId' | 'eventId'>>): string | undefined;
 
 // @public (undocumented)
 export type SseProxyConsumer<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> = {

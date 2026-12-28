@@ -6,6 +6,7 @@ import {
   EmitValidationError,
   InvalidEventError,
   readNested,
+  thrownInSchema,
   toValidationIssues,
   type ValidationIssue,
 } from '../validation.js';
@@ -70,9 +71,9 @@ export type EventPayloads = {
   readonly wire: (envelope: Envelope) => Envelope;
   /**
    * The payload of a stored event as agents get it: decoded with the event's schema, or with that of
-   * `def` when the network knows none.
+   * `def` when the network knows none. The failure says why it does not decode.
    */
-  readonly readStored: (event: Envelope, def?: EventDef) => Result.Result<unknown, S.SchemaError>;
+  readonly readStored: (event: Envelope, def?: EventDef) => Result.Result<unknown, string>;
 };
 
 /** An event from outside as it is published, or why it is refused (see `acceptPublish`). */
@@ -208,7 +209,12 @@ export function createEventPayloads(
 
     readStored: ({ name, payload }, def) => {
       const schema = schemaOf(name) ?? def?.payload;
-      return schema ? decodeJson(schema, payload) : Result.succeed(payload);
+      if (!schema) return Result.succeed(payload);
+      try {
+        return Result.mapError(decodeJson(schema, payload), ({ message }) => message);
+      } catch (error) {
+        return Result.fail(String(thrownInSchema(error)));
+      }
     },
   };
 }

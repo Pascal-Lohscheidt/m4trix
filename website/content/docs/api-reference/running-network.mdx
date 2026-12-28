@@ -151,15 +151,15 @@ For a stop button there is a [ready handler](io-adapters.md#cancelhandler).
 
 | Option | |
 |--------|---|
-| `after` | Where to begin: after this event. It is the `meta` of a stored event, its [SSE id](io-adapters.md#wire-format), or the `head` of a [page of the history](stores.md#pages). Without it: from now on |
+| `after` | Where to begin: after this event. It is the `meta` of a stored event, its [SSE id](io-adapters.md#wire-format), or the `head` of a [page of the history](stores.md#pages). `{ contextId }` alone is the place before the first event. Without `after`: from now on |
 | `events` | Only the events of these definitions, typed |
 | `children` | `true`: also the events of the [runs that agents begin](agent.md#run) in it, as for [`run.events`](#events) |
 
 - **Each stored event comes once,** in the order of the store, also when several runs go on at the same time. Of the [transient](agent-network-event.md#transient-events) ones you get those that are published while you read.
 - **It goes on between runs.** It ends when you stop reading, for example with `break`, or when the app stops.
-- **To go on later,** keep the `meta` of the last stored event you had, and pass it as `after`. An event of a run that has [not begun](#when-the-conversation-is-busy) is not stored: neither `m4trix:run.queued`, nor the `m4trix:run.cancelled` of one that is stopped while it waits.
+- **To go on later,** keep the `meta` of the last stored event you had, and pass it as `after`. Transient events are not stored. What comes of a run that has [not begun](#when-the-conversation-is-busy) is not stored either: neither `m4trix:run.queued`, nor the `m4trix:run.cancelled` of one that is stopped while it waits.
 - **Payloads are values,** as agents get them. Those of the history are in their JSON form.
-- **Reading slowly holds up no run.** The newest 1000 transient events are kept for you.
+- **Reading slowly holds up no run.** You get all stored events later, and those transient ones that are among the newest 1000 events.
 - **While you read, the runs in the conversation have a reader.** None is cancelled because its client has left, see [`reconnectWindow`](io-adapters.md#resuming-a-stream-last-event-id).
 - **It sees the runs of this process.** What other processes store comes with the next event from here.
 

@@ -3,10 +3,10 @@ import type { NetworkLogger } from '../../logger.js';
 import { refusalAnswer } from '../expose-errors.js';
 import type { ExposedAPI, ExposedStream, ExposeRequest } from '../types.js';
 import { CANCELLED_BODY, cancelCapable, cancelRequestedRun } from './cancel-request.js';
-import { conversationStreamsOf, followedBy } from './conversation-request.js';
+import { conversationsOf, followedBy } from './conversation-request.js';
 import { type ExposedAPISource, handleOf } from './handle-source.js';
-import { heartbeatMillis, pipeSSE } from './sse-writer.js';
-import { type StreamSource, startWithoutStream } from './start-request.js';
+import { heartbeatMillis, pipeSSE, SSE_HEADERS } from './sse-writer.js';
+import { answerWithoutStream, type StreamSource } from './start-request.js';
 
 /** A route as every web-standard server takes one. */
 export type FetchHandler = (request: Request) => Promise<Response>;
@@ -37,15 +37,6 @@ export type FetchEndpointOptions = {
    */
   waitUntil?: (work: Promise<unknown>) => void;
 };
-
-/** Response headers of an SSE stream. */
-const SSE_HEADERS = {
-  'Content-Type': 'text/event-stream',
-  'Cache-Control': 'no-cache',
-  Connection: 'keep-alive',
-  // Tells nginx (and proxies that follow it) not to buffer the stream.
-  'X-Accel-Buffering': 'no',
-} as const;
 
 /** @internal The response for a request `expose()` refused; rethrows any other error. */
 export function refusal(e: unknown): Response {
@@ -159,9 +150,10 @@ export const FetchEndpoint = {
         try {
           const req = { request, signal: client.signal, waitUntil, ...what(request) };
           const source = await prepared();
-          const begun = await startWithoutStream(source, req);
-          if (begun?.status === 202) return Response.json(begun.run, { status: 202 });
-          if (begun) return new Response(null, { status: begun.status });
+          const answer = await answerWithoutStream(source, req);
+          if (answer?.status === 200) return new Response(null, { headers: SSE_HEADERS });
+          if (answer?.status === 202) return Response.json(answer.run, { status: 202 });
+          if (answer) return new Response(null, { status: 204 });
           const logger = handle.logger();
           const encoder = new TextEncoder();
           const { readable, writable } = new TransformStream<Uint8Array>();
@@ -229,7 +221,7 @@ export const FetchEndpoint = {
       conversationHandler() {
         const contextIdOf = followedBy(options.requestToContextId, 'FetchEndpoint');
         return streamRoute(
-          (api) => ({ createStream: conversationStreamsOf(api, 'FetchEndpoint') }),
+          (api) => conversationsOf(api, 'FetchEndpoint'),
           (request) => ({ contextId: contextIdOf(request) }),
         );
       },

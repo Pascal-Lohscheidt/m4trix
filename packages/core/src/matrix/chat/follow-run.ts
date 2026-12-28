@@ -115,9 +115,11 @@ export async function* follow(
         {
           method: 'POST',
           signal,
-          headers: position
-            ? { 'Last-Event-ID': position }
-            : { 'Content-Type': 'application/json' },
+          headers: {
+            // Over that of the page: who accepts only JSON begins a run without a stream.
+            Accept: 'text/event-stream',
+            ...(position ? { 'Last-Event-ID': position } : { 'Content-Type': 'application/json' }),
+          },
           body: position ? undefined : JSON.stringify(start ?? {}),
         },
         requests,

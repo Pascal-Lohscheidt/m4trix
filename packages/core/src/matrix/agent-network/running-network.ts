@@ -28,6 +28,7 @@ import {
 } from './conversation-events.js';
 import type { Envelope } from './envelope.js';
 import { createEventPlane, type EventPlane, startAgents } from './event-plane.js';
+import { assertContextId } from './given-ids.js';
 import { type EventHistory, storeKeyOf } from './history.js';
 import { assertOpen, closeToNewRuns, internalsOf, runStreams } from './plane-internals.js';
 import type { AwaitedEvents, AwaitedResult } from './replies.js';
@@ -150,15 +151,17 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    * }
    * ```
    *
-   * To miss nothing between two readers, go on after the last event you had: `{ after: event.meta }`.
-   * Reading rejects with `PositionNotFoundError` when the conversation does not have that event, or
-   * does not have it any more: it was deleted or it expired, also while you read. It rejects with the
-   * error of the store when that fails several times in a row.
+   * To miss nothing between two readers, go on after the last stored event you had:
+   * `{ after: event.meta }`. A transient one, such as a token, is never stored: the conversation does
+   * not have it. Reading rejects with `PositionNotFoundError` for an event that the conversation does
+   * not have, or does not have any more: it was deleted or it expired, also while you read. It rejects
+   * with the error of the store when that fails several times in a row.
    *
-   * Whoever does not read, or reads slowly, holds back nobody: later it gets what the store has, and
-   * of the transient events the newest 1000. While it is read, the runs in the conversation have a
-   * reader, so none is cancelled for want of one (see `reconnectWindow` of `registerSSEStream`). It
-   * sees the runs of this process. Those of another one show up with the next event of this one.
+   * Whoever does not read, or reads slowly, holds back nobody: later it gets what the store has. Of
+   * the transient events it gets those that are among the newest 1000 events. While it is read, the
+   * runs in the conversation have a reader, so none is cancelled for want of one (see
+   * `reconnectWindow` of `registerSSEStream`). It sees the runs of this process. Those of another one
+   * show up with the next event of this one.
    *
    * A run that waits for its turn (see `whenBusy`) is there as `m4trix:run.queued`. That is not stored,
    * and neither is the end of a run that is stopped while it waits: they are nothing to go on `after`.
@@ -299,6 +302,7 @@ export function startNetwork<TDeps extends LayerDef>(
 
     const historyOf = (scope: ConversationScope & { runId?: string }, caller: string) => {
       const { contextId, runId = '', principal } = scope;
+      assertContextId(contextId, caller);
       if (principal !== undefined) assertPrincipal(principal, caller);
       return plane.history({ runId, contextId, ...principalMeta(principal) });
     };

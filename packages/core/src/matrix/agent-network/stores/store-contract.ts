@@ -317,6 +317,25 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         expect(names(older.events)).toEqual(['e1', 'e2']);
         expect(names((await store.readContext(key, { limit: 2 })).events)).toEqual(['e5', 'e6']);
       });
+
+      it('a page is full while there are more events, however large they are', async () => {
+        const store = await createStore();
+        const key = freshKey();
+        // 2 MB in all: a database may have pages of its own, and end one at 1 MB.
+        const large = (name: string) =>
+          makeEvent(key, 'run-1', name, { text: 'x'.repeat(64 * 1024) });
+        const rest = Array.from({ length: 31 }, (_, index) => `e${index + 1}`);
+        await store.append(key, large('e0'));
+        const { head } = await store.readContext(key);
+        await appendAll(store, key, rest.map(large));
+
+        const newest = await store.readContext(key, { limit: 25 });
+        expect(names(newest.events)).toEqual(rest.slice(-25));
+        const next = await store.readContext(key, { after: head, limit: 25 });
+        expect(names(next.events)).toEqual(rest.slice(0, 25));
+        expect(names((await store.readContext(key)).events)).toEqual(['e0', ...rest]);
+        expect(names(await store.readRun(key, 'run-1'))).toEqual(['e0', ...rest]);
+      });
     });
 
     describe('head', () => {

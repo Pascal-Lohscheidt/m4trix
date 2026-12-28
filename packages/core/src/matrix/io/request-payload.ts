@@ -96,6 +96,10 @@ export const positionOf = (req: ExposeRequest): string | undefined =>
 export const signalOf = ({ signal, request }: ExposeRequest): AbortSignal | undefined =>
   signal ?? request?.signal;
 
+/** @internal The method of a request, in upper case, whichever adapter it came through. */
+export const methodOf = ({ req, request }: ExposeRequest): string =>
+  ((req ?? request) as { method?: string } | undefined)?.method?.toUpperCase() ?? 'GET';
+
 /** A header of a request, whichever adapter it came through. */
 function headerOf(req: ExposeRequest, name: string): string | undefined {
   const { headers } = (req.req ?? {}) as ExpressLikeRequest;
@@ -130,7 +134,7 @@ export function acceptsOnlyJson(req: ExposeRequest): boolean {
 export function assertAskedFor(req: ExposeRequest): void {
   const site = headerOf(req, 'sec-fetch-site');
   if (site !== 'cross-site' && site !== 'same-site') return;
-  const method = ((req.req ?? req.request) as { method?: string }).method?.toUpperCase() ?? 'GET';
+  const method = methodOf(req);
   const type = headerOf(req, 'content-type');
   const isAskedFor =
     !['GET', 'HEAD', 'OPTIONS'].includes(method) &&

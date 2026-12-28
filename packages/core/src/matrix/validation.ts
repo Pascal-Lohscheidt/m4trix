@@ -52,11 +52,19 @@ export class AgentParamsError extends Error {
   }
 }
 
-/** True when `error` is that of a full call stack, also as the one Effect's schemas wrap it in. */
-function isStackOverflow(error: unknown): boolean {
+/**
+ * @internal What code of a schema threw, such as a getter, when reading with the schema threw
+ * `error`: Effect wraps it in one of its own.
+ */
+export function thrownInSchema(error: unknown): unknown {
   const cause = (error as { cause?: unknown } | undefined)?.cause;
-  if (Cause.isCause(cause)) return isStackOverflow(Cause.squash(cause));
-  return error instanceof RangeError && /call stack/i.test(error.message);
+  return Cause.isCause(cause) ? thrownInSchema(Cause.squash(cause)) : error;
+}
+
+/** True when `error` is that of a full call stack. */
+function isStackOverflow(error: unknown): boolean {
+  const thrown = thrownInSchema(error);
+  return thrown instanceof RangeError && /call stack/i.test(thrown.message);
 }
 
 /**

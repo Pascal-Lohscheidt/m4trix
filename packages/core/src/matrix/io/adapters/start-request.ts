@@ -1,23 +1,38 @@
-import { acceptsOnlyJson, positionOf } from '../request-payload.js';
+import { acceptsOnlyJson, methodOf, positionOf } from '../request-payload.js';
 import type { AcceptedRun, ExposedAPI, ExposeRequest, StreamFactory } from '../types.js';
 
 /** @internal What a route that streams answers its requests with. */
 export type StreamSource = {
   readonly createStream: StreamFactory;
   readonly startRun?: ExposedAPI['startRun'];
+  readonly authorize?: ExposedAPI['authorize'];
 };
 
+/** What a request gets in place of a stream. */
+type WithoutStream =
+  /** The headers of one, and no more. */
+  | { readonly status: 200 }
+  /** The run it has begun. */
+  | { readonly status: 202; readonly run: AcceptedRun }
+  /** It has begun none. */
+  | { readonly status: 204 };
+
 /**
- * @internal Begins the run of a request that accepts no stream, and resolves with what to answer: a
- * 202, or a 204 when it began none. `undefined` for a request that is to get its stream, as one does
- * that goes on with a run.
+ * @internal What to answer a request with that is to get no stream; `undefined` for one that is.
+ *
+ * A HEAD gets the headers, once `auth` has let it in, and begins nothing: servers give it to the
+ * route for GET and drop the body, so its stream would have no reader, and nobody who ends it.
+ *
+ * One that accepts only JSON begins its run. But one that goes on with a run gets its stream.
  */
-export async function startWithoutStream(
+export async function answerWithoutStream(
   source: StreamSource,
   req: ExposeRequest,
-): Promise<
-  { readonly status: 202; readonly run: AcceptedRun } | { readonly status: 204 } | undefined
-> {
+): Promise<WithoutStream | undefined> {
+  if (methodOf(req) === 'HEAD') {
+    await source.authorize?.(req);
+    return { status: 200 };
+  }
   if (!source.startRun || positionOf(req) !== undefined || !acceptsOnlyJson(req)) return undefined;
   const run = await source.startRun(req);
   return run ? { status: 202, run } : { status: 204 };

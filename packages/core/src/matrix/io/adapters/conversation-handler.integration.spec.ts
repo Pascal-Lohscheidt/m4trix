@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { Schema as S } from 'effect';
+import { Schema as S, SchemaGetter } from 'effect';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Agent } from '../../agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from '../../agent-network/agent-network.js';
@@ -44,6 +44,8 @@ function gate() {
   });
   return { wait, open };
 }
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const scope = { contextId: 'chat' };
 
@@ -116,6 +118,9 @@ type Following = {
   readonly payload?: string;
   readonly headers?: Record<string, string>;
   readonly signal?: AbortSignal;
+  readonly method?: 'GET' | 'HEAD';
+  /** Default: that of the conversation. The other one is that of its runs. */
+  readonly path?: '/events' | '/chat';
 };
 type Client = {
   readonly follow: (following?: Following) => Promise<Response>;
@@ -128,10 +133,12 @@ const conversationIn = (url: string | undefined): string =>
 
 function clientOf(request: (path: string, init: RequestInit) => Promise<Response>): Client {
   return {
-    follow: ({ conversation = 'chat', lastEventId, isInUrl, payload, headers, signal } = {}) => {
+    follow: ({ conversation = 'chat', lastEventId, isInUrl, payload, headers, ...rest } = {}) => {
+      const { signal, method, path = '/events' } = rest;
       const query = new URLSearchParams({ conversation, ...(payload && { payload }) });
       if (lastEventId !== undefined && isInUrl) query.set('lastEventId', lastEventId);
-      return request(`/events?${query}`, {
+      return request(`${path}?${query}`, {
+        method,
         headers: {
           ...headers,
           ...(lastEventId !== undefined && !isInUrl && { 'Last-Event-ID': lastEventId }),
@@ -468,6 +475,29 @@ describe.each([
     expect(onRequest).not.toHaveBeenCalled();
   });
 
+  test.each([
+    '/events',
+    '/chat',
+  ] as const)('answers a HEAD of %s with the headers alone: nobody is there to read', async (path) => {
+    // Servers that have no route for it give it to that for GET, and drop the body.
+    const auth = vi.fn(async () => ({ allowed: true }));
+    const { api, app, network } = await start({ auth });
+    const client = await serve(api);
+    const asked: Following = { path, method: 'HEAD', payload: '{"text":"mine"}' };
+    const { status, headers, text } = await client.follow(asked).then(async (response) => ({
+      status: response.status,
+      headers: response.headers,
+      text: await Promise.race([response.text(), sleep(200).then(() => 'goes on')]),
+    }));
+    expect([status, headers.get('content-type'), text]).toEqual([200, 'text/event-stream', '']);
+    expect(auth).toHaveBeenCalledOnce();
+    expect(network.getRunRegistry().watchers()).toBe(0);
+    expect((await app.history(scope).context()).events).toEqual([]);
+
+    auth.mockResolvedValue({ allowed: false });
+    expect((await client.follow(asked)).status).toBe(401);
+  });
+
   /* ─── Which events ─── */
 
   test('has what the handle lets through: its events, its messages', async () => {
@@ -605,9 +635,15 @@ describe.each([
     await vi.waitFor(() => expect(following.names()).toEqual(run));
     isAway = true;
     await say('two');
-    // Not a word about it, either, to who comes meanwhile.
-    const refused = client.follow({ lastEventId: following.position() }).catch(() => null);
-    const early = read(await client.follow({ lastEventId: 'chat//' }));
+    // Who comes back meanwhile is told where it is, and to come back again: after an error an
+    // `EventSource` would stay away for good. Who comes for the first time has no position yet.
+    const refused = client.follow().catch(() => null);
+    const back = [following.position(), 'chat//'].map(async (lastEventId) => {
+      const again = read(await client.follow({ lastEventId }));
+      await again.done;
+      expect(again.frames().slice(1)).toEqual([{ id: lastEventId }]);
+    });
+    await Promise.all(back);
     await following.done;
     expect(following.names()).not.toContain(failed);
     expect(logger.error).toHaveBeenCalledWith(
@@ -616,8 +652,6 @@ describe.each([
     );
 
     expect((await refused)?.ok ?? false).toBe(false);
-    await early.done;
-    expect(early.frames().slice(1)).toEqual([{ id: 'chat//' }]);
     isAway = false;
     const again = read(await client.follow({ lastEventId: following.position() }));
     const seen = () => [...following.events(), ...again.events()];
@@ -678,6 +712,89 @@ describe.each([
     );
     expect(from(api)).toBeInstanceOf(Function);
   });
+});
+
+test('an event that cannot be written ends the stream it was for, and nothing else', async () => {
+  // An invalid date is one, and has no ISO string.
+  const Moment = S.String.pipe(
+    S.decodeTo(S.instanceOf(Date), {
+      decode: SchemaGetter.transform((text) => new Date(text)),
+      encode: SchemaGetter.transform((date) => date.toISOString()),
+    }),
+  );
+  const Tick = AgentNetworkEvent.of('tick', S.Struct({ at: Moment }), { transient: true });
+  const heard: string[] = [];
+  const logger = { warn: vi.fn(), error: vi.fn() };
+  const network = AgentNetwork.setup(
+    ({ mainChannel, proxy, registerAgent }) => {
+      mainChannel.proxy(proxy.sse());
+      registerAgent(
+        Agent.of('clock')
+          .listensTo([Ask])
+          .emits([Tick, Answer])
+          .logic(async ({ emit }) => {
+            emit(Tick.make({ at: new Date(Number.NaN) }));
+            await emit(Answer.make({ text: 'late' }));
+          }),
+      )
+        .subscribe(mainChannel)
+        .publishTo(mainChannel);
+      registerAgent(
+        Agent.of('listener')
+          .listensTo([Tick, Answer])
+          .logic(async ({ triggerEvent }) => void heard.push(triggerEvent.name)),
+      ).subscribe(mainChannel);
+    },
+    { logger },
+  );
+  const app = await network.start();
+  open.push(() => app.stop());
+  const client = await onFetch(app.expose(registerSSEStream({})));
+  const following = read(await client.follow());
+  const run = await app.start(Ask.make({ text: 'time' }), scope);
+  expect((await run.outcome()).status).toBe('completed');
+  await following.done;
+
+  expect(following.names()).toEqual(['ask']);
+  expect(heard).toEqual(['tick', 'answer']);
+  expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining('SSE stream failed'),
+    expect.any(Error),
+  );
+  // It comes back, and goes on after that.
+  const again = read(await client.follow({ lastEventId: following.position() }));
+  await vi.waitFor(() => expect(again.names()).toEqual(['answer', completed]));
+});
+
+test.each([
+  ['comes back', true],
+  ['is new', false],
+])('the store is not asked any more for a client that %s and leaves before its answer', async (_, isBack) => {
+  const inner = createInMemoryNetworkStore();
+  const client = new AbortController();
+  let pages = 0;
+  const readContext: AgentNetworkStore['readContext'] = async (...args) => {
+    pages += 1;
+    if (pages === (isBack ? 2 : 1)) client.abort();
+    if (!isBack) throw new Error('the store is away');
+    return inner.readContext(...args);
+  };
+  const { api, network } = await start({}, { store: { ...inner, readContext } });
+  const idOf = (index: number) => ({ runId: 'r', contextId: 'chat', eventId: `e${index}` });
+  for (let index = 0; index < 450; index++) {
+    const event = { name: 'answer', meta: idOf(index), payload: { text: 'one' } };
+    await inner.append({ namespace: 'anonymous', contextId: 'chat' }, event);
+  }
+  const headers = isBack ? { 'Last-Event-ID': sseEventId(idOf(0)) as string } : undefined;
+  const request = new Request('http://test', { headers, signal: client.signal });
+  const seen: Envelope[] = [];
+  await api.createConversationStream({ request, ...scope }, async (stream) => {
+    for await (const event of stream) seen.push(event);
+  });
+  await sleep(150);
+  expect(pages).toBe(isBack ? 2 : 1);
+  expect(seen).toEqual([]);
+  expect(network.getRunRegistry().watchers()).toBe(0);
 });
 
 /** Every event takes a while to be told. */

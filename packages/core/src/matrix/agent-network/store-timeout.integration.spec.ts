@@ -360,7 +360,7 @@ describe('a store that does not answer a question', () => {
     });
   });
 
-  test('refuses a stream that comes back, so that the client tries again', async () => {
+  test('ends the stream of who comes back to a run, so that the client tries again', async () => {
     let isSilent = false;
     const { store } = storeWith(({ readRun }) => ({
       readRun: (...args) => (isSilent ? never() : readRun(...args)),
@@ -370,7 +370,11 @@ describe('a store that does not answer a question', () => {
     const resumed = () =>
       soon(api.createStream({ lastEventId: `c/r/${first?.meta.eventId}` }, collect));
     isSilent = true;
-    await expect(resumed()).rejects.toEqual(timedOut('readRun'));
+    expect(await resumed()).toEqual([]);
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('Could not read run "r"'),
+      timedOut('readRun'),
+    );
     isSilent = false;
     expect((await resumed()).map(({ name }) => name)).toEqual(['answer', completed]);
   });

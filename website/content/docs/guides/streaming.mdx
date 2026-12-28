@@ -143,13 +143,15 @@ Without a `lastEventId` the stream begins now. So load what the chat has already
 
 <Snippet file="guides/streaming/conversation.ts" region="load" title="load-chat.ts" />
 
-Show the `events`, then call `follow(chat, lastEventId)`. Nothing is missing in between, and nothing comes twice. A new chat has no events and no `lastEventId`.
+Show the `events`, then call `follow(chat, lastEventId)`. Nothing is missing in between, and nothing comes twice. This is also true for a new chat: its `lastEventId` is the place before the first event.
 
 In Next.js, another route file or a page may get its own copy of the app, which does not know what is in the memory of the first one. Set a [`store`](postgres-store.md) when you call `load` there.
 
 ### Good to know
 
-- **A lost connection:** `EventSource` comes back by itself and gets the stored events that it has missed, but no tokens. When the event it had last was deleted or has expired, it gets a 404 and gives up. Then load the chat again.
+- **A lost connection:** `EventSource` comes back by itself and gets the stored events that it has missed, but no tokens.
+- **It gives up when the answer is an error:** a 404, when the event it had last was deleted or has expired, or the 502 of a proxy while you deploy. Then load the chat again after a moment, and follow it from there.
+- **When the user logs out,** close the stream. An open one goes on, as [`auth` is only asked when it opens](../api-reference/io-adapters.md#ask-auth-again).
 - **As long as one page follows the chat, its runs go on.** When the last one is closed, the `reconnectWindow` begins. For answers that should be finished in any case, set `reconnectWindow: Infinity`: they are in the history when the user comes back.
 - **Every open page keeps one connection.** With HTTP/1.1 a browser opens only six to one host, for all tabs together. With HTTP/2 there can be about a hundred.
 - **Your own code** can follow a conversation too, with [`app.events`](../api-reference/running-network.md#follow-a-conversation).
@@ -158,7 +160,7 @@ What the server answers in each case is in the [reference](../api-reference/io-a
 
 ## Slow clients
 
-Nobody waits for a client that reads slowly: not the agents of its run, not the end of the run, not other clients. It gets the events in order as it reads them. All durable ones are kept for it, and the newest 1000 transient ones, so a very slow client may miss some tokens but never the message.
+Nobody waits for a client that reads slowly: not the agents of its run, not the end of the run, not other clients. It gets the events in order as it reads them. All durable ones are kept for it, and the newest 1000 transient ones, so a very slow client may miss some tokens but never the message. The stream of a whole chat keeps only the tokens that are among its newest 1000 events.
 
 A stream that starts no run, but reads what is published to a channel, is closed when 1000 events wait for it.
 

@@ -135,7 +135,6 @@ describe.each(servers)('$server', ({ begin, stop }) => {
     /** With what each gets from a page of the same origin, and from what is no browser. */
     const unasked: ReadonlyArray<readonly [string, Sent, number]> = [
       ['a GET, as of a link, an image or an EventSource', { method: 'GET', query: inQuery }, 200],
-      ['a HEAD, which servers give to the route of the GET', { method: 'HEAD' }, 200],
       ['the preflight itself, where a route takes all methods', { method: 'OPTIONS' }, 200],
       ['a POST without a body', { method: 'POST' }, 200],
       ['a form', { method: 'POST', type: FORM, body: 'text=Hi', parsed: {} }, 400],
@@ -166,6 +165,15 @@ describe.each(servers)('$server', ({ begin, stop }) => {
         expect((await begin(api, { ...sent, headers })).status).toBe(status);
       }
       expect(asked).toHaveLength(status === 200 ? 3 : 0);
+    });
+
+    test('a HEAD begins none for anybody: servers give it to the route of the GET', async () => {
+      const { api, asked } = await exposed();
+      for (const site of ['cross-site', 'same-origin']) {
+        const sent = { method: 'HEAD', query: inQuery, headers: from(site) };
+        expect(await begin(api, sent)).toEqual({ status: 200, body: '' });
+      }
+      expect(asked).toEqual([]);
     });
 
     test('nor does it when onRequest would: that is not called', async () => {

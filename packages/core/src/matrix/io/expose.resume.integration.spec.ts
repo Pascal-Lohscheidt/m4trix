@@ -7,6 +7,7 @@ import type { Envelope } from '../agent-network/event-plane.js';
 import { DEFAULT_RECONNECT_WINDOW, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
+import { followRun } from '../chat/follow-run.js';
 import { ContextFold } from '../context/context-fold.js';
 import type { NetworkMetric } from '../metrics.js';
 import { type NetworkTracer, noopNetworkTracer } from '../tracing/network-tracer.js';
@@ -840,6 +841,46 @@ describe('SSE resume (Last-Event-ID)', () => {
       ]);
       expect(resumed.at(-1)?.payload).toMatchObject({ error: { kind: 'run-unavailable' } });
     });
+  });
+
+  test('while the store is away, who comes back gets a stream that ends without a word, and comes again', async () => {
+    const inner = createInMemoryNetworkStore();
+    let isAway = false;
+    const readRun: AgentNetworkStore['readRun'] = async (...args) => {
+      if (isAway) throw new Error('the store is away');
+      return inner.readRun(...args);
+    };
+    const error = vi.fn();
+    const logger = { warn: vi.fn(), error };
+    const { network, release } = resumeNetwork({ store: { ...inner, readRun }, logger });
+    const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
+    const handler = FetchEndpoint.from(api).handler();
+    release.open();
+    const answers: string[] = [];
+    const names: string[] = [];
+    let requests = 0;
+    /** The line is cut after the first event, and the store is away the first time after that. */
+    const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+      requests += 1;
+      isAway = requests === 2;
+      const answer = await handler(new Request(url, init));
+      const text = await answer.text();
+      answers.push(`${answer.status} ${text}`);
+      const upToFirst = text.split('\n\n').slice(0, 3).join('\n\n');
+      return new Response(requests === 1 ? `${upToFirst}\n\n` : text, answer);
+    };
+    for await (const { name } of followRun('http://test/api', { fetch })) names.push(name);
+
+    expect(names).toEqual(['progress', 'progress', 'answer', RunLifecycleEvent.completed]);
+    // An `EventSource` would not come back after an error.
+    expect(answers[1]).toBe('200 : open\n\n');
+    expect(answers).toHaveLength(3);
+    expect(error.mock.calls).toEqual([
+      [
+        expect.stringContaining('Could not read run'),
+        expect.objectContaining({ message: 'the store is away' }),
+      ],
+    ]);
   });
 
   test('an app knows how a run ended, also when the store could not keep that', async () => {

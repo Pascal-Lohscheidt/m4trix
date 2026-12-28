@@ -92,10 +92,9 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
     how: { readonly isAnnounced: boolean; readonly fromNow: boolean },
   ): Branch => {
     const runId = run?.runId;
-    const readRun =
-      runId === undefined ? undefined : readOfRun(store, where, runId, reading.signal);
+    const inStore = { store, conversation: where, signal: reading.signal };
     const log = followLog({
-      readOn: readRun ?? readOnFrom(store, where, input.position, reading.signal),
+      readOn: runId === undefined ? readOnFrom(inStore, input.position) : readOfRun(inStore, runId),
       isOfOneRun: runId !== undefined,
       // The position of the conversation itself says it already.
       fromNow: runId !== undefined && how.fromNow,
@@ -242,15 +241,21 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
   const answer = (): void => {
     if (isAnswering || state !== 'going' || !main) return;
     isAnswering = true;
-    while (calls.length > 0) {
-      const head = headOf(main);
-      if (!head && isLast) end();
-      if (!head || head === 'waits') break;
-      take(head);
-      const value = view(head.event, head.branch === main);
-      if (value !== undefined) calls.shift()?.resolve({ done: false, value });
+    try {
+      while (calls.length > 0) {
+        const head = headOf(main);
+        if (!head && isLast) end();
+        if (!head || head === 'waits') break;
+        take(head);
+        const value = view(head.event, head.branch === main);
+        if (value !== undefined) calls.shift()?.resolve({ done: false, value });
+      }
+    } catch (error) {
+      // Such as what a schema throws. It is the reader's: whoever told of an event is not to have it.
+      fail(error);
+    } finally {
+      isAnswering = false;
     }
-    isAnswering = false;
     if (isLast) leaveUnread();
   };
 

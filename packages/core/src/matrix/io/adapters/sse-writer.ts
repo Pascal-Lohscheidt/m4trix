@@ -13,6 +13,15 @@ import type { ExposedStream } from '../types.js';
  */
 export const DEFAULT_SSE_HEARTBEAT = '8 seconds';
 
+/** @internal The response headers of a stream. */
+export const SSE_HEADERS = {
+  'Content-Type': 'text/event-stream',
+  'Cache-Control': 'no-cache',
+  Connection: 'keep-alive',
+  // Tells nginx (and proxies that follow it) not to buffer the stream.
+  'X-Accel-Buffering': 'no',
+} as const;
+
 /**
  * The first bytes of a stream, so that nobody waits for them: one that goes on with a run may have
  * no event to send for minutes.
