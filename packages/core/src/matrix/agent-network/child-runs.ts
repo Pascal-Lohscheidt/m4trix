@@ -54,6 +54,13 @@ export type BegunRun = {
   /** Of a detached one. */
   readonly origin?: DetachedOrigin;
   /**
+   * Of a detached one that began here: whether the run it was begun in has said that there is such a
+   * run. When another process has that by now, it does so when its agent has come to that again.
+   */
+  readonly isSaid?: () => boolean;
+  /** Of a detached one that began here: whether another process has the run it was begun in. */
+  readonly isOfLost?: () => boolean;
+  /**
    * For the report of a detached one: rejects with `ConversationDeletedError` when there is no
    * conversation to report to any more. Called before the store is told of the report.
    */

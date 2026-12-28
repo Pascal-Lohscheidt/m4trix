@@ -123,39 +123,50 @@ describe('the end of a detached run that is still to be told', () => {
     expect(ownership.isStray(record)).toBe(true);
   });
 
-  it('is told by the next plane of the network when this one cannot', async () => {
+  it('is told by the next plane of the network when this one is gone', async () => {
     const { ownership, reports, build } = await create();
     await reports.owe(ownership, build, result);
-    expect(reports.pickUp()).toEqual([]);
+    const early = vi.fn();
+    reports.tellWith(early)();
+    expect(early).not.toHaveBeenCalled(); // the plane that it belongs to is there
     expect(reports.leave(runId)).toBe(true);
-    expect(reports.pickUp()).toMatchObject([{ run: { runId } }]);
-    expect(reports.pickUp()).toEqual([]);
+    const [next, another] = [vi.fn(), vi.fn()];
+    reports.tellWith(next);
+    reports.tellWith(another);
+    expect(next.mock.calls).toMatchObject([[{ run: { runId }, result, data }]]);
+    expect(another).not.toHaveBeenCalled();
+    expect(early).not.toHaveBeenCalled();
   });
 
-  it('is told by who has left it after all, unless somebody else does by now', async () => {
+  it('is told by the plane that is there the longest when others are there', async () => {
     const { ownership, reports, build } = await create();
     await reports.owe(ownership, build, result);
-    expect(reports.takeBack(runId)).toBe(false); // it was not left
-    reports.leave(runId);
-    expect(reports.takeBack(runId)).toBe(true);
-    expect(reports.pickUp()).toEqual([]);
+    const [app, request] = [vi.fn(), vi.fn()];
+    const stopApp = reports.tellWith(app);
+    reports.tellWith(request);
+    expect(reports.leave(runId)).toBe(true);
+    expect(app.mock.calls).toMatchObject([[{ run: { runId } }]]);
+    expect(request).not.toHaveBeenCalled();
 
-    reports.leave(runId);
-    expect(reports.pickUp()).toHaveLength(1);
-    expect(reports.takeBack(runId)).toBe(false);
-    expect(reports.takeBack('another-run')).toBe(false);
+    stopApp();
+    expect(reports.leave(runId)).toBe(true);
+    expect(request.mock.calls).toMatchObject([[{ run: { runId } }]]);
+    expect(app).toHaveBeenCalledTimes(1);
+    expect(reports.leave('another-run')).toBe(false);
   });
 
-  it('is nothing to pick up once its ownership has let go of all', async () => {
+  it('is nothing to tell once its ownership has let go of all', async () => {
     const { ownership, reports, build } = await create();
     await reports.owe(ownership, build, result);
-    expect(reports.leave(runId)).toBe(true);
     const { ownership: another } = await create();
     reports.release(another);
-    expect(reports.takeBack(runId)).toBe(true);
+    expect(reports.has(runId)).toBe(true);
     reports.leave(runId);
     reports.release(ownership);
-    expect(reports.pickUp()).toEqual([]);
+    expect(reports.has(runId)).toBe(false);
+    const next = vi.fn();
+    reports.tellWith(next);
+    expect(next).not.toHaveBeenCalled();
   });
 
   it('is nothing to tell any more when another process has it', async () => {

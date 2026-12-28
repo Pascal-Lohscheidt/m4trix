@@ -120,7 +120,7 @@ import {
   type RunStart,
   stopWaiting,
 } from './run-records.js';
-import { createRunStarter, type RunStarter } from './run-starter.js';
+import { createRunStarter, type PrincipalOf, type RunStarter } from './run-starter.js';
 import { createRunStreams } from './run-streams.js';
 import { superviseRun } from './run-supervisor.js';
 import { createSkipReporter } from './skipped-events.js';
@@ -1025,6 +1025,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         return endRun({ runId, contextId }, cancelled('deleted'));
       }
       if (error instanceof DuplicateRunError) return becomeEarlier(runId, run, error.earlier);
+      // Who has the run that it was begun in by now begins it there.
+      if (run.begunAs?.isOfLost?.()) return becomeNobodys({ runId, contextId }, run);
       const cause =
         error instanceof NetworkStoreError ? error : new NetworkStoreError(event, error);
       const failed = Effect.suspend(() => endRun({ runId, contextId }, storeErrorOutcome(cause)));
@@ -1048,14 +1050,19 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         if (run.outcome) return Effect.void;
         const meta = { runId, contextId: earlier.contextId };
         run.earlier = earlier;
-        if (earlier.runId === runId) {
-          run.neverBegan = true;
-          run.isCut = true;
-          run.isLost = true;
-          run.place?.lose();
-        }
-        return endRun(meta, cancelled('requested'));
+        return earlier.runId === runId
+          ? becomeNobodys(meta, run)
+          : endRun(meta, cancelled('requested'));
       });
+
+    /** Ends a run that never began, and that another process has, or is to begin. */
+    const becomeNobodys = (meta: RunMeta, run: RunRecord): Effect.Effect<unknown> => {
+      run.neverBegan = true;
+      run.isCut = true;
+      run.isLost = true;
+      run.place?.lose();
+      return endRun(meta, cancelled('requested'));
+    };
 
     /**
      * Forgets a run in which nothing has happened, as there is none: it was refused, which only who
@@ -2092,6 +2099,8 @@ export type RunOptions = {
   layers?: Record<string, unknown>;
   /** Timeouts of the runs started on the plane without their own. */
   timeouts?: RunTimeouts;
+  /** See `createRunStarter`. */
+  principalOf?: PrincipalOf | undefined;
 };
 
 /** @internal A plane whose agents are started, and what starts runs on it. */
@@ -2126,6 +2135,7 @@ export const startAgents = (
       plane,
       timeouts: options?.timeouts ?? {},
       tracer,
+      principalOf: options?.principalOf,
     });
 
     for (const reg of network.getAgentRegistrations().values()) {
@@ -2156,6 +2166,7 @@ export const startAgents = (
     yield* Effect.addFinalizer(() => Effect.sync(() => internals.beginRunsWith(undefined)));
     // Stopping the agents drops the runs' outboxes: emits still queued will not be stored.
     yield* Effect.addFinalizer(() => Effect.sync(internals.releaseRuns));
-    for (const owed of internals.reports.pickUp()) starter.tellEnd(owed);
+    const stopTelling = internals.reports.tellWith(starter.tellEnd);
+    yield* Effect.addFinalizer(() => Effect.sync(stopTelling));
     return starter;
   });

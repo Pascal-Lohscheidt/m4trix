@@ -66,11 +66,14 @@ export function detachedLinkOf(
     publishesTo: namesOf(parent.begunAs?.publishesTo),
   };
   const introduced = Deferred.makeUnsafe<void>();
+  let isSaid = false;
   return {
     begun: {
       publishesTo,
       tasks: to,
       introduced: Deferred.await(introduced),
+      isSaid: () => isSaid,
+      isOfLost: () => parent.isLost,
       trace: { detachedFrom: { ...within, agentId, ...(tool && { tool }) } },
       origin,
     },
@@ -82,6 +85,8 @@ export function detachedLinkOf(
     // As it does for an invocation, its end waits for that, if not for ever.
     hold: () => void parent.invocations.add(introduced),
     introduced: () => {
+      // The store takes nothing for a run that another process has.
+      isSaid = !parent.isCut;
       parent.invocations.delete(introduced);
       Deferred.doneUnsafe(introduced, Exit.void);
     },
@@ -125,8 +130,8 @@ const describe = (
 
 /**
  * Whether the run that a detached one was begun in has said so, or is over and never will. Always,
- * but for a process that has died right in between: the detached run may be over before the agent
- * that began it has come to that again.
+ * but for a process that has died, or was silent for too long, right in between: the detached run may
+ * be over before the agent that began it has come to that again.
  */
 export async function isIntroduced(
   store: Pick<AgentNetworkStore, 'readRun' | 'runs'>,
@@ -147,8 +152,8 @@ export type EndedRun = {
   readonly principal: Principal | undefined;
   readonly outcome: RunOutcome;
   readonly answer: Envelope | undefined;
-  /** Another process has begun it, which is gone: see `isIntroduced`. */
-  readonly isTakenOver: boolean;
+  /** The run it was begun in may still have to say that there is this one: see `isIntroduced`. */
+  readonly mayBeUnknown: boolean;
 };
 
 /**
@@ -228,10 +233,10 @@ export function warnOfUntold(
   meta: RunMeta,
   { status }: RunOutcome,
   { contextId: begunIn }: DetachedOrigin,
+  why = 'the network has stopped, or the store has failed',
 ): void {
   logger.warn(
-    `[m4trix] no agent was told that the detached run ${meta.runId} is over (${status}): the ` +
-      'network has stopped, or the store has failed',
+    `[m4trix] no agent was told that the detached run ${meta.runId} is over (${status}): ${why}`,
     { ...meta, begunIn },
   );
 }

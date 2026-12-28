@@ -27,17 +27,20 @@ export type OwedReports = {
   ) => Promise<void>;
   /** This process tells it, which another one owed. */
   readonly takeOver: (ownership: Ownership, record: RunRecord, owed: OwedReport) => void;
+  /** Whether this process still has to tell the end of the run. */
+  readonly has: (runId: string) => boolean;
   /** Nobody has to tell the end of the run any more. */
   readonly told: (runId: string) => Promise<void>;
   /**
-   * Who was about to tell it cannot: the next plane of the network does, or another process. `false`
-   * when nobody will, as the ledger does not know of it.
+   * Has `tellEnd` of a plane tell those that others leave, at once those that nobody was there for.
+   * What it returns takes that back: the plane is about to go.
+   */
+  readonly tellWith: (tellEnd: (owed: OwedReport) => void) => () => void;
+  /**
+   * The plane that was to tell it is gone: another one of the network does, the next one that begins,
+   * or another process. `false` when nobody will, as the ledger does not know of it.
    */
   readonly leave: (runId: string) => boolean;
-  /** Who has left it tells it after all. `false` when somebody else does by now. */
-  readonly takeBack: (runId: string) => boolean;
-  /** Those that were left, for a plane that begins: it tells them. */
-  readonly pickUp: () => readonly OwedReport[];
   /** This process has none of `ownership` any more. */
   readonly release: (ownership: Ownership) => void;
 };
@@ -45,11 +48,14 @@ export type OwedReports = {
 type Entry = {
   readonly ownership: Ownership;
   readonly record: RunRecord;
+  /** No plane is there to tell it. */
   isLeft: boolean;
 };
 
 export function createOwedReports(): OwedReports {
   const owed = new Map<string, Entry>();
+  /** The one that is there the longest comes first: an app outlives the requests beside it. */
+  const planes = new Set<(owed: OwedReport) => void>();
   const lost = (runId: string) => (): void => {
     owed.delete(runId);
   };
@@ -84,27 +90,28 @@ export function createOwedReports(): OwedReports {
       ownership.hold(record, lost(runId));
       owed.set(runId, { ownership, record, isLeft: false });
     },
+    has: (runId) => owed.has(runId),
     told: async (runId) => {
       const { ownership, record } = owed.get(runId) ?? {};
       if (!ownership || !record) return;
       owed.delete(runId);
       await ownership.settle(record, () => ownership.close(record));
     },
+    tellWith: (tellEnd) => {
+      planes.add(tellEnd);
+      for (const entry of [...owed.values()].filter(({ isLeft }) => isLeft)) {
+        entry.isLeft = false;
+        tellEnd(reportIn(entry.record.data) as OwedReport);
+      }
+      return () => void planes.delete(tellEnd);
+    },
     leave: (runId) => {
       const entry = owed.get(runId);
-      if (entry) entry.isLeft = true;
-      return entry !== undefined;
-    },
-    takeBack: (runId) => {
-      const entry = owed.get(runId);
-      if (!entry?.isLeft) return false;
-      entry.isLeft = false;
+      if (!entry) return false;
+      const [tellEnd] = planes;
+      entry.isLeft = tellEnd === undefined;
+      tellEnd?.(reportIn(entry.record.data) as OwedReport);
       return true;
-    },
-    pickUp: () => {
-      const left = [...owed.values()].filter(({ isLeft }) => isLeft);
-      for (const entry of left) entry.isLeft = false;
-      return left.map(({ record }) => reportIn(record.data) as OwedReport);
     },
     release: (of) => {
       for (const [runId, { ownership }] of owed) if (ownership === of) owed.delete(runId);

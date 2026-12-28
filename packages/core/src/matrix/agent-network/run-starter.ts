@@ -233,6 +233,9 @@ const MOST_WAITS = 6;
 /** What each network has logged that no agent listens to: `expose()` starts a plane per request. */
 const unheardIn = new WeakMap<AgentNetwork, Set<string>>();
 
+/** Finds the principal with an id, for what is known only from the store. `undefined`: it is gone. */
+export type PrincipalOf = (id: string) => Promise<Principal | undefined>;
+
 /** The starter of `plane`, for as long as the current scope lives. */
 export const createRunStarter = (own: {
   readonly network: AgentNetwork;
@@ -240,13 +243,25 @@ export const createRunStarter = (own: {
   /** Of runs that are started without their own. */
   readonly timeouts: RunTimeouts;
   readonly tracer: NetworkTracer;
+  /** Default: gives `{ id }`. */
+  readonly principalOf?: PrincipalOf | undefined;
 }): Effect.Effect<RunStarter, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const { network, plane } = own;
+    const { network, plane, principalOf = async (id: string) => ({ id }) } = own;
     const main = network.getMainChannel();
     const scope = yield* Effect.scope;
     const context = yield* Effect.context<never>();
     const runFork = Effect.runForkWith(context);
+    /** The detached runs whose end is to be told by this plane, if by any. */
+    const untold = new Set<string>();
+    let isClosed = false;
+    // Once nothing goes on here any more: whoever is there then does that.
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        isClosed = true;
+        for (const runId of untold) internalsOf(plane).reports.leave(runId);
+      }),
+    );
     const running = yield* FiberSet.make<void, never>();
     const readStored = createHandleReader(plane);
 
@@ -461,6 +476,8 @@ export const createRunStarter = (own: {
       );
 
       const carryOut = Effect.gen(function* () {
+        const { origin } = begun ?? {};
+        if (origin) untold.add(runId);
         yield* Effect.forkChild(run.supervise(checked.timeouts));
         // On its own: a slow transport may take the event after the run is over.
         yield* Effect.forkIn(deliver, scope);
@@ -468,7 +485,6 @@ export const createRunStarter = (own: {
         const ended = run.outcome() as RunOutcome;
         const isLost = run.elsewhere() !== undefined;
         for (const stopListening of listening) stopListening();
-        const { origin } = begun ?? {};
         // One that was refused is no run, and of one that was lost the process that has it tells.
         const isRun = !isLost && Exit.isSuccess(yield* Effect.exit(run.accepted));
         if (origin && isRun && !isDeleted(ended)) {
@@ -478,9 +494,9 @@ export const createRunStarter = (own: {
             event: event.name,
             outcome: ended,
             answer: answerNow(),
-            isTakenOver: resumed !== undefined,
+            mayBeUnknown: resumed !== undefined || begun?.isSaid?.() === false,
           });
-        }
+        } else untold.delete(runId);
         if (run.neverBegan()) return;
         yield* traceStart;
         if (ended.status === 'failed' && !isLost) {
@@ -571,20 +587,24 @@ export const createRunStarter = (own: {
      */
     const tellLater = (runId: string, tell: () => void): boolean => {
       const { reports } = internalsOf(plane);
-      if (!reports.leave(runId)) return false;
+      if (!reports.has(runId)) {
+        untold.delete(runId);
+        return false;
+      }
       later.run(() => {
-        if (reports.takeBack(runId)) tell();
+        if (reports.has(runId)) tell();
+        else untold.delete(runId);
       });
       return true;
     };
 
     /** On its own: what goes on there may take long. */
     const report = (origin: DetachedOrigin, ended: EndedRun, waits = 0): void => {
-      const { meta, outcome, principal, isTakenOver } = ended;
+      const { meta, outcome, principal, mayBeUnknown } = ended;
       const internals = internalsOf(plane);
       const { reports } = internals;
       const tell = Effect.gen(function* () {
-        if (isTakenOver && waits < MOST_WAITS) {
+        if (mayBeUnknown && waits < MOST_WAITS) {
           // When the store does not say, it will when it is to keep the report.
           const isKnown = yield* Effect.promise(() =>
             internals.isIntroduced(origin, principal?.id).catch(() => true),
@@ -593,24 +613,49 @@ export const createRunStarter = (own: {
         }
         if (yield* reportEnd({ network, internals, begin }, origin, ended)) {
           later.reset();
+          untold.delete(meta.runId);
           yield* Effect.promise(() => reports.told(meta.runId));
           return;
         }
         if (tellLater(meta.runId, () => report(origin, ended, waits))) return;
         warnOfUntold(internals.logger, meta, outcome, origin);
       });
-      fork(
-        Effect.ensuring(
-          tell,
-          Effect.sync(() => reports.leave(meta.runId)),
-        ),
-      );
+      fork(tell);
+    };
+
+    /** What it throws is said once, however often it is asked again. */
+    let hasFailed = false;
+    const findPrincipal = async (
+      id: string,
+      { runId }: RunMeta,
+    ): Promise<Principal | undefined> => {
+      try {
+        const principal = await principalOf(id);
+        hasFailed = false;
+        return principal;
+      } catch (error) {
+        if (!hasFailed) {
+          internalsOf(plane).logger.error(
+            `[m4trix] could not tell that the detached run ${runId} is over, trying again: ` +
+              'recovery.principal has failed:',
+            error,
+          );
+        }
+        hasFailed = true;
+        throw error;
+      }
     };
 
     const tellEnd: RunStarter['tellEnd'] = (owed) => {
       const { run: meta, result, data } = owed;
       const { origin, start, principalId, until = [] } = data;
       if (!origin) return;
+      const { reports, logger } = internalsOf(plane);
+      if (isClosed) {
+        reports.leave(meta.runId);
+        return;
+      }
+      untold.add(meta.runId);
       const outcome = outcomeIn(result);
       const readAnswer = async (): Promise<Envelope | undefined> => {
         if (outcome.status !== 'completed' || until.length === 0) return undefined;
@@ -620,20 +665,20 @@ export const createRunStarter = (own: {
         );
         return answer && readStored(answer);
       };
-      const tell = (answer?: Envelope): void =>
-        report(origin, {
-          meta,
-          event: start.name,
-          // All that the record says of them.
-          principal: principalId === undefined ? undefined : { id: principalId },
-          outcome,
-          answer,
-          isTakenOver: true,
-        });
-      readAnswer().then(tell, () => {
-        // Without it is better than not at all.
-        if (!tellLater(meta.runId, () => tellEnd(owed))) tell();
-      });
+      const tell = async (): Promise<void> => {
+        const principal =
+          principalId === undefined ? undefined : await findPrincipal(principalId, meta);
+        if (principalId !== undefined && !principal) {
+          warnOfUntold(logger, meta, outcome, origin, 'its principal is not known any more');
+          untold.delete(meta.runId);
+          await reports.told(meta.runId);
+          return;
+        }
+        const answer = await readAnswer();
+        report(origin, { meta, event: start.name, principal, outcome, answer, mayBeUnknown: true });
+      };
+      // Without the ledger knowing of it, another process tells it by now.
+      tell().catch(() => tellLater(meta.runId, () => tellEnd(owed)));
     };
 
     /** Tells who published `event` that it began no run. One of a run that is over gets no error. */

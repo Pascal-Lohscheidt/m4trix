@@ -44,7 +44,7 @@ import {
   RunLifecycleEvent,
   type RunOutcome,
 } from './run-lifecycle.js';
-import type { ClaimedRun, RunStarter } from './run-starter.js';
+import type { ClaimedRun, PrincipalOf, RunStarter } from './run-starter.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
 import { isFencedError, type RunLedger, type RunRecord } from './stores/run-ledger.js';
 
@@ -69,7 +69,7 @@ export type RecoveryOptions = {
 };
 
 type Settings = {
-  readonly principal: NonNullable<RecoveryOptions['principal']>;
+  readonly principal: PrincipalOf;
   readonly pollMs: number | undefined;
   readonly maxAttempts: number;
 };
@@ -96,8 +96,21 @@ export function pickRecovery(
     );
   }
   const pollMs = poll === undefined ? undefined : someMillisOf(poll, `${where}: recovery.poll`);
-  return { principal, pollMs, maxAttempts };
+  return { principal: checked(principal), pollMs, maxAttempts };
 }
+
+/** Rejects when `find` gives something else than the principal it is asked for. */
+const checked =
+  (find: NonNullable<RecoveryOptions['principal']>): PrincipalOf =>
+  async (id) => {
+    const principal = await find(id);
+    if (principal === undefined) return undefined;
+    assertPrincipal(principal, 'recovery.principal');
+    if (principal.id === id) return principal;
+    throw new Error(
+      `recovery.principal: was asked for ${JSON.stringify(id)} and returned another principal`,
+    );
+  };
 
 /** A run that was begun in one of `Found`, and is not carried on with it. */
 type StoredRun = { readonly record: RunRecord; readonly log: readonly StoredEvent[] };
@@ -148,7 +161,7 @@ export function createRecovery(own: {
     const ids = new Set(tree.map(({ runId }) => runId));
     const principals = new Map<string, Promise<Principal | undefined>>();
     const principalOf = (id: string): Promise<Principal | undefined> => {
-      const known = principals.get(id) ?? findPrincipal(id);
+      const known = principals.get(id) ?? settings.principal(id);
       principals.set(id, known);
       return known;
     };
@@ -178,16 +191,6 @@ export function createRecovery(own: {
           begunInEnded: begun,
         };
       }),
-    );
-  };
-
-  const findPrincipal = async (id: string): Promise<Principal | undefined> => {
-    const principal = await settings.principal(id);
-    if (principal === undefined) return undefined;
-    assertPrincipal(principal, 'recovery.principal');
-    if (principal.id === id) return principal;
-    throw new Error(
-      `recovery.principal: was asked for ${JSON.stringify(id)} and returned another principal`,
     );
   };
 

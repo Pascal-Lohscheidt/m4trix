@@ -211,13 +211,14 @@ describe('a detached run whose process is gone', () => {
       if (isEnd && Date.now() < from + later) throw new Error('not now');
       return goOn();
     });
-    const { network, doors, warned } = await open(store, { hasBell: false, agents: [slowBell] });
+    const process = await open(store, { hasBell: false, agents: [slowBell] });
+    const { app, network, doors, warned } = process;
     doors.open('b');
     const { page, work } = openBuild(network, 'b', 'lane');
     await soon(page.done);
     expect(page.names().at(-1)).toBe('m4trix:run.completed');
     expect((await logOf(shared.store)).slice(4)).toEqual([]);
-    return { shared, network, work, warned };
+    return { shared, app, network, work, warned };
   }
 
   it('is told of by a request also when the store takes its end only after that is answered', async () => {
@@ -229,13 +230,26 @@ describe('a detached run whose process is gone', () => {
     expect(warned.mock.calls.flat().join()).not.toContain('no agent was told');
   });
 
-  it('is told of by the next request when the store takes that even later', async () => {
-    const { shared, network, work, warned } = await openBeside(2 * MINUTE);
+  it('is told of by the app when the store takes that even later', async () => {
+    const { shared, work, warned } = await openBeside(2 * MINUTE);
     await soon(Promise.all(work));
+    expect((await logOf(shared.store)).slice(4)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2 * MINUTE);
+    expect((await logOf(shared.store)).slice(4)).toEqual([
+      ...['child.ended failed', 'rang failed', 'run.completed'],
+    ]);
+    expect(await logOf(shared.store, 'yard')).toEqual(['build a', 'run.failed']);
+    expect(await logOf(shared.store, 'field')).toEqual(['build d', 'run.failed']);
+    expect(warned.mock.calls.flat().join()).not.toContain('no agent was told');
+  });
+
+  it('is told of by the next request when no app is there', async () => {
+    const { shared, app, network, work, warned } = await openBeside(2 * MINUTE);
+    await soon(Promise.all(work));
+    await app.stop();
     await vi.advanceTimersByTimeAsync(2 * MINUTE);
     expect((await logOf(shared.store)).slice(4)).toEqual([]);
     expect(await logOf(shared.store, 'yard')).toEqual(['build a', 'run.failed']);
-    expect(await logOf(shared.store, 'field')).toEqual(['build d', 'run.failed']);
     expect(warned.mock.calls.flat().join()).not.toContain('no agent was told');
 
     const next = openBuild(network, 'b', 'lane');

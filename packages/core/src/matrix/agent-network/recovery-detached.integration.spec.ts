@@ -1,11 +1,12 @@
 import { Schema as S } from 'effect';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { Tool } from '../tool.js';
 import { noopNetworkTracer, type NetworkRunStart } from '../tracing/network-tracer.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { ChildRunEnded } from './child-run-ended.js';
 import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
+import type { RecoveryOptions } from './recovery.js';
 import {
   type DieAt,
   type Deployment,
@@ -13,6 +14,7 @@ import {
   type ProcessOptions,
   SECOND,
   startWith,
+  storeCall,
   untilOver,
   wait,
   waitUntil,
@@ -42,13 +44,19 @@ const hire = Tool.of({ name: 'hire', description: 'Has something built' })
 /** The builder needs a second. */
 const shop = (
   by: string,
-  { fails = false, hasBell = true, from = 'logic' as 'logic' | 'tool' } = {},
+  {
+    fails = false,
+    hasBell = true,
+    from = 'logic' as 'logic' | 'tool',
+    think = async (): Promise<void> => {},
+  } = {},
 ) => [
   Agent.of('clerk')
     .listensTo([Order])
     .emits([Build])
     .tools([hire])
     .logic(async ({ start, tools }) => {
+      await think();
       if (from === 'tool') {
         await tools.get(hire).execute({}, { toolCallId: 'call-1' });
         return;
@@ -276,6 +284,204 @@ describe('a detached run whose process is killed', () => {
       `runs.close: ${isTold}`,
     ]);
   }, 60_000);
+
+  /** A process that has ended a build, and dies before it could tell that. */
+  async function endedOnly(servers: Deployment) {
+    let isBuilding = false;
+    const dieAt: DieAt = ({ name, event }) =>
+      isBuilding && name === 'runs.close' && event === 'run.completed' ? 'after' : undefined;
+    const process = await order(servers, { dieAt });
+    isBuilding = true;
+    await process.dead();
+  }
+
+  it('is told of by another process when one stops while it takes that over', async () => {
+    const servers = deployment();
+    await endedOnly(servers);
+    let answer = (): void => {};
+    const isAnswered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    let hasMarker = false;
+    const line = connectionTo(servers.store, async (name, goOn) => {
+      const result = await goOn();
+      if (name === 'runs.claim' && (result as unknown[]).length > 0) {
+        hasMarker = true;
+        await isAnswered;
+      }
+      return result;
+    });
+    const second = await startWith(line, shop('b'));
+    await waitUntil(() => expect(hasMarker).toBe(true));
+    await soon(second.app.stop());
+    answer();
+    await wait(SECOND);
+    expect(await servers.log()).toEqual(started);
+    await servers.start(shop('c'));
+    await wait(60 * SECOND);
+    expect(await servers.log()).toEqual([...started, 'child.ended', 'rang', 'run.completed']);
+    expect(second.error).not.toHaveBeenCalled();
+  });
+
+  it('is not told of again by a process that had tried to, and was silent meanwhile', async () => {
+    const servers = deployment();
+    let isDown = true;
+    const calls: string[] = [];
+    const line = connectionTo(servers.store, async (name, goOn, args) => {
+      const { event } = storeCall(name, args);
+      const isTelling = name === 'runs.open' && event === 'child.ended';
+      if (isTelling) calls.push(isDown ? 'fails' : 'works');
+      const isSilent = name === 'runs.heartbeat' || name === 'runs.claim';
+      if (isDown && (isTelling || isSilent)) throw new Error('the store is down');
+      return goOn();
+    });
+    const first = await startWith(line, shop('a'));
+    const run = await first.app.start(Order.make({}), { contextId });
+    await soon(run.outcome());
+    await waitUntil(() => expect(calls).toContain('fails'));
+    await servers.start(shop('b'));
+    await wait(60 * SECOND);
+    expect(await servers.log()).toEqual([...started, 'child.ended', 'rang', 'run.completed']);
+    isDown = false;
+    await wait(120 * SECOND);
+    expect(calls).not.toContain('works');
+    expect(await servers.log()).toEqual([...started, 'child.ended', 'rang', 'run.completed']);
+  });
+
+  describe('of a user', () => {
+    const ada = { id: 'ada', plan: 'pro' };
+
+    /** A build of `ada` is over, and its process dies before it could tell that. */
+    async function openAfter(principal: RecoveryOptions['principal']) {
+      const servers = deployment();
+      const seen: unknown[] = [];
+      const agents = [
+        ...shop('a', { hasBell: false }),
+        Agent.of('bell')
+          .listensTo([ChildRunEnded])
+          .logic(async ({ principal }) => void seen.push(principal)),
+      ];
+      let isBuilding = false;
+      const dieAt: DieAt = ({ name, event }) =>
+        isBuilding && name === 'runs.close' && event === 'run.completed' ? 'after' : undefined;
+      const first = await servers.start(agents, { dieAt });
+      const run = await first.app.start(Order.make({}), { contextId, principal: ada });
+      await soon(run.outcome());
+      isBuilding = true;
+      await first.dead();
+      const next = await servers.start(agents, { start: { recovery: { principal } } });
+      await wait(60 * SECOND);
+      return { servers, next, seen, log: () => servers.log(contextId, 'ada') };
+    }
+
+    it('is told of for the principal that `recovery.principal` makes of the id', async () => {
+      const principal = vi.fn(async (id: string) => ({ id, plan: 'pro' }));
+      const { seen, log } = await openAfter(principal);
+      expect(await log()).toEqual([...started, 'child.ended', 'run.completed']);
+      expect(seen).toEqual([ada]);
+      expect(principal.mock.calls).toEqual([['ada']]);
+    });
+
+    it('is told of once `recovery.principal` works again', async () => {
+      let isDown = true;
+      const { seen, log, next } = await openAfter(async (id) => {
+        if (isDown) throw new Error('no database');
+        return { id, plan: 'pro' };
+      });
+      expect(await log()).toEqual(started);
+      // Said once, however often it tries.
+      expect(next.error.mock.calls).toEqual([
+        [expect.stringContaining('recovery.principal'), new Error('no database')],
+      ]);
+      isDown = false;
+      await wait(60 * SECOND);
+      expect(await log()).toEqual([...started, 'child.ended', 'run.completed']);
+      expect(seen).toEqual([ada]);
+    });
+
+    it('is told to nobody when there is no such user any more', async () => {
+      const { servers, seen, log, next } = await openAfter(() => undefined);
+      expect(await log()).toEqual(started);
+      expect(seen).toEqual([]);
+      expect(next.warn.mock.calls.flat().join()).toContain('its principal is not known any more');
+      // Nothing is left of it.
+      await next.app.stop();
+      const claim = { owner: 'x', leaseMs: SECOND, group: 'support', limit: 100 };
+      expect(await servers.store.runs?.claim(claim)).toEqual([]);
+    });
+  });
+
+  it('is told of after it was introduced, also when its process had lost the other one meanwhile', async () => {
+    const servers = deployment();
+    const lease = SECOND;
+    let hasDied = false;
+    const dieAt: DieAt = ({ name, event }) => {
+      if (hasDied || name !== 'runs.open' || event !== 'build') return undefined;
+      hasDied = true;
+      return 'before';
+    };
+    // The second time, the clerk takes long to come to the same step again.
+    let goOn = (): void => {};
+    const thought = new Promise<void>((resolve) => {
+      goOn = resolve;
+    });
+    const think = vi.fn(async () => {}).mockImplementationOnce(async () => {});
+    think.mockImplementation(() => thought);
+    const first = await servers.start(shop('a', { think }), { lease, dieAt });
+    first.app.start(Order.make({}), { contextId }).catch(() => {});
+    await waitUntil(() => expect(first.isDead()).toBe(true));
+    const second = await servers.start(shop('b', { think: () => thought }), { lease });
+    await waitUntil(async () => expect(await servers.log()).toHaveLength(2));
+    second.kill();
+
+    // It asks the store once more for the run that it was to begin, and gets the other one back.
+    first.resume();
+    await waitUntil(async () => expect((await servers.log('yard')).at(-1)).toBe('run.completed'));
+    expect(think).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(SECOND);
+    expect(await servers.log()).toEqual(['order', 'run.recovered', 'run.recovered']);
+    goOn();
+    await wait(20 * SECOND);
+    expect(await servers.log('yard')).toEqual(['build', 'built', 'run.completed']);
+    const log = await servers.log();
+    expect(log.slice(3).filter((name) => name !== 'run.completed')).toEqual([
+      ...['child.started', 'child.ended', 'rang'],
+    ]);
+  });
+
+  it('is not told of by a process that had lost the other one, and never got to begin it', async () => {
+    const servers = deployment();
+    const lease = SECOND;
+    let isMute = false;
+    let letGo = (): void => {};
+    const heard = new Promise<void>((resolve) => {
+      letGo = resolve;
+    });
+    const store = connectionTo(servers.store, async (name, goOn, args) => {
+      if (storeCall(name, args).event === 'build') {
+        isMute = true;
+        await heard;
+        throw new Error('not now');
+      }
+      if (isMute && ['runs.heartbeat', 'runs.claim'].includes(name)) throw new Error('not now');
+      return goOn();
+    });
+    const first = await startWith(store, shop('a'), { lease });
+    await first.app.start(Order.make({}), { contextId });
+    const second = await servers.start(shop('b'), { lease });
+    await waitUntil(async () => expect(await servers.log()).toContain('rang'));
+    isMute = false;
+    await waitUntil(() => expect(first.error.mock.calls.join()).toContain('lost run'));
+    letGo();
+    await wait(120 * SECOND);
+    const log = await servers.log();
+    expect(log.filter((name) => ['child.started', 'child.ended', 'rang'].includes(name))).toEqual([
+      ...['child.started', 'child.ended', 'rang'],
+    ]);
+    expect(await servers.log('yard')).toEqual(['build', 'built', 'run.completed']);
+    expect(first.warn).not.toHaveBeenCalled();
+    expect(second.warn).not.toHaveBeenCalled();
+  });
 
   it('is not told of when no agent listens to that', async () => {
     const servers = deployment();

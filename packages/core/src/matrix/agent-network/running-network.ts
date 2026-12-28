@@ -275,10 +275,10 @@ export function startNetwork<TDeps extends LayerDef>(
       isApp: true,
       ownership,
     });
-    const starter = yield* startAgents(anyNetwork, plane, { networkTracer, layers, timeouts }).pipe(
-      Scope.provide(scope),
-      Effect.provideContext(context),
-    );
+    const starter = yield* startAgents(anyNetwork, plane, {
+      ...{ networkTracer, layers, timeouts },
+      ...(recovering && { principalOf: recovering.principal }),
+    }).pipe(Scope.provide(scope), Effect.provideContext(context));
     const { runs } = store;
     const recovery =
       recovering && runs?.durable
