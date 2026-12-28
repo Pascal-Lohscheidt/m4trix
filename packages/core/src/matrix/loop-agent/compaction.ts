@@ -28,7 +28,7 @@ export async function fitToBudget(
   fixed: unknown,
 ): Promise<FittingConversation> {
   const { contextTokens: budget } = config;
-  const trigger = run.triggerEvent.meta;
+  const { trigger } = turn;
   const capped = withCappedOutputs(turn.conversation, budget);
   const messages = renderMessages(capped, config);
   const isAsked = (_: unknown, index: number): boolean => turn.asked.includes(index);

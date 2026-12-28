@@ -7,6 +7,7 @@ import {
   ApprovalRequested,
   AssistantMessage,
   AssistantStep,
+  TaskFinished,
   ToolFinished,
   UserMessage,
 } from './events.js';
@@ -46,6 +47,10 @@ const step = (toolCallId: string, leftOut?: 'reasoning' | 'files') =>
   });
 const finished = (toolCallId: string) =>
   ToolFinished.make({ toolCallId, toolName: 'refund', output: 'ok' });
+const begun = (toolCallId: string) =>
+  ToolFinished.make({ toolCallId, toolName: 'dig', output: 'It has begun.', background: true });
+const over = (toolCallId: string) =>
+  TaskFinished.make({ toolCallId, toolName: 'dig', output: 'Found.' });
 const asks = (toolCallId: string) =>
   ApprovalRequested.make({ calls: [{ toolCallId, toolName: 'refund', input: {} }] });
 const decides = (toolCallId: string) => ApprovalDecided.make({ toolCallId, approved: true });
@@ -142,6 +147,22 @@ describe('withoutRefused', () => {
       expect(textsOf(withoutRefused(state))).toEqual([NOTE, '', 'Sorry']);
     });
 
+    test('goes back to what came of a task, when it had answered the user before that', () => {
+      const turn = [user('Hi'), step('a'), begun('a'), answer('Later.')];
+      const state = conversation(
+        inRun('r1', ...turn, over('a'), step('b'), finished('b'), answer('No.', declined)),
+        inRun('r2', user('Sorry')),
+      );
+
+      expect(textsOf(withoutRefused(state))).toEqual([
+        ...['Hi', 'Hm. [a]', 'Hm. Later.'],
+        expect.stringMatching(
+          /^\(A note of the app about a task and what came of it were left out/,
+        ),
+        ...['', 'Sorry'],
+      ]);
+    });
+
     test('has none of the messages before it that were never answered', () => {
       const state = conversation(
         inRun('r1', user('Hi')),
@@ -207,6 +228,18 @@ describe('turnUpTo', () => {
     expect(turnUpTo(state.segments, 4)).toEqual([0, 1, 2, 4]);
     expect(turnUpTo(state.segments, 1)).toEqual([0, 1]);
     expect(turnUpTo(state.segments, 3)).toEqual([3]);
+  });
+
+  test('begins with what came of a task when its run had given an answer before that', () => {
+    const { segments } = conversation(
+      inRun('r1', user('Hi'), step('a'), begun('a'), answer('Later.'), over('a'), step('b')),
+      inRun('r1', finished('b'), answer('Done.'), user('And?'), answer('Yes.')),
+    );
+
+    expect(turnUpTo(segments, 2)).toEqual([0, 1, 2]);
+    expect(turnUpTo(segments, 3)).toEqual([3]);
+    expect(turnUpTo(segments, 5)).toEqual([3, 4, 5]);
+    expect(turnUpTo(segments, 7)).toEqual([6, 7]);
   });
 
   test('begins with what is left of it when a summary took the message', () => {

@@ -2,6 +2,7 @@ import { Deferred, Effect, Exit, Fiber, Result } from 'effect';
 import type { EventMeta } from './agent-network-event.js';
 import { type AttachedAgent, hears } from './attached-agent.js';
 import type { ChannelName } from './channel.js';
+import { isReport } from './child-ended.js';
 import type { Envelope } from './envelope.js';
 import type { AcceptedPublish } from './event-payloads.js';
 import { storeKeyOf } from './history.js';
@@ -304,6 +305,7 @@ export function createPlaneSteering(own: {
           if (!queue.delete(drop)) return Effect.void;
           run.unstored.delete(drop);
           const stored = (): void => {
+            if (!isReport(envelope)) run.isForReports = false;
             settle(true);
             onStored();
           };

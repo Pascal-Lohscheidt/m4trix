@@ -127,8 +127,9 @@ function neverAnswered(segments: Segments, start: number): number[] {
 
 /**
  * The indexes of the turn that goes up to `end`, without other runs. The first is the message of
- * the user that it is about, or the first of several in a row, unless a summary took that. What came
- * of a task is a part of it whoever has told it: the turn has gone on with that.
+ * the user that it is about, or the first of several in a row, unless a summary took that; or what
+ * came of a task, if its run had given an answer before. What comes of a task later is a part of it
+ * whoever has told it: the turn has gone on with that.
  */
 export function turnUpTo(segments: Segments, end: number): number[] {
   const own = new Set(ofRunUpTo(segments, end));
@@ -144,10 +145,11 @@ function ofRunUpTo(segments: Segments, end: number): number[] {
   const ofRun = segments
     .slice(0, end + 1)
     .flatMap(({ data }, index) => (data.runId === runId ? [index] : []));
-  const isAsked = (at: number): boolean => segments[ofRun[at] ?? -1]?.data.kind === 'user';
+  const kindOf = (at: number) => segments[ofRun[at] ?? -1]?.data.kind;
   let start = ofRun.length - 1;
-  while (start >= 0 && !isAsked(start)) start -= 1;
-  while (isAsked(start - 1)) start -= 1;
+  // What follows an answer, without a message of the user, is about a task that is over since.
+  while (start >= 0 && kindOf(start) !== 'user' && kindOf(start - 1) !== 'answer') start -= 1;
+  while (kindOf(start - 1) === 'user') start -= 1;
   const own = ofRun.slice(Math.max(0, start));
   if (start >= 0) return own;
   // A decision started this run: it goes on with the turn of the step that was decided about. If

@@ -27,6 +27,9 @@ export type RunTimeouts = {
    * `idle-timeout`); any other is complete (`m4trix:run.completed`, reason `settled`). Default: 60
    * seconds for the former; the latter is complete at once. `Infinity` for no limit.
    *
+   * A run that only tells that a detached run is over (`ChildRunEnded`) is complete at once in any
+   * case: nobody waits for an answer there.
+   *
    * Events from outside are meant for the outermost run: one begun in it (`ctx.start`) that waits
    * for no event only stays open when it is given an `idleTimeout` of its own.
    */

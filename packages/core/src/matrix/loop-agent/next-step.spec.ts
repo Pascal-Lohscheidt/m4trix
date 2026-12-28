@@ -19,7 +19,7 @@ import {
   ToolFinished,
   UserMessage,
 } from '../chat/events.js';
-import { nextStep, turnOf } from './next-step.js';
+import { nextStep, type Trigger, turnOf } from './next-step.js';
 
 const user = (text = 'Hi') => UserMessage.make({ text });
 const step = (messageId: string, ...ids: string[]) =>
@@ -199,6 +199,20 @@ describe('nextStep', () => {
       expect(nextOf(wrote, 'e5')).toMatchObject({ kind: 'call-model' });
     });
 
+    test('is told of it in the run of an earlier answer, too', () => {
+      const history = runs([...turn, answer('m2'), ...report]);
+      const next = (trigger: Partial<Trigger>, more: Unbound[] = []) => {
+        const state = conversationOf([...history, ...inRun('r1', ...more)]);
+        return nextStep(turnOf(state, { eventId: 'ended:t1', runId: 'r1', ...trigger }), 50);
+      };
+      expect(next({ task: 'a' })).toMatchObject({ kind: 'call-model' });
+      expect(next({ task: 'a' }, [answer('m3')])).toEqual({ kind: 'nothing' });
+      // It is not the first thing that the run did, so nobody could tell without that.
+      expect(next({})).toEqual({ kind: 'nothing' });
+      // Another run has told of it, and says something about it.
+      expect(next({ task: 'a', runId: 'r2' })).toEqual({ kind: 'nothing' });
+    });
+
     test('counts the steps of a turn that goes on as before', () => {
       expect(nextOf(runs([...turn, ...report]), 'e1', 3)).toEqual({
         kind: 'call-model',
@@ -364,6 +378,20 @@ describe('turnOf', () => {
     // One that comes in the middle is a result like others.
     const during = conversationOf(runs([user('One'), step('m1', 'a'), begun('a'), over('a')]));
     expect(turnIn(during, 'e1', 'r1')).toMatchObject({ start: 0, asked: [0] });
+  });
+
+  test('begins with what came of a task when its run had given an answer before that', () => {
+    const { segments } = conversationOf(
+      historyOf(
+        inRun('r1', user('One'), step('m1', 'a'), begun('a'), answer('m2')),
+        inRun('r2', user('Two'), answer('m3')),
+        inRun('r1', over('a'), step('m4', 'b')),
+      ),
+    );
+    const turn = turnOf({ segments }, { eventId: 'ended:t1', runId: 'r1', task: 'a' });
+
+    expect(ids(turn?.conversation.segments)).toEqual(ids(segments));
+    expect(turn).toMatchObject({ start: 5, asked: [5], others: [] });
   });
 
   test('has what came of a task between two decisions where the model has read it', () => {

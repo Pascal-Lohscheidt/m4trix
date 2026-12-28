@@ -119,6 +119,11 @@ export type RunRecord = {
   /** The event it begins with, once somebody began it. */
   start: RunStart | undefined;
   /**
+   * All that has come into it from outside are reports of detached runs: nobody waits for what comes
+   * of it (see `superviseRun`).
+   */
+  isForReports: boolean;
+  /**
    * Its place in the conversation, through which its first and its last event are stored;
    * `undefined` on a plane whose agents nobody started.
    */
@@ -287,6 +292,7 @@ const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
   listeners: new Set(),
   treeListeners: new Set(),
   start: undefined,
+  isForReports: false,
   place: undefined,
   steerer: undefined,
   askers: createAskers(),

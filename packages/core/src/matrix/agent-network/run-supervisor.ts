@@ -28,7 +28,8 @@ type Supervision = {
  * Ends a run in which nothing is left to do, or that takes longer than it may. Nothing left to do
  * is nothing that counts (see `RunRecord.pending`), and stays so for as long as the run is open for
  * events from outside. One that waits for an event to end it has failed then, any other is
- * complete. Completes once the run has ended, however it ended.
+ * complete. So is one that a report has begun, and at once: nobody waits for what comes of it, but
+ * others may wait for its place. Completes once the run has ended, however it ended.
  */
 export const superviseRun = (supervision: Supervision): Effect.Effect<void> => {
   const { run, timeouts, awaited, onQuiet, end } = supervision;
@@ -47,7 +48,8 @@ export const superviseRun = (supervision: Supervision): Effect.Effect<void> => {
       }
       onQuiet();
       if (run.quiet) continue;
-      if (idleMillis > 0) {
+      const { isForReports } = run;
+      if (idleMillis > 0 && !isForReports) {
         const stirred = Deferred.makeUnsafe<void>();
         run.stirred = stirred;
         const isStillQuiet = yield* Effect.raceFirst(
@@ -57,7 +59,7 @@ export const superviseRun = (supervision: Supervision): Effect.Effect<void> => {
         if (!isStillQuiet) continue;
       }
       yield* end(
-        isAwaiting
+        isAwaiting && !isForReports
           ? timedOut(new RunTimeoutError('idle-timeout', idleMillis, awaited))
           : { status: 'completed', payload: { reason: 'settled' } },
         { ifQuiet: true },

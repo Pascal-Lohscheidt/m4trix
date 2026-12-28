@@ -1794,6 +1794,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           trace: claim.trace,
         };
         run.start = start;
+        run.isForReports = isReport(event);
         run.until = until;
         if (claim.policy === 'steer') {
           const here = ownedMeta(meta);

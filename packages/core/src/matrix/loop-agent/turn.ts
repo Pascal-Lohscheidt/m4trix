@@ -21,12 +21,13 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
   /** Asked for once, so that the requests of a turn all start alike. */
   let asked: Asked | undefined;
   const ran = new Set<string>();
-  const { name, meta: trigger } = run.triggerEvent;
+  const { name, meta } = run.triggerEvent;
   const { tellTrigger, tellOthers } = taskTeller(config, run);
   const isReport = name === ChildRunEnded.name;
   const ended = isReport ? await tellTrigger() : undefined;
-  // Something else that the agent has begun is over. Others may listen to that, so they may go on.
+  // Something else that the agent has begun is over.
   if (isReport && !ended) return;
+  const trigger = { ...meta, ...(ended && { task: ended.ended.toolCallId }) };
   /** What is new to the user, if anything: they know of a task that they have stopped. */
   let hasNews = !ended || !wasStopped(ended);
   /** A decision may leave nothing to do from the start; a message or a task never does. */
@@ -47,8 +48,10 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
       hasNews = true;
       continue;
     }
-    // Nobody else ends the run of an event that leaves nothing to do.
-    if (!turn || next.kind === 'nothing' || !hasNews) return run.complete();
+    if (!turn || next.kind === 'nothing' || !hasNews) {
+      // The run of a report ends once nobody has anything to do. That of a decision waits for more.
+      return isReport ? undefined : run.complete();
+    }
 
     if (next.kind === 'give-up') throw new LoopAgentOutputError(config.name, next.problem);
     if (next.kind === 'ask') return run.emit(ApprovalRequested.make({ calls: next.calls }));

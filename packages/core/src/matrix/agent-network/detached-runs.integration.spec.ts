@@ -375,6 +375,89 @@ describe('a detached run', () => {
   });
 });
 
+describe('the run that its report begins', () => {
+  type Options = NonNullable<Parameters<typeof open>[0]>;
+  /** The build is over after the run it was begun in: so its report begins one. */
+  const reported = async (options: Options) => {
+    const shop = await open(options);
+    // Nobody else ends this one either.
+    await shop.app.start(order('a'), { contextId, idleTimeout: 1 });
+    await shop.buildOf('a');
+    await vi.waitFor(() => expect(shop.log()).toContain('run.completed'));
+    const before = shop.log().length;
+    shop.doors.open('a');
+    await vi.waitFor(() => expect(shop.log()).toContain('child.ended'));
+    return { ...shop, since: () => shop.log().slice(before) };
+  };
+  const isLongOpen: Options = { start: { idleTimeout: '1 hour' } };
+
+  test.each<[string, Options]>([
+    ['in which an event ends a run', { endsOn: [Ordered] }],
+    ['the same, with time for events from outside', { endsOn: [Ordered], ...isLongOpen }],
+    ['in which a run stays open for events from outside', isLongOpen],
+  ])('is complete once nothing is left to do in it, in a network %s', async (_, options) => {
+    const shop = await reported(options);
+    await vi.waitFor(() =>
+      expect(shop.since()).toEqual(['child.ended', 'rang completed a', 'run.completed']),
+    );
+    expect(shop.stored.at(-1)?.payload).toEqual({ reason: 'settled' });
+    await shop.expectNothingLeft();
+
+    const deaf = Agent.of('deaf')
+      .listensTo([ChildRunEnded])
+      .logic(async () => {});
+    const silent = await reported({ ...options, hasBell: false, agents: [deaf] });
+    await vi.waitFor(() => expect(silent.since()).toEqual(['child.ended', 'run.completed']));
+    // Whoever writes next does not have to wait.
+    silent.releaseAll();
+    await silent.app.start(say('hi'), { contextId });
+    await vi.waitFor(() => expect(silent.log()).toContain('said hi'));
+  });
+
+  test('goes on for as long as somebody has something to do in it', async () => {
+    const doors = createDoors();
+    const slow = Agent.of('slow')
+      .listensTo([Rang])
+      .emits([Said])
+      .logic(async ({ emit, signal }) => {
+        await doors.pass('slow', signal);
+        emit(Said.make({ text: 'it is done' }));
+      });
+    const shop = await reported({ endsOn: [Ordered], agents: [slow] });
+    await doors.reach('slow');
+    expect(shop.since()).toEqual(['child.ended', 'rang completed a']);
+    doors.open('slow');
+    await vi.waitFor(() =>
+      expect(shop.since().slice(2)).toEqual(['said it is done', 'run.completed']),
+    );
+  });
+
+  test('is like any other once something else has come into it', async () => {
+    const doors = createDoors();
+    const slow = Agent.of('slow')
+      .listensTo([ChildRunEnded])
+      .logic(({ signal }) => doors.pass('slow', signal));
+    const shop = await reported({
+      ...{ endsOn: [Ordered], start: { idleTimeout: 30 } },
+      ...{ hasBell: false, agents: [slow] },
+    });
+    await doors.reach('slow');
+    const steering = shop.app.start(say('hi'), { contextId, whenBusy: 'steer' });
+    const key = storeKeyOf({ contextId });
+    await vi.waitFor(() => expect(shop.network.getRunPlaces().waitingIn(key)).toHaveLength(1));
+    shop.releaseAll();
+    doors.open('slow');
+    const run = await steering;
+    // As it would be for a run that began with that.
+    expect(await run.outcome()).toMatchObject({
+      status: 'failed',
+      payload: { error: { kind: 'idle-timeout' } },
+    });
+    expect(shop.since()).toEqual(['child.ended', 'say hi', 'said hi', 'run.failed']);
+    expect(find(shop, 'say').meta.runId).toBe(find(shop, RunLifecycleEvent.childEnded).meta.runId);
+  });
+});
+
 describe('what holds for a detached run', () => {
   test.each([
     ['is cancelled', (run: RunHandle) => run.cancel(), 'cancelled'],

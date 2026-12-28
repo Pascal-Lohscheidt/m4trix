@@ -19,9 +19,9 @@ import {
   UserMessage,
 } from '../chat/events.js';
 import { gate } from '../chat/support-chat.spec-helper.js';
-import type { ModelRequest } from '../model/chat-model.js';
 import { FetchEndpoint } from '../io/adapters/fetch-endpoint.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
+import type { ModelRequest } from '../model/chat-model.js';
 import { Tool } from '../tool.js';
 import { codeTool } from '../tool-sources/code-tool.js';
 import { toolSearch } from '../tool-sources/tool-search.js';
@@ -834,14 +834,10 @@ test('an agent without a sub-agent in the background is as it was', () => {
   }
 });
 
-test.each([
-  ['after the turn', 0],
-  ['during the turn', 1],
-])('the tasks of others are none of its business, when they are over %s', async (_, waiting) => {
+/** A tool that begins a detached run of its own, which is over once `done` is. */
+const buildsUntil = (done: Promise<void>) => {
   const Build = AgentNetworkEvent.of('build', S.Struct({}));
   const Built = AgentNetworkEvent.of('built', S.Struct({}));
-  const seen: string[] = [];
-  const done = gate();
   const builds = Tool.of({ name: 'builds', description: 'Builds' })
     .input(S.Struct({}))
     .output(S.String)
@@ -854,9 +850,19 @@ test.each([
     .listensTo([Build])
     .emits([Built])
     .logic(async ({ emit }) => {
-      if (waiting === 0) await done.opened;
+      await done;
       emit(Built.make({}));
     });
+  return { builds, builder };
+};
+
+test.each([
+  ['after the turn', 0],
+  ['during the turn', 1],
+])('the tasks of others are none of its business, when they are over %s', async (_, waiting) => {
+  const seen: string[] = [];
+  const done = gate();
+  const { builds, builder } = buildsUntil(waiting === 0 ? done.opened : Promise.resolve());
   const watcher = Agent.of('watcher')
     .listensTo([ChildRunEnded])
     .logic(async ({ triggerEvent, complete }) => {
@@ -890,6 +896,71 @@ test.each([
   expect(chat.of(TaskFinished)).toEqual([]);
   expect(chat.calls('builds')).toMatchObject([{ state: 'done', output: 'The build goes on.' }]);
   expect(texts(chat)).toHaveLength(1);
+});
+
+test('and when nobody else is told of them, the user does not have to wait for that', async () => {
+  const done = gate();
+  const { builds, builder } = buildsUntil(done.opened);
+  const model = strictModel(first(calls('builds', {})));
+  const research = subAgentTool('research', { description, model, background: true });
+  const support = LoopAgent.of('support', { model, tools: [builds, research] });
+  const network = AgentNetwork.setup(({ mainChannel, registerAgent, endsOn }) => {
+    for (const agent of [support, builder]) {
+      registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+    }
+    endsOn(AssistantMessage);
+    endsOn(ApprovalRequested);
+  }, quiet);
+  const chat = await open(network);
+  await (await chat.send(says('Build it'))).outcome();
+  done.open();
+  await vi.waitFor(async () => {
+    const { events } = await chat.app
+      .history({ contextId: 'chat' })
+      .context({ names: [ChildRunEnded.name] });
+    expect(events).toHaveLength(1);
+  });
+
+  await (await chat.send(says('And?'), 'queue')).outcome();
+  expect(texts(chat)).toEqual(['It is on its way.', 'You said: "And?"']);
+  await chat.quiet();
+  await chat.page();
+});
+
+test('a task that is over after the answer is told of in the same run, and cuts nobody off there', async () => {
+  const Titled = AgentNetworkEvent.of('titled', S.Struct({ text: S.String }));
+  const naming = gate();
+  const titles = Agent.of('titles')
+    .listensTo([UserMessage])
+    .emits([Titled])
+    .logic(async ({ triggerEvent, emit }) => {
+      await naming.opened;
+      emit(Titled.make({ text: `About: ${triggerEvent.payload.text}` }));
+    });
+  const { done, model: child } = slow();
+  const research = subAgentTool('research', { description, model: child, background: true });
+  const model = strictModel(first(digs('Whales?')));
+  const support = LoopAgent.of('support', { model, tools: [research] });
+  const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+    for (const agent of [support, titles]) {
+      registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+    }
+  }, quiet);
+  const chat = await open(network);
+  const run = await chat.send(says('What about whales?'));
+  await vi.waitFor(() => expect(texts(chat)).toEqual(['It is on its way.']));
+  done.open();
+  await vi.waitFor(() =>
+    expect(texts(chat)).toEqual(['It is on its way.', 'Told: Whales are mammals.']),
+  );
+  naming.open();
+
+  expect(await run.outcome()).toMatchObject({ payload: { reason: 'settled' } });
+  expect(chat.of(Titled)).toEqual([{ text: 'About: What about whales?' }]);
+  await chat.quiet();
+  expect(model.requests).toHaveLength(3);
+  await chat.page();
+  expect(runsOf(chat)).toEqual(['user 1', 'assistant 1']);
 });
 
 test('the chat goes on where the app had stopped with a task at work', async () => {

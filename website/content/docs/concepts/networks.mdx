@@ -114,7 +114,7 @@ A run ends once. The first of these counts:
 | An event of `endsOn`, or the `until` of `app.run` and `app.start` | completed |
 | An agent calls `complete()` | completed |
 | An agent calls `fail(error)`, or throws. With `onAgentError: 'continue'`, or while it answers an [`ask`](agents.md#ask-another-agent), an agent that throws does not end the run | failed |
-| Nothing is left to do in it, and it has no `endsOn` or `until` to wait for | completed |
+| Nothing is left to do in it, and it has no `endsOn` or `until` to wait for, or it only tells that a [detached run](../guides/sub-agents.md#work-that-outlives-the-run) is over | completed |
 | Nothing is left to do in it for `idleTimeout`, and the event it waits for has not come | failed, after 60 seconds by default |
 | It takes longer than `maxDuration` | failed, after 10 minutes by default |
 | It has more stored events than `maxEvents`, or a longer chain of agents than `maxDepth` | failed, at 1000 and 100 by default |
@@ -128,7 +128,7 @@ A run ends once. The first of these counts:
 | Its server crashes, and another run [is started in the conversation](../api-reference/running-network.md#with-several-servers) | failed |
 | An agent began it with [`run` or `start`](../guides/sub-agents.md#a-run-of-its-own), and the run of that agent ends first. A [detached](../guides/sub-agents.md#work-that-outlives-the-run) one goes on | cancelled |
 
-**Nothing is left to do** once every event is delivered, no agent is at work or waits for an `ask`, and the runs that its agents began are over, but for detached ones. A run that has no `endsOn` and no `until` is then complete at once. If it should stay open for events from outside, such as a second message from a client, give it an `idleTimeout`: it is complete when none came for that long.
+**Nothing is left to do** once every event is delivered, no agent is at work or waits for an `ask`, and the runs that its agents began are over, but for detached ones. A run that has no `endsOn` and no `until` is then complete at once. So is one that began with the end of a detached run: nobody waits for an answer there. If a run should stay open for events from outside, such as a second message from a client, give it an `idleTimeout`: it is complete when none came for that long.
 
 However a run ends, every agent's `signal` aborts, and `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled` is the last event on every channel. After a cancel, an agent still has a moment to [finish](../guides/error-handling-observability.md#finish-after-a-stop): what it emits then comes before that last event. Otherwise, what an agent emits after the end is dropped.
 

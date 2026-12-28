@@ -13,6 +13,8 @@ type Segments = ConversationState['segments'];
 
 /** The turn a run works on. */
 export type Turn = {
+  /** What began it: the turn as it is later is read with that. */
+  readonly trigger: Trigger;
   /** What its requests are made of: the conversation before it, and what came of it so far. */
   readonly conversation: ConversationState;
   /**
@@ -30,7 +32,11 @@ export type Turn = {
   readonly others: Segments;
 };
 
-export type Trigger = Pick<EventMeta, 'eventId' | 'runId'>;
+/** The event that a turn is about. */
+export type Trigger = Pick<EventMeta, 'eventId' | 'runId'> & {
+  /** For one that tells that a task is over: the `toolCallId` of the call that had begun it. */
+  readonly task?: string;
+};
 
 export type PendingCall = {
   readonly call: ModelToolCall;
@@ -73,19 +79,22 @@ export function turnOf(state: ConversationState, trigger: Trigger): Turn | undef
   });
   const conversation = withoutRefused({ ...state, segments });
   const at = startOf(conversation.segments, trigger);
-  return { conversation, start: at, asked: askedIn(conversation.segments, at), others };
+  return { trigger, conversation, start: at, asked: askedIn(conversation.segments, at), others };
 }
 
 /** The index of the segment that `trigger` made or decided; -1 without one. */
 function startOf(segments: Segments, trigger: Trigger): number {
   const id = idOf(trigger);
-  const { runId } = trigger;
+  const { runId, task } = trigger;
   const matching = [
     ({ id: own, data }: Segments[number]) =>
       data.kind === 'step' ? data.decidedBy === id : own === id,
+    // The run may have given an answer before that.
+    ({ data }: Segments[number]) =>
+      data.kind === 'task' && data.toolCallId === task && data.runId === runId,
     // The run has read another decision since.
     ({ data }: Segments[number]) => data.kind === 'step' && data.decidedIn === runId,
-    // It tells what came of a task. Or a summary has taken the start of a long turn with it.
+    // A summary has taken the start of a long turn with it.
     ({ data }: Segments[number]) => data.runId === runId,
   ].find((matches) => segments.some(matches));
   return matching ? segments.findIndex(matching) : -1;
