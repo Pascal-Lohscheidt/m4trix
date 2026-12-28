@@ -274,6 +274,33 @@ describe('createInMemoryNetworkStore', () => {
     });
   });
 
+  it('looks at no more events than a page has', async () => {
+    const store = createInMemoryNetworkStore();
+    for (let index = 0; index < 1_000; index++) {
+      const meta = { runId: 'r', contextId: 'c', eventId: `e${index}` };
+      await store.append(key('c'), { name: 'said', meta, payload: {} });
+    }
+    let asked = 0;
+    const names = Object.assign(['said'], {
+      includes: () => {
+        asked++;
+        return true;
+      },
+    });
+    const { head, cursor } = await store.readContext(key('c'), { limit: 10, names });
+    // One more says that there are more.
+    expect(asked).toBe(11);
+    const older = await store.readContext(key('c'), { limit: 10, names, before: cursor });
+    expect(older.events.at(-1)?.meta.eventId).toBe('e989');
+    expect(asked).toBe(22);
+    const newer = await store.readContext(key('c'), { limit: 5, names, after: older.head });
+    expect(newer.events[0]?.meta.eventId).toBe('e990');
+    expect((await store.readContext(key('c'), { limit: 10, names, after: head })).events).toEqual(
+      [],
+    );
+    expect(asked).toBe(27);
+  });
+
   describe('cursors', () => {
     it('reads a cursor it did not hand out like one of a history that is gone', async () => {
       const store = createInMemoryNetworkStore();

@@ -181,11 +181,25 @@ export const createInMemoryNetworkStore = (
     };
   };
 
-  /** Positions of the log's events with one of `names`; every position without `names`. */
-  const positionsOf = (log: ContextLog, names: readonly string[] | undefined): number[] =>
-    log.events.flatMap((event, position) =>
-      names === undefined || names.includes(event.name) ? [position] : [],
-    );
+  /**
+   * The positions of the next `limit` events with one of `names` (any without), from `start` on: `step`
+   * is 1 for newer ones and -1 for older ones. It looks at no more events than it has to: who follows
+   * a conversation reads its end again and again.
+   */
+  const find = (
+    { events }: ContextLog,
+    start: number,
+    step: 1 | -1,
+    { names, limit }: Pick<ReadContextOptions, 'names'> & { readonly limit: number },
+  ): number[] => {
+    const found: number[] = [];
+    for (let position = start; found.length < limit; position += step) {
+      const event = events[position];
+      if (!event) break;
+      if (names === undefined || names.includes(event.name)) found.push(position);
+    }
+    return found;
+  };
 
   const hasEvent = (key: AgentNetworkStoreKey, eventId: string | undefined): boolean =>
     eventId !== undefined && (byUse(key).get(keyOf(key))?.eventIds.has(eventId) ?? false);
@@ -242,38 +256,33 @@ export const createInMemoryNetworkStore = (
       ),
 
     readContext: async (key, options: ReadContextOptions = {}): Promise<EventPage> => {
-      const { limit, before, after } = options;
+      const { names, limit = Number.POSITIVE_INFINITY, before, after } = options;
       if (after !== undefined && before !== undefined) {
         throw new Error('InMemoryNetworkStore: readContext takes after or before, not both');
       }
       const log = use(key, clock.currentTimeMillisUnsafe());
       // Every cursor was handed out by a log, so `after` without one is a dropped log's.
       if (!log) return after === undefined ? { events: [] } : { events: [], reset: true };
-      const positions = positionsOf(log, options.names);
       if (after !== undefined) {
         // A cursor of a dropped log: the new log is read from its start, flagged as a reset.
         const start = cursorPosition(log, after);
-        const newer = positions.filter((position) => position >= (start ?? 0));
-        const page = pageOf(log, limit === undefined ? newer : newer.slice(0, limit), false);
+        const page = pageOf(log, find(log, start ?? 0, 1, { names, limit }), false);
         return start === undefined ? { ...page, reset: true } : page;
       }
       const end = before === undefined ? log.events.length : cursorPosition(log, before);
       if (end === undefined) return { events: [] };
-      const older = positions.filter((position) => position < end);
-      const picked = limit === undefined ? older : older.slice(Math.max(0, older.length - limit));
-      return pageOf(log, picked, picked.length < older.length);
+      // One more tells whether there are more.
+      const older = find(log, end - 1, -1, { names, limit: limit + 1 });
+      return pageOf(log, older.slice(0, limit).reverse(), older.length > limit);
     },
 
     readLatest: async (key, names) => {
       const log = use(key, clock.currentTimeMillisUnsafe());
       if (!log) return undefined;
-      for (let position = log.events.length - 1; position >= 0; position--) {
-        const event = log.events[position] as StoredEvent;
-        if (names.includes(event.name)) {
-          return { event, cursor: `${log.generation}:${position + 1}` };
-        }
-      }
-      return undefined;
+      const [position] = find(log, log.events.length - 1, -1, { names, limit: 1 });
+      if (position === undefined) return undefined;
+      const event = log.events[position] as StoredEvent;
+      return { event, cursor: `${log.generation}:${position + 1}` };
     },
 
     deleteContext: async (key) => {
