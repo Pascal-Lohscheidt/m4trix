@@ -28,9 +28,13 @@ export type ActingPrincipal = {
 };
 
 // @public
+export type AfterCrash = 'rerun' | 'continue' | 'fail';
+
+// @public
 export class Agent<TParams = unknown, TTriggerEvent = never, TEmitEvent = never, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
     // @internal
     static create<TParams, TTriggerEvent, TEmitEvent, TDeps extends DependencyLayerDef<string, unknown, S.Constraint>, TTools extends AnyToolDefinition, TFolds extends AnyContextFold>(definition: AgentDefinition<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>): Agent<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>;
+    getAfterCrash(): AfterCrash;
     getAgents(): ReadonlyArray<AnyAgent>;
     getConcurrency(): number;
     // (undocumented)
@@ -68,6 +72,7 @@ export type AgentBinding = {
 
 // @public
 export class AgentBuilder<TParams, TListensTo extends EventDef$2, TEmits extends EventDef$2 = never, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
+    afterCrash(mode: AfterCrash): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
     concurrency(limit: number): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
     dependsOn<const L extends LayerArgs>(...layers: L): AgentBuilder<TParams, TListensTo, TEmits, TDeps | LayersIn<L>, TTools, TFolds>;
     emits<E extends EventDef$2>(events: Array<E>, options?: EmitsOptions): AgentBuilder<TParams, TListensTo, TEmits | E, TDeps, TTools, TFolds>;
@@ -106,6 +111,8 @@ export type AgentContext<TParams = unknown, TTriggerEvent = never, TEmitEvent = 
     folds: FoldAccessors<TFolds>;
     inbox: AgentInbox<TTriggerEvent>;
     principal: Principal | undefined;
+    attempt: number;
+    once: OnceFn;
     tracing: RunTraceScope;
 } & AgentRunControls;
 
@@ -367,6 +374,7 @@ export type AnthropicTool = {
 
 // @public
 export interface AnyAgent {
+    getAfterCrash?(): AfterCrash;
     getAgents?(): ReadonlyArray<AnyAgent>;
     getConcurrency?(): number;
     getDependencyLayers?(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
@@ -2068,7 +2076,8 @@ export class NetworkStoppedError extends Error {
 
 // @public
 export class NetworkStoreError extends Error {
-    constructor(eventName: string, cause: unknown);
+    constructor(eventName: string, cause: unknown,
+    what?: string);
     // (undocumented)
     readonly cause: unknown;
     // (undocumented)
@@ -2168,6 +2177,15 @@ export function noopRunTraceScope(meta?: {
     runId?: string;
     contextId?: string;
 }): RunTraceScope;
+
+// @public
+export type OnceControls = {
+    readonly idempotencyKey: string;
+    readonly signal: AbortSignal;
+};
+
+// @public
+export type OnceFn = <T>(key: string, fn: (controls: OnceControls) => T | Promise<T>) => Promise<T>;
 
 // @public
 export type OnRequestContext<T = unknown> = {
@@ -3175,6 +3193,7 @@ export type ToolExecutionContext<TInput, TLayers, TEmits extends EventDef$3 = ne
     readonly ask: AskFn<EmitPayload<TEmits>>;
     readonly run: RunFn<EmitPayload<TEmits>>;
     readonly start: StartFn<EmitPayload<TEmits>>;
+    readonly once: OnceFn;
     readonly toolCallId: string;
     readonly signal: AbortSignal;
     readonly complete: () => void;

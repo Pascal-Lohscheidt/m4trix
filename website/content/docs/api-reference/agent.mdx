@@ -31,6 +31,7 @@ All but `.logic()` are optional.
 | [`.params(schema)`](#paramsschema) | Settings for each instance |
 | [`.parallel(limit)`](#parallellimit) | How many events of one run it works on at once |
 | [`.concurrency(limit)`](#concurrencylimit) | How many events it works on at once, over all runs |
+| [`.afterCrash(mode)`](#aftercrashmode) | What it does when its server crashed in the middle |
 | [`.produce(params, options)`](#produceparams-options) | Makes the `Agent` |
 
 `.listensTo`, `.emits`, `.tools`, `.dependsOn` and `.folds` add up when you call them again.
@@ -59,6 +60,8 @@ A function, usually async, that is called once for each event. It returns nothin
 | [`run(event, { until })`](#run) | Begins a run of its own and waits for its answer |
 | [`start(event, options?)`](#start) | Begins a run of its own and does not wait |
 | [`inbox`](#inbox) | The events that came while the agent is at work |
+| [`once(key, fn)`](#once) | Takes a step and stores its result, so that it is not taken again after a crash |
+| `attempt` | 1, or more when a server has [crashed](../guides/crash-recovery.md) while an agent worked on this event |
 | `params` | What the agent was [produced](#produceparams-options) with |
 | `tools` | Its [tools](tools.md#in-an-agent), ready to use |
 | `layers` | Its [dependency layers](#dependency-layers), by name |
@@ -120,6 +123,16 @@ How many events the agent works on at once, over **all** runs of the network. Us
 - An agent keeps its turn until its logic returns, but for the time it waits in [`run`](#run): another event has its turn meanwhile. The agent goes on once it has a turn again. In a tool, that wait does not count for the `.timeout()`.
 - **The end of its run ends its turn as well,** after a stop once the agent has [finished](../guides/error-handling-observability.md#finish-after-a-stop). Pass [`signal`](#logicfn) on to every call that takes long, such as one of a model. What does not stop then goes on in addition to the limit.
 - **Do not wait for another run of the same network in any other way,** such as `handle.outcome()` or `app.run`: when every turn is taken by an agent that waits, nothing goes on any more. The same happens when an agent uses `ask`, and the other agent runs an event that needs the first one. Use `run` there, or a higher limit. After ten seconds of such a wait, a warning in the [log](../guides/observability.md) names the agent.
+
+### `.afterCrash(mode)`
+
+What happens when the server crashes while the agent is at work, and another one [carries the run on](../guides/crash-recovery.md):
+
+| `mode` | |
+|--------|---|
+| `'rerun'` (default) | The logic runs again for the same event. What it had emitted, asked and begun is found again, and does not happen twice |
+| `'continue'` | The logic runs again, and all that it emits, asks and begins is new. For logic that reads in a [fold](#foldsfolds) how far it came. What its [tools](tools.md) did is found again by the `toolCallId` |
+| `'fail'` | It never gets an event twice. The run fails with the kind [`abandoned`](io-adapters.md#run-lifecycle) |
 
 ## `emit`
 
@@ -204,7 +217,7 @@ The child run goes on when the agent is done, until this run ends. This run is n
 With `detached: true`, the run goes on when this one is over. Take it for work that is longer than a turn. The guide has [an example](../guides/sub-agents.md#work-that-outlives-the-run).
 
 - **When it ends,** `ChildRunEnded` goes to the conversation it was begun in, however it ended. An agent that listens to it gets it in the run that goes on there, as an event that [steers](running-network.md#steer-a-run). When none goes on, or that is over first, it starts one, which is complete as soon as [nothing is left to do](../concepts/networks.md#how-a-run-ends) in it, also with `endsOn` or an `idleTimeout`. When that run is stopped before the agent has the event, nobody is told again, but it is in the history.
-- **When its server crashes,** nobody finishes the run. Its end is told as `failed` once [another server](running-network.md#with-several-servers) ends the runs of the crashed one. That may be much later, as none looks for them until a message finds one in its way.
+- **When its server crashes,** another one [carries it on](../guides/crash-recovery.md), and its end is told as usual. One that still waits for its turn in a conversation is lost when the run that began it is over by then.
 - **When the conversation it was begun in was deleted,** nobody is told.
 - **When no agent listens to `ChildRunEnded`,** nothing is stored in the conversation. A failure is then [logged](../guides/observability.md#failures-that-are-logged), unless you ask for the `outcome()`.
 - **Limits.** It has the limits and timeouts of the app, or those you give it. What it uses does not count for this run. It is one of the `maxRuns` of this run.
@@ -214,6 +227,20 @@ With `detached: true`, the run goes on when this one is over. Take it for work t
 - **It needs [an app](running-network.md).** With `network.expose` everything ends with the request, so `start` rejects.
 
 `run` has no such option: it waits for the result, so its run is a part of this one. When to use which is in [Several agents on one job](../guides/sub-agents.md).
+
+## `once`
+
+`await once(key, fn)` runs `fn` and stores what it returns. When the server crashes later and the logic [runs again](../guides/crash-recovery.md), it gives the stored result and does not call `fn`.
+
+<Snippet file="guides/crash-recovery/shop.ts" region="payment" title="cashier.ts" />
+
+- **`key`** names the step. Each step of the logic needs one of its own. The same key again rejects, and so does an empty one.
+- **`fn` gets `{ idempotencyKey, signal }`.** The `idempotencyKey` is the same each time this step is taken, and no other step has it. Pass it on: `fn` runs again when the server dies before the result is stored.
+- **The result** is plain data that JSON can hold, or nothing. Otherwise `once` rejects and says where.
+- **When `fn` throws,** `once` rejects with that error and stores nothing. You may use the key again.
+- **Without a [store that several servers share](running-network.md#with-several-servers),** it only runs `fn`.
+
+When to use it is in [Crash recovery](../guides/crash-recovery.md#use-once).
 
 ## `inbox`
 
@@ -271,17 +298,18 @@ Calls the logic of an agent once, without a network, usually in a [test](../guid
 
 <Snippet file="guides/reference/agent.ts" region="invoke" title="answerer.test.ts" />
 
-All options are optional: `triggerEvent`, `emit`, `ask`, `run`, `start`, `inbox`, `layers`, `history`, `principal`, `signal`, `tracing`, `complete`, `fail`, `reportUsage`, and `foldReader`, which the network uses for its cache.
+All options are optional: `triggerEvent`, `emit`, `ask`, `run`, `start`, `inbox`, `attempt`, `layers`, `history`, `principal`, `signal`, `tracing`, `complete`, `fail`, `reportUsage`, and `foldReader`, which the network uses for its cache.
 
 - **It rejects** with what the logic throws, with the error of `fail(error)`, and with the `EmitValidationError` of a wrong emit.
 - **`ask`** is a function `(request, reply, options) => Promise`. What it returns is what the agent gets, unchecked: the payload, or for a list an event. Without it, `ask` in the agent rejects.
 - **`run` and `start`** are functions `(event, options) => Promise` likewise. `run` returns the payload or the event, `start` a handle.
+- **`once`** runs its function each time. **`attempt`** is 1 unless you pass another number.
 - **`inbox`** is a list of events that wait. The agent takes them from it.
 - **`folds`** are made of the `history` you pass. `compact` rejects.
 
 ## Reading an agent
 
-`getName()`, `getListensToEvents()`, `getEmits()`, `getTools()`, `getDependencyLayers()`, `getFolds()`, `getConcurrency()` and `getParallel()` return what an agent was built with, for tools of your own. `getEmits()` includes what its tools emit. `getId()` is the same as `getName()`.
+`getName()`, `getListensToEvents()`, `getEmits()`, `getTools()`, `getDependencyLayers()`, `getFolds()`, `getConcurrency()`, `getParallel()` and `getAfterCrash()` return what an agent was built with, for tools of your own. `getEmits()` includes what its tools emit. `getId()` is the same as `getName()`.
 
 ## See also
 

@@ -65,6 +65,7 @@ The same in m4trix:
 | `Send` | One `ask` for each item, and [`.parallel(n)`](../guides/sub-agents.md#a-pool-and-a-join) on the agent that answers |
 | Subgraph | [A run of its own](../guides/sub-agents.md#a-run-of-its-own) |
 | `interrupt()`, `Command({ resume })` | [Approvals](../guides/approvals.md): `.needsApproval()` on a tool, or two runs in agents of your own |
+| `task` (Functional API) | [`once`](../guides/crash-recovery.md#use-once): a step whose result is stored, so it is not taken again after a crash |
 | `streamMode` | A client gets what is published to a [channel](../concepts/channels.md) that streams |
 | `config.writer` | A [transient event](../api-reference/agent-network-event.md#transient-events) |
 | Runtime context: `new StateGraph(State, Context)` | [Layers](how-to.md#how-to-inject-shared-services-with-dependency-layers) for services, a [principal](../guides/auth-multitenant.md) for the user |
@@ -94,13 +95,13 @@ If you use `createAgent` of LangChain, you need neither events nor agents of you
 
 - **Nobody waits for a step.** LangGraph runs nodes in steps: the next step begins when all nodes of this one are done. Here an agent begins as soon as its event is there, whatever the others do. To wait for several, [ask them all](../examples/common-recipes.md#ask-several-agents-at-once).
 - **Nothing runs again after an approval.** After an `interrupt`, the node starts again from its first line, so what comes before it runs twice. Here the run ends with the question, and the decision begins a new one.
+- **After a crash, a run goes on by itself.** In LangGraph you call `graph.invoke(null, config)` to go on from the last checkpoint. Here [another server](../guides/crash-recovery.md) notices that one is gone, and takes over its runs.
 - **A conversation has [one run at a time](../concepts/networks.md#one-run-at-a-time).** A second message waits, or stops the first, as you like. In LangGraph, two calls of `invoke` at once on one thread go on side by side, and one of them can lose what the other has written.
 - **The way to the browser is part of the library:** [routes](../guides/streaming.md) that stream, a stop button, a page that comes back after a lost connection, one stream for all open tabs.
 
 ## What is missing
 
 - **To go back in time.** No conversation can go on from an earlier point, or branch there. `app.history` shows what has happened.
-- **To go on after a crash.** `graph.invoke(null, config)` goes on from the last checkpoint. Here the run is lost, and the next one goes on from the events that are stored.
 - **A memory across conversations,** such as the `Store` of LangGraph. Take your own database, and give it to your agents as a [layer](how-to.md#how-to-inject-shared-services-with-dependency-layers).
 - **Retries and a cache for a whole node.** Tools and models are [tried again](../guides/patterns.md#retries), the logic of an agent is not.
 - **A hosted server, a visual editor, and Python.**

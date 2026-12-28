@@ -55,7 +55,7 @@ To tell the client more, say so with `errorMessage`. It gets the `kind`, `name`,
 | `limit-exceeded` | The run went over a [limit](#run-limits-usage-and-budgets). `limit` and `max` say which |
 | `idle-timeout`, `max-duration` | See [Timeouts](#timeouts) |
 | `store-error` | An event could not be stored, after three tries |
-| `abandoned` | Its server stopped in the middle or was silent for too long, and [another run](../api-reference/running-network.md#with-several-servers) ended it |
+| `abandoned` | Its server stopped in the middle or was silent for too long, and no other one [can carry it on](crash-recovery.md#when-a-run-fails-after-a-crash) |
 | `run-unavailable` | Only after a reconnect: the run is not going on in this process |
 | `stream-error` | The stream broke on the server. The run itself may have gone on |
 

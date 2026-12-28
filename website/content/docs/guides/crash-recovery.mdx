@@ -1,0 +1,114 @@
+---
+title: "Crash Recovery"
+description: "When a server dies in the middle of a run, another one carries the run on. What your agents have to do for that: once for payments and model calls, afterCrash, and the recovery option."
+sidebarTitle: "Crash Recovery"
+---
+
+When a server dies in the middle of a run, another one carries the run on. An agent that had not finished gets its event again, and its logic runs again from the top. What it had emitted is not emitted twice. **But what it did outside of the network would happen twice, such as a payment. Put each of these steps into `once`:**
+
+<Snippet file="guides/crash-recovery/shop.ts" region="payment" title="cashier.ts" />
+
+`once` stores what the function returns. When the logic runs again, `once` gives the stored result, and the customer does not pay twice.
+
+## Set it up
+
+<Snippet file="guides/crash-recovery/shop.ts" region="start" title="app.ts" />
+
+1. **Take a store that several processes share,** such as [Postgres](postgres-store.md), and give all of them the same `name`.
+2. **Start the network** with `network.start()`, on two servers or more. A single server carries on its own runs once it is up again.
+3. **Pass `recovery.principal`** when your agents read more than the `id` of the [principal](auth-multitenant.md). The store has only the id. Without this function, agents get `{ id }` after a crash, without roles and the like. Return `undefined` for a user that does not exist any more: then the run fails.
+
+There is nothing to turn on. All options are in the [reference](../api-reference/running-network.md#recovery).
+
+## What happens after a crash
+
+1. **The others notice it.** A server says every 2 seconds that it is there. After 30 seconds of silence it counts as gone. Change this time with [`lease`](../api-reference/agent-network.md#setup-options).
+2. **One of them takes the run,** with all runs that its agents had begun. It stores `m4trix:run.recovered`, so you see it in the history.
+3. **Agents that had finished with an event do not get it again.** All others do, in the same order as before.
+4. **The run goes on** and ends once, like any other. Its limits go on too: what it has used counts. Only the time starts again, for `maxDuration` and for the `timeout` of an `ask`.
+
+This is what an agent's logic gets when it runs again:
+
+| In the logic | The second time |
+| --- | --- |
+| `emit(event)` | Nothing is published when the same event is stored already |
+| `ask(…)` | The answer that is stored. Without one, it waits for it |
+| `run(…)`, `start(…)` | The run that it had begun: its result, or it goes on as well |
+| `once(key, fn)` | The stored result |
+| A tool that it calls | The same as here: its events and its `once` are found again |
+| `attempt` | 2, or more. It is 1 without a crash |
+| Everything else, such as `fetch`, a query, `Date.now()` | It happens again |
+
+An event counts as the same when it has the same name and the same payload. So the order does not matter, and your logic may do several things at once.
+
+## Use `once`
+
+Take it for two kinds of steps:
+
+- **What must not happen twice:** a payment, a mail, a deploy.
+- **What gives another result each time:** the answer of a model, a random id, the current time. Otherwise the second attempt goes on with other values than the first. When it then emits an event with another payload, the stored one stays, and a warning is logged.
+
+This agent has both:
+
+<Snippet file="guides/crash-recovery/shop.ts" region="model" title="herald.ts" />
+
+- **Each step needs a key of its own,** also in a loop. `once` rejects when a key comes twice. Another event of the same agent has other steps, so the key needs no order id.
+- **Return plain data:** what JSON can hold. `once` rejects for a `Date`, a `Map` or an instance of a class. Return the fields that you need.
+- **When the function throws,** `once` rejects with its error and stores nothing. You may take the step again, with the same key.
+- **Call `reportUsage` after it,** not in the function. The function does not run a second time, so what it reports would be missing.
+- **Do not rename a key** while runs are open. The step would be taken again.
+
+It works the same way in a [tool](../api-reference/tools.md):
+
+<Snippet file="guides/crash-recovery/shop.ts" region="tool" title="refund.ts" />
+
+Each call of the tool has its own steps. When a tool with [`.retry()`](patterns.md#retries) is tried again, a step that worked is not taken again.
+
+**Does a model choose the tools? Then put the call of the model into `once` as well.** Otherwise the model is asked again after a crash. Its new calls have new ids, so their steps count as new, and the money goes back twice. The [loop agent](loop-agent.md) needs no `once` for the model: it stores each step and goes on after the last one. When an SDK calls the tools for you, as with [`toAiSdk`](../api-reference/tools.md#in-an-agent), give the payment service a key of your own, such as the id of the order.
+
+### Pass on the `idempotencyKey`
+
+One gap is left: the server can die after the payment, and before the result is stored. Then the function runs again. Nothing on your side can know that the payment was made. The other side can: many services take a key with a request, and do nothing when they know it already. `idempotencyKey` is the same each time the step is taken, and no other step has it.
+
+## Choose another behavior
+
+`.afterCrash()` says what happens to one agent:
+
+| | |
+| --- | --- |
+| `'rerun'` | The default, as above |
+| `'fail'` | The agent never gets an event twice. The run fails with the kind `abandoned` |
+| `'continue'` | The logic runs again, but all that it emits, asks and begins is new. Take it only when your logic reads in a [fold](../concepts/context.md) how far it came, and goes on from there |
+
+Take `'fail'` when a second time would be worse than a failed run, and the service takes no key:
+
+<Snippet file="guides/crash-recovery/shop.ts" region="fail" title="bank.ts" />
+
+## When a run fails after a crash
+
+It ends with `m4trix:run.failed` and the kind [`abandoned`](../api-reference/errors.md#runs), and the message says why:
+
+- **Three servers in a row have crashed with it.** Maybe the run is the reason. Change the number with `maxAttempts`.
+- **An agent with `.afterCrash('fail')`** was at work.
+- **`recovery.principal` returned `undefined`.**
+- **It began with a [transient event](../api-reference/agent-network-event.md#transient-events).** That one is not stored.
+- **A stored event does not fit its schema any more,** see below.
+
+## While you deploy
+
+Old and new servers run side by side for a while, and a new one may get a run that an old one began:
+
+- **Change schemas so that stored events still fit:** [Stored events are decoded](../concepts/context.md#stored-events-are-decoded). Otherwise the run fails, and the message names the event and the field.
+- **An agent that you have removed** gets nothing any more. The run goes on without it, and a warning is logged. If it was the one that ends the run, the run is [idle for too long](error-handling-observability.md#timeouts) and fails.
+- **Stop the old servers with [`app.stop({ drain })`](deployment.md#restarts-and-deploys).** Then their runs can end, and nobody has to take them over.
+
+## What is lost
+
+- **[Transient events](../api-reference/agent-network-event.md#transient-events),** such as the pieces of a text. The agent streams them again from the start. A page can drop the old ones at `m4trix:run.recovered`.
+- **A run that [waits for its turn](../api-reference/running-network.md#when-the-conversation-is-busy).** It is only in memory. A client that [sends its request again](../api-reference/io-adapters.md#send-a-request-again) with the same key begins it, and never twice.
+- **The live stream.** The client connects again. On another server it gets what is stored, see [Scaling out](deployment.md#scaling-out).
+- **Runs without a started network.** With `network.expose` alone, no server looks for runs of others. `chatEndpoint` starts its network with the first request, and looks from then on.
+
+## Try it
+
+Start your program twice on one database. Begin a run, and end the process that works on it with `kill -9`. About 30 seconds later the other one goes on. A shorter `lease`, such as `'3 seconds'`, makes this quicker.

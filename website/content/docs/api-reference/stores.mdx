@@ -162,7 +162,7 @@ A store can also keep a record of runs, `store.runs`. The network uses it for wh
 
 - A conversation has [one run at a time](running-network.md#with-several-servers).
 - A request that is sent twice [starts one run](running-network.md#start-once).
-- A run whose process is gone ends as failed, with the kind `abandoned`, and blocks nobody.
+- A run whose process is gone [goes on in another one](../guides/crash-recovery.md).
 - A process that was silent for too long writes nothing more into a run that it has lost.
 
 The store in memory and the [Postgres store](../guides/postgres-store.md#runs) have it. A store without `runs` works as well. The first two then hold only for the runs of one `AgentNetwork` object, which remembers the ids and keys of its newest 5000 runs.
@@ -180,7 +180,7 @@ The store in memory and the [Postgres store](../guides/postgres-store.md#runs) h
 | `claim({ owner, leaseMs, group, limit })` | Takes over runs of processes that are not |
 | `release(owner)` | Lets others take over at once, for example at a deploy |
 | `send(key, runId, message)` | Leaves a message for the process that has the run. No network uses it yet |
-| `note(run, id, value)`, `notes(run)` | Keeps small facts about an open run. The first value for an id stays. No network uses them yet |
+| `note(run, id, value)`, `notes(run)` | Keeps small facts about an open run, such as which agent is done with which event, and the results of [`once`](agent.md#once). The first value for an id stays |
 
 A store that has it guarantees that
 

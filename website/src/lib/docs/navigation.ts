@@ -62,6 +62,7 @@ export const DOCS_TABS: DocsTab[] = [
           'guides/testing',
           'guides/postgres-store',
           'guides/deployment',
+          'guides/crash-recovery',
         ],
       },
       {

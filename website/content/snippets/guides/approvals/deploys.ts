@@ -32,7 +32,9 @@ export const Questions = ContextFold.of('questions')
   );
 // #endregion fold
 
-async function deploy(service: string, _options: { signal: AbortSignal }): Promise<void> {
+type Call = { idempotencyKey: string; signal: AbortSignal };
+
+async function deploy(service: string, _call: Call): Promise<void> {
   console.log(`deploying ${service}`);
 }
 
@@ -53,7 +55,7 @@ const deployer = Agent.of('deployer')
   .listensTo([DeployDecided])
   .emits([DeployDone])
   .folds([Questions])
-  .logic(async ({ triggerEvent, folds, signal, emit }) => {
+  .logic(async ({ triggerEvent, folds, once, emit }) => {
     const { payload, meta } = triggerEvent;
     const question = (await folds.questions()).find(({ id }) => id === payload.id);
 
@@ -62,7 +64,7 @@ const deployer = Agent.of('deployer')
     } else if (!payload.approved) {
       emit(DeployDone.make({ text: `${question.service} is not deployed.` }));
     } else {
-      await deploy(question.service, { signal });
+      await once('deploy', (call) => deploy(question.service, call));
       emit(DeployDone.make({ text: `${question.service} is deployed.` }));
     }
   });

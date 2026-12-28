@@ -66,6 +66,10 @@ That is the right default for one agent that answers. If the others should go on
 
 A mistake in an emit counts as throwing, even inside a `try`: an event that is not in `.emits()`, a payload that does not fit, or a channel that does not take it.
 
+## When its server crashes
+
+With a store that several servers share, another one [carries the run on](../guides/crash-recovery.md). An agent that was at work gets its event again. What it had emitted does not happen twice, but what it did outside would, such as a payment. Put such a step into [`once`](../guides/crash-recovery.md#use-once).
+
 ## An agent that sees everything
 
 Without `.listensTo()`, an agent gets every event on its channels. Only the runtime's own `m4trix:*` events are left out. That is good for logs:

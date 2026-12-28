@@ -31,11 +31,26 @@ All are optional, except `layers` for a network that has some.
 | `idleTimeout` | `'60 seconds'` | How long a run in which [nothing is left to do](../concepts/networks.md#how-a-run-ends) waits for the event that ends it, before it fails. When you set it, a run without such an event stays open for so long too, and is then complete. One that begins with the end of a [detached run](agent.md#detached-runs) never waits |
 | `maxDuration` | `'10 minutes'` | Fails a run that takes longer |
 | `maxDepth`, `maxEvents`, `maxRuns`, `maxTokens`, `maxCostUsd` | those of the network | [Limits of a run](../guides/error-handling-observability.md#run-limits-usage-and-budgets) |
+| [`recovery`](#recovery) | on | Carries on the runs of a server that is gone. It needs a store that [several servers share](#with-several-servers) |
 | `capacity` | `16` | How many events may wait for an agent in one run before events from outside have to wait, see [Concurrency model](agent-network.md#concurrency-model) |
 
 `start` rejects when a layer is missing or an option is invalid. Call [`app.stop()`](#stop) when you are done, also in a script: it waits until the traces are written.
 
 A network can be started more than once. The apps then share the [store](stores.md), and `reply` and `cancel` find the runs of all of them. Events stay in the app they were published in, unless you give the network a [transport](stores.md#event-transport).
+
+### Recovery
+
+`recovery: { … }` says how the app carries on the runs of a server that is gone. What your agents have to do for that is in [Crash recovery](../guides/crash-recovery.md).
+
+<Snippet file="guides/crash-recovery/shop.ts" region="start" title="app.ts" />
+
+| Option | Default | |
+|--------|---------|---|
+| `principal` | `(id) => ({ id })` | Makes the [principal](../guides/auth-multitenant.md) of a run from its id, which is all that is stored of it. May be async. `undefined` fails the run |
+| `maxAttempts` | `3` | After how many crashes in a row a run fails, with the kind [`abandoned`](io-adapters.md#run-lifecycle) |
+| `poll` | `'2 seconds'` | How often the app looks for such runs. It looks more often with a [`lease`](agent-network.md#setup-options) below 10 seconds: five times in a `lease` |
+
+`recovery: false` turns it off: this app takes over no runs. One that is in the way of a new run in its conversation ends as `abandoned`. Without a store that several servers share, there is nothing to carry on, and nothing is looked for.
 
 ## `run`
 
@@ -161,7 +176,7 @@ Servers that share a store with a [record of runs](stores.md#a-record-of-runs), 
 
 - **A run that waits** looks every 2 seconds whether it is its turn. When runs wait on several servers, the one that looks first is next.
 - **`'interrupt'` and `'steer'`** wait, as `'queue'` does. A run is only stopped or steered on its own server.
-- **When a server is gone,** the run that waits ends the run of that server, as `failed` with the kind [`abandoned`](io-adapters.md#run-lifecycle), and begins. That is up to 30 seconds after the last sign of life of that server. You can set this time with [`lease`](agent-network.md#setup-options).
+- **When a server is gone,** another one [carries its runs on](../guides/crash-recovery.md), 30 seconds after its last sign of life. You can set this time with [`lease`](agent-network.md#setup-options). A run that waits begins after that. When no app does that, because [`recovery`](#recovery) is off or there is only `network.expose`, the run that waits ends the old one, as `failed` with the kind [`abandoned`](io-adapters.md#run-lifecycle).
 - **A server that was only away,** for example paused, finds that it has lost its runs when it is back. It writes nothing more in them. Its agents are stopped, and an `error` in the [log](../guides/observability.md#logger) names the run.
 
 So nothing goes wrong when requests of one conversation reach several servers. But to stop a run, to answer its `ask` or to see it live, a request has to reach the server of the run: see [Scaling out](../guides/deployment.md#scaling-out).

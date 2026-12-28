@@ -125,7 +125,7 @@ A run ends once. The first of these counts:
 | Another run is started in its conversation, with [`whenBusy: 'interrupt'`](#one-run-at-a-time) | cancelled |
 | `app.stop()` | cancelled |
 | Its [conversation is deleted](../api-reference/stores.md#delete-a-conversation) | cancelled |
-| Its server crashes, and another run [is started in the conversation](../api-reference/running-network.md#with-several-servers) | failed |
+| Its server crashes, and no other one [can carry it on](../guides/crash-recovery.md#when-a-run-fails-after-a-crash) | failed |
 | An agent began it with [`run` or `start`](../guides/sub-agents.md#a-run-of-its-own), and the run of that agent ends first. A [detached](../guides/sub-agents.md#work-that-outlives-the-run) one goes on | cancelled |
 
 **Nothing is left to do** once every event is delivered, no agent is at work or waits for an `ask`, and the runs that its agents began are over, but for detached ones. A run that has no `endsOn` and no `until` is then complete at once. So is one that began with the end of a detached run: nobody waits for an answer there. If a run should stay open for events from outside, such as a second message from a client, give it an `idleTimeout`: it is complete when none came for that long.

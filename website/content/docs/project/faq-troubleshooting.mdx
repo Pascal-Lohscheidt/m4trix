@@ -102,7 +102,9 @@ Every model of the [AI SDK](https://ai-sdk.dev), with [`aiSdkModel`](../guides/m
 
 ### Does a run survive a restart?
 
-Its events do, with a store that lasts. The run does not: nobody goes on with it. The next run of the conversation starts from what is stored.
+- **After a crash, yes,** with a store that several processes share, such as [Postgres](../guides/postgres-store.md). Another process carries it on, or the new one once it is up: see [Crash recovery](../guides/crash-recovery.md).
+- **When you stop the process with `app.stop()`, no.** It is cancelled, unless you [let it finish](../guides/deployment.md#restarts-and-deploys).
+- **With the store in memory, no.** Its events are gone too.
 
 ## Evals
 

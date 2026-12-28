@@ -14,6 +14,7 @@ A network is a part of your server, so it goes wherever your [Next.js](nextjs.md
 | [`auth`](auth-multitenant.md) with a principal | Without one, whoever knows the id of a conversation can read it |
 | `maxDuration` | A run fails after 10 minutes unless you say otherwise |
 | [`maxTokens`](error-handling-observability.md#run-limits-usage-and-budgets) | It is off by default. `maxCostUsd` too, which needs [prices](models.md#what-a-call-costs) from you |
+| [`once`](crash-recovery.md) around payments, mails and the like | After a crash, an agent may run again |
 | [`logger` and `onMetric`](observability.md) | Warnings go to the console by default, metrics nowhere |
 
 ## Behind a proxy or load balancer
@@ -32,7 +33,7 @@ A stream holds a connection for as long as it is open. That of a run ends with t
 
 ## Restarts and deploys
 
-A run is in the memory of its process. When the process ends, the run ends. Let it finish first:
+A run is in the memory of its process. Before you stop the process, let its runs finish:
 
 <Snippet file="guides/express/server.ts" region="stop" title="server.ts" />
 
@@ -46,7 +47,7 @@ For a chat, `chatEndpoint` takes the app that you have started, so you can stop 
 
 <Snippet file="guides/deployment/chat.ts" region="stop" title="app/api/chat/route.ts" />
 
-Without it, answers break off in the middle, as they do when a server crashes. Nobody finishes such a run. The page says that something went wrong each time it loads the chat, until the user writes again. That message ends the old run as [`abandoned`](../api-reference/running-network.md#with-several-servers) and gets its answer, but it may wait for up to 30 seconds first.
+Without it, answers break off in the middle, as they do when a server crashes. With a store like [Postgres](postgres-store.md), another server [carries such a run on](crash-recovery.md) after 30 seconds. The page may say until then that something went wrong, and shows the answer once it is loaded again. A new message waits until the old run is over.
 
 ## Hosts for a chat
 
@@ -88,7 +89,7 @@ Live events can travel between instances through the [`transport`](../api-refere
 
 ## Long human waits
 
-A run that waits for a person ends with its process. So end it with the question, and let the decision start a new one: [Approvals](approvals.md).
+A run that waits for a person is open as long as it waits, and a deploy cancels it. So end it with the question, and let the decision start a new one: [Approvals](approvals.md).
 
 ## Edge / Serverless
 

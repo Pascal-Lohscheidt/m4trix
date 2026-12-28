@@ -24,11 +24,13 @@ const shop = (port: number, model: string, todo: string) => `
     .input(S.Struct({ amount: S.Number }))
     .output(S.String)
     .needsApproval()
-    .define(async ({ input }) => {
-      console.log('refunding ' + JSON.stringify(input));
-      await works.until;
-      return input.amount + ' refunded';
-    });
+    .define(({ input, once }) =>
+      once('refund', async ({ idempotencyKey }) => {
+        console.log('refunding ' + JSON.stringify(input) + ' with the key ' + idempotencyKey);
+        await works.until;
+        return input.amount + ' refunded';
+      }),
+    );
   const model = scriptedModel(${model});
   const store = connectStore(${port});
   const network = LoopAgent.network(LoopAgent.of('support', { model, tools: [refund] }), {
@@ -98,7 +100,9 @@ describe('a person decides when the process that asked is gone', () => {
     const late = await startScript(shop(port, `['Again.']`, decides(false)));
     expect(await late.exited).toBe(0);
 
-    expect(refundsIn(one.output, other.output, late.output)).toEqual(['refunding {"amount":10}']);
+    expect(refundsIn(one.output, other.output, late.output)).toEqual([
+      expect.stringContaining('refunding {"amount":10}'),
+    ]);
     const [first, ...others] = [one, other, late].map(({ output }) =>
       linesOf(output()).filter((line) => !line.startsWith('refunding')),
     );
@@ -114,17 +118,20 @@ describe('a person decides when the process that asked is gone', () => {
     ]);
   }, 30_000);
 
-  it('does not run it again when the process in which it ran has died', async () => {
+  it('gives the money back with the same key when the process that did so has died', async () => {
     const port = await askAndDie();
     const dying = await startScript(shop(port, '[]', `works.until = never; ${decides(true)}`));
     await expect.poll(dying.output, { timeout: 10_000 }).toContain('refunding');
     dying.child.kill('SIGKILL');
     await dying.exited;
 
-    const next = await startScript(shop(port, `['Again.']`, decides(true)));
+    const next = await startScript(shop(port, `['Done.']`, decides(true)));
     expect(await next.exited).toBe(0);
-    expect(next.output()).toContain('m4trix:run.failed');
-    expect(next.output()).toContain('"state":"interrupted","approved":true');
-    expect(refundsIn(dying.output, next.output)).toEqual(['refunding {"amount":10}']);
+    expect(next.output()).toContain('m4trix:run.completed');
+    expect(next.output()).toContain('"state":"done","approved":true,"output":"10 refunded"');
+    const [first, second, ...more] = refundsIn(dying.output, next.output);
+    expect(first).toMatch(/^refunding {"amount":10} with the key \w{64}$/);
+    // Whoever pays knows the key, and does so once.
+    expect([second, more]).toEqual([first, []]);
   }, 30_000);
 });

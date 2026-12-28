@@ -130,7 +130,7 @@ Nothing is deleted by itself. Call `purge` regularly, e.g. once a day from a sch
 const deleted = await store.purge({ olderThan: '90 days' });
 ```
 
-It deletes the conversations that had no event for that long and resolves with their number. `olderThan` takes seconds, minutes, hours, days or weeks, or a number of milliseconds. It never deletes a conversation in which a run is open. That goes for the run of an instance that crashed too, until somebody writes in the conversation again. It can run next to everything else.
+It deletes the conversations that had no event for that long and resolves with their number. `olderThan` takes seconds, minutes, hours, days or weeks, or a number of milliseconds. It never deletes a conversation in which a run is open. That goes for the run of an instance that crashed too, until another one has carried it to its end. It can run next to everything else.
 
 ## Runs
 
@@ -138,12 +138,12 @@ The store also keeps a record of every run: which process has it, and whether it
 
 - **One run at a time in a conversation.** A message that comes to another instance [waits for its turn](../api-reference/running-network.md#with-several-servers).
 - **A request that is sent twice starts one run.** See [`idempotencyKey`](../api-reference/running-network.md#start-once).
-- **An instance that crashed blocks no conversation.** The next message ends its run as failed, with the kind `abandoned`, and goes on.
+- **The run of an instance that crashed goes on in another one.** What your agents have to do for that is in [Crash recovery](crash-recovery.md).
 - **Deleting a conversation ends the runs in it.**
 
 Instances find each other by the `name` of the network. Two networks with one name would end each other's runs. And when you change the name, the new instances do not see the runs that still go on under the old one: let those end first.
 
-An instance that has a run says every 2 seconds that it is there. When it was silent for 30 seconds, the others take it for gone. Change that with [`lease`](../api-reference/agent-network.md#setup-options). An instance without runs asks the database nothing.
+An instance that has a run says every 2 seconds that it is there. When it was silent for 30 seconds, the others take it for gone. Change that with [`lease`](../api-reference/agent-network.md#setup-options). Every instance that you have started with `network.start()` also asks every 2 seconds whether there are runs to take over. That is one statement.
 
 **A run stays in the process that started it.** Another one cannot stop it, answer its `ask` or show it live. See [Scaling out](deployment.md#scaling-out).
 

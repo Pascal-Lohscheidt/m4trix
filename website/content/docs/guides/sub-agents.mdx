@@ -117,7 +117,7 @@ Later: Done: shop:2.1
 - **It is told however it ends:** also when it failed, took too long or was cancelled. `status` says which.
 - **Give it a `maxDuration`.** Without one, the one of the app holds, 10 minutes by default.
 - **It needs `network.start()`.** With `network.expose()`, everything ends with the request, and `start` rejects.
-- **It goes on in this process only.** When the app stops, the build is cancelled. After a crash, nobody goes on with it.
+- **When the app stops, the build is cancelled.** After a crash, another server [carries it on](crash-recovery.md).
 
 All rules are in the reference: [Detached runs](../api-reference/agent.md#detached-runs).
 

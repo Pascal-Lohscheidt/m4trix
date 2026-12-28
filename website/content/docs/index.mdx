@@ -54,10 +54,11 @@ Agents never call each other. They only know events, so you can add, replace or 
 - **You build a chat with tools** for a web app: streaming, a stop button, approvals, long conversations.
 - **Several agents work together**, and you do not want them to be one long function.
 - **Your code is TypeScript**, and you want events, tools and answers to have types.
+- **Work has to go on after a crash.** With a store like [Postgres](guides/postgres-store.md), another server [carries the run on](guides/crash-recovery.md).
 
 ## When it does not
 
-- **Work that has to finish even after a crash.** A run lives in one process. With a store like [Postgres](guides/postgres-store.md) its events outlive the process, but nobody finishes the run. The next run of the conversation goes on from what is stored.
+- **A run that sleeps for days.** A run that waits stays open, and fails after its `maxDuration`. End it, and let [the answer start a new one](guides/approvals.md).
 - **You want to click agents together.** There is no visual editor.
 
 Do you know LangGraph? [Coming from LangGraph](getting-started/from-langgraph.md) has the words side by side, and what is missing here.

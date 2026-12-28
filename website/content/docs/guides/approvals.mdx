@@ -10,7 +10,7 @@ Some things should not happen before a person says yes: paying money back, a dep
 | --- | --- |
 | A chat in which a model calls tools | [The loop agent](#with-the-loop-agent), which does all of this |
 | Agents of your own | [Two runs](#with-agents-of-your-own), as in the example below |
-| Agents of your own, and an answer that comes within minutes | [`ask` and `app.reply`](auth-multitenant.md#answer-an-agent-from-outside). That is less code: the agent waits and goes on. But its run goes on as long as it waits, and ends with its process |
+| Agents of your own, and an answer that comes within minutes | [`ask` and `app.reply`](auth-multitenant.md#answer-an-agent-from-outside). That is less code: the agent waits and goes on. But its run goes on as long as it waits, and a deploy cancels it |
 
 ## With the loop agent
 
@@ -88,7 +88,7 @@ There were two decisions, and one deploy.
 - **A second decision without the key,** for example from a script that forgot it, starts a run. But the fold knows that the question is decided, and nothing is deployed.
 - **A decision that nobody asked for,** or one from another team, finds no such question in its conversation. Nothing is deployed.
 - **When the deploy fails,** the run fails, and the question stays decided. The same key gives you the failed run from then on. To try again, ask again: that is a question with a new `id`.
-- **When the process dies in the middle of the deploy,** no other one begins it again. Look at how far it came, then ask again.
+- **When the process dies in the middle of the deploy,** another one [carries the run on](crash-recovery.md) and calls `deploy` again, with the same `idempotencyKey`. When the deploy was done already, `once` knows it, and nothing is deployed again.
 
 ## How long a question stays
 
