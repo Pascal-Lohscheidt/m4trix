@@ -1,0 +1,130 @@
+// @vitest-environment node
+import { afterEach, describe, expect, it } from 'vitest';
+import { killScripts, startScript } from '../../script.spec-helper.js';
+import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
+import { serveStore } from '../agent-network/stores/remote-store.spec-helper.js';
+
+/**
+ * Real processes that share a store, of which each is gone before the next one begins, or dies in the
+ * middle: the one that asks, those that hear the decision, and one that comes later.
+ */
+
+/** A shop: `todo` has a `page()` that sends an event, and writes what comes of it line by line. */
+const shop = (port: number, model: string, todo: string) => `
+  import { Schema as S } from 'effect';
+  import { chatEndpoint, LoopAgent, Tool } from './index.js';
+  import { approvalDecided, followRun, userMessage } from './chat/index.js';
+  import { scriptedModel } from './testing/index.js';
+  import { connectStore } from './matrix/agent-network/stores/remote-store.spec-helper.js';
+
+  // The connection to the store keeps the process alive.
+  const never = new Promise(() => {});
+  const works = { until: Promise.resolve() };
+  const refund = Tool.of({ name: 'refund', description: 'Gives money back' })
+    .input(S.Struct({ amount: S.Number }))
+    .output(S.String)
+    .needsApproval()
+    .define(async ({ input }) => {
+      console.log('refunding ' + JSON.stringify(input));
+      await works.until;
+      return input.amount + ' refunded';
+    });
+  const model = scriptedModel(${model});
+  const store = connectStore(${port});
+  const network = LoopAgent.network(LoopAgent.of('support', { model, tools: [refund] }), {
+    store,
+    name: 'shop',
+    lease: '1 second',
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+  });
+  const app = await network.start();
+  const chat = chatEndpoint(app);
+  const server = (url, init) => chat.fetch(new Request(new URL(url, 'http://shop'), init));
+  const url = '/api/chat?chat=42';
+  const send = async (event) => {
+    for await (const { name, meta } of followRun(url, { start: event, fetch: server })) {
+      if (!name.endsWith('-delta')) console.log(meta.runId + ' ' + name);
+    }
+  };
+  const callOf = async () => {
+    const { messages } = await (await server(url)).json();
+    return messages[1].parts[0];
+  };
+  ${todo}
+  await app.stop();
+  store.disconnect();
+`;
+
+const ASKS = `{ toolCalls: [{ toolName: 'refund', input: { amount: 10 } }] }`;
+const decides = (approved: boolean) => `
+  const { toolCallId } = await callOf();
+  await send(approvalDecided(toolCallId, ${approved}));
+  console.log(JSON.stringify(await callOf()));
+`;
+
+describe('a person decides when the process that asked is gone', () => {
+  const closing: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    killScripts();
+    for (const close of closing.splice(0)) await close();
+  });
+
+  /** The store, with a question in it, and nobody who has asked it any more. */
+  const askAndDie = async () => {
+    const store = createInMemoryNetworkStore({ durable: true });
+    if (!store.runs) throw new Error('the in-memory store has a ledger');
+    const { port, close } = await serveStore({ ...store, runs: store.runs });
+    closing.push(close);
+    const asking = await startScript(
+      shop(port, `[${ASKS}]`, `await send(userMessage('Refund me')); await never;`),
+    );
+    await expect.poll(asking.output, { timeout: 10_000 }).toContain('run.completed');
+    asking.child.kill('SIGKILL');
+    expect(await asking.exited).toBe(null);
+    expect(asking.output()).toContain('chat.approval-requested');
+    return port;
+  };
+  const linesOf = (output: string): string[] => output.split('\n').filter((line) => line !== '');
+  const refundsIn = (...outputs: ReadonlyArray<() => string>): string[] =>
+    outputs.flatMap((output) => linesOf(output()).filter((line) => line.startsWith('refunding')));
+
+  it('runs the tool in one of those that hear of it, and tells each what came of it', async () => {
+    const port = await askAndDie();
+    const [one, other] = await Promise.all(
+      [true, true].map((yes) => startScript(shop(port, `['Done.']`, decides(yes)))),
+    );
+    if (!one || !other) throw new Error('there are two');
+    expect([await one.exited, await other.exited]).toEqual([0, 0]);
+    const late = await startScript(shop(port, `['Again.']`, decides(false)));
+    expect(await late.exited).toBe(0);
+
+    expect(refundsIn(one.output, other.output, late.output)).toEqual(['refunding {"amount":10}']);
+    const [first, ...others] = [one, other, late].map(({ output }) =>
+      linesOf(output()).filter((line) => !line.startsWith('refunding')),
+    );
+    for (const lines of others) expect(lines).toEqual(first);
+    const run = first?.[0]?.split(' ')[0];
+    expect(first).toEqual([
+      `${run} chat.approval-decided`,
+      `${run} chat.tool-started`,
+      `${run} chat.tool-finished`,
+      `${run} chat.assistant-message`,
+      `${run} m4trix:run.completed`,
+      expect.stringContaining('"output":"10 refunded"'),
+    ]);
+  }, 30_000);
+
+  it('does not run it again when the process in which it ran has died', async () => {
+    const port = await askAndDie();
+    const dying = await startScript(shop(port, '[]', `works.until = never; ${decides(true)}`));
+    await expect.poll(dying.output, { timeout: 10_000 }).toContain('refunding');
+    dying.child.kill('SIGKILL');
+    await dying.exited;
+
+    const next = await startScript(shop(port, `['Again.']`, decides(true)));
+    expect(await next.exited).toBe(0);
+    expect(next.output()).toContain('m4trix:run.failed');
+    expect(next.output()).toContain('"state":"interrupted","approved":true');
+    expect(refundsIn(dying.output, next.output)).toEqual(['refunding {"amount":10}']);
+  }, 30_000);
+});

@@ -1,14 +1,10 @@
 // @vitest-environment node
-import { PGlite } from '@electric-sql/pglite';
-import postgres from 'postgres';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { build, createWorkshop, order } from './detached-runs.spec-helper.js';
 import { isRunEndEnvelope } from './run-lifecycle.js';
-import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import { breakableConnection } from './stores/connection.spec-helper.js';
 import { unique } from './stores/contract-fixtures.js';
-import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
-import { createPostgresStore } from './stores/postgres-store.js';
+import { sharedStores } from './stores/shared-stores.spec-helper.js';
 import { say } from './when-busy.spec-helper.js';
 
 /**
@@ -16,44 +12,7 @@ import { say } from './when-busy.spec-helper.js';
  * that may go wrong between them is tested with the one in memory.
  */
 
-const schema = unique('shared').replace(/-/g, '_');
-const url = process.env.TEST_POSTGRES_URL;
-
-/** What each store is made of, once that is asked for, and what closes that. */
-const kinds: ReadonlyArray<
-  readonly [string, () => { store: AgentNetworkStore; setUp?(): Promise<void>; close?(): unknown }]
-> = [
-  ['in memory', () => ({ store: createInMemoryNetworkStore({ durable: true }) })],
-  [
-    'PGlite',
-    () => {
-      const db = new PGlite();
-      const store = createPostgresStore({ query: (text, params) => db.query(text, params) });
-      return { store, setUp: () => store.setup(), close: () => db.close() };
-    },
-  ],
-  ...(url
-    ? [
-        [
-          'TEST_POSTGRES_URL',
-          () => {
-            const sql = postgres(url, { max: 10, onnotice: () => {} });
-            const store = createPostgresStore({
-              schema,
-              query: async (text, params) => ({ rows: await sql.unsafe(text, params as never[]) }),
-            });
-            const close = async (): Promise<void> => {
-              await sql.unsafe(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-              await sql.end();
-            };
-            return { store, setUp: () => store.setup(), close };
-          },
-        ] as const,
-      ]
-    : []),
-];
-
-describe.each(kinds)('processes that have one store, %s', (_, create) => {
+describe.each(sharedStores)('processes that have one store, %s', (_, create) => {
   let shared: ReturnType<typeof create>;
   beforeAll(async () => {
     shared = create();
