@@ -299,7 +299,10 @@ describe('assertDependencyMatch', () => {
         agentLayers: [openAiLayer],
         networkLayers: [dbLayer],
       }),
-    ).toThrow('Dependency mismatch for agent agent-1: missing network layer(s): OpenAi');
+    ).toThrow(
+      'Dependency mismatch for agent agent-1: missing network layer(s): OpenAi. Declare them ' +
+        'with AgentNetwork.dependsOn(…)',
+    );
   });
 });
 

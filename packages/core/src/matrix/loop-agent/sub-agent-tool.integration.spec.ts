@@ -755,6 +755,21 @@ describe('a sub-agent is known', () => {
     await chat.send(says('Go'));
     expect(resultsIn(child.requests[1])).toEqual({ f: 'Moby Dick, on whales' });
   });
+
+  test('behind toolSearch with its layers in dependsOn, as the error says', () => {
+    const Books = DependencyLayer.of({ name: 'Books' }).define<{ find(word: string): string }>();
+    const model = strictModel([]);
+    const librarian = subAgentTool('librarian', { description, model, dependsOn: [Books] });
+    const tools = [toolSearch({ tools: [librarian] })];
+
+    expect(() => LoopAgent.network(LoopAgent.of('support', { model, tools }))).toThrow(
+      'Dependency mismatch for agent librarian: missing network layer(s): Books. Declare them ' +
+        'with AgentNetwork.dependsOn(…), or in `dependsOn` of the agent that ' +
+        'LoopAgent.network(agent) gets',
+    );
+    const support = LoopAgent.of('support', { model, tools, dependsOn: [Books] });
+    expectTypeOf(LoopAgent.network(support)).toEqualTypeOf<AgentNetwork<typeof Books>>();
+  });
 });
 
 test('options that can never work are refused at once', () => {

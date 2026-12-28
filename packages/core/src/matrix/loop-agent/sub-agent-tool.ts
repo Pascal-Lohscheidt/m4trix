@@ -74,6 +74,8 @@ const ON_ITS_OWN =
  * - When it stops early or fails, the model is told so, and what the sub-agent had said by then.
  * - **It cannot ask a person.** A tool of it that needs an approval does not run, and it is told
  *   so. With `needsApproval` you are asked about the task before it begins.
+ * - **It has hooks of its own.** `beforeTool` of the agent that calls it decides about the task, not
+ *   about what is done for it. Give both the same hooks where one rule is for both.
  * - It has the limits of the turn it is called in, and what it uses counts towards that one too.
  *   `maxTokens`, `maxCostUsd`, `maxDuration` and the like are limits of its own, for one task.
  * - For a page that shows what it does meanwhile, see `ChatToolPart.messages`.

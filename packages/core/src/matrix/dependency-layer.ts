@@ -240,7 +240,9 @@ export function assertDependencyMatch(options: {
 
   if (missing.length > 0) {
     throw new Error(
-      `Dependency mismatch for agent ${options.agentId}: missing network layer(s): ${missing.join(', ')}`,
+      `Dependency mismatch for agent ${options.agentId}: missing network layer(s): ` +
+        `${missing.join(', ')}. Declare them with AgentNetwork.dependsOn(…), or in \`dependsOn\` ` +
+        'of the agent that LoopAgent.network(agent) gets.',
     );
   }
 }

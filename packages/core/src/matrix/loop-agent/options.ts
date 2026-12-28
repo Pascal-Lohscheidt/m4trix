@@ -68,6 +68,9 @@ type Nothing = undefined | void;
 /**
  * Functions around the model and the tools: guardrails, logging, limits of your own. All may be
  * async. One that throws fails the run.
+ *
+ * They are for this agent alone. A sub-agent (`subAgentTool`) has its own: give it those that have
+ * to hold for what it does, too.
  */
 export type LoopAgentHooks<TLayers = Readonly<Record<string, unknown>>> = {
   /**
@@ -92,7 +95,8 @@ export type LoopAgentHooks<TLayers = Readonly<Record<string, unknown>>> = {
    * call that someone approved already, or that cannot run anyway.
    *
    * With `toolSearch` and `codeTool` it is asked about the tools behind them, by their own names.
-   * Code cannot wait for a person, so a call from code with an `approval` is refused.
+   * Code cannot wait for a person, so a call from code with an `approval` is refused. About a
+   * sub-agent it is asked once per task, and not about the tools that one uses.
    */
   readonly beforeTool?: (
     call: LoopToolCall,
@@ -103,7 +107,8 @@ export type LoopAgentHooks<TLayers = Readonly<Record<string, unknown>>> = {
    * Return a changed one to replace it.
    *
    * Everyone who may read the chat gets the results, and the messages of the errors your tools
-   * throw. Take out here what is not for them. A trace has what the tool returned.
+   * throw. Take out here what is not for them. A trace has what the tool returned. What a tool of a
+   * sub-agent returned only goes through the hooks of that one.
    */
   readonly afterTool?: (
     call: LoopFinishedToolCall,
@@ -175,7 +180,10 @@ export type LoopAgentOptions<
   readonly tools?:
     | TTools
     | ((ctx: LoopAgentContext<LayersFromDeps<TLayer>>) => MaybePromise<LoopAgentTools>);
-  /** Layers for your functions and sources. Those of the tools in `tools` are there anyway. */
+  /**
+   * Layers for your functions, for your sources, and for the tools these return. Those of the tools
+   * in `tools` are there anyway.
+   */
   readonly dependsOn?: ReadonlyArray<TLayer>;
   /**
    * Events that tools of a source or of a function emit. An agent declares what it may emit, and
