@@ -11,7 +11,7 @@ test('starts over when the model breaks off', async () => {
   ]);
   const emitted: unknown[] = [];
 
-  await assistant.produce().invoke({
+  await assistant.invoke({
     triggerEvent: Question.makeBound(
       { runId: 'run-1', contextId: 'ctx-1' },
       { text: 'Name a river in Spain.' },

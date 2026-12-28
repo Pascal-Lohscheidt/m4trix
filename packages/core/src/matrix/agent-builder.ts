@@ -1,5 +1,5 @@
 import { Result, type Schema as S } from 'effect';
-import { Agent, type AgentLogic } from './agent.js';
+import { Agent, type AgentInvokeOptions, type AgentLogic } from './agent.js';
 import { assertAgentName } from './agent-name.js';
 import type { AgentNetworkEventDef, EventMeta } from './agent-network/agent-network-event.js';
 import type { Envelope } from './agent-network/envelope.js';
@@ -53,6 +53,11 @@ export type EmitsOptions = {
 type ProduceArgs<TParams> = undefined extends TParams
   ? [params?: TParams, options?: { name?: string }]
   : [params: TParams, options?: { name?: string }];
+
+/** The builder, when its agent can be made without params; else what to call, as a type error. */
+type WithoutParams<TParams, TBuilder> = undefined extends TParams
+  ? TBuilder
+  : 'This agent takes params: call agent.produce(params).invoke(...)';
 
 type BuilderState<
   TParams,
@@ -317,6 +322,34 @@ export class AgentBuilder<
       logic,
       params: this.#decodeParams(params),
     });
+  }
+
+  /**
+   * Runs the logic once, without a network, usually in a test. For an agent with params, see
+   * `.produce(params)`, whose agent has the same method.
+   *
+   * ```ts
+   * const emit = vi.fn();
+   * await answerer.invoke({ triggerEvent: Question.makeBound({}, { text: 'Hi' }), emit });
+   * expect(emit).toHaveBeenCalledWith(Answer.make({ text: 'You asked: Hi' }));
+   * ```
+   *
+   * Rejects with what the logic throws, with the error of `fail(error)`, and with the
+   * `EmitValidationError` of an invalid emit.
+   */
+  async invoke(
+    this: WithoutParams<TParams, this>,
+    options?: AgentInvokeOptions<TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps>,
+  ): Promise<void> {
+    const builder = this as unknown as AgentBuilder<
+      undefined,
+      TListensTo,
+      TEmits,
+      TDeps,
+      TTools,
+      TFolds
+    >;
+    await builder.produce().invoke(options);
   }
 }
 

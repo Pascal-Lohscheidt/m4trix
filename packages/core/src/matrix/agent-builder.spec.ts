@@ -372,6 +372,70 @@ describe('AgentBuilder.logic', () => {
   });
 });
 
+describe('AgentBuilder.invoke', () => {
+  const Asked = AgentNetworkEvent.of('asked', S.Struct({ text: S.String }));
+  const Answered = AgentNetworkEvent.of('answered', S.Struct({ text: S.String }));
+  const Llm = DependencyLayer.of({ name: 'Llm' }).define<(prompt: string) => Promise<string>>();
+  const answerer = Agent.of('answerer')
+    .listensTo([Asked])
+    .emits([Answered])
+    .dependsOn(Llm)
+    .logic(async ({ triggerEvent, layers, emit }) => {
+      emit(Answered.make({ text: await layers.Llm(triggerEvent.payload.text) }));
+    });
+
+  test('runs the logic of an agent without params: nothing to produce first', async () => {
+    const emitted: string[] = [];
+    const invoked = answerer.invoke({
+      triggerEvent: Asked.makeBound({}, { text: 'hi' }),
+      layers: { Llm: async (prompt) => prompt.toUpperCase() },
+      emit: (event) => {
+        expectTypeOf(event).toEqualTypeOf<ReturnType<typeof Answered.make>>();
+        emitted.push(event.payload.text);
+      },
+    });
+    expectTypeOf(invoked).toEqualTypeOf<Promise<void>>();
+    await invoked;
+
+    expect(emitted).toEqual(['HI']);
+  });
+
+  test('takes what a produced agent takes, and nothing else', async () => {
+    expectTypeOf(answerer.invoke)
+      .parameter(0)
+      .toEqualTypeOf<Parameters<ReturnType<typeof answerer.produce>['invoke']>[0]>();
+    const layers = { Llm: async () => 'x' };
+    // @ts-expect-error - an event it does not listen to
+    await answerer.invoke({ layers, triggerEvent: Answered.makeBound({}, { text: 'no' }) });
+    // @ts-expect-error - a layer of the wrong type
+    await expect(answerer.invoke({ layers: { Llm: 'gpt' } })).rejects.toThrow();
+  });
+
+  test('rejects as a produced agent does', async () => {
+    const broken = Agent.of('broken').logic(() => {
+      throw new Error('broken');
+    });
+    await expect(broken.invoke()).rejects.toThrow('broken');
+    await expect(Agent.of('idle').invoke()).rejects.toThrow('Agent "idle" has no logic');
+  });
+
+  test('is not there for an agent with params: which ones?', async () => {
+    const translator = Agent.of('translator')
+      .params(S.Struct({ language: S.String }))
+      .logic(() => {});
+
+    // @ts-expect-error - This agent takes params: call agent.produce(params).invoke(...)
+    await expect(translator.invoke()).rejects.toBeInstanceOf(AgentParamsError);
+    await translator.produce({ language: 'de' }).invoke();
+
+    const optional = Agent.of('optional')
+      .params(S.UndefinedOr(S.String))
+      .logic(({ params }) => expect(params).toBeUndefined());
+    await optional.invoke();
+    expect.assertions(2);
+  });
+});
+
 describe('AgentBuilder as a type', () => {
   const Asked = AgentNetworkEvent.of('asked', S.Struct({ text: S.String }));
   const Answered = AgentNetworkEvent.of('answered', S.Struct({ text: S.String }));

@@ -89,7 +89,7 @@ Settings that differ between instances of the agent, checked with the schema whe
 
 ### `.produce(params, options?)`
 
-Makes the finished `Agent`. You need it only when the agent takes params, when you want two of it, or to [call it yourself](#invoke). For all others `registerAgent` does it.
+Makes the finished `Agent`. You need it only when the agent takes params, or when you want two of it. For all others `registerAgent` does it.
 
 <Snippet file="guides/reference/agent.ts" region="all" title="assistant.ts" />
 
@@ -167,7 +167,7 @@ Both functions get [what an agent's logic gets](#logicfn). Pass the result to `r
 
 ## `invoke`
 
-Calls the logic of an agent without a network, usually in a [test](../guides/testing.md):
+Calls the logic of an agent once, without a network, usually in a [test](../guides/testing.md). A builder has it as well as a produced agent, unless the agent takes params: `.produce(params).invoke(…)`.
 
 <Snippet file="guides/reference/agent.ts" region="invoke" title="answerer.test.ts" />
 

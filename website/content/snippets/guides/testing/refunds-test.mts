@@ -18,7 +18,7 @@ test('the clerk refunds what was approved', async () => {
   const emit = vi.fn();
   const ask = vi.fn(async () => ({ approved: true })); // the payload of the reply
 
-  await clerk.produce().invoke({
+  await clerk.invoke({
     triggerEvent: RefundWanted.makeBound({}, { order: '17' }),
     layers,
     emit,

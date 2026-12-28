@@ -16,7 +16,7 @@ A clerk who gives refunds. It looks up what the order cost, asks for an approval
 
 ## One agent alone
 
-`.produce().invoke(…)` runs the agent's logic once, with what you give it:
+`.invoke(…)` runs the agent's logic once, with what you give it. An agent that takes params is produced first: `.produce(params).invoke(…)`.
 
 <Snippet file="guides/testing/refunds-test.mts" region="agent" title="refunds.test.ts" twoslash={false} />
 

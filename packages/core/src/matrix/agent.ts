@@ -144,6 +144,36 @@ export type AgentDefinition<
   readonly folds: ReadonlyArray<AnyContextFold>;
 };
 
+/** What `.invoke(…)` takes in place of a network; what is left out is empty or does nothing. */
+export type AgentInvokeOptions<
+  TTriggerEvent,
+  TEmitEvent,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
+> = {
+  /** The event to handle: `Question.makeBound({}, { text })`. */
+  triggerEvent?: TTriggerEvent;
+  /** Gets each event the agent emits, once it is checked. */
+  emit?: (event: TEmitEvent) => void;
+  /** Answers `ask` with the payload of the reply (for a list of replies: with the event). */
+  ask?: AskHandler<TEmitEvent>;
+  run?: RunHandler<TEmitEvent>;
+  start?: StartHandler<TEmitEvent>;
+  layers?: LayersFromDeps<TDeps>;
+  history?: EventHistory;
+  /**
+   * Reads `ctx.folds`; a network passes one backed by its fold cache. Without it, every read
+   * folds `history` from scratch.
+   */
+  foldReader?: FoldReader;
+  principal?: Principal;
+  tracing?: RunTraceScope;
+  /** Aborts the invocation. Standalone calls without one get a signal that never aborts. */
+  signal?: AbortSignal;
+  complete?: () => void;
+  fail?: (error: unknown) => void;
+  reportUsage?: UsageReporter;
+};
+
 /** An agent ready to register: `Agent.of(name)…logic(…)`, then `.produce(params)`. */
 export class Agent<
   TParams = unknown,
@@ -252,27 +282,12 @@ export class Agent<
     return this.#definition.tools;
   }
 
-  async invoke(options?: {
-    triggerEvent?: TTriggerEvent;
-    emit?: (event: TEmitEvent) => void;
-    ask?: AskHandler<TEmitEvent>;
-    run?: RunHandler<TEmitEvent>;
-    start?: StartHandler<TEmitEvent>;
-    layers?: LayersFromDeps<TDeps>;
-    history?: EventHistory;
-    /**
-     * Reads `ctx.folds`; a network passes one backed by its fold cache. Without it, every read
-     * folds `history` from scratch.
-     */
-    foldReader?: FoldReader;
-    principal?: Principal;
-    tracing?: RunTraceScope;
-    /** Aborts the invocation. Standalone calls without one get a signal that never aborts. */
-    signal?: AbortSignal;
-    complete?: () => void;
-    fail?: (error: unknown) => void;
-    reportUsage?: UsageReporter;
-  }): Promise<void> {
+  /**
+   * Runs the logic once, without a network: for a test, with an event and stand-ins for what it
+   * uses. Rejects with what the logic throws, with the error of `fail(error)`, and with the
+   * `EmitValidationError` of an invalid emit. In a test, `.invoke(…)` of the builder does the same.
+   */
+  async invoke(options?: AgentInvokeOptions<TTriggerEvent, TEmitEvent, TDeps>): Promise<void> {
     const { params, logic, emits, tools, folds } = this.#definition;
     const { triggerEvent, emit, ask, layers, history, principal, tracing } = options ?? {};
     const agentId = this.getId();

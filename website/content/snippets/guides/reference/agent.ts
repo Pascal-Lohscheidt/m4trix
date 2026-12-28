@@ -65,7 +65,7 @@ export const deployer = Agent.of('deployer')
 // #region invoke
 const emitted: unknown[] = [];
 
-await answerer.produce().invoke({
+await answerer.invoke({
   triggerEvent: Question.makeBound({}, { text: 'Hi' }),
   emit: (event) => emitted.push(event),
 });
