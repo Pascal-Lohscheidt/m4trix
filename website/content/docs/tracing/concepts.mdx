@@ -253,7 +253,7 @@ When encountering a record written with a newer `schemaVersion` than the reader 
 
 ## Flushing and Graceful Shutdown
 
-Callback handlers write asynchronously and auto-flush finished traces by default (`autoFlush: true`), retrying transient store outages with exponential backoff.
+Callback handlers write asynchronously and auto-flush finished traces by default (`autoFlush: true`), retrying transient store outages with exponential backoff. A store that does not answer at all is an outage too, after one minute (`storeTimeoutMs`).
 
 Call `await tracer.flush()` when:
 

@@ -274,6 +274,7 @@ const tracer = Tracer.from(traceStore, {
   }),
   defaultLabels: { source: "eval-suite" }, // seeded onto every root Trace.annotation
   autoFlush: true, // default
+  storeTimeoutMs: 60_000, // default: how long to wait for one answer of the store
 });
 ```
 
@@ -282,7 +283,8 @@ const tracer = Tracer.from(traceStore, {
   `hook`, `label`, `internal`) and are counted in `tracer.stats()`. The default handler warns at
   most once a minute per kind.
 - **Outages.** A failed flush keeps its records and is retried after 1 s, doubling up to 30 s;
-  traces finishing meanwhile join that retry instead of each hitting the store.
+  traces finishing meanwhile join that retry instead of each hitting the store. A store that does
+  not answer within `storeTimeoutMs` has failed too.
 - **Bounded memory.** Runs are buffered until written. If more than `maxBufferedRuns` are buffered
   (the store is down or too slow), traces are dropped and reported as `dropped`: the oldest
   finished ones waiting to be written first, running ones only when that is not enough. Size the

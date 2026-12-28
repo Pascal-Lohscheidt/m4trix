@@ -4,6 +4,7 @@ import {
   isLangGraphGraphSerialized,
   resolveAgentFromAncestors,
 } from './agent-context.js';
+import { answerInTime } from './answer-in-time.js';
 import { addTokens, type CostCalculator } from './cost.js';
 import { toTraceError } from './error-info.js';
 import { DEFAULT_PROJECT_ID } from './labels.js';
@@ -100,6 +101,12 @@ export type TracerOptions = {
    * 30 s). Defaults to `true`.
    */
   autoFlush?: boolean;
+  /**
+   * How long to wait for one answer of the store, in milliseconds. After that the write counts as
+   * failed: runs and traces are written again later, a payload is dropped. Defaults to 60 000;
+   * `Infinity` waits for as long as it takes.
+   */
+  storeTimeoutMs?: number;
   /**
    * Record-time curation labels applied to every root trace recorded by this tracer.
    * Individual root runs can override or suppress a key (with `null`, `''`, or `[]`).
@@ -234,6 +241,9 @@ const MAX_RETRY_DELAY_MS = 30_000;
 const WARN_INTERVAL_MS = 60_000;
 const TAG_GROUPS_CACHE_TTL_MS = 60_000;
 const DEFAULT_MAX_EVENTS_PER_RUN = 1_000;
+const DEFAULT_STORE_TIMEOUT_MS = 60_000;
+/** Runs in one write, so that a long backlog is not one that takes longer than the store may. */
+const RUNS_PER_WRITE = 200;
 const MAX_UNSAMPLED_RUNS = 100_000;
 const LIFTED_METADATA_KEYS = new Set(['projectId', 'sessionId', 'userId', 'traceparent']);
 
@@ -257,6 +267,9 @@ export class TraceRecorder {
     { groups: readonly TagGroupDefinition[] | null; expiresAtMs: number }
   >();
   private flushQueue: Promise<void> = Promise.resolve();
+  /** The flush that waits for the one going on: it writes all that is recorded until it begins. */
+  private nextFlush: Promise<void> | undefined;
+  private isAutoFlushWaiting = false;
   private bufferedRuns = 0;
   private retryDelayMs = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -275,6 +288,7 @@ export class TraceRecorder {
   private readonly cost: CostCalculator | undefined;
   private readonly nameRun: RunNamer | undefined;
   private readonly autoFlush: boolean;
+  private readonly storeTimeoutMs: number;
   private readonly defaultLabels: TraceLabels | undefined;
   private readonly counters = {
     droppedTraces: 0,
@@ -303,6 +317,8 @@ export class TraceRecorder {
     this.cost = options.cost;
     this.nameRun = options.nameRun;
     this.autoFlush = options.autoFlush ?? true;
+    const storeTimeoutMs = options.storeTimeoutMs ?? DEFAULT_STORE_TIMEOUT_MS;
+    this.storeTimeoutMs = storeTimeoutMs > 0 ? storeTimeoutMs : DEFAULT_STORE_TIMEOUT_MS;
 
     const sanitizedDefaults = sanitizeRecordTimeLabels(options.defaultLabels);
     for (const err of sanitizedDefaults.errors) {
@@ -385,16 +401,30 @@ export class TraceRecorder {
 
   /**
    * Writes pending runs and traces. Flushes run one at a time so an older snapshot can never land
-   * after a newer one; records from a failed flush are queued again for the next one.
+   * after a newer one; records from a failed flush are queued again for the next one. (Only a write
+   * that was given up, as the store did not answer in time, may still land later.)
    */
   flush(): Promise<void> {
-    const flushed = this.flushQueue
-      .then(() => this.flushPending())
+    this.nextFlush ??= this.flushQueue
+      .then(() => {
+        this.nextFlush = undefined;
+        return this.flushPending();
+      })
       .catch((error: unknown) => {
         this.report({ kind: 'internal', message: 'Flush failed unexpectedly', error });
       });
-    this.flushQueue = flushed;
-    return flushed;
+    this.flushQueue = this.nextFlush;
+    return this.nextFlush;
+  }
+
+  /** Flushes after the one going on. If that fails, its retry takes along what has finished. */
+  private flushFinished(): void {
+    if (this.isAutoFlushWaiting) return;
+    this.isAutoFlushWaiting = true;
+    void this.flushQueue.then(() => {
+      this.isAutoFlushWaiting = false;
+      if (!this.closed && !this.retryTimer) void this.flush();
+    });
   }
 
   /**
@@ -676,15 +706,8 @@ export class TraceRecorder {
     });
     this.notifyIfIdle();
 
-    // While a failed flush waits for its retry, finished traces join that retry.
-    if (
-      !this.closed &&
-      this.autoFlush &&
-      state.running === 0 &&
-      state.rootRunId !== undefined &&
-      !this.retryTimer
-    ) {
-      void this.flush();
+    if (this.autoFlush && state.running === 0 && state.rootRunId !== undefined) {
+      this.flushFinished();
     }
   }
 
@@ -698,13 +721,17 @@ export class TraceRecorder {
     this.dirtyTraceIds.clear();
     const traces = traceIds.flatMap((traceId) => this.buildTrace(traceId) ?? []);
 
+    let written = 0;
     try {
-      await this.traceStore.upsertRunBatch(runs);
+      for (; written < runs.length; written += RUNS_PER_WRITE) {
+        const part = runs.slice(written, written + RUNS_PER_WRITE);
+        await this.inTime('upsertRunBatch', this.traceStore.upsertRunBatch(part));
+      }
       for (const trace of traces) {
-        await this.traceStore.upsertTrace(trace);
+        await this.inTime('upsertTrace', this.traceStore.upsertTrace(trace));
       }
     } catch (error) {
-      this.requeue(runs, traceIds);
+      this.requeue(runs.slice(written), traceIds);
       this.counters.failedFlushes += 1;
       this.report({ kind: 'flush', message: 'Failed to write traces; will retry', error });
       this.scheduleRetry();
@@ -996,7 +1023,10 @@ export class TraceRecorder {
     }
 
     try {
-      const config = await getter.call(this.traceStore.structureStoreAdapter, projectId);
+      const config = await this.inTime(
+        'getProjectTagGroups',
+        getter.call(this.traceStore.structureStoreAdapter, projectId),
+      );
       const groups = config ? config.groups : null;
       this.tagGroupsCache.set(projectId, {
         groups,
@@ -1078,7 +1108,7 @@ export class TraceRecorder {
         extractMedia: this.extractMediaBlobs,
         dedupeParts: this.dedupePayloadParts,
         minPartBytes: this.minPartBytes,
-        putBlob: (path, blob) => this.traceStore.putJsonPayload(path, blob),
+        putBlob: (path, blob) => this.putPayload(path, blob),
         writtenHashes,
       });
     } catch (error) {
@@ -1110,13 +1140,22 @@ export class TraceRecorder {
 
     const truncated = isTruncatedPayload(value);
     try {
-      const ref = await this.traceStore.putJsonPayload(payloadPath(run, kind), value);
+      const ref = await this.putPayload(payloadPath(run, kind), value);
       return { ref, truncated };
     } catch (error) {
       this.counters.failedPayloads += 1;
       this.report({ kind: 'payload', message: `Failed to store ${kind} payload`, error, ...ids });
       return { truncated: false };
     }
+  }
+
+  private putPayload(path: string, value: unknown): Promise<string> {
+    return this.inTime('putJsonPayload', this.traceStore.putJsonPayload(path, value));
+  }
+
+  /** One call that never comes back would otherwise end all writing for good. */
+  private inTime<T>(call: string, answer: Promise<T>): Promise<T> {
+    return answerInTime(call, answer, this.storeTimeoutMs);
   }
 
   private sample(context: {

@@ -45,6 +45,7 @@ await lgTracer.flush();
 - `nameRun?: RunNamer` — `(run: RunNameContext) => string | undefined` (see [Agent Context & Run Naming](#agent-context--run-naming))
 - `defaultLabels?: TraceLabels` — record-time curation labels applied to every root trace (`Trace.annotation` only); individual root runs can override or suppress keys with `null`, `''`, or `[]`
 - `autoFlush?: boolean` — default `true`
+- `storeTimeoutMs?: number` — default `60_000`: how long to wait for one answer of the store. After that the write counts as failed: runs and traces are written again later, a payload is dropped. `Infinity` waits for as long as it takes
 
 Use `tracer.adapt(toLangGraph)` when you want an explicit LangGraph-oriented callback type (`LangGraphTracer`). You can also import `toLangGraph` from `@m4trix/tracing/adapters/langgraph`.
 
