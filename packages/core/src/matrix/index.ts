@@ -320,6 +320,8 @@ export {
   type CustomProxyConsumer,
   defineProxyKind,
   ExposeAuthError,
+  ExposeConversationNotFoundError,
+  type ExposeConversationNotFoundErrorBody,
   ExposeCrossOriginError,
   type ExposeCrossOriginErrorBody,
   type ExposedAPI,

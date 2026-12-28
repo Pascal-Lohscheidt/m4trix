@@ -79,6 +79,23 @@ export function queryParamOf(req: ExposeRequest, name: string): string | undefin
   return expressReq ? expressParamOf(expressReq, name) : urlParamOf(req.request?.url, name);
 }
 
+/**
+ * @internal The resume position a reconnect carries: the `Last-Event-ID` header (`EventSource`
+ * sends it), or the `lastEventId` query parameter (for polyfills that cannot set headers).
+ */
+export function lastEventIdOf(request: Request | undefined): string | undefined {
+  const header = request?.headers?.get?.('last-event-id');
+  return header || urlParamOf(request?.url, 'lastEventId') || undefined;
+}
+
+/** @internal That of a request, whichever adapter it came through. */
+export const positionOf = (req: ExposeRequest): string | undefined =>
+  req.lastEventId || lastEventIdOf(req.request);
+
+/** @internal Aborted once the client of a request is gone. */
+export const signalOf = ({ signal, request }: ExposeRequest): AbortSignal | undefined =>
+  signal ?? request?.signal;
+
 /** A header of a request, whichever adapter it came through. */
 function headerOf(req: ExposeRequest, name: string): string | undefined {
   const { headers } = (req.req ?? {}) as ExpressLikeRequest;

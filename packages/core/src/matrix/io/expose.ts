@@ -47,6 +47,7 @@ import {
 import { acceptJson, InvalidEventError, type ValidationIssue } from '../validation.js';
 import { beginsNothing, beginsWith, once } from './auth-context.js';
 import { type ClientFailure, safeErrorMessage, tellClient } from './client-errors.js';
+import { conversationStreams, toEnvelope } from './conversation-stream.js';
 import {
   ExposeAuthError,
   ExposeRunNotFoundError,
@@ -63,7 +64,14 @@ import {
   type SseProxyHandle,
 } from './proxy-consumer.js';
 import { openChannel } from './read-channel.js';
-import { assertAskedFor, assertReadAsJson, extractPayload, idIssues } from './request-payload.js';
+import {
+  assertAskedFor,
+  assertReadAsJson,
+  extractPayload,
+  idIssues,
+  positionOf,
+  signalOf,
+} from './request-payload.js';
 import { isEndOf, readReplay } from './run-tree.js';
 import type {
   AuthContext,
@@ -145,10 +153,6 @@ export async function readStartEvent(
 const runOwn = <A>(own: () => Promise<A>): Effect.Effect<A, unknown> =>
   Effect.tryPromise({ try: own, catch: (error) => error });
 
-/** Aborted once the client of a request is gone. */
-const signalOf = ({ signal, request }: ExposeRequest): AbortSignal | undefined =>
-  signal ?? request?.signal;
-
 /** Has `onRequest` begin the runs of a request, which it can until it returns. */
 async function letBegin(
   onRequest: (context: OnRequestContext<never>) => void | Promise<void>,
@@ -194,24 +198,7 @@ function invalidStart(error: unknown, at: string): unknown {
     : error;
 }
 
-/* ─── SSE ids (resume positions) ─── */
-
 export { sseEventId };
-
-/**
- * @internal The resume position a reconnect carries: the `Last-Event-ID` header (`EventSource`
- * sends it), or the `lastEventId` query parameter (for polyfills that cannot set headers).
- */
-export function lastEventIdOf(request: Request | undefined): string | undefined {
-  const header = request?.headers?.get?.('last-event-id');
-  if (header) return header;
-  if (typeof request?.url !== 'string') return undefined;
-  try {
-    return new URL(request.url, 'http://localhost').searchParams.get('lastEventId') || undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * A stream of one run (with `runId`) or of everything on the channel, in their wire form: first
@@ -357,6 +344,19 @@ export function createInteractiveStream<
 
   const isWanted = ({ name }: Pick<Envelope, 'name'>): boolean =>
     !options.events?.length || options.events.includes(name);
+  const channelDef = network.getChannels().get(channel);
+  /** Whether streams have the event, by the `channels` it was published to (see `StoredEvent`). */
+  const carries = (event: Pick<StoredEvent, 'name' | 'meta' | 'channels'>): boolean => {
+    // Published to no channel, whatever the store kept: never streamed.
+    if (isFoldCheckpointEvent(event)) return false;
+    const onChannel = event.channels
+      ? event.channels.includes(channel)
+      : // Stored without channels: lifecycle events, and agents' events the channel accepts.
+        isRunLifecycleEnvelope(event) ||
+        ((event.meta.depth ?? 0) > 0 &&
+          (!channelDef || channelAcceptsEvent(channelDef, event.name)));
+    return onChannel && isWanted(event);
+  };
   /** What a stream of `run` sends. It counts as one of the run's until the scope closes. */
   const streamOf = (plane: EventPlane, run: TrackedRun, meta: EventMeta) =>
     Effect.acquireRelease(
@@ -389,7 +389,7 @@ export function createInteractiveStream<
     req: ExposeRequest,
     consumer: (stream: ExposedStream) => Promise<unknown>,
   ): Promise<unknown> => {
-    const position = req.lastEventId || lastEventIdOf(req.request);
+    const position = positionOf(req);
     const readStart = once(async () => {
       if (onRequest) {
         throw new Error(
@@ -506,10 +506,9 @@ export function createInteractiveStream<
         if (!streamed) return Effect.void;
         const { awaitEnd } = streamed.run;
         const isAbandoned = runStreams(plane).awaitAbandoned(streamed.meta.runId, reconnectMillis);
-        const mayComeBack = isStreaming && reconnectMillis > 0;
         const reason = signal?.aborted ? 'client-abort' : 'stream-closed';
         return Effect.andThen(
-          mayComeBack ? Effect.raceFirst(awaitEnd, isAbandoned) : Effect.void,
+          isStreaming ? Effect.raceFirst(awaitEnd, isAbandoned) : Effect.void,
           Effect.forEach(
             runs,
             ({ run, carriedOut }) => Effect.andThen(run.cancel(reason), carriedOut),
@@ -566,21 +565,8 @@ export function createInteractiveStream<
     if (!target) throw new ExposeRunNotFoundError();
     const { runId, contextId } = target;
     const principalId = principal?.id;
-    const channelDef = network.getChannels().get(channel);
-
-    /** True for stored events this stream would have carried (see `StoredEvent.channels`). */
-    const onStream = (event: StoredEvent): boolean => {
-      if (isEndOf(runId, event)) return true;
-      // Published to no channel, whatever the store kept: never streamed.
-      if (isFoldCheckpointEvent(event)) return false;
-      const onChannel = event.channels
-        ? event.channels.includes(channel)
-        : // Stored without channels: lifecycle events, and agents' events the channel accepts.
-          isRunLifecycleEnvelope(event) ||
-          ((event.meta.depth ?? 0) > 0 &&
-            (!channelDef || channelAcceptsEvent(channelDef, event.name)));
-      return onChannel && isWanted(event);
-    };
+    /** True for stored events this stream would have carried. */
+    const onStream = (event: StoredEvent): boolean => isEndOf(runId, event) || carries(event);
     const meta: EventMeta = { runId, contextId, ...principalMeta(principal) };
 
     const program = Effect.gen(function* () {
@@ -656,6 +642,14 @@ export function createInteractiveStream<
     cancel: (runId, cancelOptions) => cancelRunningRun(anyNetwork, runId, cancelOptions),
     reply: (to, event, replyOptions) => replyToRun(anyNetwork, to, event, replyOptions),
     createStream: createStream as StreamFactory,
+    createConversationStream: conversationStreams({
+      network: anyNetwork,
+      plane: app?.plane,
+      authorize: (req) => authorize(req, beginsNothing),
+      carries,
+      children,
+      errorMessage,
+    }),
     ...createInboundPublisher({
       plane: app?.plane,
       network: anyNetwork,
@@ -696,10 +690,4 @@ export function expose<TDeps extends DependencyLayerDef<string, unknown, S.Const
   }
 
   throw new Error('expose: unsupported proxy consumer');
-}
-
-/** A stored event as the envelope a stream yields (without its storage-only `channels`). */
-function toEnvelope(event: StoredEvent): Envelope {
-  const { channels: _channels, ...envelope } = event;
-  return envelope;
 }

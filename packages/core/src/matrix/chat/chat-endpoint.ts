@@ -10,14 +10,14 @@ import {
   refusal,
 } from '../io/adapters/fetch-endpoint.js';
 import { beginsNothing, beginsWith } from '../io/auth-context.js';
-import { lastEventIdOf, readStartEvent, sseEventId } from '../io/expose.js';
+import { readStartEvent, sseEventId } from '../io/expose.js';
 import {
   ExposeAuthError,
   ExposeRunNotFoundError,
   ExposeValidationError,
 } from '../io/expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from '../io/proxy-consumer.js';
-import { idIssues } from '../io/request-payload.js';
+import { idIssues, lastEventIdOf } from '../io/request-payload.js';
 import type { AuthContext, SentEvent } from '../io/types.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import { ChatEventName, RunEndName } from './event-names.js';

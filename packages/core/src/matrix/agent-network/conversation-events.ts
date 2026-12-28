@@ -61,11 +61,8 @@ export function eventsOfConversations(
 
     const view = ({ name, meta, stored, told }: FollowedEvent): Envelope | undefined => {
       if (only && !only.has(name)) return undefined;
-      if (told) return told.envelope;
-      const payload = payloads.readStored(
-        { name, meta, payload: stored?.payload },
-        only?.get(name),
-      );
+      if (told || !stored) return told?.envelope;
+      const payload = payloads.readStored({ name, meta, payload: stored.payload }, only?.get(name));
       if (Result.isSuccess(payload)) return { name, meta, payload: payload.success };
       if (!leftOut.has(name)) {
         leftOut.add(name);

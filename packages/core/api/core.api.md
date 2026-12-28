@@ -1217,6 +1217,21 @@ export class ExposeAuthError extends Error {
 }
 
 // @public
+export class ExposeConversationNotFoundError extends Error {
+    constructor();
+    // (undocumented)
+    readonly status: 404;
+    // (undocumented)
+    readonly _tag: "ExposeConversationNotFoundError";
+    toJSON(): ExposeConversationNotFoundErrorBody;
+}
+
+// @public
+export type ExposeConversationNotFoundErrorBody = {
+    readonly error: 'conversation_not_found';
+};
+
+// @public
 export class ExposeCrossOriginError extends Error {
     constructor();
     // (undocumented)
@@ -1237,6 +1252,7 @@ export type ExposedAPI = {
     protocol: 'sse';
     logger?: NetworkLogger;
     createStream: StreamFactory;
+    createConversationStream?: StreamFactory;
     authorize?: (req: ExposeRequest) => Promise<Principal | undefined>;
     cancel?: (runId: string, options?: {
         principal?: Principal;
@@ -1251,6 +1267,7 @@ export type ExposedStream = AsyncIterable<Envelope> & {
     readonly runId?: string;
     readonly idOf?: (envelope: Envelope) => string | undefined;
     readonly startId?: string;
+    readonly contextId?: string;
     readonly isEmpty?: true;
     readonly errorMessage?: (failure: ClientFailure) => string;
 };
@@ -1303,6 +1320,7 @@ export type ExposeValidationErrorBody = {
 export const ExpressEndpoint: {
     from(source: ExposedAPISource, options?: ExpressEndpointOptions): {
         handler(): ExpressHandler;
+        conversationHandler(): ExpressHandler;
         cancelHandler(options?: {
             requestToRunId?: (req: ExpressRequest) => string | undefined;
         }): ExpressHandler;
@@ -1348,6 +1366,7 @@ export type ExpressResponse = {
 export const FetchEndpoint: {
     from(source: ExposedAPISource, options?: FetchEndpointOptions): {
         handler(): FetchHandler;
+        conversationHandler(): FetchHandler;
         cancelHandler(options?: {
             requestToRunId?: (request: Request) => string | undefined;
         }): FetchHandler;
@@ -2831,7 +2850,7 @@ export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unk
 } & RunTimeouts & RunLimitOptions;
 
 // @public
-export type SseProxyHandle = InteractiveProxyHandle & Required<Pick<InteractiveProxyHandle, 'authorize' | 'cancel' | 'reply'>>;
+export type SseProxyHandle = InteractiveProxyHandle & Required<Pick<InteractiveProxyHandle, 'authorize' | 'cancel' | 'reply' | 'createConversationStream'>>;
 
 // @public
 export type StartFn<TEvent = never> = (event: TEvent, options?: ChildRunOptions) => Promise<RunHandle>;

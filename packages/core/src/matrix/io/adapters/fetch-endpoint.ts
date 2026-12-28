@@ -1,8 +1,9 @@
 import type * as Duration from 'effect/Duration';
 import type { NetworkLogger } from '../../logger.js';
 import { refusalAnswer } from '../expose-errors.js';
-import type { ExposedStream } from '../types.js';
+import type { ExposedAPI, ExposedStream, ExposeRequest, StreamFactory } from '../types.js';
 import { CANCELLED_BODY, cancelCapable, cancelRequestedRun } from './cancel-request.js';
+import { conversationStreamsOf, followedBy } from './conversation-request.js';
 import { type ExposedAPISource, handleOf } from './handle-source.js';
 import { heartbeatMillis, pipeSSE } from './sse-writer.js';
 
@@ -78,6 +79,20 @@ export const FetchEndpoint = {
      */
     handler(): FetchHandler;
     /**
+     * Follows a conversation as SSE: what happens in it from now on, or after the `Last-Event-ID` of
+     * a client that comes back, whoever starts the runs in it. It has the events that the streams of
+     * its runs have, with the same ids, and goes on until the client leaves or the app stops. Use it
+     * for GET, and give `from()` a `requestToContextId`: it says which conversation. It never starts
+     * a run. While a client follows, the runs in the conversation have a reader (see
+     * `reconnectWindow`).
+     *
+     * Answers a 404 `{ error: 'position_not_found' }` when the conversation does not have that event,
+     * or does not have it any more (load it again), a 404 `{ error: 'conversation_not_found' }` for
+     * that of a child run, a 400 without an id, and what `auth` denies like `handler()` does. Shows
+     * the runs of this process as they go on; those of another one with the next event of this one.
+     */
+    conversationHandler(): FetchHandler;
+    /**
      * Stops a run that is still going (a "Stop" button): the one `runId` names in the JSON body or
      * the query, or, with a `requestToRunId` of its own, the one that returns (e.g. from the
      * path). The run must belong to the principal the handle's `auth` returns; an `auth` without
@@ -97,76 +112,92 @@ export const FetchEndpoint = {
     const heartbeatMs = heartbeatMillis(options.heartbeat);
     const handle = handleOf(source, 'FetchEndpoint', options.logger);
 
+    /** A route that answers with the stream which `streamsOf` a handle makes for `what` is asked. */
+    const streamRoute = (
+      streamsOf: (api: ExposedAPI) => StreamFactory,
+      what: (request: Request) => Pick<ExposeRequest, 'contextId' | 'runId'>,
+    ): FetchHandler => {
+      const streams = handle.prepare(streamsOf);
+      return async (request) => {
+        const client = new AbortController();
+        /** The client is gone: the server aborts the signal of the request, or cancels the body. */
+        const leave = (): void => client.abort();
+        if (request.signal?.aborted) leave();
+        else request.signal?.addEventListener('abort', leave, { once: true });
+
+        try {
+          const req = { request, signal: client.signal, ...what(request) };
+          const createStream = await streams();
+          const logger = handle.logger();
+          const encoder = new TextEncoder();
+          const { readable, writable } = new TransformStream<Uint8Array>();
+          const writer = writable.getWriter();
+          writer.closed.catch(leave);
+          /** Fails once nobody reads the body any more, before `closed` does. */
+          const write = async (text: string): Promise<void> => {
+            try {
+              await writer.write(encoder.encode(text));
+            } catch (error) {
+              leave();
+              throw error;
+            }
+          };
+
+          // Signal that the consumer callback has been entered (auth passed, stream ready)
+          let consumerStarted!: (stream: ExposedStream) => void;
+          const started = new Promise<ExposedStream>((resolve) => {
+            consumerStarted = resolve;
+          });
+
+          const streamDone = createStream(req, async (stream) => {
+            consumerStarted(stream);
+            if (stream.isEmpty) return;
+            try {
+              await pipeSSE(stream, write, {
+                heartbeatMs,
+                logger,
+                signal: client.signal,
+                meta: req,
+              });
+            } finally {
+              // Closing fails once the client cancelled the response: nothing left to close.
+              await writer.close().catch(() => {});
+            }
+          });
+
+          // Race: consumer starts (auth passed) vs. createStream rejects (auth failed)
+          const stream = await Promise.race([started, streamDone]);
+          if (stream?.isEmpty) return new Response(null, { status: 204 });
+
+          // Auth passed. Stream is being written in the background; a failure from here on
+          // cannot change the response any more.
+          streamDone.catch((error: unknown) => {
+            logger.error('[m4trix] SSE request failed after the response started:', error);
+          });
+
+          return new Response(readable, { headers: SSE_HEADERS });
+        } catch (e) {
+          return refusal(e);
+        }
+      };
+    };
+
     return {
-      handler(): FetchHandler {
-        const exposed = handle.prepare((api) => api);
-        return async (request: Request) => {
-          const client = new AbortController();
-          /** The client is gone: the server aborts the signal of the request, or cancels the body. */
-          const leave = (): void => client.abort();
-          if (request.signal?.aborted) leave();
-          else request.signal?.addEventListener('abort', leave, { once: true });
+      handler: () =>
+        streamRoute(
+          (api) => api.createStream.bind(api),
+          (request) => ({
+            contextId: requestToContextId(request),
+            runId: requestToRunId(request),
+          }),
+        ),
 
-          try {
-            const req = {
-              request,
-              signal: client.signal,
-              contextId: requestToContextId(request),
-              runId: requestToRunId(request),
-            };
-            const api = await exposed();
-            const logger = handle.logger();
-            const encoder = new TextEncoder();
-            const { readable, writable } = new TransformStream<Uint8Array>();
-            const writer = writable.getWriter();
-            writer.closed.catch(leave);
-            /** Fails once nobody reads the body any more, before `closed` does. */
-            const write = async (text: string): Promise<void> => {
-              try {
-                await writer.write(encoder.encode(text));
-              } catch (error) {
-                leave();
-                throw error;
-              }
-            };
-
-            // Signal that the consumer callback has been entered (auth passed, stream ready)
-            let consumerStarted!: (stream: ExposedStream) => void;
-            const started = new Promise<ExposedStream>((resolve) => {
-              consumerStarted = resolve;
-            });
-
-            const streamDone = api.createStream(req, async (stream) => {
-              consumerStarted(stream);
-              if (stream.isEmpty) return;
-              try {
-                await pipeSSE(stream, write, {
-                  heartbeatMs,
-                  logger,
-                  signal: client.signal,
-                  meta: { runId: req.runId, contextId: req.contextId },
-                });
-              } finally {
-                // Closing fails once the client cancelled the response: nothing left to close.
-                await writer.close().catch(() => {});
-              }
-            });
-
-            // Race: consumer starts (auth passed) vs. createStream rejects (auth failed)
-            const stream = await Promise.race([started, streamDone]);
-            if (stream?.isEmpty) return new Response(null, { status: 204 });
-
-            // Auth passed. Stream is being written in the background; a failure from here on
-            // cannot change the response any more.
-            streamDone.catch((error: unknown) => {
-              logger.error('[m4trix] SSE request failed after the response started:', error);
-            });
-
-            return new Response(readable, { headers: SSE_HEADERS });
-          } catch (e) {
-            return refusal(e);
-          }
-        };
+      conversationHandler() {
+        const contextIdOf = followedBy(options.requestToContextId, 'FetchEndpoint');
+        return streamRoute(
+          (api) => conversationStreamsOf(api, 'FetchEndpoint'),
+          (request) => ({ contextId: contextIdOf(request) }),
+        );
       },
 
       cancelHandler({ requestToRunId: runIdOf } = {}): FetchHandler {

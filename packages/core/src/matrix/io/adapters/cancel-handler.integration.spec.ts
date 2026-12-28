@@ -350,12 +350,14 @@ describe('cancelHandler() errors', () => {
   test('types', () => {
     expectTypeOf(FetchEndpoint.from).returns.toEqualTypeOf<{
       handler(): FetchHandler;
+      conversationHandler(): FetchHandler;
       cancelHandler(options?: {
         requestToRunId?: (request: Request) => string | undefined;
       }): FetchHandler;
     }>();
     expectTypeOf(ExpressEndpoint.from).returns.toEqualTypeOf<{
       handler(): ExpressHandler;
+      conversationHandler(): ExpressHandler;
       cancelHandler(options?: {
         requestToRunId?: (req: ExpressRequest) => string | undefined;
       }): ExpressHandler;

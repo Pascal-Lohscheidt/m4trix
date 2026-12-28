@@ -127,6 +127,12 @@ export type ExposedStream = AsyncIterable<Envelope> & {
    */
   readonly startId?: string;
   /**
+   * The conversation the stream is about, on one of `ExposedAPI.createConversationStream`: it has all
+   * the runs in it, and goes on when one of them ends. When it fails, end it without an event, as that
+   * is not the failure of a run. Its client comes back.
+   */
+  readonly contextId?: string;
+  /**
    * `true` when `onRequest` began no run: nothing comes. Adapters answer such a request with a 204,
    * which also tells an `EventSource` not to come back.
    */
@@ -155,6 +161,14 @@ export type ExposedAPI = {
   /** The network's logger; adapters log stream failures to it unless given their own. */
   logger?: NetworkLogger;
   createStream: StreamFactory;
+  /**
+   * Creates a stream of the conversation `req.contextId`, across its runs, for the
+   * `conversationHandler()` of an adapter: what comes after `req.lastEventId`, or from now on, until
+   * the client leaves or the app stops. It begins no run. Rejects with `ExposeAuthError`, with
+   * `PositionNotFoundError` when the conversation does not have that event (any more), and with
+   * `ExposeConversationNotFoundError` for the conversation of a child run.
+   */
+  createConversationStream?: StreamFactory;
   /**
    * Runs the endpoint's `auth` for a request that opens no stream (a stop request): resolves with
    * the principal it names (`undefined` for an anonymous request), rejects with `ExposeAuthError`

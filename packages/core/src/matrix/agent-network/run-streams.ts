@@ -74,6 +74,11 @@ export function createRunStreams(): RunStreams {
         const watch = (): void => {
           clearTimeout(timer);
           if (ofRun.has(runId)) return;
+          if (millis <= 0) {
+            stop();
+            resume(Effect.void);
+            return;
+          }
           const whenOver = (): void => {
             if (millis > LONGEST_TIMEOUT) {
               watch();

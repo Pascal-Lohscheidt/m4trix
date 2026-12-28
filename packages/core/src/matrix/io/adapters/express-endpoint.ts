@@ -1,7 +1,9 @@
 import type * as Duration from 'effect/Duration';
 import type { NetworkLogger } from '../../logger.js';
 import { refusalAnswer } from '../expose-errors.js';
+import type { ExposedAPI, ExposeRequest, StreamFactory } from '../types.js';
 import { CANCELLED_BODY, cancelCapable, cancelRequestedRun } from './cancel-request.js';
+import { conversationStreamsOf, followedBy } from './conversation-request.js';
 import { type ExposedAPISource, handleOf } from './handle-source.js';
 import { heartbeatMillis, pipeSSE } from './sse-writer.js';
 
@@ -84,7 +86,7 @@ function lastEventIdOf(req: ExpressRequest): string | undefined {
  * Every durable event carries an SSE `id:`; a reconnect with `Last-Event-ID` (or
  * `?lastEventId=`) resumes the run instead of starting one (see `registerSSEStream`). Writes wait
  * for `'drain'` when the socket is full, and the handler never rejects: errors before the stream
- * started go to `next` (a 500 without it), errors after it end the stream with
+ * started go to `next` (a 500 without it), errors after it end the stream, that of a run with
  * `m4trix:run.failed` (kind `stream-error`).
  *
  * @example
@@ -104,6 +106,20 @@ export const ExpressEndpoint = {
      * `onRequest` began none.
      */
     handler(): ExpressHandler;
+    /**
+     * Follows a conversation as SSE: what happens in it from now on, or after the `Last-Event-ID` of
+     * a client that comes back, whoever starts the runs in it. It has the events that the streams of
+     * its runs have, with the same ids, and goes on until the client leaves or the app stops. Use it
+     * for GET, and give `from()` a `requestToContextId`: it says which conversation. It never starts
+     * a run. While a client follows, the runs in the conversation have a reader (see
+     * `reconnectWindow`).
+     *
+     * Answers a 404 `{ error: 'position_not_found' }` when the conversation does not have that event,
+     * or does not have it any more (load it again), a 404 `{ error: 'conversation_not_found' }` for
+     * that of a child run, a 400 without an id, and what `auth` denies like `handler()` does. Shows
+     * the runs of this process as they go on; those of another one with the next event of this one.
+     */
+    conversationHandler(): ExpressHandler;
     /**
      * Stops a run that is still going (a "Stop" button): the one `runId` names in the JSON body
      * (`express.json()`) or the query, or, with a `requestToRunId` of its own, the one that returns
@@ -151,86 +167,103 @@ export const ExpressEndpoint = {
       }
     };
 
-    return {
-      handler(): ExpressHandler {
-        const exposed = handle.prepare((api) => api);
-        return async (req, res, next) => {
-          const controller = new AbortController();
-          let streaming = false;
-          let ended = false;
-          // Closed before this handler ended it: the client is gone.
-          const onClose = (): void => {
-            if (!ended) controller.abort();
-          };
-          // Not the request's: Node closes that once its body has been read (`express.json()`).
-          if (res.once) res.once('close', onClose);
-          else req.on('close', onClose);
-          // Gone already, while earlier middleware ran: there is no `close` to come.
-          if (res.destroyed) onClose();
+    /** A route that answers with the stream which `streamsOf` a handle makes for `what` is asked. */
+    const streamRoute = (
+      streamsOf: (api: ExposedAPI) => StreamFactory,
+      what: (req: ExpressRequest) => Pick<ExposeRequest, 'contextId' | 'runId'>,
+    ): ExpressHandler => {
+      const streams = handle.prepare(streamsOf);
+      return async (req, res, next) => {
+        const controller = new AbortController();
+        let streaming = false;
+        let ended = false;
+        // Closed before this handler ended it: the client is gone.
+        const onClose = (): void => {
+          if (!ended) controller.abort();
+        };
+        // Not the request's: Node closes that once its body has been read (`express.json()`).
+        if (res.once) res.once('close', onClose);
+        else req.on('close', onClose);
+        // Gone already, while earlier middleware ran: there is no `close` to come.
+        if (res.destroyed) onClose();
 
-          const encoder = new TextEncoder();
-          /** Resolves once `res` took the chunk, after `'drain'` when its buffer was full. */
-          const write = (text: string): Promise<void> => {
-            if (controller.signal.aborted) return Promise.resolve();
-            const accepted = res.write(encoder.encode(text));
-            res.flush?.();
-            if (accepted !== false || !res.once) return Promise.resolve();
-            return new Promise<void>((resolve) => {
-              const done = (): void => {
-                controller.signal.removeEventListener('abort', done);
-                resolve();
-              };
-              res.once?.('drain', done);
-              controller.signal.addEventListener('abort', done, { once: true });
-            });
-          };
-
-          try {
-            const lastEventId = lastEventIdOf(req);
-            const exposeReq = {
-              req,
-              res,
-              signal: controller.signal,
-              contextId: requestToContextId(req),
-              runId: requestToRunId(req),
-              ...(lastEventId !== undefined && { lastEventId }),
+        const encoder = new TextEncoder();
+        /** Resolves once `res` took the chunk, after `'drain'` when its buffer was full. */
+        const write = (text: string): Promise<void> => {
+          if (controller.signal.aborted) return Promise.resolve();
+          const accepted = res.write(encoder.encode(text));
+          res.flush?.();
+          if (accepted !== false || !res.once) return Promise.resolve();
+          return new Promise<void>((resolve) => {
+            const done = (): void => {
+              controller.signal.removeEventListener('abort', done);
+              resolve();
             };
-            const api = await exposed();
-            await api.createStream(exposeReq, async (stream) => {
-              if (stream.isEmpty) {
-                ended = true;
-                res.status(204).end();
-                return;
-              }
-              // Set SSE headers only after auth has passed
-              res.setHeader('Content-Type', 'text/event-stream');
-              res.setHeader('Cache-Control', 'no-cache');
-              res.setHeader('Connection', 'keep-alive');
-              // Tells nginx (and proxies that follow it) not to buffer the stream.
-              res.setHeader('X-Accel-Buffering', 'no');
-              res.flushHeaders?.();
-              streaming = true;
+            res.once?.('drain', done);
+            controller.signal.addEventListener('abort', done, { once: true });
+          });
+        };
 
-              try {
-                await pipeSSE(stream, write, {
-                  heartbeatMs,
-                  logger: handle.logger(),
-                  signal: controller.signal,
-                  meta: { runId: exposeReq.runId, contextId: exposeReq.contextId },
-                });
-              } finally {
-                ended = true;
-                res.end();
-              }
-            });
-          } catch (e) {
-            if (streaming || res.headersSent) {
-              handle.logger().error('[m4trix] SSE request failed after the response started:', e);
+        try {
+          const lastEventId = lastEventIdOf(req);
+          const exposeReq = {
+            req,
+            res,
+            signal: controller.signal,
+            ...what(req),
+            ...(lastEventId !== undefined && { lastEventId }),
+          };
+          const createStream = await streams();
+          await createStream(exposeReq, async (stream) => {
+            if (stream.isEmpty) {
+              ended = true;
+              res.status(204).end();
               return;
             }
-            sendError(e, 'SSE request', res, next);
+            // Set SSE headers only after auth has passed
+            res.setHeader('Content-Type', 'text/event-stream');
+            res.setHeader('Cache-Control', 'no-cache');
+            res.setHeader('Connection', 'keep-alive');
+            // Tells nginx (and proxies that follow it) not to buffer the stream.
+            res.setHeader('X-Accel-Buffering', 'no');
+            res.flushHeaders?.();
+            streaming = true;
+
+            try {
+              await pipeSSE(stream, write, {
+                heartbeatMs,
+                logger: handle.logger(),
+                signal: controller.signal,
+                meta: exposeReq,
+              });
+            } finally {
+              ended = true;
+              res.end();
+            }
+          });
+        } catch (e) {
+          if (streaming || res.headersSent) {
+            handle.logger().error('[m4trix] SSE request failed after the response started:', e);
+            return;
           }
-        };
+          sendError(e, 'SSE request', res, next);
+        }
+      };
+    };
+
+    return {
+      handler: () =>
+        streamRoute(
+          (api) => api.createStream.bind(api),
+          (req) => ({ contextId: requestToContextId(req), runId: requestToRunId(req) }),
+        ),
+
+      conversationHandler() {
+        const contextIdOf = followedBy(options.requestToContextId, 'ExpressEndpoint');
+        return streamRoute(
+          (api) => conversationStreamsOf(api, 'ExpressEndpoint'),
+          (req) => ({ contextId: contextIdOf(req) }),
+        );
       },
 
       cancelHandler({ requestToRunId: runIdOf } = {}): ExpressHandler {

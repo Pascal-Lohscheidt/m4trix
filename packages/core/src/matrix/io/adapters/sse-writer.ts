@@ -1,5 +1,5 @@
 import type * as Duration from 'effect/Duration';
-import type { Envelope } from '../../agent-network/event-plane.js';
+import type { Envelope, RunMeta } from '../../agent-network/event-plane.js';
 import { isRunEndEnvelope, streamFailedEnvelope } from '../../agent-network/run-lifecycle.js';
 import { toMillis } from '../../duration.js';
 import type { NetworkLogger } from '../../logger.js';
@@ -36,9 +36,9 @@ export function heartbeatMillis(
 /**
  * @internal Writes `stream` as SSE through `write` (which resolves once the transport took the
  * chunk: back-pressure): a comment and its start id first, then each event with its id, and a
- * heartbeat comment every `heartbeatMs` while no write is pending. Never throws: a failure while streaming is logged
- * and, unless the client is gone or the run already ended, the stream ends with a client-safe
- * `m4trix:run.failed` (kind `stream-error`).
+ * heartbeat comment every `heartbeatMs` while no write is pending. Never throws: a failure while
+ * streaming is logged and, unless the client is gone or the run already ended, the stream of a run
+ * ends with a client-safe `m4trix:run.failed` (kind `stream-error`).
  */
 export async function pipeSSE(
   stream: ExposedStream,
@@ -48,11 +48,12 @@ export async function pipeSSE(
     readonly logger: Required<Pick<NetworkLogger, 'warn' | 'error'>>;
     readonly signal?: AbortSignal;
     /** The run the stream is about, until an event says otherwise (for the failure event). */
-    readonly meta: { runId: string; contextId: string };
+    readonly meta: { readonly runId?: string; readonly contextId?: string };
   },
 ): Promise<void> {
   const { heartbeatMs, logger, signal } = options;
-  let meta = options.meta;
+  const { runId = '', contextId = '' } = options.meta;
+  let meta: RunMeta = { runId, contextId };
   let ended = false;
   let pending = 0;
   const send = async (text: string): Promise<void> => {
@@ -86,7 +87,8 @@ export async function pipeSSE(
     // A client that went away is not a server failure.
     if (signal?.aborted) return;
     logger.error('[m4trix] SSE stream failed after the response started:', error);
-    if (!ended) {
+    // On that of a conversation no run has failed: its client comes back, and misses nothing.
+    if (!ended && stream.contextId === undefined) {
       const { errorMessage } = stream;
       const failed = tellClient(streamFailedEnvelope(meta), { errorMessage });
       await send(formatSSE(failed, { logger })).catch(() => {});

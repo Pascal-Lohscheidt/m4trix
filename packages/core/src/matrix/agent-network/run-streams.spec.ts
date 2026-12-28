@@ -70,6 +70,18 @@ describe('the streams of a plane', () => {
       expect(watched.isAbandoned).toBe(true);
     });
 
+    test('for no time: as soon as the run has no stream', async () => {
+      const streams = createRunStreams();
+      const close = streams.open('r');
+      const { watched } = watch(streams, 0);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(watched.isAbandoned).toBe(false);
+      close();
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(watched.isAbandoned).toBe(true);
+    });
+
     test('never ends for longer than a timer can wait, and leaves none when nobody waits', async () => {
       const streams = createRunStreams();
       const { watched, stop } = watch(streams, Number.POSITIVE_INFINITY);

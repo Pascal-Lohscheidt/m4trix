@@ -1,5 +1,9 @@
 import { Cause } from 'effect';
-import { NetworkStoppedError, RunIdInUseError } from '../agent-network/run-errors.js';
+import {
+  NetworkStoppedError,
+  PositionNotFoundError,
+  RunIdInUseError,
+} from '../agent-network/run-errors.js';
 import type { ValidationIssue } from '../validation.js';
 
 /** Thrown when auth denies the request */
@@ -70,6 +74,29 @@ export class ExposeRunNotFoundError extends Error {
   }
 }
 
+/** JSON body of a 404 response for the conversation of a child run. */
+export type ExposeConversationNotFoundErrorBody = { readonly error: 'conversation_not_found' };
+
+/**
+ * Thrown (by `createConversationStream`) for the id of a child run's conversation, whether there is
+ * one or not: only agents know these. In any other conversation something may still happen, so its
+ * id is never refused. `FetchEndpoint` and `ExpressEndpoint` answer it with a 404.
+ */
+export class ExposeConversationNotFoundError extends Error {
+  readonly _tag = 'ExposeConversationNotFoundError' as const;
+  readonly status = 404 as const;
+
+  constructor() {
+    super('Conversation not found');
+    this.name = 'ExposeConversationNotFoundError';
+  }
+
+  /** The response body: `{ error: 'conversation_not_found' }`. */
+  toJSON(): ExposeConversationNotFoundErrorBody {
+    return { error: 'conversation_not_found' };
+  }
+}
+
 /** JSON body of a 403 response for a request of a page on another origin. */
 export type ExposeCrossOriginErrorBody = {
   readonly error: 'cross_origin';
@@ -104,6 +131,8 @@ const REFUSALS = [
   ExposeAuthError,
   ExposeValidationError,
   ExposeRunNotFoundError,
+  ExposeConversationNotFoundError,
+  PositionNotFoundError,
   ExposeCrossOriginError,
   RunIdInUseError,
   NetworkStoppedError,

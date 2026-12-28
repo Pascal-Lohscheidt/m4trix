@@ -153,6 +153,8 @@ export {
   type EventPlane,
   type EventTransport,
   ExposeAuthError,
+  ExposeConversationNotFoundError,
+  type ExposeConversationNotFoundErrorBody,
   ExposeCrossOriginError,
   type ExposeCrossOriginErrorBody,
   type ExposedAPI,

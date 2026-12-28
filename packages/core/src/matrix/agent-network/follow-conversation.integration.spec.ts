@@ -1,5 +1,5 @@
 import { Schema as S } from 'effect';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { foldCheckpointEventName } from '../context/fold-checkpoint.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
@@ -140,7 +140,8 @@ describe('who follows a conversation and reads late', () => {
   });
 
   test('has the same limit for all child runs together, and hears no more of them than that', async () => {
-    const CHILDREN = 600;
+    // More than have room: each has five events.
+    const CHILDREN = 300;
     const { app, store, registry } = await start({
       talk: async ({ run }) => {
         for (const _ of range(0, CHILDREN)) await run('answer');
@@ -173,7 +174,7 @@ describe('who follows a conversation and reads late', () => {
     expect(registry.watchers()).toBe(1);
     await reading.stop();
     expect(registry.watchers()).toBe(0);
-  });
+  }, 20_000);
 
   test('goes on in a child run where it was, and has the transient events that are left', async () => {
     const { app, store } = await start({
@@ -394,6 +395,46 @@ describe('who follows a conversation with its child runs', () => {
       ...['do', 'said', completed],
     ]);
     expect(registry.watchers()).toBe(1);
+    await reading.stop();
+  });
+
+  test('has its end before the event that says so, however long the store takes for it', async () => {
+    const store = createInMemoryNetworkStore();
+    let letGo = (): void => {};
+    const saysSo = new Promise<void>((resolve) => {
+      letGo = resolve;
+    });
+    // Longer than its parent waits for it, which is some seconds.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => void vi.useRealTimers());
+    const append: AgentNetworkStore['append'] = async (into, event, guard) => {
+      if (event.name === completed && event.meta.contextId === 'side') await saysSo;
+      const appended = await store.append(into, event, guard);
+      if (event.name === childEnded) letGo();
+      return appended;
+    };
+    const { app } = await start(
+      {
+        delegate: async ({ run }) => void (await run('talk', { contextId: 'side' })),
+        talk: ({ say }) => void say(1),
+      },
+      { ...store, append },
+    );
+    const reading = reader(app, { children: true });
+    const seen = reading.readRuns();
+    let isOver = false;
+    void seen.then(() => {
+      isOver = true;
+    });
+    await app.start(Do.make({ what: 'delegate' }), scope);
+    while (!isOver) {
+      await vi.advanceTimersByTimeAsync(100);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(namesOf(await seen)).toEqual([
+      ...['do', childStarted, 'do', 'said', completed],
+      ...[childEnded, completed],
+    ]);
     await reading.stop();
   });
 

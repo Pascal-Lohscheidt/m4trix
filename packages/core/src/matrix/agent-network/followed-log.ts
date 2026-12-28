@@ -50,18 +50,23 @@ function dropOne({ count, logs }: Held): void {
   first?.drop();
 }
 
-/** An event of a followed log. It has at least one of `stored` and `told`. */
+/** An event of a followed log. */
 export type FollowedEvent = {
   readonly name: string;
   readonly meta: EventMeta;
   readonly channels: readonly string[] | undefined;
-  /** As the store has it. Not for a transient one, nor for one that was told and could not be stored. */
-  readonly stored: StoredEvent | undefined;
-  /** As agents got it. Not for one that was stored before it was followed. */
-  readonly told: ToldEvent | undefined;
   /** Its place among those told; 0 for one that was stored before. */
   readonly number: number;
-};
+} & (
+  | {
+      /** As the store has it. */
+      readonly stored: StoredEvent;
+      /** As agents got it, unless it was stored before it was followed. */
+      readonly told: ToldEvent | undefined;
+    }
+  /** A transient one, one that could not be stored, or one that did not have to be read. */
+  | { readonly stored: undefined; readonly told: ToldEvent }
+);
 
 /**
  * One log that is followed: that of a conversation, or that of one run which has another conversation

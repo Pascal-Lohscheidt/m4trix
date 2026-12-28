@@ -1,8 +1,8 @@
 import { Effect, Schedule } from 'effect';
 import { beginningId, type EventPosition, parseSseEventId } from './event-position.js';
 import { storeKeyOf } from './history.js';
-import { PositionNotFoundError } from './run-errors.js';
 import { isTransientEvent } from './plane-internals.js';
+import { PositionNotFoundError } from './run-errors.js';
 import type { Conversation, RunRegistry } from './run-registry.js';
 import type {
   AgentNetworkStore,

@@ -108,10 +108,11 @@ export type SseProxyConsumerOptions<
    */
   layers?: [TDeps] extends [never] ? Record<string, never> : LayerInstancesFromDeps<TDeps>;
   /**
-   * How long a run whose stream dropped (client gone) keeps going for a reconnect to resume it
-   * (`Last-Event-ID`). Default `'30 seconds'`. Within the window, a resumed stream continues the
-   * run live; when none is read by the end of it, the run is cancelled (`m4trix:run.cancelled`)
-   * and its agents abort. `0` cancels the run as soon as its stream closes.
+   * How long a run goes on when nobody reads it any more: its streams are closed (client gone), and
+   * nobody follows its conversation (`conversationHandler()`, `app.events()`). Default
+   * `'30 seconds'`. A client that resumes a stream in time (`Last-Event-ID`) has the run live; when
+   * none does, the run is cancelled (`m4trix:run.cancelled`) and its agents abort. `0` cancels it as
+   * soon as it has no reader.
    */
   reconnectWindow?: Duration.Input;
   /**
@@ -242,11 +243,13 @@ export type InteractiveProxyHandle = ExposedAPI & {
 };
 
 /**
- * The handle of `registerSSEStream()`: an `InteractiveProxyHandle` that can cancel runs and answer
- * their agents.
+ * The handle of `registerSSEStream()`: an `InteractiveProxyHandle` that can cancel runs, answer
+ * their agents and stream a whole conversation.
  */
 export type SseProxyHandle = InteractiveProxyHandle &
-  Required<Pick<InteractiveProxyHandle, 'authorize' | 'cancel' | 'reply'>>;
+  Required<
+    Pick<InteractiveProxyHandle, 'authorize' | 'cancel' | 'reply' | 'createConversationStream'>
+  >;
 
 export type BoundProxyPublisher = {
   publish(event: UnboundEvent | Envelope, target?: PublishTarget): Promise<boolean>;

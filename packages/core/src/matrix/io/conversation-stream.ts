@@ -1,0 +1,126 @@
+import type { AgentNetwork } from '../agent-network/agent-network.js';
+import { isChildContext } from '../agent-network/child-context.js';
+import { findId, findNow } from '../agent-network/conversation-reads.js';
+import type { Envelope } from '../agent-network/envelope.js';
+import { type EventPlane, wireEnvelope } from '../agent-network/event-plane.js';
+import { beginningId, sseEventId } from '../agent-network/event-position.js';
+import { followConversation } from '../agent-network/follow-conversation.js';
+import type { FollowedEvent } from '../agent-network/followed-log.js';
+import { PositionNotFoundError } from '../agent-network/run-errors.js';
+import { isRunEndEnvelope } from '../agent-network/run-lifecycle.js';
+import { principalMeta } from '../agent-network/run-starter.js';
+import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
+import type { Principal } from '../principal.js';
+import { type ClientFailure, tellClient } from './client-errors.js';
+import { ExposeConversationNotFoundError, ExposeValidationError } from './expose-errors.js';
+import { idIssues, positionOf, signalOf } from './request-payload.js';
+import type { ExposedStream, ExposeRequest, StreamFactory } from './types.js';
+
+/**
+ * @internal `createConversationStream` of a handle: the stream of the conversation a request names,
+ * across its runs. It starts and publishes nothing.
+ */
+export function conversationStreams(input: {
+  readonly network: AgentNetwork;
+  /** That of the app, which ends the stream; without an app the client ends it. */
+  readonly plane: EventPlane | undefined;
+  readonly authorize: (req: ExposeRequest) => Promise<Principal | undefined>;
+  /** Whether a stream of the handle has the event: it is on its channel, and one of its `events`. */
+  readonly carries: (event: Pick<FollowedEvent, 'name' | 'meta' | 'channels'>) => boolean;
+  /** Whether the client gets the events of child runs. */
+  readonly children: boolean;
+  readonly errorMessage: (failure: ClientFailure) => string;
+}): StreamFactory {
+  const { network, plane, authorize, carries, children, errorMessage } = input;
+  const store = network.getBoundedStore();
+  const registry = network.getRunRegistry();
+
+  /** The stream of a request, which follows from now on until `leave()`. */
+  const open = async (
+    req: ExposeRequest,
+  ): Promise<{ readonly stream: ExposedStream; readonly leave: () => void }> => {
+    const principal = await authorize(req);
+    const { contextId = '' } = req;
+    // Whether there is one or not: only agents know the conversations of their child runs.
+    if (isChildContext(contextId)) throw new ExposeConversationNotFoundError();
+    const issues = idIssues({ contextId });
+    if (issues.length > 0) throw new ExposeValidationError(issues);
+    const conversation = { contextId, ...principalMeta(principal) };
+    const lastEventId = positionOf(req);
+    // Before there is an answer: a position that is not there is a 404.
+    const position = await (lastEventId === undefined
+      ? findNow(store, registry, conversation)
+      : findId(store, conversation, lastEventId));
+
+    const ids = new WeakMap<Envelope, string>();
+    const view = (event: FollowedEvent, isInConversation: boolean): Envelope | undefined => {
+      const { meta, stored, told } = event;
+      const isOfChild = meta.parentRunId !== undefined;
+      if (isOfChild && !children) return undefined;
+      // As on the stream of a run: its own end always comes.
+      const isEnd = !isOfChild && isRunEndEnvelope(event);
+      if (!isEnd && !carries(event)) return undefined;
+      // What the client gets later is made of what the store has, so it gets the same now.
+      const envelope = stored ? toEnvelope(stored) : wireEnvelope(told.plane, told.envelope);
+      const sent = tellClient(envelope, { errorMessage, children });
+      const id = stored && isInConversation ? sseEventId(meta) : undefined;
+      if (id !== undefined) ids.set(sent, id);
+      return sent;
+    };
+
+    const events = followConversation({
+      registry,
+      store,
+      conversation,
+      position: Promise.resolve(position),
+      fromNow: lastEventId === undefined,
+      children,
+      view,
+      plane,
+    });
+    // Asked for now, so it follows from here on: a client may send something once it has its answer.
+    let first: ReturnType<typeof events.next> | undefined = events.next();
+    first.catch(() => {});
+
+    const stream: ExposedStream = {
+      contextId,
+      startId: position.after ? sseEventId(position.after) : beginningId(contextId),
+      idOf: (envelope) => ids.get(envelope),
+      errorMessage,
+      async *[Symbol.asyncIterator](): AsyncIterableIterator<Envelope> {
+        try {
+          for (;;) {
+            const next = await (first ?? events.next());
+            first = undefined;
+            if (next.done) return;
+            yield next.value;
+          }
+        } catch (error) {
+          // The conversation is gone. The client is told so when it comes back.
+          if (!(error instanceof PositionNotFoundError)) throw error;
+        }
+      },
+    };
+    return { stream, leave: () => void events.return?.() };
+  };
+
+  return async (req, consumer) => {
+    const { stream, leave } = await open(req);
+    const signal = signalOf(req);
+    // Ends a read that waits, too.
+    signal?.addEventListener('abort', leave, { once: true });
+    if (signal?.aborted) leave();
+    try {
+      return await consumer(stream);
+    } finally {
+      signal?.removeEventListener('abort', leave);
+      leave();
+    }
+  };
+}
+
+/** @internal A stored event as the envelope a stream yields (without its storage-only `channels`). */
+export function toEnvelope(event: StoredEvent): Envelope {
+  const { channels: _channels, ...envelope } = event;
+  return envelope;
+}

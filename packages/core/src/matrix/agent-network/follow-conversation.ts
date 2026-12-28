@@ -156,7 +156,7 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
     contextId !== conversation.contextId;
 
   const childOf = ({ stored, told }: FollowedEvent): ChildStartedPayload =>
-    (stored ?? told?.envelope)?.payload as ChildStartedPayload;
+    (stored ?? told.envelope).payload as ChildStartedPayload;
 
   /** The child run that an event of the run `parentRunId` in `branch` is about, followed as of now. */
   const expectChild = (
