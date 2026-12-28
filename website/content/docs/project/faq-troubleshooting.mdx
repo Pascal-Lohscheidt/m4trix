@@ -43,7 +43,7 @@ Most names of `@m4trix/core` changed in the release after 0.18, and the old ones
 
 ### Nothing happens, or the agent is never called
 
-`AgentNetwork.setup` checks the wiring and logs a warning for what looks wrong, such as `agent-unreachable`. Look for it in the output of your server first. Then:
+`AgentNetwork.setup` checks the wiring and logs a warning for what looks wrong, such as `agent-unreachable`. A request with an event that no agent listens to is logged as well. Look for both in the output of your server first. Then:
 
 - Is the agent registered with `.subscribe(channel)`, on the channel where its event arrives? The first event of a run arrives on `mainChannel`.
 - Is the event in its `.listensTo([…])`?

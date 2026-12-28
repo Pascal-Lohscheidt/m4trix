@@ -7,6 +7,7 @@ import { inspectEventPlane } from '../agent-network/event-plane.js';
 import { createInMemoryTransport } from '../agent-network/event-transport.js';
 import { RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
+import { ContextFold } from '../context/context-fold.js';
 import { ChannelName } from '../identifiers/channel-name.js';
 import { type NetworkTracer, noopNetworkTracer } from '../tracing/network-tracer.js';
 import {
@@ -384,6 +385,54 @@ describe('the id of a run', () => {
       .createStream({ request: post({ how: 'quick' }), runId: 'r' }, readToTheEnd)
       .catch((e: unknown) => e as { status: number; toJSON: () => unknown });
     expect(JSON.stringify(error)).toBe('{"error":"run_id_in_use"}');
+  });
+});
+
+describe('a request with an event that no agent listens to', () => {
+  const Note = AgentNetworkEvent.of('note', S.Struct({ text: S.String }));
+  /** What is logged when two requests send a note to a network whose agent listens to `go`. */
+  const warnedOf = async (folds: Parameters<ReturnType<typeof Agent.of>['folds']>[0]) => {
+    const warn = vi.fn();
+    const app = await AgentNetwork.setup(
+      ({ mainChannel, proxy, registerAgent }) => {
+        mainChannel.proxy(proxy.sse());
+        registerAgent(
+          Agent.of('worker')
+            .listensTo([Go])
+            .folds(folds)
+            .logic(async () => {}),
+        ).subscribe(mainChannel);
+      },
+      { logger: { warn } },
+    ).start();
+    apps.push(app);
+    const api = app.expose(registerSSEStream({ triggerEvents: [Note, Go] }));
+    for (const runId of ['r1', 'r2']) {
+      const names: string[] = [];
+      const request = post({ name: 'note', payload: { text: 'hi' } });
+      await api.createStream({ request, ...meta(runId) }, async (stream) => {
+        for await (const { name } of stream) names.push(name);
+      });
+      expect(names).toEqual(['note', RunLifecycleEvent.completed]);
+    }
+    return warn.mock.calls;
+  };
+
+  test('begins a run in which nothing happens: the log says why, once', async () => {
+    expect(await warnedOf([])).toEqual([
+      [
+        '[m4trix] a request began a run with "note", but no agent listens to that on the main ' +
+          'channel, so nothing happens in it (.listensTo([...]) of an agent that is subscribed to it)',
+        { event: 'note' },
+      ],
+    ]);
+  });
+
+  test('is fine when an agent folds it: it has it in the next run', async () => {
+    const notes = ContextFold.of('notes')
+      .initial((): readonly string[] => [])
+      .on(Note, (all, { payload }) => [...all, payload.text]);
+    expect(await warnedOf([notes])).toEqual([]);
   });
 });
 

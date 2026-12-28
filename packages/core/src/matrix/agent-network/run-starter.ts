@@ -171,6 +171,12 @@ function hasListener(network: AgentNetwork, main: ConfiguredChannel, event: stri
   return false;
 }
 
+/** True when an agent folds `event`: it needs no listener to matter in a later run. */
+const isFolded = (network: AgentNetwork, event: string): boolean =>
+  [...network.getAgentRegistrations().values()].some(({ agent }) =>
+    agent.getFolds?.().some(({ eventNames }) => eventNames.includes(event)),
+  );
+
 /** The starter of `plane`, for as long as the current scope lives. */
 export const createRunStarter = (own: {
   readonly network: AgentNetwork;
@@ -188,6 +194,23 @@ export const createRunStarter = (own: {
     const runFork = Effect.runForkWith(context);
     const running = yield* FiberSet.make<void, never>();
 
+    const unheard = new Set<string>();
+    /**
+     * A request may send an event that is only to be kept. More often an agent does not listen as it
+     * should, and all there is to see is a run that is over at once: says so, once per event.
+     */
+    const warnOfNothing = (event: string): void => {
+      if (unheard.has(event) || isFolded(network, event)) return;
+      unheard.add(event);
+      network
+        .getLogger()
+        .warn(
+          `[m4trix] a request began a run with ${JSON.stringify(event)}, but no agent listens to that ` +
+            'on the main channel, so nothing happens in it (.listensTo([...]) of an agent that is ' +
+            'subscribed to it)',
+          { event },
+        );
+    };
     /** The main channel, for a run that is to begin there: with an event that somebody takes. */
     const mainFor = ({ caller, event, byRequest = false }: StartRequest): ConfiguredChannel => {
       if (!main || !channelAcceptsEvent(main, event.name)) {
@@ -195,9 +218,9 @@ export const createRunStarter = (own: {
           `${caller}: the main channel does not accept ${JSON.stringify(event.name)} (mainChannel.events([...]))`,
         );
       }
-      if (!byRequest && !hasListener(network, main, event.name)) {
-        throw new NoListenerError(event.name);
-      }
+      if (hasListener(network, main, event.name)) return main;
+      if (!byRequest) throw new NoListenerError(event.name);
+      warnOfNothing(event.name);
       return main;
     };
 
