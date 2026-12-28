@@ -265,11 +265,21 @@ describe('chat messages', () => {
     const silent = step('m2', says(' '));
 
     expect(shows([user('Hi'), silent])).toHaveLength(1);
-    expect(shows([user('Hi'), answer('m1', ''), silent])).toHaveLength(1);
-    const writing = [user('Hi'), answer('m1', ''), silent, delta('m3', 'Hel')];
+    // What was written of it, and is gone.
+    expect(follow(historyOf(inRun('r1', user('Hi'), delta('m2', ' '), silent)))).toHaveLength(1);
+    const writing = [user('Hi'), silent, delta('m3', 'Hel')];
     expect(follow(historyOf(inRun('r1', ...writing, cancelled)))).toEqual(
-      shows([user('Hi'), answer('m1', ''), silent, cancelled]),
+      shows([user('Hi'), silent, cancelled]),
     );
+  });
+
+  test('stay as they are when the model says nothing', () => {
+    const silent = step('m2', says(' '));
+    const working = [user('Hi'), step('m1', says('One.', call('a')))];
+
+    expect(shows([...working, silent])).toEqual(shows(working));
+    expect(shows([user('Hi'), answer('m1', 'One.'), silent])[1]).toMatchObject({ status: 'done' });
+    expect(shows([...working, failed], [silent])[1]).toMatchObject({ status: 'failed' });
   });
 
   test('show the input a model wrote that is no JSON, and a message without parts', () => {
@@ -451,6 +461,30 @@ describe('applyChatEvent', () => {
     }
   });
 
+  test('changes nothing for a whole turn it has shown, also when the model once said nothing', () => {
+    const typed = AssistantMessage.make({
+      messageId: 'm3',
+      text: 'Here it is',
+      message: says('Here it is'),
+      output: { id: '7' },
+    });
+    const turn = historyOf(
+      inRun('r1', user('Hi'), step('m1', says('', call('a'))), finished('a', 1)),
+      inRun('r1', step('m2', says('')), typed, { name: 'm4trix:run.completed', payload: {} }),
+    );
+    const messages = follow(turn);
+
+    expect(messages[1]).toMatchObject({ status: 'done', output: { id: '7' } });
+    expect(follow(turn, messages)).toEqual(messages);
+    // In the middle of a turn, with a call that runs and a text that is being written.
+    const working = historyOf(
+      inRun('r1', user('Hi'), step('m1', says('')), step('m2', says('', call('a')))),
+      inRun('r1', delta('m3', 'Hel')),
+    );
+    const half = follow(working);
+    expect(follow(working.slice(0, 3), half)).toEqual(half);
+  });
+
   test('does not show an old answer again', () => {
     const events = historyOf(
       inRun('r1', user('Hi'), delta('m1', 'One'), answer('m1', 'One.')),
@@ -459,6 +493,142 @@ describe('applyChatEvent', () => {
     const messages = follow(events);
 
     for (const old of events.slice(1, 3)) expect(applyChatEvent(messages, old)).toBe(messages);
+  });
+
+  describe('on a page that shows at once what the user does', () => {
+    /** The events of a run without the one that began it, which streams often do not have. */
+    const streamed = (runId: string, ...events: Unbound[]) => historyOf(inRun(runId, ...events));
+    const sent = applyChatEvent([], user('Hi'));
+
+    test('learns from the first event of the run where that belongs', () => {
+      const place = { runId: 'r1', contextId: 'chat' };
+
+      expect(sent[0]).not.toHaveProperty('runId');
+      expect(follow(streamed('r1', delta('m1', 'Hel')), sent)).toMatchObject([
+        { role: 'user', ...place },
+        { role: 'assistant', ...place },
+      ]);
+      // The same as when the stream has the message of the user.
+      const turn = [step('m1', says('One.', call('a'))), finished('a', 1), answer('m2', 'Two.')];
+      const [message, reply] = follow(streamed('r1', user('Hi'), ...turn));
+      const same = { id: expect.any(String) };
+      expect(follow(streamed('r1', ...turn), sent)).toEqual([
+        { ...message, ...same },
+        { ...reply, ...same },
+      ]);
+    });
+
+    test('has the message once when the stream has it too', () => {
+      const files = [{ data: 'iVBORw0=', mediaType: 'image/png' }];
+      const said = UserMessage.make({ text: 'Look', files });
+      const kept = {
+        ...said,
+        payload: { text: 'Look', files: [{ ...files[0], data: 'https://x' }] },
+      };
+      const events = streamed('r1', kept as Unbound, answer('m1', 'A cat.'));
+
+      expect(follow(events, applyChatEvent([], said))).toEqual(follow(events));
+      // Another one is another message, and so is the same one sent again.
+      expect(follow(streamed('r1', user('Hello')), sent)).toMatchObject([
+        { id: 'message-1' },
+        { id: 'e1', runId: 'r1' },
+      ]);
+      expect(applyChatEvent(follow(streamed('r1', user('Hi')), sent), user('Hi'))).toHaveLength(2);
+    });
+
+    test.each([
+      ['failed', failed],
+      ['cancelled', cancelled],
+    ] as const)('says that the turn %s', (status, end) => {
+      expect(follow(streamed('r1', end), sent)[1]).toMatchObject({ status, parts: [] });
+      expect(follow(streamed('r1', delta('m1', 'Hel'), end), sent)[1]).toMatchObject({ status });
+    });
+
+    test('keeps all that the user sends, one after the other', () => {
+      const writing = follow(streamed('r1', delta('m1', 'Hel')), sent);
+      const messages = [user('No,'), user('wait'), user('wait')].reduce(applyChatEvent, writing);
+
+      expect(messages.map(({ role, parts }) => [role, parts[0]])).toMatchObject([
+        ['user', { text: 'Hi' }],
+        ['user', { text: 'No,' }],
+        ['user', { text: 'wait' }],
+        ['user', { text: 'wait' }],
+      ]);
+      expect(new Set(messages.map(({ id }) => id)).size).toBe(4);
+    });
+
+    test('keeps the place that the page has given', () => {
+      const own = applyChatEvent([], { ...user('Hi'), meta: { contextId: 'mine' } });
+
+      expect(follow(streamed('r1', delta('m1', 'Hel')), own)).toMatchObject([
+        { runId: 'r1', contextId: 'mine' },
+        { runId: 'r1', contextId: 'mine' },
+      ]);
+    });
+
+    test('does not take the end of the last run for that of the new one', () => {
+      const before = follow(historyOf(inRun('r1', user('Hi'), answer('m1', 'Hello.'))));
+      const asked = applyChatEvent(before, user('And?'));
+
+      const late = applyChatEvent(asked, historyOf(inRun('r1', failed))[0] as StoredChatEvent);
+      expect(late).toBe(asked);
+      expect(follow(streamed('r2', delta('m2', 'Wel')), late)).toMatchObject([
+        { runId: 'r1' },
+        { runId: 'r1' },
+        { runId: 'r2' },
+        { runId: 'r2' },
+      ]);
+    });
+
+    test('does not show there what a sub-agent says', () => {
+      const calls = step('m1', says('', call('a')));
+      const child = inChild('c1', 'r1/a', step('s1', says('Private.')), answer('s2', 'Words.'));
+      const messages = follow(
+        [...streamed('r1', calls), ...child, ...streamed('r1', finished('a', 1))],
+        sent,
+      );
+
+      expect(messages[1]?.parts).toMatchObject([
+        { toolCallId: 'a', state: 'done', messages: [{ status: 'done' }] },
+      ]);
+    });
+
+    test('changes nothing for an event that says nothing new', () => {
+      const asked = follow(
+        historyOf(
+          inRun('r1', user('Hi'), step('m1', says('', call('a'), call('b'))), asks('a', 'b')),
+        ),
+      );
+      const decided = [decides('a', true), decides('b', false)].reduce(applyChatEvent, asked);
+
+      // The run of the first decision had nothing to do: that of the second one goes on.
+      const first = streamed('r2', decides('a', true), {
+        name: 'm4trix:run.completed',
+        payload: {},
+      });
+      expect(follow(first, decided)).toBe(decided);
+      expect(follow(streamed('r3', decides('b', false), failed), decided)[1]).toMatchObject({
+        runId: 'r3',
+        status: 'failed',
+      });
+    });
+
+    test('knows the run that goes on after a decision', () => {
+      const asked = follow(
+        historyOf(inRun('r1', user('Hi'), step('m1', says('', call('a'))), asks('a'))),
+      );
+      const decided = applyChatEvent(asked, decides('a', true));
+
+      expect(decided[1]).toMatchObject({ status: 'running', contextId: 'chat' });
+      expect(decided[1]).not.toHaveProperty('runId');
+      const ends = follow(streamed('r2', failed), decided);
+      expect(ends[1]).toMatchObject({ status: 'failed', runId: 'r2' });
+      expect(callsIn(ends).a).toMatchObject({ state: 'interrupted' });
+      // The stream may have the decision as well.
+      const told = follow(streamed('r2', decides('a', true), finished('a', 1)), decided);
+      expect(told[1]).toMatchObject({ status: 'running', runId: 'r2' });
+      expect(callsIn(told).a).toMatchObject({ state: 'done', approved: true });
+    });
   });
 
   describe('with the events of runs that tool calls began', () => {
@@ -555,6 +725,54 @@ describe('applyChatEvent', () => {
 
       expect(messages[1]).toMatchObject({ status: 'running' });
       expect(partOf(messages, 'a')?.messages).toMatchObject([{ status: 'failed' }]);
+    });
+
+    test('leaves no sub-agent at work for a call that failed or was cut off', () => {
+      // A stream with a list of `events` may not have the end of a child run.
+      const child = inChild(
+        'c1',
+        'r1/a',
+        task,
+        step('s1', says('', call('x'))),
+        delta('s2', 'Loo'),
+      );
+      const deeper = inChild('d1', 'c1/x', task, step('g1', says('Deep.')), delta('g2', 'Dee'));
+      const working = follow(historyOf(calls, child, deeper));
+      const statesIn = (messages: ReadonlyArray<ChatMessage>) => {
+        const outer = partOf(messages, 'a');
+        const inner = callsIn(outer?.messages ?? []).x;
+        return [outer, inner].flatMap((part) => {
+          const [reply] = part?.messages ?? [];
+          return [part?.state, reply?.role === 'assistant' ? reply.status : undefined];
+        });
+      };
+
+      expect(statesIn(working)).toEqual(['running', 'running', 'running', 'running']);
+      const ends = [finished('a', 'It stopped.', true), ...historyOf(inRun('r1', cancelled))];
+      const [failure, cutOff] = ends.map((end) => applyChatEvent(working, end));
+      expect(statesIn(failure ?? [])).toEqual(['failed', 'failed', 'interrupted', 'interrupted']);
+      expect(statesIn(cutOff ?? [])).toEqual(Array(4).fill('interrupted'));
+      expect(JSON.stringify([failure, cutOff])).not.toMatch('streaming');
+      // It stays like that when the turn is followed again.
+      expect(follow(historyOf(calls, child, deeper), failure)).toEqual(failure);
+    });
+
+    test('keeps what a sub-agent said to its end, whatever became of the call', () => {
+      const done = follow(historyOf(calls, inChild('c1', 'r1/a', task, answer('s1', 'Here.'))));
+      const said = partOf(done, 'a')?.messages;
+
+      expect(said).toMatchObject([{ status: 'done' }]);
+      for (const isError of [true, false]) {
+        expect(partOf(applyChatEvent(done, finished('a', 1, isError)), 'a')?.messages).toBe(said);
+      }
+    });
+
+    test('has no messages for one that has said nothing, or took it back', () => {
+      const writing = follow(historyOf(calls, inChild('c1', 'r1/a', task, delta('s1', 'Loo'))));
+      const [restart] = inChild('c1', 'r1/a', MessageDiscarded.make({ messageId: 's1' }));
+
+      expect(partOf(writing, 'a')).toHaveProperty('messages');
+      expect(partOf(applyChatEvent(writing, restart), 'a')).not.toHaveProperty('messages');
     });
 
     test('changes nothing for any other run', () => {

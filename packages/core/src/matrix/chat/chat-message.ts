@@ -105,7 +105,8 @@ export type ChatToolPart = {
   /**
    * What the sub-agent of this call says and does (see `subAgentTool`), its own sub-agents
    * included. Live only, from a stream with `children: true`: after a reload there is just the
-   * result, `output`. None before it has said something.
+   * result, `output`. None before it has said something. If it is still at work when the call is
+   * `failed` or `interrupted`, so is its turn.
    */
   readonly messages?: ReadonlyArray<ChatMessage>;
 };

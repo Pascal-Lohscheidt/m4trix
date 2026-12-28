@@ -44,6 +44,10 @@ type Answer = {
  * into the conversation, such as half an answer, and leaves its turn `failed` or `cancelled` if it
  * did not get to the end. Importing it brings none of the runtime into your bundle.
  *
+ * To show at once what the user does, apply the `UserMessage` or the `ApprovalDecided` yourself,
+ * without `meta`, before the server has it. The events of its run then tell where it belongs, and a
+ * stream that has it as well does not add it again.
+ *
  * A stream with `children: true` also has the events of the runs begun in the run. Those of
  * sub-agents go into the `messages` of their call (see `ChatToolPart`), which is live only: loading
  * the page again shows the same without them. Those of other conversations change nothing.
@@ -53,9 +57,23 @@ type Answer = {
  * ```
  */
 export function applyChatEvent(messages: Messages, event: ChatEventLike): Messages {
-  return isOfAnotherChat(messages, event.meta)
-    ? inSubAgent(messages, event)
-    : applied(messages, event);
+  if (isOfAnotherChat(messages, event.meta)) return inSubAgent(messages, event);
+  const current =
+    event.name === ChatEventName.userMessage ? messages : placed(messages, event.meta);
+  const next = applied(current, event);
+  return next === current ? messages : next;
+}
+
+/**
+ * `messages` with the run of `meta` as the one that works on what the user did last, where that is
+ * not known yet.
+ */
+function placed(messages: Messages, meta: Meta): Messages {
+  const last = messages[messages.length - 1];
+  if (!last || last.runId !== undefined || meta?.runId === undefined) return messages;
+  // An earlier run may still have something to say.
+  if (messages.some(({ runId }) => runId === meta.runId)) return messages;
+  return replaceLast(messages, { ...last, ...placeOf({ ...meta, ...placeOf(last) }) });
 }
 
 /**
@@ -86,19 +104,26 @@ function inSubAgent(messages: Messages, event: ChatEventLike): Messages {
       if (part.type !== 'tool-call') continue;
       const before = part.messages ?? [];
       const isCaller = mayBeCaller && part.toolCallId === toolCallId;
+      // The sub-agent was cut short with its call.
+      if (isCaller && (part.state === 'failed' || part.state === 'interrupted')) return messages;
       const after = isCaller ? applied(before, event) : inSubAgent(before, event);
       if (after === before) {
         if (isCaller) return messages;
         continue;
       }
       const parts = [...message.parts];
-      parts[index] = { ...part, messages: after };
+      parts[index] = withMessages(part, after);
       const next = [...messages];
       next[at] = { ...message, parts };
       return next;
     }
   }
   return messages;
+}
+
+/** The call with what its sub-agent has said, if that is anything. */
+function withMessages({ messages: _, ...call }: ChatToolPart, messages: Messages): ChatToolPart {
+  return messages.length === 0 ? call : { ...call, messages };
 }
 
 function applied(messages: Messages, event: ChatEventLike): Messages {
@@ -146,23 +171,34 @@ function userWrote(
   { text, files = [] }: { text: string; files?: ReadonlyArray<Omit<ChatFilePart, 'type'>> },
   meta: Meta,
 ): Messages {
-  const id = meta?.eventId ?? meta?.runId ?? `message-${messages.length + 1}`;
-  if (messages.some((message) => message.id === id)) return messages;
-  const settled = withoutStreamed(messages);
-  const last = settled[settled.length - 1];
-  const before =
-    last?.role === 'assistant'
-      ? replaceLast(settled, {
-          ...last,
-          parts: closed(last.parts),
-          status: isOver(last.status) ? last.status : 'interrupted',
-        })
-      : settled;
+  const known = meta?.eventId ?? meta?.runId;
+  if (messages.some(({ id }) => id === known)) return messages;
   const parts = [
     ...(text === '' ? [] : [{ type: 'text' as const, text }]),
     ...files.map((file) => ({ type: 'file' as const, ...file })),
   ];
-  return [...before, { id, role: 'user', ...placeOf(meta), parts }];
+  const id = known ?? newId(messages);
+  const message: ChatMessage = { id, role: 'user', ...placeOf(meta), parts };
+  const settled = withoutStreamed(messages);
+  const last = settled[settled.length - 1];
+  if (last?.role === 'assistant') {
+    const status = isOver(last.status) ? last.status : 'interrupted';
+    return [...replaceLast(settled, { ...last, parts: closed(last.parts), status }), message];
+  }
+  // The page showed it before the server had it. What it says of the files may differ by now.
+  const isKnown =
+    last?.runId === undefined &&
+    meta?.runId !== undefined &&
+    last?.parts.length === parts.length &&
+    last.parts.every((part) => part.type === 'file' || part.text === text);
+  return isKnown ? replaceLast(settled, message) : [...settled, message];
+}
+
+/** For a message that has none yet. Entries come and go, so their number may be taken. */
+function newId(messages: Messages): string {
+  let number = messages.length + 1;
+  while (messages.some(({ id }) => id === `message-${number}`)) number += 1;
+  return `message-${number}`;
 }
 
 function streamed(
@@ -189,13 +225,13 @@ function streamed(
 function answered(messages: Messages, answer: Answer, meta: Meta, isEnd: boolean): Messages {
   const { messageId, message, output, stopped } = answer;
   if (isShown(messages, messageId)) return messages;
+  // Nobody can tell whether it was here before, so it must not say anything about the turn.
+  if (!isEnd && isSilent(message)) {
+    return withoutStreamed(messages, (part) => part.messageId === messageId);
+  }
+  const said = shownParts(messageId, message, isEnd);
   const settled = withoutStreamed(messages);
   const reply = replyIn(settled, meta);
-  const said = shownParts(messageId, message, isEnd);
-  // While a turn goes on there is no entry without anything in it.
-  if (!isEnd && said.length === 0 && reply.parts.length === 0) {
-    return settled.filter((message) => message !== reply);
-  }
   return withReply(settled, {
     id: reply.id,
     role: 'assistant',
@@ -208,6 +244,10 @@ function answered(messages: Messages, answer: Answer, meta: Meta, isEnd: boolean
     parts: [...closed(reply.parts), ...said],
   });
 }
+
+/** Whether a page has nothing to show of a step of the model. */
+export const isSilent = (message: ModelAssistantMessage): boolean =>
+  shownParts('', message, false).length === 0;
 
 function shownParts(messageId: string, { content }: ModelAssistantMessage, isEnd: boolean): Part[] {
   const parts = typeof content === 'string' ? [{ type: 'text' as const, text: content }] : content;
@@ -237,11 +277,11 @@ function toolFinished(
   messages: Messages,
   result: { toolCallId: string; output: unknown; isError?: boolean },
 ): Messages {
-  return changeCall(messages, result.toolCallId, (call) =>
-    call.state === 'done' || call.state === 'failed' || wasNeverDecided(call)
-      ? call
-      : { ...call, state: result.isError ? 'failed' : 'done', output: result.output },
-  );
+  return changeCall(messages, result.toolCallId, (call) => {
+    if (call.state === 'done' || call.state === 'failed' || wasNeverDecided(call)) return call;
+    const finished = { ...call, output: result.output };
+    return result.isError ? cutShort(finished, 'failed') : { ...finished, state: 'done' };
+  });
 }
 
 function approvalRequested(
@@ -280,8 +320,11 @@ function approvalDecided(
       ...(approved || reason === undefined ? {} : { reason }),
     };
   };
-  // The turn goes on in the run of the decision.
-  return changeCall(messages, toolCallId, decided, placeOf(meta));
+  // The turn goes on in the run of the decision. Its first event tells which one, if this does not.
+  return changeCall(messages, toolCallId, decided, ({ runId: _, ...entry }) => ({
+    ...entry,
+    ...placeOf(meta),
+  }));
 }
 
 /**
@@ -298,14 +341,14 @@ function cutOff(messages: Messages, status: 'failed' | 'cancelled', meta: Meta):
 }
 
 /**
- * `messages` with `change` applied to the newest call with this id, and `place` to the entry it is
- * in; as they were without one.
+ * `messages` with `change` applied to the newest call with this id, and `changeEntry` to the entry
+ * it is in; as they were without one.
  */
 function changeCall(
   messages: Messages,
   toolCallId: string,
   change: (call: ChatToolPart) => ChatToolPart,
-  place: ReturnType<typeof placeOf> = {},
+  changeEntry: (entry: ChatAssistantMessage) => ChatAssistantMessage = (entry) => entry,
 ): Messages {
   for (let at = messages.length - 1; at >= 0; at--) {
     const message = messages[at] as ChatMessage;
@@ -318,7 +361,8 @@ function changeCall(
       const all = message.parts.map((other) => (other === part ? changed : other));
       const parts = withWaiting(all, part.messageId);
       const next = [...messages];
-      next[at] = { ...message, ...place, parts, status: statusOf(message.status, parts) };
+      const status = statusOf(message.status, parts);
+      next[at] = { ...changeEntry(message), parts, status };
       return next;
     }
   }
@@ -375,8 +419,22 @@ function closed(parts: ReadonlyArray<Part>): ReadonlyArray<Part> {
     if (part.state === 'awaiting-approval' || part.state === 'approved') {
       return { ...part, state: 'refused' };
     }
-    return part.state === 'running' ? { ...part, state: 'interrupted' } : part;
+    return part.state === 'running' ? cutShort(part, 'interrupted') : part;
   });
+}
+
+/** A call that nothing came of, and with it the sub-agent whose own end the stream may not have. */
+function cutShort(call: ChatToolPart, state: 'failed' | 'interrupted'): ChatToolPart {
+  if (!call.messages) return { ...call, state };
+  const messages = withoutStreamed(call.messages);
+  const last = messages[messages.length - 1];
+  const isAtWork = last?.role === 'assistant' && !isOver(last.status);
+  return withMessages(
+    { ...call, state },
+    isAtWork
+      ? replaceLast(messages, { ...last, parts: closed(last.parts), status: state })
+      : messages,
+  );
 }
 
 /** The entry of the agent at the end of `messages`, or the one that begins now. */

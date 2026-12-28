@@ -164,6 +164,14 @@ describe('Conversation', () => {
       expect(decisionsAfter(user('Never mind'), decide('a', true))).toEqual([undefined, undefined]);
     });
 
+    test('still count when all that came after the calls is a step without a word', () => {
+      expect(decisionsAfter(step('m2'), decide('a', true))).toEqual([
+        { approved: true },
+        undefined,
+      ]);
+      expect(decisionsAfter(step('m2', 'c'), decide('a', true))).toEqual([undefined, undefined]);
+    });
+
     test('survive that the calls are asked about again', () => {
       expect(decisionsAfter(decide('a', true), request('a', 'b'))).toEqual([
         { approved: true },

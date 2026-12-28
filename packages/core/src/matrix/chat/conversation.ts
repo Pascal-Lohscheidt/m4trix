@@ -6,6 +6,7 @@ import {
 } from '../agent-network/agent-network-event.js';
 import { type Segment, SegmentedFold, type SegmentedState } from '../context/segmented-fold.js';
 import type { ModelAssistantMessage, ModelToolCall } from '../model/chat-model.js';
+import { isSilent } from './apply-chat-event.js';
 import { chatMessages } from './chat-messages.js';
 import { RunEndName } from './event-names.js';
 import {
@@ -161,15 +162,27 @@ function cutOffBy(
     : state;
 }
 
+/**
+ * Whether the conversation went on after the step at `index`. A step with nothing to show says
+ * nothing about those before it, here as on the page.
+ */
+const wentOn = ({ segments }: ConversationState, index: number): boolean =>
+  segments
+    .slice(index + 1)
+    .some(
+      ({ data }) => data.kind !== 'step' || data.cutOff !== undefined || !isSilent(data.message),
+    );
+
 /** Nothing is left to decide about a call that has a result, or once the conversation went on. */
-const isClosed = ({ segments }: ConversationState, index: number, toolCallId: string): boolean => {
-  const step = segments[index]?.data;
-  return (
-    index < segments.length - 1 ||
-    (step?.kind === 'step' && step.cutOff !== undefined) ||
-    (step?.kind === 'step' && step.results.some((result) => result.toolCallId === toolCallId))
-  );
-};
+const isClosed = (
+  state: ConversationState,
+  index: number,
+  { cutOff, results }: ConversationStep,
+  toolCallId: string,
+): boolean =>
+  wentOn(state, index) ||
+  cutOff !== undefined ||
+  results.some((result) => result.toolCallId === toolCallId);
 
 /** Once the conversation went on, such a call counts as refused: that is what the model was told. */
 const isUndecided = ({ approvals }: ConversationStep, id: string): boolean =>
@@ -236,7 +249,7 @@ const defineConversation = <const Name extends string>(
     .on(ToolFinished, (state, { payload }) =>
       changeStepOf(state, payload.toolCallId, (step, index) =>
         step.results.some(({ toolCallId }) => toolCallId === payload.toolCallId) ||
-        (index < state.segments.length - 1 && isUndecided(step, payload.toolCallId))
+        (isUndecided(step, payload.toolCallId) && wentOn(state, index))
           ? step
           : { ...step, results: [...step.results, payload] },
       ),
@@ -245,7 +258,7 @@ const defineConversation = <const Name extends string>(
       payload.calls.reduce(
         (current, call) =>
           changeStepOf(current, call.toolCallId, (step, index) =>
-            isClosed(state, index, call.toolCallId) ||
+            isClosed(state, index, step, call.toolCallId) ||
             step.approvals.some(({ toolCallId }) => toolCallId === call.toolCallId)
               ? step
               : { ...step, approvals: [...step.approvals, call] },
@@ -255,7 +268,7 @@ const defineConversation = <const Name extends string>(
     )
     .on(ApprovalDecided, (state, { meta, payload: { toolCallId, ...decision } }) =>
       changeStepOf(state, toolCallId, (step, index) =>
-        isClosed(state, index, toolCallId) || !isUndecided(step, toolCallId)
+        isClosed(state, index, step, toolCallId) || !isUndecided(step, toolCallId)
           ? step
           : {
               ...step,

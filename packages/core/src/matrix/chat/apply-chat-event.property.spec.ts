@@ -14,7 +14,7 @@ import {
 } from './chat-history.spec-helper.js';
 import type { ChatMessage } from './chat-message.js';
 import { chatMessages } from './chat-messages.js';
-import { UserMessage } from './events.js';
+import { ApprovalDecided, UserMessage } from './events.js';
 import { generator, randomHistory } from './random-history.spec-helper.js';
 
 const freeze = <T>(value: T): T => {
@@ -24,6 +24,9 @@ const freeze = <T>(value: T): T => {
   }
   return value;
 };
+
+const follow = (events: ReadonlyArray<StoredChatEvent>) =>
+  events.reduce<ReadonlyArray<ChatMessage>>(applyChatEvent, []);
 
 describe('chatMessages and applyChatEvent', () => {
   test('give the same messages, wherever the page was loaded', () => {
@@ -51,7 +54,7 @@ describe('chatMessages and applyChatEvent', () => {
 
   test('differ in the messages of sub-agents, which are live only, and in nothing else', () => {
     let shown = 0;
-    for (let seed = 1; seed <= 100; seed++) {
+    for (let seed = 1; seed <= 150; seed++) {
       const random = generator(seed);
       const events = historyOf(
         inRun('r1', UserMessage.make({ text: 'Hi' })),
@@ -87,6 +90,46 @@ describe('chatMessages and applyChatEvent', () => {
       }
     }
     expect(shown).toBeGreaterThan(200);
+  });
+
+  test('end up the same on a page that shows at once what the user does', () => {
+    const isOfUser = (name: string) => name === UserMessage.name || name === ApprovalDecided.name;
+    /** All but the ids, and the place of an entry whose run has said nothing. */
+    const comparable = (messages: ReadonlyArray<ChatMessage>, like: ReadonlyArray<ChatMessage>) =>
+      messages.map(({ id: _, runId, contextId, ...message }, at) =>
+        like[at]?.runId === undefined ? message : { ...message, runId, contextId },
+      );
+    let placed = 0;
+    for (let seed = 1; seed <= 200; seed++) {
+      // Each message begins a run, and so does each decision: one about a call that waits.
+      let events: StoredChatEvent[] = [];
+      let all: ReadonlyArray<ChatMessage> = [];
+      for (const { name, payload } of randomHistory(seed, 40)) {
+        const run = events.filter((event) => isOfUser(event.name)).length;
+        const runId = `r${isOfUser(name) ? run + 1 : run}`;
+        const longer = historyOf(events, inRun(runId, { name, payload }));
+        const after = follow(longer);
+        const isAboutNothing = JSON.stringify(after) === JSON.stringify(all);
+        if (name === ApprovalDecided.name && isAboutNothing) continue;
+        events = longer;
+        all = after;
+      }
+      for (const isInStream of [false, true]) {
+        const page = events
+          .flatMap((event) => {
+            if (!isOfUser(event.name)) return [event];
+            const { meta: _, ...shownAtOnce } = event;
+            return isInStream ? [shownAtOnce, event] : [shownAtOnce];
+          })
+          .reduce<ReadonlyArray<ChatMessage>>(applyChatEvent, []);
+        placed += page.filter(({ runId }) => runId !== undefined).length;
+        const [same, expected] = [comparable(page, page), comparable(all, page)];
+        if (JSON.stringify(same) !== JSON.stringify(expected)) {
+          expect({ seed, isInStream, page: same }).toEqual({ seed, isInStream, page: expected });
+        }
+      }
+    }
+    expect(placed).toBeGreaterThan(1_000);
   });
 
   test('give JSON', () => {
