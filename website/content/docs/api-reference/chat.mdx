@@ -8,7 +8,7 @@ sidebarTitle: "Chat Endpoint and Client"
 
 ## `chatEndpoint`
 
-`chatEndpoint(app, options?)`, from `@m4trix/core`. `app` is a [started network](running-network.md) of a [loop agent](../guides/loop-agent.md), or of an agent of your own that speaks [the same events](../guides/loop-agent.md#an-agent-of-your-own). Better is a function that starts it: the first request calls it, and when it fails, the next one tries again.
+`chatEndpoint(app, options?)`, from `@m4trix/core`. `app` is a [started network](running-network.md) of a [loop agent](../guides/loop-agent.md), or of an agent of your own that speaks [the same events](../guides/loop-agent.md#an-agent-of-your-own). Better is a function that starts it: the first request calls it, and when it fails, the next one tries again. It needs [a host whose process goes on between requests](../guides/deployment.md#hosts-for-a-chat), and you [stop the app](../guides/deployment.md#restarts-and-deploys) when you deploy.
 
 | Option | Default | |
 |--------|---------|---|
@@ -18,11 +18,11 @@ sidebarTitle: "Chat Endpoint and Client"
 | `maxDuration`, `idleTimeout`, `maxTokens`, `reconnectWindow`, … | | As for [`registerSSEStream`](io-adapters.md#registerssestream-options) |
 | `heartbeat`, `logger` | | As for [`FetchEndpoint`](io-adapters.md#fetchendpoint) |
 
-It returns `GET`, `POST` and `DELETE` for a route file of Next.js, and `fetch`, which is all three, for every other server: `Bun.serve({ fetch: chat.fetch })`, or `app.all('/api/chat', (c) => chat.fetch(c.req.raw))` in Hono.
+It returns `GET`, `POST` and `DELETE` for a route file of Next.js, and `fetch`, which is all three, for every other server: `app.all('/api/chat', (c) => chat.fetch(c.req.raw))` in Hono, or `Bun.serve({ fetch: chat.fetch, idleTimeout: 60 })`. Bun closes a connection that is silent for 10 seconds unless you set `idleTimeout`, and a store or a model may take longer.
 
 | Request | Answer |
 |---------|--------|
-| `GET ?chat=42` | The chat, a `StoredChat`: `{ messages, lastEventId? }`. With `lastEventId` a run is going on, and this is where to go on from |
+| `GET ?chat=42` | The chat, a `StoredChat`: `{ messages, lastEventId? }`. With `lastEventId` a run is going on, and this is where to go on from. Has an `ETag`: with that as `If-None-Match`, the answer is a 304 without a body when nothing has happened since |
 | `POST ?chat=42` with an event | Starts a run with a [`UserMessage` or an `ApprovalDecided`](../guides/loop-agent.md#an-agent-of-your-own), and [streams](io-adapters.md#wire-format) it. `run` in the query is an id for the run that the page has chosen |
 | `POST ?chat=42` with `Last-Event-ID` | [Goes on](io-adapters.md#resuming-a-stream-last-event-id) with a run |
 | `DELETE ?chat=42` | Stops what goes on in the chat, or only the run named by `run` |
@@ -45,7 +45,7 @@ A run can only be followed and stopped where it goes on. With several servers, s
 
 | Option | |
 |--------|---|
-| `headers` | Sent with every request. A function, which may be async, is asked each time: for tokens |
+| `headers` | Sent with every request. A function, which may be async, is asked each time: for tokens. When it throws, the request fails with that error |
 | `fetch` | In place of the one of the browser, for example with `credentials: 'include'` |
 
 | Member | |
@@ -54,11 +54,27 @@ A run can only be followed and stopped where it goes on. With several servers, s
 | `subscribe(listener)` | Calls `listener` after each change, until you call what it returns. The first one opens the chat, and when the last one is gone it is closed |
 | `send(text, { files? })` | Sends a message. Resolves when the server has it. **Throws a `ChatError` (`busy`) while a run goes on**, unless you called `stop()` |
 | `decide(toolCallId, approved, reason?)` | Answers a tool call that awaits an approval. Does nothing for any other |
-| `stop()` | Stops the run that goes on, also one that another tab has begun |
+| `stop()` | Stops the run that goes on, also one that another tab has begun. A message that has not arrived yet is not sent any more. Rejects when the server cannot be reached: the run may go on then |
 | `reload()` | Loads the chat again, after it `failed` |
 | `close()` | Stops following. The run goes on for the `reconnectWindow` |
 
-A message that does not reach the server leaves `messages` again, and the promise of `send` rejects. You need not wait for it: the snapshot has the same `error`.
+**It is about one chat for good.** In React, give the component that calls `createChat` the id of the chat as its `key`: with another `id` alone, React keeps the component and its state, and with it the first chat. See [the component of the guide](../guides/loop-agent.md#stream-it-to-a-browser).
+
+**A message is in `messages`** from `send` until the chat has it, or the promise rejects:
+
+| Rejects with | Why | In `error` of the snapshot |
+|--------------|-----|----------------------------|
+| `busy` | Another tab has begun a run. The page found that out after `send` | no |
+| `stopped` | You called `stop()` before the server had it | no |
+| `disconnected` | The server cannot be reached. The message may have arrived all the same: `reload()` shows it then | yes |
+| `refused` | The server answered with an error, or a file could not be read | yes |
+
+You need not wait for the promise: nothing complains when it rejects.
+
+**How long it waits:**
+
+- 30 seconds for an answer. A message with files has more time, by its size.
+- When an answer does not come or a connection is lost, it tries again, up to 10 times and for about a minute. When the server says `Retry-After`, it waits for that long, if the minute allows it.
 
 | `status` | |
 |----------|---|
@@ -66,9 +82,19 @@ A message that does not reach the server leaves `messages` again, and the promis
 | `ready` | The user may write |
 | `running` | Something was sent, or a run goes on |
 | `awaiting-approval` | It goes on once the calls with this `state` are decided. The user may write something else instead |
-| `failed` | See `error`. The user may write |
+| `failed` | See `error`. The user may write. After a reload, a run that failed is only in its message: `status: 'failed'` |
 
 It makes no request before the first `subscribe` or `send`, so you can create it while rendering, on a server too.
+
+### Known limits
+
+- **What is written during a reload or a lost connection** is not shown until the step of the model is done. Then the whole text comes.
+- **`stop()` drops the half of an answer** that is already written.
+- **A run of another tab** is shown when the user comes back to the page, not while it goes on in the background.
+- **Two tabs that send at the same moment** start two runs. A page that is loaded then follows the one that said something last.
+- **A chat is loaded as a whole.** There are no pages of older messages.
+- **What sub-agents do** (`children: true`) is shown live only.
+- **The browser has to read responses as a stream.** The `fetch` of React Native cannot: pass one that can as `fetch`.
 
 ## `followRun`
 
@@ -83,7 +109,7 @@ It makes no request before the first `subscribe` or `send`, so you can create it
 
 Each event has `name`, `payload` and `meta`, and the `lastEventId` to go on from. `isRunEnd(event)` says whether it is the last one.
 
-It connects again up to 10 times, waiting from a quarter of a second to 10 seconds in between. A connection that has been silent for 45 seconds counts as lost, so leave the `heartbeat` of the endpoint below that.
+It connects again up to 10 times and for about a minute, waiting from a quarter of a second to 10 seconds in between, or for as long as `Retry-After` says. A connection counts as lost when no answer begins within 30 seconds, and when it has been silent for 45 seconds, so leave the `heartbeat` of the endpoint below that.
 
 ## `applyChatEvent`
 
@@ -95,7 +121,8 @@ What `error` of a chat is, and what `followRun` throws. Its `message` is for you
 
 | `kind` | | Fields |
 |--------|---|--------|
-| `refused` | The server answered with an error, or a file could not be read | `status`, and `code`: the `error` in the body |
+| `refused` | The server answered with an error, a file could not be read, or your `headers` failed | `status`, and `code`: the `error` in the body. For the other two, `cause` |
 | `disconnected` | The server could not be reached, or not again. A run may still go on there | `cause` |
 | `failed` | The run ended without an answer | `failure`: the `error` of [`m4trix:run.failed`](io-adapters.md#run-lifecycle) |
 | `busy` | A run goes on, so nothing was sent | |
+| `stopped` | `stop()` came before the server had the message | |

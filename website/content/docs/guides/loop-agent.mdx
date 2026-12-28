@@ -34,7 +34,7 @@ Only `model` is needed. It is a [`ChatModel`](models.md): one of the AI SDK, one
 This is the whole server of a chat. `GET` gives the page the chat, `POST` takes what the user did and streams what the agent does, `DELETE` is the stop button. In Next.js this is a route file; elsewhere pass requests to the `fetch` of what `chatEndpoint` returns.
 
 - **The chat belongs to the user `auth` names.** Another user with the same chat id has a chat of their own. **Without `auth` all chats are everybody's:** whoever knows the id of one can read it, write in it and decide in it.
-- **The first request starts the network,** and all later ones share it.
+- **The first request starts the network,** and all later ones share it. So take a host whose process goes on between requests: see [Hosts for a chat](deployment.md#hosts-for-a-chat).
 
 On the page, `createChat` does the rest. It loads the messages, sends, and follows the answer:
 
@@ -44,10 +44,14 @@ With React, that is `useSyncExternalStore`:
 
 <Snippet file="guides/loop-agent/chat.tsx" region="component" title="chat.tsx" twoslash={false} />
 
+`createChat` is about one chat for good. That is what the `key` is for: for another `id`, React makes a new `OneChat`. Without it the page would stay in the first chat, and send to it.
+
 - **`messages`** have `parts`: texts, reasoning and tool calls with their `state`. What the user has just sent is among them at once.
 - **`status`** is `loading`, `ready`, `running`, `awaiting-approval` or `failed`. While it is `running`, `send` throws and sends nothing: let the user wait or press stop. After `chat.stop()` you may send at once.
+- **`send` rejects** when the server did not take the message. It is no longer in `messages` then, so give the text back to the user. That can also be because another tab is waiting for an answer in this chat.
 - **A lost connection** is taken up again where it was. When the server cannot be reached for about a minute, the status is `failed`, and `chat.reload()` tries again.
 - **After a reload** in the middle of an answer the page goes on with it. It shows what is written from then on, and the whole text once the answer is there.
+- **When a run has failed,** `error` says so as long as the page is open. After a reload it is only in the last message, as its `status`.
 - **A second tab** shows what happened in the first when the user comes back to it.
 - **The login** goes along as a cookie. For a token, pass a function. A 401 is a `failed` with the `error.status`; after the login call `chat.reload()`:
 
@@ -57,12 +61,18 @@ With React, that is `useSyncExternalStore`:
 
 <Snippet file="guides/loop-agent/client.ts" region="files" title="chat.ts" />
 
-They are sent as base64, which is a third larger. **m4trix does not limit how large a request may be:** that is up to your server, and many hosts have a limit of their own. The agent takes base64 and `data:` URLs. It leaves out the web URL of a file, because your server might be the one to fetch it: allow the ones you trust with its option `allowFileUrl: (url) => boolean`.
+They are sent as base64, which is a third larger. **m4trix does not limit how large a request may be:** that is up to your server, and many hosts have a limit of their own.
+
+**A file stays in the chat, and costs something each time.** A photo of 4 MB is 5.4 MB of base64. It goes to the server and comes back with the first event of the answer. It is in the store. It goes to the model with every request, until the chat gets [too long](#long-chats). And a page that loads the chat gets it again, unless nothing has happened since its last load. For more than a few small pictures, put the files into your own storage and send their URL:
+
+<Snippet file="guides/loop-agent/client.ts" region="file-url" title="chat.ts" />
+
+The agent leaves out web URLs unless you allow them, because your server might be the one to fetch them. Allow those you trust with its option `allowFileUrl: (url) => boolean`. The URL has to work for as long as the chat goes on: it is sent to the model again in later turns.
 
 - **A turn that was stopped** does no harm: the next message goes on from what was stored.
 - **A turn may take 10 minutes,** then it fails. For longer ones pass `maxDuration` to `chatEndpoint`. It takes all [limits and options of a stream](../api-reference/chat.md#chatendpoint).
 
-`@m4trix/core/chat` brings nothing of the server into your bundle, and is about 6 KB. All it has is in the [reference](../api-reference/chat.md). For a page with a state of its own there are its two halves: [`followRun`](streaming.md#read-it-with-followrun) reads the events of a run, and `applyChatEvent`, a pure function, puts one into the messages. Apply the `userMessage(text)` you send at once, and the page shows it before the server has it.
+`@m4trix/core/chat` brings nothing of the server into your bundle, and is about 8 KB. All it has is in the [reference](../api-reference/chat.md). For a page with a state of its own there are its two halves: [`followRun`](streaming.md#read-it-with-followrun) reads the events of a run, and `applyChatEvent`, a pure function, puts one into the messages. Apply the `userMessage(text)` you send at once, and the page shows it before the server has it.
 
 The `input` and `output` of a tool call are JSON. Where you have the tool itself, on a server or in a test, `inputOf` and `outputOf` give them typed, and `undefined` for a call of another tool:
 

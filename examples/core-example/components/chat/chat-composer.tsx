@@ -16,8 +16,9 @@ export function ChatComposer(props: ChatComposerProps) {
     const text = input.trim();
     if (!text || isRunning || status === 'loading') return;
     setInput('');
-    // It did not get to the server, and is no longer among the messages: the user may try again.
-    send(text).catch(() => setInput((written) => written || text));
+    // If the server does not get it, it is no longer among the messages: the user has it back,
+    // before what was typed since.
+    send(text).catch(() => setInput((typed) => `${text}\n${typed}`.trim()));
   }
 
   return (

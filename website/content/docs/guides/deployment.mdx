@@ -34,6 +34,25 @@ Give your platform a longer grace period than `drain`, or it kills the process i
 
 This needs a network that you started with `network.start()`. With `network.expose` a run belongs to its request, and closing the HTTP server waits for the responses that are open.
 
+For a chat, `chatEndpoint` takes the app that you have started, so you can stop it. In a route file of Next.js, start it in a function, or it would already start while Next.js builds your app:
+
+<Snippet file="guides/deployment/chat.ts" region="stop" title="app/api/chat/route.ts" />
+
+Without it, a run that is cut off never gets an end: the page says each time it loads the chat that something went wrong, until the user writes again.
+
+## Hosts for a chat
+
+[`chatEndpoint`](../api-reference/chat.md#chatendpoint) keeps one app for all requests. A run goes on when its page is gone for a moment, and a later request finds it again: after a lost connection, after a reload, for the stop button. So the process has to go on between requests. That is what a container, a virtual machine, `next start` or any other server of your own does.
+
+A serverless platform may freeze a function once it has nothing to answer, and may send the next request to another one. What happens there:
+
+- **An answer streams as usual,** as long as the page stays connected, and up to the time limit of the platform.
+- **When the page is left in the middle,** the function may be frozen, and the run with it. It goes on when the function is used again, or never.
+- **After a reload in the middle, and for the stop button,** the request has to reach the same function. When it reaches another one, `createChat` says that it did not work. The user can write again.
+- **Set a `store`,** or the next function does not know the chat. Keep `maxDuration` below the limit of the platform.
+
+If your chat cannot live with that, run it on a server of its own.
+
 ## Scaling out
 
 **A run lives in the process that started it:** its agents, its limits, an `ask` that waits for its answer. Several instances work well as long as no request needs a run of another one:
@@ -77,7 +96,7 @@ A run that sleeps and goes on after a restart does not exist.
 
 `@m4trix/core` needs Node.js 20 or later, or a runtime with web APIs: `ReadableStream`, `AbortSignal`, `Request`, `Response`, `crypto.randomUUID`. It imports nothing of Node.js. `FetchEndpoint` makes a function from `Request` to `Response`, which most of these platforms take as it is.
 
-- **Use `network.expose`,** not `network.start`. Agents then start with the request and end with it.
+- **Use `network.expose`,** not `network.start`. Agents then start with the request and end with it. `chatEndpoint` needs an app that goes on: see [Hosts for a chat](#hosts-for-a-chat).
 - **Set a `store`.** The next request may reach another process.
 - **Keep `maxDuration` below the limit of your platform.** Otherwise the platform cuts the response off, and the client gets no event that says why.
 - **A reconnect** gets the rest of a run live only when it reaches the same process.

@@ -5,7 +5,12 @@
 import { type ChatMessage, createChat } from '@m4trix/core/chat';
 import { type FormEvent, useState, useSyncExternalStore } from 'react';
 
+/** With the `key`, another chat gets a component of its own, and nothing of this one. */
 export function Chat({ id }: { id: string }) {
+  return <OneChat key={id} id={id} />;
+}
+
+function OneChat({ id }: { id: string }) {
   const [chat] = useState(() => createChat({ url: `/api/chat?chat=${encodeURIComponent(id)}` }));
   const { messages, status, error } = useSyncExternalStore(
     chat.subscribe,
@@ -13,13 +18,14 @@ export function Chat({ id }: { id: string }) {
     chat.getSnapshot,
   );
   const [text, setText] = useState('');
+  const last = messages[messages.length - 1];
 
   function onSubmit(event: FormEvent) {
     event.preventDefault();
-    if (status === 'running') return;
+    if (status === 'running' || text.trim() === '') return;
+    // If the server does not get it, the user has it back, before what was typed since.
+    chat.send(text).catch(() => setText((typed) => `${text} ${typed}`.trim()));
     setText('');
-    // It did not get to the server, so the user has it back.
-    chat.send(text).catch(() => setText(text));
   }
 
   return (
@@ -27,7 +33,9 @@ export function Chat({ id }: { id: string }) {
       {messages.map((message) => (
         <Message key={message.id} message={message} decide={chat.decide} />
       ))}
-      {error && <p>That did not work. Please try again.</p>}
+      {(error || (last?.role === 'assistant' && last.status === 'failed')) && (
+        <p>That did not work. Please try again.</p>
+      )}
       <input value={text} onChange={(event) => setText(event.target.value)} />
       {status === 'running' && (
         <button type="button" onClick={chat.stop}>

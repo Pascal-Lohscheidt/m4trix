@@ -71,3 +71,7 @@ The route is a few lines, for a [loop agent](loop-agent.md) from `lib/support.ts
 <Snippet file="guides/nextjs/loop-agent-route.ts" region="route" title="app/api/chat/route.ts" />
 
 The page has one call, `createChat`, which loads, sends, streams, stops and connects again. [Stream it to a browser](loop-agent.md#stream-it-to-a-browser) has the component, and `auth` for the route: **without it, whoever knows the id of a chat can read it.** The [example app](../examples/minimal-starter.md) is a whole chat that you can run.
+
+- **Give the component of a chat the id as its `key`,** if you write your own. When only the query changes, as from `?id=one` to `?id=two`, Next.js keeps your components and their state. A chat made with `useState` would still be the first one, and the next message would go there. The component of the guide does this inside.
+- **On Vercel and other serverless hosts** a run cannot always go on when the page is reloaded: see [Hosts for a chat](deployment.md#hosts-for-a-chat).
+- **On your own server,** let answers finish when you deploy: see [Restarts and deploys](deployment.md#restarts-and-deploys).

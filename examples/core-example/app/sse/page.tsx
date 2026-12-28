@@ -15,7 +15,7 @@ export default async function SseExamplePage({ searchParams }: SseExamplePagePro
       title="Core Example: SSE"
       description="A loop agent with tools and approvals, streamed over a plain SSE endpoint."
     >
-      <SseChat key={chat} chatId={chat} />
+      <SseChat chatId={chat} />
     </ExampleShell>
   );
 }
