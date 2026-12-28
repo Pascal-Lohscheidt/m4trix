@@ -386,8 +386,8 @@ const defineConversation = <const Name extends string>(
 
 /**
  * The conversation of a chat, folded from its events: what the user wrote, each step of the model
- * with the results of its tool calls, the answers, and what came of tasks in the background. `modelMessages` makes a request of it,
- * `chatMessages` what a page shows.
+ * with the results of its tool calls, the answers, and what came of tasks in the background.
+ * `modelMessages` makes a request of it, `chatMessages` what a page shows.
  *
  * It is always whole: `LoopAgent` summarizes old turns for the model only. In an agent of your own,
  * `folds.conversation.compact(…)` replaces them here too, and `chatMessages` then starts later.

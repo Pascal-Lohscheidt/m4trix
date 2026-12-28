@@ -83,7 +83,7 @@ If your store sometimes needs more than 10 seconds and that is fine for your use
 | Option | Default | |
 |--------|---------|---|
 | `ttl` | `'30 minutes'` | How long a conversation is kept after its last event. Reading does not count |
-| `maxContexts` | `1000` | How many conversations are kept. One more pushes out the one that was not used for the longest time: first those of [child runs](agent.md#run) that are over, last those of child runs that go on |
+| `maxContexts` | `1000` | How many conversations are kept. One more pushes out the one that was not used for the longest time: first those of [child runs](agent.md#run), then chats. One in which a run goes on is never pushed out |
 | `clock` | | For tests: an object with `currentTimeMillisUnsafe()` |
 | `durable` | `false` | Only for tests of [several processes](#test-several-processes): the network then treats the store like one that processes share, and needs a `name` |
 
@@ -165,7 +165,7 @@ A store can also keep a record of runs, `store.runs`. The network uses it for wh
 - A run whose process is gone ends as failed, with the kind `abandoned`, and blocks nobody.
 - A process that was silent for too long writes nothing more into a run that it has lost.
 
-The store in memory and the [Postgres store](../guides/postgres-store.md#runs) have it. A store without `runs` works as well. The first two then hold only for the runs of one `AgentNetwork` object. It remembers the ids and keys of its newest 5000 runs.
+The store in memory and the [Postgres store](../guides/postgres-store.md#runs) have it. A store without `runs` works as well. The first two then hold only for the runs of one `AgentNetwork` object, which remembers the ids and keys of its newest 5000 runs.
 
 **A store that wraps another one,** for example to count or to log what is written, has to wrap `runs.open` and `runs.close` too. The first and the last event of a run are stored with these two, not with `append`.
 
