@@ -1,4 +1,8 @@
 import type { Schema as S } from 'effect';
+import type { Envelope } from '../agent-network/envelope.js';
+import { idBefore, sseEventId } from '../agent-network/event-position.js';
+import { storeKeyOf } from '../agent-network/history.js';
+import { waitingIn } from '../agent-network/plane-internals.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
 import type { DependencyLayerDef } from '../dependency-layer.js';
@@ -10,7 +14,7 @@ import {
   refusal,
 } from '../io/adapters/fetch-endpoint.js';
 import { beginsNothing, beginsWith } from '../io/auth-context.js';
-import { readStartEvent, sseEventId } from '../io/expose.js';
+import { readStartEvent } from '../io/expose.js';
 import {
   ExposeAuthError,
   ExposeRunNotFoundError,
@@ -20,7 +24,8 @@ import { registerSSEStream, type SseProxyConsumerOptions } from '../io/proxy-con
 import { idIssues, lastEventIdOf } from '../io/request-payload.js';
 import type { AuthContext, SentEvent } from '../io/types.js';
 import { assertPrincipal, type Principal } from '../principal.js';
-import { ChatEventName, RunEndName } from './event-names.js';
+import type { ChatEventLike } from './apply-chat-event.js';
+import { ChatEventName, RUN_QUEUED, RunEndName } from './event-names.js';
 import { ApprovalDecided, UserMessage } from './events.js';
 import { foldChatEvents } from './fold-chat-events.js';
 import { isRunEnd } from './page-events.js';
@@ -72,6 +77,9 @@ export type ChatEndpoint = {
   /**
    * The chat, as JSON: a `StoredChat`. With an `ETag`: a page that sends it back as `If-None-Match`,
    * as `createChat` does, gets a 304 without a body when nothing has happened since.
+   *
+   * Messages that wait for their turn (see `whenBusy`) are at the end, with `isWaiting`: those that
+   * wait in this process.
    */
   readonly GET: FetchHandler;
   /**
@@ -79,7 +87,7 @@ export type ChatEndpoint = {
    * one, and streams it as SSE.
    */
   readonly POST: FetchHandler;
-  /** Stops the runs of the chat that are going on, or the one `run` names in the query. */
+  /** Stops the runs of the chat that are going on or wait, or the one `run` names in the query. */
   readonly DELETE: FetchHandler;
   /** All three, by the method of the request. */
   readonly fetch: FetchHandler;
@@ -198,31 +206,42 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
 
   /** Which of the events are shown: an endpoint with other `events` has another chat to show. */
   const shows = Object.values(ChatEventName).map((name) => (names.includes(name) ? '1' : '0'));
-  /** The same as long as the chat is the same: a chat only ever grows at its end. */
+  /**
+   * The same as long as the chat is the same: what is stored of it only ever grows at its end. What
+   * waits is not stored, but may be gone again. The ends of its ids will do, they are random.
+   */
   const headersWith = (
     newest: StoredEvent | undefined,
+    waiting: ReadonlyArray<Envelope>,
   ): { ETag: string; 'Cache-Control': string } => {
-    const id = encodeURIComponent(newest?.meta.eventId ?? '');
+    const line = waiting.map(({ meta }) => `~${meta.eventId?.slice(-8)}`);
+    const id = encodeURIComponent([newest?.meta.eventId, ...line].join(''));
     return { ETag: `"${shows.join('')}-${id}"`, 'Cache-Control': 'no-store' };
   };
 
   const GET = route(async ({ chat }, { running }, request) => {
     const history = running.history(chat);
+    // Before the store is asked: one that begins meanwhile is found in both then, not in none.
+    const inLine = lineOf(running, chat);
     const known = request.headers.get('if-none-match');
     if (known !== null) {
-      const headers = headersWith((await history.latest(names))?.event);
+      const headers = headersWith((await history.latest(names))?.event, inLine);
       if (isOneOf(known, headers.ETag)) return new Response(null, { status: 304, headers });
     }
     const { events } = await history.context({ names });
-    const last = events.filter(isOfRunItself).pop();
-    const lastEventId =
-      last && goingOn(events).includes(last.meta.runId) ? sseEventId(last.meta) : undefined;
+    const begun = new Set(events.map(({ meta }) => meta.eventId));
+    const waiting = inLine.filter(({ meta }) => !begun.has(meta.eventId));
+    const lastEventId = positionIn(events, waiting);
     const body: StoredChat = {
-      messages: foldChatEvents(events),
+      messages: foldChatEvents([...events, ...waiting.filter(isShown).flatMap(asWaiting)]),
       ...(lastEventId !== undefined && { lastEventId }),
     };
-    return Response.json(body, { headers: headersWith(events[events.length - 1]) });
+    return Response.json(body, { headers: headersWith(events[events.length - 1], waiting) });
   });
+
+  /** A message that waits is in the chat like any other, unless the endpoint shows none. */
+  const isShown = ({ name }: Envelope): boolean =>
+    name === ChatEventName.userMessage && names.includes(name);
 
   /** A copy is read: the run reads the request itself. */
   const sentWithPost = (request: Request): AuthContext =>
@@ -245,9 +264,11 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
   }, sentWithPost);
 
   const DELETE = route(async ({ chat, runId }, { running }) => {
+    const waiting = lineOf(running, chat).map(({ meta }) => meta.runId);
     const { events } = await running.history(chat).context({ names });
+    // Those that wait first, or they would begin when the run before them is over.
     const stopped = await Promise.all(
-      goingOn(events)
+      [...new Set([...waiting, ...goingOn(events)])]
         .filter((id) => runId === undefined || runId === id)
         .map((id) => running.cancel(id, chat)),
     );
@@ -275,6 +296,31 @@ const inQuery = (request: Request, name: string): string | undefined =>
   new URL(request.url).searchParams.get(name) || undefined;
 
 const chatInQuery = (request: Request): string | undefined => inQuery(request, 'chat');
+
+/** The start events of the runs that wait for their turn in the chat. */
+const lineOf = (
+  { plane }: Pick<RunningNetwork, 'plane'>,
+  { contextId, principal }: ChatRequest['chat'],
+): readonly Envelope[] => waitingIn(plane, storeKeyOf({ contextId, principalId: principal?.id }));
+
+const asWaiting = (event: Envelope): ChatEventLike[] => [
+  event,
+  { name: RUN_QUEUED, meta: event.meta },
+];
+
+/**
+ * Where a page has to go on that has the `events` and those that wait: in the run that goes on, or
+ * at the beginning of the one that has its turn next.
+ */
+function positionIn(
+  events: ReadonlyArray<StoredEvent>,
+  [next]: ReadonlyArray<Envelope>,
+): string | undefined {
+  const last = events.filter(isOfRunItself).pop();
+  if (last && goingOn(events).includes(last.meta.runId)) return sseEventId(last.meta);
+  const { runId, contextId, eventId } = next?.meta ?? {};
+  return runId && contextId && eventId ? idBefore({ runId, contextId, eventId }) : undefined;
+}
 
 /** Not of a run begun in another one, which the other one ends. */
 const isOfRunItself = ({ meta }: StoredEvent): boolean => meta.parentRunId === undefined;

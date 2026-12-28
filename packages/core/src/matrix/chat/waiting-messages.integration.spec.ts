@@ -1,0 +1,395 @@
+// @vitest-environment node
+/** A chat in which messages wait for their turn: what the server says of it, and what pages show. */
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { RunningNetwork } from '../agent-network/running-network.js';
+import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
+import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
+import type { ModelRequest } from '../model/chat-model.js';
+import { type ChatEndpointOptions, chatEndpoint } from './chat-endpoint.js';
+import type { ChatMessage } from './chat-message.js';
+import { ApprovalDecided, AssistantMessage } from './events.js';
+import { type FollowedEvent, followRun } from './follow-run.js';
+import { approvalDecided, type ChatStartEvent, userMessage } from './page-events.js';
+import type { StoredChat } from './stored-chat.js';
+import { gate, supportChat } from './support-chat.spec-helper.js';
+import { lines, testPages } from './test-page.spec-helper.js';
+
+/** What the user said last. */
+const saidIn = ({ messages }: ModelRequest): string => {
+  const said = messages.filter(({ role }) => role === 'user').pop()?.content;
+  if (typeof said === 'string') return said;
+  // Those that got no answer come in one message.
+  const last = said?.[said.length - 1];
+  return last && 'text' in last ? last.text : '';
+};
+
+/** A model that answers `re: <text>`, and gets to the end of it when the test says so. */
+function answersOnCue() {
+  const gates = new Map<string, ReturnType<typeof gate>>();
+  const gateOf = (text: string) => {
+    const known = gates.get(text) ?? gate();
+    gates.set(text, known);
+    return known;
+  };
+  return {
+    script: (request: ModelRequest) => {
+      const text = saidIn(request);
+      return { text: `re: ${text}`, waitFor: gateOf(text).opened };
+    },
+    answer: (text: string) => gateOf(text).open(),
+  };
+}
+
+const inShort = (messages: ReadonlyArray<ChatMessage>) =>
+  lines(messages).map((line, at) => {
+    const message = messages[at];
+    return message?.role === 'user' && message.isWaiting ? `${line} (waits)` : line;
+  });
+
+const running: RunningNetwork[] = [];
+afterEach(async () => {
+  await Promise.all(running.splice(0).map((app) => app.stop()));
+});
+
+async function serve(options: ChatEndpointOptions = {}, store?: AgentNetworkStore) {
+  const { script, answer } = answersOnCue();
+  const support = supportChat(script, store);
+  const app = await support.network.start();
+  running.push(app);
+  const { fetch } = chatEndpoint(app, options);
+  const ask = (
+    method: string,
+    { run, chat = '42', tag }: { run?: string; chat?: string; tag?: string | null } = {},
+    body?: ChatStartEvent,
+  ) => {
+    const url = `http://test/api?chat=${chat}${run ? `&run=${run}` : ''}`;
+    return fetch(
+      new Request(url, {
+        method,
+        headers: {
+          ...(tag && { 'if-none-match': tag }),
+          ...(body && { 'content-type': 'application/json' }),
+        },
+        ...(body && { body: JSON.stringify(body) }),
+      }),
+    );
+  };
+  /** Follows a run in the background: one that `start` begins, or from `lastEventId`. */
+  const follow = (start: { run?: string; text?: string; lastEventId?: string }) => {
+    const events: FollowedEvent[] = [];
+    const line = new AbortController();
+    const read = async () => {
+      const { run = 'none', text, lastEventId } = start;
+      for await (const event of followRun(`http://test/api?chat=42&run=${run}`, {
+        ...(text !== undefined && { start: userMessage(text) }),
+        lastEventId,
+        signal: line.signal,
+        fetch: (url, init) => fetch(new Request(url, init)),
+      })) {
+        events.push(event);
+      }
+    };
+    const done = read();
+    const says = (name: string) =>
+      vi.waitFor(() => expect(events.map((event) => event.name)).toContain(name));
+    return {
+      events,
+      names: () => events.map(({ name }) => name),
+      says,
+      done,
+      leave: () => line.abort(),
+    };
+  };
+  const load = async () => {
+    const response = await ask('GET');
+    return { tag: response.headers.get('etag'), ...((await response.json()) as StoredChat) };
+  };
+  return { ...support, app, answer, ask, follow, load };
+}
+
+/** `First` is being answered, and those after it wait, in runs with the same names. */
+async function serveWithLine(texts: string[], options?: ChatEndpointOptions) {
+  const server = await serve(options);
+  const first = server.follow({ run: 'First', text: 'First' });
+  await vi.waitFor(() => expect(server.model.requests).toHaveLength(1));
+  const waiting = [];
+  for (const text of texts) {
+    const run = server.follow({ run: text, text });
+    await run.says('m4trix:run.queued');
+    waiting.push(run);
+  }
+  return { ...server, first, waiting };
+}
+
+const QUEUED = 'm4trix:run.queued';
+
+describe('chatEndpoint, with messages that wait', () => {
+  test('has them at the end of the chat, and says how to follow the run that goes on', async () => {
+    const { load, first, waiting, answer, follow } = await serveWithLine(['Second', 'Third']);
+    const [second, third] = waiting;
+    const chat = await load();
+    expect(inShort(chat.messages)).toEqual([
+      'user: First',
+      'user: Second (waits)',
+      'user: Third (waits)',
+    ]);
+    expect(chat.lastEventId).toMatch(/^42\/First\/[^~]/);
+
+    // A page that was loaded now goes from one to the next.
+    const page = follow({ lastEventId: chat.lastEventId });
+    answer('First');
+    await page.done;
+    expect(page.names()).toEqual(['chat.assistant-message', 'm4trix:run.completed']);
+    await second?.says('chat.text-delta');
+    const next = await load();
+    expect(inShort(next.messages)).toEqual([
+      'user: First',
+      'assistant: re: First',
+      'user: Second',
+      'user: Third (waits)',
+    ]);
+    // The same entries, by the same ids.
+    expect(next.messages.map(({ id }) => id)).toEqual([
+      chat.messages[0]?.id,
+      expect.anything(),
+      chat.messages[1]?.id,
+      chat.messages[2]?.id,
+    ]);
+    expect(next.lastEventId).toMatch(/^42\/Second\/[^~]/);
+
+    answer('Second');
+    answer('Third');
+    await Promise.all([first.done, second?.done, third?.done]);
+    const { tag: _, ...done } = await load();
+    expect(inShort(done.messages)).toHaveLength(6);
+    expect(done).not.toHaveProperty('lastEventId');
+    expect(JSON.stringify(done)).not.toContain('isWaiting');
+  });
+
+  test('says how to follow the next one when none goes on yet', async () => {
+    const { opened, open } = gate();
+    const inner = createInMemoryNetworkStore();
+    let isSlow = true;
+    const store: AgentNetworkStore = {
+      ...inner,
+      append: async (key, event) => {
+        if (isSlow) await opened;
+        isSlow = false;
+        await inner.append(key, event);
+      },
+    };
+    const { network, load, follow, answer } = await serve({}, store);
+    const first = follow({ run: 'First', text: 'First' });
+    await vi.waitFor(() => expect(network.getRunRegistry().size()).toBe(1));
+    const second = follow({ run: 'Second', text: 'Second' });
+    await second.says(QUEUED);
+
+    const { messages, lastEventId } = await load();
+    expect(inShort(messages)).toEqual(['user: Second (waits)']);
+    expect(lastEventId).toMatch(/^42\/Second\/~/);
+    const page = follow({ lastEventId });
+    await page.says(QUEUED);
+    open();
+    answer('First');
+    answer('Second');
+    await Promise.all([page.done, first.done]);
+    expect(page.names()).toEqual([
+      QUEUED,
+      'chat.user-message',
+      'chat.text-delta',
+      'chat.assistant-message',
+      'm4trix:run.completed',
+    ]);
+  });
+
+  test('is another chat for its tag when one waits, and when one does no longer', async () => {
+    const { ask, load, follow, answer, first, waiting } = await serveWithLine(['Second', 'Third']);
+    const tags = [(await load()).tag];
+    const isAsKnown = async () => (await ask('GET', { tag: tags.at(-1) })).status === 304;
+    expect(await isAsKnown()).toBe(true);
+
+    const fourth = follow({ run: 'Fourth', text: 'Fourth' });
+    await fourth.says(QUEUED);
+    expect(await isAsKnown()).toBe(false);
+    tags.push((await load()).tag);
+    expect(await isAsKnown()).toBe(true);
+
+    expect((await ask('DELETE', { run: 'Third' })).status).toBe(200);
+    expect(await isAsKnown()).toBe(false);
+    tags.push((await load()).tag);
+    expect(await isAsKnown()).toBe(true);
+
+    // The last one that waited begins, so the newest event is another one as well.
+    for (const text of ['First', 'Second', 'Fourth']) answer(text);
+    await Promise.all([first.done, ...waiting.map(({ done }) => done), fourth.done]);
+    expect(await isAsKnown()).toBe(false);
+    tags.push((await load()).tag);
+    expect(new Set(tags).size).toBe(4);
+    expect(tags.at(-1)).not.toContain('~');
+  });
+
+  test('stops them: the one that is named, or all', async () => {
+    const { ask, load, model, first, waiting } = await serveWithLine(['Second', 'Third', 'Fourth']);
+    const [second, third, fourth] = waiting;
+    expect((await ask('DELETE', { run: 'Third', chat: '43' })).status).toBe(404);
+    expect((await ask('DELETE', { run: 'Third' })).status).toBe(200);
+    await third?.done;
+    expect(third?.events.at(-1)).toMatchObject({
+      name: 'm4trix:run.cancelled',
+      payload: { reason: 'requested' },
+    });
+    expect((await ask('DELETE', { run: 'Third' })).status).toBe(404);
+    expect(inShort((await load()).messages)).toEqual([
+      'user: First',
+      'user: Second (waits)',
+      'user: Fourth (waits)',
+    ]);
+
+    expect((await ask('DELETE')).status).toBe(200);
+    await Promise.all([first.done, second?.done, fourth?.done]);
+    expect(inShort((await load()).messages)).toEqual([
+      'user: First',
+      'assistant: re: First (cancelled)',
+    ]);
+    // None of them had its turn in between.
+    expect(model.requests).toHaveLength(1);
+    expect((await ask('DELETE')).status).toBe(404);
+  });
+
+  test('takes the id of one that waits only once', async () => {
+    const { ask, load } = await serveWithLine(['Second']);
+    const again = await ask('POST', { run: 'Second' }, userMessage('Second'));
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ error: 'run_id_in_use' });
+    expect((await load()).messages).toHaveLength(2);
+  });
+
+  test('shows messages only, and only where the endpoint has them', async () => {
+    const { ask, load, waiting } = await serveWithLine(['Second']);
+    expect(waiting).toHaveLength(1);
+    // Nothing awaits it, but that is known once it has its turn.
+    const decided = await ask('POST', { run: 'decides' }, approvalDecided('call', true));
+    expect(decided.status).toBe(200);
+    expect(inShort((await load()).messages)).toEqual(['user: First', 'user: Second (waits)']);
+    await decided.body?.cancel();
+
+    const without = await serveWithLine(['Second'], { events: [AssistantMessage.name] });
+    expect(await without.load()).toMatchObject({ messages: [] });
+  });
+
+  test('does with a message what `whenBusy` says', async () => {
+    const refusing = await serveWithLine([], { whenBusy: 'reject' });
+    const refused = await refusing.ask('POST', { run: 'Second' }, userMessage('Second'));
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: 'conversation_busy', runId: 'First' });
+
+    // A decision interrupts nobody, a message does.
+    const byEvent = await serveWithLine([], {
+      whenBusy: ({ name }) => (name === ApprovalDecided.name ? 'queue' : 'interrupt'),
+    });
+    const second = byEvent.follow({ run: 'Second', text: 'Second' });
+    await byEvent.first.done;
+    expect(byEvent.first.events.at(-1)).toMatchObject({ payload: { reason: 'interrupted' } });
+    byEvent.answer('Second');
+    await second.done;
+    expect(inShort((await byEvent.load()).messages)).toEqual([
+      'user: First',
+      'assistant: re: First (cancelled)',
+      'user: Second',
+      'assistant: re: Second',
+    ]);
+    // The model reads the half answer as well.
+    expect(byEvent.model.requests[1]?.messages).toMatchObject([
+      { role: 'user', content: 'First' },
+      { role: 'assistant', content: [{ type: 'text', text: 're: First' }] },
+      { role: 'user' },
+    ]);
+  });
+});
+
+describe('createChat, with messages that wait', () => {
+  const open = testPages(afterEach);
+
+  /** Two pages of a chat, both loaded before the first one has sent something. */
+  const twoPages = async () => {
+    const { script, answer } = answersOnCue();
+    const server = await open(script);
+    const [one, two] = [server.openPage(), server.openPage()];
+    await Promise.all([one.untilStatus('ready'), two.untilStatus('ready')]);
+    await one.chat.send('First');
+    await one.untilSays('re: First');
+    const shown = (page: typeof one) => inShort(page.chat.getSnapshot().messages);
+    return { ...server, one, two, answer, shown };
+  };
+  const waits = ({ messages }: { messages: ReadonlyArray<ChatMessage> }) =>
+    inShort(messages).join().includes('(waits)');
+
+  test('shows that a message waits for the run of another page, and then its answer', async () => {
+    const { two, answer, shown } = await twoPages();
+    // The server has it, so the text field of the page is free again.
+    await two.chat.send('Second');
+    await two.until(waits);
+    expect(shown(two)).toEqual(['user: Second (waits)']);
+    expect(two.chat.getSnapshot().status).toBe('running');
+    answer('First');
+    await two.untilSays('re: Second');
+    expect(shown(two)).toEqual(['user: Second', 'assistant: re: Second']);
+    answer('Second');
+    await two.untilStatus('ready');
+  });
+
+  test('a page that is loaded now shows all of it, from one run to the next', async () => {
+    const { two, answer, shown, openPage } = await twoPages();
+    await two.chat.send('Second');
+    await two.until(waits);
+    const three = openPage();
+    await three.until(waits);
+    expect(shown(three)).toEqual(['user: First', 'user: Second (waits)']);
+    answer('First');
+    await three.untilSays('re: Second');
+    expect(shown(three)).toEqual([
+      'user: First',
+      'assistant: re: First',
+      'user: Second',
+      'assistant: re: Second',
+    ]);
+    answer('Second');
+    const { messages } = await three.untilStatus('ready');
+    expect(openPage().chat.getSnapshot().messages).toEqual([]);
+    const four = openPage();
+    expect((await four.untilStatus('ready')).messages).toEqual(messages);
+  });
+
+  test('a line that breaks while it waits is taken up again, and nothing is sent twice', async () => {
+    const { two, answer, shown, line } = await twoPages();
+    await two.chat.send('Second');
+    await two.until(waits);
+    line.cut();
+    // Both pages come back, one of them with the position of a run that waits.
+    await vi.waitFor(
+      () =>
+        expect(line.asked.filter(({ lastEventId }) => lastEventId?.includes('/~'))).toHaveLength(1),
+      5_000,
+    );
+    answer('First');
+    await two.untilSays('re: Second');
+    expect(shown(two)).toEqual(['user: Second', 'assistant: re: Second']);
+    expect(line.starts()).toHaveLength(2);
+  });
+
+  test('stop takes it back while it waits, and stops nothing else', async () => {
+    const { one, two, answer, shown, model, network } = await twoPages();
+    await two.chat.send('Second');
+    await two.until(waits);
+    await two.chat.stop();
+    await two.untilStatus('ready');
+    expect(shown(two)).toEqual([]);
+    answer('First');
+    await one.untilStatus('ready');
+    expect(shown(one)).toEqual(['user: First', 'assistant: re: First']);
+    expect(model.requests).toHaveLength(1);
+    await vi.waitFor(async () => {
+      expect(await network.getRunPlaces().inspect()).toEqual({ open: 0, inLine: 0 });
+    });
+  });
+});

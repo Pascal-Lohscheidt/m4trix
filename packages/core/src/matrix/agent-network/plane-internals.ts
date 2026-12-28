@@ -28,6 +28,7 @@ import type {
 import type { RunTimeouts } from './run-options.js';
 import type { RunRecord, RunRefusal } from './run-records.js';
 import type { RunStreams } from './run-streams.js';
+import type { AgentNetworkStoreKey } from './stores/agent-network-store.js';
 import type { BusyPolicy, WhenBusy } from './when-busy.js';
 
 /** What `startAgents` and agent invocations need from a plane beyond its public members. */
@@ -116,6 +117,8 @@ export type PlaneInternals = {
   readonly isKept: (envelope: Envelope) => boolean;
   /** See `inspectRun`. */
   readonly runInfo: (runId: string) => RunInfo | undefined;
+  /** See `waitingIn`. */
+  readonly waitingIn: (key: AgentNetworkStoreKey) => readonly Envelope[];
   /**
    * Called when the plane's agents stop: its runs go on nowhere any more. Their unstored emits
    * settle as not stored (their outboxes are gone), and they leave the network's registry.
@@ -329,6 +332,13 @@ export const acceptWire = (plane: EventPlane, envelope: Envelope): AcceptedPubli
  */
 export const inspectRun = (plane: EventPlane, runId: string): RunInfo | undefined =>
   internalsOf(plane).runInfo(runId);
+
+/**
+ * @internal The events with which the runs would begin that wait in a conversation of the network, in
+ * the order they are to have their turn. Of this process, on any plane.
+ */
+export const waitingIn = (plane: EventPlane, key: AgentNetworkStoreKey): readonly Envelope[] =>
+  internalsOf(plane).waitingIn(key);
 
 /**
  * @internal Makes `claim.meta` a run going on on `plane` (see `RunRegistry`), before its first event

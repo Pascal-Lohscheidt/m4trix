@@ -1,7 +1,7 @@
 import { isChildContext } from '../agent-network/child-context.js';
-import { applyChatEvent, type ChatEventLike } from './apply-chat-event.js';
+import { applyChatEvent, type ChatEventLike, isWaiting } from './apply-chat-event.js';
 import type { ChatMessage } from './chat-message.js';
-import { ChatEventName } from './event-names.js';
+import { ChatEventName, RUN_QUEUED } from './event-names.js';
 
 /** Of so many messages at the end, the older half (or a little less) is set aside. */
 const LONG = 32;
@@ -23,7 +23,10 @@ type Named = {
  */
 export function foldChatEvents(events: ReadonlyArray<ChatEventLike>): ReadonlyArray<ChatMessage> {
   let settled: ChatMessage[] = [];
-  /** What follows them. Begins with a message of the user, unless nothing is settled yet. */
+  /**
+   * What follows them, with all that wait. Begins with a message of the user that does not, unless
+   * nothing is settled yet.
+   */
   let recent: ReadonlyArray<ChatMessage> = [];
   /** All ids that the settled ones have. */
   const known = new Set<string>();
@@ -40,6 +43,8 @@ export function foldChatEvents(events: ReadonlyArray<ChatEventLike>): ReadonlyAr
   /** Whether `applyChatEvent` would have to look at the settled messages, too. */
   const isAboutSettled = ({ name, payload, meta }: ChatEventLike): boolean => {
     const last = recent[recent.length - 1];
+    // What it takes out of the chat may be all there is of it here.
+    if (name === RUN_QUEUED && (recent[1] === undefined || isWaiting(recent[1]))) return true;
     if (meta?.parentRunId !== undefined) {
       const { contextId = '' } = meta;
       // It may be of a sub-agent, that works for any call of the chat.
@@ -50,7 +55,7 @@ export function foldChatEvents(events: ReadonlyArray<ChatEventLike>): ReadonlyAr
       // Without an id it gets one by its place.
       return id === undefined || isKnown(id);
     }
-    if (last?.runId === undefined && isKnown(meta?.runId)) return true;
+    if (recent.some(({ runId }) => runId === undefined) && isKnown(meta?.runId)) return true;
     const { messageId, toolCallId, calls = [] } = (payload ?? {}) as Named;
     const callIds = [toolCallId, ...calls.map((call) => call.toolCallId)];
     // The newest call with an id is meant, and models use them again.
@@ -63,14 +68,18 @@ export function foldChatEvents(events: ReadonlyArray<ChatEventLike>): ReadonlyAr
       const all = applyChatEvent([...settled, ...recent], event);
       settled = all.slice(0, length);
       recent = all.slice(length);
+      while (settled.length > 0 && (recent[0]?.role !== 'user' || isWaiting(recent[0]))) {
+        recent = [settled.pop() as ChatMessage, ...recent];
+      }
       // A decision gives a message to another run.
       learn(event.meta?.runId);
       continue;
     }
     recent = applyChatEvent(recent, event);
     if (recent.length < LONG) continue;
-    const from = recent.findIndex(({ role }, at) => at >= LONG / 2 && role === 'user');
-    for (const message of recent.slice(0, Math.max(0, from))) {
+    const next = recent.findIndex(({ role }, at) => at >= LONG / 2 && role === 'user');
+    const from = recent.slice(0, next + 1).some(isWaiting) ? 0 : Math.max(0, next);
+    for (const message of recent.slice(0, from)) {
       settled.push(message);
       learn(message.id, message.runId);
       for (const part of message.parts) {
@@ -78,7 +87,7 @@ export function foldChatEvents(events: ReadonlyArray<ChatEventLike>): ReadonlyAr
         learn(messageId, toolCallId);
       }
     }
-    recent = recent.slice(Math.max(0, from));
+    recent = recent.slice(from);
   }
   return [...settled, ...recent];
 }

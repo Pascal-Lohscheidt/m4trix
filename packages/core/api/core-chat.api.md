@@ -136,6 +136,7 @@ export type ChatUserMessage = {
     readonly runId?: string;
     readonly contextId?: string;
     readonly parts: ReadonlyArray<ChatTextPart | ChatFilePart>;
+    readonly isWaiting?: true;
 };
 
 // @public

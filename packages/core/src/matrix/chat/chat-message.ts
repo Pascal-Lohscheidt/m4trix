@@ -10,6 +10,12 @@ export type ChatUserMessage = {
   /** The id of the chat. */
   readonly contextId?: string;
   readonly parts: ReadonlyArray<ChatTextPart | ChatFilePart>;
+  /**
+   * Its run waits until those before it are over (see `whenBusy`), so the agent has not read it.
+   * Such messages are at the end of the chat, in the order in which they will be read. One that is
+   * stopped before its turn is gone from the chat.
+   */
+  readonly isWaiting?: true;
 };
 
 /** Everything the agent said and did until the user wrote again. */

@@ -6,9 +6,13 @@
  *
  * Whatever happened, a page claims nothing that is not so (`check`), and in the end all pages show
  * what the server has. Fixed seeds of a fixed generator, and a clock that the test moves.
+ *
+ * What one page sends while the run of another one goes on waits for its turn. Stopped before that,
+ * or left by its page for too long, it is gone from the chat.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { ScriptedTurn } from '../../testing/scripted-model.js';
+import type { RunPlace } from '../agent-network/run-places.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { ChatError } from './chat-error.js';
 import type { ChatSnapshot } from './create-chat.js';
@@ -83,10 +87,27 @@ type Asked = {
   error?: ChatError;
 };
 
-type Server = Awaited<ReturnType<typeof open>>;
+type Server = Awaited<ReturnType<typeof open>> & {
+  /** Whether a message had to wait, and never came to its turn. */
+  readonly isGone: (text: string) => boolean;
+};
+
+/** The places that the runs of messages got, by their texts. */
+function placesOf({ network }: Pick<Server, 'network'>) {
+  const places = network.getRunPlaces();
+  const byText = new Map<string, RunPlace[]>();
+  const { claim } = places;
+  vi.spyOn(places, 'claim').mockImplementation((request) => {
+    const place = claim(request);
+    const { text } = request.event.payload as { text?: string };
+    if (text !== undefined) byText.set(text, [...(byText.get(text) ?? []), place]);
+    return place;
+  });
+  return byText;
+}
 
 /** A page, with a notebook of all that it was asked, has shown and has sent. */
-function watchedPage({ line, openPage }: Server, problems: string[], name: string) {
+function watchedPage({ line, openPage, isGone }: Server, problems: string[], name: string) {
   const asked: Asked[] = [];
   const posted: Array<{ readonly body: string; readonly at: number }> = [];
   const shown: Array<{ snapshot: ChatSnapshot; count: number; isClosed: boolean }> = [];
@@ -133,7 +154,8 @@ function watchedPage({ line, openPage }: Server, problems: string[], name: strin
       if (new Set(visible).size < visible.length) found(`a message twice: ${visible.join()}`);
       for (const { text, outcome, count: number } of asked) {
         if (text === undefined || outcome === 'failed' || number > known) continue;
-        if (!visible.includes(text)) found(`"${text}" (${outcome}) is not there, ${status}`);
+        if (!visible.includes(text) && !isGone(text))
+          found(`"${text}" (${outcome}) is not there, ${status}`);
       }
       if (status === 'failed' && !error) found('failed without an error');
       if (error && status !== 'failed') {
@@ -221,7 +243,13 @@ async function randomPages(seed: number) {
     const toolCalls = Array.from({ length: chance() < 0.5 ? 1 : 2 }, () => refunds(++calls));
     return { text, toolCalls };
   };
-  const server = await open(answer, { whenBusy: 'parallel' });
+  const opened = await open(answer);
+  const places = placesOf(opened);
+  const isGone = (text: string) => {
+    const all = places.get(text) ?? [];
+    return all.length > 0 && all.every((place) => place.hasBegun() === false && !place.isWaiting());
+  };
+  const server: Server = { ...opened, isGone };
   const { line } = server;
   const problems: string[] = [];
   let names = 0;
@@ -315,8 +343,7 @@ async function randomPages(seed: number) {
     await pass(random() < 0.85 ? random() * 25 : random() * 40 * SECOND);
   }
 
-  // All is quiet again, and the user looks at each page. Messages from two pages at once are two
-  // runs side by side: a page that is loaded follows the one that spoke last, not both.
+  // All is quiet again, and the user looks at each page.
   line.clear();
   line.up();
   await pass(2 * MINUTE);
@@ -343,7 +370,7 @@ async function randomPages(seed: number) {
   const outcomes = all.flatMap(({ asked }) => asked);
   for (const { what, text, outcome } of outcomes) {
     if (outcome === 'open') problems.push(`seed ${seed}: ${what} ${text ?? ''} is still open`);
-    if (text !== undefined && outcome === 'done' && !arrived.includes(text)) {
+    if (text !== undefined && outcome === 'done' && !arrived.includes(text) && !isGone(text)) {
       problems.push(`seed ${seed}: "${text}" has not arrived`);
     }
   }
@@ -352,7 +379,8 @@ async function randomPages(seed: number) {
   }
   for (const page of [...all, fresh]) page.leave();
   await pass(0);
-  return { problems, outcomes, arrived };
+  const gone = [...places.keys()].filter(isGone);
+  return { problems, outcomes, arrived, gone };
 }
 
 describe('pages of one chat', () => {
@@ -360,17 +388,20 @@ describe('pages of one chat', () => {
     const problems: string[] = [];
     const outcomes: Asked[] = [];
     let messages = 0;
+    let gone = 0;
     for (let seed = 0; seed < SEEDS; seed += 1) {
       const chat = await randomPages(seed);
       problems.push(...chat.problems);
       outcomes.push(...chat.outcomes);
       messages += chat.arrived.length;
+      gone += chat.gone.length;
     }
     expect(problems).toEqual([]);
 
     // The pages have seen what they are here for.
     const count = (is: (it: Asked) => unknown) => outcomes.filter(is).length;
     expect(messages).toBeGreaterThan(3 * SEEDS);
+    expect(gone).toBeGreaterThan(5);
     expect(count(({ error }) => error?.kind === 'disconnected')).toBeGreaterThan(5);
     expect(count(({ error }) => error?.kind === 'refused')).toBeGreaterThan(5);
     expect(count(({ what, outcome }) => what === 'stop' && outcome === 'done')).toBeGreaterThan(50);

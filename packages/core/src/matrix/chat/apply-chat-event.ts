@@ -7,8 +7,15 @@ import type {
   ChatReasoningPart,
   ChatTextPart,
   ChatToolPart,
+  ChatUserMessage,
 } from './chat-message.js';
-import { ANSWER_TOOL_NAME, CALL_TOOL_NAME, ChatEventName, RunEndName } from './event-names.js';
+import {
+  ANSWER_TOOL_NAME,
+  CALL_TOOL_NAME,
+  ChatEventName,
+  RUN_QUEUED,
+  RunEndName,
+} from './event-names.js';
 
 // This file goes into browser bundles: it imports nothing that runs a network.
 
@@ -50,6 +57,9 @@ type Answer = {
  * without `meta`, before the server has it. The events of its run then tell where it belongs, and a
  * stream that has it as well does not add it again.
  *
+ * A message whose run has to wait for its turn (`m4trix:run.queued`) is marked with `isWaiting`, and
+ * stays at the end of the chat until the run begins. If the run ends before that, it is taken away.
+ *
  * A stream with `children: true` also has the events of the runs begun in the run. Those of
  * sub-agents go into the `messages` of their call (see `ChatToolPart`), which is live only: loading
  * the page again shows the same without them. Those of other conversations change nothing.
@@ -60,6 +70,91 @@ type Answer = {
  */
 export function applyChatEvent(messages: Messages, event: ChatEventLike): Messages {
   if (isOfAnotherChat(messages, event.meta)) return inSubAgent(messages, event);
+  if (event.name === RUN_QUEUED) return queued(messages, event.meta);
+  const { chat, line } = split(messages);
+  if (line.length === 0) return inChat(messages, event);
+
+  const isMessage = event.name === ChatEventName.userMessage;
+  if (isMessage && event.meta?.runId === undefined) {
+    const next = userWrote(messages, event);
+    // Nobody is cut short by one that comes after those that wait.
+    return next === messages ? messages : [...messages, ...next.slice(-1)];
+  }
+  const own = startedBy(event.meta, messages);
+  const isAnother = isMessage && own?.runId === undefined && !isShownAs(own, partsOf(event));
+  if (!own || isAnother || !line.includes(own)) {
+    const next = inChat(chat, event);
+    return next === chat ? messages : [...next, ...line];
+  }
+  // Whatever its run says, it does not wait any more.
+  const left = line.filter((message) => message !== own);
+  const { isWaiting, ...begun } = own;
+  if (isWaiting && runEnds.includes(event.name)) return withLine(chat, left);
+  return withLine(inChat(isMessage ? chat : behind(chat, begun), event), left);
+}
+
+const runEnds: ReadonlyArray<string> = Object.values(RunEndName);
+
+export const isWaiting = (message: ChatMessage): boolean =>
+  message.role === 'user' && message.isWaiting === true;
+
+/** The chat, and behind it the messages that wait, with what the user has written since. */
+function split(messages: Messages): { readonly chat: Messages; readonly line: Messages } {
+  const at = messages.findIndex(isWaiting);
+  return at < 0
+    ? { chat: messages, line: [] }
+    : { chat: messages.slice(0, at), line: messages.slice(at) };
+}
+
+/** Where nobody waits any more, what the user has written since is part of the chat. */
+const withLine = (chat: Messages, line: Messages): Messages =>
+  line.some(isWaiting) ? [...chat, ...line] : line.reduce(behind, chat);
+
+/** The message that started the run of `meta`: where none is known to have, the last one that may. */
+function startedBy(meta: Meta, messages: Messages): ChatUserMessage | undefined {
+  if (meta?.runId === undefined) return undefined;
+  const runId = messages.some((message) => message.runId === meta.runId) ? meta.runId : undefined;
+  return messages
+    .filter((message) => message.role === 'user')
+    .filter((message) => message.runId === runId)
+    .pop();
+}
+
+/** The run of `meta` waits for its turn, and so does the message that it is about to answer. */
+function queued(messages: Messages, meta: Meta): Messages {
+  const { chat, line } = split(messages);
+  const message = startedBy(meta, messages);
+  if (!message || message.isWaiting) return messages;
+  const waiting = {
+    ...message,
+    ...placeOf({ ...meta, ...placeOf(message) }),
+    isWaiting: true as const,
+  };
+  if (line.includes(message)) {
+    return messages.map((other) => (other === message ? waiting : other));
+  }
+  // One that was answered does not wait.
+  if (chat[chat.length - 1] !== message) return messages;
+  return [...withoutEnd(chat), ...line, waiting];
+}
+
+/** The chat without the message at its end, and what that seemed to cut short goes on. */
+function withoutEnd(messages: Messages): Messages {
+  const before = messages.slice(0, -1);
+  const last = before[before.length - 1];
+  if (last?.role !== 'assistant' || last.status !== 'interrupted') return before;
+  const step = last.parts[last.parts.length - 1]?.messageId;
+  const parts = last.parts.map((part): Part => {
+    if (part.type !== 'tool-call' || part.messageId !== step) return part;
+    if (part.state === 'interrupted') return { ...part, state: 'running' };
+    if (part.state !== 'refused' || part.approved === false) return part;
+    return { ...part, state: part.approved ? 'approved' : 'awaiting-approval' };
+  });
+  return replaceLast(before, { ...last, parts, status: statusOf('running', parts) });
+}
+
+/** One event later, where nobody waits. */
+function inChat(messages: Messages, event: ChatEventLike): Messages {
   const current =
     event.name === ChatEventName.userMessage ? messages : placed(messages, event.meta);
   const next = applied(current, event);
@@ -146,7 +241,7 @@ function applied(messages: Messages, event: ChatEventLike): Messages {
   const payload = event.payload as never;
   switch (event.name) {
     case ChatEventName.userMessage:
-      return userWrote(messages, payload, event.meta);
+      return userWrote(messages, event);
     case ChatEventName.textDelta:
       return streamed(messages, 'text', payload, event.meta);
     case ChatEventName.reasoningDelta:
@@ -182,32 +277,50 @@ const placeOf = (known: Meta): Pick<ChatMessage, 'runId' | 'contextId'> => ({
   ...(known?.contextId === undefined ? {} : { contextId: known.contextId }),
 });
 
-function userWrote(
-  messages: Messages,
-  { text, files = [] }: { text: string; files?: ReadonlyArray<Omit<ChatFilePart, 'type'>> },
-  meta: Meta,
-): Messages {
+function userWrote(messages: Messages, event: ChatEventLike): Messages {
+  const { meta } = event;
   const known = meta?.eventId ?? meta?.runId;
   if (messages.some(({ id }) => id === known)) return messages;
-  const parts = [
-    ...(text === '' ? [] : [{ type: 'text' as const, text }]),
-    ...files.map((file) => ({ type: 'file' as const, ...file })),
-  ];
+  const parts = partsOf(event);
   const id = known ?? newId(messages);
   const message: ChatMessage = { id, role: 'user', ...placeOf(meta), parts };
   const settled = withoutStreamed(messages);
   const last = settled[settled.length - 1];
-  if (last?.role === 'assistant') {
-    const status = isOver(last.status) ? last.status : 'interrupted';
-    return [...replaceLast(settled, { ...last, parts: closed(last.parts), status }), message];
-  }
-  // The page showed it before the server had it. What it says of the files may differ by now.
-  const isKnown =
-    last?.runId === undefined &&
-    meta?.runId !== undefined &&
-    last?.parts.length === parts.length &&
-    last.parts.every((part) => part.type === 'file' || part.text === text);
-  return isKnown ? replaceLast(settled, message) : [...settled, message];
+  // The page showed it before the server had it.
+  const isKnown = last?.runId === undefined && meta?.runId !== undefined && isShownAs(last, parts);
+  return isKnown ? replaceLast(settled, message) : behind(settled, message);
+}
+
+/** What the user wrote, as it is shown. */
+function partsOf({ payload }: ChatEventLike): ChatUserMessage['parts'] {
+  const { text, files = [] } = payload as {
+    readonly text: string;
+    readonly files?: ReadonlyArray<Omit<ChatFilePart, 'type'>>;
+  };
+  return [
+    ...(text === '' ? [] : [{ type: 'text' as const, text }]),
+    ...files.map((file) => ({ type: 'file' as const, ...file })),
+  ];
+}
+
+/** Whether `parts` say the same as the message. What the server says of the files may differ. */
+const isShownAs = (message: ChatMessage | undefined, parts: ChatUserMessage['parts']): boolean =>
+  message?.role === 'user' &&
+  message.parts.length === parts.length &&
+  message.parts.every((part, at) => {
+    const other = parts[at];
+    return part.type === 'file'
+      ? other?.type === 'file'
+      : other?.type === 'text' && other.text === part.text;
+  });
+
+/** The messages with one of the user behind them. The turn before it is over with that. */
+function behind(messages: Messages, message: ChatMessage): Messages {
+  const settled = withoutStreamed(messages);
+  const last = settled[settled.length - 1];
+  if (last?.role !== 'assistant') return [...settled, message];
+  const status = isOver(last.status) ? last.status : 'interrupted';
+  return [...replaceLast(settled, { ...last, parts: closed(last.parts), status }), message];
 }
 
 /** For a message that has none yet. Entries come and go, so their number may be taken. */

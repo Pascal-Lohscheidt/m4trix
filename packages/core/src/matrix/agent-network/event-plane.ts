@@ -1497,6 +1497,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         }
       },
       reportSkip: createSkipReporter(logger, metric),
+      waitingIn: (key) => network.getRunPlaces(store).waitingIn(key),
       runInfo: (runId) => {
         const run = runs.find(runId);
         return (

@@ -13,6 +13,7 @@ import {
   ToolFinished,
   UserMessage,
 } from './events.js';
+import { RUN_QUEUED } from './event-names.js';
 import { foldChatEvents } from './fold-chat-events.js';
 import { generator, randomHistory } from './random-history.spec-helper.js';
 
@@ -114,6 +115,54 @@ describe('foldChatEvents', () => {
     expect(answers[0]).toMatchObject({ stopped: 'cancelled', parts: [{ text: 'Let me' }] });
     expect(answers[1]).toMatchObject({ parts: [] });
     expect(answers[1]).not.toHaveProperty('stopped');
+  });
+
+  test('gives the same when some have to wait, for a while or for good', () => {
+    let waited = 0;
+    for (let seed = 1; seed <= 100; seed++) {
+      const random = generator(seed);
+      const runs: string[] = [];
+      const history = historyOf(randomHistory(seed, 900));
+      /** How likely it is that one that waits comes to its turn, in this chat. */
+      const goesOn = [0.02, 0.1, 0.5][seed % 3] as number;
+      const events = history.flatMap((event): ChatEventLike[] => {
+        const { meta } = event;
+        const queued = (runId: string | undefined) => ({
+          name: RUN_QUEUED,
+          payload: { position: 1 },
+          meta: { runId, contextId: 'chat' },
+        });
+        const dice = random();
+        if (event.name !== UserMessage.name) {
+          // Of a run that goes on, or was over long ago.
+          if (dice < 0.02) return [event, queued(runs[Math.floor(random() * runs.length)])];
+          // The run of a message that waits, or that the page only knows of itself.
+          if (dice < 0.02 + goesOn) {
+            return [
+              {
+                ...event,
+                meta: { ...meta, runId: runs[runs.length - 1 - Math.floor(random() * 3)] },
+              },
+            ];
+          }
+          return [event];
+        }
+        const runId = `u${meta.eventId}`;
+        runs.push(runId);
+        const message = { ...event, meta: { ...meta, runId } };
+        if (dice < 0.3) return [message];
+        if (dice < 0.4) return [{ name: event.name, payload: event.payload }];
+        if (dice < 0.5) return [{ name: event.name, payload: event.payload }, queued(runId)];
+        return [message, queued(runId), ...(random() < goesOn ? [message] : [])];
+      });
+      const folded = foldChatEvents(events);
+      const expected = oneByOne(events);
+      waited += expected.filter((message) => 'isWaiting' in message).length;
+      if (JSON.stringify(folded) !== JSON.stringify(expected)) {
+        expect({ seed, folded }).toEqual({ seed, folded: expected });
+      }
+    }
+    expect(waited).toBeGreaterThan(500);
   });
 
   test('gives nothing for nothing', () => {
