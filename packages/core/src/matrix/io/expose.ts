@@ -60,9 +60,9 @@ import {
   type SseProxyHandle,
 } from './proxy-consumer.js';
 import { openChannel } from './read-channel.js';
-import { extractPayload } from './request-payload.js';
+import { assertReadAsJson, extractPayload } from './request-payload.js';
 import { isEndOf, readReplay } from './run-tree.js';
-import type { ExposedStream, ExposeRequest, StreamFactory } from './types.js';
+import type { ExposedStream, ExposeRequest, OnRequestContext, StreamFactory } from './types.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
@@ -118,6 +118,36 @@ function startEventFromPayload(
     payload: decodeRequestPayload(def, body.payload, 'payload'),
     at: 'payload',
   };
+}
+
+/** Has `onRequest` begin the runs of a request, which it can until it returns. */
+async function letBegin(
+  onRequest: (context: OnRequestContext<never>) => void | Promise<void>,
+  context: OnRequestContext,
+): Promise<void> {
+  let hasReturned = false;
+  try {
+    await onRequest({
+      ...context,
+      payload: context.payload as never,
+      emitStartEvent: (options) => {
+        if (hasReturned) {
+          throw new Error(
+            'emitStartEvent: onRequest has returned, and a request begins its runs before that. ' +
+              'Return the promise of whatever it waits for',
+          );
+        }
+        context.emitStartEvent(options);
+      },
+    });
+  } catch (error) {
+    // The JSON is what the client sent.
+    throw error instanceof InvalidEventError && error.fromJson
+      ? new ExposeValidationError(error.issues)
+      : error;
+  } finally {
+    hasReturned = true;
+  }
 }
 
 /** The error for a start event nobody can start a run with, `at` that place in the request. */
@@ -234,6 +264,9 @@ function createExposedStream(input: {
   };
 }
 
+/** The stream of a request that began no run. */
+const NOTHING: ExposedStream = { isEmpty: true, async *[Symbol.asyncIterator]() {} };
+
 export function createInteractiveStream<
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
 >(
@@ -273,6 +306,8 @@ export function createInteractiveStream<
    * no `triggerEvents`) reads what is published to the channel.
    */
   const startsRuns = !app || onRequest !== undefined || triggerEvents.length > 0;
+  /** True when what a request sends is what its run starts with. */
+  const isPayloadNeeded = onRequest === undefined && triggerEvents.length > 0;
 
   const [channel] = channels;
   if (!channel) throw new Error('expose: no channels to subscribe to');
@@ -351,6 +386,7 @@ export function createInteractiveStream<
     // Validated before anything runs: a refused request starts no run, agent or trace.
     if (app) assertOpen(app.plane);
     const payload = await extractPayload(req);
+    if (isPayloadNeeded) await assertReadAsJson(req);
     const startEvent =
       onRequest || !startsRuns ? undefined : startEventFromPayload(triggerEvents, payload);
     const signal = req.request?.signal;
@@ -368,6 +404,8 @@ export function createInteractiveStream<
 
       const streaming = Effect.gen(function* () {
         const scope = yield* Effect.scope;
+        const consume = (stream: ExposedStream) =>
+          consumer ? Effect.tryPromise(() => consumer(stream)) : Effect.succeed(stream);
         let ofRun: Effect.Success<ReturnType<typeof streamOf>> | undefined;
         /** The runs go on for as long as `onRequest` does: it may have more for them. */
         const letGo: Array<() => void> = [];
@@ -386,8 +424,8 @@ export function createInteractiveStream<
         };
         if (startEvent) start(startEvent, ids, startEvent.at);
         if (onRequest) {
-          yield* Effect.tryPromise(async () =>
-            onRequest({
+          yield* Effect.tryPromise(() =>
+            letBegin(onRequest, {
               setRunId: (runId) => {
                 ids.runId = runId;
               },
@@ -398,9 +436,10 @@ export function createInteractiveStream<
                 start(event, { runId, contextId }, ''),
               req,
               principal,
-              payload: payload as never,
+              payload,
             }),
           );
+          if (runs.length === 0) return yield* consume(NOTHING);
         }
         for (const release of letGo) release();
 
@@ -423,7 +462,7 @@ export function createInteractiveStream<
           idOf: idOfOn(plane),
           startId: run && sseEventId(run.event.meta),
         });
-        return consumer ? yield* Effect.tryPromise(() => consumer(stream)) : stream;
+        return yield* consume(stream);
       });
 
       /**

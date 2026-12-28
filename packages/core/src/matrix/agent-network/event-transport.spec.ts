@@ -263,7 +263,7 @@ describe('EventTransport', () => {
       const names = await network
         .expose(registerSSEStream({ triggerEvents: [start] }))
         .createStream(
-          { request: new Request('http://test/api', { method: 'POST', body: '{}' }) },
+          { request: new Request('http://test/api', { method: 'POST' }) },
           async (stream) => {
             const seen: string[] = [];
             for await (const { name } of stream) seen.push(name);

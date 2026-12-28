@@ -1,4 +1,4 @@
-import { Result, type Schema as S } from 'effect';
+import { Cause, Result, type Schema as S } from 'effect';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
 import type { AskFn, AskHandler, AskOptions, AwaitedEvents } from './agent-network/replies.js';
 import type {
@@ -28,6 +28,10 @@ export class InvalidEventError extends Error {
   constructor(
     readonly eventName: string,
     readonly issues: ReadonlyArray<ValidationIssue>,
+    /**
+     * Thrown by `fromJson`: what does not fit came from outside, and is no mistake of your code.
+     */
+    readonly fromJson = false,
   ) {
     super(`Invalid ${JSON.stringify(eventName)} event:\n${formatIssueList(issues)}`);
     this.name = 'InvalidEventError';
@@ -46,6 +50,28 @@ export class AgentParamsError extends Error {
   }
 }
 
+/** True when `error` is that of a full call stack, also as the one Effect's schemas wrap it in. */
+function isStackOverflow(error: unknown): boolean {
+  const cause = (error as { cause?: unknown } | undefined)?.cause;
+  if (Cause.isCause(cause)) return isStackOverflow(Cause.squash(cause));
+  return error instanceof RangeError && /call stack/i.test(error.message);
+}
+
+/**
+ * @internal What `read` makes of a payload; an issue for one that is nested deeper than the call
+ * stack takes. A few kB of brackets are enough for that, and anybody can send them.
+ */
+export function readNested<A, E>(
+  read: () => Result.Result<A, E>,
+): Result.Result<A, E | ReadonlyArray<ValidationIssue>> {
+  try {
+    return read();
+  } catch (error) {
+    if (!isStackOverflow(error)) throw error;
+    return Result.fail([{ path: '', message: 'The value is nested too deep' }]);
+  }
+}
+
 /**
  * @internal Checks that `value` is of the schema's type, as server code hands it over (an event's
  * payload from `Event.make`). One that is exactly of it passes by reference; fields the schema
@@ -55,9 +81,11 @@ export function acceptValue(
   schema: S.Constraint,
   value: unknown,
 ): Result.Result<unknown, ReadonlyArray<ValidationIssue>> {
-  const codec = jsonCodecOf(schema);
-  if (codec.isExact(value)) return Result.succeed(value);
-  return Result.mapError(codec.validate(value, { errors: 'all' }), toValidationIssues);
+  return readNested(() => {
+    const codec = jsonCodecOf(schema);
+    if (codec.isExact(value)) return Result.succeed(value);
+    return Result.mapError(codec.validate(value, { errors: 'all' }), toValidationIssues);
+  });
 }
 
 /**
@@ -68,7 +96,9 @@ export function acceptJson(
   schema: S.Constraint,
   json: unknown,
 ): Result.Result<unknown, ReadonlyArray<ValidationIssue>> {
-  return Result.mapError(decodeWire(schema, json, { errors: 'all' }), toValidationIssues);
+  return readNested(() =>
+    Result.mapError(decodeWire(schema, json, { errors: 'all' }), toValidationIssues),
+  );
 }
 
 /**

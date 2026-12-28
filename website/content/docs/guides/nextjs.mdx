@@ -31,7 +31,7 @@ A payload that does not fit the event gets a 400 before anything runs, with what
 { "error": "invalid_request", "issues": [{ "path": "text", "message": "Missing key" }] }
 ```
 
-**You see this for a correct body too when the request has no `content-type: application/json`,** because the body is not read then.
+**A correct body gets a 400 too when the request has no `content-type: application/json`.** The message says so.
 
 ## 3. The page
 

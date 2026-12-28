@@ -7,6 +7,10 @@ const MALFORMED_QUERY: ValidationIssue = {
   path: '',
   message: 'The payload query parameter is not valid JSON',
 };
+const NOT_DECLARED: ValidationIssue = {
+  path: '',
+  message: 'The request body was not read: send it with content-type: application/json',
+};
 
 /** @internal */
 export const isJsonContentType = (value: unknown): boolean =>
@@ -32,10 +36,11 @@ function urlParamOf(url: unknown, name: string): string | undefined {
   }
 }
 
+type Headers = Record<string, string | string[] | undefined>;
 type ExpressLikeRequest = {
   method?: string;
   body?: unknown;
-  headers?: Record<string, string | string[] | undefined>;
+  headers?: Headers;
   query?: Record<string, unknown>;
   originalUrl?: string;
   url?: string;
@@ -87,4 +92,34 @@ export async function extractPayload(req: ExposeRequest): Promise<unknown> {
     return body;
   }
   return {};
+}
+
+/** True when `headers` announce a body. */
+const announceBody = (headers: Headers = {}): boolean =>
+  Number(headers['content-length'] ?? 0) > 0 || headers['transfer-encoding'] !== undefined;
+
+/** True when no parser of Express made anything of the body it left as `body`. */
+const isUnparsed = (body: unknown): boolean =>
+  body == null ||
+  typeof body === 'string' ||
+  ArrayBuffer.isView(body) ||
+  (typeof body === 'object' && Object.keys(body).length === 0);
+
+/**
+ * @internal Throws `ExposeValidationError` for a POST whose body nobody read as JSON, because
+ * its content type does not say so. Without that a client is told which fields are missing, all of
+ * which it sent; or, when none is required, not even that.
+ */
+export async function assertReadAsJson(req: ExposeRequest): Promise<void> {
+  const webRequest = req.request as Request | undefined;
+  const { method, headers, body } = (req.req ?? {}) as ExpressLikeRequest;
+  const isLeftOut =
+    webRequest?.method === 'POST'
+      ? !isJsonContentType(webRequest.headers.get('content-type')) &&
+        (webRequest.bodyUsed || (await webRequest.text()).trim() !== '')
+      : method === 'POST' &&
+        !isJsonContentType(headers?.['content-type']) &&
+        announceBody(headers) &&
+        isUnparsed(body);
+  if (isLeftOut) throw new ExposeValidationError([NOT_DECLARED]);
 }

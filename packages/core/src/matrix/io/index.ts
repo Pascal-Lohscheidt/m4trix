@@ -10,6 +10,7 @@ export {
   type FetchEndpointOptions,
   type FetchHandler,
 } from './adapters/fetch-endpoint.js';
+export type { ExposedAPISource } from './adapters/handle-source.js';
 export { sseEventId } from './expose.js';
 export {
   ExposeAuthError,

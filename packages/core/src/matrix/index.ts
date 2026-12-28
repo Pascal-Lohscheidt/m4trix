@@ -313,6 +313,7 @@ export {
   defineProxyKind,
   ExposeAuthError,
   type ExposedAPI,
+  type ExposedAPISource,
   type ExposedStream,
   type ExposeRequest,
   ExposeRunNotFoundError,

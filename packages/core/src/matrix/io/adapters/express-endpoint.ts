@@ -1,8 +1,8 @@
 import type * as Duration from 'effect/Duration';
-import { consoleNetworkLogger, type NetworkLogger, resolveLogger } from '../../logger.js';
+import type { NetworkLogger } from '../../logger.js';
 import { refusalAnswer } from '../expose-errors.js';
-import type { ExposedAPI } from '../types.js';
 import { CANCELLED_BODY, cancelCapable, cancelRequestedRun } from './cancel-request.js';
+import { type ExposedAPISource, handleOf } from './handle-source.js';
 import { heartbeatMillis, pipeSSE } from './sse-writer.js';
 
 /** Minimal Express-like request (compatible with express.Request) */
@@ -78,8 +78,8 @@ function lastEventIdOf(req: ExpressRequest): string | undefined {
 }
 
 /**
- * Adapter for Express. Maps an ExposedAPI to an Express route handler
- * that streams events as SSE.
+ * Adapter for Express. Maps an ExposedAPI, or a function that makes one for the first request, to
+ * an Express route handler that streams events as SSE.
  *
  * Every durable event carries an SSE `id:`; a reconnect with `Last-Event-ID` (or
  * `?lastEventId=`) resumes the run instead of starting one (see `registerSSEStream`). Writes wait
@@ -96,10 +96,13 @@ function lastEventIdOf(req: ExpressRequest): string | undefined {
  */
 export const ExpressEndpoint = {
   from(
-    api: ExposedAPI,
+    source: ExposedAPISource,
     options: ExpressEndpointOptions = {},
   ): {
-    /** Streams a run as SSE: a new one, or the one a reconnecting client resumes. */
+    /**
+     * Streams a run as SSE: a new one, or the one a reconnecting client resumes. A 204 when
+     * `onRequest` began none.
+     */
     handler(): ExpressHandler;
     /**
      * Stops a run that is still going (a "Stop" button): the one `runId` names in the JSON body
@@ -114,16 +117,12 @@ export const ExpressEndpoint = {
       requestToRunId?: (req: ExpressRequest) => string | undefined;
     }): ExpressHandler;
   } {
-    if (api.protocol !== 'sse') {
-      throw new Error(`ExpressEndpoint: unsupported protocol "${api.protocol}"`);
-    }
-
     const {
       requestToContextId = (): string => crypto.randomUUID(),
       requestToRunId = (): string => crypto.randomUUID(),
     } = options;
     const heartbeatMs = heartbeatMillis(options.heartbeat);
-    const logger = resolveLogger(options.logger ?? api.logger ?? consoleNetworkLogger);
+    const handle = handleOf(source, 'ExpressEndpoint', options.logger);
 
     const sendJson = (res: ExpressResponse, status: number, body: string): void => {
       res.setHeader('Content-Type', 'application/json');
@@ -147,13 +146,14 @@ export const ExpressEndpoint = {
       } else if (next) {
         next(e);
       } else {
-        logger.error(`[m4trix] ${what} failed:`, e);
+        handle.logger().error(`[m4trix] ${what} failed:`, e);
         res.status(500).send('Internal Server Error');
       }
     };
 
     return {
       handler(): ExpressHandler {
+        const exposed = handle.prepare((api) => api);
         return async (req, res, next) => {
           const controller = new AbortController();
           let streaming = false;
@@ -195,7 +195,13 @@ export const ExpressEndpoint = {
               runId: requestToRunId(req),
               ...(lastEventId !== undefined && { lastEventId }),
             };
+            const api = await exposed();
             await api.createStream(exposeReq, async (stream) => {
+              if (stream.isEmpty) {
+                ended = true;
+                res.status(204).end();
+                return;
+              }
               // Set SSE headers only after auth has passed
               res.setHeader('Content-Type', 'text/event-stream');
               res.setHeader('Cache-Control', 'no-cache');
@@ -208,7 +214,7 @@ export const ExpressEndpoint = {
               try {
                 await pipeSSE(stream, write, {
                   heartbeatMs,
-                  logger,
+                  logger: handle.logger(),
                   signal: controller.signal,
                   meta: { runId: exposeReq.runId, contextId: exposeReq.contextId },
                 });
@@ -219,7 +225,7 @@ export const ExpressEndpoint = {
             });
           } catch (e) {
             if (streaming || res.headersSent) {
-              logger.error('[m4trix] SSE request failed after the response started:', e);
+              handle.logger().error('[m4trix] SSE request failed after the response started:', e);
               return;
             }
             sendError(e, 'SSE request', res, next);
@@ -228,11 +234,11 @@ export const ExpressEndpoint = {
       },
 
       cancelHandler({ requestToRunId: runIdOf } = {}): ExpressHandler {
-        const cancellable = cancelCapable(api, 'ExpressEndpoint');
+        const cancellable = handle.prepare((api) => cancelCapable(api, 'ExpressEndpoint'));
         return async (req, res, next) => {
           try {
             await cancelRequestedRun(
-              cancellable,
+              await cancellable(),
               { req, res, contextId: options.requestToContextId?.(req) },
               runIdOf && (() => runIdOf(req)),
             );

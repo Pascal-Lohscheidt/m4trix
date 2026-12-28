@@ -346,6 +346,8 @@ The compiler does not find these. Go through the list once.
 - **`.concurrency(n)` counts over all requests** of the process. Before, each request had `n` of its own, so the same number now allows less. An agent that starts a run of its own network and waits for it should have no limit, or it can wait for itself.
 - **Runs that you publish to a plane have them too,** with the other limits of the network, and tracers see them begin and end.
 - **A run id is used once.** A request with the `runId` of another run gets a 409, whoever that belongs to. Before, it was a 403 for a run of somebody else.
+- **An `onRequest` that begins no run answers 204.** Before, the response stayed open. `emitStartEvent` throws once `onRequest` has returned: return the promise of what it waits for.
+- **A `POST` without `content-type: application/json`** gets a 400 that says so, also when no field of the event is required.
 - **`m4trix:run.cancelled` has two more reasons:** `requested` for a stop button, and `shutdown` when the network stops.
 
 ### What you publish is checked

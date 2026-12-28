@@ -58,7 +58,7 @@ data: {"name":"m4trix:run.completed","meta":{…},"payload":{"reason":"terminal-
 - **An error of the run is not an error of the request:** the response is a 200, and the last event is `m4trix:run.failed`. Show the user something then.
 - **The start event is sent once.** When the connection is lost before the server has answered, nobody knows whether the run began, and it throws instead of trying again.
 
-For a `fetch` of your own, send `content-type: application/json`. Without it the body is not read, and the answer is a 400 that says the fields of your event are missing.
+For a `fetch` of your own, send `content-type: application/json`. Without it the body is not read, and the answer is a 400 that says so.
 
 ## Read it with EventSource
 

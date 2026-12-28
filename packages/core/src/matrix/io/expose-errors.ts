@@ -4,6 +4,8 @@ import type { ValidationIssue } from '../validation.js';
 
 /** Thrown when auth denies the request */
 export class ExposeAuthError extends Error {
+  readonly _tag = 'ExposeAuthError' as const;
+
   constructor(
     message: string,
     public readonly status: number = 401,
@@ -20,11 +22,11 @@ export type ExposeValidationErrorBody = {
 };
 
 /**
- * Thrown (by `createStream`) when a request's payload is malformed JSON or does not match the
- * trigger event's schema, or when `emitStartEvent` is given an event its schema rejects or a
- * reserved `m4trix:` name (issue path `name`). Nothing
- * ran: no run, no agent, no trace. `FetchEndpoint` and `ExpressEndpoint` answer it with a 400 and
- * `toJSON()` as the body; custom proxies can do the same.
+ * Thrown (by `createStream`) when a request's payload is malformed JSON, is not declared as JSON or
+ * does not match the trigger event's schema; when `Event.fromJson` throws in `onRequest`; or when
+ * `emitStartEvent` is given an event its schema rejects or a reserved `m4trix:` name (issue path
+ * `name`). Nothing ran: no run, no agent, no trace. `FetchEndpoint` and `ExpressEndpoint` answer it
+ * with a 400 and `toJSON()` as the body; custom proxies can do the same.
  */
 export class ExposeValidationError extends Error {
   readonly _tag = 'ExposeValidationError' as const;

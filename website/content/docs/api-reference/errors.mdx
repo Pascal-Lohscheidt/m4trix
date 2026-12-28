@@ -13,7 +13,7 @@ How to handle them is in [Errors, limits and cancellation](../guides/error-handl
 
 | Error | When | Fields |
 |-------|------|--------|
-| `InvalidEventError` | The payload does not fit the schema. Thrown by `make`, `fromJson`, `makeBound` and `decode`, and what `app.start`, `app.run`, `app.reply` and the `publish` of a [handle](io-adapters.md#the-handle) reject with | `eventName`, `issues` |
+| `InvalidEventError` | The payload does not fit the schema. Thrown by `make`, `fromJson`, `makeBound` and `decode`, and what `app.start`, `app.run`, `app.reply` and the `publish` of a [handle](io-adapters.md#the-handle) reject with | `eventName`, `issues`, and `fromJson`: `true` when that threw it, so what came from outside was wrong |
 | `NonJsonPayloadError` | The payload fits, but [cannot be stored as JSON](agent-network-event.md#in-the-store-and-on-the-wire), such as a `Map` | `eventName`, `path`, `found` |
 | `ReservedEventNameError` | You published an event with a name that starts with `m4trix:`, which only the network does | `eventName` |
 

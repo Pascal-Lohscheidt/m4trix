@@ -4,6 +4,7 @@ import {
   acceptValue,
   EmitValidationError,
   InvalidEventError,
+  readNested,
   toValidationIssues,
   type ValidationIssue,
 } from '../validation.js';
@@ -108,13 +109,19 @@ export function createEventPayloads(
     // Transient events are never stored.
     if (!isTransient(envelope.name)) {
       const schema = schemaOf(envelope.name);
-      const stored = schema ? storedPayloadOf(schema, payload) : storedJsonOf(payload);
+      const stored = readNested(() =>
+        schema
+          ? Result.mapError(storedPayloadOf(schema, payload), (error) =>
+              error instanceof NotJsonCompatibleError ? error : toValidationIssues(error),
+            )
+          : storedJsonOf(payload),
+      );
       if (Result.isFailure(stored)) {
         const error = stored.failure;
         return Result.fail(
           error instanceof NotJsonCompatibleError
             ? new NonJsonPayloadError(envelope.name, error.path, error.what)
-            : new InvalidEventError(envelope.name, toValidationIssues(error)),
+            : new InvalidEventError(envelope.name, error),
         );
       }
       preparedPayloads.set(accepted, stored.success);

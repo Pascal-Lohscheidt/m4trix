@@ -87,7 +87,7 @@ export type AgentNetworkEventDef<EventName extends string, PayloadSchema extends
 
   /**
    * Makes the event from its payload's JSON form: a request body, a webhook, a queue message. The
-   * one place where your code turns JSON into an event.
+   * one place where your code turns JSON into an event. In `onRequest` what it throws is a 400.
    */
   fromJson(json: unknown): {
     name: EventName;
@@ -187,8 +187,11 @@ export function defineEvent<const EventName extends string, PS extends S.Constra
     meta: EventMetaSchema,
     payload,
   });
-  const orThrow = <A>(result: Result.Result<unknown, ReadonlyArray<ValidationIssue>>): A => {
-    if (Result.isFailure(result)) throw new InvalidEventError(name, result.failure);
+  const orThrow = <A>(
+    result: Result.Result<unknown, ReadonlyArray<ValidationIssue>>,
+    isJson = false,
+  ): A => {
+    if (Result.isFailure(result)) throw new InvalidEventError(name, result.failure, isJson);
     return result.success as A;
   };
 
@@ -198,7 +201,7 @@ export function defineEvent<const EventName extends string, PS extends S.Constra
     payload,
     transient: options?.transient ?? false,
     make: (value) => ({ name, payload: orThrow<Payload>(construct(payload, value)) }),
-    fromJson: (json) => ({ name, payload: orThrow<Payload>(acceptJson(payload, json)) }),
+    fromJson: (json) => ({ name, payload: orThrow<Payload>(acceptJson(payload, json), true) }),
     makeBound: (meta, value) => ({
       name,
       meta: orThrow<EventMeta>(boundMeta(meta)),

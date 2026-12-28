@@ -49,12 +49,14 @@ export type OnRequestContext<T = unknown> = {
   setContextId: (id: string) => void;
   /**
    * Emit the start event, which begins the run. `event` is the unbound version of one of
-   * triggerEvents: `MessageEvent.make(value)`, or `MessageEvent.fromJson(payload)` for the
-   * request's payload. Its payload is checked against the event's schema (a trigger event, or one
-   * the network's agents listen to or emit); an invalid one throws `ExposeValidationError` (a 400),
-   * so let it propagate out of `onRequest`. A `runId` that a run has or had throws
+   * triggerEvents: `MessageEvent.fromJson(payload)` for the request's payload, which is a 400 when
+   * that does not fit, or `MessageEvent.make(value)` for a value of your own, which is a 500 then.
+   * The payload of an event made in another way is checked against its schema (a trigger event, or
+   * one the network's agents listen to or emit); an invalid one throws `ExposeValidationError` (a
+   * 400), so let it propagate out of `onRequest`. A `runId` that a run has or had throws
    * `RunIdInUseError` (a 409). The stream is about the first run a request begins; any other one it
-   * begins ends with it.
+   * begins ends with it. Throws once `onRequest` has returned (or its promise is settled): a
+   * request that has begun no run until then is answered with a 204.
    */
   emitStartEvent: (opts: { contextId?: string; runId?: string; event: UnboundEvent }) => void;
   /** The raw request context */
@@ -92,6 +94,11 @@ export type ExposedStream = AsyncIterable<Envelope> & {
    * event resumes the run instead of starting another.
    */
   readonly startId?: string;
+  /**
+   * `true` when `onRequest` began no run: nothing comes. Adapters answer such a request with a 204,
+   * which also tells an `EventSource` not to come back.
+   */
+  readonly isEmpty?: true;
 };
 
 /** Factory that creates a stream for a given request. Runs the network in scope. */

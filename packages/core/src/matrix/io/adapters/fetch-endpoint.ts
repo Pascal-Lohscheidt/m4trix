@@ -1,8 +1,9 @@
 import type * as Duration from 'effect/Duration';
-import { consoleNetworkLogger, type NetworkLogger, resolveLogger } from '../../logger.js';
+import type { NetworkLogger } from '../../logger.js';
 import { refusalAnswer } from '../expose-errors.js';
-import type { ExposedAPI } from '../types.js';
+import type { ExposedStream } from '../types.js';
 import { CANCELLED_BODY, cancelCapable, cancelRequestedRun } from './cancel-request.js';
+import { type ExposedAPISource, handleOf } from './handle-source.js';
 import { heartbeatMillis, pipeSSE } from './sse-writer.js';
 
 /** A route as every web-standard server takes one. */
@@ -62,13 +63,19 @@ export function refusal(e: unknown): Response {
  *
  * // A "Stop" button: `DELETE /api/chat?runId=...`.
  * export const DELETE = FetchEndpoint.from(api).cancelHandler();
+ *
+ * // An app that is started for the first request.
+ * const lazy = FetchEndpoint.from(async () => (await network.start()).expose(registerSSEStream()));
  */
 export const FetchEndpoint = {
   from(
-    api: ExposedAPI,
+    source: ExposedAPISource,
     options: FetchEndpointOptions = {},
   ): {
-    /** Streams a run as SSE: a new one, or the one a reconnecting client resumes. */
+    /**
+     * Streams a run as SSE: a new one, or the one a reconnecting client resumes. A 204 when
+     * `onRequest` began none.
+     */
     handler(): FetchHandler;
     /**
      * Stops a run that is still going (a "Stop" button): the one `runId` names in the JSON body or
@@ -83,19 +90,16 @@ export const FetchEndpoint = {
       requestToRunId?: (request: Request) => string | undefined;
     }): FetchHandler;
   } {
-    if (api.protocol !== 'sse') {
-      throw new Error(`FetchEndpoint: unsupported protocol "${api.protocol}"`);
-    }
-
     const {
       requestToContextId = (): string => crypto.randomUUID(),
       requestToRunId = (): string => crypto.randomUUID(),
     } = options;
     const heartbeatMs = heartbeatMillis(options.heartbeat);
-    const logger = resolveLogger(options.logger ?? api.logger ?? consoleNetworkLogger);
+    const handle = handleOf(source, 'FetchEndpoint', options.logger);
 
     return {
       handler(): FetchHandler {
+        const exposed = handle.prepare((api) => api);
         return async (request: Request) => {
           const req = {
             request,
@@ -104,17 +108,20 @@ export const FetchEndpoint = {
           };
 
           try {
+            const api = await exposed();
+            const logger = handle.logger();
             const encoder = new TextEncoder();
             const { readable, writable } = new TransformStream<Uint8Array>();
 
             // Signal that the consumer callback has been entered (auth passed, stream ready)
-            let consumerStarted!: () => void;
-            const started = new Promise<void>((resolve) => {
+            let consumerStarted!: (stream: ExposedStream) => void;
+            const started = new Promise<ExposedStream>((resolve) => {
               consumerStarted = resolve;
             });
 
             const streamDone = api.createStream(req, async (stream) => {
-              consumerStarted();
+              consumerStarted(stream);
+              if (stream.isEmpty) return;
               const writer = writable.getWriter();
               try {
                 await pipeSSE(stream, (text) => writer.write(encoder.encode(text)), {
@@ -130,7 +137,8 @@ export const FetchEndpoint = {
             });
 
             // Race: consumer starts (auth passed) vs. createStream rejects (auth failed)
-            await Promise.race([started, streamDone]);
+            const stream = await Promise.race([started, streamDone]);
+            if (stream?.isEmpty) return new Response(null, { status: 204 });
 
             // Auth passed. Stream is being written in the background; a failure from here on
             // cannot change the response any more.
@@ -146,11 +154,11 @@ export const FetchEndpoint = {
       },
 
       cancelHandler({ requestToRunId: runIdOf } = {}): FetchHandler {
-        const cancellable = cancelCapable(api, 'FetchEndpoint');
+        const cancellable = handle.prepare((api) => cancelCapable(api, 'FetchEndpoint'));
         return async (request: Request) => {
           try {
             await cancelRequestedRun(
-              cancellable,
+              await cancellable(),
               { request, contextId: options.requestToContextId?.(request) },
               runIdOf && (() => runIdOf(request)),
             );

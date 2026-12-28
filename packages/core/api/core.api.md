@@ -1190,6 +1190,8 @@ export class ExposeAuthError extends Error {
     constructor(message: string, status?: number);
     // (undocumented)
     readonly status: number;
+    // (undocumented)
+    readonly _tag: "ExposeAuthError";
 }
 
 // @public
@@ -1204,10 +1206,14 @@ export type ExposedAPI = {
 };
 
 // @public
+export type ExposedAPISource = ExposedAPI | (() => ExposedAPI | Promise<ExposedAPI>);
+
+// @public
 export type ExposedStream = AsyncIterable<Envelope> & {
     readonly runId?: string;
     readonly idOf?: (envelope: Envelope) => string | undefined;
     readonly startId?: string;
+    readonly isEmpty?: true;
 };
 
 // @public
@@ -1255,7 +1261,7 @@ export type ExposeValidationErrorBody = {
 
 // @public
 export const ExpressEndpoint: {
-    from(api: ExposedAPI, options?: ExpressEndpointOptions): {
+    from(source: ExposedAPISource, options?: ExpressEndpointOptions): {
         handler(): ExpressHandler;
         cancelHandler(options?: {
             requestToRunId?: (req: ExpressRequest) => string | undefined;
@@ -1300,7 +1306,7 @@ export type ExpressResponse = {
 
 // @public
 export const FetchEndpoint: {
-    from(api: ExposedAPI, options?: FetchEndpointOptions): {
+    from(source: ExposedAPISource, options?: FetchEndpointOptions): {
         handler(): FetchHandler;
         cancelHandler(options?: {
             requestToRunId?: (request: Request) => string | undefined;
@@ -1441,9 +1447,11 @@ export type InteractiveProxyHandle = ExposedAPI & {
 
 // @public
 export class InvalidEventError extends Error {
-    constructor(eventName: string, issues: ReadonlyArray<ValidationIssue>);
+    constructor(eventName: string, issues: ReadonlyArray<ValidationIssue>,
+    fromJson?: boolean);
     // (undocumented)
     readonly eventName: string;
+    readonly fromJson: boolean;
     // (undocumented)
     readonly issues: ReadonlyArray<ValidationIssue>;
     // (undocumented)

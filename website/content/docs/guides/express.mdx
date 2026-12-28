@@ -26,7 +26,7 @@ pnpm add @m4trix/core effect express
 <Snippet file="guides/express/server.ts" region="server" title="server.ts" />
 
 - **Start the network once,** when the server starts, and expose the running `app`. All requests then use the same agents, and other code can start runs too.
-- **`express.json()` comes first.** It only parses bodies with `content-type: application/json`. Any other body is not read, and the request gets a 400 that says the fields of your event are missing.
+- **`express.json()` comes first.** It only parses bodies with `content-type: application/json`. Any other body is not read, and the request gets a 400 that says so.
 
 Try it:
 

@@ -113,6 +113,7 @@ export async function stream(
 ) {
   try {
     await api.createStream({ request }, async (events) => {
+      if (events.isEmpty) return reply.refuse(204, '');
       if (events.startId) await reply.write(`id: ${events.startId}\n\n`);
       for await (const event of events) {
         await reply.write(formatSSE(event, { id: events.idOf?.(event) }));

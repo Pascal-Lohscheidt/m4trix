@@ -130,6 +130,7 @@ export {
   type EventTransport,
   ExposeAuthError,
   type ExposedAPI,
+  type ExposedAPISource,
   type ExposedStream,
   type ExposeRequest,
   ExposeRunNotFoundError,
