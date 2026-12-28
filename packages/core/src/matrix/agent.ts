@@ -1,5 +1,8 @@
 import type { Schema as S } from 'effect';
 import type * as Duration from 'effect/Duration';
+// A cycle (the factory makes agents), but only used when `Agent.of` is called.
+import { AgentFactory } from './agent-factory.js';
+import { assertAgentName } from './agent-name.js';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
 import type { Envelope } from './agent-network/event-plane.js';
 import { type EventHistory, emptyEventHistory } from './agent-network/history.js';
@@ -92,6 +95,8 @@ export type AgentRunControls = {
 
 /** Runtime settings an agent carries into a network. */
 export type AgentRuntimeOptions = {
+  /** The agent's name, which is then its id (see `Agent.of`). Default: unnamed, a random id. */
+  name?: string;
   /** Max concurrent invocations across runs (see `AgentFactory.concurrency`). Default unbounded. */
   concurrency?: number;
   /** Names of the transient events this agent listens to or emits. */
@@ -120,6 +125,7 @@ export class Agent<
   #params: TParams;
   #logic: LogicFn<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>;
   #id: string;
+  #name: string | undefined;
   #listensTo: readonly string[];
   #dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>;
   #tools: ReadonlyArray<TTools>;
@@ -129,6 +135,18 @@ export class Agent<
   #listensToEvents: ReadonlyArray<EventDef>;
   #replyEvents: readonly string[];
   #folds: ReadonlyArray<AnyContextFold>;
+
+  /**
+   * Starts building an agent named `name`: chain `.listensTo([...])`, `.logic(...)` and so on, then
+   * `.produce(params)`. The name is the agent's id everywhere one is reported: errors, wiring
+   * messages, metrics, traces and run failures, the same in every process. It has 1 to 64 letters,
+   * digits, underscores or dashes (throws otherwise) and is unique in a network: name a second
+   * instance of one agent with `.produce(params, { name })`.
+   */
+  static of(name: string): AgentFactory<unknown, never, never, never, never, never> {
+    assertAgentName(name, 'Agent.of');
+    return AgentFactory.named(name);
+  }
 
   constructor(
     logic: LogicFn<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>,
@@ -140,7 +158,9 @@ export class Agent<
   ) {
     this.#logic = logic;
     this.#params = params;
-    this.#id = `agent-${crypto.randomUUID()}`;
+    this.#name = runtimeOptions?.name;
+    if (this.#name !== undefined) assertAgentName(this.#name, 'Agent');
+    this.#id = this.#name ?? `agent-${crypto.randomUUID()}`;
     this.#listensTo = listensTo ?? [];
     this.#dependencyLayers = dependencyLayers ?? [];
     this.#tools = tools ?? [];
@@ -307,7 +327,13 @@ export class Agent<
     if (standaloneFailure) throw standaloneFailure.error;
   }
 
+  /** What identifies the agent in its network, errors, metrics and traces: its name, if it has one. */
   getId(): string {
     return this.#id;
+  }
+
+  /** The name given with `Agent.of(name)` or `.produce(params, { name })`; `undefined` without one. */
+  getName(): string | undefined {
+    return this.#name;
   }
 }

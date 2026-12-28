@@ -9,7 +9,7 @@ const AGENT_CODE = `const Message = AgentNetworkEvent.of('message', S.Struct({
 }))
 const Chunk = AgentNetworkEvent.of('chunk', S.Struct({ delta: S.String }))
 
-export const assistant = AgentFactory.run()
+export const assistant = Agent.of('assistant')
   .listensTo([Message])
   .emits([Message, Chunk])
   .tools(webSearch, askResearcher)

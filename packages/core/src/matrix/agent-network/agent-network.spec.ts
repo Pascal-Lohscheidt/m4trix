@@ -1,12 +1,17 @@
 import { Effect, Queue, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vitest } from 'vitest';
+import { Agent } from '../agent.js';
 import { AgentFactory } from '../agent-factory.js';
+import { DependencyLayer } from '../dependency-layer.js';
+import type { NetworkMetric } from '../metrics.js';
 import { consoleNetworkTracer, noopNetworkTracer } from '../tracing/network-tracer.js';
 import { AgentNetwork } from './agent-network.js';
 import type { EventMeta } from './agent-network-event.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { ChannelName } from './channel.js';
 import { EventAggregator } from './event-aggregator.js';
+import type { Envelope } from './event-plane.js';
+import { RunLifecycleEvent } from './run-lifecycle.js';
 
 describe('AgentNetwork', () => {
   describe('setup - channels', () => {
@@ -172,6 +177,164 @@ describe('AgentNetwork', () => {
       expect(reg!.subscribedTo[0]!.name).toBe('main');
       expect(reg!.publishesTo).toHaveLength(1);
       expect(reg!.publishesTo[0]!.name).toBe('client');
+    });
+  });
+
+  describe('agent names', () => {
+    const job = AgentNetworkEvent.of('job', S.Struct({}));
+    const orphan = AgentNetworkEvent.of('orphan', S.Struct({}));
+    const idle = async (): Promise<void> => {};
+
+    test('two agents with one name are refused, saying how to rename one', () => {
+      const worker = Agent.of('worker').logic(idle);
+
+      expect(() =>
+        AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+          registerAgent(worker.produce({})).subscribe(mainChannel);
+          registerAgent(worker.produce({})).subscribe(mainChannel);
+        }),
+      ).toThrow(
+        'AgentNetwork.setup: two agents are named "worker", but names are unique in a network. Rename one: .produce(params, { name: \'worker-2\' }), or EventAggregator.of(name) for an aggregator',
+      );
+    });
+
+    test('an aggregator and an agent cannot share a name either', () => {
+      expect(() =>
+        AgentNetwork.setup(({ registerAgent, registerAggregator }) => {
+          registerAgent(Agent.of('joiner').logic(idle).produce({}));
+          registerAggregator(
+            EventAggregator.of('joiner')
+              .listensTo([job])
+              .mapToEmit(() => {}),
+          );
+        }),
+      ).toThrow('two agents are named "joiner"');
+    });
+
+    test('one instance registered twice is refused instead of losing its first channels', () => {
+      const agent = AgentFactory.run().logic(idle).produce({});
+
+      expect(() =>
+        AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
+          registerAgent(agent).subscribe(mainChannel);
+          registerAgent(agent).subscribe(createChannel('side'));
+        }),
+      ).toThrow(
+        `AgentNetwork.setup: agent "${agent.getId()}" is registered twice. Register it once, with all its channels: registerAgent(agent).subscribe(a).subscribe(b)`,
+      );
+    });
+
+    test('two instances of one factory with their own names both work', async () => {
+      const seen: string[] = [];
+      const worker = Agent.of('worker')
+        .params(S.Struct({ tag: S.String }))
+        .listensTo([job])
+        .logic(async ({ params }) => {
+          seen.push(params.tag);
+        });
+      const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+        registerAgent(worker.produce({ tag: 'a' })).subscribe(mainChannel);
+        registerAgent(worker.produce({ tag: 'b' }, { name: 'worker-b' })).subscribe(mainChannel);
+      });
+
+      expect([...network.getAgentRegistrations().keys()]).toEqual(['worker', 'worker-b']);
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const plane = yield* network.run();
+          yield* plane.publish(
+            ChannelName('main'),
+            job.makeBound({ runId: 'r', contextId: 'c' }, {}),
+          );
+          yield* Effect.promise(() => vitest.waitFor(() => expect(seen).toHaveLength(2)));
+        }).pipe(Effect.scoped),
+      );
+      expect([...seen].sort()).toEqual(['a', 'b']);
+    });
+
+    test('setup errors and wiring warnings show the name', () => {
+      const db = DependencyLayer.of({ name: 'Db', config: S.Struct({}) });
+      expect(() =>
+        AgentNetwork.setup(({ registerAgent }) => {
+          registerAgent(Agent.of('reader').dependsOn(db).logic(idle).produce({}));
+        }),
+      ).toThrow('Dependency mismatch for agent reader');
+
+      const network = AgentNetwork.setup(
+        ({ mainChannel, registerAgent }) => {
+          registerAgent(Agent.of('emitter').emits([orphan]).logic(idle).produce({})).subscribe(
+            mainChannel,
+          );
+        },
+        { logger: { warn: () => {} } },
+      );
+      expect(network.validate().warnings).toEqual([
+        expect.objectContaining({
+          code: 'agent-publishes-nowhere',
+          agentId: 'emitter',
+          message: expect.stringContaining('agent "emitter"'),
+        }),
+      ]);
+    });
+
+    test.each([
+      'fail',
+      'continue',
+    ] as const)('metrics, tracer hooks and the failure event carry the name (onAgentError: %s)', async (onAgentError) => {
+      const metrics: NetworkMetric[] = [];
+      const traced: string[] = [];
+      const events: Envelope[] = [];
+      const network = AgentNetwork.setup(
+        ({ mainChannel, registerAgent }) => {
+          registerAgent(
+            Agent.of('failing')
+              .listensTo([job])
+              .logic(async ({ reportUsage }) => {
+                reportUsage({ inputTokens: 1 });
+                throw new Error('boom');
+              })
+              .produce({}),
+          ).subscribe(mainChannel);
+        },
+        {
+          onAgentError,
+          onMetric: (metric) => metrics.push(metric),
+          networkTracer: {
+            ...noopNetworkTracer,
+            onAgentInvokeStart: (input) => {
+              traced.push(input.agentId);
+              return noopNetworkTracer.onAgentInvokeStart(input);
+            },
+            onUsage: async ({ agentId }) => {
+              traced.push(agentId);
+            },
+          },
+        },
+      );
+
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const plane = yield* network.run();
+          const main = yield* plane.subscribe(ChannelName('main'));
+          yield* plane.publish(
+            ChannelName('main'),
+            job.makeBound({ runId: 'r', contextId: 'c' }, {}),
+          );
+          events.push(yield* Queue.take(main), yield* Queue.take(main));
+        }).pipe(Effect.scoped),
+      );
+
+      expect(events[1]).toMatchObject({
+        name: onAgentError === 'fail' ? RunLifecycleEvent.failed : RunLifecycleEvent.agentError,
+        payload: { agentId: 'failing' },
+      });
+      expect(traced).toEqual(['failing', 'failing']);
+      const byAgent = metrics.flatMap(({ name, attributes }) =>
+        'agentId' in attributes ? [[name, attributes.agentId]] : [],
+      );
+      expect(byAgent).toEqual([
+        ['m4trix.mailbox.depth', 'failing'],
+        ['m4trix.agent.invocation.duration_ms', 'failing'],
+      ]);
     });
   });
 

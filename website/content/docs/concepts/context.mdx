@@ -44,7 +44,7 @@ A fold is plain data and pure functions, so you can test it without a network: `
 Declare the folds an agent reads with `.folds([...])`; the logic reads each one through `ctx.folds`, by name:
 
 ```ts
-const assistant = AgentFactory.run()
+const assistant = Agent.of('assistant')
   .listensTo([UserPrompt])
   .emits([AssistantMessage])
   .dependsOn(Llm)
@@ -345,7 +345,7 @@ A coding assistant, modeled on `examples/m4trix-code`. The model agent reads the
 
 ```ts title="assistant-network.ts"
 import {
-  AgentFactory,
+  Agent,
   AgentNetwork,
   AgentNetworkEvent,
   ContextStrategy,
@@ -501,7 +501,7 @@ const Llm = DependencyLayer.of({
 }>();
 
 /** One model call per invocation: on the prompt, then after each step's tool results. */
-const model = AgentFactory.run()
+const model = Agent.of('model')
   .listensTo([UserPrompt, ToolsDone])
   .emits([ModelStep, AssistantMessage])
   .dependsOn(Llm)
@@ -535,7 +535,7 @@ const model = AgentFactory.run()
 /** Your tool runner, e.g. a switch over `call.name`. */
 declare function runTool(call: ToolCall): Promise<string>;
 
-const tools = AgentFactory.run()
+const tools = Agent.of('tools')
   .listensTo([ModelStep])
   .emits([ToolResult, ToolsDone])
   .logic(async ({ triggerEvent, emit }) => {

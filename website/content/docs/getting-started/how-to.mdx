@@ -185,7 +185,7 @@ export const webSearchTool = Tool.of({
 
 ```ts
 // network/assistant-agent.ts
-export const assistantAgent = AgentFactory.run()
+export const assistantAgent = Agent.of('assistant')
   .listensTo([MessageEvent])
   .emits([MessageStreamChunkEvent, ToolUsedEvent])
   .tools([...mainAssistantTools])
@@ -350,7 +350,7 @@ The main agent handles user messages on `mainChannel` and can emit task events o
 
 ```ts
 // network/sub-agent.ts
-export const backgroundSubAgent = AgentFactory.run()
+export const backgroundSubAgent = Agent.of('background-worker')
   .listensTo([SubAgentTaskRequested])
   .emits([SubAgentTaskCompleted, ToolUsedEvent])
   .tools([...coreAssistantTools])
@@ -672,7 +672,7 @@ registerAgent(analyticsAgent).subscribe(main).publishTo(analytics);
 
 ```ts
 // network/logger-agent.ts
-export const loggerAgent = AgentFactory.run()
+export const loggerAgent = Agent.of('logger')
   .logic(async ({ triggerEvent }) => {
     console.log('[event]', triggerEvent.name, triggerEvent.payload);
   })

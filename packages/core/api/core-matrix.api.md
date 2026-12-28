@@ -23,11 +23,11 @@ export class Agent<TParams, TTriggerEvent = never, TEmitEvent = never, TDeps ext
     getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>;
     getEmits(): ReadonlyArray<EventDef$1>;
     getFolds(): ReadonlyArray<AnyContextFold>;
-    // (undocumented)
     getId(): string;
     // (undocumented)
     getListensTo(): readonly string[];
     getListensToEvents(): ReadonlyArray<EventDef$1>;
+    getName(): string | undefined;
     getReplyEvents(): readonly string[];
     // (undocumented)
     getTools(): ReadonlyArray<TTools>;
@@ -47,6 +47,7 @@ export class Agent<TParams, TTriggerEvent = never, TEmitEvent = never, TDeps ext
         fail?: (error: unknown) => void;
         reportUsage?: UsageReporter;
     }): Promise<void>;
+    static of(name: string): AgentFactory<unknown, never, never, never, never, never>;
 }
 
 // @public
@@ -85,11 +86,11 @@ export type AgentErrorPayload = {
 export type AgentErrorPolicy = 'fail' | 'continue';
 
 // @public (undocumented)
-export class AgentFactory<TParams = unknown, TListensTo extends EventDef$3 = never, TEmits extends EventDef$3 = never, TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
+export class AgentFactory<TParams = unknown, TListensTo extends EventDef$2 = never, TEmits extends EventDef$2 = never, TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
     concurrency(limit: number): AgentFactory<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
     // (undocumented)
     dependsOn<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): AgentFactory<TParams, TListensTo, TEmits, TDeps | D, TTools, TFolds>;
-    emits<E extends EventDef$3>(events: Array<E>, options?: EmitsOptions): AgentFactory<TParams, TListensTo, TEmits | E, TDeps, TTools, TFolds>;
+    emits<E extends EventDef$2>(events: Array<E>, options?: EmitsOptions): AgentFactory<TParams, TListensTo, TEmits | E, TDeps, TTools, TFolds>;
     folds<const Folds extends ReadonlyArray<AnyContextFold>>(folds: Folds & UniqueFolds<Folds, TFolds['name']>): AgentFactory<TParams, TListensTo, TEmits, TDeps, TTools, TFolds | Folds[number]>;
     // (undocumented)
     getDependencyLayers(): ReadonlyArray<TDeps>;
@@ -101,13 +102,17 @@ export class AgentFactory<TParams = unknown, TListensTo extends EventDef$3 = nev
     // (undocumented)
     getTools(): ReadonlyArray<TTools>;
     // (undocumented)
-    listensTo<E extends EventDef$3>(events: Array<E>): AgentFactory<TParams, TListensTo | E, TEmits, TDeps, TTools, TFolds>;
+    listensTo<E extends EventDef$2>(events: Array<E>): AgentFactory<TParams, TListensTo | E, TEmits, TDeps, TTools, TFolds>;
     // (undocumented)
     logic(fn: LogicFn$1<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>): AgentFactory<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
+    // @internal
+    static named(name: string): AgentFactory<unknown, never, never, never, never, never>;
     // (undocumented)
     params<TSchema extends BaseSchemaDefinition>(params: TSchema): AgentFactory<TSchema['Type'], TListensTo, TEmits, TDeps, TTools, TFolds>;
-    produce(params: TParams): Agent<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>;
-    // (undocumented)
+    produce(params: TParams, options?: {
+        name?: string;
+    }): Agent<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>;
+    // @deprecated
     static run(): AgentFactory<unknown, never, never, never, never, never>;
     // (undocumented)
     tools<T extends AnyToolDefinition>(...tools: [T, ...T[]] | [ReadonlyArray<T>]): AgentFactory<TParams, TListensTo, TEmits, TDeps | ToolDeps<T>, TTools | T, TFolds>;
@@ -212,7 +217,7 @@ export type AgentNetworkSetupContext = {
     proxy: typeof Proxy_2;
     registerAgent: (agent: AnyAgent) => AgentBinding;
     registerAggregator: (aggregator: AnyAgent) => AgentBinding;
-    endsOn: <E extends EventDef$2>(event: E, when?: (envelope: EventEnvelope<E>) => boolean) => void;
+    endsOn: <E extends EventDef$4>(event: E, when?: (envelope: EventEnvelope<E>) => boolean) => void;
 };
 
 // @public (undocumented)
@@ -266,6 +271,7 @@ export type AgentRunControls = {
 
 // @public
 export type AgentRuntimeOptions = {
+    name?: string;
     concurrency?: number;
     transientEvents?: readonly string[];
     emits?: ReadonlyArray<EventDef$1>;
@@ -319,12 +325,11 @@ export type AnthropicTool = {
 export interface AnyAgent {
     getConcurrency?(): number;
     getDependencyLayers?(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Schema.Any>>;
-    getEmits?(): ReadonlyArray<EventDef$2>;
+    getEmits?(): ReadonlyArray<EventDef$4>;
     getFolds?(): ReadonlyArray<AnyContextFold>;
-    // (undocumented)
     getId(): string;
     getListensTo?(): readonly string[];
-    getListensToEvents?(): ReadonlyArray<EventDef$2>;
+    getListensToEvents?(): ReadonlyArray<EventDef$4>;
     getReplyEvents?(): readonly string[];
     getTransientEvents?(): readonly string[];
     // (undocumented)
@@ -354,7 +359,7 @@ export interface AnySegmentedFold<Data = unknown, Tag extends string = string, S
 export type AnySegmentedState = SegmentedState<unknown, unknown>;
 
 // @public (undocumented)
-export type AnyToolDefinition = ToolDefinition<S.Schema.Type<S.Schema.Any>, S.Schema.Type<S.Schema.Any>, DependencyLayerDef<string, unknown, S.Schema.Any>, EventDef$4>;
+export type AnyToolDefinition = ToolDefinition<S.Schema.Type<S.Schema.Any>, S.Schema.Type<S.Schema.Any>, DependencyLayerDef<string, unknown, S.Schema.Any>, EventDef$3>;
 
 // @public
 export function approxTokenCount(value: unknown): number;
@@ -643,7 +648,7 @@ export type EmitAndAwaitFn<TEvent = never> = (event: TEvent, match: (reply: Enve
 }) => Promise<Envelope>;
 
 // @public
-export type EmitPayload<E extends EventDef$3> = E extends AgentNetworkEventDef<infer N, infer PS> ? {
+export type EmitPayload<E extends EventDef$2> = E extends AgentNetworkEventDef<infer N, infer PS> ? {
     name: N;
     payload: S.Schema.Type<PS>;
 } : never;
@@ -693,10 +698,11 @@ export class EventAggregator<TListensTo extends EventDef_2 = never, TEmits exten
     // (undocumented)
     emitWhen(fn: EmitWhenFn<EventEnvelope_2<TListensTo>, TFolds>): EventAggregator<TListensTo, TEmits, TFolds>;
     folds<const Folds extends ReadonlyArray<AnyContextFold>>(folds: Folds & UniqueFolds<Folds, TFolds['name']>): EventAggregator<TListensTo, TEmits, TFolds | Folds[number]>;
-    // (undocumented)
     static listensTo<E extends EventDef_2>(events: Array<E>): EventAggregator<E, never, never>;
+    listensTo<E extends EventDef_2>(events: Array<E>): EventAggregator<TListensTo | E, TEmits, TFolds>;
     // (undocumented)
     mapToEmit(fn: MapToEmitFn<EventEnvelope_2<TListensTo>, EmitPayload_2<TEmits>, TFolds>): EventAggregatorInstance<EventEnvelope_2<TListensTo>, EmitPayload_2<TEmits>, TFolds>;
+    static of(name: string): EventAggregator<never, never, never>;
 }
 
 // @public (undocumented)
@@ -704,11 +710,11 @@ export class EventAggregatorInstance<TTriggerEvent, TEmitEvent, TFolds extends A
     constructor(input: EventAggregatorInstanceCtor<TTriggerEvent, TEmitEvent, TFolds>);
     getEmits(): ReadonlyArray<EventDef_2>;
     getFolds(): ReadonlyArray<AnyContextFold>;
-    // (undocumented)
     getId(): string;
     // (undocumented)
     getListensTo(): readonly string[];
     getListensToEvents(): ReadonlyArray<EventDef_2>;
+    getName(): string | undefined;
     getTransientEvents(): readonly string[];
     // (undocumented)
     invoke(options?: {
@@ -720,7 +726,7 @@ export class EventAggregatorInstance<TTriggerEvent, TEmitEvent, TFolds extends A
 }
 
 // @public
-export type EventEnvelope<E extends EventDef$3> = E extends AgentNetworkEventDef<infer N, infer PS> ? {
+export type EventEnvelope<E extends EventDef$2> = E extends AgentNetworkEventDef<infer N, infer PS> ? {
     name: N;
     meta: EventMeta;
     payload: S.Schema.Type<PS>;
@@ -1765,12 +1771,12 @@ export function toAiSdkTools<TSchema>(tools: ReadonlyArray<AiSdkBindableTool>, h
 export function toAnthropicTools(tools: ReadonlyArray<HasJsonSchema>): Array<AnthropicTool>;
 
 // @public (undocumented)
-export class Tool<TInput = unknown, TOutput = unknown, TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never, TEmits extends EventDef$4 = never> {
+export class Tool<TInput = unknown, TOutput = unknown, TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never, TEmits extends EventDef$3 = never> {
     // (undocumented)
     define(fn: ToolExecuteFn<TInput, TOutput, LayersFromDeps<TDeps>, TEmits>): ToolDefinition<TInput, TOutput, TDeps, TEmits>;
     // (undocumented)
     dependsOn<D extends DependencyLayerDef<string, unknown, S.Schema.Any>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): Tool<TInput, TOutput, TDeps | D, TEmits>;
-    emits<E extends EventDef$4>(events: Array<E>, options?: EmitsOptions): Tool<TInput, TOutput, TDeps, TEmits | E>;
+    emits<E extends EventDef$3>(events: Array<E>, options?: EmitsOptions): Tool<TInput, TOutput, TDeps, TEmits | E>;
     // (undocumented)
     input<ISchema extends S.Schema.Any>(schema: ISchema): Tool<S.Schema.Type<ISchema>, TOutput, TDeps, TEmits>;
     // (undocumented)
@@ -1788,7 +1794,7 @@ export class Tool<TInput = unknown, TOutput = unknown, TDeps extends DependencyL
 export const TOOL_NAME_PATTERN: RegExp;
 
 // @public (undocumented)
-export type ToolBindOptions<TLayers, TEmits extends EventDef$4 = never> = {
+export type ToolBindOptions<TLayers, TEmits extends EventDef$3 = never> = {
     readonly layers: TLayers;
     readonly emit?: ToolEmitFn<EmitPayload<TEmits>>;
     readonly emitAndAwait?: ToolEmitAndAwaitFn<EmitPayload<TEmits>>;
@@ -1802,7 +1808,7 @@ export type ToolBindOptions<TLayers, TEmits extends EventDef$4 = never> = {
 };
 
 // @public (undocumented)
-export type ToolDefinition<TInput = unknown, TOutput = unknown, TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never, TEmits extends EventDef$4 = never> = {
+export type ToolDefinition<TInput = unknown, TOutput = unknown, TDeps extends DependencyLayerDef<string, unknown, S.Schema.Any> = never, TEmits extends EventDef$3 = never> = {
     readonly schema: ToolSchema<TInput, TOutput>;
     readonly dependencyLayers: ReadonlyArray<TDeps>;
     readonly emitEvents: ReadonlyArray<TEmits>;
@@ -1821,7 +1827,7 @@ export class ToolDefinitionError extends Error {
 }
 
 // @public (undocumented)
-export type ToolDeps<T> = T extends ToolDefinition<S.Schema.Type<S.Schema.Any>, S.Schema.Type<S.Schema.Any>, infer D, EventDef$4> ? D : never;
+export type ToolDeps<T> = T extends ToolDefinition<S.Schema.Type<S.Schema.Any>, S.Schema.Type<S.Schema.Any>, infer D, EventDef$3> ? D : never;
 
 // @public (undocumented)
 export type ToolEmitAndAwaitFn<TEvent = never> = (event: TEvent, match: (reply: Envelope) => boolean, options?: {
@@ -1838,7 +1844,7 @@ export type ToolExecuteOptions = {
 };
 
 // @public (undocumented)
-export type ToolExecutionContext<TInput, TLayers, TEmits extends EventDef$4 = never> = {
+export type ToolExecutionContext<TInput, TLayers, TEmits extends EventDef$3 = never> = {
     readonly input: TInput;
     readonly layers: TLayers;
     readonly emit: ToolEmitFn<EmitPayload<TEmits>>;

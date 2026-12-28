@@ -16,7 +16,7 @@ pnpm add @m4trix/core
 
 ```ts
 import {
-  AgentFactory,
+  Agent,
   AgentNetwork,
   AgentNetworkEvent,
   registerSSEStream,
@@ -27,7 +27,7 @@ import {
 const requestEvent = AgentNetworkEvent.of('chat-request', S.Struct({ message: S.String }));
 const responseEvent = AgentNetworkEvent.of('chat-response', S.Struct({ text: S.String, done: S.Boolean }));
 
-const agent = AgentFactory.run()
+const agent = Agent.of('chat')
   .listensTo([requestEvent])
   .emits([responseEvent])
   .logic(async ({ triggerEvent, emit }) => {

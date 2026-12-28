@@ -1,10 +1,5 @@
 import { AIMessage } from '@langchain/core/messages';
-import {
-  AgentFactory,
-  AgentNetwork,
-  AgentNetworkEvent,
-  registerSSEStream,
-} from '@m4trix/core/matrix';
+import { Agent, AgentNetwork, AgentNetworkEvent, registerSSEStream } from '@m4trix/core/matrix';
 import { Effect, Schema as S } from 'effect';
 import { describe, expect, it } from 'vitest';
 import {
@@ -322,7 +317,7 @@ describe('toM4trixTracer in an agent network', () => {
         const client = createChannel('client').proxy(proxy.sse());
         endsOn(response);
         registerAgent(
-          AgentFactory.run()
+          Agent.of('answerer')
             .listensTo([request])
             .emits([response])
             .logic(async ({ triggerEvent, emit, tracing }) => {
@@ -398,7 +393,7 @@ describe('toM4trixTracer in an agent network', () => {
     });
     const record = await structure.getTrace(trace?.traceId ?? '');
     const agent = record?.runs.find((run) => run.type === 'agent');
-    expect(agent).toMatchObject({ parentRunId: trace?.rootRunId, name: expect.any(String) });
+    expect(agent).toMatchObject({ parentRunId: trace?.rootRunId, name: 'answerer' });
     expect(record?.runs.find((run) => run.type === 'llm')).toMatchObject({
       parentRunId: agent?.runId,
     });
@@ -418,7 +413,7 @@ describe('toM4trixTracer in an agent network', () => {
       ({ mainChannel, createChannel, proxy, registerAgent }) => {
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('worker')
             .listensTo([request])
             .emits([progress])
             .logic(async ({ emit, signal }) => {

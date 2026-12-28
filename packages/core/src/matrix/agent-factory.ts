@@ -88,6 +88,7 @@ type ConstructorParams<
   TTools extends AnyToolDefinition,
   TFolds extends AnyContextFold,
 > = {
+  name?: string;
   logic?: LogicFn<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>;
   paramsSchema?: BaseSchemaDefinition;
   listensTo?: ReadonlyArray<TListensTo>;
@@ -108,6 +109,7 @@ export class AgentFactory<
   TTools extends AnyToolDefinition = never,
   TFolds extends AnyContextFold = never,
 > {
+  private _name: string | undefined;
   private _listensTo: ReadonlyArray<TListensTo>;
   private _emits: ReadonlyArray<TEmits>;
   private _replyEvents: ReadonlyArray<string>;
@@ -121,6 +123,7 @@ export class AgentFactory<
   private _folds: ReadonlyArray<AnyContextFold>;
 
   private constructor({
+    name,
     logic,
     paramsSchema,
     listensTo = [],
@@ -131,6 +134,7 @@ export class AgentFactory<
     concurrency,
     folds = [],
   }: ConstructorParams<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>) {
+    this._name = name;
     this._logic = logic;
     this._paramsSchema = paramsSchema;
     this._listensTo = listensTo;
@@ -151,6 +155,7 @@ export class AgentFactory<
     TFolds
   > {
     return {
+      name: this._name,
       logic: this._logic,
       paramsSchema: this._paramsSchema,
       listensTo: this._listensTo,
@@ -192,6 +197,16 @@ export class AgentFactory<
     return this._folds as ReadonlyArray<TFolds>;
   }
 
+  /** @internal The builder behind `Agent.of(name)`. */
+  static named(name: string): AgentFactory<unknown, never, never, never, never, never> {
+    return new AgentFactory<unknown, never, never, never, never, never>({ name });
+  }
+
+  /**
+   * Starts building an agent without a name, whose id is then random: a different one in every
+   * process and for every instance.
+   * @deprecated Use `Agent.of(name)`, so errors, metrics and traces name the agent.
+   */
   static run(): AgentFactory<unknown, never, never, never, never, never> {
     return new AgentFactory<unknown, never, never, never, never, never>({});
   }
@@ -360,10 +375,12 @@ export class AgentFactory<
 
   /**
    * Creates an agent with `params`. With a `params()` schema they are validated (and decoded, so
-   * schema transformations apply) first; invalid params throw `AgentParamsError`.
+   * schema transformations apply) first; invalid params throw `AgentParamsError`. `name` names
+   * this one instance, over the name of `Agent.of(name)`: two instances in one network need two.
    */
   produce(
     params: TParams,
+    options?: { name?: string },
   ): Agent<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds> {
     const logic = this._logic;
     if (!logic) {
@@ -382,6 +399,7 @@ export class AgentFactory<
       TTools,
       TFolds
     >(logic, decodedParams, listensTo, this._dependencyLayers, this._tools, {
+      name: options?.name ?? this._name,
       concurrency: this._concurrency,
       transientEvents: [...new Set(transientEvents)],
       emits: this._emits,

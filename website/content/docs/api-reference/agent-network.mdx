@@ -64,6 +64,8 @@ registerAgent(routerAgent)
   .publishTo(analytics);
 ```
 
+Register an agent once, with all its channels: agent [names](agent-factory.md#entry-point) are unique in a network, and registering the same agent, or two agents of one name, throws at setup.
+
 ### `endsOn(event, when?)`
 
 Declares a **terminal event**: when it is published in a run (and `when` accepts it, if given), the run completes with `m4trix:run.completed`, its in-flight agents are aborted and its stream closes. `when` receives the typed envelope. Call `endsOn` once per terminal event.
@@ -136,7 +138,7 @@ Two ways to silence a warning you expect:
 - **Reply events.** Declare events that only answer an `emitAndAwait` with `{ reply: true }`, on agents and tools alike. The waiting agent receives them without listening, so they are not reported as unconsumed (they must still be accepted by a channel the agent publishes to):
 
   ```ts
-  AgentFactory.run()
+  Agent.of('approver')
     .listensTo([TaskRequested])
     .emits([Progress]) // listened to or streamed: checked as usual
     .emits([TaskCompleted], { reply: true }); // only answers the requester's emitAndAwait

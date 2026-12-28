@@ -1,4 +1,5 @@
 import type { Schema as S } from 'effect';
+import { assertAgentName } from '../agent-name.js';
 import type { AnyContextFold } from '../context/context-fold.js';
 import {
   addFolds,
@@ -42,6 +43,7 @@ type MapToEmitFn<TTriggerEvent, TEmitEvent, TFolds extends AnyContextFold = neve
 }) => void | Promise<void>;
 
 type ConstructorParams<TListensTo extends EventDef, TEmits extends EventDef> = {
+  name?: string;
   listensTo?: ReadonlyArray<TListensTo>;
   emits?: ReadonlyArray<TEmits>;
   // Declared for fewer folds than later `.folds()` calls add: its ctx then has extra accessors.
@@ -54,17 +56,20 @@ export class EventAggregator<
   TEmits extends EventDef = never,
   TFolds extends AnyContextFold = never,
 > {
+  private _name: string | undefined;
   private _listensTo: ReadonlyArray<TListensTo>;
   private _emits: ReadonlyArray<TEmits>;
   private _emitWhen: EmitWhenFn<EventEnvelope<TListensTo>, never> | undefined;
   private _folds: ReadonlyArray<AnyContextFold>;
 
   private constructor({
+    name,
     listensTo = [],
     emits = [],
     emitWhen,
     folds = [],
   }: ConstructorParams<TListensTo, TEmits>) {
+    this._name = name;
     this._listensTo = listensTo;
     this._emits = emits;
     this._emitWhen = emitWhen;
@@ -73,6 +78,7 @@ export class EventAggregator<
 
   private state(): ConstructorParams<TListensTo, TEmits> {
     return {
+      name: this._name,
       listensTo: this._listensTo,
       emits: this._emits,
       emitWhen: this._emitWhen,
@@ -80,8 +86,26 @@ export class EventAggregator<
     };
   }
 
+  /**
+   * Starts an aggregator named `name`, its id wherever one is reported (see `Agent.of`, whose rules
+   * for names apply): `EventAggregator.of('summarizer').listensTo([...])`.
+   */
+  static of(name: string): EventAggregator<never, never, never> {
+    assertAgentName(name, 'EventAggregator.of');
+    return new EventAggregator<never, never, never>({ name });
+  }
+
+  /** Starts an aggregator without a name, whose id is then random. Prefer `EventAggregator.of`. */
   static listensTo<E extends EventDef>(events: Array<E>): EventAggregator<E, never, never> {
     return new EventAggregator<E, never, never>({ listensTo: [...events] });
+  }
+
+  /** Adds events the aggregator listens to. Accumulates over calls. */
+  listensTo<E extends EventDef>(events: Array<E>): EventAggregator<TListensTo | E, TEmits, TFolds> {
+    return new EventAggregator<TListensTo | E, TEmits, TFolds>({
+      ...(this.state() as unknown as ConstructorParams<TListensTo | E, TEmits>),
+      listensTo: [...this._listensTo, ...events],
+    });
   }
 
   emits<E extends EventDef>(events: Array<E>): EventAggregator<TListensTo, TEmits | E, TFolds> {
@@ -120,6 +144,7 @@ export class EventAggregator<
       .filter((eventDef) => eventDef.transient)
       .map((eventDef) => eventDef.name);
     return new EventAggregatorInstance<EventEnvelope<TListensTo>, EmitPayload<TEmits>, TFolds>({
+      name: this._name,
       listensTo: this._listensTo.map((eventDef) => eventDef.name),
       listensToEvents: this._listensTo,
       emits: this._emits,
@@ -132,6 +157,8 @@ export class EventAggregator<
 }
 
 type EventAggregatorInstanceCtor<TTriggerEvent, TEmitEvent, TFolds extends AnyContextFold> = {
+  /** The aggregator's name, which is then its id. Default: unnamed, a random id. */
+  name?: string;
   listensTo: ReadonlyArray<string>;
   /** Definitions of the events the aggregator listens to. */
   listensToEvents?: ReadonlyArray<EventDef>;
@@ -151,6 +178,7 @@ export class EventAggregatorInstance<
   TFolds extends AnyContextFold = never,
 > {
   #id: string;
+  #name: string | undefined;
   #listensTo: ReadonlyArray<string>;
   #listensToEvents: ReadonlyArray<EventDef>;
   #emits: ReadonlyArray<EventDef>;
@@ -160,6 +188,7 @@ export class EventAggregatorInstance<
   #folds: ReadonlyArray<AnyContextFold>;
 
   constructor({
+    name,
     listensTo,
     listensToEvents = [],
     emits = [],
@@ -168,7 +197,9 @@ export class EventAggregatorInstance<
     mapToEmit,
     folds = [],
   }: EventAggregatorInstanceCtor<TTriggerEvent, TEmitEvent, TFolds>) {
-    this.#id = `event-aggregator-${crypto.randomUUID()}`;
+    if (name !== undefined) assertAgentName(name, 'EventAggregatorInstance');
+    this.#name = name;
+    this.#id = name ?? `event-aggregator-${crypto.randomUUID()}`;
     this.#listensTo = listensTo;
     this.#listensToEvents = listensToEvents;
     this.#emits = emits;
@@ -183,8 +214,14 @@ export class EventAggregatorInstance<
     return this.#folds;
   }
 
+  /** What identifies the aggregator in its network, errors, metrics and traces. */
   getId(): string {
     return this.#id;
+  }
+
+  /** The name given with `EventAggregator.of(name)`; `undefined` without one. */
+  getName(): string | undefined {
+    return this.#name;
   }
 
   getListensTo(): readonly string[] {

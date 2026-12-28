@@ -1,4 +1,4 @@
-import { AgentFactory, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core/matrix';
+import { Agent, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core/matrix';
 
 // #region events
 export const UserMessage = AgentNetworkEvent.of('user-message', S.Struct({ text: S.String }));
@@ -8,7 +8,7 @@ export const Answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }
 // #endregion events
 
 // #region agents
-export const coordinator = AgentFactory.run()
+export const coordinator = Agent.of('coordinator')
   .listensTo([UserMessage])
   .emits([Task, Answer])
   .logic(async ({ triggerEvent, emitAndAwait, emit }) => {
@@ -24,7 +24,7 @@ export const coordinator = AgentFactory.run()
   })
   .produce({});
 
-export const worker = AgentFactory.run()
+export const worker = Agent.of('worker')
   .listensTo([Task])
   // A reply: nothing listens to it, the waiting coordinator receives it.
   .emits([TaskResult], { reply: true })

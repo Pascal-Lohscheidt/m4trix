@@ -1,4 +1,4 @@
-import { AgentFactory, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core/matrix';
+import { Agent, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core/matrix';
 
 // #region events
 export const UserMessage = AgentNetworkEvent.of('user-message', S.Struct({ text: S.String }));
@@ -7,7 +7,7 @@ export const Answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }
 // #endregion events
 
 // #region agents
-export const router = AgentFactory.run()
+export const router = Agent.of('router')
   .listensTo([UserMessage])
   .emits([Task])
   .logic(async ({ triggerEvent, emit }) => {
@@ -15,7 +15,7 @@ export const router = AgentFactory.run()
   })
   .produce({});
 
-export const worker = AgentFactory.run()
+export const worker = Agent.of('worker')
   .listensTo([Task])
   .emits([Answer])
   .logic(async ({ triggerEvent, emit }) => {
@@ -24,7 +24,7 @@ export const worker = AgentFactory.run()
   .produce({});
 
 // No listensTo: it receives every event on the channels it subscribes to.
-export const auditLog = AgentFactory.run()
+export const auditLog = Agent.of('audit-log')
   .logic(async ({ triggerEvent }) => {
     console.log('[audit]', triggerEvent);
   })

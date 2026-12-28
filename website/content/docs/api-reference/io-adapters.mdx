@@ -212,7 +212,7 @@ A stream that owns a run only yields (and only buffers) that run's events, so co
 // app/api/chat/route.ts
 import OpenAI from 'openai';
 import {
-  AgentFactory,
+  Agent,
   AgentNetwork,
   AgentNetworkEvent,
   NextEndpoint,
@@ -223,7 +223,7 @@ import {
 const chatRequest = AgentNetworkEvent.of('chat-request', S.Struct({ message: S.String }));
 const chatResponse = AgentNetworkEvent.of('chat-response', S.Struct({ text: S.String, done: S.Boolean }));
 
-const chatAgent = AgentFactory.run()
+const chatAgent = Agent.of('chat')
   .listensTo([chatRequest])
   .emits([chatResponse])
   .logic(async ({ triggerEvent, emit, signal }) => {

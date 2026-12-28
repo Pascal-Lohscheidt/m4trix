@@ -1,5 +1,5 @@
 import {
-  AgentFactory,
+  Agent,
   AgentNetwork,
   AgentNetworkEvent,
   EventAggregator,
@@ -15,7 +15,7 @@ export const Report = AgentNetworkEvent.of('report', S.Struct({ text: S.String }
 // #endregion events
 
 // #region agents
-export const researcher = AgentFactory.run()
+export const researcher = Agent.of('researcher')
   .listensTo([UserMessage])
   .emits([Finding])
   .logic(async ({ triggerEvent, emit }) => {
@@ -23,7 +23,7 @@ export const researcher = AgentFactory.run()
   })
   .produce({});
 
-export const critic = AgentFactory.run()
+export const critic = Agent.of('critic')
   .listensTo([UserMessage])
   .emits([Critique])
   .logic(async ({ emit }) => {

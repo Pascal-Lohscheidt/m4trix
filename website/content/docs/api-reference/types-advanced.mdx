@@ -18,7 +18,7 @@ const req = AgentNetworkEvent.of('req', S.Struct({ query: S.String }));
 In `.logic()`, `triggerEvent` is a union of all `listensTo` event envelopes:
 
 ```ts
-AgentFactory.run()
+Agent.of('summarizer')
   .listensTo([eventA, eventB])
   .emits([outEvent])
   .logic(async ({ triggerEvent, emit }) => {

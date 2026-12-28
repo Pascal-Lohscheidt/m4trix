@@ -39,7 +39,7 @@ const Answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }))`,
   {
     id: 'triage',
     file: 'triage.ts',
-    code: `export const triage = AgentFactory.run()
+    code: `export const triage = Agent.of('triage')
   .listensTo([UserMessage])
   .emits([Plan, Investigate])
   .logic(async ({ triggerEvent, emit }) => {
@@ -57,7 +57,7 @@ const Answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }))`,
     id: 'investigators',
     file: 'investigators.ts',
     code: `const investigator = (area: typeof Area.Type, tool: typeof searchLogs) =>
-  AgentFactory.run()
+  Agent.of('investigator')
     .params(S.Struct({ area: Area }))
     .listensTo([Investigate])
     .emits([Finding, ToolCall])
@@ -69,7 +69,7 @@ const Answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }))`,
       const { summary } = (await search.execute(triggerEvent.payload)) as { summary: string }
       emit(Finding.make({ area: params.area, summary }))
     })
-    .produce({ area })
+    .produce({ area }, { name: area })
 
 export const logs = investigator('logs', searchLogs)
 export const metrics = investigator('metrics', queryMetrics)
@@ -106,7 +106,7 @@ export const findings = EventAggregator.listensTo([Finding])
     return { approved: ApprovalResolved.is(reply) && reply.payload.approved }
   })
 
-export const remediator = AgentFactory.run()
+export const remediator = Agent.of('remediator')
   .listensTo([FindingsReady])
   .emits([ApprovalRequested, Chunk, Answer])
   .tools(rollbackDeploy)

@@ -3,7 +3,7 @@ import { describe, expect, expectTypeOf, test, vitest } from 'vitest';
 import { ContextFold, ContextFoldDefinitionError } from '../context/context-fold.js';
 import type { FoldReadAccessors, FoldReader } from '../context/fold-reader.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
-import { EventAggregator } from './event-aggregator.js';
+import { EventAggregator, EventAggregatorInstance } from './event-aggregator.js';
 import { createEventHistory, type EventHistory } from './history.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
@@ -118,6 +118,73 @@ describe('EventAggregator', () => {
 
         emit(SummaryEvent.make({ summary: triggerEvent.payload.text }));
       });
+  });
+
+  describe('names', () => {
+    const Asked = AgentNetworkEvent.of('asked', S.Struct({ text: S.String }));
+    const Noted = AgentNetworkEvent.of('noted', S.Struct({ n: S.Number }));
+    const Summary = AgentNetworkEvent.of('summary', S.Struct({ text: S.String }));
+
+    test('EventAggregator.of(name) starts a named aggregator, whose id is its name', async () => {
+      const emit = vitest.fn();
+      const aggregator = EventAggregator.of('summarizer')
+        .listensTo([Asked])
+        .listensTo([Noted])
+        .emits([Summary])
+        .emitWhen(({ triggerEvent }) => {
+          expectTypeOf(triggerEvent.name).toEqualTypeOf<'asked' | 'noted'>();
+          return triggerEvent.name === 'asked';
+        })
+        .mapToEmit(({ triggerEvent, emit }) => {
+          emit(Summary.make({ text: triggerEvent.name }));
+        });
+      const meta = { runId: 'r', contextId: 'c' };
+
+      await aggregator.invoke({ triggerEvent: Asked.makeBound(meta, { text: 'x' }), emit });
+      await aggregator.invoke({ triggerEvent: Noted.makeBound(meta, { n: 1 }), emit });
+
+      expect(aggregator.getId()).toBe('summarizer');
+      expect(aggregator.getName()).toBe('summarizer');
+      expect(aggregator.getListensTo()).toEqual(['asked', 'noted']);
+      expect(emit.mock.calls).toEqual([[{ name: 'summary', payload: { text: 'asked' } }]]);
+    });
+
+    test('EventAggregator.listensTo(...) still builds unnamed ones, each with its own id', () => {
+      const builder = EventAggregator.listensTo([Asked]);
+      const [a, b] = [builder.mapToEmit(() => {}), builder.mapToEmit(() => {})];
+
+      expect(a.getId()).toMatch(/^event-aggregator-[0-9a-f-]{36}$/);
+      expect(b.getId()).not.toBe(a.getId());
+      expect(a.getName()).toBeUndefined();
+      expectTypeOf(a.getName()).toEqualTypeOf<string | undefined>();
+    });
+
+    test('refuses an invalid name, naming it and the rule', () => {
+      expect(() => EventAggregator.of('two words')).toThrow(
+        'EventAggregator.of: name must match ^[a-zA-Z0-9_-]{1,64}$ (letters, digits, underscores and dashes), got "two words"',
+      );
+      expect(
+        () =>
+          new EventAggregatorInstance({
+            name: 'a.b',
+            listensTo: [],
+            emitWhen: () => true,
+            mapToEmit: () => {},
+          }),
+      ).toThrow('EventAggregatorInstance: name must match');
+    });
+
+    test('an invalid emit names the aggregator', async () => {
+      const aggregator = EventAggregator.of('summarizer')
+        .listensTo([Asked])
+        .mapToEmit(({ emit }) => emit({ name: 'nope', payload: {} } as never));
+
+      await expect(
+        aggregator.invoke({
+          triggerEvent: Asked.makeBound({ runId: 'r', contextId: 'c' }, { text: 'x' }),
+        }),
+      ).rejects.toMatchObject({ agentId: 'summarizer' });
+    });
   });
 
   describe('folds', () => {

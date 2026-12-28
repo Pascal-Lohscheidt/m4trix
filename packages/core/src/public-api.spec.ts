@@ -34,6 +34,7 @@ import * as testing from './testing/index.js';
 
 /** Runtime exports of the root entry point that users rely on. */
 const expectedValues = [
+  'Agent',
   'AgentFactory',
   'AgentNetwork',
   'AgentNetworkEvent',

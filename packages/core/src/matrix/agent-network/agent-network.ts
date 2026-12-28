@@ -50,6 +50,7 @@ type EventDef = AgentNetworkEventDef<string, S.Schema.Any>;
 
 /** Structural interface for any Agent – avoids variance issues with private fields. */
 export interface AnyAgent {
+  /** Identifies the agent: unique in a network, and what errors, metrics and traces report. */
   getId(): string;
   // biome-ignore lint/suspicious/noExplicitAny: needed for builder pattern
   invoke(options?: any): Promise<void>;
@@ -164,7 +165,12 @@ export type AgentNetworkSetupContext = {
   mainChannel: ConfiguredChannel;
   createChannel: (name: string) => ConfiguredChannel;
   proxy: typeof ChannelProxy;
+  /**
+   * Adds an agent; chain `.subscribe(channel)` and `.publishTo(channel)` on what it returns. Throws
+   * for an id (name) the network already has, and for the same agent registered twice.
+   */
   registerAgent: (agent: AnyAgent) => AgentBinding;
+  /** Like `registerAgent`, for an `EventAggregator`. */
   registerAggregator: (aggregator: AnyAgent) => AgentBinding;
   /**
    * Declares a terminal event: when it is published in a run (and `when` accepts it, if given),
@@ -324,8 +330,20 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Sc
   }
 
   private registerAgentInternal(agent: AnyAgent): AgentBinding {
+    const id = agent.getId();
+    const registered = this.agentRegistrations.get(id);
+    if (registered) {
+      throw new Error(
+        registered.agent === agent
+          ? `AgentNetwork.setup: agent "${id}" is registered twice. Register it once, with all ` +
+              'its channels: registerAgent(agent).subscribe(a).subscribe(b)'
+          : `AgentNetwork.setup: two agents are named "${id}", but names are unique in a ` +
+              `network. Rename one: .produce(params, { name: '${id}-2' }), or ` +
+              'EventAggregator.of(name) for an aggregator',
+      );
+    }
     assertDependencyMatch({
-      agentId: agent.getId(),
+      agentId: id,
       agentLayers: agent.getDependencyLayers?.() ?? [],
       networkLayers: this._dependencyLayers,
     });
@@ -335,7 +353,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Sc
       subscribedTo: [],
       publishesTo: [],
     };
-    this.agentRegistrations.set(agent.getId(), registration);
+    this.agentRegistrations.set(id, registration);
 
     const binding: AgentBinding = {
       subscribe(channel: ConfiguredChannel) {

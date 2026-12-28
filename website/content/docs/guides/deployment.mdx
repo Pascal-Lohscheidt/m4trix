@@ -71,7 +71,7 @@ const ApprovalRequested = AgentNetworkEvent.of('approval-requested', S.Struct({ 
 const ApprovalGiven = AgentNetworkEvent.of('approval-given', S.Struct({ requestId: S.String, approved: S.Boolean }));
 
 // Run 1: ask, then end the run. The request is stored in the context's history.
-const planner = AgentFactory.run()
+const planner = Agent.of('planner')
   .listensTo([UserMessage])
   .emits([ApprovalRequested])
   .logic(async ({ emit, complete }) => {
@@ -81,7 +81,7 @@ const planner = AgentFactory.run()
   .produce({});
 
 // Run 2, minutes or days later, started by the human's answer: find the request in history.
-const executor = AgentFactory.run()
+const executor = Agent.of('executor')
   .listensTo([ApprovalGiven])
   .emits([Done])
   .logic(async ({ triggerEvent, history, emit }) => {

@@ -2,15 +2,21 @@
 title: "AgentFactory"
 ---
 
-The `AgentFactory` is a fluent builder for creating type-safe agents. It provides full TypeScript inference from trigger events through to emitted events.
+The `AgentFactory` is a fluent builder for creating type-safe agents, started with `Agent.of(name)`. It provides full TypeScript inference from trigger events through to emitted events.
 
 ## Entry Point
 
 ```ts
-AgentFactory.run()
+Agent.of('researcher')
 ```
 
-Creates a fresh builder with no configuration.
+Creates a fresh builder for an agent with that name. The name is the agent's id everywhere it is reported: in errors, [wiring messages](agent-network.md#wiring-check), metrics (`agentId`), tracer hooks and trace spans, and the `m4trix:run.failed` / `m4trix:agent.error` payloads. So it is the same in every process and after every restart, and clients may see it.
+
+- A name has 1 to 64 letters, digits, `_` or `-`; anything else throws.
+- Names are unique in a network: registering two agents of one name throws at setup. To register two agents made from one builder, name them when you [produce](#produceparams-options) them.
+- `agent.getName()` returns the name, `agent.getId()` the id.
+
+`AgentFactory.run()` is the older way to start a builder and is deprecated. It still works, but its agents have no name, and an id that is random per process (`agent-<uuid>`). [`EventAggregator`](../getting-started/how-to.md#how-to-aggregate-stream-events)s take a name the same way: `EventAggregator.of('findings').listensTo([...])`.
 
 ## Builder Methods
 
@@ -56,7 +62,7 @@ The declaration is enforced at runtime, not just in types, because emitted paylo
 Declares the context folds (`ContextFold`, `SegmentedFold`) that the logic reads through `ctx.folds`. Each one is keyed by its own name: `.folds([Conversation])` gives `folds.conversation()`. Calls accumulate. Views are not declared here: a view (`ContextView.of`) is a function you call with the state a read returns and a budget. For defining folds, views and `ContextStrategy`, and for compaction, see [Context (Folds and Views)](../concepts/context.md).
 
 ```ts
-const model = AgentFactory.run()
+const model = Agent.of('model')
   .listensTo([userPrompt])
   .emits([assistantMessage])
   .folds([Conversation])
@@ -109,7 +115,7 @@ The core handler. Receives:
 Caps how many invocations of the agent run at once across all runs of a network, e.g. to stay within an LLM provider's rate limit. `limit` is a positive integer or `Infinity`; the default is unbounded.
 
 ```ts
-const writer = AgentFactory.run()
+const writer = Agent.of('writer')
   .listensTo([draftRequested])
   .emits([draftReady])
   .concurrency(20)
@@ -118,12 +124,19 @@ const writer = AgentFactory.run()
 
 Within one run an agent always handles its events one at a time, in the order they were published, even when it subscribes to several channels (an event published to two of them arrives once). Different runs never wait on each other, apart from this cap. Invocations waiting for the cap count as pending work for the run, so they don't trip its `idleTimeout`.
 
-### `.produce(params)`
+### `.produce(params, options?)`
 
 Finalizes the builder and returns an `Agent` instance. The `params` argument must match the schema from `.params()`; it is validated and decoded, and invalid params throw `AgentParamsError`.
 
 ```ts
 const agent = builder.produce({ model: 'gpt-4o' });
+```
+
+`options.name` names this one instance instead of the name given to `Agent.of()`, for several agents of one builder in a network:
+
+```ts
+const fast = writer.produce({ model: 'gpt-4o-mini' }, { name: 'writer-fast' });
+const careful = writer.produce({ model: 'gpt-4o' }, { name: 'writer-careful' });
 ```
 
 Outside a network, `agent.invoke({ signal })` passes your signal through, `complete()` does nothing and `fail(error)` makes `invoke()` reject with `error`. Emits are validated there too: your `emit` callback receives decoded events, and an invalid emit makes `invoke()` reject with `EmitValidationError`.

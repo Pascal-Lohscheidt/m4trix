@@ -2,17 +2,17 @@
 title: "Agents (Logic + Lifecycle)"
 ---
 
-Agents are units of work. You build them with the `AgentFactory` builder, declaring which events they listen to, which events they emit, and the async logic that runs when triggered.
+Agents are units of work. You build them with `Agent.of(name)`, declaring which events they listen to, which events they emit, and the async logic that runs when triggered.
 
 ## Basic Usage
 
 ```ts title="echo-agent.ts"
-import { AgentFactory, AgentNetworkEvent, S } from '@m4trix/core/matrix';
+import { Agent, AgentNetworkEvent, S } from '@m4trix/core/matrix';
 
 const inputEvent = AgentNetworkEvent.of('user-input', S.Struct({ text: S.String }));
 const outputEvent = AgentNetworkEvent.of('agent-output', S.Struct({ reply: S.String }));
 
-const echoAgent = AgentFactory.run()
+const echoAgent = Agent.of('echo')
   .listensTo([inputEvent])
   .emits([outputEvent])
   .logic(async ({ triggerEvent, emit }) => {
@@ -26,7 +26,7 @@ const echoAgent = AgentFactory.run()
 
 ## Lifecycle
 
-1. **Definition** — `AgentFactory.run()` starts the builder; `.listensTo()`, `.emits()`, `.logic()` configure the agent.
+1. **Definition** — `Agent.of(name)` starts the builder. The name identifies the agent in errors, metrics and traces, and is unique in a network; `.listensTo()`, `.emits()`, `.logic()` configure the agent.
 2. **Production** — `.produce(params)` finalizes and returns an `Agent` instance.
 3. **Registration** — The agent is registered in a network via `registerAgent(agent).subscribe(...).publishTo(...)`.
 4. **Execution** — When a matching event arrives on a subscribed channel, the logic runs. The agent can emit events to its publish channels.
@@ -45,7 +45,7 @@ The builder provides end-to-end type inference:
 If you omit `.listensTo()`, the agent receives **every event** on its subscribed channels, except the runtime's own `m4trix:*` events. Useful for logging and monitoring.
 
 ```ts
-const loggerAgent = AgentFactory.run()
+const loggerAgent = Agent.of('logger')
   .logic(async ({ triggerEvent }) => {
     console.log('Event received:', triggerEvent);
   })

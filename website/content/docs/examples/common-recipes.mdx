@@ -7,7 +7,7 @@ Copyable snippets for frequent patterns.
 ## Echo Agent
 
 ```ts
-const agent = AgentFactory.run()
+const agent = Agent.of('echo')
   .listensTo([requestEvent])
   .emits([responseEvent])
   .logic(async ({ triggerEvent, emit }) => {
@@ -85,7 +85,7 @@ const api = network.expose(
 ## Catch-All Logger
 
 ```ts
-const loggerAgent = AgentFactory.run()
+const loggerAgent = Agent.of('logger')
   .logic(async ({ triggerEvent }) => {
     console.log('[event]', triggerEvent.name, triggerEvent.payload);
   })

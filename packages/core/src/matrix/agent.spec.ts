@@ -1,7 +1,9 @@
 import { Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vitest } from 'vitest';
+import { Agent } from './agent.js';
 import { AgentFactory } from './agent-factory.js';
 import { AgentNetworkEvent } from './agent-network/agent-network-event.js';
+import { ContextFold } from './context/context-fold.js';
 import { DependencyLayer } from './dependency-layer.js';
 import { Tool } from './tool.js';
 
@@ -284,5 +286,118 @@ describe('Agent', () => {
 
       await expect(agent.invoke()).rejects.toBe(error);
     });
+  });
+});
+
+describe('agent names', () => {
+  const Asked = AgentNetworkEvent.of('asked', S.Struct({ question: S.String }));
+  const Answered = AgentNetworkEvent.of('answered', S.Struct({ answer: S.String }));
+  const UUID = /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/;
+
+  test('Agent.of(name) builds an agent whose id is its name', () => {
+    const agent = Agent.of('answerer')
+      .listensTo([Asked])
+      .emits([Answered])
+      .concurrency(2)
+      .logic(async () => {})
+      .produce({});
+
+    expect(agent.getId()).toBe('answerer');
+    expect(agent.getName()).toBe('answerer');
+    expect(agent.getListensTo()).toEqual(['asked']);
+    expect(agent.getConcurrency()).toBe(2);
+  });
+
+  test('AgentFactory.run() still builds unnamed agents, each with its own id', () => {
+    const factory = AgentFactory.run().logic(async () => {});
+    const [a, b] = [factory.produce({}), factory.produce({})];
+
+    expect(a.getId()).toMatch(new RegExp(`^agent-${UUID.source}$`));
+    expect(b.getId()).not.toBe(a.getId());
+    expect(a.getName()).toBeUndefined();
+  });
+
+  test('every builder step keeps the name', () => {
+    const layer = DependencyLayer.of({ name: 'Db', config: S.Struct({}) });
+    const tool = Tool.of({ name: 'noop', description: 'Does nothing' })
+      .input(S.Struct({}))
+      .output(S.Struct({}))
+      .define(() => ({}));
+    const agent = Agent.of('kept')
+      .params(S.Struct({ n: S.Number }))
+      .listensTo([Asked])
+      .emits([Answered])
+      .dependsOn(layer)
+      .tools(tool)
+      .folds([
+        ContextFold.of('count')
+          .initial(() => 0)
+          .on(Asked, (n) => n + 1),
+      ])
+      .concurrency(1)
+      .logic(async () => {})
+      .produce({ n: 1 });
+
+    expect(agent.getName()).toBe('kept');
+  });
+
+  test('produce(params, { name }) names (or renames) one instance', () => {
+    const named = Agent.of('worker').logic(async () => {});
+    const unnamed = AgentFactory.run().logic(async () => {});
+
+    expect(named.produce({}, { name: 'worker-2' }).getId()).toBe('worker-2');
+    expect(named.produce({}, {}).getId()).toBe('worker');
+    expect(named.produce({}).getId()).toBe('worker');
+    expect(unnamed.produce({}, { name: 'late' }).getName()).toBe('late');
+  });
+
+  test.each([
+    '',
+    'two words',
+    'a.b',
+    'ümlaut',
+    'x'.repeat(65),
+  ])('refuses the name %j, naming it and the rule', (name) => {
+    const message = `name must match ^[a-zA-Z0-9_-]{1,64}$ (letters, digits, underscores and dashes), got ${JSON.stringify(name)}`;
+    expect(() => Agent.of(name)).toThrow(`Agent.of: ${message}`);
+    expect(() =>
+      AgentFactory.run()
+        .logic(async () => {})
+        .produce({}, { name }),
+    ).toThrow(`Agent: ${message}`);
+  });
+
+  test('a missing name (untyped callers) is refused too', () => {
+    // @ts-expect-error - the name is required
+    expect(() => Agent.of()).toThrow('Agent.of: name must match');
+    expect(Agent.of('A_b-9'.padEnd(64, 'x'))).toBeInstanceOf(AgentFactory);
+  });
+
+  test('an invalid emit names the agent', async () => {
+    const agent = Agent.of('answerer')
+      .logic(async ({ emit }) => {
+        emit({ name: 'nope', payload: {} } as never);
+      })
+      .produce({});
+
+    await expect(agent.invoke()).rejects.toMatchObject({
+      agentId: 'answerer',
+      message: expect.stringContaining('"answerer"'),
+    });
+  });
+
+  test('types: Agent.of returns the builder AgentFactory.run() returns', () => {
+    expectTypeOf(Agent.of).parameters.toEqualTypeOf<[name: string]>();
+    expectTypeOf(Agent.of('a')).toEqualTypeOf(AgentFactory.run());
+    const factory = Agent.of('a').params(S.Struct({ n: S.Number }));
+    expectTypeOf(factory.produce).parameters.toEqualTypeOf<
+      [params: { readonly n: number }, options?: { name?: string }]
+    >();
+    expectTypeOf(
+      factory
+        .logic(async () => {})
+        .produce({ n: 1 })
+        .getName(),
+    ).toEqualTypeOf<string | undefined>();
   });
 });

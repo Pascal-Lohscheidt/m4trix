@@ -9,7 +9,7 @@ title: "Package Structure"
 ```typescript
 // Matrix — Event-driven agent orchestration (primary)
 import {
-  AgentFactory,
+  Agent,
   AgentNetwork,
   AgentNetworkEvent,
   NextEndpoint,
@@ -31,7 +31,7 @@ import { AiCursor } from '@m4trix/ui';
 
 The **Matrix** entry point is the core. It provides:
 
-- **AgentFactory** — Fluent builder for type-safe agents
+- **Agent** — `Agent.of(name)` starts the fluent builder (`AgentFactory`) for type-safe agents
 - **AgentNetwork** — Orchestrator for wiring agents to channels
 - **AgentNetworkEvent** — Schema-validated event definitions
 - **Channels & Proxies** — Event routing, SSE and custom proxies

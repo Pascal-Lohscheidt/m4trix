@@ -30,7 +30,7 @@ A Next.js route that streams an answer token by token, then ends the run:
 ```ts
 // app/api/chat/route.ts
 import {
-  AgentFactory,
+  Agent,
   AgentNetwork,
   AgentNetworkEvent,
   DependencyLayer,
@@ -51,7 +51,7 @@ const Llm = DependencyLayer.of({
 }).define<{ stream: (prompt: string, signal: AbortSignal) => AsyncIterable<string> }>();
 
 // 3. An agent: what it listens to, what it may emit (anything else throws), and its logic.
-const assistant = AgentFactory.run()
+const assistant = Agent.of('assistant')
   .listensTo([Question])
   .emits([Token, Answer])
   .dependsOn(Llm)
@@ -102,7 +102,7 @@ The response is an SSE stream of `token` events, the `answer`, and `m4trix:run.c
 - [Getting started](https://m4trix.dev/docs/getting-started/install) — install, hello world, how-to recipes
 - [Concepts](https://m4trix.dev/docs/concepts/events) — events, channels, agents, networks, [context (folds and views)](https://m4trix.dev/docs/concepts/context), streaming
 - [Guides](https://m4trix.dev/docs/guides/nextjs) — Next.js, Express, auth and multi-tenancy, error handling and observability, testing, deployment
-- [API reference](https://m4trix.dev/docs/api-reference/agent-network) — `AgentFactory`, `AgentNetwork`, events, channels, IO adapters
+- [API reference](https://m4trix.dev/docs/api-reference/agent-network) — `Agent`, `AgentNetwork`, events, channels, IO adapters
 - [Changelog](./CHANGELOG.md) — breaking changes with migration notes
 
 Entry points: `@m4trix/core` (everything), `@m4trix/core/matrix` (the same exports, for existing imports) and `@m4trix/core/testing` (`runStoreContract` and `runTransportContract` to check your own store or transport).

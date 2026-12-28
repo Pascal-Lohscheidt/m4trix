@@ -9,7 +9,7 @@ Handle errors inside your agent logic and emit error events:
 ```ts
 const errorEvent = AgentNetworkEvent.of('agent-error', S.Struct({ message: S.String }));
 
-const agent = AgentFactory.run()
+const agent = Agent.of('worker')
   .listensTo([requestEvent])
   .emits([responseEvent, errorEvent])
   .logic(async ({ triggerEvent, emit }) => {
@@ -80,7 +80,7 @@ Decoded values are what flows on: a valid start event, emit or params value that
 ```ts
 const answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String, confidence: S.NumberFromString }));
 
-const agent = AgentFactory.run()
+const agent = Agent.of('answerer')
   .listensTo([question])
   .emits([answer])
   .logic(async ({ emit }) => {
@@ -228,7 +228,7 @@ const network = AgentNetwork.setup(setup, {
 | `m4trix.run.events` | histogram | `{event}` | `status`, `durability` (`durable` / `transient`) | Run end, once per durability: events the run published (`m4trix:*` excluded) |
 | `m4trix.run.tokens` | histogram | `{token}` | `status`, `type` (`input` / `output` / `total`) | Run end, when usage was reported |
 | `m4trix.run.cost_usd` | histogram | `USD` | `status` | Run end, when usage was reported |
-| `m4trix.agent.invocation.duration_ms` | histogram | `ms` | `agentId`, `status` (`ok` / `error` / `cancelled`) | Each agent invocation |
+| `m4trix.agent.invocation.duration_ms` | histogram | `ms` | `agentId` (the agent's [name](../api-reference/agent-factory.md#entry-point)), `status` (`ok` / `error` / `cancelled`) | Each agent invocation |
 | `m4trix.mailbox.depth` | histogram | `{event}` | `agentId` | Each event queued for an agent in a run: the queue's length after it |
 | `m4trix.store.append.duration_ms` | histogram | `ms` | `status` (`ok` / `error`) | Each durable event's store write, retries included |
 | `m4trix.store.append.errors` | counter | `{error}` | `final` (no retry follows) | Each failed store write attempt |
@@ -265,7 +265,7 @@ const api = network.expose(
 Register a catch-all agent to log every event:
 
 ```ts
-const loggerAgent = AgentFactory.run()
+const loggerAgent = Agent.of('logger')
   .logic(async ({ triggerEvent }) => {
     console.log('[event]', triggerEvent.name, triggerEvent.meta.runId, triggerEvent.payload);
   })
@@ -302,7 +302,7 @@ const api = network.expose(
   registerSSEStream({ channel: 'client' }),
 );
 
-const agent = AgentFactory.run()
+const agent = Agent.of('chat')
   .listensTo([messageEvent])
   .logic(async ({ tracing }) => {
     const llm = tracing.startRun('llm', 'gpt-4o', { prompt: 'hello' });

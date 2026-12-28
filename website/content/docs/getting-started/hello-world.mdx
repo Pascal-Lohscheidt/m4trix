@@ -7,7 +7,7 @@ Copy and paste this minimal example into a Next.js API route (e.g. `app/api/chat
 
 ```ts
 import {
-  AgentFactory,
+  Agent,
   AgentNetwork,
   AgentNetworkEvent,
   NextEndpoint,
@@ -27,7 +27,7 @@ const responseEvent = AgentNetworkEvent.of(
 );
 
 // 2. Create an agent
-const myAgent = AgentFactory.run()
+const myAgent = Agent.of('answerer')
   .listensTo([requestEvent])
   .emits([responseEvent])
   .logic(async ({ triggerEvent, emit }) => {
