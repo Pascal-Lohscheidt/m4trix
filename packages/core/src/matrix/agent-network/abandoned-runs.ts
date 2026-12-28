@@ -32,7 +32,7 @@ export function abandonedEnd(
 export type FoundBy = {
   /** Its agents are there until `work` is done, unless the app stops. */
   readonly stayFor: (work: Promise<unknown>) => void;
-  /** Called for each run that was taken over, once the ledger has its end. */
+  /** Called for each run that was taken over from another process, once the ledger has its end. */
   readonly onEnded: (run: RunRecord) => void;
 };
 
@@ -91,9 +91,11 @@ export function createAbandonedRuns(options: {
       // There was no run when another one has its event.
       const isRun = takerIdOf(record.data) === undefined;
       const end = isRun ? { event, result: resultOf(event) } : undefined;
+      // What became of a run that it began itself, this process has said already.
+      const isClaimed = record.epoch > 1;
       await ownership.settle(record, async () => {
         await ownership.close(record, end);
-        if (isRun) onEnded(record);
+        if (isRun && isClaimed) onEnded(record);
       });
     }
   };
@@ -106,8 +108,7 @@ export function createAbandonedRuns(options: {
     const owner = ownerOf(record);
     if (owner?.isOver(record)) return owner.settleNow(record);
     const records = owner ? await owner.strays() : await ownership.claim(AT_ONCE);
-    // What became of a run of its own this process has said already.
-    await endAll(records, owner ?? ownership, owner ? undefined : foundBy?.onEnded);
+    await endAll(records, owner ?? ownership, foundBy?.onEnded);
     return records.length > 0;
   };
 

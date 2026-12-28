@@ -328,4 +328,33 @@ describe('what the store has of a message that steered', () => {
     expect(await logOf(shared)).toEqual(['say 1', 'said 1', 'say 2', 'run.failed']);
     expect(await network.getRunPlaces().inspect()).toEqual({ open: 0, inLine: 0 });
   });
+
+  it.each([
+    ['says so much later', 100_000],
+    ['has no answer that arrives', undefined],
+  ])('is of no run of its own when the store %s, however often it is asked', async (_, millis) => {
+    const shared = sharedStore();
+    let calls = 0;
+    const talk = await onItsWay(shared, async (call, goOn) => {
+      // Three times for the run that was to take it, and three times for its own.
+      if (call === 'append') calls = 6;
+      const answer = await goOn();
+      if (call !== 'runs.open' || calls-- <= 0) return answer;
+      if (millis === undefined) throw new Error('the connection broke');
+      await new Promise((resolve) => setTimeout(resolve, millis));
+      return answer;
+    });
+    expect((await soon(talk.run.outcome())).status).toBe('failed');
+    const handle = await soon(talk.steering);
+    // Nobody knows better here.
+    expect(await soon(handle.outcome())).toMatchObject({
+      status: 'failed',
+      payload: { error: { kind: 'store-error' } },
+    });
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(talk.heard).toEqual(['1']);
+    expect(await logOf(shared)).toEqual(['say 1', 'said 1', 'say 2', 'run.failed']);
+    expect(await shared.runs.get(key, 'r2')).toMatchObject({ open: false });
+    expect(await talk.network.getRunPlaces().inspect()).toEqual({ open: 0, inLine: 0 });
+  });
 });

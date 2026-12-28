@@ -12,9 +12,10 @@ import { createRunPlaces, type PlaceRequest } from './run-places.js';
 import type { RunInTree } from './run-records.js';
 import { createRunRegistry } from './run-registry.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
+import { boundStore, StoreTimeoutError } from './stores/bounded-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import { createProcessRunLedger } from './stores/process-run-ledger.js';
-import type { RunLedger } from './stores/run-ledger.js';
+import { RunFencedError, type RunLedger } from './stores/run-ledger.js';
 
 /** What a test says of a run. */
 type RunOptions = Partial<PlaceRequest> & {
@@ -186,6 +187,104 @@ describe('a run that is over while the ledger is asked', () => {
       expect(a.place.hasBegun()).toBe(false);
     }
     expect(stored).toEqual([]);
+    expect(await places.inspect()).toEqual(nothingLeft);
+  });
+});
+
+describe('a run that is over', () => {
+  test('while one in its way is ended, whose process is gone, asks no more', async () => {
+    const asked = gate();
+    const answer = gate();
+    const { ledger, places, run } = createPlaces((ledger) => ({
+      open: async (input) => {
+        const { status, run } = await ledger.open(input);
+        return { status, run: { ...run, abandoned: status === 'busy' } };
+      },
+      claim: async (options) => {
+        asked.open();
+        await answer.opened;
+        return ledger.claim(options);
+      },
+    }));
+    const gone = eventOf('gone');
+    const key = { namespace: 'anonymous', contextId };
+    const { run: opened } = await ledger.open({
+      ...{ key, runId: 'gone', start: gone, slot: 'exclusive', data: {} },
+      ...{ owner: 'other', leaseMs: 1, group: 'network' },
+    });
+    const a = run('a');
+    const taking = a.take();
+    await asked.opened;
+    a.end();
+    await ledger.close(opened, { event: eventOf('gone', 'end') });
+    answer.open();
+    expect(await taking).toBe(false);
+    a.leave();
+    expect(await ledger.get(key, 'a')).toBeUndefined();
+    expect(await places.inspect()).toEqual(nothingLeft);
+  });
+
+  test('is closed when the ledger opens it just after it said that there is no such run', async () => {
+    const [opening, asked, answer] = [gate(), gate(), gate()];
+    const { ledger, places, run } = createPlaces((ledger) => {
+      const open: RunLedger['open'] = async (input) => {
+        await opening.opened;
+        await ledger.open(input);
+        throw new Error('the answer was lost');
+      };
+      const store = { ...createInMemoryNetworkStore(), runs: { ...ledger, open } };
+      let isFirst = true;
+      return {
+        open: boundStore(store, 10).runs?.open,
+        get: async (...of) => {
+          const record = await ledger.get(...of);
+          if (!isFirst) return record;
+          isFirst = false;
+          asked.open();
+          await answer.opened;
+          return record;
+        },
+      };
+    });
+    const a = run('a');
+    await expect(a.take()).rejects.toThrow(StoreTimeoutError);
+    a.end();
+    const leaving = a.place.abandon();
+    await asked.opened;
+    opening.open();
+    // Until it is known that this call has failed as well.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    answer.open();
+    await leaving;
+    a.leave();
+    const key = { namespace: 'anonymous', contextId };
+    expect(await ledger.get(key, 'a')).toMatchObject({ open: false });
+    expect(await places.inspect()).toEqual(nothingLeft);
+  });
+
+  test('and that nobody ends here any more is closed when the ledger opens it all the same', async () => {
+    const asked = gate();
+    const answer = gate();
+    const { places, run } = createPlaces((ledger) => ({
+      open: async (input) => {
+        const opened = await ledger.open(input);
+        if (input.runId === 'a') {
+          asked.open();
+          await answer.opened;
+        }
+        return opened;
+      },
+    }));
+    const [a, b] = [run('a'), run('b')];
+    const taking = [a.take(), b.take()];
+    await asked.opened;
+    a.end();
+    a.place.lose();
+    answer.open();
+    await expect(taking[0]).rejects.toThrow(RunFencedError);
+    a.leave();
+    expect(await taking[1]).toBe(true);
+    await b.close();
     expect(await places.inspect()).toEqual(nothingLeft);
   });
 });

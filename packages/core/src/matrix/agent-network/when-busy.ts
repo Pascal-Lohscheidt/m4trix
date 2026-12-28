@@ -37,8 +37,10 @@ export type BusyPolicy = 'queue' | 'reject' | 'interrupt' | 'steer' | 'parallel'
  *
  * A run starts at once whatever this says when it is given no `contextId`, or when an agent starts
  * it (`ctx.run`, `ctx.start`) in the conversation of its own run. One that an agent starts in another
- * conversation never steers: there `'steer'` is `'queue'`. This is about the runs of one
- * `AgentNetwork` object: another one on the same store knows nothing of them.
+ * conversation never steers: there `'steer'` is `'queue'`.
+ *
+ * Processes that share a store with `runs`, such as `createPostgresStore`, take turns as well. For a
+ * run that goes on in another process, `'interrupt'` and `'steer'` wait as `'queue'` does.
  */
 export type WhenBusy = BusyPolicy | ((event: Envelope) => BusyPolicy);
 

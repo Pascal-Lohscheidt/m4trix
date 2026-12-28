@@ -244,6 +244,36 @@ describe('something the store has to be told of a run that is over', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('is looked at again when there is more to do by the time that this is done', async () => {
+    const { ownership, open } = create();
+    const run = await open('a');
+    const answer = createDoor();
+    const settling = [
+      // It finds nothing to close.
+      ownership.settle(run, () => answer.opened),
+      ownership.settle(run, () => ownership.close(run)),
+    ];
+    answer.open();
+    await Promise.all(settling);
+    expect(await ownership.count()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('is closed also when somebody has found nothing of it', async () => {
+    const { ownership, open } = create();
+    const run = await open('a');
+    let isDown = true;
+    await ownership.settle(run, async () => {
+      if (isDown) throw new Error('no connection');
+      await ownership.close(run);
+    });
+    ownership.forget(run);
+    isDown = false;
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    expect(await ownership.count()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('does not keep others waiting that the store would take', async () => {
     const { ownership, open } = create();
     const [bad, good] = [await open('bad'), await open('good')];

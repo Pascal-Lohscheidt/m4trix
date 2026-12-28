@@ -1,6 +1,6 @@
 import { letGoOfTimer } from '../duration.js';
 import type { NetworkLogger } from '../logger.js';
-import { startIdOf } from './run-data.js';
+import { startIdOf, takerIdOf } from './run-data.js';
 import {
   type CloseRun,
   isFencedError,
@@ -30,7 +30,7 @@ export type Ownership = {
   /** `onLost` is called when another process has the run: this one was silent for too long. */
   readonly open: (run: NewRun, onLost: () => void) => Promise<OpenRunResult>;
   readonly close: (run: OwnedRun, end?: CloseRun) => Promise<void>;
-  /** Knows nothing of the run any more, whatever the ledger has of it. */
+  /** Knows nothing of the run any more, whatever the ledger has of it, unless it is to be settled. */
   readonly forget: (run: RunId) => void;
   /**
    * Has `end` close a run that is over: now, and again and again if that fails, until it works or
@@ -85,9 +85,12 @@ type Entry = {
 /** How often this process looks at what it has with others, in milliseconds. */
 export const beatOf = (leaseMs: number): number => Math.min(2_000, leaseMs / 5);
 
-/** Another run may be started with the same id when the first one never came into the ledger. */
+/**
+ * Another run may be started with the same id when the first one never came into the ledger. And what
+ * says who has taken its event is no run: it is closed by itself.
+ */
 const idOf = ({ key, runId, data }: RunId): string =>
-  JSON.stringify([key.namespace, runId, startIdOf(data)]);
+  JSON.stringify([key.namespace, runId, startIdOf(data), takerIdOf(data)]);
 
 export function createOwnership(options: OwnershipOptions): Ownership {
   const { ledger, group, leaseMs, logger } = options;
@@ -126,7 +129,10 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     clearTimeout(entry.timer);
     for (const tell of entry.onGone) tell();
   };
-  const forget = (run: RunId): void => drop(idOf(run));
+  const forget = (run: RunId): void => {
+    // What is still to do for it is dropped by who does it.
+    if (!entries.get(idOf(run))?.end) drop(idOf(run));
+  };
 
   /* ─── The heartbeat ─── */
 
@@ -214,7 +220,12 @@ export function createOwnership(options: OwnershipOptions): Ownership {
   const endNow = (runId: string, entry: Entry): Promise<boolean> => {
     entry.ending ??= (async () => {
       try {
-        await entry.end?.();
+        let end: Entry['end'];
+        // There may be more to do by the time that this is done.
+        do {
+          end = entry.end;
+          await end?.();
+        } while (entry.end !== end);
       } catch (error) {
         if (!isFencedError(error)) {
           if (!entry.hasFailed) {
@@ -260,10 +271,10 @@ export function createOwnership(options: OwnershipOptions): Ownership {
       try {
         await ledger.close(run, end);
       } catch (error) {
-        if (isFencedError(error)) forget(run);
+        if (isFencedError(error)) drop(idOf(run));
         throw error;
       }
-      forget(run);
+      drop(idOf(run));
     },
 
     forget,

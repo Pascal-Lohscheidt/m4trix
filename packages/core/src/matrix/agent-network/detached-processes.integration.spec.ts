@@ -110,6 +110,26 @@ describe('a detached run whose process is gone', () => {
     expect(other.warned).toHaveBeenCalledTimes(1);
   });
 
+  it('is told of, too, when nobody heard that this process has taken it over', async () => {
+    const shared = sharedStore();
+    await goneBuild(shared);
+    let isLost = false;
+    const store = connectionTo(shared.store, async (call, goOn) => {
+      const answer = await goOn();
+      if (call !== 'runs.claim' || isLost) return answer;
+      isLost = true;
+      throw new Error('the connection broke');
+    });
+    const other = await open(store);
+    const next = await soon(other.app.start(build('b'), { contextId: 'yard' }));
+    await soon(vi.waitFor(async () => expect(await logOf(shared.store)).toHaveLength(7)));
+    expect(await logOf(shared.store)).toEqual([
+      ...ordered,
+      ...['child.ended failed', 'rang failed build', 'run.completed'],
+    ]);
+    await soon(next.cancel());
+  });
+
   it('is told of in the run that goes on where it was begun', async () => {
     const shared = sharedStore();
     await goneBuild(shared);
