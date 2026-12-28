@@ -77,6 +77,8 @@ export function followRun(options: FollowRunOptions, follower: RunFollower): Fol
   const { runId, principalId } = run;
   /** By the id of the conversation. */
   const logs = new Map<string, Log>();
+  /** The ids of its events before `since`. */
+  const before = new Set<string | undefined>();
   /** The runs begun in it that are over: all there is of them was given. */
   const over = new Set<string>();
   /** It was read as a whole. */
@@ -134,8 +136,9 @@ export function followRun(options: FollowRunOptions, follower: RunFollower): Fol
       ),
     );
 
-  const isSeen = ({ meta: { eventId } }: StoredEvent): boolean =>
-    eventId !== undefined && seen.has(eventId);
+  const isAmong = (ids: ReadonlySet<string | undefined>, { meta }: StoredEvent): boolean =>
+    meta.eventId !== undefined && ids.has(meta.eventId);
+  const isSeen = (event: StoredEvent): boolean => isAmong(seen, event);
 
   /**
    * Gives those of `events` that are new, each run begun in one of them after the event that says it
@@ -181,15 +184,20 @@ export function followRun(options: FollowRunOptions, follower: RunFollower): Fol
   const giveAll = async (): Promise<void> => {
     if (!onEvent) return;
     const events = await readRun(run);
-    const start = events.findIndex(({ meta }) => meta.eventId === since);
-    await give(events.slice(Math.max(start, 0)));
+    const isStart = ({ meta }: StoredEvent): boolean => meta.eventId === since;
+    const start = since === undefined ? 0 : Math.max(events.findIndex(isStart), 0);
+    // They may have been added since it was noted from where on to read the conversation.
+    for (const { meta } of events.slice(0, start)) before.add(meta.eventId);
+    await give(events.slice(start));
   };
 
   /** Gives what was added to a conversation since it was read last. */
   const readOn = async (log: Log): Promise<void> => {
     while (log.place && log.isBehind && !isOver) {
       const { events, isAll, to, at } = await log.tail.read(log.place.at);
-      const news = events.filter(({ meta }) => log.runs.has(meta.runId));
+      const news = events.filter(
+        (event) => log.runs.has(event.meta.runId) && !isAmong(before, event),
+      );
       const isEnd = (event: StoredEvent) => event.meta.runId === runId && isRunEndEnvelope(event);
       if (news.some(isEnd)) endedAt = at;
       await give(news);

@@ -152,6 +152,24 @@ describe('following a run of another process', () => {
     following.stop();
   });
 
+  it('gives none from before that event, also when they were stored while it was read', async () => {
+    const { following, seen, add, inner, readRun } = setUp({ since: 'e3' });
+    const child = { runId: 'child', contextId: 'chat' };
+    await add('e1');
+    readRun.mockImplementationOnce(async (...asked) => {
+      await add('of child', 'said', {}, child);
+      await add('e2', childStarted, child);
+      await add('e3');
+      return inner.readRun(...asked);
+    });
+    following.resume();
+    await pass(0);
+    await add('e4');
+    await pass(2 * SECOND);
+    expect(seen).toEqual(['e3', 'e4']);
+    following.stop();
+  });
+
   it('only looks for its end when nobody wants its events', async () => {
     const { following, add, onEnd, finish, readRun } = setUp({ onEvent: undefined });
     following.resume();
@@ -191,14 +209,15 @@ describe('following a run of another process', () => {
 
   it('gives an event without an id, too', async () => {
     const { following, inner, add, seen } = setUp();
+    await add('e1');
     await inner.append(
       { namespace: 'anonymous', contextId: 'chat' },
       { name: 'said', payload: {}, meta: run },
     );
-    await add('e1');
+    await add('e2');
     following.resume();
     await pass(0);
-    expect(seen).toEqual([undefined, 'e1']);
+    expect(seen).toEqual(['e1', undefined, 'e2']);
     following.stop();
   });
 });
