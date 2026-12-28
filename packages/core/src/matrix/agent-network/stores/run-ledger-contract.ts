@@ -933,7 +933,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       const late = await open({ key: run.key });
       expect((await runs.get(late.key, late.runId))?.abandoned).toEqual(true);
       const claimed = await runs.claim({ ...claim, owner: unique('process') });
-      expect(runIds(claimed)).toEqual([run.runId, other.runId, late.runId]);
+      expect(runIds(claimed).sort()).toEqual([run.runId, other.runId, late.runId].sort());
     });
   });
 

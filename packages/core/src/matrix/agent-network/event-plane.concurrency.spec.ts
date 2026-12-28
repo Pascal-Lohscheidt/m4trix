@@ -204,7 +204,7 @@ describe('event plane concurrency', () => {
       const { plane } = yield* network.startScoped({ capacity: 2 });
       // Job 1 is taken and held; job 2 and one tick fill the mailbox.
       yield* plane.publish(main, job.makeBound(meta('run-a'), { n: 1 }));
-      yield* Effect.promise(() => sleep(10));
+      yield* Effect.promise(() => until(() => seen.length === 1));
       yield* plane.publish(main, job.makeBound(meta('run-a'), { n: 2 }));
       yield* plane.publish(main, tick.makeBound(meta('run-a'), { n: 1 }));
       // Transient events never block: each replaces the oldest buffered tick.
@@ -233,12 +233,12 @@ describe('event plane concurrency', () => {
           orElse: () => Effect.fail('run B blocked'),
         }),
       );
-      yield* Effect.promise(() => sleep(20));
+      yield* Effect.promise(() => until(() => seen.length === 2));
       const seenWhileHeld = [...seen];
 
       holdA.open();
       yield* Fiber.join(blockedA);
-      yield* Effect.promise(() => sleep(20));
+      yield* Effect.promise(() => until(() => seen.length === 5));
       return { aBlocked, seenWhileHeld };
     });
 
@@ -282,7 +282,7 @@ describe('event plane concurrency', () => {
     const program = Effect.gen(function* () {
       const { plane } = yield* network.startScoped({ capacity: 1 });
       yield* plane.publish(main, job.makeBound(meta('run-a'), { n: 1 }));
-      yield* Effect.promise(() => sleep(10));
+      yield* Effect.promise(() => until(() => seen.length === 1));
       yield* plane.publish(main, job.makeBound(meta('run-a'), { n: 2 }));
       const blocked = yield* Effect.forkChild(
         plane.publish(main, job.makeBound(meta('run-a'), { n: 3 })),
@@ -490,7 +490,7 @@ describe('event plane concurrency', () => {
       yield* Effect.promise(() =>
         Effect.runPromise(plane.publish(main, job.makeBound(meta('run-1'), { n: 1 }))),
       );
-      yield* Effect.promise(() => sleep(20));
+      yield* Effect.promise(() => until(() => spans.includes('agent.invoke')));
     });
 
     await Effect.runPromise(program.pipe(Effect.scoped));
@@ -541,6 +541,7 @@ describe('event plane concurrency', () => {
   });
 
   test('ended runs release their per-run state on a shared plane', async () => {
+    const released = { activeRuns: 0, mailboxes: 0, outboxes: 0, pendingEvents: 0 };
     let goOn = (): void => {};
     const allBegun = new Promise<void>((resolve) => {
       goOn = resolve;
@@ -573,14 +574,16 @@ describe('event plane concurrency', () => {
         (runId) => plane.awaitRunEnd(runId),
         { concurrency: 'unbounded' },
       );
-      yield* Effect.promise(() => sleep(10));
+      yield* Effect.promise(() =>
+        vi.waitFor(() => expect(inspectEventPlane(plane)).toMatchObject(released), 5_000),
+      );
       return { during, after: inspectEventPlane(plane), outcome: plane.getRunOutcome('run-3') };
     });
 
     const { during, after, outcome } = await Effect.runPromise(program.pipe(Effect.scoped));
 
     expect(during.activeRuns).toBe(10);
-    expect(after).toMatchObject({ activeRuns: 0, mailboxes: 0, outboxes: 0, pendingEvents: 0 });
+    expect(after).toMatchObject(released);
     expect(after.rememberedRuns).toBe(10);
     // Recently ended runs are still known, so late events for them are dropped.
     expect(outcome?.status).toBe('completed');
