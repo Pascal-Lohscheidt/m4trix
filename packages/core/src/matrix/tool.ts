@@ -51,7 +51,6 @@ import {
 } from './tool-sources/json-schema-tool.js';
 import type { RunSpan, RunTraceScope } from './tracing/network-tracer.js';
 import type { UsageReport, UsageReporter } from './usage.js';
-import { toValidationIssues, type ValidationIssue } from './validation-issue.js';
 import {
   type EmitValidationError,
   guardAsk,
@@ -63,6 +62,7 @@ import {
   type RawRun,
   type RawStart,
 } from './validation.js';
+import { toValidationIssues, type ValidationIssue } from './validation-issue.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
@@ -131,6 +131,8 @@ export type ToolRunControls = {
   readonly contextId?: string;
   /** Names of the events the agent declares: tools added with `with()` may emit no others. */
   readonly emits?: ReadonlyArray<string>;
+  /** Whether the network has an agent that a tool brings; without it, every one is taken. */
+  readonly hasAgent?: (agent: AnyAgent) => boolean;
   /** Begin runs in the invocation's. */
   readonly run?: RunHandler<{ name: string; payload: unknown }>;
   readonly start?: StartHandler<{ name: string; payload: unknown }>;
@@ -294,8 +296,10 @@ export type ToolDefinition<
   /** Names of the `emitEvents` declared with `{ reply: true }` (see `EmitsOptions.reply`). */
   readonly replyEvents?: ReadonlyArray<string>;
   /**
-   * Agents that the tool runs with its `emits`. A network that gets an agent with this tool registers
-   * them too, so nobody has to do it by hand. See `subAgentTool`.
+   * Agents that the tool gives work to: what it begins a run with (`run`, `start`) goes to those of
+   * them that listen to it, and to nobody else. A network that gets an agent with this tool adds them,
+   * so nobody has to register them. They are on no channel, and publish where the agent does that the
+   * tool works for, as far as its channels take the event. See `subAgentTool`.
    */
   readonly agents?: ReadonlyArray<AnyAgent>;
   /** Provider-neutral JSON Schema of the tool (name, description, input parameters). */
@@ -581,7 +585,7 @@ export class AgentToolCollection<
     more: ReadonlyArray<AnyToolDefinition | ToolSource>,
     options: { readonly messages?: ReadonlyArray<ModelMessage> } = {},
   ): Promise<AgentToolCollection<TTools | AnyToolDefinition, TAgentDeps, TAgentEmit>> {
-    const { principal, emits } = this.#runControls;
+    const { principal, emits, hasAgent } = this.#runControls;
     const layers = this.#layers as Readonly<Record<string, unknown>>;
     const ctx: ToolSourceContext = {
       messages: options.messages ?? [],
@@ -609,8 +613,7 @@ export class AgentToolCollection<
           `Tool "${name}" needs the layer "${layer.name}": declare it on the agent with .dependsOn()`,
         );
       }
-      const event = emits && emitEvents.find((emitted) => !emits.includes(emitted.name));
-      const agent = event && agents.find((one) => one.getListensTo?.().includes(event.name));
+      const agent = hasAgent && agents.find((one) => !hasAgent(one));
       if (agent) {
         throw refuse(
           `Tool "${name}" brings the agent "${agent.getId()}", which this network does not know. ` +
@@ -618,6 +621,7 @@ export class AgentToolCollection<
             'toolSearch, codeTool or LoopAgent',
         );
       }
+      const event = emits && emitEvents.find((emitted) => !emits.includes(emitted.name));
       if (event) {
         throw refuse(`Tool "${name}" emits "${event.name}": declare it on the agent with .emits()`);
       }
@@ -1006,6 +1010,7 @@ export class Tool<
           emits: emitEvents,
           source: { toolName: state.name, agentId: options.agentId },
           onInvalidEmit: options.onInvalidEmit,
+          agents: this.agents,
         };
         const emit = guardEmit(
           options.emit ??

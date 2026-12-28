@@ -30,7 +30,12 @@ import type { AgentNetworkEventDef, EventMeta } from './agent-network-event.js';
 import { permitsOf } from './agent-permits.js';
 import { failAsk, takeAnswer } from './asks.js';
 import type { AttachedAgent } from './attached-agent.js';
-import { type ChannelName, type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
+import {
+  type ChannelName,
+  type ConfiguredChannel,
+  channelAcceptsEvent,
+  taskChannelOf,
+} from './channel.js';
 import { endChildren } from './child-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { createEventPayloads, payloadForSpan } from './event-payloads.js';
@@ -1060,11 +1065,22 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       },
       publishFromRun: (targetChannels, envelope, onStored) =>
         publishToChannelsWith(targetChannels, envelope, { waitForRoom: false, onStored }),
-      tellRun: (envelope, { toAgents }) =>
-        publishToChannelsWith(allChannels, envelope, { waitForRoom: false, toAgents }).pipe(
-          Effect.asVoid,
-        ),
+      tellRun: (envelope, { toAgents }) => {
+        // Agents that came with a tool are on no other channel.
+        const tasks = toAgents ? runs.record(envelope.meta.runId).asChild?.tasks : undefined;
+        return publishToChannelsWith([...allChannels, ...(tasks ?? [])], envelope, {
+          waitForRoom: false,
+          toAgents,
+        }).pipe(Effect.asVoid);
+      },
       isListenedTo: (name) => [...agents].some((agent) => agent.listensTo.includes(name)),
+      hasAgent: (wanted) => [...agents].some(({ agent }) => agent === wanted),
+      tasksOf: (wanted, event) =>
+        [...agents]
+          .filter(({ agent, listensTo }) => {
+            return wanted.includes(agent) && (listensTo.length === 0 || listensTo.includes(event));
+          })
+          .map(({ tasks }) => tasks),
       failOnLimit,
       reportUsage: (run, meta, report, { agentId, source, tracer, scope }) => {
         const usage = sanitizeUsageReport(report, logger);
@@ -1211,12 +1227,15 @@ export const startAgents = (
     });
 
     for (const reg of network.getAgentRegistrations().values()) {
+      const agentId = reg.agent.getId();
+      const tasks = taskChannelOf(agentId);
       const attached: AttachedAgent = {
         agent: reg.agent,
-        agentId: reg.agent.getId(),
+        agentId,
         listensTo: reg.agent.getListensTo?.() ?? [],
-        subscribedTo: new Set(reg.subscribedTo.map((channel) => channel.name)),
-        publishesTo: reg.publishesTo,
+        subscribedTo: new Set([...reg.subscribedTo, tasks].map((channel) => channel.name)),
+        tasks,
+        publishesTo: reg.isBrought ? undefined : reg.publishesTo,
         permits: permitsOf(reg),
         parallel: reg.agent.getParallel?.() ?? 1,
         tracer,

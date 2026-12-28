@@ -3049,6 +3049,7 @@ export type ToolRunControls = {
     readonly runId?: string;
     readonly contextId?: string;
     readonly emits?: ReadonlyArray<string>;
+    readonly hasAgent?: (agent: AnyAgent) => boolean;
     readonly run?: RunHandler<{
         name: string;
         payload: unknown;

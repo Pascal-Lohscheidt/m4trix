@@ -9,7 +9,7 @@ import type { EventMeta } from './agent-network-event.js';
 import { askInRun } from './asks.js';
 import type { AttachedAgent } from './attached-agent.js';
 import { type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
-import { childRunsOf, triggerOf } from './child-runs.js';
+import { channelsOf, childRunsOf, triggerOf } from './child-runs.js';
 import type { Envelope } from './envelope.js';
 import { payloadForSpan } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
@@ -47,7 +47,8 @@ export function handleEntry(
   entry: MailboxEntry,
   turn?: Turn,
 ): Effect.Effect<void> {
-  const { agent, agentId, publishesTo, tracer: networkTracer, layers } = attached;
+  const { agent, agentId, tracer: networkTracer, layers } = attached;
+  const publishesTo = channelsOf(attached, run);
   const { envelope, channel } = entry;
   const meta = envelope.meta;
   const runEnded = (): boolean => run.outcome !== undefined;
@@ -121,12 +122,13 @@ export function handleEntry(
     );
   };
   /**
-   * The agent's publish channels that accept `name`. Throws `EmitValidationError` (reason
-   * `channel`) when it has some and none does.
+   * The channels the agent publishes to that accept `name`. Throws `EmitValidationError` (reason
+   * `channel`) when it has some and none does. For one that came with a tool nobody has chosen them:
+   * what they do not take is only stored.
    */
   const targetsFor = (name: string): readonly ConfiguredChannel[] => {
     const targets = publishesTo.filter((channel) => channelAcceptsEvent(channel, name));
-    if (targets.length === 0 && publishesTo.length > 0) {
+    if (targets.length === 0 && attached.publishesTo?.length) {
       throw new EmitValidationError({
         eventName: name,
         agentId,
@@ -258,6 +260,7 @@ export function handleEntry(
         layers,
         history,
         foldReader,
+        hasAgent: internals.hasAgent,
         principal,
         tracing: scope,
         signal,

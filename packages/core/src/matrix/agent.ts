@@ -166,6 +166,11 @@ export type AgentInvokeOptions<
    * folds `history` from scratch.
    */
   foldReader?: FoldReader;
+  /**
+   * Whether an agent that a tool of `tools.with(…)` brings is there; a network passes one. Without
+   * it, every such tool is taken.
+   */
+  hasAgent?: (agent: AnyAgent) => boolean;
   principal?: Principal;
   tracing?: RunTraceScope;
   /** Aborts the invocation. Standalone calls without one get a signal that never aborts. */
@@ -369,6 +374,7 @@ export class Agent<
           runId,
           contextId,
           emits: this.#declaredEmits,
+          hasAgent: options?.hasAgent,
           run: rawRun,
           start: rawStart,
         }),

@@ -125,7 +125,7 @@ By default the page shows the call and, at the end, its result. With `children: 
 
 That is in the `messages` of the tool call: `ChatMessage`s like those of the chat, so you can show them with the same component. **They are only there live.** After a reload the call has its result and no `messages`. A sub-agent that is called by [code](tool-sources.md#code-that-calls-tools) is never shown, because the page has no part for that call.
 
-Whoever may follow the chat then sees everything its sub-agents write, and the results of their tools.
+A sub-agent publishes to the channels of the agent that calls it, as far as these [take it](../api-reference/channel-api.md#events). So whoever may follow the chat then sees everything its sub-agents write, and the results of their tools.
 
 ## Long chats
 

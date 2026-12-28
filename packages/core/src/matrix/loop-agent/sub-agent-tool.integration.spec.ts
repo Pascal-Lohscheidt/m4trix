@@ -2,8 +2,10 @@ import { Schema as S } from 'effect';
 import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
 import type { ModelScript, ScriptedTurn } from '../../testing/scripted-model.js';
 import { Agent } from '../agent.js';
-import { AgentNetwork } from '../agent-network/agent-network.js';
+import { AgentNetwork, type RegistrableAgent } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
+import type { ConfiguredChannel } from '../agent-network/channel.js';
+import type { Envelope } from '../agent-network/envelope.js';
 import { type ChildStartedPayload, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
@@ -15,10 +17,12 @@ import {
   ApprovalDecided,
   ApprovalRequested,
   AssistantMessage,
+  TextDelta,
   ToolFinished,
   UserMessage,
 } from '../chat/events.js';
 import { DependencyLayer } from '../dependency-layer.js';
+import { registerSSEStream } from '../io/proxy-consumer.js';
 import type { ModelRequest } from '../model/chat-model.js';
 import { Tool } from '../tool.js';
 import { type CodeSandboxOptions, codeTool } from '../tool-sources/code-tool.js';
@@ -589,6 +593,64 @@ describe('on the page', () => {
 
     expect(chat.calls().t1?.state).toBe('interrupted');
     expect(JSON.stringify(chat.messages())).not.toMatch(/"running"|"streaming"/);
+  });
+});
+
+describe('to a client', () => {
+  /** What a client gets of a turn that `agents` do. */
+  const streamed = async (
+    agents: ReadonlyArray<{ agent: RegistrableAgent; isPublic: boolean }>,
+    only: Parameters<ConfiguredChannel['events']>[0] = [],
+  ) => {
+    const network = AgentNetwork.setup(
+      ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
+        const client = createChannel('client').events(only).proxy(proxy.sse());
+        for (const { agent, isPublic } of agents) {
+          const binding = registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+          if (isPublic) binding.publishTo(client);
+        }
+        endsOn(AssistantMessage);
+      },
+      quiet,
+    );
+    const api = network.expose(registerSSEStream({ triggerEvents: [UserMessage], children: true }));
+    const request = new Request('http://test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Go' }),
+    });
+    const events: Array<Pick<Envelope, 'name' | 'payload'>> = [];
+    await api.createStream({ request }, async (stream) => {
+      for await (const { name, payload } of stream) events.push({ name, payload });
+    });
+    return events;
+  };
+
+  test('an agent that has one says no more than before', async () => {
+    const research = subAgentTool('research', { description, model: strictModel([]) });
+    const namesWith = async (...tools: LoopAgentTools) => {
+      const agent = supportWith([looksUp('whales'), 'Mammals.'], tools);
+      const events = await streamed([{ agent, isPublic: true }], [TextDelta, AssistantMessage]);
+      return [...new Set(events.map(({ name }) => name))];
+    };
+
+    const alone = await namesWith(look);
+    expect(alone).toEqual([TextDelta.name, AssistantMessage.name, RunLifecycleEvent.completed]);
+    expect(await namesWith(look, research)).toEqual(alone);
+  });
+
+  test('it says nothing when it works for an agent that says nothing there', async () => {
+    const research = subAgentTool('research', { description, model: strictModel(['A secret.']) });
+    const handsOutWork = strictModel(handsOut(['research', 'Dig']));
+    const thinks = strictModel([{ text: '', waitFor: new Promise(() => {}) }]);
+    const events = await streamed([
+      { agent: LoopAgent.of('front', { model: thinks, tools: [research] }), isPublic: true },
+      { agent: LoopAgent.of('clerk', { model: handsOutWork, tools: [research] }), isPublic: false },
+    ]);
+
+    // That it began and ended is for everybody.
+    expect(events.map(({ name }) => name)).toContain(RunLifecycleEvent.childEnded);
+    expect(JSON.stringify(events)).not.toContain('A secret.');
   });
 });
 

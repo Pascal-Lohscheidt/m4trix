@@ -48,6 +48,11 @@ type StartRequest = {
   readonly caller: string;
   readonly event: Pick<UnboundEvent, 'name' | 'payload'>;
   readonly options: StartRunOptions | undefined;
+  /**
+   * The channels its event goes to. Without any that is the main one, on which an agent has to listen
+   * to it.
+   */
+  readonly to?: ReadonlyArray<ConfiguredChannel>;
   /** Told when it begins and ends. Default: the app's. */
   readonly tracer?: NetworkTracer;
   /** A request starts it: no agent has to listen to its event, and a failure is logged. */
@@ -70,6 +75,8 @@ export type CheckedRun = {
   readonly event: Envelope;
   /** Publishes it; succeeds with whether it was taken. */
   readonly publish: Effect.Effect<boolean, unknown>;
+  /** See `StartRequest`. */
+  readonly to: ReadonlyArray<ConfiguredChannel>;
   readonly principal: Principal | undefined;
   readonly limits: RunLimitOptions;
   readonly timeouts: RunTimeouts;
@@ -181,8 +188,21 @@ export const createRunStarter = (own: {
     const runFork = Effect.runForkWith(context);
     const running = yield* FiberSet.make<void, never>();
 
+    /** The main channel, for a run that is to begin there: with an event that somebody takes. */
+    const mainFor = ({ caller, event, byRequest = false }: StartRequest): ConfiguredChannel => {
+      if (!main || !channelAcceptsEvent(main, event.name)) {
+        throw new Error(
+          `${caller}: the main channel does not accept ${JSON.stringify(event.name)} (mainChannel.events([...]))`,
+        );
+      }
+      if (!byRequest && !hasListener(network, main, event.name)) {
+        throw new NoListenerError(event.name);
+      }
+      return main;
+    };
+
     const check = (request: StartRequest): CheckedRun => {
-      const { caller, event, options = {}, begunBy, byRequest = false } = request;
+      const { caller, event, options = {}, begunBy, byRequest = false, to = [] } = request;
       const { principal, signal, until } = options;
       signal?.throwIfAborted();
       begunBy?.within?.throwIfAborted();
@@ -220,20 +240,15 @@ export const createRunStarter = (own: {
         if (Result.isFailure(accepted)) throw accepted.failure;
         start = accepted.success;
       }
-      if (!main || !channelAcceptsEvent(main, event.name)) {
-        throw new Error(
-          `${caller}: the main channel does not accept ${JSON.stringify(event.name)} (mainChannel.events([...]))`,
-        );
-      }
-      if (!byRequest && !hasListener(network, main, event.name)) {
-        throw new NoListenerError(event.name);
-      }
+      const channel = to.length === 0 ? mainFor(request) : undefined;
       return {
         meta,
         event: start,
-        publish: begunBy
-          ? internalsOf(plane).publishFromRun([main], start, () => {})
-          : plane.publish(main.name, start),
+        to,
+        publish:
+          channel && !begunBy
+            ? plane.publish(channel.name, start)
+            : internalsOf(plane).publishFromRun(channel ? [channel] : to, start, () => {}),
         principal,
         limits,
         timeouts,
@@ -387,6 +402,7 @@ export const createRunStarter = (own: {
           const { carryOut, delivered } = claim({
             meta: { runId, contextId },
             event,
+            to: [],
             publish,
             principal:
               settings.principal ?? (principalId === undefined ? undefined : { id: principalId }),

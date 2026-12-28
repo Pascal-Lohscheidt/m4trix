@@ -7,6 +7,7 @@ import type { NetworkMetricHandler } from '../metrics.js';
 import type { Principal } from '../principal.js';
 import type { NetworkTracer, RunTraceScope } from '../tracing/network-tracer.js';
 import type { UsageReport, UsageSource } from '../usage.js';
+import type { AnyAgent } from './agent-network.js';
 import type { AttachedAgent } from './attached-agent.js';
 import type { ChannelName, ConfiguredChannel } from './channel.js';
 import type { ChildRun } from './child-runs.js';
@@ -56,6 +57,13 @@ export type PlaneInternals = {
   ) => Effect.Effect<void>;
   /** True when an agent of the plane listens to the event `name` by its name. */
   readonly isListenedTo: (name: string) => boolean;
+  /** True when the plane has this very agent. */
+  readonly hasAgent: (agent: AnyAgent) => boolean;
+  /** The channels on which those of `agents` that listen to `event` get what a tool gives them to do. */
+  readonly tasksOf: (
+    agents: ReadonlyArray<AnyAgent>,
+    event: string,
+  ) => ReadonlyArray<ConfiguredChannel>;
   /** Fails the run of `meta` for going over `limit`, by the hand of `agentId`. */
   readonly failOnLimit: (
     meta: RunMeta,

@@ -12,8 +12,12 @@ export type AttachedAgent = {
   readonly agent: AnyAgent;
   readonly agentId: string;
   readonly listensTo: readonly string[];
+  /** The channels it is subscribed to, and `tasks`. */
   readonly subscribedTo: ReadonlySet<ChannelName>;
-  readonly publishesTo: readonly ConfiguredChannel[];
+  /** Its own channel (see `taskChannelOf`). */
+  readonly tasks: ConfiguredChannel;
+  /** `undefined` for one that came with a tool: it publishes where the agent does that this works for. */
+  readonly publishesTo: readonly ConfiguredChannel[] | undefined;
   /** Caps the agent's invocations across the network's planes (`permitsOf`); absent when uncapped. */
   readonly permits: Places | undefined;
   /** How many events of one run the agent handles at once (`AgentBuilder.parallel`). */

@@ -32,7 +32,7 @@ A definition that cannot work throws a `ToolDefinitionError` when your program s
 
 [`Tool.fromJsonSchema`](../guides/tool-sources.md#a-tool-from-a-json-schema) makes a tool of a JSON Schema in one step, and [`subAgentTool`](../guides/loop-agent.md#sub-agents) one of a loop agent.
 
-A finished tool can bring the agents that do its work, in `agents`. Every network that gets an agent with this tool registers them too.
+A finished tool can bring the agents that do its work, in `agents`. What it begins with `run` or `start` then goes to those of them that listen to it, and to nobody else. Every network that gets an agent with this tool adds them too.
 
 ## What the function gets
 

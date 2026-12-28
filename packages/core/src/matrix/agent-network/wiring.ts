@@ -77,9 +77,16 @@ type Registration = {
   readonly agent: AnyAgent;
   readonly subscribedTo: readonly ConfiguredChannel[];
   readonly publishesTo: readonly ConfiguredChannel[];
+  readonly isBrought: boolean;
 };
 
 const quote = (names: ReadonlyArray<string>): string => names.map((n) => `"${n}"`).join(', ');
+
+/** Whether `agent` takes `event`, by its name or as it takes every event. */
+const listensTo = (agent: AnyAgent, event: string): boolean => {
+  const names = agent.getListensTo?.() ?? [];
+  return names.length === 0 || names.includes(event);
+};
 
 /** `agent "<name>" (listens to …; emits …)`: its name, and what helps to find it in the code. */
 function describeAgent(agent: AnyAgent): string {
@@ -250,32 +257,47 @@ function checkEventDefinitions(network: AgentNetwork): {
 export function validateWiring(network: AgentNetwork): NetworkValidationResult {
   const errors: Array<WiringIssue<WiringErrorCode>> = [];
   const warnings: Array<WiringIssue<WiringWarningCode>> = [];
-  const registrations: Registration[] = [...network.getAgentRegistrations().values()];
+  const known = network.getAgentRegistrations();
+  const all: Registration[] = [...known.values()];
+  // Agents that came with tools are on no channel: the others are judged as if they were not there.
+  const registrations = all.filter(({ isBrought }) => !isBrought);
   const terminalEvents = new Set(network.getTerminalEvents().map((t) => t.name));
   const main = network.getMainChannel();
   const ignored = new Set<WiringWarningCode>(network.getWiringOptions().ignore ?? []);
 
-  const listensOn = (reg: Registration, event: string, channel: ConfiguredChannel): boolean => {
-    if (!reg.subscribedTo.includes(channel)) return false;
-    const listens = reg.agent.getListensTo?.() ?? [];
-    return listens.length === 0 || listens.includes(event);
-  };
+  const listensOn = (reg: Registration, event: string, channel: ConfiguredChannel): boolean =>
+    reg.subscribedTo.includes(channel) && listensTo(reg.agent, event);
   /** The channels `reg`'s emits of `event` land on. */
   const landsOn = (reg: Registration, event: string): ConfiguredChannel[] =>
     reg.publishesTo.filter((channel) => channelAcceptsEvent(channel, event));
+  /** The agents that the tools of `agent` give work to. */
+  const workersOf = (agent: AnyAgent): ReadonlyArray<AnyAgent> => agent.getAgents?.() ?? [];
   /**
-   * True when `reg` can begin runs with `event` (`ctx.run`, `ctx.start`): it then goes to the main
-   * channel, wherever `reg` publishes. That `reg` itself hears whatever comes there does not count:
-   * an agent that is to be begun by its own event declares that it listens to it.
+   * True when `reg` can begin runs with `event` (`ctx.run`, `ctx.start`): it then goes to the agent
+   * that came with the tool, or to the main channel, wherever `reg` publishes. That `reg` itself
+   * hears whatever comes there does not count: an agent that is to be begun by its own event declares
+   * that it listens to it.
    */
   const beginsRuns = (reg: Registration, event: string): boolean =>
-    main !== undefined &&
-    channelAcceptsEvent(main, event) &&
-    registrations.some(
-      (other) =>
-        listensOn(other, event, main) &&
-        (other !== reg || other.agent.getListensTo?.().includes(event) === true),
-    );
+    workersOf(reg.agent).some((worker) => listensTo(worker, event)) ||
+    (main !== undefined &&
+      channelAcceptsEvent(main, event) &&
+      registrations.some(
+        (other) =>
+          listensOn(other, event, main) &&
+          (other !== reg || other.agent.getListensTo?.().includes(event) === true),
+      ));
+  /** `agent`, and the agents that publish where it does: those that came with its tools, or theirs. */
+  const speakersOf = (agent: AnyAgent): ReadonlySet<AnyAgent> => {
+    const speakers = new Set([agent]);
+    // Those added here have their turn as well.
+    for (const speaker of speakers) {
+      for (const worker of workersOf(speaker)) {
+        if (known.get(worker.getId())?.isBrought) speakers.add(worker);
+      }
+    }
+    return speakers;
+  };
   /** True when `event` may be published to `channel` (by an agent, or from outside). */
   const reaches = (event: string, channel: ConfiguredChannel): boolean => {
     // The runtime's own go to every channel.
@@ -285,9 +307,11 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
     if (channel.getEvents().some((e) => e.name === event)) return true;
     return registrations.some((reg) => {
       if (!reg.publishesTo.includes(channel)) return false;
-      const emits = reg.agent.getEmits?.();
-      // An agent that does not say what it emits may emit anything.
-      return emits === undefined || emits.some((e) => e.name === event);
+      return [...speakersOf(reg.agent)].some((agent) => {
+        const emits = agent.getEmits?.();
+        // An agent that does not say what it emits may emit anything.
+        return emits === undefined || emits.some((e) => e.name === event);
+      });
     });
   };
 
@@ -356,8 +380,10 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
     }
   }
 
-  // What agents listen to: whether it can ever reach them.
+  // What agents listen to: whether it can ever reach them. Tools give work to theirs directly.
+  const workers = new Set(all.flatMap(({ agent }) => workersOf(agent)));
   for (const reg of registrations) {
+    if (workers.has(reg.agent)) continue;
     const agentId = reg.agent.getId();
     if (reg.subscribedTo.length === 0) {
       warnings.push({
@@ -421,7 +447,7 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
   // which are stored by name and version, and restore each other's states: an error. One fold
   // object read by several agents is fine.
   const foldsByName = new Map<string, Map<AnyContextFold, AnyAgent[]>>();
-  for (const reg of registrations) {
+  for (const reg of all) {
     for (const fold of reg.agent.getFolds?.() ?? []) {
       const folds = foldsByName.get(fold.name) ?? new Map<AnyContextFold, AnyAgent[]>();
       foldsByName.set(fold.name, folds);

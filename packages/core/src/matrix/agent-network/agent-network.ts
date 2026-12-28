@@ -84,10 +84,7 @@ export interface AnyAgent {
   getReplyEvents?(): readonly string[];
   /** The folds the agent reads (`.folds([...])`); the wiring check looks at their events. */
   getFolds?(): ReadonlyArray<AnyContextFold>;
-  /**
-   * The agents its tools bring (`ToolDefinition.agents`). The network registers them with it: on
-   * the main channel, publishing where it does.
-   */
+  /** The agents its tools bring (`ToolDefinition.agents`). The network adds them with it. */
   getAgents?(): ReadonlyArray<AnyAgent>;
 }
 
@@ -235,13 +232,12 @@ type AgentRegistration = {
   agent: AnyAgent;
   subscribedTo: ConfiguredChannel[];
   publishesTo: ConfiguredChannel[];
+  /**
+   * It came with a tool (`ToolDefinition.agents`): it is on no channel, gets its work from the tool,
+   * and publishes where the agent does that this works for.
+   */
+  isBrought: boolean;
 };
-
-/** Lets a channel that lists its events carry `events` as well. */
-function carry(channel: ConfiguredChannel, events: ReadonlyArray<EventDef> = []): void {
-  const listed = channel.getEvents();
-  if (listed.length > 0) channel.events([...new Set([...listed, ...events])]);
-}
 
 /* ─── AgentNetworkBuilder ─── */
 
@@ -384,7 +380,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     return channel;
   }
 
-  private registerAgentInternal(source: RegistrableAgent): AgentBinding {
+  private registerAgentInternal(source: RegistrableAgent, isBrought = false): AgentBinding {
     const agent = 'produce' in source ? source.produce() : source;
     const id = agent.getId();
     const registered = this.agentRegistrations.get(id);
@@ -409,6 +405,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
       agent,
       subscribedTo: [],
       publishesTo: [],
+      isBrought,
     };
     this.agentRegistrations.set(id, registration);
 
@@ -427,44 +424,25 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
   }
 
   /**
-   * @internal Registers the agents that tools bring, and those that their tools bring, each once: on
-   * the main channel, publishing where the agents that have the tool do. Nobody else knows of them,
-   * so a channel that lists its events takes theirs too. One that was registered by hand stays as
-   * it is.
+   * @internal Adds the agents that tools bring, and those that their tools bring, each once. One that
+   * was registered by hand stays as it is.
    */
   registerAgentsOfTools(): void {
-    const main = this.addChannel('main');
-    const brought = new Set<AgentRegistration>();
-    const bring = (agent: AnyAgent, by: AgentRegistration): void => {
-      const id = agent.getId();
-      let registration = this.agentRegistrations.get(id);
-      let isChanged = !registration;
-      if (!registration) {
-        this.registerAgentInternal(agent).subscribe(main);
-        registration = this.agentRegistrations.get(id) as AgentRegistration;
-        brought.add(registration);
-        carry(main, agent.getListensToEvents?.());
-      } else if (registration.agent !== agent) {
-        throw new Error(
-          `AgentNetwork.setup: the tools of agent "${by.agent.getId()}" bring an agent "${id}", ` +
-            'but the network has another one of that name. Names are unique in a network: rename ' +
-            'one of them, or give both agents the same tool if it is meant to be one.',
-        );
+    // Those added here have their turn as well.
+    for (const { agent: owner } of this.agentRegistrations.values()) {
+      for (const agent of owner.getAgents?.() ?? []) {
+        const id = agent.getId();
+        const known = this.agentRegistrations.get(id);
+        if (!known) {
+          this.registerAgentInternal(agent, true);
+        } else if (known.agent !== agent) {
+          throw new Error(
+            `AgentNetwork.setup: the tools of agent "${owner.getId()}" bring an agent "${id}", ` +
+              'but the network has another one of that name. Names are unique in a network: rename ' +
+              'one of them, or give both agents the same tool if it is meant to be one.',
+          );
+        }
       }
-      if (!brought.has(registration)) return;
-      const { publishesTo } = registration;
-      for (const channel of by.publishesTo.length > 0 ? by.publishesTo : [main]) {
-        if (publishesTo.includes(channel)) continue;
-        publishesTo.push(channel);
-        carry(channel, agent.getEmits?.());
-        isChanged = true;
-      }
-      // Agents may bring each other in a circle.
-      if (!isChanged) return;
-      for (const inner of agent.getAgents?.() ?? []) bring(inner, registration);
-    };
-    for (const registration of [...this.agentRegistrations.values()]) {
-      for (const agent of registration.agent.getAgents?.() ?? []) bring(agent, registration);
     }
   }
 

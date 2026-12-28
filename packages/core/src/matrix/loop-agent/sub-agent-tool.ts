@@ -71,6 +71,7 @@ const ON_ITS_OWN =
  *   with a conversation of its own. The result is its answer: a text, or with `output` a value.
  * - **There is nothing to register.** A network that gets an agent with this tool adds the
  *   sub-agent, and that one's sub-agents. Their names are unique in the network, like all names.
+ * - What it says goes to the channels of the agent that calls it, as far as these take it.
  * - When it stops early or fails, the model is told so, and what the sub-agent had said by then.
  * - **It cannot ask a person.** A tool of it that needs an approval does not run, and it is told
  *   so. With `needsApproval` you are asked about the task before it begins.

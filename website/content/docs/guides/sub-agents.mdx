@@ -70,7 +70,7 @@ In a [loop agent](loop-agent.md) the model decides what to hand out, and when. `
 
 <Snippet file="guides/loop-agent/sub-agents.ts" region="sub-agent" title="support.ts" />
 
-Each call is a child run like the one above, and its result is what the sub-agent answers. When that run fails, the model reads that it did, and goes on. The options are in the guide to the [loop agent](loop-agent.md#sub-agents).
+Each call is a child run like the one above, but there is nothing to register: the task goes to the sub-agent alone. The result is what it answers. When its run fails, the model reads that it did, and goes on. The options are in the guide to the [loop agent](loop-agent.md#sub-agents).
 
 ### `ask` or `run`
 

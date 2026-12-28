@@ -1,4 +1,4 @@
-import { Schema as S } from 'effect';
+import { Effect, Schema as S } from 'effect';
 import { describe, expect, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { DependencyLayer } from '../dependency-layer.js';
@@ -6,6 +6,11 @@ import { type AgentToolCollection, type AnyToolDefinition, Tool } from '../tool.
 import { toolSearch } from '../tool-sources/tool-search.js';
 import { AgentNetwork, type AnyAgent } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
+import { ChannelName, type ConfiguredChannel } from './channel.js';
+import { ChildRunEnded } from './child-run-ended.js';
+import { createInMemoryTransport, type EventTransport } from './event-transport.js';
+import { NoListenerError } from './run-errors.js';
+import type { NetworkWiringError } from './wiring.js';
 
 const text = S.Struct({ text: S.String });
 const Asked = AgentNetworkEvent.of('asked', text);
@@ -20,9 +25,11 @@ const workerWith = (name: string, ...tools: AnyToolDefinition[]) =>
     .listensTo([Job])
     .emits([Progress, Done])
     .tools(tools)
-    .logic(async ({ emit, triggerEvent }) => {
-      emit(Progress.make({ text: name }));
-      emit(Done.make({ text: `${triggerEvent.payload.text}, done by ${name}` }));
+    .logic(async ({ emit, tools, triggerEvent }) => {
+      const { text } = triggerEvent.payload;
+      emit(Progress.make({ text }));
+      for (const tool of tools.toTools()) await tool.execute({ text });
+      emit(Done.make({ text: `${text}, done by ${name}` }));
     })
     .produce();
 
@@ -48,19 +55,25 @@ const askerWith = (name: string, ...tools: AnyToolDefinition[]) =>
     })
     .produce();
 
+/** A transport that notes what is published where, in the words of whom. */
+const noting = () => {
+  const inner = createInMemoryTransport();
+  const heard: string[] = [];
+  const transport: EventTransport = {
+    ...inner,
+    publish: (channels, envelope) => {
+      const { text } = envelope.payload as { text?: string };
+      if (text) heard.push(`${channels.join('+') || '-'}: ${envelope.name} ${text}`);
+      return inner.publish(channels, envelope);
+    },
+  };
+  return { heard, transport };
+};
+
 const warn = vi.fn();
 const quiet = { logger: { warn } };
 
-const registered = (network: AgentNetwork) =>
-  Object.fromEntries(
-    [...network.getAgentRegistrations()].map(([id, { subscribedTo, publishesTo }]) => [
-      id,
-      {
-        subscribedTo: subscribedTo.map(({ name }) => name),
-        publishesTo: publishesTo.map(({ name }) => name),
-      },
-    ]),
-  );
+const agentsOf = (network: AgentNetwork) => [...network.getAgentRegistrations().keys()];
 
 describe('an agent that a tool brings', () => {
   test('is in the network without being registered, next to the agent that has the tool', async () => {
@@ -71,10 +84,7 @@ describe('an agent that a tool brings', () => {
         .publishTo(client);
     }, quiet);
 
-    expect(registered(network)).toEqual({
-      asker: { subscribedTo: ['main'], publishesTo: ['client'] },
-      worker: { subscribedTo: ['main'], publishesTo: ['client'] },
-    });
+    expect(agentsOf(network)).toEqual(['asker', 'worker']);
     expect(warn).not.toHaveBeenCalled();
     const app = await network.start();
     const answer = await app.run(Asked.make({ text: 'Dig' }), { until: Answered });
@@ -82,24 +92,43 @@ describe('an agent that a tool brings', () => {
     await app.stop();
   });
 
-  test('is there once when several have it, and publishes where all of them do', () => {
-    const inner = workerWith('inner');
-    const outer = workerWith('outer', toolOf('dig', inner));
-    const network = AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent }) => {
-      const [a, b] = ['a', 'b'].map((name) => createChannel(name).proxy(proxy.sse()));
-      registerAgent(askerWith('one', toolOf('work', outer), toolOf('dig', inner)))
-        .subscribe(mainChannel)
-        .publishTo(a as never);
-      registerAgent(askerWith('two', toolOf('work', outer)))
-        .subscribe(mainChannel)
-        .publishTo(b as never);
-    }, quiet);
-
-    expect(registered(network)).toMatchObject({
-      outer: { subscribedTo: ['main'], publishesTo: ['a', 'b'] },
-      inner: { subscribedTo: ['main'], publishesTo: ['a', 'b'] },
-    });
+  test('is there once, and publishes where the agent does that had it work', async () => {
+    const outer = workerWith('outer', toolOf('dig', workerWith('inner')));
+    const { heard, transport } = noting();
+    const network = AgentNetwork.setup(
+      ({ mainChannel, createChannel, proxy, registerAgent }) => {
+        for (const name of ['front', 'back']) {
+          const agent = Agent.of(name)
+            .listensTo([Asked])
+            .emits([Answered])
+            .tools([toolOf('work', outer)])
+            .logic(async ({ emit, tools, triggerEvent }) => {
+              if (triggerEvent.payload.text !== name) return;
+              const [work] = tools.toTools();
+              emit(Answered.make({ text: String(await work?.execute({ text: name })) }));
+            });
+          const channel = createChannel(`of-${name}`).proxy(proxy.sse());
+          registerAgent(agent).subscribe(mainChannel).publishTo(channel);
+        }
+      },
+      { ...quiet, transport },
+    );
+    expect(agentsOf(network)).toEqual(['front', 'back', 'outer', 'inner']);
     expect(network.validate()).toEqual({ errors: [], warnings: [] });
+
+    const app = await network.start();
+    for (const name of ['front', 'back']) {
+      heard.length = 0;
+      await app.run(Asked.make({ text: name }), { until: Answered });
+      expect(heard.filter((line) => !/: (asked|job) /.test(line))).toEqual([
+        `of-${name}: progress ${name}`,
+        `of-${name}: progress ${name}`,
+        `of-${name}: done ${name}, done by inner`,
+        `of-${name}: done ${name}, done by outer`,
+        `of-${name}: answered ${name}, done by outer`,
+      ]);
+    }
+    await app.stop();
   });
 
   test('may have a tool that brings the agent it was brought by', () => {
@@ -114,7 +143,7 @@ describe('an agent that a tool brings', () => {
         .publishTo(mainChannel);
     }, quiet);
 
-    expect(Object.keys(registered(network))).toEqual(['asker', 'outer', 'inner']);
+    expect(agentsOf(network)).toEqual(['asker', 'outer', 'inner']);
   });
 
   test('may be one that was not made with Agent.of', () => {
@@ -131,57 +160,226 @@ describe('an agent that a tool brings', () => {
         .publishTo(mainChannel);
     }, quiet);
 
-    expect(registered(network).own).toEqual({ subscribedTo: ['main'], publishesTo: ['main'] });
+    expect(agentsOf(network)).toEqual(['asker', 'own']);
   });
 
-  test('publishes on the main channel when the agent that has the tool publishes nowhere', () => {
+  test('publishes nowhere when the agent that had it work does not', async () => {
     const silent = Agent.of('silent')
       .listensTo([Asked])
       .tools([toolOf('work', workerWith('worker'))])
-      .logic(async () => {});
-    const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
-      registerAgent(silent).subscribe(mainChannel);
-    }, quiet);
-
-    expect(registered(network).worker).toEqual({ subscribedTo: ['main'], publishesTo: ['main'] });
+      .logic(async ({ complete, tools, triggerEvent }) => {
+        await tools.toTools()[0]?.execute(triggerEvent.payload);
+        complete();
+      });
+    const { heard, transport } = noting();
+    const network = AgentNetwork.setup(
+      ({ mainChannel, registerAgent }) => {
+        registerAgent(silent).subscribe(mainChannel);
+      },
+      { ...quiet, transport },
+    );
     expect(network.validate()).toEqual({ errors: [], warnings: [] });
-  });
 
-  test('gets through channels that say which events they carry', async () => {
-    const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
-      mainChannel.events([Asked]);
-      const client = createChannel('client').events([Answered]);
-      registerAgent(askerWith('asker', toolOf('work', workerWith('worker'))))
-        .subscribe(mainChannel)
-        .publishTo(client);
-    }, quiet);
-
-    expect(network.validate()).toEqual({ errors: [], warnings: [] });
     const app = await network.start();
-    const answer = await app.run(Asked.make({ text: 'Dig' }), { until: Answered });
-    expect(answer.text).toBe('Dig, done by worker');
+    const run = await app.start(Asked.make({ text: 'Dig' }));
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    expect(heard).toContain('-: done Dig, done by worker');
     await app.stop();
   });
 
-  test('stays as it was registered when somebody did', () => {
-    const worker = workerWith('worker');
-    const setup = (isFirst: boolean) =>
-      AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent }) => {
-        const jobs = createChannel('jobs').proxy(proxy.sse());
-        const register = () =>
-          registerAgent(worker).subscribe(mainChannel).subscribe(jobs).publishTo(jobs);
-        if (isFirst) register();
-        registerAgent(askerWith('asker', toolOf('work', worker)))
+  test('changes no channel: what those of the agent do not carry stays in the store', async () => {
+    const { heard, transport } = noting();
+    const channels: ConfiguredChannel[] = [];
+    const network = AgentNetwork.setup(
+      ({ mainChannel, createChannel, registerAgent }) => {
+        const client = createChannel('client').events([Answered, Progress]);
+        channels.push(mainChannel.events([Asked]), client);
+        registerAgent(askerWith('asker', toolOf('work', workerWith('worker'))))
           .subscribe(mainChannel)
-          .publishTo(mainChannel);
-        if (!isFirst) register();
-      }, quiet);
+          .publishTo(client);
+      },
+      { ...quiet, transport },
+    );
+    expect(network.validate()).toEqual({ errors: [], warnings: [] });
+    expect(channels.map((channel) => channel.getEvents())).toEqual([[Asked], [Answered, Progress]]);
 
-    for (const isFirst of [true, false]) {
-      expect(registered(setup(isFirst)).worker).toEqual({
-        subscribedTo: ['main', 'jobs'],
-        publishesTo: ['jobs'],
+    const app = await network.start();
+    const answer = await app.run(Asked.make({ text: 'Dig' }), { until: Answered });
+    expect(answer.text).toBe('Dig, done by worker');
+    expect(heard.filter((line) => !line.startsWith('main'))).toEqual([
+      'm4trix:tasks.worker: job Dig',
+      'client: progress Dig',
+      '-: done Dig, done by worker',
+      'client: answered Dig, done by worker',
+    ]);
+    await app.stop();
+  });
+
+  test('does not hide what is wrong with the channels of the others', () => {
+    const problemsOf = (...tools: AnyToolDefinition[]) => {
+      const agent = Agent.of('asker')
+        .listensTo([Asked])
+        .emits([Progress, Done])
+        .tools(tools)
+        .logic(async () => {});
+      try {
+        AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+          mainChannel.events([Asked]);
+          registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+        }, quiet);
+      } catch (error) {
+        return (error as NetworkWiringError).errors.map(({ code, event }) => [code, event]);
+      }
+      return [];
+    };
+
+    expect(problemsOf()).toEqual([
+      ['emit-not-accepted', 'progress'],
+      ['emit-not-accepted', 'done'],
+    ]);
+    expect(problemsOf(toolOf('work', workerWith('worker')))).toEqual(problemsOf());
+  });
+
+  test('gets the work of its tool, and of nobody else', async () => {
+    const done: string[] = [];
+    const takesJobs = (name: string) =>
+      Agent.of(name)
+        .listensTo([Job])
+        .emits([Done])
+        .logic(async ({ emit, triggerEvent }) => {
+          const { text } = triggerEvent.payload;
+          done.push(`${name}: ${text}`);
+          emit(Done.make({ text }));
+        })
+        .produce();
+    const dig = toolOf('dig', takesJobs('digger'));
+    const paint = toolOf('paint', takesJobs('painter'));
+    const boss = Agent.of('boss')
+      .listensTo([Asked])
+      .emits([Job, Answered])
+      .tools([dig, paint])
+      .logic(async ({ emit, run, tools }) => {
+        await tools.get(dig).execute({ text: 'a hole' });
+        await tools.get(paint).execute({ text: 'a wall' });
+        await run(Job.make({ text: 'whatever' }), { until: Done });
+        emit(Answered.make({ text: 'All done' }));
       });
+    const app = await AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+      for (const agent of [boss, takesJobs('helper')]) {
+        registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+      }
+    }, quiet).start();
+    await app.run(Asked.make({ text: 'Go' }), { until: Answered });
+    await app.run(Job.make({ text: 'from outside' }), { until: Done });
+    await app.stop();
+
+    expect(done).toEqual([
+      'digger: a hole',
+      'painter: a wall',
+      'helper: whatever',
+      'helper: from outside',
+    ]);
+  });
+
+  test('is unknown to those who publish or start something from outside', async () => {
+    const work = vi.fn();
+    const worker = Agent.of('worker').listensTo([Job]).logic(work).produce();
+    const app = await AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+      registerAgent(askerWith('asker', toolOf('work', worker)))
+        .subscribe(mainChannel)
+        .publishTo(mainChannel);
+    }, quiet).start();
+    const job = Job.makeBound({ runId: 'outside', contextId: 'c' }, { text: 'Dig' });
+
+    await expect(app.start(Job.make({ text: 'Dig' }))).rejects.toBeInstanceOf(NoListenerError);
+    await Effect.runPromise(app.plane.publish(ChannelName('main'), job));
+    await app.stop();
+    expect(work).not.toHaveBeenCalled();
+  });
+
+  test('is heard by those who listen where the agent publishes that had it work', async () => {
+    const heard: string[] = [];
+    const listener = Agent.of('listener')
+      .listensTo([Progress])
+      .logic(async ({ triggerEvent }) => {
+        heard.push(triggerEvent.payload.text);
+      });
+    const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
+      const log = createChannel('log');
+      registerAgent(askerWith('asker', toolOf('work', workerWith('worker'))))
+        .subscribe(mainChannel)
+        .publishTo(mainChannel)
+        .publishTo(log);
+      registerAgent(listener).subscribe(log);
+    }, quiet);
+    expect(network.validate()).toEqual({ errors: [], warnings: [] });
+
+    const app = await network.start();
+    await app.run(Asked.make({ text: 'Dig' }), { until: Answered });
+    await app.stop();
+    expect(heard).toEqual(['Dig']);
+  });
+
+  test('is told when a run is over that it started, not when others have started one', async () => {
+    const Errand = AgentNetworkEvent.of('errand', text);
+    const told: string[] = [];
+    const manager = Agent.of('manager')
+      .listensTo([Job, ChildRunEnded])
+      .emits([Errand, Done])
+      .logic(async ({ emit, start, triggerEvent }) => {
+        if (triggerEvent.name === Job.name) {
+          await start(Errand.make({ text: 'of the manager' }));
+          return;
+        }
+        told.push((triggerEvent.payload as typeof ChildRunEnded.payload.Type).agent);
+        emit(Done.make({ text: 'managed' }));
+      })
+      .produce();
+    const work = toolOf('work', manager);
+    const asker = Agent.of('asker')
+      .listensTo([Asked])
+      .emits([Errand, Answered])
+      .tools([work])
+      .logic(async ({ emit, start, tools }) => {
+        await (await start(Errand.make({ text: 'of the asker' }))).outcome();
+        emit(Answered.make({ text: String(await tools.get(work).execute({ text: 'Manage' })) }));
+      });
+    const runner = Agent.of('runner')
+      .listensTo([Errand])
+      .logic(async ({ complete }) => complete());
+    const app = await AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+      registerAgent(asker).subscribe(mainChannel).publishTo(mainChannel);
+      registerAgent(runner).subscribe(mainChannel);
+    }, quiet).start();
+
+    const answer = await app.run(Asked.make({ text: 'Go' }), { until: Answered });
+    await app.stop();
+    expect(answer.text).toBe('managed');
+    expect(told).toEqual(['manager']);
+  });
+
+  test('gets its work and publishes as registered when somebody did that', async () => {
+    const worker = workerWith('worker');
+    for (const isFirst of [true, false]) {
+      const { heard, transport } = noting();
+      const network = AgentNetwork.setup(
+        ({ mainChannel, createChannel, proxy, registerAgent }) => {
+          const jobs = createChannel('jobs').proxy(proxy.sse());
+          const register = () => registerAgent(worker).publishTo(jobs);
+          if (isFirst) register();
+          registerAgent(askerWith('asker', toolOf('work', worker)))
+            .subscribe(mainChannel)
+            .publishTo(mainChannel);
+          if (!isFirst) register();
+        },
+        { ...quiet, transport },
+      );
+      expect(network.validate()).toEqual({ errors: [], warnings: [] });
+
+      const app = await network.start();
+      await app.run(Asked.make({ text: 'Dig' }), { until: Answered });
+      expect(heard).toContain('jobs: done Dig, done by worker');
+      await app.stop();
     }
   });
 
@@ -218,33 +416,68 @@ describe('an agent that a tool brings', () => {
 });
 
 describe('a tool that brings an agent, added during a run', () => {
-  const work = toolOf('work', workerWith('worker'));
-  const running = async (more: Parameters<AgentToolCollection['with']>[0]) => {
+  const worker = workerWith('worker');
+  const work = toolOf('work', worker);
+  /**
+   * What comes of adding `more` in an agent that declares `emits`, when the network has the agents of
+   * `known`, tools of another one, and those `registered` by hand.
+   */
+  const running = async (
+    more: Parameters<AgentToolCollection['with']>[0],
+    {
+      emits = [],
+      known = [],
+      registered = [],
+    }: { emits?: Array<typeof Job>; known?: AnyToolDefinition[]; registered?: AnyAgent[] } = {},
+  ) => {
     const agent = Agent.of('late')
       .listensTo([Asked])
-      .emits([Answered])
-      .logic(async ({ tools }) => {
-        await tools.with(more);
+      .emits([Answered, ...emits])
+      .logic(async ({ emit, tools, triggerEvent }) => {
+        const [tool] = (await tools.with(more)).toTools();
+        const text = String(await tool?.execute(triggerEvent.payload));
+        emit(Answered.make({ text }));
       })
       .produce();
+    const other = Agent.of('other')
+      .listensTo([Progress])
+      .tools(known)
+      .logic(async () => {});
     const app = await AgentNetwork.setup(({ mainChannel, registerAgent }) => {
       registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+      registerAgent(other).subscribe(mainChannel);
+      for (const one of registered) registerAgent(one);
     }, quiet).start();
     const run = await app.start(Asked.make({ text: 'Dig' }), { until: Answered });
     const outcome = await run.outcome();
     await app.stop();
     return outcome;
   };
+  const failure = (message: string) => ({
+    status: 'failed',
+    error: { message: expect.stringContaining(message) },
+  });
 
   test('is refused with what to do: the network cannot know the agent any more', async () => {
-    const expected =
+    const expected = failure(
       'brings the agent "worker", which this network does not know. Put it into the .tools() of ' +
-      'the agent, or into a list of tools (not a function) for toolSearch, codeTool or LoopAgent';
+        'the agent, or into a list of tools (not a function) for toolSearch, codeTool or LoopAgent',
+    );
 
     for (const more of [[work], [toolSearch({ tools: [work] })]]) {
-      expect(await running(more)).toMatchObject({
-        status: 'failed',
-        error: { message: expect.stringContaining(expected) },
+      expect(await running(more)).toMatchObject(expected);
+      // Else a model would be told that nobody listens to it.
+      expect(await running(more, { emits: [Job] })).toMatchObject(expected);
+    }
+  });
+
+  test('works when the network knows the agent, once its event is declared', async () => {
+    expect(await running([work], { known: [work] })).toMatchObject(
+      failure('Tool "work" emits "job": declare it on the agent with .emits()'),
+    );
+    for (const network of [{ known: [work] }, { registered: [worker] }]) {
+      expect(await running([work], { ...network, emits: [Job] })).toMatchObject({
+        status: 'completed',
       });
     }
   });

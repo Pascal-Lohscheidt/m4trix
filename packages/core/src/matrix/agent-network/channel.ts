@@ -77,6 +77,13 @@ export class ConfiguredChannel {
 }
 
 /**
+ * @internal The channel on which the agent `agentId` alone listens: what tools give it to do that
+ * bring it (`ToolDefinition.agents`). No name for a channel of the user has a colon.
+ */
+export const taskChannelOf = (agentId: string): ConfiguredChannel =>
+  new ConfiguredChannel(`m4trix:tasks.${agentId}` as ChannelName);
+
+/**
  * True when `channel` carries events named `name`: it declares no events, declares this one, or
  * `name` is a runtime `m4trix:*` event.
  */
