@@ -1,0 +1,42 @@
+import { ApprovalRequested } from '../chat/events.js';
+import type { AgentToolCollection, AnyToolDefinition } from '../tool.js';
+import { contextOf, type LoopRun } from './loop-run.js';
+import { type Asked, askedIn, takeModelStep, toolsFor } from './model-step.js';
+import { nextStep, turnOf } from './next-step.js';
+import type { LoopConfig } from './options.js';
+import { runCalls } from './run-calls.js';
+import { LoopAgentOutputError } from './typed-answer.js';
+
+/**
+ * Does what the conversation says comes next, until the turn has ended. It remembers nothing
+ * itself: what a new invocation has to know to go on is in the events.
+ */
+export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
+  /** Those the model was offered last. A new invocation asks for them again. */
+  let tools: AgentToolCollection<AnyToolDefinition> | undefined;
+  /** Asked for once, so that the requests of a turn all start alike. */
+  let asked: Asked | undefined;
+
+  while (true) {
+    const conversation = await run.folds.modelConversation();
+    const turn = turnOf(conversation, run.triggerEvent.meta);
+    const next = nextStep(turn, config.maxSteps);
+    // Nobody else ends the run of an event that leaves nothing to do.
+    if (!turn || next.kind === 'nothing') return run.complete();
+
+    if (next.kind === 'give-up') throw new LoopAgentOutputError(config.name, next.problem);
+    if (next.kind === 'ask') return run.emit(ApprovalRequested.make({ calls: next.calls }));
+    if (next.kind === 'run-calls') {
+      const ctx = contextOf(run, turn.conversation);
+      tools ??= await toolsFor(config, run, ctx);
+      const calls = await runCalls(config, run, ctx, tools.toTools(), next.calls);
+      if (calls.length > 0) return run.emit(ApprovalRequested.make({ calls }));
+    } else {
+      asked ??= await askedIn(config, contextOf(run, turn.conversation));
+      const { callsLeft } = next;
+      const step = await takeModelStep(config, run, conversation, turn, asked, callsLeft);
+      if (step.hasEnded) return;
+      tools = step.tools;
+    }
+  }
+}

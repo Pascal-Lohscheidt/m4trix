@@ -30,7 +30,12 @@ describe('runtime support (Node 20+, Edge)', () => {
   test('the entry points bundle for a platform without Node built-ins', async () => {
     const result = await build({
       absWorkingDir: packageDir,
-      entryPoints: ['src/index.ts', 'src/matrix/index.ts', 'src/testing/index.ts'],
+      entryPoints: [
+        'src/index.ts',
+        'src/chat/index.ts',
+        'src/matrix/index.ts',
+        'src/testing/index.ts',
+      ],
       outdir: 'out',
       bundle: true,
       write: false,
@@ -56,6 +61,28 @@ describe('runtime support (Node 20+, Edge)', () => {
     expect(external).toContain('effect');
     expect(external.filter((path) => path !== 'effect' && !path.startsWith('effect/'))).toEqual([]);
   });
+
+  // A page imports it: neither the runtime nor effect may come along.
+  test('./chat brings nothing but the function a page follows a chat with', async () => {
+    const { metafile } = await build({
+      absWorkingDir: packageDir,
+      entryPoints: ['src/chat/index.ts'],
+      bundle: true,
+      write: false,
+      metafile: true,
+      platform: 'browser',
+      format: 'esm',
+    });
+
+    const [output] = Object.values(metafile.outputs);
+    expect(Object.keys(output?.inputs ?? {}).sort()).toEqual([
+      'src/chat/index.ts',
+      'src/matrix/chat/apply-chat-event.ts',
+      'src/matrix/chat/event-names.ts',
+    ]);
+    expect(output?.imports).toEqual([]);
+    expect(output?.exports).toEqual(['applyChatEvent']);
+  });
 });
 
 describe('package.json', () => {
@@ -77,6 +104,7 @@ describe('package.json', () => {
   test('exports every entry point with types, import, require and default, and package.json', () => {
     for (const [subpath, dir] of [
       ['.', 'dist'],
+      ['./chat', 'dist/chat'],
       ['./matrix', 'dist/matrix'],
       ['./testing', 'dist/testing'],
     ] as const) {

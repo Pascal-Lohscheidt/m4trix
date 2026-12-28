@@ -14,6 +14,7 @@ import type { ModelMessage } from './model/chat-model.js';
 import type { Principal } from './principal.js';
 import {
   describeCause,
+  ToolApprovalError,
   ToolDefinitionError,
   ToolExecutionError,
   ToolInputError,
@@ -113,6 +114,17 @@ type ToolExecuteFn<TInput, TOutput, TLayers, TEmits extends EventDef> = (
   ctx: ToolExecutionContext<TInput, TLayers, TEmits>,
 ) => TOutput | Promise<TOutput>;
 
+/** What a `needsApproval` function may go by, besides the input of the call. */
+export type ToolApprovalContext<TLayers> = Pick<
+  ToolExecutionContext<unknown, TLayers>,
+  'layers' | 'principal' | 'toolCallId' | 'signal'
+>;
+
+type ApprovalRule<TInput, TLayers> = (
+  input: TInput,
+  ctx: ToolApprovalContext<TLayers>,
+) => boolean | Promise<boolean>;
+
 type ConstructorParams<
   TInput,
   TOutput,
@@ -131,6 +143,7 @@ type ConstructorParams<
   retry?: RetryPolicy;
   /** Told to models instead of what the input schema gives. */
   jsonSchema?: ToolJsonSchema;
+  approvalRule?: ApprovalRule<TInput, LayersFromDeps<TDeps>>;
 };
 
 /** Opt-in retries for a tool's execution errors (see `Tool#retry`). */
@@ -165,6 +178,8 @@ export type ToolExecuteOptions = {
   readonly toolCallId?: string;
   /** Aborts this call only, in addition to the signal the tool was bound with. */
   readonly signal?: AbortSignal;
+  /** Someone allowed this call: runs it although it needs an approval. */
+  readonly approved?: boolean;
 };
 
 export type BoundTool<TInput = unknown, TOutput = unknown> = {
@@ -172,16 +187,23 @@ export type BoundTool<TInput = unknown, TOutput = unknown> = {
   /** Provider-neutral JSON Schema of the tool (name, description, input parameters). */
   toJsonSchema(): ToolJsonSchema;
   /**
+   * Whether this call runs only with `{ approved: true }` (see `Tool#needsApproval`). `false` for
+   * an input the tool does not take: the call then fails with `ToolInputError`.
+   */
+  needsApproval(input: unknown, options?: ToolExecuteOptions): Promise<boolean>;
+  /**
    * Runs the tool. Rejects with `ToolInputError`, `ToolExecutionError`, `ToolOutputError` or
    * `ToolTimeoutError`; when the call is cancelled (bound or per-call signal aborted) it rejects
    * with the signal's reason instead. An invalid emit of the tool rejects with the
-   * `EmitValidationError` itself (never retried, never a model result).
+   * `EmitValidationError` itself (never retried, never a model result). A call that needs an
+   * approval rejects with `ToolApprovalError` unless you pass `{ approved: true }`.
    */
   execute(input: unknown, options?: ToolExecuteOptions): Promise<TOutput>;
   /**
    * Runs the tool and resolves with a result to hand back to the model, so it can correct its
    * arguments or try something else. Never rejects for tool failures; cancellation still
-   * rejects with the signal's reason so the run stops.
+   * rejects with the signal's reason so the run stops, and a missing approval with
+   * `ToolApprovalError`: ask `needsApproval` first.
    */
   executeForModel(input: unknown, options?: ToolExecuteOptions): Promise<ToolModelResult<TOutput>>;
 };
@@ -549,6 +571,7 @@ export class Tool<
   private _timeoutMs: number | undefined;
   private _retry: RetryPolicy | undefined;
   private _jsonSchema: ToolJsonSchema | undefined;
+  private _approvalRule: ApprovalRule<TInput, LayersFromDeps<TDeps>> | undefined;
 
   private constructor(params: ConstructorParams<TInput, TOutput, TDeps, TEmits>) {
     this._name = params.name;
@@ -563,6 +586,7 @@ export class Tool<
     this._timeoutMs = params.timeoutMs;
     this._retry = params.retry;
     this._jsonSchema = params.jsonSchema;
+    this._approvalRule = params.approvalRule;
   }
 
   private getState(): ConstructorParams<TInput, TOutput, TDeps, TEmits> {
@@ -577,6 +601,7 @@ export class Tool<
       timeoutMs: this._timeoutMs,
       retry: this._retry,
       jsonSchema: this._jsonSchema,
+      approvalRule: this._approvalRule,
     };
   }
 
@@ -728,6 +753,28 @@ export class Tool<
     return new Tool({ ...this.getState(), retry: { times, baseMs, factor, maxMs } });
   }
 
+  /**
+   * The tool runs only when someone says yes: always, or when `rule` returns `true` for the input.
+   * `LoopAgent` then asks with an `ApprovalRequested`. A loop of your own asks
+   * `boundTool.needsApproval(input)`, and runs the call with `{ approved: true }` once it is
+   * allowed: without that it rejects with `ToolApprovalError`.
+   *
+   * A `rule` that throws means yes, an approval is needed. Call it after `.input()`, which types
+   * its first argument.
+   *
+   * ```ts
+   * .needsApproval((input, { principal }) => input.amount > 100 && principal?.id !== 'admin')
+   * ```
+   */
+  needsApproval(
+    rule: (
+      input: TInput,
+      ctx: ToolApprovalContext<LayersFromDeps<TDeps>>,
+    ) => boolean | Promise<boolean> = () => true,
+  ): Tool<TInput, TOutput, TDeps, TEmits> {
+    return new Tool({ ...this.getState(), approvalRule: rule });
+  }
+
   define(
     fn: ToolExecuteFn<TInput, TOutput, LayersFromDeps<TDeps>, TEmits>,
   ): ToolDefinition<TInput, TOutput, TDeps, TEmits> {
@@ -756,7 +803,7 @@ export class Tool<
         decodeWire(from, value, { errors: 'all' }) as Result.Result<A, S.SchemaError>;
     const decodeInput = decodeWith(inputSchema);
     const decodeOutput = decodeWith(outputSchema);
-    const { timeoutMs } = state;
+    const { timeoutMs, approvalRule } = state;
     const retry = state.retry ?? { times: 0, baseMs: 0, factor: 1, maxMs: 0 };
 
     return {
@@ -794,6 +841,20 @@ export class Tool<
           ((): void => {
             // no-op – there is no run to end outside an agent invoke
           });
+        const isApprovalNeeded = async (
+          input: TInput,
+          toolCallId: string,
+          signal: AbortSignal,
+        ): Promise<boolean> => {
+          if (!approvalRule) return false;
+          const { layers, principal } = options;
+          try {
+            // Only a plain no lets the call run: a rule that forgot to return says nothing.
+            return (await approvalRule(input, { layers, principal, toolCallId, signal })) !== false;
+          } catch {
+            return true;
+          }
+        };
         const executeUntraced = async (
           input: unknown,
           callOptions?: ToolExecuteOptions,
@@ -806,6 +867,16 @@ export class Tool<
             const decodedInput = decodeInput(input);
             if (Result.isFailure(decodedInput)) {
               throw new ToolInputError(state.name, toToolIssues(decodedInput.failure));
+            }
+            // Tools without a rule start at once, as they always did.
+            if (approvalRule && callOptions?.approved !== true) {
+              const isRefused = await isApprovalNeeded(
+                decodedInput.success,
+                toolCallId,
+                linked.signal,
+              );
+              linked.signal.throwIfAborted();
+              if (isRefused) throw new ToolApprovalError(state.name);
             }
             const runOnce = (attemptSignal: AbortSignal) =>
               fn({
@@ -857,6 +928,17 @@ export class Tool<
         return {
           schema,
           toJsonSchema: () => structuredClone(jsonSchema),
+          needsApproval: async (input, callOptions) => {
+            const decoded = decodeInput(input);
+            if (Result.isFailure(decoded)) return false;
+            const linked = linkAbortSignals([signal, callOptions?.signal]);
+            const toolCallId = callOptions?.toolCallId ?? crypto.randomUUID();
+            try {
+              return await isApprovalNeeded(decoded.success, toolCallId, linked.signal);
+            } finally {
+              linked.dispose();
+            }
+          },
           execute,
           executeForModel: async (input, callOptions) => {
             try {

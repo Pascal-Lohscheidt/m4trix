@@ -1,0 +1,130 @@
+---
+title: "Loop Agent: A Chat With Tools"
+description: "A chat agent in a few lines: a model that calls your tools until it has an answer, with streaming, approvals, summaries of long chats, and guardrails."
+sidebarTitle: "Loop Agent: A Chat With Tools"
+---
+
+A `LoopAgent` is a model that calls your tools until it has an answer. It keeps the conversation, streams what the model writes, retries failed calls, and asks before a tool does something you want a say in.
+
+## First answer
+
+<Snippet file="guides/loop-agent/agent.ts" region="first" title="support.ts" />
+
+Only `model` is needed. It is a [`ChatModel`](models.md): one of the AI SDK, one with a fallback, or a script in a test.
+
+`LoopAgent.network` puts the agent into a network of its own. To use it next to other agents, register it like any agent in `AgentNetwork.setup`, and call `endsOn` for `AssistantMessage` and for `ApprovalRequested`.
+
+**A run is a turn.** A `UserMessage` starts it, and an `AssistantMessage` with the answer ends it. All turns with the same `contextId` are one chat.
+
+## Tools
+
+<Snippet file="guides/loop-agent/agent.ts" region="tools" title="support.ts" />
+
+- **All calls of a step run at the same time.** Their results go back to the model, which answers or calls more tools.
+- **Errors go to the model too:** a tool that throws, input that does not fit, a tool that does not exist. It then tries something else.
+- **`maxSteps`** (default 50) is how often the model may be called in a turn. In its last call it has to answer, and the answer has `stopped: 'max-steps'`.
+- **[Layers](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers)** that your tools use are passed when the network is exposed or run. When only your own functions among the options need one, name it in `dependsOn`.
+
+`tools` also takes [tool sources](tool-sources.md): an MCP server, skills, or your own function that returns tools, for example by `principal`. They are asked before every model call. Let them return the same tools during a chat unless you need others: see [below](#keep-the-start-of-a-request-the-same).
+
+## Stream it to a browser
+
+<Snippet file="guides/loop-agent/agent.ts" region="route" title="app/api/chat/route.ts" />
+
+The chat belongs to the user `auth` names: another user with the same chat id gets a chat of their own.
+
+In the browser, `applyChatEvent` turns the events into messages to show. It is a pure function, and `@m4trix/core/chat` brings nothing else into your bundle:
+
+<Snippet file="guides/loop-agent/client.ts" region="client" title="chat.ts" />
+
+With React, `update` is the setter of a `useState<ReadonlyArray<ChatMessage>>([])`. Each message has `parts`: texts, reasoning and tool calls with their `state`.
+
+When the page loads, get the chat from the store. The same function makes the same messages of it:
+
+<Snippet file="guides/loop-agent/agent.ts" region="load" title="load-chat.ts" />
+
+- **The [stop button](streaming.md#stop-button)** is the `DELETE` above. A turn that was stopped does no harm: the next message goes on from what was stored.
+- **A turn may take 10 minutes,** then it fails. For longer ones set `maxDuration` in `registerSSEStream`.
+- **Files** go along in `payload.files`, as base64 or a `data:` URL with a `mediaType`. A web URL is left out, because your server might be the one to fetch it. Allow the ones you trust with the option `allowFileUrl: (url) => boolean`.
+
+## Ask before a tool runs
+
+<Snippet file="guides/loop-agent/approvals.ts" region="approval" title="support.ts" />
+
+Without a function, `.needsApproval()` asks every time. A function that throws means yes, ask.
+
+The other calls of the step run first. Then the turn ends with an `ApprovalRequested`, and the page shows the call with `state: 'awaiting-approval'` and its `input`. Answer each call with an `ApprovalDecided`:
+
+<Snippet file="guides/loop-agent/client.ts" region="decide" title="chat.ts" />
+
+- **Once all are decided,** the allowed calls run with exactly the input that was shown. For a refused one, the model gets the `reason`.
+- **A new message instead of a decision** refuses what is open. The model is told.
+- **A decision about anything else** (an unknown call, one that was decided before) runs nothing.
+- **It can take days.** The question is in the store, so any server can go on from the answer.
+
+Whoever may write in a chat may decide in it. To let somebody else decide, check it in the `onRequest` of `registerSSEStream`.
+
+Tools with `needsApproval` are safe in agents you write yourself as well: `execute` rejects with a `ToolApprovalError` unless you pass `{ approved: true }`.
+
+## Long chats
+
+A request may take `contextTokens` (default 100,000). When a chat gets longer, old tool outputs are shortened first; then the older half is replaced by a summary, which goes into the system prompt.
+
+<Snippet file="guides/loop-agent/options.ts" region="context" title="support.ts" />
+
+- **Only the model gets less.** The stored chat, and what the page shows, stay whole.
+- **One tool output** never takes more than a quarter of it. The model is told what is missing.
+- **`summaryModel`** writes the summaries. By default the model does it itself; a small one is faster.
+- **When no summary can be written,** the old part is left out of the request, and the next step tries again.
+- **`contextTokens: Infinity`** turns all of this off.
+
+### Keep the start of a request the same
+
+Providers cache a request from its start, and Claude only keeps what it thought while nothing before it changes: see [Keep what came before](models.md#keep-what-came-before). The loop agent sees to that by itself, and makes room rarely and a lot at once. You can break it with two options:
+
+- **`system`** may be a function. It is asked once per turn, and a prompt that is different in each turn costs the cache of the whole chat, and what Claude thought in it. Put the time of day and the like into the user's message, or give the model a tool for it.
+- **`tools`** that change during a chat cost the same.
+
+## Guardrails and logs
+
+Four functions around the model and the tools. All are optional and may be async:
+
+<Snippet file="guides/loop-agent/options.ts" region="hooks" title="support.ts" />
+
+- **One that throws fails the run.** Nothing passes a guardrail that is down.
+- **`afterModel` comes after the text was streamed.** What it returns replaces the text on the page, but the user may have seen it.
+- **`beforeTool` is not asked again** about a call that a person has approved.
+
+Every function gets a context with `principal`, `layers`, `conversation`, `runId`, `contextId` and `signal`.
+
+## Typed answers
+
+With `output`, the answer is a value of a schema instead of text:
+
+<Snippet file="guides/loop-agent/options.ts" region="output" title="triage.ts" />
+
+<Snippet file="guides/loop-agent/output.ts" region="read" title="show.ts" />
+
+An answer that does not fit goes back to the model with what is wrong. After three of them the run fails with a `LoopAgentOutputError`.
+
+## When something fails
+
+- **A model call** is tried three times, see [Retry and fallback](models.md#retry-and-fallback). Change that with `retry`, or turn it off with `retry: false`. For a fallback, pass `withFallback(a, b)` as the `model`. When the model starts its answer over, the page drops the first half.
+- **When the model fails for good,** the run fails with its error, and the stream ends with [`m4trix:run.failed`](../api-reference/io-adapters.md#run-lifecycle). Show the user something then. They can write again, and the chat goes on. When the page is loaded in between, the turn still has the `status: 'running'`.
+- **A call that was interrupted** may have done something. The model is told so, and to check before it calls the tool again.
+- **Usage and traces:** each model call is reported with `reportUsage`, and has a span in the [trace](error-handling-observability.md) next to those of the tools.
+
+## An agent of your own
+
+The events work without `LoopAgent`. Emit them from an agent you write yourself, read the chat with the fold `Conversation`, and `modelMessages(conversation)` makes a request of it that every provider accepts, whatever cut the last turn off. `chatMessages(conversation)` is what a page shows.
+
+| Event | When |
+| --- | --- |
+| `UserMessage` | The user wrote; starts a turn |
+| `TextDelta`, `ReasoningDelta` | A piece of what the model writes or thinks (not stored) |
+| `MessageDiscarded` | The model starts over: drop the pieces with this `messageId` (not stored) |
+| `AssistantStep` | What the model said and which tools it called; the turn goes on |
+| `ToolStarted`, `ToolFinished` | A tool runs; its result |
+| `ApprovalRequested` | Calls wait for a yes; ends the turn |
+| `ApprovalDecided` | Yes or no to one of them; starts a turn |
+| `AssistantMessage` | The answer; ends the turn |

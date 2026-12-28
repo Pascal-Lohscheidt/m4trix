@@ -390,7 +390,83 @@ export type AnySegmentedState = SegmentedState<unknown, unknown>;
 export type AnyToolDefinition = ToolDefinition<S.Schema.Type<S.Constraint>, S.Schema.Type<S.Constraint>, DependencyLayerDef<string, unknown, S.Constraint>, EventDef$3>;
 
 // @public
+export function applyChatEvent(messages: Messages, event: ChatEventLike): Messages;
+
+// @public
+export const ApprovalDecided: AgentNetworkEventDef<"chat.approval-decided", S.Struct<{
+    readonly toolCallId: S.String;
+    readonly approved: S.Boolean;
+    readonly reason: S.optional<S.String>;
+}>>;
+
+// @public
+export const ApprovalRequested: AgentNetworkEventDef<"chat.approval-requested", S.Struct<{
+    readonly calls: S.$Array<S.Struct<{
+        readonly toolCallId: S.String;
+        readonly toolName: S.String;
+        readonly input: S.Unknown;
+        readonly reason: S.optional<S.String>;
+    }>>;
+}>>;
+
+// @public
 export function approxTokenCount(value: unknown): number;
+
+// @public
+export const AssistantMessage: AgentNetworkEventDef<"chat.assistant-message", S.Struct<{
+    readonly messageId: S.String;
+    readonly text: S.String;
+    readonly message: S.Struct<{
+        readonly role: S.Literal<"assistant">;
+        readonly content: S.Union<readonly [S.String, S.$Array<S.Union<readonly [S.Struct<{
+            readonly type: S.Literal<"text">;
+            readonly text: S.String;
+            readonly providerData: S.optional<S.$Record<S.String, S.Unknown>>;
+        }>, S.Struct<{
+            readonly type: S.Literal<"reasoning">;
+            readonly text: S.String;
+            readonly providerData: S.optional<S.$Record<S.String, S.Unknown>>;
+        }>, S.Struct<{
+            readonly type: S.Literal<"tool-call">;
+            readonly toolCallId: S.String;
+            readonly toolName: S.String;
+            readonly input: S.optional<S.Unknown>;
+            readonly invalidInput: S.optional<S.String>;
+            readonly providerData: S.optional<S.$Record<S.String, S.Unknown>>;
+        }>]>>]>;
+        readonly model: S.optional<S.String>;
+    }>;
+    readonly output: S.optional<S.Unknown>;
+    readonly stopped: S.optional<S.Literals<readonly ["max-steps", "cancelled", "length", "content-filter"]>>;
+    readonly tokens: S.optional<S.Number>;
+}>>;
+
+// @public
+export const AssistantStep: AgentNetworkEventDef<"chat.assistant-step", S.Struct<{
+    readonly messageId: S.String;
+    readonly message: S.Struct<{
+        readonly role: S.Literal<"assistant">;
+        readonly content: S.Union<readonly [S.String, S.$Array<S.Union<readonly [S.Struct<{
+            readonly type: S.Literal<"text">;
+            readonly text: S.String;
+            readonly providerData: S.optional<S.$Record<S.String, S.Unknown>>;
+        }>, S.Struct<{
+            readonly type: S.Literal<"reasoning">;
+            readonly text: S.String;
+            readonly providerData: S.optional<S.$Record<S.String, S.Unknown>>;
+        }>, S.Struct<{
+            readonly type: S.Literal<"tool-call">;
+            readonly toolCallId: S.String;
+            readonly toolName: S.String;
+            readonly input: S.optional<S.Unknown>;
+            readonly invalidInput: S.optional<S.String>;
+            readonly providerData: S.optional<S.$Record<S.String, S.Unknown>>;
+        }>]>>]>;
+        readonly model: S.optional<S.String>;
+    }>;
+    readonly followUp: S.optional<S.String>;
+    readonly tokens: S.optional<S.Number>;
+}>>;
 
 // @public
 export type AuthResult = {
@@ -411,6 +487,7 @@ export type BoundProxyPublisher = {
 export type BoundTool<TInput = unknown, TOutput = unknown> = {
     readonly schema: ToolSchema<TInput, TOutput>;
     toJsonSchema(): ToolJsonSchema;
+    needsApproval(input: unknown, options?: ToolExecuteOptions): Promise<boolean>;
     execute(input: unknown, options?: ToolExecuteOptions): Promise<TOutput>;
     executeForModel(input: unknown, options?: ToolExecuteOptions): Promise<ToolModelResult<TOutput>>;
 };
@@ -422,9 +499,79 @@ export type ChannelName = string & Brand.Brand<'ChannelName'>;
 export const ChannelName: Brand.Constructor<ChannelName>;
 
 // @public
+export type ChatAssistantMessage = {
+    readonly id: string;
+    readonly role: 'assistant';
+    readonly parts: ReadonlyArray<ChatTextPart | ChatReasoningPart | ChatToolPart>;
+    readonly status: 'running' | 'awaiting-approval' | 'done' | 'interrupted';
+    readonly stopped?: 'max-steps' | 'cancelled' | 'length' | 'content-filter';
+    readonly output?: unknown;
+};
+
+// @public
+export type ChatEventLike = {
+    readonly name: string;
+    readonly payload?: unknown;
+    readonly meta?: {
+        readonly eventId?: string;
+        readonly runId?: string;
+    };
+};
+
+// @public (undocumented)
+export type ChatFilePart = {
+    readonly type: 'file';
+    readonly data: string;
+    readonly mediaType: string;
+    readonly filename?: string;
+};
+
+// @public
+export type ChatMessage = ChatUserMessage | ChatAssistantMessage;
+
+// @public
+export function chatMessages(input: ConversationState): ReadonlyArray<ChatMessage>;
+
+// @public
 export type ChatModel = {
     readonly id: string;
     stream(request: ModelRequest, options?: ModelCallOptions): AsyncIterable<ModelPart>;
+};
+
+// @public
+export type ChatReasoningPart = {
+    readonly type: 'reasoning';
+    readonly text: string;
+    readonly messageId: string;
+    readonly streaming?: true;
+};
+
+// @public (undocumented)
+export type ChatTextPart = {
+    readonly type: 'text';
+    readonly text: string;
+    readonly messageId?: string;
+    readonly streaming?: true;
+};
+
+// @public (undocumented)
+export type ChatToolPart = {
+    readonly type: 'tool-call';
+    readonly messageId: string;
+    readonly toolCallId: string;
+    readonly toolName: string;
+    readonly input: unknown;
+    readonly state: 'running' | 'done' | 'failed' | 'awaiting-approval' | 'refused' | 'interrupted';
+    readonly output?: unknown;
+    readonly approved?: boolean;
+    readonly reason?: string;
+};
+
+// @public (undocumented)
+export type ChatUserMessage = {
+    readonly id: string;
+    readonly role: 'user';
+    readonly parts: ReadonlyArray<ChatTextPart | ChatFilePart>;
 };
 
 // @public (undocumented)
@@ -575,6 +722,15 @@ export interface ContextViewBuilder {
     of<F extends AnyContextFold>(fold: F & ([F] extends [AnySegmentedFold] ? never : unknown), options: StateViewOptions<FoldReadStateOf<F>>): ContextView<FoldReadStateOf<F>>;
     of(fold: AnyContextFold & ViewNeedsMeasure): never;
 }
+
+// @public
+export const Conversation: ConversationFold<'conversation'>;
+
+// @public
+export type ConversationEntry = typeof Entry.Type;
+
+// @public
+export type ConversationState = SegmentedState<ConversationEntry, string>;
 
 // @public
 export type CountUnitOf<State> = [State] extends [AnySegmentedState] ? SegmentOf<State> : State;
@@ -1169,6 +1325,94 @@ T
 ] extends [never] ? Record<string, never> : UnionToIntersection<DependenciesToLayers<T>>;
 
 // @public
+export interface LoopAgent<TDeps extends AnyLayer = never, TOutput = never> extends AnyAgent {
+    getDependencyLayers(): ReadonlyArray<TDeps>;
+    readonly outputSchema: S.Schema<TOutput> | undefined;
+}
+
+// @public
+export const LoopAgent: {
+    of<TLayer extends AnyLayer = never, const TTools extends LoopAgentTools = [], TOutput extends S.Constraint = never>(name: string, options: LoopAgentOptions<TLayer, TTools, TOutput>): LoopAgent<LoopAgentDeps<TLayer, TTools>, S.Schema.Type<TOutput>>;
+    network<TDeps extends AnyLayer = never>(agent: LoopAgent<TDeps, unknown>, options?: AgentNetworkSetupOptions): AgentNetwork<TDeps>;
+};
+
+// @public
+export type LoopAgentContext<TLayers = Readonly<Record<string, unknown>>> = {
+    readonly conversation: ConversationState;
+    readonly layers: TLayers;
+    readonly principal: Principal | undefined;
+    readonly runId: string;
+    readonly contextId: string;
+    readonly signal: AbortSignal;
+};
+
+// @public
+export type LoopAgentHooks<TLayers = Readonly<Record<string, unknown>>> = {
+    readonly beforeModel?: (request: ModelRequest, ctx: LoopAgentContext<TLayers>) => MaybePromise<ModelRequest | {
+        readonly answer: string;
+    } | Nothing>;
+    readonly afterModel?: (answer: ModelAssistantMessage, ctx: LoopAgentContext<TLayers>) => MaybePromise<ModelAssistantMessage | Nothing>;
+    readonly beforeTool?: (call: LoopToolCall, ctx: LoopAgentContext<TLayers>) => MaybePromise<LoopToolDecision | Nothing>;
+    readonly afterTool?: (call: LoopFinishedToolCall, result: LoopToolResult, ctx: LoopAgentContext<TLayers>) => MaybePromise<LoopToolResult | Nothing>;
+};
+
+// @public
+export type LoopAgentOptions<TLayer extends AnyLayer$1 = never, TTools extends LoopAgentTools = [], TOutput extends S.Constraint = never> = Settings<LayersFromDeps<LoopAgentDeps<TLayer, TTools>>, TOutput> & {
+    readonly tools?: TTools | ((ctx: LoopAgentContext<LayersFromDeps<TLayer>>) => MaybePromise<LoopAgentTools>);
+    readonly dependsOn?: ReadonlyArray<TLayer>;
+};
+
+// @public
+export class LoopAgentOutputError extends Error {
+    constructor(agentName: string, lastProblem: string);
+    // (undocumented)
+    readonly agentName: string;
+    // (undocumented)
+    readonly _tag: "LoopAgentOutputError";
+}
+
+// @public
+export type LoopAgentTools = ReadonlyArray<AnyToolDefinition | ToolSource>;
+
+// @public
+export type LoopFinishedToolCall = LoopToolCall & {
+    outputOf<TOutput>(tool: {
+        readonly schema: ToolSchema<unknown, TOutput>;
+    }): TOutput | undefined;
+};
+
+// @public
+export type LoopToolCall = {
+    readonly toolCallId: string;
+    readonly toolName: string;
+    readonly input: unknown;
+    inputOf<TInput>(tool: {
+        readonly schema: ToolSchema<TInput, unknown>;
+    }): TInput | undefined;
+};
+
+// @public
+export type LoopToolDecision =
+/** Run it with this input instead. */
+    {
+    readonly input: unknown;
+}
+/** Do not run it, and tell the model why. */
+| {
+    readonly refuse: string;
+}
+/** Ask the user first, and tell them why. */
+| {
+    readonly approval: string;
+};
+
+// @public
+export type LoopToolResult = {
+    readonly output: unknown;
+    readonly isError?: boolean;
+};
+
+// @public
 export type McpCallOptions = McpRequestOptions & {
     readonly onprogress?: (progress: unknown) => void;
     readonly resetTimeoutOnProgress?: boolean;
@@ -1213,6 +1457,11 @@ export type McpToolsOptions = {
 export type McpToolSource = ToolSource & {
     refresh(): void;
 };
+
+// @public
+export const MessageDiscarded: AgentNetworkEventDef<"chat.message-discarded", S.Struct<{
+    readonly messageId: S.String;
+}>>;
 
 // @public (undocumented)
 export type ModelAssistantMessage = {
@@ -1272,6 +1521,14 @@ export type ModelFinishReason = 'stop' | 'tool-calls' | 'length' | 'content-filt
 
 // @public
 export type ModelMessage = ModelUserMessage | ModelAssistantMessage | ModelToolMessage;
+
+// @public
+export function modelMessages(conversation: ConversationState, options?: ModelMessagesOptions): ModelMessage[];
+
+// @public (undocumented)
+export type ModelMessagesOptions = {
+    readonly allowFileUrl?: (url: string) => boolean;
+};
 
 // @public
 export type ModelPart = ModelTextDelta | ModelReasoningDelta | ModelToolCall | ModelFinish;
@@ -1581,6 +1838,13 @@ export type OpenRunResult = {
 };
 
 // @public
+export function outputOf<TOutput>(agent: {
+    readonly outputSchema: S.Schema<TOutput> | undefined;
+}, message: {
+    readonly output?: unknown;
+}): TOutput | undefined;
+
+// @public
 export type PostgresQuery = (text: string, params: Array<string | null>) => Promise<{
     readonly rows: ReadonlyArray<unknown>;
 }>;
@@ -1697,6 +1961,12 @@ export type ReadContextOptions = {
     readonly after?: string;
     readonly names?: readonly string[];
 };
+
+// @public
+export const ReasoningDelta: AgentNetworkEventDef<"chat.reasoning-delta", S.Struct<{
+    readonly messageId: S.String;
+    readonly text: S.String;
+}>>;
 
 // @public (undocumented)
 export function registerCustomProxy<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TOptions extends {
@@ -2243,6 +2513,12 @@ export type StreamFactory = {
 export type SummaryOf<State extends AnySegmentedState> = Exclude<State['summary'], undefined>;
 
 // @public
+export const TextDelta: AgentNetworkEventDef<"chat.text-delta", S.Struct<{
+    readonly messageId: S.String;
+    readonly text: S.String;
+}>>;
+
+// @public
 export function toAiSdkTools<TSchema>(tools: ReadonlyArray<AiSdkBindableTool>, helpers: AiSdkHelpers<TSchema>): Record<string, AiSdkTool<TSchema>>;
 
 // @public
@@ -2258,6 +2534,7 @@ export class Tool<TInput = unknown, TOutput = unknown, TDeps extends DependencyL
     static fromJsonSchema<TOutput>(options: JsonSchemaToolOptions<TOutput>): ToolDefinition<Record<string, unknown>, TOutput>;
     // (undocumented)
     input<ISchema extends S.Constraint>(schema: ISchema): Tool<S.Schema.Type<ISchema>, TOutput, TDeps, TEmits>;
+    needsApproval(rule?: (input: TInput, ctx: ToolApprovalContext<LayersFromDeps<TDeps>>) => boolean | Promise<boolean>): Tool<TInput, TOutput, TDeps, TEmits>;
     // (undocumented)
     static of(options: {
         name: string;
@@ -2271,6 +2548,18 @@ export class Tool<TInput = unknown, TOutput = unknown, TDeps extends DependencyL
 
 // @public
 export const TOOL_NAME_PATTERN: RegExp;
+
+// @public
+export type ToolApprovalContext<TLayers> = Pick<ToolExecutionContext<unknown, TLayers>, 'layers' | 'principal' | 'toolCallId' | 'signal'>;
+
+// @public
+export class ToolApprovalError extends Error {
+    constructor(toolName: string);
+    // (undocumented)
+    readonly _tag: "ToolApprovalError";
+    // (undocumented)
+    readonly toolName: string;
+}
 
 // @public (undocumented)
 export type ToolBindOptions<TLayers, TEmits extends EventDef$3 = never> = {
@@ -2320,6 +2609,7 @@ export type ToolEmitFn<TEvent = never> = (event: TEvent) => void;
 export type ToolExecuteOptions = {
     readonly toolCallId?: string;
     readonly signal?: AbortSignal;
+    readonly approved?: boolean;
 };
 
 // @public (undocumented)
@@ -2346,6 +2636,14 @@ export class ToolExecutionError extends Error {
     // (undocumented)
     readonly toolName: string;
 }
+
+// @public
+export const ToolFinished: AgentNetworkEventDef<"chat.tool-finished", S.Struct<{
+    readonly toolCallId: S.String;
+    readonly toolName: S.String;
+    readonly output: S.Unknown;
+    readonly isError: S.optional<S.Boolean>;
+}>>;
 
 // @public
 export class ToolInputError extends Error {
@@ -2464,6 +2762,12 @@ export type ToolSourceContext = {
 };
 
 // @public
+export const ToolStarted: AgentNetworkEventDef<"chat.tool-started", S.Struct<{
+    readonly toolCallId: S.String;
+    readonly toolName: S.String;
+}>>;
+
+// @public
 export class ToolTimeoutError extends Error {
     constructor(toolName: string, timeoutMs: number);
     // (undocumented)
@@ -2537,6 +2841,16 @@ export type UsageTotals = {
     cacheWriteTokens: number;
     costUsd: number;
 };
+
+// @public
+export const UserMessage: AgentNetworkEventDef<"chat.user-message", S.Struct<{
+    readonly text: S.String;
+    readonly files: S.optional<S.$Array<S.Struct<{
+        readonly data: S.String;
+        readonly mediaType: S.String;
+        readonly filename: S.optional<S.String>;
+    }>>>;
+}>>;
 
 // @public
 export type ValidationIssue = ToolIssue;

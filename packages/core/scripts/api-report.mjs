@@ -16,6 +16,7 @@ const update = process.argv.includes('--update');
 /** Entry points of the `exports` map, by report name. */
 const entries = {
   core: 'dist/index.d.ts',
+  'core-chat': 'dist/chat/index.d.ts',
   'core-matrix': 'dist/matrix/index.d.ts',
   'core-testing': 'dist/testing/index.d.ts',
 };

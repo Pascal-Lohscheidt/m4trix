@@ -82,6 +82,23 @@ export class ToolTimeoutError extends Error {
   }
 }
 
+/**
+ * The call needs someone's yes (see `Tool#needsApproval`) and was made without
+ * `{ approved: true }`. The tool did not run.
+ */
+export class ToolApprovalError extends Error {
+  readonly _tag = 'ToolApprovalError' as const;
+  readonly toolName: string;
+
+  constructor(toolName: string) {
+    super(
+      `Tool "${toolName}" needs an approval: ask for it, then run the call with { approved: true }`,
+    );
+    this.name = 'ToolApprovalError';
+    this.toolName = toolName;
+  }
+}
+
 function formatPath(path: ReadonlyArray<PropertyKey>): string {
   let out = '';
   for (const key of path) {

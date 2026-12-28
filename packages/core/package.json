@@ -16,6 +16,16 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./chat": {
+      "import": {
+        "types": "./dist/chat/index.d.ts",
+        "default": "./dist/chat/index.js"
+      },
+      "require": {
+        "types": "./dist/chat/index.d.cts",
+        "default": "./dist/chat/index.cjs"
+      }
+    },
     "./matrix": {
       "import": {
         "types": "./dist/matrix/index.d.ts",
@@ -40,6 +50,9 @@
   },
   "typesVersions": {
     "*": {
+      "chat": [
+        "./dist/chat/index.d.ts"
+      ],
       "matrix": [
         "./dist/matrix/index.d.ts"
       ],

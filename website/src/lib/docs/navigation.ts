@@ -52,6 +52,7 @@ export const DOCS_TABS: DocsTab[] = [
       {
         group: 'Guides',
         pages: [
+          'guides/loop-agent',
           'guides/patterns',
           'guides/models',
           'guides/tool-sources',

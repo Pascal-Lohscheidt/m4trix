@@ -1,0 +1,176 @@
+import type { Schema as S } from 'effect';
+import type { ConversationState } from '../chat/conversation.js';
+import type { ModelMessagesOptions } from '../chat/model-messages.js';
+import type { DependencyLayerDef, LayersFromDeps } from '../dependency-layer.js';
+import type { ChatModel, ModelAssistantMessage, ModelRequest } from '../model/chat-model.js';
+import type { RetryOptions } from '../model/retry.js';
+import type { Principal } from '../principal.js';
+import type { AnyToolDefinition, ToolDeps, ToolSchema } from '../tool.js';
+import type { ToolSource } from '../tool-source.js';
+
+type AnyLayer = DependencyLayerDef<string, unknown, S.Constraint>;
+type MaybePromise<T> = T | Promise<T>;
+
+/** What the functions among the options of a `LoopAgent` get: who asks, and in which chat. */
+export type LoopAgentContext<TLayers = Readonly<Record<string, unknown>>> = {
+  /** The conversation as the model gets it. A summary may have replaced its older part. */
+  readonly conversation: ConversationState;
+  /** The layers of `dependsOn` and of the tools. */
+  readonly layers: TLayers;
+  /** Who the run acts for (from `auth`); `undefined` for anonymous runs. */
+  readonly principal: Principal | undefined;
+  readonly runId: string;
+  /** The id of the chat. */
+  readonly contextId: string;
+  /** Aborted when the run ends. */
+  readonly signal: AbortSignal;
+};
+
+/** A tool the model wants to call, as the hooks see it. */
+export type LoopToolCall = {
+  readonly toolCallId: string;
+  readonly toolName: string;
+  /** What the model wrote: JSON. */
+  readonly input: unknown;
+  /**
+   * The input, typed, when this is a call of `tool`. `undefined` for a call of another tool, and
+   * for an input the tool does not take.
+   */
+  inputOf<TInput>(tool: { readonly schema: ToolSchema<TInput, unknown> }): TInput | undefined;
+};
+
+/** A tool call that ran, as `afterTool` sees it. */
+export type LoopFinishedToolCall = LoopToolCall & {
+  /**
+   * What the tool returned, typed, when this is a call of `tool`. `undefined` for a call of
+   * another tool, and for one that failed.
+   */
+  outputOf<TOutput>(tool: { readonly schema: ToolSchema<unknown, TOutput> }): TOutput | undefined;
+};
+
+/** The result of a tool call as the model gets it: JSON. With `isError`, `output` says what failed. */
+export type LoopToolResult = { readonly output: unknown; readonly isError?: boolean };
+
+/** What `beforeTool` may say about a call. Nothing: it may run. */
+export type LoopToolDecision =
+  /** Run it with this input instead. */
+  | { readonly input: unknown }
+  /** Do not run it, and tell the model why. */
+  | { readonly refuse: string }
+  /** Ask the user first, and tell them why. */
+  | { readonly approval: string };
+
+// biome-ignore lint/suspicious/noConfusingVoidType: an async hook without a return gives a Promise<void>
+type Nothing = undefined | void;
+
+/**
+ * Functions around the model and the tools: guardrails, logging, limits of your own. All may be
+ * async. One that throws fails the run.
+ */
+export type LoopAgentHooks<TLayers = Readonly<Record<string, unknown>>> = {
+  /**
+   * Before every model call of a turn (not before the summaries of `contextTokens`). Return a
+   * changed request, or `{ answer }` to end the turn with that text, without the model.
+   */
+  readonly beforeModel?: (
+    request: ModelRequest,
+    ctx: LoopAgentContext<TLayers>,
+  ) => MaybePromise<ModelRequest | { readonly answer: string } | Nothing>;
+  /**
+   * Gets what the model answered before anything of it is stored or run. Return a changed answer to
+   * replace it. The user may have seen the text already, while it was written: it is replaced.
+   */
+  readonly afterModel?: (
+    answer: ModelAssistantMessage,
+    ctx: LoopAgentContext<TLayers>,
+  ) => MaybePromise<ModelAssistantMessage | Nothing>;
+  /**
+   * Before a tool runs. Return nothing to allow the call, or a `LoopToolDecision`. Not asked about a
+   * call that someone approved already, or that cannot run anyway.
+   */
+  readonly beforeTool?: (
+    call: LoopToolCall,
+    ctx: LoopAgentContext<TLayers>,
+  ) => MaybePromise<LoopToolDecision | Nothing>;
+  /** Gets the result of a tool before it is stored. Return a changed one to replace it. */
+  readonly afterTool?: (
+    call: LoopFinishedToolCall,
+    result: LoopToolResult,
+    ctx: LoopAgentContext<TLayers>,
+  ) => MaybePromise<LoopToolResult | Nothing>;
+};
+
+/** Tools, and sources that say which ones to use now (see `ToolSource`). */
+export type LoopAgentTools = ReadonlyArray<AnyToolDefinition | ToolSource>;
+
+/** The layers an agent with these options works with. */
+export type LoopAgentDeps<TLayer extends AnyLayer, TTools extends LoopAgentTools> =
+  | TLayer
+  | ToolDeps<TTools[number]>;
+
+type Settings<TLayers, TOutput extends S.Constraint> = Pick<
+  ModelMessagesOptions,
+  'allowFileUrl'
+> & {
+  /**
+   * The model that answers, or a function that picks one, e.g. by `ctx.principal`. A function is
+   * asked once per turn.
+   */
+  readonly model: ChatModel | ((ctx: LoopAgentContext<TLayers>) => MaybePromise<ChatModel>);
+  /**
+   * The system prompt. A function is asked once per turn. Let it say the same during a whole chat
+   * (no time of day, that is for the message of the user or a tool): after a change the provider
+   * reads all of the conversation anew instead of from its cache, and Claude loses what it thought.
+   */
+  readonly system?: string | ((ctx: LoopAgentContext<TLayers>) => MaybePromise<string>);
+  /** How many times the model may be called in a turn. In the last one it has to answer. Default 50. */
+  readonly maxSteps?: number;
+  /**
+   * How many tokens a request may take, by the provider's count. Default 100,000. In a longer
+   * conversation, old tool outputs are shortened, then its older half is replaced by a summary; one
+   * tool output never takes more than a quarter. Only the model gets less: the stored conversation
+   * stays whole. `Infinity` turns it off.
+   */
+  readonly contextTokens?: number;
+  /** Writes the summaries. Default: `model`. A small, fast one will do. */
+  readonly summaryModel?: ChatModel;
+  /** How often a failed model call is tried again (see `withRetry`); `false` for never. */
+  readonly retry?: RetryOptions | false;
+  /**
+   * The answer is a value of this schema (an `S.Struct`) instead of text. Read it with `outputOf`.
+   * The model has three tries, then the run fails with a `LoopAgentOutputError`.
+   */
+  readonly output?: TOutput;
+} & LoopAgentHooks<TLayers>;
+
+/** What a `LoopAgent` is made of. Only `model` is needed. */
+export type LoopAgentOptions<
+  TLayer extends AnyLayer = never,
+  TTools extends LoopAgentTools = [],
+  TOutput extends S.Constraint = never,
+> = Settings<LayersFromDeps<LoopAgentDeps<TLayer, TTools>>, TOutput> & {
+  /**
+   * What the model may call: tools, `ToolSource`s, or a function that returns both. Sources and the
+   * function are asked before every model call. A tool that emits events belongs into the list
+   * itself.
+   */
+  readonly tools?:
+    | TTools
+    | ((ctx: LoopAgentContext<LayersFromDeps<TLayer>>) => MaybePromise<LoopAgentTools>);
+  /** Layers for your functions and sources. Those of the tools in `tools` are there anyway. */
+  readonly dependsOn?: ReadonlyArray<TLayer>;
+};
+
+/** The options as the loop works with them. */
+export type LoopConfig = Settings<never, S.Constraint> & {
+  readonly name: string;
+  readonly maxSteps: number;
+  readonly contextTokens: number;
+  readonly retry: RetryOptions | false;
+  /** What to ask before every model call. The other tools belong to the agent. */
+  readonly sources:
+    | LoopAgentTools
+    | ((ctx: LoopAgentContext<never>) => MaybePromise<LoopAgentTools>);
+  /** The tool the model answers with, when `output` is set. */
+  readonly answerTool: AnyToolDefinition | undefined;
+};

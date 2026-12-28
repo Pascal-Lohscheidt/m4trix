@@ -3,6 +3,7 @@ import { defineConfig } from 'tsup';
 export default defineConfig({
   entry: {
     index: 'src/index.ts',
+    'chat/index': 'src/chat/index.ts',
     'matrix/index': 'src/matrix/index.ts',
     'testing/index': 'src/testing/index.ts',
   },

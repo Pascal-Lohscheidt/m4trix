@@ -137,6 +137,35 @@ export {
   type WiringIssue,
   type WiringWarningCode,
 } from './agent-network/wiring.js';
+export { applyChatEvent, type ChatEventLike } from './chat/apply-chat-event.js';
+export type {
+  ChatAssistantMessage,
+  ChatFilePart,
+  ChatMessage,
+  ChatReasoningPart,
+  ChatTextPart,
+  ChatToolPart,
+  ChatUserMessage,
+} from './chat/chat-message.js';
+export { chatMessages } from './chat/chat-messages.js';
+export {
+  Conversation,
+  type ConversationEntry,
+  type ConversationState,
+} from './chat/conversation.js';
+export {
+  ApprovalDecided,
+  ApprovalRequested,
+  AssistantMessage,
+  AssistantStep,
+  MessageDiscarded,
+  ReasoningDelta,
+  TextDelta,
+  ToolFinished,
+  ToolStarted,
+  UserMessage,
+} from './chat/events.js';
+export { type ModelMessagesOptions, modelMessages } from './chat/model-messages.js';
 export { consoleTracer, consoleTracerLayer } from './console-tracer.js';
 export {
   type AnyContextFold,
@@ -279,6 +308,18 @@ export {
   type UnboundEvent,
 } from './io/index.js';
 export { consoleNetworkLogger, type NetworkLogger } from './logger.js';
+export { LoopAgent } from './loop-agent/loop-agent.js';
+export type {
+  LoopAgentContext,
+  LoopAgentHooks,
+  LoopAgentOptions,
+  LoopAgentTools,
+  LoopFinishedToolCall,
+  LoopToolCall,
+  LoopToolDecision,
+  LoopToolResult,
+} from './loop-agent/options.js';
+export { LoopAgentOutputError, outputOf } from './loop-agent/typed-answer.js';
 export type {
   NetworkMetric,
   NetworkMetricHandler,
@@ -327,6 +368,7 @@ export {
   type BoundTool,
   TOOL_NAME_PATTERN,
   Tool,
+  type ToolApprovalContext,
   type ToolBindOptions,
   type ToolDefinition,
   type ToolDeps,
@@ -339,6 +381,7 @@ export {
   type ToolSchema,
 } from './tool.js';
 export {
+  ToolApprovalError,
   ToolDefinitionError,
   ToolExecutionError,
   ToolInputError,

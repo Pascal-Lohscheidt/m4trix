@@ -1,0 +1,40 @@
+import { Result } from 'effect';
+import { storedPayloadOf, toStoredJson } from '../agent-network/stored-payload.js';
+import type { BoundTool, ToolSchema } from '../tool.js';
+import { describeCause, type ToolModelResult } from '../tool-errors.js';
+import type { LoopToolResult } from './options.js';
+
+/** Results the model gets for calls that could not run, or did not end well. */
+const failure = (output: string): LoopToolResult => ({ output, isError: true });
+
+export const INVALID_JSON =
+  'The input of this call is not valid JSON. Call the tool again with all of its input.';
+
+export function noSuchTool(name: string, tools: ReadonlyArray<BoundTool>): LoopToolResult {
+  const names = tools.map(({ schema }) => schema.name).join(', ');
+  return failure(
+    `There is no tool "${name}". ${names ? `Your tools are: ${names}.` : 'You have no tools.'}`,
+  );
+}
+
+export const invalidJson = (): LoopToolResult => failure(INVALID_JSON);
+
+export const refused = (reason: string): LoopToolResult =>
+  failure(`This call was not run: ${reason}`);
+
+/** What a tool returned, as the JSON that goes into the store and to the model. */
+export function resultOf(schema: ToolSchema, result: ToolModelResult<unknown>): LoopToolResult {
+  if (!result.ok) return failure(result.error.message);
+  const json = storedPayloadOf(schema.output, result.output);
+  if (Result.isSuccess(json)) return { output: json.success ?? null };
+  return failure(
+    `Tool "${schema.name}" returned a result that is not JSON: ${describeCause(json.failure)}. ` +
+      'This is a bug in the tool: other input will not help.',
+  );
+}
+
+/** A result as a hook changed it. */
+export const changedResult = ({ output, isError }: LoopToolResult): LoopToolResult => ({
+  output: toStoredJson(output) ?? null,
+  ...(isError ? { isError } : {}),
+});

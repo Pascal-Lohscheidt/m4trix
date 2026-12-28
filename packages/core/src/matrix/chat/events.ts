@@ -1,0 +1,148 @@
+import { Schema as S } from 'effect';
+import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
+import { ChatEventName } from './event-names.js';
+
+/**
+ * The events of a chat. `LoopAgent` speaks them, and an agent you write yourself can too: then
+ * `Conversation`, `modelMessages`, `chatMessages` and `applyChatEvent` work for it.
+ *
+ * A `UserMessage` or an `ApprovalDecided` starts a turn. Exactly one `AssistantMessage` or
+ * `ApprovalRequested` ends it.
+ */
+
+const providerData = S.optional(S.Record(S.String, S.Unknown));
+
+const Text = S.Struct({ type: S.Literal('text'), text: S.String, providerData });
+const Reasoning = S.Struct({ type: S.Literal('reasoning'), text: S.String, providerData });
+const ToolCall = S.Struct({
+  type: S.Literal('tool-call'),
+  toolCallId: S.String,
+  toolName: S.String,
+  input: S.optional(S.Unknown),
+  invalidInput: S.optional(S.String),
+  providerData,
+});
+
+/** A `ModelAssistantMessage`. */
+export const AssistantContent = S.Struct({
+  role: S.Literal('assistant'),
+  content: S.Union([S.String, S.Array(S.Union([Text, Reasoning, ToolCall]))]),
+  model: S.optional(S.String),
+});
+
+export const ChatFile = S.Struct({
+  data: S.String,
+  mediaType: S.String,
+  filename: S.optional(S.String),
+});
+
+/** Why a turn ended before the model was done. */
+export const Stopped = S.Literals(['max-steps', 'cancelled', 'length', 'content-filter']);
+
+/** What the request and the answer took, by the provider's count. `contextTokens` goes by it. */
+const tokens = S.optional(S.Number);
+
+export const RequestedApproval = S.Struct({
+  toolCallId: S.String,
+  toolName: S.String,
+  input: S.Unknown,
+  reason: S.optional(S.String),
+});
+
+/**
+ * What a user wrote; starts a turn. `files[].data` is base64 or a `data:` URL. A web URL is not
+ * passed to the model unless you allow it: see `LoopAgentOptions.allowFileUrl`.
+ */
+export const UserMessage = AgentNetworkEvent.of(
+  ChatEventName.userMessage,
+  S.Struct({ text: S.String, files: S.optional(S.Array(ChatFile)) }),
+);
+
+const Delta = S.Struct({ messageId: S.String, text: S.String });
+
+/**
+ * A piece of the text the model is writing. Transient: for the screen, not for the store. The
+ * `AssistantStep` or `AssistantMessage` with the same `messageId` brings the whole text.
+ */
+export const TextDelta = AgentNetworkEvent.of(ChatEventName.textDelta, Delta, { transient: true });
+
+/** Like `TextDelta`, for what the model thinks before it answers. */
+export const ReasoningDelta = AgentNetworkEvent.of(ChatEventName.reasoningDelta, Delta, {
+  transient: true,
+});
+
+/**
+ * The model starts its answer over (after a failed call): drop what you show of the message
+ * `messageId`. Its deltas come again, under a new id. Transient, like the deltas.
+ */
+export const MessageDiscarded = AgentNetworkEvent.of(
+  ChatEventName.messageDiscarded,
+  S.Struct({ messageId: S.String }),
+  { transient: true },
+);
+
+/** What the model said and which tools it called. The turn goes on. */
+export const AssistantStep = AgentNetworkEvent.of(
+  ChatEventName.assistantStep,
+  S.Struct({
+    messageId: S.String,
+    message: AssistantContent,
+    /** What the model was told after it, next to the results of its calls. Not for the user. */
+    followUp: S.optional(S.String),
+    tokens,
+  }),
+);
+
+/** A tool call begins to run. */
+export const ToolStarted = AgentNetworkEvent.of(
+  ChatEventName.toolStarted,
+  S.Struct({ toolCallId: S.String, toolName: S.String }),
+);
+
+/**
+ * The result of a tool call, as the model gets it. With `isError`, `output` says what went wrong.
+ * The first result of a call counts.
+ */
+export const ToolFinished = AgentNetworkEvent.of(
+  ChatEventName.toolFinished,
+  S.Struct({
+    toolCallId: S.String,
+    toolName: S.String,
+    output: S.Unknown,
+    isError: S.optional(S.Boolean),
+  }),
+);
+
+/**
+ * The answer; ends the turn. `text` is all of its text. `output` is there when the agent gives
+ * typed answers (read it with `outputOf`), `stopped` when the turn ended before the model was done.
+ */
+export const AssistantMessage = AgentNetworkEvent.of(
+  ChatEventName.assistantMessage,
+  S.Struct({
+    messageId: S.String,
+    text: S.String,
+    message: AssistantContent,
+    output: S.optional(S.Unknown),
+    stopped: S.optional(Stopped),
+    tokens,
+  }),
+);
+
+/**
+ * Tool calls that run only when someone says yes; ends the turn. `calls` are all that are open.
+ * Show each with its `input`: that is what runs. Answer each with an `ApprovalDecided`.
+ */
+export const ApprovalRequested = AgentNetworkEvent.of(
+  ChatEventName.approvalRequested,
+  S.Struct({ calls: S.Array(RequestedApproval) }),
+);
+
+/**
+ * Yes or no to one call of an `ApprovalRequested`; starts a turn in the same conversation. The
+ * `reason` of a no goes to the model. A decision about a call that is not open does nothing.
+ */
+export const ApprovalDecided = AgentNetworkEvent.of(
+  ChatEventName.approvalDecided,
+  S.Struct({ toolCallId: S.String, approved: S.Boolean, reason: S.optional(S.String) }),
+);

@@ -1,0 +1,28 @@
+import type { RunLifecycleEventName } from '../agent-network/run-lifecycle.js';
+
+/**
+ * The names of the chat events. Apart from their definitions, so that `applyChatEvent` can go
+ * into a browser bundle without them (and the schemas they are made of).
+ */
+export const ChatEventName = {
+  userMessage: 'chat.user-message',
+  textDelta: 'chat.text-delta',
+  reasoningDelta: 'chat.reasoning-delta',
+  messageDiscarded: 'chat.message-discarded',
+  assistantStep: 'chat.assistant-step',
+  toolStarted: 'chat.tool-started',
+  toolFinished: 'chat.tool-finished',
+  assistantMessage: 'chat.assistant-message',
+  approvalRequested: 'chat.approval-requested',
+  approvalDecided: 'chat.approval-decided',
+} as const;
+
+/** The events that end a run, whatever ended it. */
+export const RUN_END_NAMES: ReadonlyArray<string> = [
+  'm4trix:run.completed',
+  'm4trix:run.failed',
+  'm4trix:run.cancelled',
+] satisfies RunLifecycleEventName[];
+
+/** The tool a model gives a typed answer with. How the answer is asked for, so nobody is shown it. */
+export const ANSWER_TOOL_NAME = 'm4trix_answer';
