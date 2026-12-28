@@ -24,16 +24,23 @@ export type M4trixTracerOptions = {
 /**
  * Adapts a {@link Tracer} to core's `NetworkTracer`. A network run becomes a trace whose session is
  * the run's context id; agent invocations nest under it, and published events are recorded on it.
+ * A run begun in another one (`ctx.run`, `ctx.start`) nests under the invocation that began it, so
+ * one trace shows all of them and what they cost together.
  */
 export function toM4trixTracer(tracer: Tracer, options: M4trixTracerOptions = {}): NetworkTracer {
   const captureEvents = options.captureEvents ?? true;
 
   return {
-    onRunStart: async ({ runId, contextId }) => {
+    onRunStart: async ({ runId, contextId, parent }) => {
+      const run = { runId, type: 'chain', name: options.name ?? 'agent-network' } as const;
+      if (parent) {
+        // Session, project and labels are the trace's, which its first run has set.
+        const parentRunId = parent.scope?.runId ?? parent.runId;
+        tracer.startRun({ ...run, parentRunId, metadata: { contextId } });
+        return;
+      }
       tracer.startRun({
-        runId,
-        type: 'chain',
-        name: options.name ?? 'agent-network',
+        ...run,
         sessionId: contextId,
         ...(options.projectId ? { projectId: options.projectId } : {}),
         ...(options.labels ? { labels: options.labels } : {}),

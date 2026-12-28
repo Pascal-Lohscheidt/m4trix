@@ -41,6 +41,42 @@ describe('toM4trixTracer', () => {
     });
   });
 
+  it('nests a run begun in another one under the invocation that began it', async () => {
+    const { tracer, structure } = setup();
+    const network = toM4trixTracer(tracer, { name: 'support-bot', labels: { source: 'prod' } });
+    const parent = { runId: 'run-1', agentId: 'planner' };
+
+    await network.onRunStart({ runId: 'run-1', contextId: 'ctx-1' });
+    const scope = await network.onAgentInvokeStart({
+      agentId: 'planner',
+      trigger: trigger('run-1'),
+    });
+    await network.onRunStart({
+      runId: 'run-2',
+      contextId: 'ctx-2',
+      parent: { ...parent, scope },
+    });
+    // Without a scope (e.g. the tracer failed on the invocation) it lands under the run itself.
+    await network.onRunStart({ runId: 'run-3', contextId: 'ctx-3', parent });
+    await network.onRunEnd({ runId: 'run-3', contextId: 'ctx-3' });
+    await network.onRunEnd({ runId: 'run-2', contextId: 'ctx-2' }, new Error('gave up'));
+    await network.onAgentInvokeEnd(scope);
+    await network.onRunEnd({ runId: 'run-1', contextId: 'ctx-1' });
+
+    expect(structure.run('run-2')).toMatchObject({
+      traceId: 'run-1',
+      parentRunId: scope.runId,
+      type: 'chain',
+      name: 'support-bot',
+      metadata: { contextId: 'ctx-2' },
+      status: 'error',
+    });
+    expect(structure.run('run-3')).toMatchObject({ traceId: 'run-1', parentRunId: 'run-1' });
+    // The session, the project and the labels are those of the whole trace.
+    expect(structure.run('run-2')?.annotation).toBeUndefined();
+    expect(structure.trace('run-1')).toMatchObject({ sessionId: 'ctx-1', runCount: 4 });
+  });
+
   it('nests agent invocations and their spans, reading usage from LLM span output', async () => {
     const { tracer, structure, payloads } = setup();
     const network = toM4trixTracer(tracer);
@@ -427,6 +463,81 @@ describe('toM4trixTracer in an agent network', () => {
       { networkTracer: toM4trixTracer(tracer) },
     );
   }
+
+  it('records the runs an agent begins as parts of one trace, with what they cost', async () => {
+    const { tracer, structure } = setup();
+    const research = AgentNetworkEvent.of('research', S.Struct({ depth: S.Number }));
+    const report = AgentNetworkEvent.of('report', S.Struct({ text: S.String }));
+    const agents = AgentNetwork.setup(
+      ({ mainChannel, registerAgent }) => {
+        registerAgent(
+          Agent.of('lead')
+            .listensTo([request])
+            .emits([research, response])
+            .logic(async ({ run, reportUsage, emit }) => {
+              const answers = [1, 1].map((depth) =>
+                run(research.make({ depth }), { until: report }),
+              );
+              reportUsage({ inputTokens: 1, costUsd: 0.5 });
+              const texts = (await Promise.all(answers)).map(({ text }) => text);
+              emit(response.make({ response: texts.join() }));
+            }),
+        )
+          .subscribe(mainChannel)
+          .publishTo(mainChannel);
+        registerAgent(
+          Agent.of('researcher')
+            .listensTo([research])
+            .emits([research, report])
+            .logic(async ({ triggerEvent, run, reportUsage, emit }) => {
+              const { depth } = triggerEvent.payload;
+              reportUsage({ inputTokens: 10, costUsd: 1 });
+              if (depth > 0) await run(research.make({ depth: depth - 1 }), { until: report });
+              emit(report.make({ text: `level ${depth}` }));
+            }),
+        )
+          .subscribe(mainChannel)
+          .publishTo(mainChannel);
+      },
+      { networkTracer: toM4trixTracer(tracer) },
+    );
+    const app = await agents.start();
+    const answer = await app.run(request.make({ request: 'ping' }), {
+      until: response,
+      runId: 'run-1',
+      contextId: 'conversation-1',
+    });
+    await app.stop();
+
+    expect(answer).toEqual({ response: 'level 1,level 1' });
+    expect(new Set(structure.traces.map(({ traceId }) => traceId))).toEqual(new Set(['run-1']));
+    expect(structure.trace('run-1')).toMatchObject({
+      sessionId: 'conversation-1',
+      status: 'success',
+      tokens: { input: 41, output: 0 },
+      costUsd: 4.5,
+    });
+    const runs = (await structure.getTrace('run-1'))?.runs ?? [];
+    const path = (runId: string | undefined): string[] => {
+      const run = runs.find((candidate) => candidate.runId === runId);
+      return run ? [...path(run.parentRunId), run.name] : [];
+    };
+    const branch = ['agent-network', 'lead', 'agent-network', 'researcher'];
+    expect(
+      runs
+        .filter(({ type }) => type === 'agent')
+        .map(({ runId }) => path(runId).join(' > '))
+        .sort(),
+    ).toEqual(
+      [
+        branch.slice(0, 2),
+        branch,
+        branch,
+        [...branch, 'agent-network', 'researcher'],
+        [...branch, 'agent-network', 'researcher'],
+      ].map((names) => names.join(' > ')),
+    );
+  });
 
   it('records a request whose client stopped reading as a cancelled trace', async () => {
     const { tracer, structure } = setup();
