@@ -19,7 +19,7 @@ import {
 } from '@/lib/agent-run';
 
 /**
- * The event plane of the recorded run. Channels are rails (one PubSub each), agents are cards
+ * The event plane of the recorded run. Channels are rails, agents are cards
  * plugged into the rails they subscribe or publish to. A packet runs down its emitter's wire, along
  * the channel and up to each receiver. Everything is placed in percent and driven by the replay
  * clock (--t on an ancestor), so no React render happens per frame.

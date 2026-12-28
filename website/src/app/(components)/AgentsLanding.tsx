@@ -70,7 +70,7 @@ function Hero() {
                 weight="bold"
               />
             </a>
-            <CopyCommand command="pnpm add @m4trix/core effect@3" />
+            <CopyCommand command="pnpm add @m4trix/core effect@4" />
           </div>
         </div>
 
@@ -95,7 +95,7 @@ const STACK = [siTypescript, siEffect, siNodedotjs, siNextdotjs, siExpress, siLa
 
 const SHIFTS = [
   {
-    pain: 'Adding a step means editing the graph, its state type and every edge around it.',
+    pain: 'Adding a step means rewiring the steps around it.',
     fix: 'Register one more agent on a channel. The others never find out.',
     code: 'registerAgent(reviewer).subscribe(client)',
   },
@@ -111,8 +111,8 @@ const SHIFTS = [
   },
   {
     pain: 'Waiting on a sub-agent or a human approval turns into polling and callbacks.',
-    fix: 'emitAndAwait publishes a request and resumes on the matching reply.',
-    code: 'await emitAndAwait(Ask.make(q), Answer.is)',
+    fix: 'ask publishes a request and resolves with the matching reply, typed.',
+    code: 'const { approved } = await ask(Request.make(plan), Decision)',
   },
 ];
 
@@ -177,26 +177,31 @@ function Wiring() {
 
 /* ─── Production pieces ───────────────────────────────────────────────── */
 
-const AWAIT_CODE = `const reply = await emitAndAwait(
+const AWAIT_CODE = `const { approved } = await ask(
   ApprovalRequested.make({ action, reason }),
-  ApprovalResolved.is,
-  { timeout: '30 seconds' },
+  ApprovalResolved,
+  { timeout: '5 minutes' },
 )`;
 
 const LAYERS_CODE = `const network = AgentNetwork
-  .dependsOn([Database])
+  .dependsOn(Database)
   .setup(wire)
 
-network.run({ layers: {} })`;
-
-const TEST_CODE = `const emitted = []
-await assistant.invoke({
-  triggerEvent: Message.makeBound(
-    { runId: 'r1', contextId: 'c1' },
-    { role: 'user', text: 'hi' },
-  ),
-  emit: (event) => emitted.push(event),
+const app = await network.start({
+  layers: {},
 })`;
+
+const TEST_CODE = `const triggerEvent = Question
+  .makeBound({}, { text: 'Hi' })
+const emitted: unknown[] = []
+await answerer.produce().invoke({
+  triggerEvent,
+  emit: (event) => emitted.push(event),
+})
+
+expect(emitted).toEqual([
+  Answer.make({ text: 'You asked: Hi' }),
+])`;
 
 function Production() {
   return (
@@ -211,14 +216,14 @@ function Production() {
           <h3 className="bento-title">Wait for a reply, from an agent or a person</h3>
           <p className="bento-body max-w-[56ch]">
             The remediator in the run above asks before rolling back. The request streams to the
-            browser, and the tool resumes when the matching event comes back.
+            browser, and the agent goes on when your server hands the answer to app.reply.
           </p>
           <div className="mt-6 flex flex-col gap-3">
             <CodeBlock
               className="agent-code-block min-w-0"
               code={AWAIT_CODE}
               language="typescript"
-              filename="rollback-deploy.tool.ts"
+              filename="remediator.ts"
             />
             <div className="mono-panel grid min-w-0 gap-x-6 sm:grid-cols-[auto_1fr]">
               <span className="text-text-3">client</span>
@@ -236,7 +241,7 @@ function Production() {
         <div className="bento-cell">
           <h3 className="bento-title">Dependencies the compiler checks</h3>
           <p className="bento-body mb-6">
-            The network declares the layers its agents and tools need. Run it without one and it
+            The network declares the layers its agents and tools need. Start it without one and it
             does not compile.
           </p>
           <CodeBlock
@@ -264,9 +269,9 @@ function Production() {
             className="agent-code-block mt-auto min-w-0"
             code={TEST_CODE}
             language="typescript"
-            filename="assistant.spec.ts"
+            filename="answerer.spec.ts"
           />
-          <p className="mt-3 font-mono text-[12px] text-success">✓ replies to a user message</p>
+          <p className="mt-3 font-mono text-[12px] text-success">✓ answers a question</p>
         </div>
 
         <div className="bento-cell lg:col-span-2">
@@ -296,19 +301,21 @@ function Production() {
 
 /* ─── Ship ────────────────────────────────────────────────────────────── */
 
-const ROUTE_CODE = `import { NextEndpoint, registerSSEStream } from '@m4trix/core'
+const ROUTE_CODE = `import { FetchEndpoint, registerSSEStream } from '@m4trix/core'
 
-const api = network.expose(
-  registerSSEStream({ channel: 'client', triggerEvents: [UserMessage] }),
-)
+const api = network.expose(registerSSEStream({
+  triggerEvents: [UserMessage],
+  layers: { Llm: llm, Ops: ops },
+}))
 
-const handler = NextEndpoint.from(api, {
+const endpoint = FetchEndpoint.from(api, {
   requestToContextId: (req) =>
     req.headers.get('x-chat-id') ?? crypto.randomUUID(),
-}).handler()
+})
 
-export const POST = handler
-export const GET = handler // EventSource: ?payload=<JSON>`;
+export const POST = endpoint.handler()
+export const GET = endpoint.handler() // EventSource: ?payload=<JSON>
+export const DELETE = endpoint.cancelHandler() // a stop button`;
 
 function Ship() {
   return (
@@ -317,7 +324,8 @@ function Ship() {
       <p className="lp-lead mb-12">
         Expose the client channel and mount the handler. A body that fails the event schema gets a
         400 before any run starts. The response streams that run&apos;s events from the channel and
-        closes when the run ends. Express works the same way.
+        closes when the run ends. The handler takes a Request and returns a Response, so it also
+        fits Hono, Bun, Deno and Workers. Express has an adapter of its own.
       </p>
       <div className="grid gap-4 lg:grid-cols-2">
         <CodeBlock
@@ -357,7 +365,7 @@ const CONTROLS: Control[] = [
   {
     api: 'maxDepth · maxEvents · maxCostUsd',
     title: 'Loops and spend have a ceiling',
-    body: 'A run fails 100 hops deep or past 1000 events. Report what each model call used and it also stops at your budget.',
+    body: 'A run fails 100 hops deep or past 1000 stored events. Report what each model call used and it also stops at your budget.',
     code: {
       file: 'network.ts',
       source: `AgentNetwork.setup(wire, { maxCostUsd: 0.5 })
@@ -463,19 +471,19 @@ function RunControls() {
 const FAQ: FaqItem[] = [
   {
     q: 'Is it ready for production?',
-    a: 'Not yet. The package is pre-alpha and the API still changes between minor versions. History goes through a pluggable store, in memory by default, but a run lives on the instance that started it. Several instances need a shared store and sticky routing until distributed transports land after 1.0.',
+    a: 'Not yet. The package is in alpha and the API still changes between minor versions. History goes through a pluggable store, in memory by default, with an adapter for Postgres. A run lives on the instance that started it, so several instances need a shared store and sticky routing.',
   },
   {
     q: 'How is this different from LangGraph?',
-    a: 'LangGraph compiles a graph of nodes and edges that share one state object. Here agents declare the events they listen to and emit, and the topology comes from channel subscriptions. You can still run a LangGraph or LangChain agent inside a handler.',
+    a: 'LangGraph models a workflow as a graph: nodes and edges over a shared state. Here agents declare the events they listen to and emit, and the topology comes from channel subscriptions. You can still run a LangGraph or LangChain agent inside a handler.',
   },
   {
     q: 'Do I need to know Effect?',
-    a: 'A little. Event payloads are Effect Schemas, re-exported as S. Agent logic is a plain async function, and the Next.js and Express adapters run the Effect runtime for you.',
+    a: 'No. You describe data with S, the schema part of Effect, and get it from @m4trix/core. Agents, tools and everything you call are plain async functions.',
   },
   {
     q: 'Which model providers does it support?',
-    a: 'Any. The core never calls a model itself. Your handler does, with LangChain, a provider SDK or plain fetch.',
+    a: 'Every model of the AI SDK works with LoopAgent, the ready-made chat with tools, and with complete(), which adds retries and a fallback. In your own handlers you can call a provider SDK, LangChain or plain fetch.',
   },
   {
     q: 'How do I see what happened in a run?',

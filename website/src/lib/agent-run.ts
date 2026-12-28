@@ -11,7 +11,7 @@ export type RunEvent = {
   by: string;
   /** Hops from the start event (meta.depth). */
   depth: number;
-  /** Index of the event that caused it (meta.causationId), or -1 for events from outside. */
+  /** Index of the event that caused it (meta.causationId), or -1 for the start and the run's end. */
   cause: number;
   payload: Record<string, unknown>;
 };
@@ -24,7 +24,7 @@ export type Invocation = {
   end: number;
 };
 
-/** A mocked model call, recorded through the agent's tracing scope. */
+/** A mocked model call. */
 export type Span = { lane: string; name: string; start: number; end: number };
 
 export type Run = {

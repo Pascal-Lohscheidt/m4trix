@@ -4,28 +4,28 @@ import { useState } from 'react';
 import CodeBlock from './CodeBlock';
 
 const AGENT_CODE = `const Message = AgentNetworkEvent.of('message', S.Struct({
-  role: S.Literal('user', 'assistant'),
+  role: S.Literals(['user', 'assistant']),
   text: S.String,
 }))
-const Chunk = AgentNetworkEvent.of('chunk', S.Struct({ delta: S.String }))
+const Chunk = AgentNetworkEvent.of('chunk', S.Struct({ delta: S.String }), { transient: true })
 
 export const assistant = Agent.of('assistant')
   .listensTo([Message])
   .emits([Message, Chunk])
   .tools(webSearch, askResearcher)
-  .logic(async ({ triggerEvent, emit, history, tools }) => {
+  .logic(async ({ triggerEvent, emit, history, tools, signal }) => {
     if (triggerEvent.payload.role !== 'user') return
-    const chat = (await history.context({ limit: 50 })).events.filter(Message.is)
+    const { events } = await history.context({ limit: 50 })
 
-    const reply = await streamReply({
-      history: chat,
+    const text = await streamReply({
+      messages: events.filter(Message.is).map((event) => event.payload),
       tools: tools.toTools(),
+      signal,
       onToken: (delta) => emit(Chunk.make({ delta })),
     })
 
-    emit(Message.make({ role: 'assistant', text: reply }))
-  })
-  .produce({})`;
+    emit(Message.make({ role: 'assistant', text }))
+  })`;
 
 type Part = { id: string; label: string; body: string; lines: number[] };
 
@@ -33,7 +33,7 @@ const PARTS: Part[] = [
   {
     id: 'events',
     label: 'Events',
-    body: 'A name and an Effect Schema. Payloads are validated at runtime and inferred at compile time.',
+    body: 'A name and a schema. Payloads are checked at runtime and typed at compile time. Transient events are streamed, never stored.',
     lines: [1, 2, 3, 4, 5],
   },
   {
@@ -46,7 +46,7 @@ const PARTS: Part[] = [
     id: 'emits',
     label: '.emits',
     body: 'emit accepts these events and nothing else. An undeclared event is a type error, and at runtime it fails the invocation. .make() checks the payload.',
-    lines: [9, 18, 21],
+    lines: [9, 19, 22],
   },
   {
     id: 'tools',

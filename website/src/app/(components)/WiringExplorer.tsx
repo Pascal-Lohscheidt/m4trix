@@ -2,6 +2,7 @@
 
 import { CheckIcon, PlusIcon } from '@phosphor-icons/react';
 import { useState } from 'react';
+import { SNIPPETS } from '@/lib/agent-run-code';
 import CodeBlock from './CodeBlock';
 
 type Extra = { id: string; file: string; does: string; line: string };
@@ -27,23 +28,10 @@ const EXTRAS: Extra[] = [
   },
 ];
 
-// The incident-triage network from the replay at the top of the page.
-const HEAD = `export const network = AgentNetwork.setup(
-  ({ mainChannel, createChannel, proxy, registerAgent, registerAggregator, endsOn }) => {
-    const work = createChannel('work')
-    const client = createChannel('client').proxy(proxy.sse())
-
-    registerAgent(triage).subscribe(mainChannel).publishTo(work).publishTo(client)
-    for (const agent of [logs, metrics, deploys]) {
-      registerAgent(agent).subscribe(work).publishTo(work).publishTo(client)
-    }
-    registerAggregator(findings).subscribe(work).publishTo(work)
-    registerAgent(remediator).subscribe(work).publishTo(client)`;
-
-const TAIL = `
-    endsOn(Answer)
-  },
-)`;
+// The incident-triage network from the replay at the top of the page, without its audit log.
+const NETWORK = SNIPPETS.find((snippet) => snippet.id === 'network')?.code ?? '';
+const HEAD = NETWORK.slice(0, NETWORK.indexOf('\n\n    // Listens to nothing in particular'));
+const TAIL = `\n${NETWORK.slice(NETWORK.lastIndexOf('    endsOn(Answer)'))}`;
 
 const HEAD_LINES = HEAD.split('\n').length;
 

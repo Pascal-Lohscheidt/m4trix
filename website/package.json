@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "record:agents": "pnpm --filter @m4trix/core exec tsx ../../website/scripts/record-agent-run.mts",
+    "record:agents": "tsx --tsconfig content/snippets/tsconfig.json scripts/record-agent-run.mts",
     "docs:snippets": "tsc -p content/snippets/tsconfig.json",
     "docs:record": "tsx --tsconfig content/snippets/tsconfig.json scripts/record-docs-runs.mts",
     "docs:record:check": "tsx --tsconfig content/snippets/tsconfig.json scripts/record-docs-runs.mts --check"

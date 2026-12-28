@@ -4,7 +4,7 @@ import { createTimeline, onScroll, stagger, utils } from 'animejs';
 import { useRef } from 'react';
 import { useAnimeScope } from './useAnimeScope';
 
-// The wire format NextEndpoint writes: the start event's position first, then one SSE message per
+// The wire format FetchEndpoint writes: the start event's position first, then one SSE message per
 // envelope of this run on the client channel. Durable events carry an `id:` (contextId/runId/
 // eventId) to resume from; transient ones (token chunks) do not. The run-end event closes it.
 const START_ID = 'chat-7/9b2e…/5d3a…';
@@ -59,7 +59,7 @@ export default function SseStreamGraphic() {
           <br />
           &nbsp;&nbsp;-H &apos;x-chat-id: chat-7&apos; \
           <br />
-          &nbsp;&nbsp;-d &apos;{'{'}&quot;text&quot;:&quot;Checkout p95 jumped&quot;{'}'}&apos;
+          &nbsp;&nbsp;--json &apos;{'{'}&quot;text&quot;:&quot;Checkout p95 jumped&quot;{'}'}&apos;
         </p>
         <p data-frame className="truncate text-text-4">
           id: {START_ID}
@@ -74,8 +74,10 @@ export default function SseStreamGraphic() {
               <span className={frame.end ? 'text-success' : 'text-(--accent)'}>{frame.name}</span>
             </span>
             <span className="block truncate text-text-3">
-              data: {'{'}&quot;name&quot;:&quot;{frame.name}&quot;,&quot;payload&quot;:
-              <span className="text-text-1">{frame.payload}</span>,&quot;meta&quot;:{'{…}}'}
+              data: {'{'}&quot;name&quot;:&quot;{frame.name}&quot;,&quot;meta&quot;:{'{…}'}
+              ,&quot;payload&quot;:
+              <span className="text-text-1">{frame.payload}</span>
+              {'}'}
             </span>
           </p>
         ))}
