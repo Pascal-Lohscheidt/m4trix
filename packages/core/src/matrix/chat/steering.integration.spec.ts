@@ -9,6 +9,8 @@ import { scriptedModel } from '../../testing/scripted-model.js';
 import { Agent } from '../agent.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
+import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
+import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { LoopAgent } from '../loop-agent/loop-agent.js';
 import type { ModelMessage, ModelRequest } from '../model/chat-model.js';
 import { complete } from '../model/complete.js';
@@ -17,7 +19,7 @@ import type { ChatMessage } from './chat-message.js';
 import { type Chat, createChat } from './create-chat.js';
 import { AssistantMessage, AssistantStep, TextDelta, UserMessage } from './events.js';
 import { gate } from './support-chat.spec-helper.js';
-import { lines, network as lineTo } from './test-page.spec-helper.js';
+import { answerLost, lines, network as lineTo } from './test-page.spec-helper.js';
 
 const closers: Array<() => unknown> = [];
 afterEach(async () => {
@@ -29,7 +31,7 @@ const saidIn = ({ messages }: ModelRequest): string => messages.at(-1)?.content 
 const KINDS = ['a LoopAgent', 'a LoopAgent next to another agent', 'an agent written by hand'];
 
 /** A chat with an agent that asks its model again as long as the user has written something new. */
-async function open(kind: string) {
+async function open(kind: string, store?: AgentNetworkStore) {
   const gates = new Map<string, ReturnType<typeof gate>>();
   const gateOf = (text: string) => {
     const known = gates.get(text) ?? gate();
@@ -67,15 +69,22 @@ async function open(kind: string) {
   const other = Agent.of('other')
     .listensTo([UserMessage])
     .logic(async () => {});
-  const network = AgentNetwork.setup(({ mainChannel, proxy, registerAgent, endsOn }) => {
-    mainChannel.proxy(proxy.sse());
-    registerAgent(assistant).subscribe(mainChannel).publishTo(mainChannel);
-    if (kind.includes('another')) registerAgent(other).subscribe(mainChannel);
-    endsOn(AssistantMessage);
-  });
-  const app: RunningNetwork = await network.start();
-  closers.push(() => app.stop());
-  const line = lineTo(chatEndpoint(app, { whenBusy: 'steer' }).fetch);
+  const start = async () => {
+    const network = AgentNetwork.setup(
+      ({ mainChannel, proxy, registerAgent, endsOn }) => {
+        mainChannel.proxy(proxy.sse());
+        registerAgent(assistant).subscribe(mainChannel).publishTo(mainChannel);
+        if (kind.includes('another')) registerAgent(other).subscribe(mainChannel);
+        endsOn(AssistantMessage);
+      },
+      { name: 'chat', ...(store && { store }) },
+    );
+    const app: RunningNetwork = await network.start();
+    closers.push(() => app.stop());
+    return { app, network, fetch: chatEndpoint(app, { whenBusy: 'steer' }).fetch };
+  };
+  const { app, network, fetch } = await start();
+  const line = lineTo(fetch);
   const openPage = () => {
     const chat: Chat = createChat({ url: '/api/chat?chat=42', fetch: line.fetch });
     closers.unshift(() => chat.close());
@@ -91,18 +100,27 @@ async function open(kind: string) {
       chat,
       shown,
       shows: (expected: string[]) => vi.waitFor(() => expect(shown()).toEqual(expected)),
-      is: (status: string) => vi.waitFor(() => expect(chat.getSnapshot().status).toBe(status)),
+      is: (status: string) =>
+        // What another process does is only looked at every now and then.
+        vi.waitFor(() => expect(chat.getSnapshot().status).toBe(status), { timeout: 4_000 }),
     };
   };
-  return { app, network, model, line, openPage, answer: (text: string) => gateOf(text).open() };
+  return {
+    ...{ app, network, model, line, openPage },
+    answer: (text: string) => gateOf(text).open(),
+    /** From now on the requests get to another process with the same store. */
+    moveOn: async () => {
+      line.server = (await start()).fetch;
+    },
+  };
 }
 
 const isWaiting = (message: ChatMessage | undefined): boolean =>
   message?.role === 'user' && message.isWaiting === true;
 
 /** `First` is being answered, on the page `one`; `two` was opened before that. */
-async function openWithTwoPages(kind: string) {
-  const server = await open(kind);
+async function openWithTwoPages(kind: string, store?: AgentNetworkStore) {
+  const server = await open(kind, store);
   const [one, two] = [server.openPage(), server.openPage()];
   await Promise.all([one.is('ready'), two.is('ready')]);
   await one.chat.send('First');
@@ -215,5 +233,40 @@ describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
     // What it had to wait for is there as well, in the end.
     expect(two.shown()).toEqual(whole);
     expect(line.starts()).toHaveLength(2);
+  });
+
+  describe('the answer to the message is lost, and a turn has it before the page tries again', () => {
+    test.each([
+      ['goes on', { isOver: false, isElsewhere: false }],
+      ['is over by then', { isOver: true, isElsewhere: false }],
+      ['goes on in another process', { isOver: false, isElsewhere: true }],
+      ['is over by then in another process', { isOver: true, isElsewhere: true }],
+    ])('one that %s', async (_, { isOver, isElsewhere }) => {
+      const store = createInMemoryNetworkStore({ durable: isElsewhere });
+      const { one, two, answer, line, model, moveOn, network } = await openWithTwoPages(
+        kind,
+        store,
+      );
+      line.next('POST', async (request, server) => {
+        const sent = await answerLost(request, server).catch((error) => error);
+        // The other page has its line to the first process.
+        if (isElsewhere) await moveOn();
+        answer('First');
+        if (isOver) answer('Second');
+        await vi.waitFor(() => expect(model.requests).toHaveLength(2));
+        if (isOver) {
+          await vi.waitFor(() => expect(network.getRunRegistry().size()).toBe(0));
+        }
+        throw sent;
+      });
+      await two.chat.send('Second');
+      expect(two.chat.getSnapshot().error).toBeUndefined();
+      answer('Second');
+      await Promise.all([one.is('ready'), two.is('ready')]);
+      expect(two.shown().slice(-2)).toEqual(whole.slice(2));
+      expect(one.shown()).toEqual(whole);
+      expect(model.requests).toHaveLength(2);
+      expect(line.starts()).toHaveLength(3);
+    });
   });
 });

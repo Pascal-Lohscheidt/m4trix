@@ -22,21 +22,11 @@ import {
   internalsOf,
   type TrackedRun,
 } from './plane-internals.js';
-import { type AwaitedEvents, type AwaitedResult, awaitedNames, awaitedResult } from './replies.js';
+import { type AwaitedEvents, awaitedNames } from './replies.js';
+import { type AwaitedRun, findStoredAnswer, findTaker } from './run-answers.js';
 import type { UnboundEvent } from './run-control.js';
-import {
-  ConversationBusyError,
-  NoListenerError,
-  RunEndedError,
-  RunIdInUseError,
-} from './run-errors.js';
-import {
-  createHandleReader,
-  createRunHandle,
-  findStoredAnswer,
-  handledRun,
-  outcomeOf,
-} from './run-handle.js';
+import { ConversationBusyError, NoListenerError, RunIdInUseError } from './run-errors.js';
+import { createHandleReader, createRunHandle, handledRun, outcomeOf } from './run-handle.js';
 import {
   isReservedEventName,
   outcomeError,
@@ -51,7 +41,6 @@ import { recordRun } from './run-log.js';
 import type { RunHandle, RunTimeouts, StartRunOptions } from './run-options.js';
 import type { RunRefusal } from './run-records.js';
 import { ledgerKeyOf } from './start-once.js';
-import type { Steerer } from './steering.js';
 import { type BusyPolicy, pickWhenBusy, policyFor } from './when-busy.js';
 
 type StartRequest = {
@@ -116,8 +105,7 @@ export type CheckedRun = {
 };
 
 /** A run that has its id: from here on it ends one way or the other, unless it is refused. */
-export type ClaimedRun = {
-  readonly meta: RunMeta;
+export type ClaimedRun = AwaitedRun & {
   /** The event it starts with. */
   readonly event: Envelope;
   readonly run: TrackedRun;
@@ -135,12 +123,6 @@ export type ClaimedRun = {
    * was over before.
    */
   readonly delivered: Effect.Effect<boolean, unknown>;
-  /** The event it was to run `until`, once that came. */
-  readonly answer: () => Envelope | undefined;
-  /** Resolves with how it ends, wherever that is. */
-  readonly outcome: () => Promise<RunOutcome>;
-  /** Its answer when it has `ended` in another process, where nobody here could hear it. */
-  readonly storedAnswer: (ended: RunOutcome) => Promise<Envelope | undefined>;
   /**
    * Records its events from now on. Succeeds with its handle once it is sure that there is such a
    * run; when it steers, with that of the run that has its event. Fails when it is refused.
@@ -186,92 +168,6 @@ export function pickTimeouts(options: RunTimeouts | undefined, where: string): R
 /** The meta of an event of `principal` (none for an anonymous one). */
 export const principalMeta = (principal: Principal | undefined): { principalId?: string } =>
   principal === undefined ? {} : { principalId: principal.id };
-
-/**
- * The answer of a run started to wait for `until`. Throws `RunEndedError` when it gave none, and why
- * it was refused when there is no such run. To be called before anything has happened in it.
- *
- * When another run takes the event (see `Steerer`), it is the first one that comes in there after
- * that. It does not end that run, and neither does `signal`: that only ends the waiting.
- */
-export async function answerOf<TUntil extends AwaitedEvents>(
-  {
-    meta,
-    run,
-    outcome,
-    answer,
-    storedAnswer,
-  }: Pick<ClaimedRun, 'meta' | 'outcome' | 'answer' | 'storedAnswer'> & {
-    readonly run?: TrackedRun | undefined;
-  },
-  until: TUntil,
-  caller: string,
-  signal?: AbortSignal,
-): Promise<AwaitedResult<TUntil>> {
-  const names = awaitedNames(until, caller);
-  const taken = run?.steerer && awaitAnswerOfTaker(run.steerer, until, names, signal);
-  if (run) await Effect.runPromise(run.accepted);
-  const itsOwn = async () => {
-    const ended = await outcome();
-    return { runId: meta.runId, ended, answered: answer() ?? (await storedAnswer(ended)) };
-  };
-  const { runId, answered, ended } = (await taken) ?? (await itsOwn());
-  if (!answered) throw new RunEndedError(runId, ended, names);
-  return awaitedResult(until, answered) as AwaitedResult<TUntil>;
-}
-
-/** What the run that takes the event answers, or how it ends without. `undefined`: none takes it. */
-async function awaitAnswerOfTaker(
-  steerer: Steerer,
-  until: AwaitedEvents,
-  names: ReadonlySet<string>,
-  signal: AbortSignal | undefined,
-) {
-  const isAnswered = Deferred.makeUnsafe<void>();
-  const startId = steerer.event.meta.eventId as string;
-  let answered: Envelope | undefined;
-  let stop = (): void => {};
-  steerer.answeredBy = names;
-  steerer.onMove(({ plane, run }) => {
-    internalsOf(plane).expectEvents(until);
-    const stopWaiting = run.awaitAnswer(steerer);
-    let isOn = false;
-    const stopListening = run.listen((envelope) => {
-      if (isOn && names.has(envelope.name) && !isLastWord(envelope)) {
-        answered ??= envelope;
-        Deferred.doneUnsafe(isAnswered, Exit.void);
-      }
-      isOn ||= envelope.meta.eventId === startId;
-    });
-    return (isStored) => {
-      stop = () => {
-        stopListening();
-        stopWaiting();
-      };
-      if (!isStored) stop();
-    };
-  });
-  const taker = await Effect.runPromise(steerer.taken);
-  if (!taker) return undefined;
-  const { run, meta, plane } = taker;
-  try {
-    const ended = await Effect.runPromise(
-      Effect.raceFirst(
-        Effect.as(Deferred.await(isAnswered), undefined),
-        Effect.promise(() => outcomeOf(run)),
-      ),
-      signal && { signal },
-    );
-    const elsewhere = ended && run.elsewhere();
-    answered ??= elsewhere && (await findStoredAnswer(elsewhere, { plane, ended, until, startId }));
-    return { runId: meta.runId, ended: ended ?? (run.outcome() as RunOutcome), answered };
-  } catch (error) {
-    signal?.throwIfAborted();
-    throw error;
-  } finally {
-    stop();
-  }
-}
 
 /** True when an agent listens to `event` on the channel `main`: only then it can start a run. */
 function hasListener(network: AgentNetwork, main: ConfiguredChannel, event: string): boolean {
@@ -479,6 +375,7 @@ export const createRunStarter = (own: {
         const elsewhere = run.elsewhere();
         return elsewhere && until && findStoredAnswer(elsewhere, { plane, ended, until, startId });
       };
+      const taker: ClaimedRun['taker'] = () => findTaker(plane, run, principalMeta(principal));
 
       const listening = stops.map(([signal, reason]) => {
         const stop = (): void => {
@@ -567,6 +464,7 @@ export const createRunStarter = (own: {
         outcome: () => outcomeOf(run),
         answer: () => answer,
         storedAnswer,
+        taker,
         follow,
         askers: run.askers,
       };

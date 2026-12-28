@@ -14,6 +14,7 @@ import type { RunMeta } from './envelope.js';
 import type { OpenCalls } from './open-calls.js';
 import { awaitTurn, type Place, placeCallsOf } from './place.js';
 import type { PlaneInternals } from './plane-internals.js';
+import { answerOf } from './run-answers.js';
 import type { UnboundEvent } from './run-control.js';
 import {
   AgentAbortedError,
@@ -26,7 +27,7 @@ import {
 } from './run-lifecycle.js';
 import type { ChildRunOptions } from './run-options.js';
 import { beginWork, finishWork, type RunInTree } from './run-records.js';
-import { answerOf, type CheckedRun, type ClaimedRun } from './run-starter.js';
+import type { CheckedRun, ClaimedRun } from './run-starter.js';
 
 /**
  * Runs begun in a run (`ctx.run`, `ctx.start`) and what links them to it: it ends them when it ends,

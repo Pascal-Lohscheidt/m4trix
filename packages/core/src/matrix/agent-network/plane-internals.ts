@@ -138,7 +138,9 @@ export type PlaneInternals = {
    */
   readonly hasLedger: boolean;
   /** A run that is not in this process, as the store has it. */
-  readonly elsewhere: (run: RunMeta & Conversation) => RunElsewhere;
+  readonly elsewhere: (
+    run: RunMeta & Conversation & { readonly takenId?: string | undefined },
+  ) => RunElsewhere;
   /** See `RunPlaces`. */
   readonly findStarted: (
     idempotencyKey: string,

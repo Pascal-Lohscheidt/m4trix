@@ -453,7 +453,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
         AND r.idempotency_key IS NOT DISTINCT FROM $8
         AND CASE WHEN $12::text IS NULL THEN EXISTS (
           SELECT 1 FROM ${t.events} e
-          WHERE e.context = c.id AND e.event_id = $4 AND e.run_id = r.run_id
+          WHERE e.context = c.id AND e.event_id = $4 AND e.run_id IN (r.run_id, r.parent_run_id)
         ) ELSE r.data::text = $12 END
     ),
     'holder', CASE WHEN $7::text = 'exclusive' THEN (

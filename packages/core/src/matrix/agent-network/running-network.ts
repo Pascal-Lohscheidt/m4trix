@@ -32,6 +32,7 @@ import { assertContextId } from './given-ids.js';
 import { type EventHistory, storeKeyOf } from './history.js';
 import { assertOpen, closeToNewRuns, internalsOf, runStreams } from './plane-internals.js';
 import type { AwaitedEvents, AwaitedResult } from './replies.js';
+import { answerOf } from './run-answers.js';
 import {
   type ActingPrincipal,
   cancelRunningRun,
@@ -42,7 +43,7 @@ import {
 import { pickRunLimits, type RunLimitOptions } from './run-lifecycle.js';
 import { foldReadReporter } from './run-metrics.js';
 import type { RunHandle, RunTimeouts, RunUntilOptions, StartRunOptions } from './run-options.js';
-import { answerOf, type ClaimedRun, pickTimeouts, principalMeta } from './run-starter.js';
+import { type ClaimedRun, pickTimeouts, principalMeta } from './run-starter.js';
 import { startOnce } from './start-once.js';
 
 type LayerDef = DependencyLayerDef<string, unknown, S.Constraint>;

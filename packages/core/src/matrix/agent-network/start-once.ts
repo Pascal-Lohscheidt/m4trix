@@ -1,29 +1,29 @@
 import { Effect, Exit } from 'effect';
 import type { AgentNetwork } from './agent-network.js';
 import { createAskers } from './askers.js';
-import type { Envelope, RunMeta } from './envelope.js';
+import type { Envelope } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import { isLastWord } from './last-words.js';
 import { inspectRun, internalsOf, type TrackedRun } from './plane-internals.js';
 import { awaitedNames } from './replies.js';
+import { type AnsweringRun, findStoredAnswer, findTaker } from './run-answers.js';
 import { DuplicateRunError, type EarlierRun, RunIdInUseError } from './run-errors.js';
-import { createHandleReader, createRunHandle, findStoredAnswer, handledRun } from './run-handle.js';
+import { createHandleReader, createRunHandle, handledRun } from './run-handle.js';
 import { type Recording, type RecordOptions, recordElsewhere, recordRun } from './run-log.js';
 import type { RunningRun } from './run-registry.js';
 import type { CheckedRun, ClaimedRun, RunStarter } from './run-starter.js';
 
 /** The run of a start with the same `idempotencyKey` that came before, as the later one gets it. */
-export type FirstRun = Pick<ClaimedRun, 'answer' | 'storedAnswer' | 'outcome' | 'follow'> & {
-  readonly meta: RunMeta;
-  /** `undefined` when it is not in this process. */
-  readonly run: TrackedRun | undefined;
-  /** The `eventId` of the event it began with, or is to begin with. */
-  readonly startId: string;
-  /** The one it goes on on, if it does so in this process. */
-  readonly plane: EventPlane;
-  /** Records its events from the first one on (see `recordRun`, `recordElsewhere`). */
-  readonly record: (options: RecordOptions) => Recording;
-};
+export type FirstRun = Pick<
+  ClaimedRun,
+  'meta' | 'answer' | 'storedAnswer' | 'outcome' | 'taker' | 'follow'
+> &
+  // Its plane is the one it goes on on, if it does so in this process. It is recorded from the event
+  // of that start on.
+  Pick<AnsweringRun, 'startId' | 'plane' | 'record'> & {
+    /** `undefined` when it is not in this process. */
+    readonly run: TrackedRun | undefined;
+  };
 
 /**
  * What the ledger knows of an `idempotencyKey`: a start that names a conversation and one that names
@@ -45,28 +45,30 @@ export const ledgerKeyOf = (
  */
 export function joinRun(
   plane: EventPlane,
-  { runId, contextId, startId }: EarlierRun,
+  { runId, contextId, startId, isTaker = false }: EarlierRun,
   sameId: RunningRun | undefined,
   { principal, until, stops = [] }: Pick<CheckedRun, 'principal'> & Partial<CheckedRun>,
 ): FirstRun {
   const meta = { runId, contextId };
   const owned = { ...meta, ...(principal && { principalId: principal.id }) };
-  const isIt = sameId && inspectRun(sameId.plane, runId)?.startId === startId;
+  const isIt = sameId && (isTaker || inspectRun(sameId.plane, runId)?.startId === startId);
   const running = isIt ? sameId : undefined;
   // What an event of the run is, its own plane knows best.
   const home = running?.plane ?? plane;
   const run: TrackedRun | undefined = running?.run;
-  const stored = internalsOf(home).elsewhere(owned);
+  const takenId = isTaker ? startId : undefined;
+  const stored = internalsOf(home).elsewhere({ ...owned, takenId });
 
   let answer: Envelope | undefined;
-  if (run && until) {
+  if (run && until && !isTaker) {
     const names = awaitedNames(until, 'until');
     run.listen((envelope) => {
       const isStart = envelope.meta.eventId === startId;
       if (!isStart && names.has(envelope.name) && !isLastWord(envelope)) answer ??= envelope;
     });
   }
-  if (run) {
+  // Who only has an event in it does not end it.
+  if (run && !isTaker) {
     for (const [signal, reason] of stops) {
       const stop = (): void => {
         Effect.runFork(run.cancel(reason));
@@ -93,13 +95,18 @@ export function joinRun(
       before: { stored: hasBegun ? stored : undefined, queuedAs },
     });
   };
+  const { outcome } = handled;
   return {
     meta,
     run,
     startId,
     plane: home,
     record,
-    outcome: handled.outcome,
+    outcome,
+    taker: async () => {
+      if (isTaker) return { meta, plane: home, startId, outcome, record };
+      return run && findTaker(home, run, owned);
+    },
     answer: () => answer,
     storedAnswer: async (ended) =>
       until && findStoredAnswer(run?.elsewhere() ?? stored, { plane: home, ended, until, startId }),
@@ -179,7 +186,8 @@ export function startOnce<A>(
   /** Whether this process knows a run with its id: claiming it would throw. */
   function isTaken(): boolean {
     const known = inspectRun(plane, runId);
-    return registry.has(runId) || (known?.startId ?? known?.outcome) !== undefined;
+    const isRemembered = (known?.startId ?? known?.outcome) !== undefined;
+    return isRemembered || registry.has(runId) || registry.whereTo(runId) !== undefined;
   }
   /** `true`: that one was over before it began, so the id is free again. */
   async function freeId(): Promise<boolean> {

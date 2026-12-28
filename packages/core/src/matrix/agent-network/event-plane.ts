@@ -116,13 +116,11 @@ import {
   type RunStart,
   stopWaiting,
 } from './run-records.js';
-import type { Conversation } from './run-registry.js';
 import { createRunStarter, type RunStarter } from './run-starter.js';
 import { createRunStreams } from './run-streams.js';
 import { superviseRun } from './run-supervisor.js';
-import type { RunElsewhere } from './runs-elsewhere.js';
 import { createSkipReporter } from './skipped-events.js';
-import { createPlaneSteering, createSteerer, offerIn } from './steering.js';
+import { createPlaneSteering, createSteerer, offerIn, type Steerer } from './steering.js';
 import type { NonJsonPayloadError } from './stored-payload.js';
 import type {
   AgentNetworkStore,
@@ -641,6 +639,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
 
     /** True for a write that the store refused, as the run is not this process's any more. */
     const isRefused = ({ cause }: NetworkStoreError): boolean => isFencedError(cause);
+    /** For an event that steers: another run has it already, so this one must not. */
+    const isKnownBefore = ({ cause }: NetworkStoreError): boolean => isNameTaken(cause);
+    const isFinal = (error: NetworkStoreError): boolean => isRefused(error) || isKnownBefore(error);
 
     /**
      * Has `write` tell the store of an event, and tries that again when it fails
@@ -662,7 +663,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             Effect.sync(() => {
               failure = error;
               failures++;
-              if (isRefused(error)) return;
+              if (isFinal(error)) return;
               metric?.({
                 name: 'm4trix.store.append.errors',
                 kind: 'counter',
@@ -678,7 +679,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             Effect.retry({
               schedule: Schedule.exponential(STORE_RETRY_BASE),
               times: STORE_WRITE_ATTEMPTS - 1,
-              while: (error) => isWanted() && !isRefused(error),
+              while: (error) => isWanted() && !isFinal(error),
             }),
             Effect.onExit((exit) =>
               metric
@@ -740,10 +741,16 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       place: RunPlace | undefined,
       envelope: Envelope,
       targets: readonly ChannelName[],
+      storeIn: Steerer['storeIn'],
     ): Effect.Effect<void, NetworkStoreError> =>
-      writeCopy(envelope, targets, (stored, key) =>
-        store.runs && place ? store.append(key, stored, place.guard()) : store.append(key, stored),
-      ).pipe(
+      writeCopy(envelope, targets, (stored, key) => {
+        if (place && storeIn) {
+          return storeIn(place, transientEvents.has(envelope.name) ? undefined : stored);
+        }
+        return store.runs && place
+          ? store.append(key, stored, place.guard())
+          : store.append(key, stored);
+      }).pipe(
         Effect.catch((error) =>
           isRunLifecycleEnvelope(envelope) && !isReport(envelope) && !isRefused(error)
             ? Effect.sync(() => leaveUnstored(envelope, error))
@@ -862,6 +869,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       envelope: Envelope,
       targets: readonly ChannelName[],
       onStored: () => void,
+      storeIn?: Steerer['storeIn'],
     ): Effect.Effect<void, NetworkStoreError> => {
       // The run forgets it when it is over here, and a write may still be on its way then.
       const { place } = run;
@@ -871,7 +879,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           run.writing = envelope.meta.eventId;
           return place && isRunEndEnvelope(envelope)
             ? closeRun(run, place, envelope, targets, onStored)
-            : Effect.map(writeToStore(place, envelope, targets), onStored);
+            : Effect.map(writeToStore(place, envelope, targets, storeIn), onStored);
         }),
       );
     };
@@ -996,10 +1004,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       event: string,
       error: unknown,
     ): Effect.Effect<unknown> => {
-      const isRefusal =
-        error instanceof ConversationBusyError ||
-        error instanceof RunIdInUseError ||
-        error instanceof DuplicateRunError;
+      const isRefusal = error instanceof ConversationBusyError || isNameTaken(error);
       if (isRefusal && !run.outcome && !Deferred.isDoneUnsafe(start.accepted)) {
         return Effect.sync(() => {
           run.steerer?.close();
@@ -1089,6 +1094,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       readonly toAgents?: boolean;
       /** This one has it already. */
       readonly takenBy?: AttachedAgent | undefined;
+      /** For an event that steers (see `Steerer`). */
+      readonly storeIn?: Steerer['storeIn'];
     };
 
     const publishTo = (
@@ -1268,22 +1275,23 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               )
             : publishing;
         // Transient events are streamed and traced, never stored (so never in history).
-        if (transientEvents.has(envelope.name)) {
+        if (transientEvents.has(envelope.name) && !options.storeIn) {
           tell();
           return seeThrough(deliver);
         }
         // A durable event is delivered once it is stored. One that could not be stored is not
         // delivered at all (history never misses an event an agent saw); its run fails.
-        const publishing = writeInOrder(run, envelope, targets, tell).pipe(
+        const publishing = writeInOrder(run, envelope, targets, tell, options.storeIn).pipe(
           Effect.matchEffect({
             onSuccess: () => deliver,
-            onFailure: (error) =>
-              isRefused(error)
-                ? Effect.as(leaveRun(envelope.meta, run), false)
-                : Effect.map(endRun(envelope.meta, storeErrorOutcome(error)), (hasFailed) => {
-                    if (!hasFailed) logUnstored(envelope, error);
-                    return false;
-                  }),
+            onFailure: (error) => {
+              if (isKnownBefore(error)) return Effect.succeed(false);
+              if (isRefused(error)) return Effect.as(leaveRun(envelope.meta, run), false);
+              return Effect.map(endRun(envelope.meta, storeErrorOutcome(error)), (hasFailed) => {
+                if (!hasFailed) logUnstored(envelope, error);
+                return false;
+              });
+            },
           }),
         );
         return seeThrough(publishing);
@@ -1505,7 +1513,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       return Effect.suspend(() => endAndWait(meta, runs.record(meta.runId), outcome));
     }
 
-    const elsewhereOf = (run: RunMeta & Conversation): RunElsewhere =>
+    const elsewhereOf: PlaneInternals['elsewhere'] = (run) =>
       network
         .getRunPlaces(store)
         .elsewhere(run, { ownership: options.ownership, isStopped: () => shutDown });
@@ -1518,7 +1526,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         elsewhere: () => {
           if (!run.isLost && !run.earlier) return undefined;
           const { runId, contextId } = run.earlier ?? meta;
-          return elsewhereOf({ runId, contextId, ...metaOfPrincipal(run.owner?.principalId) });
+          return elsewhereOf({
+            ...{ runId, contextId },
+            ...metaOfPrincipal(run.owner?.principalId),
+            takenId: run.earlier?.isTaker ? run.earlier.startId : undefined,
+          });
         },
         isDuplicate: () => run.earlier !== undefined,
         accepted: run.start ? Deferred.await(run.start.accepted) : Effect.void,
@@ -1766,6 +1778,16 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         run.until = until;
         if (claim.policy === 'steer') {
           const here = ownedMeta(meta);
+          /** Why it can neither steer nor begin a run any more, as another run has it. */
+          let refusal: DuplicateRunError | RunIdInUseError | undefined;
+          const storeIn: Steerer['storeIn'] = async (taker, stored) => {
+            try {
+              await taker.takeFrom(run.place as RunPlace, stored);
+            } catch (error) {
+              if (isNameTaken(error)) refusal = error;
+              throw error;
+            }
+          };
           run.steerer = createSteerer({
             event,
             channels: claim.channels,
@@ -1777,7 +1799,13 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               // Those behind it may go on elsewhere.
               offerIn(network.getRunRegistry(), here);
             },
+            // Its names are somebody's to use again.
+            storeIn: claim.isIdGiven || claim.idempotencyKey !== undefined ? storeIn : undefined,
             onRefused: (refusing) => {
+              if (refusal) {
+                Effect.runFork(failToOpen(meta, run, start, event.name, refusal));
+                return;
+              }
               run.place?.passOn();
               // Another one may have begun meanwhile.
               if (refusing.run.outcome()) offerIn(network.getRunRegistry(), here);
@@ -1883,6 +1911,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
 /** `principalId` for an event's meta: none for an anonymous run. */
 const metaOfPrincipal = (principalId: string | undefined): { readonly principalId?: string } =>
   principalId === undefined ? {} : { principalId };
+
+/** Why there is no such run: another one has its `idempotencyKey` or its id. */
+const isNameTaken = (error: unknown): error is DuplicateRunError | RunIdInUseError =>
+  error instanceof DuplicateRunError || error instanceof RunIdInUseError;
 
 /** The run at the top of the tree that a run is in. */
 const rootOf = (run: RunInTree): RunInTree => {

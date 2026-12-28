@@ -17,6 +17,11 @@ export type Looking = { readonly resume: () => void; readonly pause: () => void 
  */
 export type RunElsewhere = {
   readonly meta: RunMeta;
+  /**
+   * For a run that has taken the event of a start which is asked about: the id of that event. It
+   * concerns who asks from there on.
+   */
+  readonly takenId: string | undefined;
   /** Resolves with how the run ended, once it has. */
   readonly outcome: () => Promise<RunOutcome>;
   /**
@@ -26,7 +31,7 @@ export type RunElsewhere = {
   readonly look: (onLook: (end: RunOutcome | undefined) => Promise<void> | void) => Looking;
   /**
    * Its events that are not among those `seen`, in their order, with `children` those of the runs
-   * begun in it as well; with `since` only from the event with that id on.
+   * begun in it as well; with `since` only from the event with that id on. Default: `takenId`.
    */
   readonly read: (
     seen: ReadonlySet<string>,
@@ -47,7 +52,10 @@ export function createRunElsewhere(options: {
   /** Ends the run if nobody works on it any more: then nobody else would. `true`: it may be over. */
   readonly endAbandoned: (record: RunRecord) => Promise<boolean>;
   readonly store: AgentNetworkStore;
-  readonly run: RunMeta & { readonly principalId?: string | undefined };
+  readonly run: RunMeta & {
+    readonly principalId?: string | undefined;
+    readonly takenId?: string | undefined;
+  };
   /** How long it waits before it looks again. */
   readonly everyMillis: number;
   readonly logger: Pick<Required<NetworkLogger>, 'error'>;
@@ -113,6 +121,7 @@ export function createRunElsewhere(options: {
 
   return {
     meta: { runId, contextId: run.contextId },
+    takenId: run.takenId,
     look,
     outcome: () =>
       new Promise((resolve) => {
@@ -120,7 +129,7 @@ export function createRunElsewhere(options: {
           if (end) resolve(end);
         }).resume();
       }),
-    read: (seen, { children, since }) =>
+    read: (seen, { children, since = run.takenId }) =>
       readUnseen({
         readRun: ({ contextId, runId }) => store.readRun(keyOf(contextId), runId),
         run,

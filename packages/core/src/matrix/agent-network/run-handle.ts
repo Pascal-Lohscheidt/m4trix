@@ -4,11 +4,9 @@ import type { Askers } from './askers.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import { internalsOf, type TrackedRun } from './plane-internals.js';
-import type { AwaitedEvents } from './replies.js';
 import { isRunEndEnvelope, type RunOutcome } from './run-lifecycle.js';
 import type { RunLog } from './run-log.js';
 import type { RunEventsOptions, RunHandle } from './run-options.js';
-import type { RunElsewhere } from './runs-elsewhere.js';
 import { createStoredReader } from './stored-events.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
@@ -86,25 +84,3 @@ export function createRunHandle(
 /** Makes events that the store has of a run what those are that its handle heard on `plane`. */
 export const createHandleReader = (plane: EventPlane): ReturnType<typeof createStoredReader> =>
   createStoredReader(internalsOf(plane), 'the handle of a run');
-
-/**
- * The first event `until` that the store has of a run after the event `startId`: its answer, when it
- * has `ended` and nobody here could hear that.
- */
-export async function findStoredAnswer(
-  run: RunElsewhere,
-  of: {
-    readonly plane: EventPlane;
-    readonly ended: RunOutcome;
-    readonly until: AwaitedEvents;
-    readonly startId: string;
-  },
-): Promise<Envelope | undefined> {
-  const { plane, ended, until, startId } = of;
-  // What it emitted while it was cancelled answers nobody.
-  if (ended.status === 'cancelled') return undefined;
-  const defs = new Map([until].flat().map((def) => [def.name, def]));
-  const events = await run.read(new Set([startId]), { children: false, since: startId });
-  const found = events.find(({ name }) => defs.has(name));
-  return found && createHandleReader(plane)(found, defs.get(found.name));
-}

@@ -5,7 +5,7 @@ import { isReport } from './child-ended.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { storeKeyOf } from './history.js';
 import { beatOf, createOwnership, type OwnedRun, type Ownership } from './ownership.js';
-import { type RunData, resultOf, startIdOf } from './run-data.js';
+import { type RunData, resultOf, startIdOf, takerIdOf } from './run-data.js';
 import {
   ConversationBusyError,
   DuplicateRunError,
@@ -140,6 +140,14 @@ export type RunPlace = {
   readonly isDeleted: () => Promise<boolean>;
   /** Lets go of the place without a word to the ledger, for which it is not this process's any more. */
   readonly lose: () => void;
+  /**
+   * Has the ledger store `event` in this run, which has taken it from the one that has the place
+   * `from`, and keep in the same step that it did: who starts that one again gets to this one then. A
+   * transient event is left out. Rejects with `RunFencedError` when this process does not have the run
+   * any more, and with `DuplicateRunError` or `RunIdInUseError` when `from` has the key or the id of
+   * another one. Nothing is stored then.
+   */
+  readonly takeFrom: (from: RunPlace, event?: StoredEvent) => Promise<void>;
 };
 
 /**
@@ -174,7 +182,7 @@ export type RunPlaces = {
    * A run that is not in this process, or not any more, as an app knows it until that `isStopped`.
    */
   readonly elsewhere: (
-    run: RunMeta & Conversation,
+    run: RunMeta & Conversation & { readonly takenId?: string | undefined },
     app: { readonly ownership?: Ownership | undefined; readonly isStopped: () => boolean },
   ) => RunElsewhere;
   /** For tests: how many runs are open, and how many are in line. */
@@ -184,6 +192,8 @@ export type RunPlaces = {
 /** What a place holds on to. Not the event: ended runs are remembered with their places. */
 type Place = RunPlace & {
   readonly key: AgentNetworkStoreKey;
+  /** What the ledger is to know of the run. */
+  readonly data: RunData;
   readonly request: Omit<PlaceRequest, 'event' | 'data'>;
 };
 
@@ -466,11 +476,15 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     }
   };
 
-  const earlierRunOf = ({ runId, key, data }: RunRecord): EarlierRun => ({
-    runId,
-    contextId: key.contextId,
-    startId: startIdOf(data) as string,
-  });
+  const earlierRunOf = ({ runId, key, data }: RunRecord): EarlierRun => {
+    const taker = takerIdOf(data);
+    return {
+      runId: taker ?? runId,
+      contextId: key.contextId,
+      startId: startIdOf(data) as string,
+      isTaker: taker !== undefined,
+    };
+  };
 
   const findStarted: RunPlaces['findStarted'] = async (idempotencyKey, principalId) => {
     const { namespace } = storeKeyOf({ contextId: '', principalId });
@@ -478,19 +492,22 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     return found && earlierRunOf(found);
   };
 
+  /** Whether the record is not of a run, but says which one has taken the event of `place`. */
+  const saysWhoTook = ({ data }: Place, record: RunRecord): boolean =>
+    takerIdOf(record.data) !== undefined && startIdOf(record.data) === data.start.eventId;
+
   /** Why the run gets no place: `other` has its key or its id. */
-  const refusalOf = (
-    { meta, idempotencyKey }: Place['request'],
-    other: RunRecord,
-  ): DuplicateRunError | RunIdInUseError => {
+  const refusalOf = (place: Place, other: RunRecord): DuplicateRunError | RunIdInUseError => {
+    const { meta, idempotencyKey } = place.request;
     const isSameStart = idempotencyKey !== undefined && other.idempotencyKey === idempotencyKey;
-    return isSameStart
+    return isSameStart || saysWhoTook(place, other)
       ? new DuplicateRunError(earlierRunOf(other))
       : new RunIdInUseError(meta.runId);
   };
 
   /** For a run that does not ask for its place yet: throws when another one has its key or its id. */
-  const assertIsNew = async ({ key, request }: Place): Promise<void> => {
+  const assertIsNew = async (place: Place): Promise<void> => {
+    const { key, request } = place;
     const { meta, idempotencyKey, isIdGiven } = request;
     const other = await ledger.find({
       namespace: key.namespace,
@@ -498,7 +515,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       ...(idempotencyKey !== undefined && { idempotencyKey }),
       ...(isIdGiven && { runId: meta.runId }),
     });
-    if (other) throw refusalOf(request, other);
+    if (other) throw refusalOf(place, other);
   };
 
   /** Resolves with `true` once the run in line has its place, with `false` when it is over before. */
@@ -532,7 +549,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       if ((mayGoIn || (isFirst() && !leader)) && !steerer?.isMoving()) {
         const { status, run } = await askFor(place, ask);
         if (status === 'opened') return true;
-        if (status === 'duplicate') throw refusalOf(request, run);
+        if (status === 'duplicate') throw refusalOf(place, run);
         if (isOver()) return false;
         inTheWay = run.runId;
       }
@@ -549,6 +566,10 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       clearTimeout(timer);
     }
   };
+
+  /** Closes the record that says who took an event: now, or as soon as the store takes that. */
+  const closeTaken = (ownership: Ownership, record: RunRecord): Promise<void> =>
+    ownership.settle(record, () => ownership.close(record));
 
   /* ─── One place ─── */
 
@@ -631,6 +652,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
 
     const place: Place = {
       key,
+      data,
       request: { ...request, isOver: () => isAbandoned || request.isOver() },
       slot,
       policy: request.policy,
@@ -653,7 +675,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
             if (place.request.isOver()) return false;
             const { status, run } = await askFor(place, ask);
             if (status === 'opened') return true;
-            if (status === 'duplicate') throw refusalOf(request, run);
+            if (status === 'duplicate') throw refusalOf(place, run);
             // Somebody else begins runs in the conversation that was made for this one.
             entry = lineUp(place, start as Envelope);
           }
@@ -688,6 +710,11 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
             request.onLost,
           );
           isUnanswered = false;
+          if (saysWhoTook(place, answer.run)) {
+            // The answer to that call of `takeFrom` was lost.
+            if (answer.run.open) void closeTaken(ownership, answer.run);
+            return { ...answer, status: 'duplicate' };
+          }
           isOpen = answer.status === 'opened';
           if (isOpen) ref = answer.run;
           return answer;
@@ -729,6 +756,39 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         isUnanswered = false;
         ownership.forget(self);
         goOnWith(key);
+      },
+      takeFrom: async (from, start) => {
+        const { request, data } = from as Place;
+        const takenRun = { key, runId: request.meta.runId, data: { ...data, takenBy: runId } };
+        if (!isOpen || !ref) throw new RunFencedError(runId);
+        const { idempotencyKey } = request;
+        try {
+          const answer = await ownership.open(
+            {
+              ...takenRun,
+              ...(start && { start }),
+              slot: 'none',
+              ...(idempotencyKey !== undefined && { idempotencyKey }),
+              parent: ref,
+            },
+            () => {},
+          );
+          const { run } = answer;
+          // The answer to an earlier call came too late, and it was closed then.
+          const isStored = takerIdOf(run.data) === runId && saysWhoTook(from as Place, run);
+          if (answer.status !== 'opened' && !isStored) throw refusalOf(from as Place, run);
+          if (run.open) await closeTaken(ownership, run);
+        } catch (error) {
+          ownership.forget(takenRun);
+          lateAnswerTo(error)?.then(
+            (answer) => {
+              const { run } = answer as OpenRunResult;
+              if (run.open && saysWhoTook(from as Place, run)) void closeTaken(ownership, run);
+            },
+            () => {},
+          );
+          throw error;
+        }
       },
     };
     if (slot === 'exclusive' && !request.isAlone && !isCovered(place)) lineUp(place, event);

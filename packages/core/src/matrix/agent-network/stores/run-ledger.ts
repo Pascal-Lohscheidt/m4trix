@@ -70,6 +70,9 @@ export type OpenRun = {
   /**
    * The run's first event, appended to the conversation in the same step. Left out for a run that
    * starts with a transient event, which is never stored.
+   *
+   * For a child run it may be an event of its `parent`, by its `meta.runId`, and belongs to that one
+   * then (see `AgentNetworkStore.readRun`): so what the parent has taken over is recorded with it.
    */
   readonly start?: StoredEvent;
   /**

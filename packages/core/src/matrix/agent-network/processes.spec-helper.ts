@@ -38,6 +38,10 @@ export function createDoor() {
 }
 
 const stops: Array<() => Promise<void>> = [];
+/** Has the app stopped when the test is over (see `useFakeProcesses`). */
+export const stopAfterwards = (app: Pick<RunningNetwork, 'stop'>): void => {
+  stops.push(() => app.stop());
+};
 
 /** To be called once by a spec: time passes when it says so, and nothing is left of its processes. */
 export function useFakeProcesses(): void {
@@ -130,7 +134,7 @@ export async function startProcess(
     },
   );
   const app = await network.start();
-  stops.push(() => app.stop());
+  stopAfterwards(app);
   return { network, app, error, warn, metrics, traced };
 }
 

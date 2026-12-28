@@ -188,11 +188,16 @@ export type Recording = {
 };
 
 /** What makes the log of a run: of what happens here, and of what the store has of it. */
-function createRecorder(first: RecordedRun, { children, accepts, fromStore }: RecordOptions) {
+function createRecorder(
+  first: RecordedRun,
+  { children, accepts, fromStore }: RecordOptions,
+  /** See `RunElsewhere.takenId`. */
+  takenId?: string,
+) {
   const log = createRunLog(first.meta.runId, (name) => isTransientEvent(first.plane, name));
   let recorded = first;
   /** The event since which it is about that run, unless it is so from the first one on. */
-  let since: string | undefined;
+  let since = takenId;
   const add = (envelope: Envelope, channels: readonly string[] | undefined): void => {
     const isItsEnd = envelope.meta.runId === recorded.meta.runId && isRunEndEnvelope(envelope);
     if (isItsEnd || !accepts || accepts(envelope, channels)) log.add(envelope);
@@ -268,7 +273,7 @@ export function recordRun(
     };
   },
 ): Recording {
-  const recorder = createRecorder({ plane, meta }, options);
+  const recorder = createRecorder({ plane, meta }, options, before?.stored?.takenId);
   const { log, add, addStored, recorded, goOnIn, goOnElsewhere } = recorder;
   /** What has happened meanwhile, until the log has what was before. */
   let meanwhile: Array<() => void> | undefined = before?.stored && [];

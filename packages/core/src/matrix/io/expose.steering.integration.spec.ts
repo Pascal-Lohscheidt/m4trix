@@ -90,6 +90,32 @@ describe.each(worlds)('%s: a request that steers', (_name, open) => {
     expect(page.names()).toEqual(own);
   });
 
+  test('sent again it gets the run that has its event, from that on', async () => {
+    const talk = await withFirst();
+    const second = await talk.steer('2', { key: 'k' });
+    const again = talk.send('2', { runId: 'r2', key: 'k' });
+    await vi.waitFor(() => expect(again.names()).toEqual([queued]));
+    talk.release('1');
+    await vi.waitFor(() => expect(talk.heard).toEqual(['1', '2']));
+    const late = talk.send('2', { runId: 'r2', key: 'k' });
+    await vi.waitFor(() => expect(story(late)).toEqual(['r1 say 2']));
+    talk.release('2');
+    await Promise.all([second, again, late, talk.first].map((page) => page.done));
+    const over = talk.send('2', { runId: 'r2', key: 'k' });
+    await over.done;
+
+    const fromIt = ['r1 say 2', 'r1 said 2', 'r1 completed'];
+    for (const page of [second, again]) expect(story(page)).toEqual(['r2 queued', ...fromIt]);
+    for (const page of [late, over]) expect(story(page)).toEqual(fromIt);
+    const positions = (page: Page) => page.frames.slice(-3).map(({ id }) => id);
+    for (const page of [again, late, over]) expect(positions(page)).toEqual(positions(second));
+    // Without the key it is another request with the same id.
+    const stranger = talk.send('2', { runId: 'r2' });
+    expect(await stranger.done).toEqual({ error: 'run_id_in_use' });
+    expect(talk.heard).toEqual(['1', '2']);
+    await talk.expectNothingLeft();
+  });
+
   test('ten at once are all read, in their order, each on its stream', async () => {
     const talk = await withFirst();
     const pages: Page[] = [];

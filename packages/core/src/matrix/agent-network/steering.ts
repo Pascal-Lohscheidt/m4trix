@@ -8,9 +8,10 @@ import { storeKeyOf } from './history.js';
 import { hasTime } from './mailboxes.js';
 import { internalsOf } from './plane-internals.js';
 import { isReservedEventName } from './reserved-events.js';
-import type { RunPlaces } from './run-places.js';
+import type { RunPlace, RunPlaces } from './run-places.js';
 import type { RunRecord } from './run-records.js';
 import type { RunningRun, RunRegistry } from './run-registry.js';
+import type { StoredEvent } from './stores/agent-network-store.js';
 
 /**
  * Steering: an event for the run that goes on in a conversation (`whenBusy: 'steer'`), whose agents
@@ -54,6 +55,11 @@ export type Steerer = {
   readonly isTaken: () => boolean;
   /** Succeeds with the run that took it; with `undefined` when it begins its own, or is over. */
   readonly taken: Effect.Effect<RunningRun | undefined>;
+  /**
+   * What the run at `place` stores the event with (see `RunPlace.takeFrom`). Without it nobody can
+   * know the event, should it come again, and it is stored like any other.
+   */
+  readonly storeIn: ((place: RunPlace, event?: StoredEvent) => Promise<void>) | undefined;
   /** No run takes it any more. */
   readonly close: () => void;
 };
@@ -67,8 +73,9 @@ export function createSteerer(own: {
   readonly onTaken: (run: RunningRun) => void;
   /** Called when `run` did not take it, so it goes on waiting. */
   readonly onRefused: (run: RunningRun) => void;
+  readonly storeIn: Steerer['storeIn'];
 }): Steerer {
-  const { event, channels, isBeginning, onTaken, onRefused } = own;
+  const { event, channels, isBeginning, onTaken, onRefused, storeIn } = own;
   const taken = Deferred.makeUnsafe<RunningRun | undefined>();
   const followers: Array<(run: RunningRun) => (isStored: boolean) => void> = [];
   /** Where it is on its way to, and who is to be told whether it got there. */
@@ -112,6 +119,7 @@ export function createSteerer(own: {
       if (moving) moving.told.push(follow(moving.into));
     },
     isTaken: () => isTaken,
+    storeIn,
     taken: Deferred.await(taken),
     close: () => {
       Deferred.doneUnsafe(taken, Exit.succeed(undefined));
@@ -174,7 +182,11 @@ export function createPlaneSteering(own: {
   readonly publish: (
     channels: readonly ChannelName[],
     envelope: Envelope,
-    options: { readonly onStored: () => void; readonly takenBy: AttachedAgent | undefined },
+    options: {
+      readonly onStored: () => void;
+      readonly takenBy: AttachedAgent | undefined;
+      readonly storeIn: Steerer['storeIn'];
+    },
   ) => Effect.Effect<boolean>;
   /** Whether anything can still be published in the run. From then on `enqueue` takes it. */
   readonly isOpen: (run: RunRecord) => boolean;
@@ -296,7 +308,8 @@ export function createPlaneSteering(own: {
             onStored();
           };
           // On its own: the store may take it although the run is over before it says so.
-          return publish(steerer.channels, envelope, { onStored: stored, takenBy }).pipe(
+          const { channels, storeIn } = steerer;
+          return publish(channels, envelope, { onStored: stored, takenBy, storeIn }).pipe(
             Effect.ensuring(Effect.sync(() => settle(false))),
             Effect.forkDetach({ startImmediately: true }),
             Effect.flatMap(Fiber.join),

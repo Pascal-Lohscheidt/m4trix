@@ -1,6 +1,7 @@
 import { Schema as S } from 'effect';
-import { expect, vi } from 'vitest';
+import { expect, type Mock, vi } from 'vitest';
 import { Agent } from '../agent.js';
+import type { NetworkLogger } from '../logger.js';
 import type { NetworkMetric } from '../metrics.js';
 import { noopNetworkTracer } from '../tracing/network-tracer.js';
 import { AgentNetwork, type AgentNetworkSetupOptions, type AnyAgent } from './agent-network.js';
@@ -24,7 +25,7 @@ export async function collect(events: AsyncIterable<Envelope>): Promise<Envelope
   return all;
 }
 
-type TalkOptions = {
+export type TalkOptions = {
   readonly setup?: AgentNetworkSetupOptions;
   /** What the store does before it keeps an event. */
   readonly beforeAppend?: (event: StoredEvent) => Promise<void> | void;
@@ -82,6 +83,8 @@ export function createTalk({
       if (!signal.aborted) emit(Said.make({ text }));
     });
   const metrics: NetworkMetric[] = [];
+  const warn: Mock<Required<NetworkLogger>['warn']> = vi.fn();
+  const error: Mock<Required<NetworkLogger>['error']> = vi.fn();
   /** The ids of the runs the tracer was told of. */
   const traced = { begun: [] as string[], ended: [] as string[] };
   const network = AgentNetwork.setup(
@@ -94,7 +97,7 @@ export function createTalk({
     },
     {
       store,
-      logger: { warn: vi.fn(), error: vi.fn() },
+      logger: { warn, error },
       onMetric: (metric) => void metrics.push(metric),
       networkTracer: {
         ...noopNetworkTracer,
@@ -111,6 +114,8 @@ export function createTalk({
     heard,
     atWork,
     metrics,
+    warn,
+    error,
     traced,
     /** Lets the agent answer `text`. */
     release: (text: string) => doorOf(text).open(),

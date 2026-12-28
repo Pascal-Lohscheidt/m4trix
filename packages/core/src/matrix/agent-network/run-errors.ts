@@ -35,8 +35,13 @@ export class RunIdInUseError extends Error {
   }
 }
 
-/** @internal A run that a start with the same key began before. `startId`: the event it began with. */
-export type EarlierRun = RunMeta & { readonly startId: string };
+/** @internal The run of an earlier start with the same key. */
+export type EarlierRun = RunMeta & {
+  /** The `eventId` of the event of that start. */
+  readonly startId: string;
+  /** The run did not begin with the event: it went on already, and has taken it (see `Steerer`). */
+  readonly isTaker?: boolean;
+};
 
 /** @internal The run was not begun, as there is one with its `idempotencyKey`. No caller sees this. */
 export class DuplicateRunError extends Error {

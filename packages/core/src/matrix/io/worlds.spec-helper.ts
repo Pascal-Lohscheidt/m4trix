@@ -24,7 +24,16 @@ export type World = {
   readonly api: SseProxyHandle;
   readonly send: (
     text: string,
-    options?: { contextId?: string; runId?: string; user?: string; signal?: AbortSignal },
+    options?: {
+      contextId?: string;
+      runId?: string;
+      user?: string;
+      signal?: AbortSignal;
+      /** Its `Idempotency-Key`. */
+      key?: string;
+      /** It wants to know which run that is, and no stream. */
+      isAlone?: boolean;
+    },
   ) => Page;
   readonly comeBack: (lastEventId: string, user?: string) => Page;
   readonly stop: (runId: string) => Promise<Response>;
@@ -69,11 +78,16 @@ export const worlds: ReadonlyArray<
     return {
       api,
       app,
-      send: (text, { contextId = 'c', runId, user, signal } = {}) =>
+      send: (text, { contextId = 'c', runId, user, signal, key, isAlone } = {}) =>
         open(
           new Request(url({ chat: contextId, ...(runId && { run: runId }) }), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...headers(user) },
+            headers: {
+              'Content-Type': 'application/json',
+              ...headers(user),
+              ...(key && { 'Idempotency-Key': key }),
+              ...(isAlone && { accept: 'application/json' }),
+            },
             body: JSON.stringify({ text }),
           }),
           signal,

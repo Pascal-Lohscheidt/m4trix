@@ -1,7 +1,7 @@
 import type { NetworkLogger } from '../logger.js';
 import type { RunMeta } from './envelope.js';
 import type { Ownership } from './ownership.js';
-import { type RunData, resultOf } from './run-data.js';
+import { type RunData, resultOf, takerIdOf } from './run-data.js';
 import { abandonedOutcome, runEndEnvelope } from './run-lifecycle.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
 import type { RunRecord } from './stores/run-ledger.js';
@@ -58,9 +58,10 @@ export function createAbandonedRuns(options: {
 
   const endAll = async (records: readonly RunRecord[], ownership: Ownership): Promise<void> => {
     const ids = new Set(records.map(({ runId }) => runId));
-    for (const { runId, parentRunId } of records) {
+    for (const { runId, parentRunId, data } of records) {
       // Those begun in another one go with it.
       if (parentRunId !== undefined && ids.has(parentRunId)) continue;
+      if (takerIdOf(data) !== undefined) continue;
       logger.warn(
         `[m4trix] ended run ${runId} as failed (abandoned): the process that had it is gone, or ` +
           'was silent for longer than its lease.',
@@ -71,9 +72,10 @@ export function createAbandonedRuns(options: {
       const { principalId } = record.data as Partial<RunData>;
       const { contextId } = record.key;
       const event = abandonedEnd({ ...record, contextId, principalId }, channels());
-      await ownership.settle(record, () =>
-        ownership.close(record, { event, result: resultOf(event) }),
-      );
+      // There was no run when another one has its event.
+      const isRun = takerIdOf(record.data) === undefined;
+      const end = isRun ? { event, result: resultOf(event) } : undefined;
+      await ownership.settle(record, () => ownership.close(record, end));
     }
   };
 

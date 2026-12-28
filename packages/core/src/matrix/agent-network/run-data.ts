@@ -36,11 +36,20 @@ export type RunData = {
     readonly causationId?: string;
     readonly tool?: { readonly name: string; readonly toolCallId: string };
   };
+  /**
+   * The run that has taken the start event (`whenBusy: 'steer'`). There is no other run then: the
+   * record is only there for who sends the event again, and is closed at once.
+   */
+  readonly takenBy?: string;
 };
 
 /** The id of the event that a run starts with, from the `data` of its record. */
 export const startIdOf = (data: unknown): string | undefined =>
   (data as Partial<RunData> | undefined)?.start?.eventId;
+
+/** The run that has that event, when it is not the run of the record itself. */
+export const takerIdOf = (data: unknown): string | undefined =>
+  (data as Partial<RunData> | undefined)?.takenBy;
 
 type RunFacts = {
   readonly event: Envelope;

@@ -483,6 +483,37 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       expect([sibling.status, sibling.run.runId]).toEqual(['busy', child.runId]);
     });
 
+    it('may start with an event of its parent, which stays one of that', async ({
+      store,
+      runs,
+      open,
+      input,
+      takeOver,
+    }) => {
+      const parent = await open({ slot: 'exclusive' });
+      const { key, owner } = parent;
+      const start = makeEvent(key, parent.runId, 'taken');
+      const run = input({ key, owner, parent, slot: 'none', idempotencyKey: 'order-1', start });
+
+      const opened = await runs.open(run);
+      expect([opened.status, opened.run.parentRunId]).toEqual(['opened', parent.runId]);
+      // The answer got lost.
+      expect(await runs.open(run)).toEqual(opened);
+      expect(names(await store.readRun(key, parent.runId))).toEqual(['start', 'taken']);
+      expect(await store.readRun(key, run.runId)).toEqual([]);
+
+      // Nothing is stored for a key that is in use, or when somebody else has the parent.
+
+      const refused = makeEvent(key, parent.runId, 'refused');
+      const other = input({ key, owner, parent, slot: 'none', start: refused });
+      const answer = await runs.open({ ...other, idempotencyKey: 'order-1' });
+      expect(answer).toEqual({ status: 'duplicate', run: opened.run });
+      await runs.close(opened.run);
+      await takeOver(owner);
+      expect(await outcomeOf(runs.open(other))).toEqual('refused');
+      expect(await eventsOf(store, key)).toEqual(['start', 'taken']);
+    });
+
     it('only opens under a parent its owner still has', async ({
       store,
       runs,
