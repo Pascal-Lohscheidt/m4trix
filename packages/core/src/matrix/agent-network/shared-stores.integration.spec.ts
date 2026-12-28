@@ -1,0 +1,178 @@
+// @vitest-environment node
+import { PGlite } from '@electric-sql/pglite';
+import postgres from 'postgres';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { build, createWorkshop, order } from './detached-runs.spec-helper.js';
+import { isRunEndEnvelope } from './run-lifecycle.js';
+import type { AgentNetworkStore } from './stores/agent-network-store.js';
+import { breakableConnection } from './stores/connection.spec-helper.js';
+import { unique } from './stores/contract-fixtures.js';
+import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
+import { createPostgresStore } from './stores/postgres-store.js';
+import { say } from './when-busy.spec-helper.js';
+
+/**
+ * That processes with one store behave like one, in short, for each store that several can have. All
+ * that may go wrong between them is tested with the one in memory.
+ */
+
+const schema = unique('shared').replace(/-/g, '_');
+const url = process.env.TEST_POSTGRES_URL;
+
+/** What each store is made of, once that is asked for, and what closes that. */
+const kinds: ReadonlyArray<
+  readonly [string, () => { store: AgentNetworkStore; setUp?(): Promise<void>; close?(): unknown }]
+> = [
+  ['in memory', () => ({ store: createInMemoryNetworkStore({ durable: true }) })],
+  [
+    'PGlite',
+    () => {
+      const db = new PGlite();
+      const store = createPostgresStore({ query: (text, params) => db.query(text, params) });
+      return { store, setUp: () => store.setup(), close: () => db.close() };
+    },
+  ],
+  ...(url
+    ? [
+        [
+          'TEST_POSTGRES_URL',
+          () => {
+            const sql = postgres(url, { max: 10, onnotice: () => {} });
+            const store = createPostgresStore({
+              schema,
+              query: async (text, params) => ({ rows: await sql.unsafe(text, params as never[]) }),
+            });
+            const close = async (): Promise<void> => {
+              await sql.unsafe(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+              await sql.end();
+            };
+            return { store, setUp: () => store.setup(), close };
+          },
+        ] as const,
+      ]
+    : []),
+];
+
+describe.each(kinds)('processes that have one store, %s', (_, create) => {
+  let shared: ReturnType<typeof create>;
+  beforeAll(async () => {
+    shared = create();
+    await shared.setUp?.();
+  }, 60_000);
+  afterAll(async () => shared.close?.());
+
+  const stops: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    await Promise.all(stops.splice(0).map((stop) => stop()));
+  });
+
+  /** Two processes; `cut` ends the first one, as far as the store can say. */
+  async function open(how = {}) {
+    const name = unique('network');
+    const contextId = unique('chat');
+    const { store, cut, mend } = breakableConnection(shared.store);
+    const [one, other] = await Promise.all(
+      [store, shared.store].map((own) =>
+        createWorkshop({ how, setup: { store: own, name, lease: '1 second' } }),
+      ),
+    );
+    if (!one || !other) throw new Error('there are two');
+    stops.push(async () => {
+      mend();
+      await Promise.all([one, other].map(({ app }) => app.stop()));
+    });
+    const log = async (of = contextId): Promise<string[]> => {
+      const key = { namespace: 'anonymous', contextId: of };
+      const { events } = await shared.store.readContext(key);
+      return events.map(({ name, payload }) => {
+        const { text, job } = payload as { text?: string; job?: string };
+        return [name.replace('m4trix:', ''), text ?? job].filter(Boolean).join(' ');
+      });
+    };
+    return { one, other, contextId, log, cut, mend };
+  }
+
+  it('take turns in a conversation', async () => {
+    const { one, other, contextId, log } = await open();
+    const first = await one.app.start(say('1'), { contextId });
+    const second = await other.app.start(say('2'), { contextId });
+    other.release('2');
+    await vi.waitFor(() => expect(one.heard).toEqual(['1']));
+    one.release('1');
+    expect([await first.outcome(), await second.outcome()]).toMatchObject([
+      { status: 'completed' },
+      { status: 'completed' },
+    ]);
+    expect(await log()).toEqual([
+      ...['say 1', 'said 1', 'run.completed', 'say 2', 'said 2', 'run.completed'],
+    ]);
+  });
+
+  it('begin one run for one idempotencyKey, at once and later', async () => {
+    const { one, other, contextId, log } = await open();
+    for (const { release } of [one, other]) release('1');
+    const start = ({ app }: typeof one) => app.start(say('1'), { contextId, idempotencyKey: 'k' });
+    const runs = await Promise.all([start(one), start(other), start(other)]);
+    for (const run of runs) expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    const later = await start(one);
+    expect(await later.outcome()).toMatchObject({ status: 'completed' });
+    expect(new Set([...runs, later].map(({ runId }) => runId)).size).toBe(1);
+    expect(runs.filter(({ duplicate }) => !duplicate)).toHaveLength(1);
+    expect(later.duplicate).toBe(true);
+    expect(await log()).toEqual(['say 1', 'said 1', 'run.completed']);
+  });
+
+  it('give a message that has steered to one run, however often it is sent', async () => {
+    const { one, other, contextId, log } = await open();
+    const run = await one.app.start(say('1'), { contextId });
+    const steer = { contextId, whenBusy: 'steer', idempotencyKey: 'k' } as const;
+    const sent = one.app.start(say('2'), steer);
+    for (const text of ['2', '1']) one.release(text);
+    expect((await sent).runId).toBe(run.runId);
+    await run.outcome();
+    const again = await other.app.start(say('2'), steer);
+    expect(again).toMatchObject({ runId: run.runId, duplicate: true });
+    expect(await again.outcome()).toMatchObject({ status: 'completed' });
+    expect(await log()).toEqual(['say 1', 'said 1', 'say 2', 'said 2', 'run.completed']);
+    expect(other.heard).toEqual([]);
+  });
+
+  it('end a run when its conversation is deleted', async () => {
+    const { one, contextId, log } = await open();
+    const run = await one.app.start(say('1'), { contextId });
+    await vi.waitFor(() => expect(one.heard).toEqual(['1']));
+    await shared.store.deleteContext?.({ namespace: 'anonymous', contextId });
+    one.release('1');
+    expect(await run.outcome()).toMatchObject({
+      ...{ status: 'cancelled', payload: { reason: 'deleted' } },
+    });
+    expect(await log()).toEqual([]);
+  });
+
+  it('go on when one of them is gone, and tell where its detached run was begun', async () => {
+    const yard = unique('yard');
+    const { one, other, contextId, log, cut, mend } = await open({ contextId: yard });
+    await (await one.app.start(order('a'), { contextId })).outcome();
+    const lost = await one.buildOf('a');
+    cut();
+    other.doors.open('b');
+    const next = await other.app.start(build('b'), { contextId: yard });
+    expect(await next.outcome()).toMatchObject({ status: 'completed' });
+    const inYard = ['build a', 'run.failed', 'build b', 'built b', 'run.completed'];
+    expect(await log(yard)).toEqual(inYard);
+    const told = ['child.ended', 'rang failed build', 'run.completed'];
+    await vi.waitFor(async () => expect((await log()).slice(-3)).toEqual(told));
+
+    mend();
+    one.doors.open('a');
+    expect(await lost.outcome()).toMatchObject({ payload: { error: { kind: 'abandoned' } } });
+    // It has its turn as before.
+    const last = await one.app.start(build('c'), { contextId: yard });
+    one.doors.open('c');
+    expect(await last.outcome()).toMatchObject({ status: 'completed' });
+    expect(await log(yard)).toEqual([...inYard, 'build c', 'built c', 'run.completed']);
+    expect((await log()).filter((event) => event === 'child.ended')).toHaveLength(1);
+    const runs = (await shared.store.readContext({ namespace: 'anonymous', contextId })).events;
+    expect(runs.filter(isRunEndEnvelope)).toHaveLength(2);
+  });
+});

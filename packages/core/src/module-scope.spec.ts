@@ -1,19 +1,22 @@
 // @vitest-environment node
 /**
  * Cloudflare Workers allow no timer, no random value and no request while a module is loaded. So
- * whatever people make at the top of a file does without: importing this package, agents, networks
- * and endpoints. It runs in a Node process of its own, as here all of it is loaded already.
+ * whatever people make at the top of a file does without: importing this package, agents, stores,
+ * networks and endpoints. It runs in a Node process of its own, as here all of it is loaded already.
  */
 import { afterEach, expect, test } from 'vitest';
 import { killScripts, startScript } from './script.spec-helper.js';
 
 afterEach(killScripts);
 
-/** An agent, a loop agent with a tool, and an endpoint for each, as at the top of a file. */
+/**
+ * An agent, a loop agent with a tool, stores that several processes share, and an endpoint for each,
+ * as at the top of a file.
+ */
 const FILE = `
   const {
-    Agent, AgentNetwork, AgentNetworkEvent, chatEndpoint, FetchEndpoint, LoopAgent,
-    registerSSEStream, S, Tool,
+    Agent, AgentNetwork, AgentNetworkEvent, chatEndpoint, createInMemoryNetworkStore,
+    createPostgresStore, FetchEndpoint, LoopAgent, registerSSEStream, S, Tool,
   } = await import('./index.js');
   const { scriptedModel } = await import('./testing/index.js');
 
@@ -23,6 +26,8 @@ const FILE = `
     .input(S.Struct({ text: S.String }))
     .timeout('5 seconds')
     .define(({ input }) => input.text.toUpperCase());
+  createPostgresStore({ query: async () => ({ rows: [] }) });
+  const shared = { store: createInMemoryNetworkStore({ durable: true }), name: 'shared' };
   const network = AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
     const client = createChannel('client').proxy(proxy.sse());
     const answerer = Agent.of('answerer').listensTo([Asked]).emits([Answered]).tools(shout)
@@ -32,7 +37,7 @@ const FILE = `
       });
     registerAgent(answerer).subscribe(mainChannel).publishTo(client);
     endsOn(Answered);
-  });
+  }, shared);
   const ask = FetchEndpoint.from(network.expose(registerSSEStream({ triggerEvents: [Asked] })), {
     requestToContextId: () => 'c',
   }).handler();
@@ -41,7 +46,7 @@ const FILE = `
     model: scriptedModel([{ text: 'Hello.' }]),
     tools: [shout],
   });
-  const chat = chatEndpoint(() => LoopAgent.network(support).start());
+  const chat = chatEndpoint(() => LoopAgent.network(support, { ...shared, name: 'support' }).start());
 `;
 
 test('nothing that people make at the top of a file needs a timer, a random value or a request', async () => {

@@ -82,6 +82,39 @@ describe('the name of a network', () => {
     expect((await run.outcome()).status).toBe('completed');
   });
 
+  it('may be that of a network with other events by mistake, and a warning says what it cannot read', async () => {
+    const { store } = sharedStore();
+    const { app, talk } = await startProcess({ store, name: 'support' });
+    talk.release('a');
+    const first = await app.start(say('a'), { contextId, idempotencyKey: 'k' });
+    await first.outcome();
+    const warn = vi.fn();
+    const Other = AgentNetworkEvent.of('say', S.Struct({ count: S.Number }));
+    const network = AgentNetwork.setup(
+      ({ mainChannel, registerAgent }) => {
+        registerAgent(
+          Agent.of('counter')
+            .listensTo([Other])
+            .logic(async () => {}),
+        ).subscribe(mainChannel);
+      },
+      { store, name: 'support', logger: { warn, error: vi.fn() } },
+    );
+    const other = await network.start();
+    stops.push(() => other.stop());
+
+    const run = await other.start(Other.make({ count: 1 }), { contextId, idempotencyKey: 'k' });
+
+    expect(run).toMatchObject({ runId: first.runId, duplicate: true });
+    expect(names(await collect(run.events()))).toEqual(['said', 'm4trix:run.completed']);
+    expect(warn.mock.calls).toEqual([
+      [
+        expect.stringContaining('the handle of a run left out "say"'),
+        expect.objectContaining({ event: 'say' }),
+      ],
+    ]);
+  });
+
   it('is one for each network without one, also when they share a store', async () => {
     const store = createInMemoryNetworkStore();
     const one = await startProcess({ store });

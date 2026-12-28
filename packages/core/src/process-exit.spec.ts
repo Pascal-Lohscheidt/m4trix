@@ -122,6 +122,25 @@ describe('the process of a network', () => {
     expect(output()).toBe('done\n');
   });
 
+  test('exits by itself also when its store has to hear that it is there while runs go on', async () => {
+    const { exited, output } = await startWithNetwork(`
+      const shared = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+        registerAgent(
+          Agent.of('a').listensTo([Asked]).emits([Answered]).logic(async ({ emit }) => {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            emit(Answered.make({ n: 1 }));
+          }),
+        ).subscribe(mainChannel).publishTo(mainChannel);
+      }, { store: createInMemoryNetworkStore({ durable: true }), name: 'shared', lease: 100 });
+      const app = await shared.start();
+      const ask = () => app.run(Asked.make({ n: 1 }), { contextId: 'c', until: Answered });
+      console.log((await Promise.all([ask(), ask()])).length);
+    `);
+
+    expect(await exited).toBe(0);
+    expect(output()).toBe('2\n');
+  });
+
   test('exits by itself once a run on a plane has ended', async () => {
     const { exited, output } = await startWithNetwork(`
       await Effect.runPromise(Effect.scoped(Effect.gen(function* () {

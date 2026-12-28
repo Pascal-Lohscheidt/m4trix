@@ -1,14 +1,16 @@
 // @vitest-environment node
 import { Schema as S } from 'effect';
 import postgres from 'postgres';
-import { afterAll, describe, expect, test } from 'vitest';
+import { afterAll, describe, expect, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetwork } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
+import { createWorkshop, order } from './detached-runs.spec-helper.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import { unique } from './stores/contract-fixtures.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import { createPostgresStore } from './stores/postgres-store.js';
+import { createTalk, say } from './when-busy.spec-helper.js';
 
 /** What a run costs: how often its store is asked for something. */
 
@@ -136,4 +138,46 @@ test('a run that waits for another one of its process asks the store only when i
   await Promise.all(runs.map((run) => run.outcome()));
   await app.stop();
   expect(calls).toEqual(runs.flatMap(() => ['runs.open', 'runs.close']));
+});
+
+test.each([
+  ['is an event like any other', {}, ['append']],
+  [
+    'has a record of its own when it may be sent again',
+    { idempotencyKey: 'k' },
+    ['runs.find', 'runs.open', 'runs.close'],
+  ],
+])('a message that steers %s', async (_, options, calls) => {
+  const counting = counted(createInMemoryNetworkStore({ durable: true }));
+  const talk = createTalk({ setup: { store: counting.store, name: 'counted' } });
+  const app = await talk.network.start();
+  const contextId = unique('chat');
+  const run = await app.start(say('1'), { contextId });
+  await vi.waitFor(() => expect(talk.heard).toEqual(['1']));
+  counting.calls.length = 0;
+  const steered = app.start(say('2'), { contextId, whenBusy: 'steer', ...options });
+  talk.releaseAll();
+  expect((await steered).runId).toBe(run.runId);
+  await run.outcome();
+  await app.stop();
+  // What both of them answer, and the end.
+  expect(counting.calls.sort()).toEqual([...calls, 'append', 'append', 'runs.close'].sort());
+});
+
+test('who tells of the end of a detached run looks first whether its conversation is still there', async () => {
+  const { store, calls } = counted(createInMemoryNetworkStore({ durable: true }));
+  const shop = await createWorkshop({ setup: { store, name: 'counted' } });
+  const run = await shop.app.start(order('a'), { contextId: 'c' });
+  await run.outcome();
+  const child = await shop.buildOf('a');
+  calls.length = 0;
+  shop.doors.open('a');
+  await child.outcome();
+  await vi.waitFor(() => expect(calls.filter((name) => name === 'runs.close')).toHaveLength(2));
+  await shop.app.stop();
+  const [built, told] = [
+    ['append', 'runs.close'],
+    ['runs.open', 'append', 'runs.close'],
+  ];
+  expect(calls).toEqual([...built, 'runs.get', ...told]);
 });
