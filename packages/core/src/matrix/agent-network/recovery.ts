@@ -249,6 +249,9 @@ export function createRecovery(own: {
         if (open.has(runId)) return;
         const key = storeKeyOf({ contextId, ...(principalId !== undefined && { principalId }) });
         const record = await ledger.get(key, runId);
+        if (record && ownership.isOver(record)) {
+          throw new Error(`the store does not know yet that run ${runId} is over`);
+        }
         if (!record || record.open) return;
         const itsLog = await store.readRun(key, runId);
         ended.set(runId, { record, log: itsLog });
@@ -601,22 +604,20 @@ export function createRecovery(own: {
       } else runs.push(record);
     }
     // Their end was stored, or is about to be told, before the process was gone.
-    const open: RunRecord[] = [];
-    for (const record of runs) {
+    return runs.filter((record) => {
       const owed = records
         .map(({ data }) => reportIn(data))
         .find((it) => it?.run.runId === record.runId);
       if (owed) close([[record, outcomeOf(owed.result)]]);
-      else open.push(record);
-    }
-    return open;
+      return !owed;
+    });
   };
 
   const suspects = createSuspects({
     isStuck: async (tree) => {
       if (!network.getRunRegistry().has((tree[0] as RunRecord).runId)) return false;
       try {
-        return (await storedNow(tree)) === begunWith.get(tree);
+        return (await storedNow(tree)) === begunWith.get(tree[0] as RunRecord);
       } catch (error) {
         // One of its runs is over.
         return !isFencedError(error);
@@ -628,8 +629,8 @@ export function createRecovery(own: {
     },
     everyMs: beatOf(network.getLeaseMillis()),
   });
-  /** What the store had of the trees when they were begun here (see `Progress`). */
-  const begunWith = new WeakMap<Tree, number>();
+  /** By the first run of a tree: what the store had of it when it was begun here (see `Progress`). */
+  const begunWith = new WeakMap<RunRecord, number>();
   const storedNow = async (tree: Tree): Promise<number> => {
     const stored = tree.map(async (record) => {
       const { start } = record.data as RunData;
@@ -639,19 +640,27 @@ export function createRecovery(own: {
     return sumOf(await Promise.all(stored));
   };
 
+  /** By the first run of a tree: what is left of it without those that somebody has cancelled. */
+  const left = new WeakMap<RunRecord, Tree>();
+  const leftOf = (tree: Tree): Tree => left.get(tree[0] as RunRecord) ?? tree;
+
   /**
    * Has a tree go on, or ends it. One that may be what other processes have crashed of waits for its
    * turn first.
    */
-  const goOn = async (open: Tree, isRead: () => void, isItsTurn = false): Promise<void> => {
-    const first = open[0] as RunRecord;
+  const goOn = async (tree: Tree, isRead: () => void, isItsTurn = false): Promise<void> => {
+    const first = tree[0] as RunRecord;
+    // Nobody is to work on those again.
+    const open = await abandoned.endCancelled(leftOf(tree), ownership, internals.foundBy);
+    left.set(first, open);
+    if (open.length === 0) return;
     const notes = await ledger.notes(first);
     const { unread, lasted } = pastOf(first, notes);
     const giveUp = (crashes: number): Promise<void> => {
       const why =
         `${crashes} processes in a row have crashed, or were silent for too long, while they had it, ` +
         'and it got no further';
-      return abandoned.endAll(open, ownership, starter, why);
+      return abandoned.endAll(open, ownership, internals.foundBy, why);
     };
     const waitForTurn = (crashes: number): Promise<void> => {
       const { runId } = first;
@@ -667,23 +676,23 @@ export function createRecovery(own: {
     if (unread >= SUSPECT && !isItsTurn) return waitForTurn(unread);
     const reading = readNote(first);
     await ledger.note(first, reading.id, reading.value);
-    const tree = await read(open, notes, isRead);
+    const found = await read(open, notes, isRead);
     if (isStopped) return;
     const now: Progress = {
-      stored: sumOf(tree.map(({ stored }) => stored)),
-      ended: sumOf(tree.map(({ ended, begunInEnded }) => ended.size + begunInEnded)),
+      stored: sumOf(found.map(({ stored }) => stored)),
+      ended: sumOf(found.map(({ ended, begunInEnded }) => ended.size + begunInEnded)),
     };
     const { inVain } = pastOf(first, notes, now);
     if (inVain >= maxAttempts) return giveUp(inVain);
     if (inVain >= Math.min(SUSPECT, maxAttempts - 1 || 1) && !isItsTurn) return waitForTurn(inVain);
-    if (tree.some(({ data, principal }) => data.principalId !== undefined && !principal)) {
-      return abandoned.endAll(open, ownership, starter, 'its principal is not known any more');
+    if (found.some(({ data, principal }) => data.principalId !== undefined && !principal)) {
+      return abandoned.endAll(open, ownership, internals.foundBy, 'its principal is not known any more');
     }
     const carried = carriedNote(first, now);
     await ledger.note(first, carried.id, carried.value);
     if (isStopped) return;
-    begunWith.set(open, now.stored);
-    carryOn(tree);
+    begunWith.set(first, now.stored);
+    carryOn(found);
   };
 
   const attempts = createTreeAttempts({
@@ -697,7 +706,7 @@ export function createRecovery(own: {
       }
       return true;
     },
-    giveUp: (open, why) => abandoned.endAll(open, ownership, starter, why),
+    giveUp: (tree, why) => abandoned.endAll(leftOf(tree), ownership, internals.foundBy, why),
     askStore: ([record]) => ledger.get((record as RunRecord).key, (record as RunRecord).runId),
     onAway: onStoreAway,
     everyMs: beatOf(network.getLeaseMillis()),

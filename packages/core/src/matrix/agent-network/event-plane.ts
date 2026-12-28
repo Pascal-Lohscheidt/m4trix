@@ -102,6 +102,7 @@ import {
   storeErrorOutcome,
   withRunUsage,
 } from './run-lifecycle.js';
+import { createRunReceiver } from './run-messages.js';
 import { recordRunMetrics } from './run-metrics.js';
 import { createRunNotes } from './run-notes.js';
 import type { RunTimeouts } from './run-options.js';
@@ -1559,10 +1560,13 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         if (data.origin && !isLeft) warnOfUntold(logger, run, outcomeOf(result), data.origin);
       },
     };
+    const receiver = createRunReceiver({
+      registry: network.getRunRegistry(),
+      places: () => network.getRunPlaces(store),
+    });
+    const app = { ownership: options.ownership, plane: foundBy, isStopped: () => shutDown };
     const elsewhereOf: PlaneInternals['elsewhere'] = (run) =>
-      network.getRunPlaces(store).elsewhere(run, {
-        ...{ ownership: options.ownership, plane: foundBy, isStopped: () => shutDown },
-      });
+      network.getRunPlaces(store).elsewhere(run, app);
 
     const trackRun = (meta: RunMeta, run: RunRecord): TrackedRun => {
       const awaitConcluded = Deferred.await(run.concluded);
@@ -1814,6 +1818,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           .map(({ tasks }) => tasks),
       failOnLimit,
       reportAgentError,
+      foundBy,
       get reports() {
         return network.getRunPlaces(store).reports;
       },
@@ -1958,6 +1963,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           onWaiting: (position) => tellWaiting(meta, run, start, position),
           steerer: run.steerer,
           onLost: () => Effect.runFork(leaveRun(meta, run)),
+          onMessage: ({ body }, done) => receiver.receive(body, principal?.id, done),
         });
         register(meta.runId, run, claim.idempotencyKey);
         return trackRun(meta, run);
@@ -1996,6 +2002,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       },
       isIntroduced: (...origin) => isIntroduced(store, ...origin),
       elsewhere: elsewhereOf,
+      reach: (run) => network.getRunPlaces(store).reach(run, app),
       findStarted: (...start) => network.getRunPlaces(store).findStarted(...start),
       forgetUnbegun: (runId) => {
         const run = runs.find(runId);

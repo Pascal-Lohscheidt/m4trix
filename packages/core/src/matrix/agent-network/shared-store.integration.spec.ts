@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
-import { FAKED, letTimePass } from './fake-clock.spec-helper.js';
+import { FAKED } from './fake-clock.spec-helper.js';
 import { ConversationBusyError } from './run-errors.js';
 import type { RunningNetwork } from './running-network.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
@@ -309,18 +309,6 @@ describe('a run that waits for one in another process', () => {
     await other.talk.expectNothingLeft();
     await vi.advanceTimersByTimeAsync(1);
     expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it('waits for it also when it is to interrupt the runs of its conversation', async () => {
-    const { one, other, first } = await twoProcesses();
-    const second = await other.app.start(say('b'), { contextId, whenBusy: 'interrupt' });
-    other.talk.releaseAll();
-    await vi.advanceTimersByTimeAsync(4_000);
-    expect(other.talk.heard).toEqual([]);
-
-    one.talk.release('a');
-    expect((await first.outcome()).status).toBe('completed');
-    expect((await letTimePass(second.outcome(), 100)).status).toBe('completed');
   });
 
   it('asks no more once it is cancelled', async () => {

@@ -191,10 +191,17 @@ export async function mortalChat(processOf: (n: number) => Mortal) {
       while (true) {
         const { app, isDead } = await alive();
         let isDone = false;
-        void app.cancel(runId).then(() => {
-          isDone = true;
-        });
-        while (!isDone && !isDead()) await pause();
+        let failure: { readonly error: unknown } | undefined;
+        app.cancel(runId).then(
+          () => {
+            isDone = true;
+          },
+          (error: unknown) => {
+            failure = { error };
+          },
+        );
+        while (!isDone && !failure && !isDead()) await pause();
+        if (failure && !isDead()) throw failure.error;
         if (isDone && !isDead()) return;
       }
     },
@@ -213,6 +220,12 @@ export async function mortalChat(processOf: (n: number) => Mortal) {
       return until(async () => {
         await alive();
         if (broken.length > 0) throw broken[0];
+        // A run that a server has ended in place of one that is gone comes with the next event, or to
+        // who comes back.
+        const stored = await events();
+        const known = stored.findIndex(({ meta }) => meta.eventId === last?.meta.eventId);
+        if (stored.slice(known + 1).every(isEnd))
+          for (const event of stored.slice(known + 1)) see(event);
         const loaded = JSON.stringify(sorted(chatMessages(await conversation())));
         const followed = JSON.stringify(sorted(withoutSubAgents(live)));
         isThere(loaded === followed, `the page shows ${followed}, and loaded again ${loaded}`);

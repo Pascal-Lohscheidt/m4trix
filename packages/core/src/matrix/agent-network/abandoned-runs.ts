@@ -10,7 +10,13 @@ import {
   resultOf,
   takerIdOf,
 } from './run-data.js';
-import { abandonedOutcome, type RunOutcome, runEndEnvelope } from './run-lifecycle.js';
+import {
+  abandonedOutcome,
+  type RunCancelledPayload,
+  type RunOutcome,
+  runEndEnvelope,
+} from './run-lifecycle.js';
+import { type CancelRequest, requestOf } from './run-messages.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
 import type { RunRecord } from './stores/run-ledger.js';
 
@@ -49,6 +55,8 @@ export type FoundBy = {
   readonly stayFor: (work: Promise<unknown>) => void;
   /** Tells the end of a detached run where that was begun: the process that had to is gone. */
   readonly tellEnd: (owed: OwedReport) => void;
+  /** Called for each run that was ended here, once the ledger has its end. */
+  readonly onEnded?: (run: RunRecord, outcome: RunOutcome) => void;
 };
 
 /**
@@ -79,7 +87,8 @@ export type AbandonedRuns = {
   readonly has: (record: RunRecord) => boolean;
   /**
    * Ends those of `records` that this process has taken over, a tree of runs, a parent before those
-   * begun in it. `why` nobody carries them on: see `RunAbandonedError`.
+   * begun in it. `why` nobody carries them on: see `RunAbandonedError`. One that was to be cancelled
+   * when its process was gone ends like that, with all that was begun in it.
    */
   readonly endAll: (
     records: readonly RunRecord[],
@@ -87,9 +96,19 @@ export type AbandonedRuns = {
     foundBy: FoundBy | undefined,
     why?: string,
   ) => Promise<void>;
+  /** The same for those that were to be cancelled, and no others. Resolves with the others. */
+  readonly endCancelled: (
+    records: readonly RunRecord[],
+    ownership: Ownership,
+    foundBy: FoundBy | undefined,
+  ) => Promise<readonly RunRecord[]>;
   /** From now on such runs are carried on. What it returns takes that back. */
   readonly carryOnWith: (takeOver: TakeOver) => () => void;
 };
+
+/** Why a run is to end as cancelled, and the message that said so. */
+type Cancel = Pick<RunCancelledPayload, 'reason'> & { readonly acknowledge: readonly string[] };
+type Cancels = ReadonlyMap<string, Cancel>;
 
 export function createAbandonedRuns(options: {
   /** Those of this process. */
@@ -102,10 +121,37 @@ export function createAbandonedRuns(options: {
   const ownerOf = (record: RunRecord): Ownership | undefined =>
     [...ownerships].find((ownership) => ownership.isStray(record) || ownership.isOver(record));
 
-  const endAll: AbandonedRuns['endAll'] = async (records, ownership, foundBy, why) => {
+  /** Those of a tree that were to be cancelled when their process was gone, and how each ends. */
+  const cancelsOf = async (
+    records: readonly RunRecord[],
+    ownership: Ownership,
+  ): Promise<Cancels> => {
+    const requests = new Map<string, CancelRequest & { readonly id: string }>();
+    for (const { run, id, body } of await ownership.sentTo(records)) {
+      const request = requestOf(body);
+      if (request?.runId !== run.runId || requests.has(run.runId)) continue;
+      requests.set(run.runId, { ...request, id });
+    }
+    const cancels: Map<string, Cancel> = new Map();
+    for (const { runId, parentRunId } of records) {
+      const request = requests.get(runId);
+      if (request) {
+        cancels.set(runId, { reason: request.reason, acknowledge: [request.id] });
+      } else if (parentRunId !== undefined && cancels.has(parentRunId)) {
+        cancels.set(runId, { reason: 'parent-ended', acknowledge: [] });
+      }
+    }
+    return cancels;
+  };
+
+  const endThose = async (
+    records: readonly RunRecord[],
+    cancels: Cancels,
+    ownership: Ownership,
+    foundBy: FoundBy | undefined,
+    why?: string,
+  ): Promise<void> => {
     const ids = new Set(records.map(({ runId }) => runId));
-    const isRun = ({ data }: RunRecord): boolean =>
-      takerIdOf(data) === undefined && reportIn(data) === undefined;
     // A parent comes before the runs begun in it, and is closed after them.
     for (const record of [...records].reverse()) {
       const owed = reportIn(record.data);
@@ -115,15 +161,20 @@ export function createAbandonedRuns(options: {
         continue;
       }
       // There was no run when another one has its event.
-      if (!isRun(record)) {
+      if (takerIdOf(record.data) !== undefined) {
         await ownership.settle(record, () => ownership.close(record));
         continue;
       }
       const { runId, key } = record;
       const data = record.data as RunData;
       const run = { ...record, contextId: key.contextId, principalId: data.principalId };
-      const event = endOfRun(run, abandonedOutcome(why), channels());
+      const cancel = cancels.get(runId);
+      const outcome: RunOutcome = cancel
+        ? { status: 'cancelled', payload: { reason: cancel.reason } }
+        : abandonedOutcome(why);
+      const event = endOfRun(run, outcome, channels());
       const result = resultOf(event) as RunResult;
+      const end = { event, result, ...(cancel && { acknowledge: cancel.acknowledge }) };
       // What became of a run that it began itself, this process has said already.
       const isToldOf = record.epoch > 1 && data.origin !== undefined && foundBy !== undefined;
       const { parentRunId } = record;
@@ -131,19 +182,30 @@ export function createAbandonedRuns(options: {
       const settling = ownership.settle(record, async () => {
         // Both reject for one that has ended since it was found: a store may take its time to answer.
         if (isToldOf) await reports.owe(ownership, { ...record, data }, result);
-        await ownership.close(record, { event, result });
-        if (!isInAnother) {
+        await ownership.close(record, end);
+        if (!isInAnother && !cancel) {
           logger.warn(
             `[m4trix] ended run ${runId} as failed (abandoned): ` +
               `${why ?? 'the process that had it is gone, or was silent for longer than its lease'}.`,
           );
         }
         if (isToldOf) foundBy.tellEnd({ run: { runId, contextId: key.contextId }, result, data });
+        foundBy?.onEnded?.(record, outcome);
       });
       // The store may take it only later, and somebody may have to hear of it then.
       if (isToldOf) foundBy.stayFor(ownership.settled(record));
       await settling;
     }
+  };
+
+  const endAll: AbandonedRuns['endAll'] = async (records, ownership, foundBy, why) =>
+    endThose(records, await cancelsOf(records, ownership), ownership, foundBy, why);
+
+  const endCancelled: AbandonedRuns['endCancelled'] = async (records, ownership, foundBy) => {
+    const cancels = await cancelsOf(records, ownership);
+    const isCancelled = ({ runId }: RunRecord): boolean => cancels.has(runId);
+    await endThose(records.filter(isCancelled), cancels, ownership, foundBy);
+    return records.filter((record) => !isCancelled(record));
   };
 
   const endNow = async (
@@ -165,6 +227,7 @@ export function createAbandonedRuns(options: {
   let hasFailed = false;
   return {
     endAll,
+    endCancelled,
     carryOnWith: (takeOver) => {
       takers.add(takeOver);
       return () => {

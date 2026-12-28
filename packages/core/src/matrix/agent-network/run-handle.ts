@@ -1,21 +1,50 @@
 import { Effect, type Schema as S } from 'effect';
+import type { NetworkLogger } from '../logger.js';
 import type { AgentNetworkEventDef } from './agent-network-event.js';
 import type { Askers } from './askers.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import { internalsOf, type TrackedRun } from './plane-internals.js';
-import { isRunEndEnvelope, type RunOutcome } from './run-lifecycle.js';
+import { isRunEndEnvelope, type RunCancelledPayload, type RunOutcome } from './run-lifecycle.js';
 import type { RunLog } from './run-log.js';
 import type { RunEventsOptions, RunHandle } from './run-options.js';
+import type { RunElsewhere } from './runs-elsewhere.js';
 import { createStoredReader } from './stored-events.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
+type CancelReason = RunCancelledPayload['reason'];
 
 /** Resolves with how `run` ends, wherever that is, which counts as asking for it (see `Askers`). */
 export async function outcomeOf(run: TrackedRun): Promise<RunOutcome> {
   run.askers.asked();
   await Effect.runPromise(run.awaitConcluded);
   return run.elsewhere()?.outcome() ?? (run.outcome() as RunOutcome);
+}
+
+/**
+ * Cancels `run`, also when this process does not have it any more. Resolves with whether it is over by
+ * that.
+ */
+export async function cancelWherever(run: TrackedRun, reason: CancelReason): Promise<boolean> {
+  if (await Effect.runPromise(run.cancel(reason))) return true;
+  return (await run.elsewhere()?.cancel(reason)) ?? false;
+}
+
+/** Has each of `stops` cancel `run`, which goes on in another process. */
+export function stopElsewhere(
+  run: RunElsewhere,
+  stops: ReadonlyArray<readonly [AbortSignal, CancelReason]>,
+  logger: Pick<Required<NetworkLogger>, 'error'>,
+): void {
+  for (const [signal, reason] of stops) {
+    const stop = (): void => {
+      run.cancel(reason).catch((error) => {
+        logger.error(`[m4trix] could not cancel run ${run.meta.runId}:`, error);
+      });
+    };
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+  }
 }
 
 /** What a handle is about. */
@@ -33,7 +62,7 @@ export const handledRun = (run: TrackedRun, { runId }: RunMeta): HandledRun => (
   runId: () => run.elsewhere()?.meta.runId ?? runId,
   isDuplicate: run.isDuplicate,
   outcome: () => outcomeOf(run),
-  cancel: () => Effect.runPromise(run.cancel('requested')),
+  cancel: () => cancelWherever(run, 'requested'),
   askers: run.askers,
 });
 

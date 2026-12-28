@@ -34,6 +34,7 @@ import type {
 } from './run-lifecycle.js';
 import type { RunNotes } from './run-notes.js';
 import type { RunTimeouts } from './run-options.js';
+import type { RunNamed } from './run-places.js';
 import type { RunInTree, RunRecord, RunRefusal } from './run-records.js';
 import type { Conversation, RunRegistry } from './run-registry.js';
 import type { RunStreams } from './run-streams.js';
@@ -149,6 +150,8 @@ export type PlaneInternals = {
     error: unknown,
     note?: (ask: string | undefined) => Effect.Effect<void>,
   ) => Effect.Effect<void>;
+  /** What it does with runs of a process that is gone. */
+  readonly foundBy: FoundBy;
   /** The ends of detached runs that are still to be told. */
   readonly reports: OwedReports;
   /** What the ledger keeps for the process that carries on a run of this one. */
@@ -195,6 +198,8 @@ export type PlaneInternals = {
   readonly elsewhere: (
     run: RunMeta & Conversation & { readonly takenId?: string | undefined },
   ) => RunElsewhere;
+  /** See `RunPlaces`. */
+  readonly reach: (run: RunNamed) => Promise<RunElsewhere | undefined>;
   /** See `RunPlaces`. */
   readonly findStarted: (
     idempotencyKey: string,

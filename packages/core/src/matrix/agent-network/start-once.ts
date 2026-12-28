@@ -8,7 +8,7 @@ import { inspectRun, internalsOf, type TrackedRun } from './plane-internals.js';
 import { awaitedNames } from './replies.js';
 import { type AnsweringRun, findStoredAnswer, findTaker } from './run-answers.js';
 import { DuplicateRunError, type EarlierRun, RunIdInUseError } from './run-errors.js';
-import { createHandleReader, createRunHandle, handledRun } from './run-handle.js';
+import { createHandleReader, createRunHandle, handledRun, stopElsewhere } from './run-handle.js';
 import { type Recording, type RecordOptions, recordElsewhere, recordRun } from './run-log.js';
 import type { RunningRun } from './run-registry.js';
 import type { CheckedRun, ClaimedRun, RunStarter } from './run-starter.js';
@@ -67,6 +67,7 @@ export function joinRun(
     });
   }
   // Who only has an event in it does not end it.
+  if (!run && !isTaker) stopElsewhere(stored, stops, internalsOf(home).logger);
   if (run && !isTaker) {
     for (const [signal, reason] of stops) {
       const stop = (): void => {
@@ -81,7 +82,7 @@ export function joinRun(
     : {
         runId: () => runId,
         outcome: stored.outcome,
-        cancel: async () => false,
+        cancel: () => stored.cancel('requested'),
         askers: createAskers(),
       };
   const record = (options: RecordOptions): Recording => {

@@ -946,7 +946,8 @@ export function createInteractiveStream<
     protocol: 'sse',
     logger,
     authorize: (req) => authorize(req, beginsNothing),
-    cancel: (runId, cancelOptions) => cancelRunningRun(anyNetwork, runId, cancelOptions),
+    cancel: (runId, cancelOptions) =>
+      cancelRunningRun(anyNetwork, runId, cancelOptions, app?.plane),
     reply: (to, event, replyOptions) => replyToRun(anyNetwork, to, event, replyOptions),
     createStream: createStream as StreamFactory,
     ...(startsRuns && { startRun }),

@@ -42,7 +42,13 @@ import {
   NoListenerError,
   RunIdInUseError,
 } from './run-errors.js';
-import { createHandleReader, createRunHandle, handledRun, outcomeOf } from './run-handle.js';
+import {
+  createHandleReader,
+  createRunHandle,
+  handledRun,
+  outcomeOf,
+  stopElsewhere,
+} from './run-handle.js';
 import {
   isReservedEventName,
   outcomeError,
@@ -498,8 +504,13 @@ export const createRunStarter = (own: {
         yield* Effect.forkIn(deliver, scope);
         yield* run.awaitConcluded;
         const ended = run.outcome() as RunOutcome;
-        const isLost = run.elsewhere() !== undefined;
+        const elsewhere = run.elsewhere();
+        const isLost = elsewhere !== undefined;
         for (const stopListening of listening) stopListening();
+        // Who started it can still end it. Those begun in others end with them, wherever that is.
+        if (elsewhere && !parent && elsewhere.takenId === undefined) {
+          stopElsewhere(elsewhere, stops, internalsOf(plane).logger);
+        }
         // One that was refused is no run, and of one that was lost the process that has it tells.
         const isRun = !isLost && Exit.isSuccess(yield* Effect.exit(run.accepted));
         if (origin && isRun && !isDeleted(ended)) {

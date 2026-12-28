@@ -388,6 +388,134 @@ describe('a run that this process claims back before it knows that it had lost i
   });
 });
 
+describe('a message for a run', () => {
+  const started = async (options: Parameters<typeof create>[0] = {}) => {
+    const all = create(options);
+    const got: string[] = [];
+    const done = new Map<string, () => void>();
+    const { run } = await all.ownership.open(
+      newRun('a'),
+      () => {},
+      ({ id }, isDone) => {
+        got.push(id);
+        done.set(id, isDone);
+      },
+    );
+    const send = (id: string) => all.inner.send(run.key, run.runId, { id, body: { say: id } });
+    return { ...all, run, got, send, isDone: (id: string) => done.get(id)?.() };
+  };
+
+  it('comes with the sign of life, once, in the order they were sent', async () => {
+    const { got, send } = await started();
+    await send('first');
+    await send('second');
+    expect(got).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    expect(got).toEqual(['first', 'second']);
+    await send('third');
+    await vi.advanceTimersByTimeAsync(10 * SECOND);
+    expect(got).toEqual(['first', 'second', 'third']);
+  });
+
+  it('is acknowledged with the next one after it was dealt with', async () => {
+    const { heartbeat, send, isDone, run, inner, ownership } = await started();
+    await send('first');
+    await send('second');
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    isDone('first');
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    expect(heartbeat).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        acknowledge: [{ run: expect.objectContaining({ runId: 'a' }), id: 'first' }],
+      }),
+    );
+    // Said once, when the store has taken it.
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    expect(heartbeat.mock.lastCall?.[0]).not.toHaveProperty('acknowledge');
+
+    expect(await ownership.close(run)).toMatchObject([{ id: 'second' }]);
+    expect(await inner.close(run)).toMatchObject([{ id: 'second' }]);
+  });
+
+  it('is acknowledged again when the store did not take it', async () => {
+    let isDown = false;
+    const { send, isDone, inner, run } = await started({
+      wrap: ({ heartbeat }) => ({
+        heartbeat: async (beat) => {
+          if (isDown) throw new Error('down');
+          return heartbeat(beat);
+        },
+      }),
+    });
+    await send('first');
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    isDone('first');
+    isDown = true;
+    await vi.advanceTimersByTimeAsync(4 * SECOND);
+    isDown = false;
+    await vi.advanceTimersByTimeAsync(4 * SECOND);
+    expect(await inner.close(run)).toEqual([]);
+  });
+
+  it('is acknowledged with the end of the run, if that comes first', async () => {
+    const { send, isDone, ownership, run } = await started();
+    await send('first');
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    isDone('first');
+    await send('late');
+    expect(await ownership.close(run)).toMatchObject([{ id: 'late', body: { say: 'late' } }]);
+    // Nothing is left to say it to.
+    isDone('first');
+  });
+
+  it('is not handed over any more while the run is closed: who closes it gets it', async () => {
+    const door = createDoor();
+    const { send, ownership, run, got } = await started({
+      wrap: ({ close }) => ({
+        close: async (...args) => {
+          await door.opened;
+          return close(...args);
+        },
+      }),
+    });
+    await vi.advanceTimersByTimeAsync(SECOND);
+    const closed = ownership.close(run);
+    await send('late');
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    door.open();
+    expect(await closed).toMatchObject([{ id: 'late' }]);
+    expect(got).toEqual([]);
+  });
+
+  it('is there at once for a run that was taken over', async () => {
+    const { send, inner, takeOver, run } = await started();
+    await send('first');
+    await takeOver();
+    await inner.release('other');
+    const next = create({ wrap: () => inner });
+    const records = await next.ownership.claim(10);
+    expect(await next.ownership.sentTo(records)).toMatchObject([{ id: 'first' }]);
+    expect(await next.ownership.sentTo([])).toEqual([]);
+    expect(records).toMatchObject([{ runId: run.runId, epoch: 3 }]);
+  });
+
+  it('waits until somebody goes on with a run that was taken over', async () => {
+    const { send, inner, takeOver } = await started();
+    await send('first');
+    await takeOver();
+    await inner.release('other');
+    const next = create({ wrap: () => inner });
+    const [record] = await next.ownership.claim(10);
+    next.ownership.hold(record as RunRecord, () => {});
+    await vi.advanceTimersByTimeAsync(10 * SECOND);
+    const got = vi.fn();
+    next.ownership.hold(record as RunRecord, () => {}, got);
+    await vi.advanceTimersByTimeAsync(10 * SECOND);
+    expect(got.mock.calls).toMatchObject([[{ id: 'first' }, expect.any(Function)]]);
+  });
+});
+
 describe('something the store has to be told of a run that is over', () => {
   it('is told again until it is taken', async () => {
     const { ownership, open } = create();

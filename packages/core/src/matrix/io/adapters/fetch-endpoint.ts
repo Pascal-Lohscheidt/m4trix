@@ -124,8 +124,8 @@ export const FetchEndpoint = {
      * path). The run must belong to the principal the handle's `auth` returns; an `auth` without
      * principals must decide by `req.runId`, the run to stop. Answers 200 `{ cancelled: true }`,
      * 404 `{ error: 'run_not_found' }` (unknown, not started yet, over, or someone else's), 400
-     * without a run id, and what `auth` denies like `handler()` does. Finds runs of this process
-     * only.
+     * without a run id, and what `auth` denies like `handler()` does. Finds the run in whichever
+     * process it goes on (see `app.cancel`).
      */
     cancelHandler(options?: {
       requestToRunId?: (request: Request) => string | undefined;

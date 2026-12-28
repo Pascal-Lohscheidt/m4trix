@@ -10,7 +10,13 @@ import { isReport } from './child-ended.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { storeKeyOf } from './history.js';
 import { createOwedReports, type OwedReports } from './owed-reports.js';
-import { beatOf, createOwnership, type OwnedRun, type Ownership } from './ownership.js';
+import {
+  beatOf,
+  createOwnership,
+  type OnMessage,
+  type OwnedRun,
+  type Ownership,
+} from './ownership.js';
 import { type RunData, resultOf, startIdOf, takerIdOf } from './run-data.js';
 import {
   ConversationBusyError,
@@ -18,6 +24,7 @@ import {
   type EarlierRun,
   RunIdInUseError,
 } from './run-errors.js';
+import { cancelRequest } from './run-messages.js';
 import type { RunInTree } from './run-records.js';
 import type { Conversation, RunningRun, RunRegistry } from './run-registry.js';
 import { createRunElsewhere, type RunElsewhere } from './runs-elsewhere.js';
@@ -84,6 +91,8 @@ export type PlaceRequest = {
   readonly held?: RunRecord | undefined;
   /** Its end is to be told where it was begun (see `OwedReports`). */
   readonly owesReport?: boolean;
+  /** Gets what other processes have sent to the run. */
+  readonly onMessage?: OnMessage;
 };
 
 /** What the ledger says when it is asked for a place, or who knows the answer without it. */
@@ -106,7 +115,7 @@ export type RunPlace = {
   readonly isReport: boolean;
   /**
    * Those that came before have a lower one. Runs of one request have the same. It says nothing of
-   * runs in other processes: those are waited for, never interrupted.
+   * runs in other processes: who interrupts those does it to all that are there by then.
    */
   readonly turn: number;
   /** How the ledger knows the run, while it has the place. */
@@ -166,6 +175,21 @@ export type RunPlace = {
   readonly takeFrom: (from: RunPlace, event?: StoredEvent) => Promise<void>;
 };
 
+/** A run as somebody asks for it who may know no more than its id. */
+export type RunNamed = {
+  readonly runId: string;
+  readonly principalId: string | undefined;
+  /** Only in this conversation. */
+  readonly contextId?: string | undefined;
+};
+
+/** The app that asks for a run of another process. */
+type AskingApp = {
+  readonly ownership?: Ownership | undefined;
+  readonly plane?: FoundBy | undefined;
+  readonly isStopped: () => boolean;
+};
+
 /**
  * Who is in which conversation of a network, and who waits there, on all of its planes. Every run
  * has a place, whoever begins it.
@@ -192,6 +216,11 @@ export type RunPlaces = {
   readonly steerersIn: (key: AgentNetworkStoreKey) => readonly Steerer[];
   /** Whether there are any in line, in whichever conversation. */
   readonly areSteered: () => boolean;
+  /**
+   * Cancels what goes on or waits in the conversation, as a run of another process wants it that
+   * interrupts. A report that waits is spared (see `RunPlace.isReport`).
+   */
+  readonly interrupt: (conversation: Conversation) => void;
   /** For the runs of one started app, which stay together when the process is gone. */
   readonly createOwnership: () => Ownership;
   /** The runs that nobody works on. */
@@ -203,12 +232,10 @@ export type RunPlaces = {
    */
   readonly elsewhere: (
     run: RunMeta & Conversation & { readonly takenId?: string | undefined },
-    app: {
-      readonly ownership?: Ownership | undefined;
-      readonly plane?: FoundBy | undefined;
-      readonly isStopped: () => boolean;
-    },
+    app: AskingApp,
   ) => RunElsewhere;
+  /** The run if it goes on in another process. That may be over by the time that this resolves. */
+  readonly reach: (run: RunNamed, app: AskingApp) => Promise<RunElsewhere | undefined>;
   /** For tests: how many runs are open, and how many are in line. */
   readonly inspect: () => Promise<{ readonly open: number; readonly inLine: number }>;
 };
@@ -225,6 +252,15 @@ type Place = RunPlace & {
   readonly request: Omit<PlaceRequest, 'event' | 'data'>;
 };
 
+/** That one run interrupts all that came before it in its conversation. */
+type Interruption = {
+  /**
+   * The run of another process that was in the way has been told. Once is enough: what begins there
+   * after that came later.
+   */
+  isToldElsewhere: boolean;
+};
+
 /** A run in line for its conversation. */
 type Entry = {
   readonly place: Place;
@@ -234,8 +270,8 @@ type Entry = {
   position: number | undefined;
   /** The ledger was asked for its place, and has not answered. */
   isAsking: boolean;
-  /** One that came later interrupts: it ends as soon as it has its turn, so it is not in the way. */
-  isInterrupted: boolean;
+  /** By one that came later: it ends as soon as it has its turn, so it is not in the way. */
+  interruptedBy: Interruption | undefined;
   /** Has it look again whether it is its turn. */
   wake: () => void;
 };
@@ -375,7 +411,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       since: undefined,
       position: undefined,
       isAsking: false,
-      isInterrupted: false,
+      interruptedBy: undefined,
       wake: () => {},
     };
     entries.set(place, entry);
@@ -399,7 +435,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
   const tellPositions = (line: Line): void => {
     // Those that are over are about to leave it.
     const inLine = line.entries.filter(
-      ({ place, isInterrupted }) => !isInterrupted && !place.request.isOver(),
+      ({ place, interruptedBy }) => !interruptedBy && !place.request.isOver(),
     );
     const [first] = inLine;
     if (!first) return;
@@ -461,40 +497,60 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     }
     if (entry.place.isReport) return;
     const waiting = ahead.filter(
-      ({ place, since, isInterrupted }) => since !== undefined && !place.isReport && !isInterrupted,
+      ({ place, since, interruptedBy }) => since !== undefined && !place.isReport && !interruptedBy,
     );
     if ((policy === 'queue' || policy === 'steer') && waiting.length >= MAX_WAITING) {
       refuse(`${MAX_WAITING} runs wait there already`);
     }
   };
 
+  /** The report of a detached run that no agent has yet. */
+  const isSpared = (place: RunPlace): boolean => place.isReport && place.isPending();
+
   /**
-   * Cancels those that came before `entry`: in their place, in line, or just beginning. Who has no
-   * place yet has its turn all the same, and ends there: so its event is in the conversation, before
-   * that of `entry`.
+   * Cancels them. Who has no place yet has its turn all the same, and ends there: so its event is in
+   * the conversation, before that of the run that interrupts.
    */
-  const interruptThoseBefore = (entry: Entry): void => {
+  const interrupt = (those: readonly RunningRun[], by: Interruption): void => {
+    const isPending = ({ place }: RunningRun): boolean => place?.isPending() ?? false;
+    for (const { run, place } of those.filter(isPending)) {
+      const entry = place && entries.get(place);
+      // Not a second time, if it is still there when the same one looks again.
+      if (entry?.interruptedBy) continue;
+      run.endAtStart(() => 'interrupted');
+      if (!entry) continue;
+      entry.interruptedBy = by;
+      entry.wake();
+    }
+    for (const { run } of those.filter((it) => !isPending(it))) {
+      Effect.runFork(run.cancel('interrupted'));
+    }
+  };
+
+  /** Those that came before `entry`: in their place, in line, or just beginning. */
+  const interruptThoseBefore = (entry: Entry, by: Interruption): void => {
     const line = lineWith(entry);
     // It is interrupted itself.
-    if (!line || entry.isInterrupted) return;
-    const isSpared = (place: RunPlace): boolean => place.isReport && place.isPending();
-    const isBefore = ({ place }: { readonly place?: RunPlace | undefined }): boolean =>
-      place !== undefined && place.turn < entry.place.turn && !isSpared(place);
-    const before = othersIn(entry.place)
-      .filter(isBefore)
-      // Not told a second time, if it is still there when this one looks again.
-      .filter(({ place }) => !place || !entries.get(place)?.isInterrupted);
-    for (const other of line.entries.filter(isBefore)) other.isInterrupted = true;
+    if (!line || entry.interruptedBy) return;
     // Its turn comes before theirs all the same, unless one may have its place already.
     const spared = aheadOf(entry).filter(({ place, isAsking }) => !isAsking && isSpared(place));
     const next = line.entries.filter((it) => !spared.includes(it));
     next.splice(next.indexOf(entry) + 1, 0, ...spared);
     line.entries.splice(0, line.entries.length, ...next);
-    for (const { run, place } of before) {
-      if (place?.isPending()) run.endAtStart(() => 'interrupted');
-      else Effect.runFork(run.cancel('interrupted'));
-    }
+    interrupt(
+      othersIn(entry.place).filter(
+        ({ place }) => place !== undefined && place.turn < entry.place.turn && !isSpared(place),
+      ),
+      by,
+    );
   };
+
+  /** Has the process of the run `runId` interrupt it. `false`: the run is over, or nobody knows. */
+  const interruptElsewhere = (key: AgentNetworkStoreKey, runId: string): Promise<boolean> =>
+    ledger
+      .send(key, runId, { id: crypto.randomUUID(), body: cancelRequest(runId, 'interrupted') })
+      // It asks for its place again, and does this again then.
+      .catch(() => false);
 
   /** Asks for the place with `ask`, and again when what is in its way is nobody's run any more. */
   const askFor = async (
@@ -565,11 +621,11 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     const { request } = place;
     const { policy, isOver, isIdGiven, idempotencyKey, ended, together = [], steerer } = request;
     const isFirst = (): boolean => lineWith(entry)?.entries[0] === entry;
-    const isInterrupting = policy === 'interrupt';
+    const interruption = policy === 'interrupt' ? { isToldElsewhere: false } : undefined;
     // Both are looked at when it asks. When it waits or ends others before, that comes too late.
     if (isIdGiven || idempotencyKey !== undefined) {
       const isTooLate =
-        !isFirst() || (isInterrupting && othersIn(place).length > 0) || goingOnWith(place);
+        !isFirst() || (interruption && othersIn(place).length > 0) || goingOnWith(place);
       if (isTooLate) await assertIsNew(place);
     }
     let isWatched = false;
@@ -582,9 +638,9 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       const mayGoIn = isCovered(place);
       /** One of its request that has the turn for this one, too, and has not had it yet. */
       const leader = mayGoIn ? undefined : together.find((other) => other.isPending());
-      if (isInterrupting && !mayGoIn && !leader) {
+      if (interruption && !mayGoIn && !leader) {
         if (entry.since === undefined) assertMayWait(entry, undefined);
-        interruptThoseBefore(entry);
+        interruptThoseBefore(entry, interruption);
       }
       let inTheWay: string | undefined;
       if ((mayGoIn || (isFirst() && !leader)) && !steerer?.isMoving()) {
@@ -601,8 +657,13 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       }
       // It is said to wait when that one is: it may have its place in a moment, and this one with it.
       if (!leader || leader.isWaiting()) startWaiting(entry);
-      const isElsewhere = inTheWay !== undefined && !isHere(inTheWay, place);
-      const timer = isElsewhere ? setTimeout(() => entry.wake(), askAgainMs) : undefined;
+      const other = inTheWay === undefined || isHere(inTheWay, place) ? undefined : inTheWay;
+      // The one that interrupts may be behind it in the line, and does not see what is in the way.
+      const by = interruption ?? entry.interruptedBy;
+      if (other !== undefined && by && !by.isToldElsewhere) {
+        by.isToldElsewhere = await interruptElsewhere(place.key, other);
+      }
+      const timer = other === undefined ? undefined : setTimeout(() => entry.wake(), askAgainMs);
       await changed;
       clearTimeout(timer);
     }
@@ -779,6 +840,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
               data,
             },
             request.onLost,
+            request.onMessage,
           );
           isUnanswered = false;
           if (saysWhoTook(place, answer.run)) {
@@ -869,7 +931,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         }
       },
     };
-    if (held) ownership.hold(held, request.onLost);
+    if (held) ownership.hold(held, request.onLost, request.onMessage);
     else if (slot === 'exclusive' && !request.isAlone && !isCovered(place)) lineUp(place, event);
     return place;
   };
@@ -877,6 +939,23 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
   /** Without those that are over, or taken by another run, and about to leave the line. */
   const entriesIn = (key: AgentNetworkStoreKey): readonly Entry[] =>
     (lines.get(idOf(key))?.entries ?? []).filter(({ place }) => !place.request.isOver());
+
+  const elsewhere: RunPlaces['elsewhere'] = (
+    run,
+    { ownership = ownershipOfNetwork, plane, isStopped },
+  ) =>
+    createRunElsewhere({
+      ledger,
+      endAbandoned: async (record) =>
+        abandoned.has(record) && (await abandoned.end(record, ownership, plane)),
+      store,
+      run,
+      everyMillis: askAgainMs,
+      beatMs: askAgainMs,
+      leaseMs,
+      logger,
+      isStopped,
+    });
 
   return {
     claim,
@@ -895,6 +974,18 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         .flatMap(({ place }) => place.request.steerer ?? []);
     },
     areSteered: () => steerers > 0,
+    interrupt: ({ contextId, principalId }) => {
+      const those = [...registry.all()].filter(
+        ({ meta, place, ...run }) =>
+          meta.contextId === contextId &&
+          run.principalId === principalId &&
+          place !== undefined &&
+          place.slot !== 'none' &&
+          !isSpared(place),
+      );
+      // They wait for a run of this process, as that is who was told.
+      interrupt(those, { isToldElsewhere: true });
+    },
     createOwnership: () => {
       const ownership = newOwnership();
       const ofApp: Ownership = {
@@ -908,17 +999,23 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       };
       return ofApp;
     },
-    elsewhere: (run, { ownership = ownershipOfNetwork, plane, isStopped }) =>
-      createRunElsewhere({
-        ledger,
-        endAbandoned: async (record) =>
-          abandoned.has(record) && (await abandoned.end(record, ownership, plane)),
-        store,
-        run,
-        everyMillis: askAgainMs,
-        logger,
-        isStopped,
-      }),
+    elsewhere,
+    reach: async ({ runId, contextId, principalId }, app) => {
+      // Nobody else has the store.
+      if (!ledger.durable) return undefined;
+      const { namespace } = storeKeyOf({ contextId: '', principalId });
+      const record = await ledger.get(
+        { namespace, ...(contextId !== undefined && { contextId }) },
+        runId,
+      );
+      // Another network that shares the store has runs of its own.
+      if (!record?.open || record.group !== group()) return undefined;
+      const { contextId: found } = record.key;
+      return elsewhere(
+        { runId, contextId: found, ...(principalId !== undefined && { principalId }) },
+        app,
+      );
+    },
     inspect: async () => ({
       open: (await Promise.all([...ownerships].map(({ count }) => count()))).reduce(
         (sum, count) => sum + count,

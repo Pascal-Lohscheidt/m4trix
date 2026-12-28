@@ -140,10 +140,15 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
   /**
    * Stops a run that is still going or waits for its turn, e.g. for a "Stop" button: its agents'
    * `signal`s abort, they finish (see `AgentRunControls.signal`), and it ends with
-   * `m4trix:run.cancelled`, reason `requested`. Finds every run of the network in this process.
-   * Resolves `false` when there is none, when it is being stopped already, or belongs to somebody
-   * else. An event that steers (`whenBusy`) is stopped by its own `runId` while it waits; once a run
-   * has taken it, by the id of that run.
+   * `m4trix:run.cancelled`, reason `requested`. Resolves `true` once it is over. Resolves `false`
+   * when there is no such run, when it is being stopped already, or belongs to somebody else. An event
+   * that steers (`whenBusy`) is stopped by its own `runId` while it waits; once a run has taken it, by
+   * the id of that run.
+   *
+   * With a store that several processes share, the run may go on in another one: that gets the request
+   * within two seconds. When it says nothing for six seconds, `cancel` resolves with `true`: the store
+   * has the request, and the run ends as soon as somebody has read it. Rejects when the store does not
+   * take it.
    */
   cancel(runId: string, options?: ActingPrincipal): Promise<boolean>;
   /**
@@ -384,7 +389,7 @@ export function startNetwork<TDeps extends LayerDef>(
         return 'started' in run ? run.started : answerOf(run.first, until, 'app.run', signal);
       },
       reply: (to, event, replyOptions) => replyToRun(anyNetwork, to, event, replyOptions),
-      cancel: (runId, cancelOptions) => cancelRunningRun(anyNetwork, runId, cancelOptions),
+      cancel: (runId, cancelOptions) => cancelRunningRun(anyNetwork, runId, cancelOptions, plane),
       deleteConversation: (scope) => deleteConversation(anyNetwork, scope),
       expose: (consumer: ProxyConsumer<TDeps>) =>
         expose(network, consumer, { plane, starter }) as SseProxyHandle,

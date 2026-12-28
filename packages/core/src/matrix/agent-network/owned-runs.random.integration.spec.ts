@@ -14,6 +14,7 @@ import { type Random, randomFrom } from './random.spec-helper.js';
 import { type RunData, reportIn, startIdOf, takerIdOf } from './run-data.js';
 import { ConversationBusyError } from './run-errors.js';
 import { isRunEndEnvelope, type RunOutcome } from './run-lifecycle.js';
+import type { RunningNetwork } from './running-network.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import type { OpenRun, RunLedger } from './stores/run-ledger.js';
@@ -73,6 +74,17 @@ const reportedIn = ({ name, payload }: StoredEvent): string | undefined => {
 const CONVERSATIONS = ['a', 'b', 'c'] as const;
 const LEASE = 1_000;
 const sleep = (millis: number) => new Promise<void>((resolve) => setTimeout(resolve, millis));
+/** Cancels a run, wherever it is. The store may have to be asked again. */
+const cancelIn = async (app: Pick<RunningNetwork, 'cancel'>, runId: string): Promise<void> => {
+  for (;;) {
+    try {
+      await app.cancel(runId);
+      return;
+    } catch {
+      await sleep(50);
+    }
+  }
+};
 
 let plans = 0;
 const drawPlan = (random: Random, level = 0): Plan => ({
@@ -235,7 +247,7 @@ async function startProcess(truth: Truth, random: Random, options: { failures: n
       if (plan.end === 'complete') complete();
       if (plan.end === 'answer') say(Worked);
       if (plan.end === 'wait' && !signal.aborted) {
-        void sleep(200).then(() => app.cancel(runId));
+        void sleep(200).then(() => cancelIn(app, runId));
         await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
       }
       await finished();
@@ -546,7 +558,7 @@ describe('random runs of two processes with one store', () => {
       ] as const);
       const start = drawStart(own, i);
       if (own.chance(0.15)) {
-        void sleep(own.upTo(500)).then(() => own.oneOf([here, there]).app.cancel(`run-${i}`));
+        void sleep(own.upTo(500)).then(() => cancelIn(own.oneOf([here, there]).app, `run-${i}`));
       }
       return { process: both[0], told: begin(both, own, start) };
     });

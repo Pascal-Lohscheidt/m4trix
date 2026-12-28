@@ -210,9 +210,9 @@ export type ExposedAPI = {
   /**
    * Stops a run that is still going, e.g. for a "Stop" button: its agents' `signal`s abort at once,
    * and it ends (also for its streams) with `m4trix:run.cancelled`, reason `requested`. Finds
-   * every run of the network that is going on in this process, whoever started it.
+   * every run of the network, whoever started it, also in another process (see `app.cancel`).
    *
-   * Resolves `true` when this call ended the run; `false` when no such run is going on here, or
+   * Resolves `true` when this call ended the run; `false` when no such run is going on, or
    * when it belongs to another principal than `principal` (never told apart). A server-side call:
    * you vouch for `principal`. To answer a client's request, use an adapter's `cancelHandler()`,
    * which asks `auth`.

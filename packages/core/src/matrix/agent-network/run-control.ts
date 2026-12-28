@@ -4,13 +4,17 @@ import type { AgentNetwork } from './agent-network.js';
 import type { EventMeta } from './agent-network-event.js';
 import { type ChannelName, channelAcceptsEvent } from './channel.js';
 import type { Envelope } from './envelope.js';
-import { acceptPublish } from './plane-internals.js';
+import type { EventPlane } from './event-plane.js';
+import { acceptPublish, internalsOf } from './plane-internals.js';
+import { cancelWherever } from './run-handle.js';
 import { isReservedEventName, ReservedEventNameError } from './run-lifecycle.js';
+import type { RunNamed } from './run-places.js';
 import type { RunningRun } from './run-registry.js';
+import type { RunElsewhere } from './runs-elsewhere.js';
 
 /**
- * What server code does to runs that are going on in this process, whichever plane they are on:
- * the same for an app and an exposed handle.
+ * What server code does to runs that are going on, whichever plane they are on, and in whichever
+ * process: the same for an app and an exposed handle.
  */
 
 /** An event without its meta, as `Event.make(...)` returns it. */
@@ -38,17 +42,35 @@ export type ActingPrincipal = {
 };
 
 /**
- * @internal Cancels the run `runId` of `principal` (reason `requested`). Resolves `true` when it
- * ended it, `false` when it is not going on here or somebody else's.
+ * A run that goes on in another process. `plane`: that of the app which asks, if there is one: what
+ * is to be done for the runs of a process that is gone is done there.
+ */
+const reachRun = (
+  network: AgentNetwork,
+  plane: EventPlane | undefined,
+  run: RunNamed,
+): Promise<RunElsewhere | undefined> =>
+  plane
+    ? internalsOf(plane).reach(run)
+    : network.getRunPlaces().reach(run, { isStopped: () => false });
+
+/**
+ * @internal Cancels the run `runId` of `principal` (reason `requested`), wherever it goes on.
+ * Resolves `true` when it ended it, `false` when there is no such run any more, or it is somebody
+ * else's.
  */
 export async function cancelRunningRun(
   network: AgentNetwork,
   runId: string,
   { principal }: ActingPrincipal = {},
+  plane?: EventPlane,
 ): Promise<boolean> {
   if (principal !== undefined) assertPrincipal(principal, 'cancel');
-  const running = network.getRunRegistry().find(runId, principal?.id);
-  return running ? Effect.runPromise(running.run.cancel('requested')) : false;
+  const principalId = principal?.id;
+  const running = network.getRunRegistry().find(runId, principalId);
+  if (running) return cancelWherever(running.run, 'requested');
+  const elsewhere = await reachRun(network, plane, { runId, principalId });
+  return elsewhere ? elsewhere.cancel('requested') : false;
 }
 
 /** @internal The run `runId` of `principalId` that is going on; with a `contextId`, only in that. */

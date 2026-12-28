@@ -7,6 +7,7 @@ import {
   type OpenRun,
   type OpenRunResult,
   type RunLedger,
+  type RunMessage,
   type RunRecord,
   type RunRef,
 } from './stores/run-ledger.js';
@@ -24,6 +25,12 @@ export type OwnedRun = RunRef & Pick<RunRecord, 'data'>;
 type RunId = Omit<OwnedRun, 'epoch'> & Partial<Pick<OwnedRun, 'epoch'>>;
 
 /**
+ * Gets what other processes have sent to a run of this one: each message once, in their order. Until
+ * `done` is called it is not dealt with, and somebody else gets it when this process loses the run.
+ */
+export type OnMessage = (message: Pick<RunMessage, 'id' | 'body'>, done: () => void) => void;
+
+/**
  * Those runs in the ledger that are of one started app, or of all requests that a network serves
  * without one: they belong together, and to nobody else, for as long as this process is there.
  *
@@ -32,15 +39,16 @@ type RunId = Omit<OwnedRun, 'epoch'> & Partial<Pick<OwnedRun, 'epoch'>>;
  */
 export type Ownership = {
   /** `onLost` is called when another process has the run: this one was silent for too long. */
-  readonly open: (run: NewRun, onLost: () => void) => Promise<OpenRunResult>;
-  readonly close: (run: OwnedRun, end?: CloseRun) => Promise<void>;
+  readonly open: (run: NewRun, onLost: () => void, onMessage?: OnMessage) => Promise<OpenRunResult>;
+  /** Resolves with the messages that nobody has dealt with, and nobody else gets any more. */
+  readonly close: (run: OwnedRun, end?: CloseRun) => Promise<readonly RunMessage[]>;
   /** Knows nothing of the run any more, whatever the ledger has of it, unless it is to be settled. */
   readonly forget: (run: RunId) => void;
   /**
    * Has `end` close a run that is over: now, and again and again if that fails, until it works or
    * the run is somebody else's. Resolves after the first time, whatever came of it.
    */
-  readonly settle: (run: RunId, end: () => Promise<void>) => Promise<void>;
+  readonly settle: (run: RunId, end: () => Promise<unknown>) => Promise<void>;
   /**
    * Whether no other process can have the run: `true` when the ledger has answered a sign of life
    * that is younger than the lease. If not, it asks: `false` when somebody else has the run, or it is
@@ -55,12 +63,14 @@ export type Ownership = {
   readonly settled: (run: RunId) => Promise<void>;
   /** Takes over runs whose process is gone. They are to be settled. */
   readonly claim: (limit: number) => Promise<readonly RunRecord[]>;
+  /** What others have sent to these runs, which this process has claimed. */
+  readonly sentTo: (runs: readonly RunRecord[]) => Promise<readonly RunMessage[]>;
   /**
    * Has the run as one of its own from now on, as if it had opened it: one that it has claimed, to
-   * carry it on. Called again, it only changes who is told of its loss. When this process still goes
-   * on with it from before others had it, that is told first.
+   * carry it on. Called again, it only changes who is told of its loss, and gets its messages. When
+   * this process still goes on with it from before others had it, that is told first.
    */
-  readonly hold: (record: RunRecord, onLost: () => void) => void;
+  readonly hold: (record: RunRecord, onLost: () => void, onMessage?: OnMessage) => void;
   /**
    * Whether an open run is of this process and nobody here knows of it: it was told of a run that it
    * asked for too late, or never.
@@ -89,10 +99,15 @@ type Entry = {
   /** When it was asked for it, in epoch milliseconds: that was a sign of life for this run. */
   openedAt: number;
   onLost: () => void;
+  /** Without it, what was sent to the run waits: one that was taken over does not go on yet. */
+  onMessage: OnMessage | undefined;
+  /** The ids of all messages it got, and of those that the ledger is still to forget. */
+  readonly got: Set<string>;
+  readonly done: Set<string>;
   /** It is being closed: that the ledger has it no more says nothing then. */
   isClosing: boolean;
   /** What closes it, for one that is over here already. */
-  end: (() => Promise<void>) | undefined;
+  end: (() => Promise<unknown>) | undefined;
   ending: Promise<boolean> | undefined;
   hasFailed: boolean;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -138,6 +153,9 @@ export function createOwnership(options: OwnershipOptions): Ownership {
       ref: undefined,
       openedAt: Number.NEGATIVE_INFINITY,
       onLost: () => {},
+      onMessage: undefined,
+      got: new Set(),
+      done: new Set(),
       isClosing: false,
       end: undefined,
       ending: undefined,
@@ -190,10 +208,43 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     );
     for (const entry of held) {
       const ref = entry.ref as OwnedRun;
-      const isHeld = entries.get(idOf(ref)) === entry && !entry.isClosing && !entry.end;
-      if (!isHeld || left.has(JSON.stringify([idOf(ref), ref.epoch]))) continue;
+      if (entries.get(idOf(ref)) !== entry || !goesOn(entry)) continue;
+      if (left.has(JSON.stringify([idOf(ref), ref.epoch]))) continue;
       forget(ref);
       entry.onLost();
+    }
+  };
+
+  /** Whether the run is held here and goes on, as far as this process knows. */
+  const goesOn = (entry: Entry): entry is Entry & { readonly ref: OwnedRun } =>
+    entry.ref !== undefined && !entry.isClosing && !entry.end;
+
+  /** One sign of life. Resolves with what the ledger has to say. */
+  const sendBeat = async (): ReturnType<RunLedger['heartbeat']> => {
+    const done = [...entries.values()]
+      .filter(goesOn)
+      .flatMap(({ ref, done }) => [...done].map((id) => ({ run: ref, id })));
+    const answer = await ledger.heartbeat({
+      owner: owner(),
+      leaseMs,
+      ...(done.length > 0 && { acknowledge: done }),
+    });
+    for (const { run, id } of done) entries.get(idOf(run))?.done.delete(id);
+    return answer;
+  };
+
+  /** Gives each run what was sent to it, unless it has that already. */
+  const handOver = (messages: readonly RunMessage[]): void => {
+    if (messages.length === 0) return;
+    const nameOf = ({ key, runId, epoch }: RunRef): string =>
+      JSON.stringify([key.namespace, runId, epoch]);
+    const held = new Map([...entries.values()].filter(goesOn).map((it) => [nameOf(it.ref), it]));
+    for (const { run, id, body } of messages) {
+      const entry = held.get(nameOf(run));
+      // The one before may have ended the run.
+      if (!entry?.onMessage || !goesOn(entry) || entry.got.has(id)) continue;
+      entry.got.add(id);
+      entry.onMessage({ id, body }, () => entry.done.add(id));
     }
   };
 
@@ -219,12 +270,13 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     beatAt = now;
     unanswered++;
     try {
-      const answer = await ledger.heartbeat({ owner: owner(), leaseMs });
+      const answer = await sendBeat();
       if (answer.lapses > lapses) {
         await findLost();
         lapses = answer.lapses;
       }
       aliveAt = now;
+      handOver(answer.messages);
       hasBeatFailed = false;
     } catch (error) {
       if (!hasBeatFailed) {
@@ -323,7 +375,7 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     record.owner === id && !find(record) && !isFormer(record);
 
   return {
-    open: async (run, onLost) => {
+    open: async (run, onLost, onMessage) => {
       // From now on it is no stray.
       entryOf(run);
       const now = Date.now();
@@ -334,6 +386,7 @@ export function createOwnership(options: OwnershipOptions): Ownership {
         entry.ref = answer.run;
         entry.openedAt = now;
         entry.onLost = onLost;
+        entry.onMessage = onMessage;
         beatFor(run, entry);
       } else if (!entry.ref && !entry.end) {
         forget(run);
@@ -348,13 +401,18 @@ export function createOwnership(options: OwnershipOptions): Ownership {
         const entry = find(run);
         if (entry) drop(idOf(run), entry);
       };
+      const acknowledge = [...(end?.acknowledge ?? []), ...(entry?.done ?? [])];
       try {
-        await ledger.close(run, end);
+        const left = await ledger.close(
+          run,
+          acknowledge.length > 0 ? { ...end, acknowledge } : end,
+        );
+        dropIt();
+        return left;
       } catch (error) {
         if (isFencedError(error)) dropIt();
         throw error;
       }
-      dropIt();
     },
 
     forget,
@@ -382,11 +440,17 @@ export function createOwnership(options: OwnershipOptions): Ownership {
 
     claim: async (limit) =>
       isStopped ? [] : ledger.claim({ owner: owner(), leaseMs, group: group(), limit }),
-    hold: (record, onLost) => {
+    hold: (record, onLost, onMessage) => {
       const entry = entryOf(record);
       entry.ref = record;
       entry.onLost = onLost;
+      entry.onMessage = onMessage;
       beatFor(record, entry);
+    },
+    sentTo: async (runs) => {
+      if (runs.length === 0) return [];
+      const ids = new Set(runs.map(({ runId }) => runId));
+      return (await sendBeat()).messages.filter(({ run }) => ids.has(run.runId));
     },
     isStray,
     strays,
