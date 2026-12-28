@@ -334,6 +334,35 @@ describe.each(worlds)('%s: a request for a conversation that is busy', (_name, o
     await talk.expectNothingLeft();
   });
 
+  test.each([
+    'queue',
+    'interrupt',
+  ] as const)('the runs of one request have one turn (%s): they wait for that, and go on together', async (whenBusy) => {
+    const talk = await withFirst({
+      whenBusy,
+      triggerEvents: undefined,
+      onRequest: ({ emitStartEvent, payload }) => {
+        const { text } = payload as { text: string };
+        emitStartEvent({ event: say(text) });
+        if (text === '2') emitStartEvent({ runId: 'b', event: say('3') });
+      },
+    });
+    const both = talk.send('2', { runId: 'a' });
+    await vi.waitFor(() => expect(both.names()[0]).toBe('m4trix:run.queued'));
+    expect(both.status()).toBe(200);
+    talk.release('1');
+    await talk.first.done;
+    await vi.waitFor(() => expect([...talk.atWork]).toEqual(['2', '3']));
+    talk.releaseAll();
+    await both.done;
+    expect(both.names()).toEqual(['m4trix:run.queued', ...whole]);
+    await talk.expectNothingLeft();
+    const ids = talk.stored.map(({ meta }) => meta.runId);
+    // Nothing of theirs is in the middle of the run that went on.
+    expect(ids.lastIndexOf('r1')).toBeLessThan(ids.indexOf('a'));
+    expect(talk.runsStored()).toEqual(['r1', 'a', 'b']);
+  });
+
   test('a request of which one run is refused is refused, and its other one is cancelled', async () => {
     const talk = await withFirst({
       triggerEvents: undefined,
@@ -354,6 +383,32 @@ describe.each(worlds)('%s: a request for a conversation that is busy', (_name, o
 
 describe('app.expose', () => {
   const [[, open]] = worlds as [(typeof worlds)[number]];
+
+  test('a request that wants no stream is answered while its runs wait for their turn', async () => {
+    const talk = createTalk();
+    const world = await open(talk, {
+      triggerEvents: undefined,
+      onRequest: ({ emitStartEvent }) => {
+        emitStartEvent({ runId: 'a', event: say('2') });
+        emitStartEvent({ runId: 'b', event: say('3') });
+      },
+    });
+    const app = world.app as RunningNetwork;
+    const first = await app.start(say('1'), { contextId: 'c' });
+    const accepted = await world.api.startRun?.({ contextId: 'c' });
+    expect(accepted).toMatchObject({ runId: 'a', contextId: 'c' });
+    const waiting = talk.network
+      .getRunPlaces()
+      .waitingIn({ namespace: 'anonymous', contextId: 'c' });
+    expect(waiting.map(({ meta }) => meta.runId)).toEqual(['a', 'b']);
+    // The one that is stopped takes the other one's turn from nobody.
+    expect(await app.cancel('a')).toBe(true);
+    talk.releaseAll();
+    await first.outcome();
+    await talk.expectNothingLeft();
+    expect(talk.heard).toEqual(['1', '3']);
+    talk.expectOneAtATime();
+  });
 
   test('a client that comes back to a run cancelled before it began sees its end', async () => {
     const talk = createTalk();

@@ -49,7 +49,7 @@ A serverless platform may freeze a function once it has answered, and may send t
 <Snippet file="guides/deployment/serverless.ts" region="route" title="app/api/chat/route.ts" />
 
 - **An answer streams as usual,** up to the time limit of the platform. Keep `maxDuration` below it.
-- **When the page is left in the middle,** the answer is finished and stored. The page has it when it is opened again. Without `waitUntil`, the function may be frozen, and the run with it.
+- **When the page is left in the middle,** the answer is finished and stored. The page has it when it is opened again. Without `waitUntil`, the function may be frozen, and the run with it. The next message of the chat then waits for that run.
 - **After a reload in the middle, and for the stop button,** the request has to reach the same function. When it reaches another one, `createChat` says that it did not work. The user can write again.
 - **Set a `store`,** or the next function does not know the chat.
 
@@ -108,7 +108,7 @@ A run that sleeps and goes on after a restart does not exist.
 
 ### Cloudflare Workers
 
-Cloudflare ties all work to the request that began it. So a Worker alone can stream a run to the client that started it, with `network.expose`, and no more than that. No other request can follow the run or stop it. Set `waitUntil` of the endpoint, and `reconnectWindow: 0`: when the client leaves, the run is cancelled and its history says so. Otherwise it stops in the middle, and nothing is stored of that.
+Cloudflare ties all work to the request that began it. So a Worker alone can stream a run to the client that started it, with `network.expose`, and no more than that. No other request can follow the run or stop it. Set `waitUntil` of the endpoint, and `reconnectWindow: 0`: when the client leaves, the run is cancelled and its history says so. Otherwise it stops in the middle, nothing is stored of that, and the next run of the conversation may wait for it.
 
 For a chat, and for all that people come back to, use a [Durable Object](https://developers.cloudflare.com/durable-objects/). All requests of one chat go to the same object, which goes on between them:
 

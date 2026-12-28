@@ -79,7 +79,7 @@ function createPlaces(wrap: (ledger: ProcessRunLedger) => Partial<ProcessRunLedg
       awaitConcluded: Effect.never,
       cancel: (reason) =>
         Effect.sync(() => {
-          if (isOver) return false;
+          if (isOver || cancelled.length > 0) return false;
           cancelled.push(reason);
           if (untilCancelled) untilCancelled.then(end);
           else end();
@@ -181,6 +181,26 @@ describe('a run id that is taken', () => {
     await c.close();
     expect(await places.inspect()).toEqual(nothingLeft);
   });
+
+  test('is refused before anybody is interrupted for it', async () => {
+    const { places, run } = createPlaces();
+    const a = run('a');
+    await a.take();
+    await a.close();
+    const b = run('b');
+    await b.take();
+    const again = run('a', { isIdGiven: true, policy: 'interrupt' });
+    await expect(again.take()).rejects.toEqual(inUse);
+    const c = run('c');
+    const waiting = c.take();
+    const third = run('a', { isIdGiven: true, policy: 'interrupt' });
+    await expect(third.take()).rejects.toEqual(inUse);
+    expect([b.cancelled, c.cancelled]).toEqual([[], []]);
+    await b.close();
+    expect(await waiting).toBe(true);
+    await c.close();
+    expect(await places.inspect()).toEqual(nothingLeft);
+  });
 });
 
 test('one whose conversation was made for it waits all the same when others are there', async () => {
@@ -201,9 +221,9 @@ describe('a run that interrupts, and is interrupted while its id is looked up', 
   test('leaves those alone that came after it', async () => {
     const looked = gate();
     const { places, run } = createPlaces((ledger) => ({
-      get: async (...args) => {
+      find: async (runId) => {
         await looked.opened;
-        return ledger.get(...args);
+        return ledger.find(runId);
       },
     }));
     const a = run('a');
@@ -231,9 +251,9 @@ describe('a run that interrupts, and is interrupted while its id is looked up', 
   test('also when nobody is in line any more', async () => {
     const looked = gate();
     const { places, run } = createPlaces((ledger) => ({
-      get: async (...args) => {
+      find: async (runId) => {
         await looked.opened;
-        return ledger.get(...args);
+        return ledger.find(runId);
       },
     }));
     const a = run('a');
@@ -251,6 +271,36 @@ describe('a run that interrupts, and is interrupted while its id is looked up', 
     expect(await lateTaking).toBe(false);
     expect(await places.inspect()).toEqual(nothingLeft);
   });
+});
+
+test('one that interrupts leaves a parallel one alone that came after it, and waits for it', async () => {
+  const asked: string[] = [];
+  const { places, run } = createPlaces((ledger) => ({
+    open: (input) => {
+      asked.push(input.runId);
+      return ledger.open(input);
+    },
+  }));
+  const stopped = gate();
+  const a = run('a', { untilCancelled: stopped.opened });
+  await a.take();
+  const before = run('before', { policy: 'parallel' });
+  await before.take();
+  const b = run('b', { policy: 'interrupt' });
+  const taking = b.take();
+  const after = run('after', { policy: 'parallel' });
+  expect(await after.take()).toBe(true);
+  await expect.poll(() => b.positions).toEqual([1]);
+  expect([a.cancelled, before.cancelled]).toEqual([['interrupted'], ['interrupted']]);
+  await before.close();
+  await a.close();
+  // It asks again each time that one is over, and somebody is still there.
+  await expect.poll(() => asked.filter((runId) => runId === 'b')).toHaveLength(3);
+  expect(after.cancelled).toEqual([]);
+  await after.close();
+  expect(await taking).toBe(true);
+  await b.close();
+  expect(await places.inspect()).toEqual(nothingLeft);
 });
 
 test('one that is interrupted before it was told that it waits is not told any more', async () => {
@@ -301,6 +351,198 @@ test('a run begun in another one may wait behind one that is about to be gone', 
   expect(await taking).toBe(true);
   await child.close();
   expect(await places.inspect()).toEqual(nothingLeft);
+});
+
+test('a position never goes up', async () => {
+  const stored = gate();
+  const { places, run } = createPlaces((ledger) => ({
+    open: async (input) => {
+      const answer = await ledger.open(input);
+      if (input.runId === 'a') await stored.opened;
+      return answer;
+    },
+  }));
+  const a = run('a');
+  const taking = a.take();
+  const b = run('b');
+  const waiting = b.take();
+  expect(b.positions).toEqual([1]);
+  // It is in the way of who waits, but `a` is about to begin.
+  const beside = run('beside', { policy: 'parallel' });
+  await beside.take();
+  const c = run('c');
+  const last = c.take();
+  stored.open();
+  await taking;
+  await a.close();
+  await beside.close();
+  await waiting;
+  await b.close();
+  await last;
+  await c.close();
+  expect(b.positions).toEqual([1]);
+  expect(c.positions).toEqual([...c.positions].sort().reverse());
+  expect(c.positions.at(-1)).toBe(1);
+  expect(await places.inspect()).toEqual(nothingLeft);
+});
+
+describe('runs of one request', () => {
+  test('wait for their turn together, and go on next to each other then', async () => {
+    const { places, run } = createPlaces();
+    const a = run('a');
+    await a.take();
+    const first = run('first');
+    const second = run('second', { together: [first.place] });
+    const third = run('third', { together: [first.place, second.place] });
+    const next = run('next');
+    const all = [first, second, third, next];
+    const taking = all.map((it) => it.take());
+    await expect.poll(() => all.map(({ positions }) => positions)).toEqual([[1], [2], [3], [4]]);
+    expect(places.waitingIn({ namespace: 'anonymous', contextId })).toHaveLength(4);
+
+    await a.close();
+    expect(await Promise.all(taking.slice(0, 3))).toEqual([true, true, true]);
+    // Who comes next waits for all of them.
+    await first.close();
+    await third.close();
+    expect(next.place.isWaiting()).toBe(true);
+    await second.close();
+    expect(await taking[3]).toBe(true);
+    await next.close();
+    expect(next.positions).toEqual([4, 3, 2, 1]);
+    expect(all.flatMap(({ cancelled }) => cancelled)).toEqual([]);
+    expect(await places.inspect()).toEqual(nothingLeft);
+  });
+
+  test('one that comes later goes on at once, past others that wait', async () => {
+    const { places, run } = createPlaces();
+    const first = run('first');
+    await first.take();
+    const next = run('next');
+    const waiting = next.take();
+    await expect.poll(() => next.positions).toEqual([1]);
+    const second = run('second', { together: [first.place] });
+    expect(await second.take()).toBe(true);
+    await first.close();
+    expect(next.place.isWaiting()).toBe(true);
+    // The first is over, one of them goes on.
+    const third = run('third', { together: [first.place, second.place] });
+    expect(await third.take()).toBe(true);
+    await second.close();
+    await third.close();
+    expect(await waiting).toBe(true);
+    await next.close();
+    // All of them are over, so this one is on its own.
+    const other = run('other');
+    await other.take();
+    const late = run('late', { together: [first.place, second.place, third.place] });
+    const taking = late.take();
+    await expect.poll(() => late.positions).toEqual([1]);
+    await other.close();
+    expect(await taking).toBe(true);
+    await late.close();
+    expect([second.positions, third.positions]).toEqual([[], []]);
+    expect(await places.inspect()).toEqual(nothingLeft);
+  });
+
+  test.each<RunOptions>([
+    {},
+    { isAlone: true },
+    { policy: 'parallel' },
+    { policy: 'interrupt' },
+    { policy: 'reject' },
+  ])('do not wait for each other, whoever is asked first and whatever %o says', async (options) => {
+    const stored = gate();
+    const { places, run } = createPlaces((ledger) => ({
+      open: async (input) => {
+        // A database, that takes its time with the first one.
+        if (input.runId === 'first') await stored.opened;
+        return ledger.open(input);
+      },
+    }));
+    const first = run('first', options);
+    const second = run('second', { ...options, isAlone: false, together: [first.place] });
+    const taking = [first.take(), second.take()];
+    stored.open();
+    expect(await Promise.all(taking)).toEqual([true, true]);
+    for (const { positions, cancelled } of [first, second]) {
+      expect([positions, cancelled]).toEqual([[], []]);
+    }
+    await first.close();
+    await second.close();
+    expect(await places.inspect()).toEqual(nothingLeft);
+  });
+
+  test('those that are left keep their turn when the first is over before it began', async () => {
+    const { places, run } = createPlaces();
+    const a = run('a');
+    await a.take();
+    const first = run('first');
+    const second = run('second', { together: [first.place] });
+    const next = run('next');
+    const taking = [first, second, next].map((it) => it.take());
+    await expect.poll(() => next.positions).toEqual([3]);
+    first.end();
+    expect(await taking[0]).toBe(false);
+    expect([second.positions, next.positions]).toEqual([
+      [2, 1],
+      [3, 2],
+    ]);
+    await a.close();
+    expect(await taking[1]).toBe(true);
+    expect(next.place.isWaiting()).toBe(true);
+    await second.close();
+    expect(await taking[2]).toBe(true);
+    await next.close();
+    expect(await places.inspect()).toEqual(nothingLeft);
+  });
+
+  test('are refused together, and interrupted together', async () => {
+    const { places, run } = createPlaces();
+    const a = run('a');
+    await a.take();
+    const refused = run('refused', { policy: 'reject' });
+    const refusedToo = run('refused too', { policy: 'reject', together: [refused.place] });
+    const answers = await Promise.allSettled([refused.take(), refusedToo.take()]);
+    expect(answers).toMatchObject([
+      { reason: expect.any(ConversationBusyError) },
+      { reason: expect.any(ConversationBusyError) },
+    ]);
+
+    const first = run('first');
+    const second = run('second', { together: [first.place] });
+    const last = run('last', { policy: 'interrupt' });
+    // It has the turn of the first, so it came before the last one, too.
+    const third = run('third', { together: [first.place, second.place] });
+    const taking = [first, second, third, last].map((it) => it.take());
+    expect(await Promise.all(taking.slice(0, 3))).toEqual([false, false, false]);
+    await a.close();
+    expect(await taking[3]).toBe(true);
+    await last.close();
+    expect([first, second, third].map(({ cancelled }) => cancelled)).toEqual(
+      Array(3).fill(['interrupted']),
+    );
+    expect(await places.inspect()).toEqual(nothingLeft);
+  });
+
+  test('interrupt together: the second leaves the first alone, also when that waits', async () => {
+    const { places, run } = createPlaces();
+    const stopped = gate();
+    const a = run('a', { untilCancelled: stopped.opened });
+    await a.take();
+    const policy = 'interrupt';
+    const first = run('first', { policy });
+    const second = run('second', { policy, together: [first.place] });
+    const taking = [first.take(), second.take()];
+    await expect.poll(() => [first.positions, second.positions]).toEqual([[1], [2]]);
+    stopped.open();
+    await a.close();
+    expect(await Promise.all(taking)).toEqual([true, true]);
+    expect([a, first, second].map(({ cancelled }) => cancelled)).toEqual([['interrupted'], [], []]);
+    await first.close();
+    await second.close();
+    expect(await places.inspect()).toEqual(nothingLeft);
+  });
 });
 
 test('the error names the run in the way, one in line when nobody has the place yet', async () => {

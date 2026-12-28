@@ -22,6 +22,8 @@ export type OpenProcessRun = OpenRun & {
 
 export type ProcessRunLedger = Omit<RunLedger, 'open'> & {
   readonly open: (run: OpenProcessRun) => Promise<OpenRunResult>;
+  /** The run that has the id, whatever its conversation: no other one gets it. */
+  readonly find: (runId: string) => Promise<RunRecord | undefined>;
 };
 
 /** Where a run is that the ledger knows, and with which others it is remembered. */
@@ -107,14 +109,20 @@ export function createProcessRunLedger(store: Pick<AgentNetworkStore, 'append'>)
     return left;
   };
 
+  const find = async (runId: string): Promise<RunRecord | undefined> => {
+    const place = places.get(runId);
+    return place && known.get(place.key, runId);
+  };
+
   return {
     ...known,
+    find,
 
     open: async (run) => {
       const { key, runId } = run;
       const place = places.get(runId);
       if (place && place.key.namespace !== key.namespace) {
-        return { status: 'duplicate', run: (await known.get(place.key, runId)) as RunRecord };
+        return { status: 'duplicate', run: (await find(runId)) as RunRecord };
       }
       const answer = await known.open(run);
       if (answer.status !== 'opened') return answer;

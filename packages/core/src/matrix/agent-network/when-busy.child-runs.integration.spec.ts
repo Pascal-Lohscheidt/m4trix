@@ -290,7 +290,7 @@ describe('a wait that would never end', () => {
     const { reason } = results.find(({ status }) => status === 'rejected') as PromiseRejectedResult;
     expect(reason).toBeInstanceOf(ConversationBusyError);
     expect(reason.message).toContain(
-      'that waits for a run this one is begun in, so neither would ever end',
+      'that waits for a run this one is begun in, so they could wait for each other forever',
     );
     await talk.expectNothingLeft();
   });

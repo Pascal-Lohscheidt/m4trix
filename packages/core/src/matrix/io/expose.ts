@@ -468,15 +468,15 @@ export function createInteractiveStream<
             );
           }
           const others = runs.filter((other) => other.meta.contextId === meta.contextId);
+          const isMade = made.has(meta.contextId);
           const run = starter.claim(
             checkStart(starter, event, principal, at, {
               ids: meta,
-              made: {
-                runId: made.has(meta.runId),
-                contextId: made.has(meta.contextId) && others.length === 0,
-              },
+              made: { runId: made.has(meta.runId), contextId: isMade && others.length === 0 },
+              // Of one that was made for the request, nobody has to be asked.
+              whenBusy: isMade ? 'queue' : settings.whenBusy,
               // On a stream they end with the first one: if they waited for it, none would begin.
-              whenBusy: others.length > 0 ? 'parallel' : settings.whenBusy,
+              together: others.map((other) => other.meta.runId),
             }),
           );
           runs.push(run);
@@ -610,10 +610,12 @@ export function createInteractiveStream<
       /** Which of them nobody has chosen. */
       readonly made: { readonly runId: boolean; readonly contextId: boolean };
       readonly whenBusy: WhenBusy | undefined;
+      /** Those that the request has begun in the conversation. */
+      readonly together: readonly string[];
     },
   ) => {
     const { limits, timeouts, tracer } = settings;
-    const { ids, made, whenBusy } = run;
+    const { ids, made, whenBusy, together } = run;
     const issues = idIssues(ids);
     if (issues.length > 0) throw new ExposeValidationError(issues);
     try {
@@ -624,6 +626,7 @@ export function createInteractiveStream<
         made,
         tracer,
         byRequest: true,
+        together,
       });
     } catch (error) {
       throw invalidStart(error, at);

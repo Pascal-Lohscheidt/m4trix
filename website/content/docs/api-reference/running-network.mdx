@@ -98,7 +98,7 @@ All stored events are there. Of the [transient](agent-network-event.md#transient
 |--------|---|
 | `'queue'` (default) | Waits. Runs begin in the order they came, each when the end of the one before is stored. Up to 100 may wait in a conversation. One more is refused, as with `'reject'` |
 | `'reject'` | Is refused with a [`ConversationBusyError`](errors.md#runs), a request with a [409](io-adapters.md#request-validation) |
-| `'interrupt'` | Cancels the run that goes on, and all that wait, with the reason `interrupted`. It begins when the old run is over. That takes as long as the agents of that one need to [stop](../guides/error-handling-observability.md#finish-after-a-stop), 5 seconds at most. What they emit until then is in the history that the new run reads |
+| `'interrupt'` | Cancels the run that goes on, and all that wait, with the reason `interrupted`. It begins when the old run is over. That takes as long as the agents of that one need to [stop](../guides/error-handling-observability.md#finish-after-a-stop), 5 seconds at most. What they emit until then is in the history that the new run reads. A `'parallel'` run that comes after it is not cancelled, and the new run waits for that one, too |
 | `'parallel'` | Begins at once, next to the others. Their events alternate in the history. So take it when agents do not need to know what the other run does |
 
 You can set it for all runs in the [setup options](agent-network.md#setup-options), for a route in [`registerSSEStream`](io-adapters.md#registerssestream-options) or [`chatEndpoint`](chat.md#chatendpoint), and for one run in `app.start` and `app.run`, or in [`run`](agent.md#run) and [`start`](agent.md#start) of an agent. The one closest to the run counts. It can be a function that looks at the event the run begins with. That has to answer at once, and when it throws, the run is refused with its error:
@@ -117,7 +117,7 @@ You can set it for all runs in the [setup options](agent-network.md#setup-option
 - A run without a `contextId`. It has a conversation of its own.
 - A run that an agent begins in the conversation of its own run. For that, take [`run`](agent.md#run) of the agent. `app.run` would wait for the run it is called in, and that one for it, until the `maxDuration`.
 
-Only the runs of this process take turns. With several servers, send the requests of a conversation [to the same one](../guides/deployment.md#scaling-out).
+Only the runs of one `AgentNetwork` object take turns, not those of another one with the same store. So set your network up once, and with several servers send the requests of a conversation [to the same one](../guides/deployment.md#scaling-out).
 
 ## `reply`
 

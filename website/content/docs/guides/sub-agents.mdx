@@ -172,7 +172,7 @@ chat                      38,400 tokens, $0.04
 | An agent returns without waiting for `run` | The child run is cancelled at once. For work that goes on, use `start` |
 | The run completes while a run begun with `start` is going on | That one is cancelled, with the reason `parent-ended`. In a chat this happens at the end of the turn |
 | An agent asks another one, which asks it something in return | A warning after ten seconds: the first agent waits for itself, until `maxDuration`. Give it `.parallel(2)`, or let another agent answer |
-| An agent with `.concurrency(1)` waits for `handle.outcome()` of a run that needs the same agent | A warning after ten seconds. Nothing goes on until `maxDuration`. Wait with `run` instead: the agent gives up its place meanwhile |
+| An agent with `.concurrency(1)` waits for `handle.outcome()` of a run that needs the same agent | A warning after ten seconds. Nothing goes on until `maxDuration`. Wait with `run` instead: the agent gives up its place meanwhile. It is the same, but without a warning, when the run you wait for has to wait in its conversation for one that needs the agent |
 | An agent with `.concurrency(1)` asks another one, and that one runs an event that the first one handles | The same warning: the first agent waits for itself, until `maxDuration`. Use `run` instead of `ask` in it, or a higher number |
 
 ### A join that is awaited later

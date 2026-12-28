@@ -28,6 +28,11 @@ export type PlaceRequest = {
   readonly isIdGiven: boolean;
   /** The run it is begun in. */
   readonly parent: RunInTree | undefined;
+  /**
+   * The places of the runs that its request has begun before it in the conversation. They have one
+   * turn, all together: it waits for that with them, and goes on next to them then.
+   */
+  readonly together?: readonly RunPlace[];
   /** Whether it has ended, begun or not. */
   readonly isOver: () => boolean;
   /** Resolves once it has. */
@@ -43,10 +48,14 @@ export type PlaceRequest = {
 export type RunPlace = {
   readonly slot: RunSlot;
   readonly policy: BusyPolicy;
+  /** Those that came before have a lower one. Runs of one request have the same. */
+  readonly turn: number;
   /** How the ledger knows the run, while it has the place. */
   readonly ref: () => RunRef | undefined;
   /** Whether it ever had the place; `undefined` while the ledger has not answered. */
   readonly hasBegun: () => boolean | undefined;
+  /** Nobody knows yet whether it gets its place: it waits for that, or for the ledger. */
+  readonly isPending: () => boolean;
   /** It had to wait, and still does. */
   readonly isWaiting: () => boolean;
   /** When it was told first that it has to wait, in epoch milliseconds. */
@@ -125,6 +134,8 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
   const owner = crypto.randomUUID();
   const lines = new Map<string, Line>();
   const entries = new WeakMap<RunPlace, Entry>();
+  /** The last turn that was given to somebody. */
+  let turns = 0;
 
   /* ─── Who else is there ─── */
 
@@ -143,6 +154,14 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
   const holdersIn = (place: Place): RunningRun[] =>
     othersIn(place).filter((other) => other.place?.ref() !== undefined);
 
+  /** Whether the request of `place` has begun the run of `before` as well, and before it. */
+  const isTogether = ({ request }: Place, before: RunPlace): boolean =>
+    request.together?.includes(before) ?? false;
+
+  /** True when another run of its request has its place. That covers it, so nothing is in its way. */
+  const isCovered = ({ request }: Place): boolean =>
+    request.together?.some((other) => other.ref() !== undefined) ?? false;
+
   /** The line `entry` is in; `undefined` once it has left, or was interrupted. */
   const lineWith = (entry: Entry): Line | undefined => {
     const line = lines.get(idOf(entry.place.key));
@@ -156,27 +175,32 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
   };
 
   /**
-   * True when the run would wait for ever: for one that waits, over however many steps, for a run
-   * that it is begun in. A run waits for those begun in it, and one in line for all that are before
-   * it.
+   * True when the run might wait for ever: for one that waits, over however many steps, for a run
+   * that it is begun in. One in line waits for all that are before it. A run may wait for those begun
+   * in it, or go on without them: nobody knows, so it counts as waiting.
    */
   const waitsForItself = (entry: Entry): boolean => {
     const above = new Set<string>();
     for (let run = entry.place.request.parent; run; run = run.run.parent) above.add(run.meta.runId);
     if (above.size === 0) return false;
 
-    const running = new Map<string, RunningRun>();
+    // Thousands of runs may go on, and many of them wait: each thing is looked up once. All that
+    // follows is of one principal.
     const begunIn = new Map<string, RunningRun[]>();
     for (const run of registry.all()) {
-      running.set(run.meta.runId, run);
       if (!run.parent) continue;
-      const { runId } = run.parent;
-      begunIn.set(runId, [...(begunIn.get(runId) ?? []), run]);
+      const children = begunIn.get(run.parent.runId);
+      if (children) children.push(run);
+      else begunIn.set(run.parent.runId, [run]);
     }
-    const inTheWayOf = (waiting: Entry): RunningRun[] => [
-      ...holdersIn(waiting.place),
-      ...aheadOf(waiting).flatMap(({ place }) => running.get(place.request.meta.runId) ?? []),
-    ];
+    const holders = new Map<string, RunningRun[]>();
+    const inTheWayOf = (waiting: Entry): RunningRun[] => {
+      const { meta, principalId } = waiting.place.request;
+      const there = holders.get(meta.contextId) ?? holdersIn(waiting.place);
+      holders.set(meta.contextId, there);
+      const ahead = aheadOf(waiting).map(({ place }) => place.request.meta.runId);
+      return [...there, ...ahead.flatMap((runId) => registry.find(runId, principalId) ?? [])];
+    };
     const seen = new Set<string>();
     const next = inTheWayOf(entry);
     for (let run = next.pop(); run; run = next.pop()) {
@@ -199,8 +223,16 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
     const id = idOf(place.key);
     const line = lines.get(id) ?? { id, entries: [] };
     lines.set(id, line);
-    line.entries.push(entry);
+    const last = line.entries.filter((other) => isTogether(place, other.place)).pop();
+    line.entries.splice(last ? line.entries.indexOf(last) + 1 : line.entries.length, 0, entry);
     return entry;
+  };
+
+  /** Has those of its request that come after it look again what has become of it. */
+  const wakeThoseWith = (place: Place): void => {
+    for (const other of lines.get(idOf(place.key))?.entries ?? []) {
+      if (isTogether(other.place, place)) other.wake();
+    }
   };
 
   /** Tells those that wait in the line where they stand, if that is news to them. */
@@ -212,7 +244,8 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
     // The first one is about to begin, unless something is in its way.
     const offset = first.since !== undefined || holdersIn(first.place).length > 0 ? 1 : 0;
     inLine.forEach((entry, index) => {
-      const position = index + offset;
+      // It never goes up, whoever goes on beside the first one or gets in between.
+      const position = Math.min(index + offset, entry.position ?? Number.POSITIVE_INFINITY);
       if (entry.since === undefined || entry.position === position) return;
       entry.position = position;
       entry.place.request.onWaiting(position);
@@ -227,18 +260,22 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
   const leave = (entry: Entry): void => {
     entries.delete(entry.place);
     const line = lineWith(entry);
-    if (!line) return;
-    line.entries.splice(line.entries.indexOf(entry), 1);
-    if (line.entries.length === 0) lines.delete(line.id);
-    goOnWith(entry.place.key);
-    tellPositions(line);
+    if (line) {
+      line.entries.splice(line.entries.indexOf(entry), 1);
+      if (line.entries.length === 0) lines.delete(line.id);
+      goOnWith(entry.place.key);
+      tellPositions(line);
+    }
+    wakeThoseWith(entry.place);
   };
 
   const startWaiting = (entry: Entry): void => {
     const line = lineWith(entry);
     if (!line) return;
+    const isNew = entry.since === undefined;
     entry.since ??= Date.now();
     tellPositions(line);
+    if (isNew) wakeThoseWith(entry.place);
   };
 
   /** Refuses a run that has to wait and must not. `runId` is the one that is in its way. */
@@ -252,7 +289,9 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
     };
     if (policy === 'reject') refuse();
     if (waitsForItself(entry)) {
-      refuse('that waits for a run this one is begun in, so neither would ever end');
+      refuse(
+        'that waits for a run this one is begun in, so they could wait for each other forever',
+      );
     }
     const waiting = ahead.filter(({ since }) => since !== undefined);
     if (policy === 'queue' && waiting.length >= MAX_WAITING) {
@@ -265,26 +304,22 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
     const line = lineWith(entry);
     // It is interrupted itself.
     if (!line) return;
-    const at = line.entries.indexOf(entry);
-    const after = new Set<RunPlace | undefined>(line.entries.slice(at).map(({ place }) => place));
-    const before = othersIn(entry.place).filter(({ place }) => !after.has(place));
-    line.entries.splice(0, at);
+    const isBefore = ({ place }: { readonly place?: RunPlace | undefined }): boolean =>
+      place !== undefined && place.turn < entry.place.turn;
+    const before = othersIn(entry.place).filter(isBefore);
+    line.entries.splice(0, line.entries.length, ...line.entries.filter((it) => !isBefore(it)));
     for (const { run } of before) Effect.runFork(run.cancel('interrupted'));
   };
 
   /** Resolves with `true` once the run in line has its place, with `false` when it is over before. */
   const awaitTurn = async (entry: Entry, ask: () => Promise<OpenRunResult>): Promise<boolean> => {
-    const { key, request } = entry.place;
-    const { meta, policy, isOver } = request;
+    const { place } = entry;
+    const { meta, policy, isOver, isIdGiven, ended, together = [] } = place.request;
     const isFirst = (): boolean => lineWith(entry)?.entries[0] === entry;
     const isInterrupting = policy === 'interrupt';
-    // Its id is looked at when it asks. When it does not, that has to be known all the same.
-    if (request.isIdGiven && !isFirst() && (await ledger.get(key, meta.runId))) {
+    // Its id is looked at when it asks. When it waits or ends others before, that comes too late.
+    if (isIdGiven && (isInterrupting || !isFirst()) && (await ledger.find(meta.runId))) {
       throw new RunIdInUseError(meta.runId);
-    }
-    if (isInterrupting) {
-      assertMayWait(entry, undefined);
-      interruptThoseBefore(entry);
     }
     let isWatched = false;
     for (;;) {
@@ -293,21 +328,28 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
         entry.wake = resolve;
       });
       if (isOver()) return false;
+      const mayGoIn = isCovered(place);
+      /** One of its request that has the turn for this one, too, and has not had it yet. */
+      const leader = mayGoIn ? undefined : together.find((other) => other.isPending());
+      if (isInterrupting && !mayGoIn && !leader) {
+        if (entry.since === undefined) assertMayWait(entry, undefined);
+        interruptThoseBefore(entry);
+      }
       let inTheWay: string | undefined;
-      if (isFirst()) {
+      if (mayGoIn || (isFirst() && !leader)) {
         const { status, run } = await ask();
         if (status === 'opened') return true;
         if (status === 'duplicate') throw new RunIdInUseError(meta.runId);
         if (isOver()) return false;
         inTheWay = run.runId;
       }
-      if (entry.since === undefined) assertMayWait(entry, inTheWay);
-      if (isInterrupting) interruptThoseBefore(entry);
+      if (entry.since === undefined && !leader) assertMayWait(entry, inTheWay);
       if (!isWatched) {
         isWatched = true;
-        request.ended().then(() => entry.wake());
+        ended().then(() => entry.wake());
       }
-      startWaiting(entry);
+      // It is said to wait when that one is: it may have its place in a moment, and this one with it.
+      if (!leader || leader.isWaiting()) startWaiting(entry);
       await changed;
     }
   };
@@ -323,7 +365,7 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
   };
 
   const claim = ({ event, ...request }: PlaceRequest): RunPlace => {
-    const { meta, principalId, parent } = request;
+    const { meta, principalId, parent, together = [] } = request;
     const { runId } = meta;
     const key = storeKeyOf({ contextId: meta.contextId, principalId });
     const slot = slotOf(request);
@@ -332,6 +374,7 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
     let isUnanswered = false;
     let isOpen = false;
     let isAbandoned = false;
+    let isPending = true;
     let since: number | undefined;
     /** The event it starts with, until it takes its place. */
     let notTaken: Envelope | undefined = event;
@@ -355,8 +398,10 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
       request: { ...request, isOver: () => isAbandoned || request.isOver() },
       slot,
       policy: request.policy,
+      turn: together.find((other) => other.isPending() || other.ref())?.turn ?? ++turns,
       ref: () => (isOpen ? ref : undefined),
       hasBegun: () => ref !== undefined || (isUnanswered ? undefined : false),
+      isPending: () => isPending && !place.request.isOver(),
       isWaiting: () => entries.get(place)?.since !== undefined,
       waitingSince: () => since ?? entries.get(place)?.since,
 
@@ -364,19 +409,21 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
         const start = notTaken;
         notTaken = undefined;
         let entry = entries.get(place);
-        if (!entry) {
-          if (place.request.isOver()) return false;
-          const { status } = await ask();
-          if (status === 'opened') return true;
-          if (status === 'duplicate') throw new RunIdInUseError(runId);
-          // Somebody else begins runs in the conversation that was made for this one.
-          entry = lineUp(place, start as Envelope);
-        }
         try {
+          if (!entry) {
+            if (place.request.isOver()) return false;
+            const { status } = await ask();
+            if (status === 'opened') return true;
+            if (status === 'duplicate') throw new RunIdInUseError(runId);
+            // Somebody else begins runs in the conversation that was made for this one.
+            entry = lineUp(place, start as Envelope);
+          }
           return await awaitTurn(entry, ask);
         } finally {
-          since = entry.since;
-          leave(entry);
+          isPending = false;
+          since = entry?.since;
+          if (entry) leave(entry);
+          else wakeThoseWith(place);
         }
       },
 
@@ -393,7 +440,7 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
             leaseMs: LEASE_MS,
             // The ledger is that of one network.
             group: 'network',
-            slot,
+            slot: isCovered(place) ? 'shared' : slot,
             ...(parentRef && { parent: parentRef }),
             data: null,
           });
@@ -421,7 +468,7 @@ export function createRunPlaces(ledger: ProcessRunLedger, registry: RunRegistry)
         goOnWith(key);
       },
     };
-    if (slot === 'exclusive' && !request.isAlone) lineUp(place, event);
+    if (slot === 'exclusive' && !request.isAlone && !isCovered(place)) lineUp(place, event);
     return place;
   };
 

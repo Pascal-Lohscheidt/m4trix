@@ -70,6 +70,8 @@ type StartRequest = {
   readonly tracer?: NetworkTracer;
   /** A request starts it: no agent has to listen to its event, and a failure is logged. */
   readonly byRequest?: boolean;
+  /** The runs that the request has begun in the conversation before it: they have one turn there. */
+  readonly together?: readonly string[];
   /** For a run begun in another one. */
   readonly begunBy?: {
     /** What its start event says of who emits it. */
@@ -99,6 +101,7 @@ export type CheckedRun = {
   /** See `RunClaim`. */
   readonly isAlone: boolean;
   readonly isIdGiven: boolean;
+  readonly together?: readonly string[] | undefined;
   /** What cancels it, and with which reason. */
   readonly stops: ReadonlyArray<readonly [AbortSignal, 'client-abort' | 'parent-ended']>;
   readonly tracer: NetworkTracer;
@@ -317,6 +320,7 @@ export const createRunStarter = (own: {
         policy: made.contextId ? 'queue' : policyFor(whenBusy, start, caller),
         isAlone: made.contextId,
         isIdGiven: !made.runId,
+        together: request.together,
         stops: [
           ...(signal ? [[signal, 'client-abort'] as const] : []),
           ...(begunBy?.within ? [[begunBy.within, 'parent-ended'] as const] : []),
@@ -362,6 +366,7 @@ export const createRunStarter = (own: {
         policy: checked.policy,
         isAlone: checked.isAlone,
         isIdGiven: checked.isIdGiven,
+        together: checked.together,
         trace: traceStart,
         limits,
         maxDuration: checked.timeouts.maxDuration,

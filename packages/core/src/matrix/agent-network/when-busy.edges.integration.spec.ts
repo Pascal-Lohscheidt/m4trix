@@ -350,6 +350,32 @@ describe('over all planes of the network', () => {
     await talk.expectNothingLeft();
   });
 
+  test.each([
+    'queue',
+    'interrupt',
+  ] as const)('an id that a run of another app has had is refused at once, and nobody is cancelled (%s)', async (whenBusy) => {
+    const talk = await open();
+    const other = await talk.network.start();
+    apps.push(other);
+    talk.release('1');
+    const here = await other.start(say('1'), { contextId, runId: 'here' });
+    const elsewhere = await other.start(say('1'), { contextId: 'd', runId: 'elsewhere' });
+    await Promise.all([here.outcome(), elsewhere.outcome()]);
+    const busy = await talk.app.start(say('2'), { contextId });
+    const waits = await talk.app.start(say('3'), { contextId });
+    for (const runId of ['here', 'elsewhere']) {
+      await expect(talk.app.start(say('4'), { contextId, runId, whenBusy })).rejects.toMatchObject({
+        _tag: 'RunIdInUseError',
+        runId,
+      });
+    }
+    talk.releaseAll();
+    expect(await busy.outcome()).toMatchObject({ status: 'completed' });
+    expect(await waits.outcome()).toMatchObject({ status: 'completed' });
+    await talk.expectNothingLeft();
+    expect(talk.heard).toEqual(['1', '1', '2', '3']);
+  });
+
   test('a run that waits for one of an app that stops goes on when that is over', async () => {
     const talk = await open();
     const other = await talk.network.start();

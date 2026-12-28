@@ -11,9 +11,10 @@ export type BusyPolicy = 'queue' | 'reject' | 'interrupt' | 'parallel';
  *   came. Up to 100 may wait in a conversation, one more is refused as with `'reject'`.
  * - `'reject'`: it is not started. The call rejects with `ConversationBusyError`, a request gets a
  *   409.
- * - `'interrupt'`: the run that is going on is cancelled, with those that wait (reason
- *   `interrupted`). The new one starts when that run is over. This takes as long as its agents need
- *   to stop, 5 seconds at most; what they publish until then is in the history the new one reads.
+ * - `'interrupt'`: the runs that are going on are cancelled, with those that wait (reason
+ *   `interrupted`). The new one starts when they are over. This takes as long as their agents need to
+ *   stop, 5 seconds at most; what they publish until then is in the history the new one reads. A
+ *   `'parallel'` one that comes later is left alone, and the new one waits for that as well.
  * - `'parallel'`: it starts at once, next to the others. Their events then alternate in one
  *   history.
  *
@@ -26,7 +27,8 @@ export type BusyPolicy = 'queue' | 'reject' | 'interrupt' | 'parallel';
  * ```
  *
  * A run starts at once whatever this says when it is given no `contextId`, or when an agent starts
- * it (`ctx.run`, `ctx.start`) in the conversation of its own run.
+ * it (`ctx.run`, `ctx.start`) in the conversation of its own run. This is about the runs of one
+ * `AgentNetwork` object: another one on the same store knows nothing of them.
  */
 export type WhenBusy = BusyPolicy | ((event: Envelope) => BusyPolicy);
 

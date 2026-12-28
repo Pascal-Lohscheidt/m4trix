@@ -1484,6 +1484,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           isAlone: claim.isAlone,
           isIdGiven: claim.isIdGiven,
           parent: run.parent,
+          together: claim.together?.flatMap((other) => runs.find(other)?.place ?? []),
           isOver: () => run.outcome !== undefined,
           ended: () => Effect.runPromise(Deferred.await(run.ended)),
           onWaiting: (position) => tellWaiting(meta, run, start, position),

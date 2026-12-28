@@ -130,7 +130,7 @@ For a request that does not look like your event, make the event yourself:
 
 - **Call `emitStartEvent`** before the function returns, or before its promise resolves. Without it no run starts, and the client gets a 204. An `EventSource` does not connect again then.
 - **What the client sent is checked:** give `emitStartEvent` a plain `{ name, payload }`, or make the event with `Summarize.fromJson(payload)`. If it does not fit, the client gets the 400 above. `Summarize.make(…)` is for values of your own. What does not fit there is a mistake in your code, so it is an error of the server.
-- **A run begins with one event.** What else you have for it goes in with [`publish`](#the-handle). For a second run, give `emitStartEvent` a `runId` that is not that of the first. The client gets the stream of the first one. The others begin at once, whatever `whenBusy` says, and end with it. When the request wants [no stream](#start-without-a-stream), each run ends for itself.
+- **A run begins with one event.** What else you have for it goes in with [`publish`](#the-handle). For a second run, give `emitStartEvent` a `runId` that is not that of the first. The client gets the stream of the first one, and the others end with it. In the same conversation they have one turn: they wait for it together, and then go on side by side. When the request wants [no stream](#start-without-a-stream), each run ends for itself.
 - **`payload` is unchecked** JSON from the client.
 - **It also gets** `req` as `auth` does, and the `principal` that `auth` returned. The run belongs to them, whatever you emit.
 

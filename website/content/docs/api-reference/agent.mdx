@@ -174,7 +174,7 @@ It rejects with
 - a `RunEndedError` when the run ends without the answer. `outcome` says how it ended, `cause` is the error of a failed one,
 - a `NoListenerError` when no agent on the main channel listens to `event`,
 - an `AgentAbortedError` when this run ends first,
-- a `ConversationBusyError` when another run goes on in the conversation, and `whenBusy` is `'reject'` or the wait would never end: when that run waits for this one,
+- a `ConversationBusyError` when another run goes on in the conversation, and `whenBusy` is `'reject'`, or the wait might never end: when that run waits for this one, or has begun one that does,
 - a `RunIdInUseError` for a `runId` that is taken, and an `EmitValidationError`, as `emit` throws it.
 
 ## `start`

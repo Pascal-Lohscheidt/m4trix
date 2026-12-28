@@ -165,6 +165,8 @@ export type RunClaim = {
   readonly isAlone: boolean;
   /** Its id was chosen by who starts it, so another run may have it. */
   readonly isIdGiven: boolean;
+  /** The runs of the plane that have their turn in the conversation together with it. */
+  readonly together?: readonly string[] | undefined;
   /** Tells its tracer that it begins, the first time only: not before it has its place. */
   readonly trace: Effect.Effect<void>;
 };

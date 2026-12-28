@@ -16,14 +16,16 @@ import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import type { BusyPolicy } from './when-busy.js';
 
 /**
- * Many runs in few conversations, begun by two apps, by requests with a plane of their own, and by
- * runs in other conversations; each with any policy. Some are cancelled at any time, and have last
- * words then, some clients leave, one app stops in the middle, and the store is slow and fails now
- * and then. Whatever happens:
+ * Many runs in few conversations, begun by two apps, by requests with a plane of their own (some of
+ * them two at once), and by runs in other conversations; each with any policy. Some are cancelled at
+ * any time, and have last words then, some clients leave, one app stops in the middle, and the store
+ * is slow and fails now and then. Whatever happens:
  *
- * - at most one exclusive run is in a conversation at any time, by what the store has;
+ * - at most one exclusive run is in a conversation at any time, or those of one request, by what the
+ *   store has;
  * - every start gets exactly one outcome or one error;
  * - those that queue begin in the order they came;
+ * - only one that came later interrupts a run, and none that was refused;
  * - of a run that never began, nothing is in the store;
  * - in the end nobody is in a conversation, and nobody waits.
  */
@@ -74,6 +76,7 @@ type Claimed = {
   readonly place: RunPlace;
   /** How many events were stored by then. */
   readonly after: number;
+  readonly isRefused: () => boolean;
 };
 
 function createWorld(random: Random, { failures }: { readonly failures: number }) {
@@ -140,7 +143,18 @@ function createWorld(random: Random, { failures }: { readonly failures: number }
     const { runId, contextId } = request.meta;
     const parentRunId = request.parent?.meta.runId;
     const { policy } = request;
-    claimed.push({ runId, contextId, policy, parentRunId, place, after: stored.length });
+    const { take } = place;
+    let refusal: unknown;
+    const taking: RunPlace['take'] = (ask) =>
+      take(ask).catch((error) => {
+        refusal = error;
+        throw error;
+      });
+    // The same object: others know it.
+    Object.assign(place, { take: taking });
+    const isRefused = () =>
+      refusal instanceof ConversationBusyError || refusal instanceof RunIdInUseError;
+    claimed.push({ runId, contextId, policy, parentRunId, place, after: stored.length, isRefused });
     return place;
   });
   return {
@@ -178,6 +192,7 @@ function expectPlacesKept({ stored, claimed }: Pick<World, 'stored' | 'claimed'>
     ];
   };
   let waited = 0;
+  let together = 0;
   for (const contextId of new Set(claimed.map((run) => run.contextId))) {
     const here = claimed.filter((run) => run.contextId === contextId);
     for (const run of here) {
@@ -188,15 +203,41 @@ function expectPlacesKept({ stored, claimed }: Pick<World, 'stored' | 'claimed'>
         expect(byRun.get(runId), `${runId} never began`).toBeUndefined();
       }
       if (place.waitingSince() !== undefined) waited += 1;
-      if (policy === 'reject' || policy === 'parallel') {
+      // The second run of a request waits for the first one, whatever that is to do.
+      const isFirst = here.find((other) => other.place.turn === place.turn) === run;
+      if (policy === 'parallel' || (policy === 'reject' && isFirst)) {
         expect(place.waitingSince(), `${runId} is to ${policy}`).toBeUndefined();
+      }
+      const isInterrupted = byRun
+        .get(runId)
+        ?.some(({ payload }) => (payload as { reason?: string }).reason === 'interrupted');
+      if (isInterrupted && isOnly) {
+        const by = here.filter(
+          (other) =>
+            other.policy === 'interrupt' && other.place.turn > place.turn && !other.isRefused(),
+        );
+        expect(by.length, `somebody interrupted ${runId}`).toBeGreaterThan(0);
       }
     }
     const spans = here.flatMap((run) => {
       const span = run.place.hasBegun() === false ? undefined : spanOf(run);
       return span && run.place.slot !== 'none' ? [{ ...run, from: span[0], to: span[1] }] : [];
     });
-    const alone = spans.filter(({ place }) => place.slot === 'exclusive');
+    /** Those that want to be alone, turn by turn: the runs of one request have one. */
+    const alone = [...new Set(spans.map(({ place }) => place.turn))]
+      .sort((one, other) => one - other)
+      .flatMap((turn) => {
+        const first = here.find(({ place }) => place.turn === turn);
+        // One that goes beside others takes the second one of its request along.
+        if (first?.place.slot !== 'exclusive') return [];
+        const all = spans.filter(({ place }) => place.turn === turn && place.slot === 'exclusive');
+        const [one] = all;
+        if (!one) return [];
+        together += all.length - 1;
+        const from = Math.min(...all.map((run) => run.from));
+        const to = Math.max(...all.map((run) => run.to));
+        return [{ runId: all.map(({ runId }) => runId).join('+'), after: one.after, from, to }];
+      });
     alone.forEach((run, i) => {
       const before = alone[i - 1];
       if (!before) return;
@@ -212,12 +253,13 @@ function expectPlacesKept({ stored, claimed }: Pick<World, 'stored' | 'claimed'>
       ).toEqual([]);
     }
   }
-  return { waited };
+  return { waited, together };
 }
 
 /** What the starts came to, in all worlds. */
 const seen = {
   waited: 0,
+  together: 0,
   lastWords: 0,
   refused: 0,
   cancelled: 0,
@@ -251,7 +293,20 @@ describe('random runs in few conversations', () => {
     const { network, whenStuck, refused } = world;
     const [stopped, stays] = [await network.start(), await network.start()];
     whenStuck((runId) => void sleep(random.upTo(8)).then(() => stays.cancel(runId)));
-    const api = network.expose(registerSSEStream({ triggerEvents: [Work], reconnectWindow: 5 }));
+    const api = network.expose(
+      registerSSEStream({
+        reconnectWindow: 5,
+        onRequest: ({ emitStartEvent, payload }) => {
+          const { plan, second } = payload as {
+            plan: Plan;
+            second?: { runId: string; plan: Plan };
+          };
+          emitStartEvent({ event: Work.make({ plan }) });
+          if (!second) return;
+          emitStartEvent({ runId: second.runId, event: Work.make({ plan: second.plan }) });
+        },
+      }),
+    );
     const outcomes: Array<RunOutcome['status'] | 'left' | 'refused'> = [];
 
     /** One start, from wherever, and what came of it. */
@@ -281,7 +336,10 @@ describe('random runs in few conversations', () => {
           const leavesAfter = own.chance(0.2) ? own.upTo(3) : undefined;
           const request = new Request('http://test/', {
             method: 'POST',
-            body: JSON.stringify({ plan }),
+            body: JSON.stringify({
+              plan,
+              ...(own.chance(0.4) && { second: { runId: `${runId}+`, plan: drawPlan(own) } }),
+            }),
             headers: { 'content-type': 'application/json' },
             signal: gone.signal,
           });
@@ -300,7 +358,7 @@ describe('random runs in few conversations', () => {
         const { name } = error as Error;
         if (error instanceof ConversationBusyError) {
           refused.push(error);
-          expect(plan.policy, String(error)).toBe('reject');
+          if (how !== 'request') expect(plan.policy, String(error)).toBe('reject');
         } else if (how === 'run' && (name === 'RunEndedError' || name === 'TimeoutError')) {
           outcomes.push('failed');
           return;
@@ -334,12 +392,13 @@ describe('random runs in few conversations', () => {
       pendingEvents: 0,
       childRuns: 0,
     });
-    const { waited } = expectPlacesKept(world);
+    const { waited, together } = expectPlacesKept(world);
     await stays.stop();
 
     const ends = world.stored.filter(isRunEndEnvelope);
     const busy = refused.filter((error) => error instanceof ConversationBusyError);
     seen.waited += waited;
+    seen.together += together;
     seen.lastWords += world.stored.filter(({ name }) => name === Noted.name).length;
     seen.refused += busy.length;
     seen.cancelled += ends.filter(({ name }) => name === 'm4trix:run.cancelled').length;

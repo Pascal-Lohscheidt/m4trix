@@ -148,7 +148,7 @@ A small and complete example is the store of the coding agent in the repository,
 
 A store can also keep a record of runs, `store.runs`, with which several processes share the work: a request sent twice starts one run, a conversation has one run at a time, a message reaches a run in another process, and another process takes over when one dies.
 
-**Networks do not use it yet:** that [a conversation has one run at a time](running-network.md#when-the-conversation-is-busy) holds within a process, whatever the store. The store in memory and the [Postgres store](../guides/postgres-store.md#runs) have it. You need it only to build that yourself.
+**Networks do not use it yet:** that [a conversation has one run at a time](running-network.md#when-the-conversation-is-busy) holds for the runs of one `AgentNetwork` object, whatever the store. The store in memory and the [Postgres store](../guides/postgres-store.md#runs) have it. You need it only to build that yourself.
 
 | Method | |
 |--------|---|
