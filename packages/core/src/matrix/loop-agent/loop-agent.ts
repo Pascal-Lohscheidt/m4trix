@@ -148,14 +148,17 @@ export function makeLoopAgent(
   assertOptions(config, own);
 
   const conversation = role ? taskConversation(name, role.task) : ModelConversation;
-  const spoken = [
-    TextDelta,
+  // When nobody gets what it says, one warning is enough: that of the text.
+  const progress = [
     ReasoningDelta,
     MessageDiscarded,
     ModelRetried,
     ConversationSummarized,
-    AssistantStep,
     ToolStarted,
+  ];
+  const spoken = [
+    TextDelta,
+    AssistantStep,
     ToolFinished,
     AssistantMessage,
     ...(role ? [] : [ApprovalRequested]),
@@ -168,6 +171,7 @@ export function makeLoopAgent(
     .listensTo<AgentNetworkEventDef<string, S.Constraint>>(role ? [role.task] : heard)
     // Who runs a sub-agent waits for it, so nobody else has to listen to what it says.
     .emits(spoken, { reply: role !== undefined })
+    .emits(progress, { reply: true })
     .dependsOn(dependsOn)
     .tools(config.answerTool ? [...own, config.answerTool] : own)
     .folds([conversation as AnyContextFold as typeof ModelConversation])

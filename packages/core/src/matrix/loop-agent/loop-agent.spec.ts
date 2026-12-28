@@ -1,12 +1,12 @@
 import { Schema as S } from 'effect';
 import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
 import type { ScriptedTurn } from '../../testing/scripted-model.js';
-import type { AgentNetwork } from '../agent-network/agent-network.js';
+import { AgentNetwork } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { applyChatEvent } from '../chat/apply-chat-event.js';
 import type { ChatMessage } from '../chat/chat-message.js';
-import { ApprovalDecided, AssistantMessage, UserMessage } from '../chat/events.js';
+import { ApprovalDecided, AssistantMessage, TextDelta, UserMessage } from '../chat/events.js';
 import { DependencyLayer } from '../dependency-layer.js';
 import { FetchEndpoint, registerSSEStream } from '../io/index.js';
 import { Tool } from '../tool.js';
@@ -128,6 +128,17 @@ describe('LoopAgent.of', () => {
     // @ts-expect-error there is no agent without a model
     LoopAgent.of('support', { system: 'Hi', retry: false, ...({ model } as object) });
   });
+});
+
+test('a network warns once when nobody gets what a loop agent says', () => {
+  const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
+    const inner = createChannel('inner');
+    registerAgent(LoopAgent.of('support', { model })).subscribe(mainChannel).publishTo(inner);
+  });
+
+  expect(network.validate().warnings).toMatchObject([
+    { code: 'unconsumed-event', event: TextDelta.name },
+  ]);
 });
 
 describe('LoopAgent.network', () => {
