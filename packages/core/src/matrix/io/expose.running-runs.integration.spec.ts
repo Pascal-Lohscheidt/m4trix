@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { Schema as S } from 'effect';
+import { Effect, Schema as S } from 'effect';
 import { describe, expect, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from '../agent-network/agent-network.js';
@@ -7,6 +7,7 @@ import { AgentNetworkEvent, type EventMeta } from '../agent-network/agent-networ
 import type { Envelope } from '../agent-network/event-plane.js';
 import { NetworkStoppedError } from '../agent-network/run-errors.js';
 import { RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
+import { ChannelName } from '../identifiers/channel-name.js';
 import { noopNetworkTracer } from '../tracing/network-tracer.js';
 import { InvalidEventError } from '../validation.js';
 import { ExpressEndpoint } from './adapters/express-endpoint.js';
@@ -330,6 +331,34 @@ describe('app.expose()', () => {
     await app.stop();
 
     expect(await reading).toEqual(['request', RunLifecycleEvent.cancelled]);
+  });
+
+  test('it also gets one from outside that its publisher gave up on', async () => {
+    const givenUp = new AbortController();
+    const networkTracer = {
+      ...noopNetworkTracer,
+      onEventPublish: async ({ name }: { name: string }) => {
+        if (name !== 'nudge') return;
+        givenUp.abort();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      },
+    };
+    const { network } = askingNetwork({ networkTracer });
+    const app = await network.start();
+    const reading = app.expose(registerSSEStream()).createStream({}, async (stream) => {
+      const seen: Envelope[] = [];
+      for await (const event of stream) seen.push(event);
+      return names(seen);
+    });
+    const { runId, contextId } = await app.start(Asked.make({ text: '' }));
+    const publishing = Effect.runPromise(
+      app.plane.publish(ChannelName('client'), Nudge.makeBound({ runId, contextId }, { n: 1 })),
+      { signal: givenUp.signal },
+    );
+    await expect(publishing).rejects.toThrow();
+    await app.stop();
+
+    expect(await reading).toContain('nudge');
   });
 
   test('subscribeOutbound ends when its signal aborts, without an event to come first', async () => {

@@ -156,7 +156,8 @@ export type EventPlane = {
    * for its turn, or fails (see `whenBusy` at setup). Succeeds with `false` for an event
    * nobody took: its channel does not accept it, its run is over (which it is once nothing is left
    * to do in it, see `RunTimeouts`), belongs to another principal or conversation, went over a limit
-   * or could not be stored, or the network was stopped.
+   * or could not be stored, or the network was stopped. An event that its run has taken reaches its
+   * agents, also when you give up on this effect (`Effect.timeout`) while it is being stored.
    */
   readonly publish: (
     channel: ChannelName,
@@ -922,11 +923,20 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           return Effect.succeed(false);
         }
         const run = runs.record(envelope.meta.runId);
-        const toRun = publishInto(run, targets, envelope, options);
-        const publishing = subscriberQueues.size > 0 ? internals.runStreams.sending(toRun) : toRun;
-        // What its own agents publish counts from their emit on (see `enqueue`).
-        return options.waitForRoom ? asWork(run, publishing) : publishing;
+        return onItsWay(run, publishInto(run, targets, envelope, options), options);
       });
+
+    /** Until `publishing` is done, its run is not over, nor are the streams that read a channel. */
+    const onItsWay = <A>(
+      run: RunRecord,
+      publishing: Effect.Effect<A>,
+      { waitForRoom }: PublishOptions,
+    ): Effect.Effect<A> => {
+      const toAll =
+        subscriberQueues.size > 0 ? internals.runStreams.sending(publishing) : publishing;
+      // What its own agents publish counts from their emit on (see `enqueue`).
+      return waitForRoom ? asWork(run, toAll) : toAll;
+    };
 
     /** Once for a run: no event says so, as that was cancelled, whatever else goes wrong in it. */
     const warnOfExcess = (
@@ -1050,14 +1060,22 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             }),
           );
         }
+        /** Who publishes it from outside may give up on that: the run has it by now all the same. */
+        const seeThrough = (publishing: Effect.Effect<boolean>): Effect.Effect<boolean> =>
+          waitForRoom && !isRuntimes
+            ? Effect.flatMap(
+                Effect.forkDetach(onItsWay(run, publishing, options), { startImmediately: true }),
+                Fiber.join,
+              )
+            : publishing;
         // Transient events are streamed and traced, never stored (so never in history).
         if (transientEvents.has(envelope.name)) {
           tell();
-          return deliver;
+          return seeThrough(deliver);
         }
         // A durable event is delivered once it is stored. One that could not be stored is not
         // delivered at all (history never misses an event an agent saw); its run fails.
-        return writeInOrder(run, envelope, targets, tell).pipe(
+        const publishing = writeInOrder(run, envelope, targets, tell).pipe(
           Effect.matchEffect({
             onSuccess: () => deliver,
             onFailure: (error) =>
@@ -1067,6 +1085,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               }),
           }),
         );
+        return seeThrough(publishing);
       });
 
     const inPublishSpan = <E>(

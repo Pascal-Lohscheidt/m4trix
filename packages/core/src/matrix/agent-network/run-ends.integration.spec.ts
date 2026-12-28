@@ -1,6 +1,7 @@
 import { Effect, Schema as S } from 'effect';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
+import { ChannelName } from '../identifiers/channel-name.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
 import { noopNetworkTracer } from '../tracing/network-tracer.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
@@ -103,6 +104,28 @@ const goer = (
     .emits([Last])
     .logic(async ({ emit }) => logic(emit));
 const quick = goer((emit) => emit(Last.make({})));
+
+/** An agent that is at work on `go` until the gate opens, and tells of each `next`. */
+const worker = ({ wait }: Gate) =>
+  Agent.of('worker')
+    .listensTo([Go, Next])
+    .emits([Last])
+    .logic(async ({ triggerEvent, emit }) => {
+      if (triggerEvent.name === 'go') await wait();
+      else emit(Last.make({}));
+    });
+
+/** Publishes `next` in the run from outside, and gives up on it. */
+const publishAndGiveUp = async (app: RunningNetwork, when: () => Promise<unknown>) => {
+  const givenUp = new AbortController();
+  const publishing = Effect.runPromise(
+    app.plane.publish(ChannelName('main'), Next.makeBound(ids, {})),
+    { signal: givenUp.signal },
+  );
+  await when();
+  givenUp.abort();
+  await expect(publishing).rejects.toThrow();
+};
 
 /** One thing that is still to be done in a run in which all else is, until the gate opens. */
 type Case = {
@@ -250,23 +273,34 @@ const CASES: Case[] = [
   },
   {
     what: 'publishers wait until its agent has room',
-    begin: async ({ wait }) => {
-      const app = await start(
-        [
-          Agent.of('worker')
-            .listensTo([Go, Next])
-            .emits([Last])
-            .logic(async ({ triggerEvent, emit }) => {
-              if (triggerEvent.name === 'go') await wait();
-              else emit(Last.make({}));
-            }),
-        ],
-        {},
-        { capacity: 1 },
-      );
+    begin: async (held) => {
+      const app = await start([worker(held)], {}, { capacity: 1 });
       const api = app.expose(registerSSEStream());
       const run = await begun(app, ['go', ...Array(4).fill('next'), ...Array(4).fill('last')]);
       void Promise.all(Array.from({ length: 4 }, () => api.publish(Next.make({}), { meta: ids })));
+      return run;
+    },
+  },
+  {
+    what: 'an event from outside is being stored, whose publisher gave up',
+    begin: async (held) => {
+      const atWork = gate();
+      const app = await start([worker(atWork)], { store: storeWaitingFor('next', held) });
+      const run = await begun(app, ['go', 'next', 'last']);
+      await atWork.isReached;
+      await publishAndGiveUp(app, () => held.isReached);
+      atWork.open();
+      return run;
+    },
+  },
+  {
+    what: 'its agent has no room yet for events from outside, whose publishers gave up',
+    begin: async (held) => {
+      const app = await start([worker(held)], {}, { capacity: 1 });
+      const run = await begun(app, ['go', 'next', 'next', 'next', 'last', 'last', 'last']);
+      await held.isReached;
+      await app.expose(registerSSEStream()).publish(Next.make({}), { meta: ids });
+      for (let i = 0; i < 2; i++) await publishAndGiveUp(app, aWhile);
       return run;
     },
   },

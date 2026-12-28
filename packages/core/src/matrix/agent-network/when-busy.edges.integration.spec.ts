@@ -51,6 +51,20 @@ describe('an event published from outside that begins a run', () => {
     talk.expectOneAtATime();
   });
 
+  test('who gives up on one for a run that still waits has published nothing', async () => {
+    const talk = await open();
+    await talk.publish('1');
+    const second = await talk.app.start(say('2'), { contextId, runId: '2' });
+    const late = { ...say('late'), meta: { runId: '2', contextId } };
+    const publishing = Effect.runPromise(
+      Effect.timeout(talk.app.plane.publish(talk.main.name, late), 1),
+    );
+    await expect(publishing).rejects.toMatchObject({ _tag: 'TimeoutError' });
+    talk.releaseAll();
+    expect(await second.outcome()).toMatchObject({ status: 'completed' });
+    expect(talk.heard).toEqual(['1', '2']);
+  });
+
   test("fails with ConversationBusyError when the network says 'reject'", async () => {
     const talk = await open({ setup: { whenBusy: 'reject' } });
     expect(await talk.publish('1')).toBe(true);
