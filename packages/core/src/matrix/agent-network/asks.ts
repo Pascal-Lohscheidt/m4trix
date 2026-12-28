@@ -29,13 +29,13 @@ type Ask = {
 export type RunAsks = Map<string, Ask>;
 
 /**
- * Tells who asked that `agentId` failed with `cause` on an event of `correlationId`: rejects the
- * innermost ask still open. `false` when the failure is nobody's answer: it was caused by no ask,
+ * Tells who asked that `agentId` failed with `cause` on the event `trigger`: rejects the innermost
+ * ask still open that caused it. `false` when the failure is nobody's answer: it was caused by no ask,
  * or by one that has its answer.
  */
 export function failAsk(
   asks: RunAsks,
-  correlationId: string | undefined,
+  { name, meta: { correlationId } }: Envelope,
   agentId: string,
   cause: unknown,
 ): boolean {
@@ -44,7 +44,10 @@ export function failAsk(
     ask = ask.within === undefined ? undefined : asks.get(ask.within);
   if (ask?.state === 'open') {
     ask.state = 'given-up';
-    Deferred.doneUnsafe(ask.failure, Exit.fail(new AskFailedError(ask.eventName, agentId, cause)));
+    Deferred.doneUnsafe(
+      ask.failure,
+      Exit.fail(new AskFailedError(ask.eventName, agentId, cause, name)),
+    );
   }
   return ask !== undefined;
 }

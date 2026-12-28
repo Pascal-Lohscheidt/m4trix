@@ -912,7 +912,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         const run = runs.record(meta.runId);
         if (run.outcome) return Effect.void;
         // First of all, so that a slow store or stream does not hold up who asked.
-        const isAnswer = failAsk(run.asks, trigger.meta.correlationId, agentId, error);
+        const isAnswer = failAsk(run.asks, trigger, agentId, error);
         if (isAnswer || agentErrorPolicy === 'continue') {
           const envelope: AgentErrorEnvelope = {
             name: RunLifecycleEvent.agentError,

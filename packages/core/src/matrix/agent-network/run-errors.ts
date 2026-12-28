@@ -69,7 +69,7 @@ function describeEnd(outcome: RunOutcome): string {
 export class RunEndedError extends Error {
   readonly _tag = 'RunEndedError' as const;
   /** The original error of a failed run; `undefined` otherwise. */
-  readonly cause: unknown;
+  declare readonly cause: unknown;
 
   constructor(
     readonly runId: string,
@@ -79,6 +79,12 @@ export class RunEndedError extends Error {
     const events = [...until].map((name) => JSON.stringify(name)).join(' or ');
     super(`Run ${runId} ended without ${events}: ${describeEnd(outcome)}`);
     this.name = 'RunEndedError';
-    this.cause = outcome.status === 'failed' ? outcome.error : undefined;
+    // Not enumerable, like that of any `Error`: `outcome` holds it already, and a run that failed
+    // for one below it, and so on, would say all of it twice per level as JSON.
+    Object.defineProperty(this, 'cause', {
+      value: outcome.status === 'failed' ? outcome.error : undefined,
+      configurable: true,
+      writable: true,
+    });
   }
 }

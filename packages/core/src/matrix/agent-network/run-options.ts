@@ -135,8 +135,11 @@ export type RunFn<TEvent = never> = <const TUntil extends AwaitedEvents>(
 
 /**
  * Starts `event` as a run of its own, like `run`, without waiting for its end: resolves with a
- * handle once it has begun. It goes on when the invocation is over, until the run it was started in
- * ends. An agent that listens to `ChildRunEnded` is told of its end.
+ * handle once it has begun. An agent that listens to `ChildRunEnded` is told of its end.
+ *
+ * It goes on when the invocation is over, but no longer than the run it was started in: when that
+ * ends, it is cancelled (reason `parent-ended`). In a chat every turn is a run, so it ends with the
+ * turn, whether or not its answer has come.
  *
  * ```ts
  * await start(Build.make({ commit }), { until: BuildDone });

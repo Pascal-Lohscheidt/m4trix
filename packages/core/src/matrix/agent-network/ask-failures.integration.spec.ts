@@ -120,6 +120,7 @@ describe('an agent that fails while it handles an ask', () => {
       name: 'AskFailedError',
       agent: 'writer',
       eventName: 'draft',
+      trigger: 'draft',
       cause: new Error('no idea for 1'),
       message: 'Agent "writer" failed on "draft": no idea for 1',
     });
@@ -132,6 +133,7 @@ describe('an agent that fails while it handles an ask', () => {
     const error = new AskFailedError('draft', 'writer', 'out of ideas');
     expect(error.message).toBe('Agent "writer" failed on "draft": out of ideas');
     expect(error.cause).toBe('out of ideas');
+    expect(error.trigger).toBe('draft');
   });
 
   test('a join survives the items that fail', async () => {
@@ -207,8 +209,10 @@ describe('an agent that fails while it handles an ask', () => {
       library,
     ]);
 
-    expect(error).toMatchObject({ agent: 'library', eventName: 'draft' });
-    expect(String(error)).toBe('AskFailedError: Agent "library" failed on "draft": closed');
+    expect(error).toMatchObject({ agent: 'library', eventName: 'draft', trigger: 'lookup' });
+    expect(String(error)).toBe(
+      'AskFailedError: Agent "library" failed on "lookup" (for the request "draft"): closed',
+    );
   });
 
   test('and when what it emits is invalid, or the answer is told by `where`', async () => {
@@ -383,7 +387,7 @@ describe('an agent that fails while it handles an ask', () => {
       hasty(Lookup, Found),
     ]);
     expect(within.result).toBe(
-      'AskFailedError: Agent "hasty" failed on "draft": could not clean up',
+      'AskFailedError: Agent "hasty" failed on "lookup" (for the request "draft"): could not clean up',
     );
   });
 

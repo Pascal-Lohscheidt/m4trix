@@ -122,9 +122,12 @@ export class AskFailedError extends Error {
     readonly agent: string,
     /** What it threw. */
     readonly cause: unknown,
+    /** Name of the event it was handling: the request, or one that this caused. */
+    readonly trigger: string = eventName,
   ) {
+    const request = trigger === eventName ? '' : ` (for the request ${JSON.stringify(eventName)})`;
     super(
-      `Agent ${JSON.stringify(agent)} failed on ${JSON.stringify(eventName)}: ` +
+      `Agent ${JSON.stringify(agent)} failed on ${JSON.stringify(trigger)}${request}: ` +
         (cause instanceof Error ? cause.message : String(cause)),
     );
     this.name = 'AskFailedError';
