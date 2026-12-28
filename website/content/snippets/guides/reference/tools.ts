@@ -34,6 +34,21 @@ export const refundOrder = Tool.of({
   });
 // #endregion tool
 
+// #region get
+import { Agent } from '@m4trix/core';
+
+const RefundWanted = AgentNetworkEvent.of('refund-wanted', S.Struct({ id: S.String }));
+
+export const support = Agent.of('support')
+  .listensTo([RefundWanted])
+  .tools(refundOrder)
+  .logic(async ({ triggerEvent, tools }) => {
+    const { id } = triggerEvent.payload;
+    const { refunded } = await tools.get(refundOrder).execute({ id }, { approved: true });
+    console.log(`Refunded ${refunded}`);
+  });
+// #endregion get
+
 // #region bind
 const tool = refundOrder.bind({ layers: { Orders: Orders.make(orders) } });
 

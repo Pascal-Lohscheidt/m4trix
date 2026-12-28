@@ -45,6 +45,7 @@ export {
   approxTokenCount,
   type BoundProxyPublisher,
   type BoundTool,
+  type CallableTool,
   ChannelName,
   type ChatAssistantMessage,
   type ChatEventLike,

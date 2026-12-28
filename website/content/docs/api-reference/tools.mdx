@@ -51,7 +51,8 @@ A definition that cannot work throws a `ToolDefinitionError` when your program s
 
 | Method | |
 |--------|---|
-| `toTools()` | An array of [bound tools](#call-a-tool), to call them yourself |
+| `get(tool)` | One tool that you know, to [call it yourself](#call-a-tool) |
+| `toTools()` | All of them as [bound tools](#call-a-tool), for the calls of a model |
 | `toJsonSchemas()` | `{ name, description, parameters }` for each: what [`complete()`](../guides/models.md#tool-calls) takes |
 | `toAiSdk({ jsonSchema })` | For the AI SDK. Pass `jsonSchema` from `ai`. The SDK then calls the tools |
 | `toOpenAI()` | For OpenAI Chat Completions |
@@ -65,7 +66,13 @@ A definition that cannot work throws a `ToolDefinitionError` when your program s
 
 ## Call a tool
 
-`tool.bind({ layers })` makes a finished tool ready to call, for a test or a script. In an agent, `tools.toTools()` has done that.
+In an agent, `tools.get(tool)` takes the finished tool and gives it back ready to call:
+
+<Snippet file="guides/reference/tools.ts" region="get" title="support.ts" />
+
+The input and the output have the types of the tool. The call works like one of a model: it has the layers and the signal of the agent, is in the trace, and rejects with a `ToolApprovalError` when the tool [needs a yes](#needs-approval). `get` throws a `ToolDefinitionError` for a tool that the agent does not have.
+
+Outside of an agent, for a test or a script, `tool.bind({ layers })` makes a tool ready to call. `tools.toTools()` has done that for all tools of an agent.
 
 <Snippet file="guides/reference/tools.ts" region="bind" title="script.ts" />
 

@@ -15,7 +15,7 @@ import {
   layersIn,
 } from './dependency-layer.js';
 import type { ItemArgs, ItemsIn } from './item-args.js';
-import { decodeWire } from './json-codec.js';
+import { decodeWire, jsonCodecOf } from './json-codec.js';
 import type { ModelMessage } from './model/chat-model.js';
 import type { Principal } from './principal.js';
 import {
@@ -240,6 +240,22 @@ export type BoundTool<TInput = unknown, TOutput = unknown> = {
   executeForModel(input: unknown, options?: ToolExecuteOptions): Promise<ToolModelResult<TOutput>>;
 };
 
+/** The arguments of a call: the input may be left out where the tool does not need one. */
+type ToolCallArgs<TInput> = Record<never, never> extends TInput
+  ? [input?: TInput, options?: ToolExecuteOptions]
+  : [input: TInput, options?: ToolExecuteOptions];
+
+/** A tool of an agent, to call from its logic: what `tools.get(definition)` returns. */
+export type CallableTool<TInput = unknown, TOutput = unknown> = {
+  /**
+   * Runs the tool with a value of its input type. Rejects as `BoundTool.execute` does: with
+   * `ToolApprovalError` too, for a call that needs an approval and has no `{ approved: true }`.
+   */
+  execute(...args: ToolCallArgs<TInput>): Promise<TOutput>;
+  /** Whether this call runs only with `{ approved: true }` (see `Tool#needsApproval`). */
+  needsApproval(...args: ToolCallArgs<TInput>): Promise<boolean>;
+};
+
 export type ToolBindOptions<TLayers, TEmits extends EventDef = never> = {
   readonly layers: TLayers;
   readonly emit?: ToolEmitFn<EmitPayload<TEmits>>;
@@ -458,6 +474,11 @@ export type ToolsIn<TArgs extends ToolArgs> = ItemsIn<TArgs, AnyToolDefinition>;
 export const toolsIn = <TArgs extends ToolArgs>(args: TArgs): ReadonlyArray<ToolsIn<TArgs>> =>
   args.flat() as unknown as ReadonlyArray<ToolsIn<TArgs>>;
 
+/** What `tools.get` takes besides the definition: nothing, or why it does not take that one. */
+type ToolOfAgent<T, TTools> = [T] extends [TTools]
+  ? unknown
+  : 'The agent does not have this tool: add it with .tools()';
+
 export class AgentToolCollection<
   TTools extends AnyToolDefinition = never,
   TAgentDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
@@ -570,23 +591,67 @@ export class AgentToolCollection<
     );
   }
 
+  /** All tools, ready for the calls of a model. For one that you know, see `get`. */
   toTools(): ReadonlyArray<BoundTool> {
-    return this.#definitions.map((tool) => {
-      const bindable = tool as unknown as BindableTool;
-      return bindable.bind({
-        layers: this.#layers as unknown as AnyLayers,
-        emit: this.#emit as AnyToolEmitFn,
-        ask: this.#ask as AskHandler<unknown>,
-        run: this.#runControls.run as RunHandler<unknown> | undefined,
-        start: this.#runControls.start as StartHandler<unknown> | undefined,
-        signal: this.#runControls.signal,
-        complete: this.#runControls.complete,
-        tracing: this.#runControls.tracing,
-        reportUsage: this.#runControls.reportUsage,
-        principal: this.#runControls.principal,
-        agentId: this.#runControls.agentId,
-        onInvalidEmit: this.#runControls.onInvalidEmit,
-      });
+    return this.#definitions.map((tool) => this.#bind(tool));
+  }
+
+  /**
+   * One tool, to call it from the agent's own logic, with the input and the output typed by its
+   * definition. It works as when a model calls it: with the agent's layers, signal, principal and
+   * trace, and it asks for an approval if it needs one.
+   *
+   * ```ts
+   * const hits = await tools.get(searchDocs).execute({ query: 'refunds' });
+   * ```
+   *
+   * Pass the definition that `.tools()` or `with()` got: for any other, also one of the same name,
+   * this throws a `ToolDefinitionError`.
+   */
+  get<T extends AnyToolDefinition>(
+    definition: T & ToolOfAgent<T, TTools>,
+  ): CallableTool<S.Schema.Type<T['schema']['input']>, S.Schema.Type<T['schema']['output']>> {
+    const tool = this.#definitions.find((known) => (known as AnyToolDefinition) === definition);
+    if (!tool) throw this.#noSuchTool(definition.schema.name);
+    const bound = this.#bind(tool);
+    const codec = jsonCodecOf(definition.schema.input);
+    // A bound tool reads JSON, as a model sends it. What has no JSON form (a secret), or is not of
+    // the type after all, it gets as it is.
+    const toJson = (input: unknown = {}) => Result.getOrElse(codec.encode(input), () => input);
+    return {
+      execute: (input?: unknown, options?: ToolExecuteOptions) =>
+        bound.execute(toJson(input), options),
+      needsApproval: (input?: unknown, options?: ToolExecuteOptions) =>
+        bound.needsApproval(toJson(input), options),
+    } as CallableTool<S.Schema.Type<T['schema']['input']>, S.Schema.Type<T['schema']['output']>>;
+  }
+
+  #noSuchTool(name: string): ToolDefinitionError {
+    const names = this.#definitions.map(({ schema }) => schema.name);
+    return new ToolDefinitionError(
+      name,
+      names.includes(name)
+        ? `The agent has another tool named "${name}": pass the definition that .tools() got`
+        : `The agent has no tool "${name}": give it to the agent with .tools(). ` +
+            `It has${names.length > 0 ? `: ${names.join(', ')}` : ' none'}`,
+    );
+  }
+
+  #bind(tool: TTools): BoundTool {
+    const bindable = tool as unknown as BindableTool;
+    return bindable.bind({
+      layers: this.#layers as unknown as AnyLayers,
+      emit: this.#emit as AnyToolEmitFn,
+      ask: this.#ask as AskHandler<unknown>,
+      run: this.#runControls.run as RunHandler<unknown> | undefined,
+      start: this.#runControls.start as StartHandler<unknown> | undefined,
+      signal: this.#runControls.signal,
+      complete: this.#runControls.complete,
+      tracing: this.#runControls.tracing,
+      reportUsage: this.#runControls.reportUsage,
+      principal: this.#runControls.principal,
+      agentId: this.#runControls.agentId,
+      onInvalidEmit: this.#runControls.onInvalidEmit,
     });
   }
 }

@@ -38,8 +38,7 @@ const assistant = Agent.of('assistant')
   .concurrency(20)
   .logic(async ({ params, tools, folds, emit }) => {
     const turns = await folds.conversation();
-    const [lookup] = tools.toTools();
-    const found = await lookup?.execute({ query: turns.at(-1) });
+    const found = await tools.get(search).execute({ query: turns.at(-1) ?? '' });
     emit(Answer.make({ text: `${params.tone}: ${found}` }));
   });
 

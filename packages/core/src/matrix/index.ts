@@ -386,6 +386,7 @@ export {
   AgentToolCollection,
   type AnyToolDefinition,
   type BoundTool,
+  type CallableTool,
   TOOL_NAME_PATTERN,
   Tool,
   type ToolApprovalContext,
