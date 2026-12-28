@@ -3,14 +3,14 @@ import { assertPrincipal, type Principal } from '../principal.js';
 import type { AgentNetwork } from './agent-network.js';
 import type { EventMeta } from './agent-network-event.js';
 import { type ChannelName, channelAcceptsEvent } from './channel.js';
-import type { Envelope } from './envelope.js';
+import type { Envelope, RunMeta } from './envelope.js';
 import { createEventPayloads } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
 import { acceptPublish, acceptWire, internalsOf } from './plane-internals.js';
 import { cancelWherever } from './run-handle.js';
 import { isReservedEventName, ReservedEventNameError } from './run-lifecycle.js';
 import type { RunNamed } from './run-places.js';
-import { hasBegunHere, type RunningRun } from './run-registry.js';
+import { type Conversation, hasBegunHere, type RunningRun } from './run-registry.js';
 import type { RunElsewhere } from './runs-elsewhere.js';
 
 /**
@@ -56,6 +56,16 @@ export const reachRun = (
   plane
     ? internalsOf(plane).reach(run, options)
     : network.getRunPlaces().reach(run, { isStopped: () => false }, options);
+
+/** @internal A run that is not in this process, whether it goes on or not. `plane`: see `reachRun`. */
+export const runElsewhere = (
+  network: AgentNetwork,
+  plane: EventPlane | undefined,
+  run: RunMeta & Conversation,
+): RunElsewhere =>
+  plane
+    ? internalsOf(plane).elsewhere(run)
+    : network.getRunPlaces().elsewhere(run, { isStopped: () => false });
 
 /**
  * @internal Cancels the run `runId` of `principal` (reason `requested`), wherever it goes on.

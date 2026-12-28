@@ -2,12 +2,15 @@ import { Effect, type Fiber } from 'effect';
 import type { PositionWithChildren } from './children-elsewhere.js';
 import { type LogPosition, type LogReader, readOfRun, readOnFrom } from './conversation-reads.js';
 import type { ConversationTail, ConversationTails } from './conversation-tail.js';
+import type { RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
+import type { Following } from './follow-run.js';
 import { type FollowedEvent, type FollowedLog, followLog, nothingHeld } from './followed-log.js';
 import { runStreams } from './plane-internals.js';
 import type { ReadersElsewhere } from './readers-elsewhere.js';
 import { type ChildStartedPayload, isRunEndEnvelope, RunLifecycleEvent } from './run-lifecycle.js';
 import { type Conversation, hasBegunHere, type RunRegistry } from './run-registry.js';
+import type { RunElsewhere } from './runs-elsewhere.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
 
 /** What following a conversation needs to know. */
@@ -18,6 +21,8 @@ export type FollowInput<T> = {
   readonly tails: ConversationTails | undefined;
   /** What tells the others that somebody reads their runs. */
   readonly readers: ReadersElsewhere | undefined;
+  /** A run that is not in this process. */
+  readonly elsewhere: (run: RunMeta & Conversation) => RunElsewhere;
   readonly conversation: Conversation;
   /** Where to begin. */
   readonly position: Promise<PositionWithChildren>;
@@ -108,8 +113,8 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
   const branches = new Map<string, Branch>();
   /** The detached runs that were read to their end before anything was told of that. */
   const given = new Set<string>();
-  /** Those runs of other processes that count its reader, each with what ends that. */
-  const readThere = new Map<string, () => void>();
+  /** Those runs of other processes that its reader knows of, and that count it. */
+  const readThere = new Map<string, { readonly leave: () => void; readonly end: Following }>();
   let state: 'new' | 'going' | 'over' = 'new';
   /** The app has stopped: nothing more will be told. */
   let isLast = false;
@@ -329,14 +334,26 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
 
   /* ─── Its reader ─── */
 
-  /** Has the process of the run know that somebody reads it. */
+  /** Has the process of the run know that somebody reads it, and looks whether there still is one. */
   const readIt = (runId: string): void => {
     const running = registry.find(runId, principalId);
     if (!readers || readThere.has(runId) || (running && hasBegunHere(running))) return;
-    readThere.set(runId, readers.open({ ...conversation, runId }));
+    const run = { ...conversation, runId };
+    // What it says, and its end, are in the conversation. But who asks for a run whose process is gone
+    // has it ended, and else nobody may.
+    const end = input.elsewhere(run).follow({
+      children: false,
+      seen: new Set(),
+      onEnd: () => {},
+      isQuiet: true,
+    });
+    end.resume();
+    readThere.set(runId, { leave: readers.open(run), end });
   };
   const readNoMore = (runId: string): void => {
-    readThere.get(runId)?.();
+    const run = readThere.get(runId);
+    run?.leave();
+    run?.end.stop();
     readThere.delete(runId);
   };
 
@@ -390,9 +407,13 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
   const lookFurther = (): void => {
     if (!tails) return;
     const isWaiting = state === 'going' && calls.length > 0;
-    for (const branch of [main, ...branches.values()]) {
-      if (isWaiting) branch?.tail?.resume();
-      else branch?.tail?.pause();
+    const looking = [
+      ...[main, ...branches.values()].map((branch) => branch?.tail),
+      ...[...readThere.values()].map(({ end }) => end),
+    ];
+    for (const it of looking) {
+      if (isWaiting) it?.resume();
+      else it?.pause();
     }
   };
 

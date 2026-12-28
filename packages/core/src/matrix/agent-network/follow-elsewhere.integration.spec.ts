@@ -11,7 +11,7 @@ import { sharedStore } from './processes.spec-helper.js';
 import { PositionNotFoundError } from './run-errors.js';
 import { RunLifecycleEvent } from './run-lifecycle.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
-import { connectionTo } from './stores/connection.spec-helper.js';
+import { breakableConnection, connectionTo } from './stores/connection.spec-helper.js';
 import type { RunRecord } from './stores/run-ledger.js';
 import {
   contextId,
@@ -289,6 +289,50 @@ describe('a run that is lost to another process', () => {
   });
 });
 
+describe('a run whose process is gone', () => {
+  it.each([
+    ['began while somebody followed its conversation', false],
+    ['went on before that', true],
+  ])('ends for who follows its conversation, when it %s', async (_, isBefore) => {
+    const shared = shareStore();
+    const its = breakableConnection(shared.store);
+    const one = await startTalk(its);
+    const other = await startTalk(shared, { start: alone });
+    const start = () => one.app.start(say('hi'), { contextId });
+    const early = isBefore && (await start());
+    const following = read(other.app.events({ contextId }));
+    await pass(2 * SECOND);
+    if (!early) await start();
+    await pass(3 * SECOND);
+
+    its.cut();
+    // Its lease, and until somebody asks.
+    await pass(45 * SECOND);
+    expect(following.seen.at(-1)).toMatchObject({
+      name: failed,
+      payload: { error: { kind: 'abandoned' } },
+    });
+    its.mend();
+    await soon(following.stop());
+  });
+
+  it('is not looked for by who does not read on', async () => {
+    const shared = shareStore();
+    const one = await startTalk(shared);
+    const { store, calls } = count(shared.store);
+    const other = await startTalk({ store }, { start: alone });
+    await one.app.start(say('hi'), { contextId });
+    const events = other.app.events({ contextId }, { after: { contextId } });
+    const reader = events[Symbol.asyncIterator]();
+    expect((await soon(reader.next())).value).toMatchObject({ name: 'say' });
+    await pass(5 * SECOND);
+    calls();
+    await pass(MINUTE);
+    expect(calls()).toEqual({});
+    await reader.return?.();
+  });
+});
+
 describe('what following a run of another process costs', () => {
   it('is one read a second and a question now and then, for one page or fifty', async () => {
     const shared = shareStore();
@@ -320,6 +364,26 @@ describe('what following a run of another process costs', () => {
       new Set([`said:hi,${completed}`]),
     );
     // Nobody is left who follows it.
+    calls();
+    await pass(MINUTE);
+    expect(calls()).toEqual({});
+  });
+
+  it('is the same for who follows its conversation, for one or fifty', async () => {
+    const shared = shareStore();
+    const one = await startTalk(shared);
+    const { store, calls } = count(shared.store);
+    const other = await startTalk({ store }, { start: alone });
+    await one.app.start(say('hi'), { contextId });
+    const all = Array.from({ length: 50 }, () => read(other.app.events({ contextId })));
+    await pass(3 * SECOND);
+    calls();
+    await pass(MINUTE);
+    const { readContext, get, ...rest } = calls();
+    expect(readContext).toBeLessThanOrEqual(62);
+    expect(get).toBeLessThanOrEqual(6);
+    expect(rest).toEqual({});
+    await soon(Promise.all(all.map((following) => following.stop())));
     calls();
     await pass(MINUTE);
     expect(calls()).toEqual({});

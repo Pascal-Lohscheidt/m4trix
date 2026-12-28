@@ -11,7 +11,7 @@ import { followConversation } from './follow-conversation.js';
 import type { FollowedEvent } from './followed-log.js';
 import { assertContextId } from './given-ids.js';
 import { internalsOf } from './plane-internals.js';
-import type { ActingPrincipal } from './run-control.js';
+import { type ActingPrincipal, runElsewhere } from './run-control.js';
 import type { RunEventsOptions } from './run-options.js';
 import { principalMeta } from './run-starter.js';
 import type { RunningNetwork } from './running-network.js';
@@ -81,6 +81,7 @@ export function eventsOfConversations(
           store,
           tails,
           readers,
+          elsewhere: (run) => runElsewhere(network, plane, run),
           conversation,
           position,
           fromNow: isNow,

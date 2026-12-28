@@ -7,6 +7,7 @@ import { type EventPlane, wireEnvelope } from '../agent-network/event-plane.js';
 import { beginningId, sseEventId } from '../agent-network/event-position.js';
 import { followConversation } from '../agent-network/follow-conversation.js';
 import type { FollowedEvent } from '../agent-network/followed-log.js';
+import { runElsewhere } from '../agent-network/run-control.js';
 import { PositionNotFoundError } from '../agent-network/run-errors.js';
 import { isRunEndEnvelope, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import { principalMeta } from '../agent-network/run-starter.js';
@@ -89,6 +90,7 @@ export function conversationStreams(input: {
       store,
       tails,
       readers,
+      elsewhere: (run) => runElsewhere(network, plane, run),
       conversation,
       position,
       fromNow: isNow,

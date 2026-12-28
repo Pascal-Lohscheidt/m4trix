@@ -26,6 +26,8 @@ export type RunFollower = {
   readonly onEnd: (outcome: RunOutcome) => void;
   /** Told when the run goes on in this process now: there is more to hear of it there, and sooner. */
   readonly onHere?: (running: RunningRun) => void;
+  /** Somebody else logs that the store does not answer. */
+  readonly isQuiet?: boolean;
 };
 
 /** Looks for what is new, but only between `resume()` and `pause()`. */
@@ -73,7 +75,7 @@ type ChildEvent = StoredEvent & { readonly payload: ChildStartedPayload };
  */
 export function followRun(options: FollowRunOptions, follower: RunFollower): Following {
   const { tails, registry, run, readRun, findEnd, askEveryMs, logger, isStopped } = options;
-  const { children, since, seen, onEvent, onEnd, onHere } = follower;
+  const { children, since, seen, onEvent, onEnd, onHere, isQuiet = false } = follower;
   const { runId, principalId } = run;
   /** By the id of the conversation. */
   const logs = new Map<string, Log>();
@@ -266,7 +268,7 @@ export function followRun(options: FollowRunOptions, follower: RunFollower): Fol
         hasFailed = false;
       })
       .catch((error) => {
-        if (!hasFailed && !isOver) {
+        if (!hasFailed && !isOver && !isQuiet) {
           logger.error(`[m4trix] could not ask the store about run ${runId}, trying again:`, error);
         }
         hasFailed = true;
