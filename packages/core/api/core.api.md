@@ -409,12 +409,14 @@ export class AskFailedError extends Error {
     constructor(
     eventName: string,
     agent: string,
-    cause: unknown);
+    cause: unknown,
+    trigger?: string);
     readonly agent: string;
     readonly cause: unknown;
     readonly eventName: string;
     // (undocumented)
     readonly _tag: "AskFailedError";
+    readonly trigger: string;
 }
 
 // @public
@@ -664,7 +666,7 @@ export type ChildEndedEnvelope = {
 export type ChildEndedPayload = ChildStartedPayload & {
     status: 'completed' | 'failed' | 'cancelled';
     error?: SerializedRunError;
-    result?: Envelope;
+    result?: ChildRunResult;
 } & RunEndUsage;
 
 // @public
@@ -692,7 +694,7 @@ export const ChildRunEnded: AgentNetworkEventDef<"m4trix:child.ended", S.Struct<
     }>>;
     readonly error: S.optional<S.Union<readonly [S.Struct<{
         readonly kind: S.Literal<"limit-exceeded">;
-        readonly limit: S.Literals<readonly ["depth", "events", "tokens", "cost"]>;
+        readonly limit: S.Literals<readonly ["depth", "events", "runs", "tokens", "cost"]>;
         readonly max: S.Number;
         readonly name: S.String;
         readonly message: S.String;
@@ -709,9 +711,9 @@ export const ChildRunEnded: AgentNetworkEventDef<"m4trix:child.ended", S.Struct<
     readonly result: S.optional<S.Struct<{
         readonly name: S.String;
         readonly meta: S.Struct<{
-            readonly runId: S.String;
-            readonly contextId: S.String;
-            readonly eventId: S.optional<S.String>;
+            readonly runId: S.optional<S.String>;
+            readonly contextId: S.optional<S.String>;
+            readonly eventId: S.String;
             readonly correlationId: S.optional<S.String>;
             readonly causationId: S.optional<S.String>;
             readonly ts: S.optional<S.Number>;
@@ -720,12 +722,21 @@ export const ChildRunEnded: AgentNetworkEventDef<"m4trix:child.ended", S.Struct<
             readonly agent: S.optional<S.String>;
             readonly parentRunId: S.optional<S.String>;
         }>;
-        readonly payload: S.Unknown;
+        readonly payload: S.optional<S.Unknown>;
     }>>;
 }>>;
 
 // @public
 export type ChildRunOptions = Omit<StartRunOptions, 'principal'>;
+
+// @public
+export type ChildRunResult = {
+    name: string;
+    meta: Partial<EventMeta> & {
+        eventId: string;
+    };
+    payload?: unknown;
+};
 
 // @public
 export type ChildRunUntilOptions<TUntil extends AwaitedEvents = AwaitedEvents> = Omit<ChildRunOptions, 'until'> & {
@@ -977,6 +988,9 @@ export const DEFAULT_RUN_MAX_DURATION = "10 minutes";
 
 // @public
 export const DEFAULT_RUN_MAX_EVENTS = 1000;
+
+// @public
+export const DEFAULT_RUN_MAX_RUNS = 1000;
 
 // @public (undocumented)
 export function defineProxyKind<const K extends string>(kind: K, defaults?: {
@@ -2385,12 +2399,13 @@ export class RunLimitExceededError extends Error {
 }
 
 // @public
-export type RunLimitName = 'depth' | 'events' | 'tokens' | 'cost';
+export type RunLimitName = 'depth' | 'events' | 'runs' | 'tokens' | 'cost';
 
 // @public
 export type RunLimitOptions = {
     maxDepth?: number;
     maxEvents?: number;
+    maxRuns?: number;
     maxTokens?: number;
     maxCostUsd?: number;
 };
