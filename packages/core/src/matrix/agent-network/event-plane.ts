@@ -16,6 +16,7 @@ import { createFoldCache } from '../context/fold-cache.js';
 import { type FoldCheckpointPayload, isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import type { FoldCacheEntry } from '../context/fold-reader.js';
 import { assertDuration } from '../duration.js';
+import { inSpan } from '../spans.js';
 import {
   guardNetworkTracer,
   type NetworkTracer,
@@ -1120,15 +1121,13 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       { name, meta, payload }: Envelope,
       channel?: ChannelName,
     ): Effect.Effect<boolean, E> =>
-      Effect.withSpan(publishing, 'event.publish', {
-        attributes: {
-          'event.name': name,
-          'event.payload': payloadForSpan(payload),
-          ...(channel !== undefined && { channel }),
-          runId: meta.runId,
-          contextId: meta.contextId,
-        },
-      });
+      inSpan(publishing, 'event.publish', () => ({
+        'event.name': name,
+        'event.payload': payloadForSpan(payload),
+        ...(channel !== undefined && { channel }),
+        runId: meta.runId,
+        contextId: meta.contextId,
+      }));
     const namesOf = (targets: readonly ConfiguredChannel[]): ChannelName[] =>
       targets.map(({ name }) => name);
 

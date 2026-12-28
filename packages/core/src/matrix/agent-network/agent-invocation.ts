@@ -2,6 +2,7 @@ import { Cause, Clock, Deferred, Effect, Exit } from 'effect';
 import { type CallScope, createCallScope } from '../call-scope.js';
 import { createFoldReader } from '../context/fold-reader.js';
 import type { Principal } from '../principal.js';
+import { inSpan } from '../spans.js';
 import type { NetworkTraceStatus } from '../tracing/network-tracer.js';
 import type { ReportDetails, UsageReport } from '../usage.js';
 import { EmitValidationError } from '../validation.js';
@@ -355,22 +356,15 @@ export function handleEntry(
     // The run may have been cancelled while its start was traced: that has no last words then.
     const invoke = Effect.suspend(() => (run.lastWords ? Effect.never : begin));
 
-    const traced = Effect.withSpan('agent.listen', {
-      attributes: {
-        agentId,
-        'event.name': envelope.name,
-        'event.payload': payloadForSpan(envelope.payload),
-        channel,
-      },
-    })(
-      Effect.withSpan('agent.invoke', {
-        attributes: {
-          agentId,
-          'event.name': envelope.name,
-          'event.payload': payloadForSpan(envelope.payload),
-        },
-      })(invoke),
-    );
+    const attributes = () => ({
+      agentId,
+      'event.name': envelope.name,
+      'event.payload': payloadForSpan(envelope.payload),
+    });
+    const traced = inSpan(inSpan(invoke, 'agent.invoke', attributes), 'agent.listen', () => ({
+      ...attributes(),
+      channel,
+    }));
     const result: InvocationResult = yield* (
       turn ? Effect.andThen(turn.before, traced) : traced
     ).pipe(
