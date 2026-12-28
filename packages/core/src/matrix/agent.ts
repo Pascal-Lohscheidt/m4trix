@@ -120,6 +120,7 @@ export type AgentDefinition<
   readonly dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
   readonly tools: ReadonlyArray<TTools>;
   readonly concurrency: number;
+  readonly parallel: number;
   readonly folds: ReadonlyArray<AnyContextFold>;
 };
 
@@ -205,6 +206,11 @@ export class Agent<
   /** Max concurrent invocations of this agent across runs; `Infinity` when uncapped. */
   getConcurrency(): number {
     return this.#definition.concurrency;
+  }
+
+  /** How many events of one run this agent handles at once; `Infinity` for all of them. */
+  getParallel(): number {
+    return this.#definition.parallel;
   }
 
   /** Names of the transient events this agent listens to or emits (its tools' emits included). */

@@ -73,6 +73,7 @@ type BuilderState<
   readonly dependencyLayers: ReadonlyArray<TDeps>;
   readonly tools: ReadonlyArray<TTools>;
   readonly concurrency: number;
+  readonly parallel: number;
   readonly folds: ReadonlyArray<AnyContextFold>;
 };
 
@@ -105,6 +106,7 @@ export class AgentBuilder<
       dependencyLayers: [],
       tools: [],
       concurrency: Number.POSITIVE_INFINITY,
+      parallel: 1,
       folds: [],
     });
   }
@@ -164,7 +166,10 @@ export class AgentBuilder<
     return this.#with<TSchema['Type']>({ paramsSchema: params });
   }
 
-  /** Declares the events the agent handles, one at a time per run. Accumulates over calls. */
+  /**
+   * Declares the events the agent handles: those of a run one at a time, in order, unless
+   * `.parallel(n)` says otherwise. Accumulates over calls.
+   */
   listensTo<E extends EventDef>(
     events: Array<E>,
   ): AgentBuilder<TParams, TListensTo | E, TEmits, TDeps, TTools, TFolds> {
@@ -224,18 +229,25 @@ export class AgentBuilder<
    * within a provider's rate limit: every started app and every exposed request of the network
    * share the cap. It holds per network object in one process, so several processes (or networks)
    * multiply it. Invocations over the cap wait their turn; the wait counts toward the run's
-   * `maxDuration`, not its `idleTimeout`. An invocation keeps its place until it returns: a capped
-   * agent that starts another run of its network and waits for its result can wait for itself, once
-   * all places are held that way. Within one run an agent always handles its events one at a time,
-   * in order. Default: unbounded. `limit` must be a positive integer or `Infinity`.
+   * `maxDuration`, not its `idleTimeout`. An invocation keeps its place until it returns. How many
+   * events of one run are handled at once is another matter: see `.parallel(n)`. Default:
+   * unbounded. `limit` must be a positive integer or `Infinity`.
    */
   concurrency(limit: number): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds> {
-    if (!(limit === Number.POSITIVE_INFINITY || (Number.isInteger(limit) && limit > 0))) {
-      throw new Error(
-        `AgentBuilder.concurrency: limit must be a positive integer or Infinity, got ${limit}`,
-      );
-    }
+    assertLimit(limit, 'concurrency');
     return this.#with({ concurrency: limit });
+  }
+
+  /**
+   * Lets the agent handle up to `limit` events of one run at once, for work that is handed out in
+   * pieces: `await Promise.all(sections.map((s) => ask(Draft.make(s), Text)))` has as many drafts
+   * written at a time. The events are still begun in order, and what one invocation emits stays in
+   * order; which one is done first is open. `.concurrency(n)`, the cap across all runs, holds as
+   * well. Default: 1, one after the other. `limit` must be a positive integer or `Infinity`.
+   */
+  parallel(limit: number): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds> {
+    assertLimit(limit, 'parallel');
+    return this.#with({ parallel: limit });
   }
 
   /**
@@ -295,4 +307,11 @@ export class AgentBuilder<
       params: this.#decodeParams(params),
     });
   }
+}
+
+function assertLimit(limit: number, method: 'concurrency' | 'parallel'): void {
+  if (limit === Number.POSITIVE_INFINITY || (Number.isInteger(limit) && limit > 0)) return;
+  throw new Error(
+    `AgentBuilder.${method}: limit must be a positive integer or Infinity, got ${limit}`,
+  );
 }

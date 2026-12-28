@@ -14,14 +14,26 @@ export type MailboxEntry = {
 };
 
 /**
- * The events one agent has yet to handle in one run, in order. A single worker fiber drains
- * it while it is non-empty, so the agent handles one event of the run at a time.
+ * The events one agent has yet to handle in one run, in order. Worker fibers drain it while it is
+ * non-empty: one, so the agent handles one event of the run at a time, or up to its `parallel`.
  */
 export type Mailbox = {
   readonly entries: MailboxEntry[];
   /** Publishers waiting for room; woken whenever an entry leaves. */
   readonly waiting: Set<Deferred.Deferred<void>>;
-  working: boolean;
+  workers: number;
+  /** Done once the invocation of the entry taken last has begun; only kept with several workers. */
+  lastBegun: Deferred.Deferred<void> | undefined;
+};
+
+/**
+ * Makes the invocations of several workers begin in the order of their events, whatever comes
+ * before each (a tracer that takes its time).
+ */
+export type Turn = {
+  /** Done once the invocation of the event before this one has begun, or never will. */
+  readonly before: Effect.Effect<void>;
+  readonly begun: () => void;
 };
 
 type MailboxesOptions = {
@@ -32,6 +44,8 @@ type MailboxesOptions = {
     agent: AttachedAgent,
     run: RunRecord,
     entry: MailboxEntry,
+    /** With several workers only: one worker is always in order. */
+    turn: Turn | undefined,
   ) => Effect.Effect<void>;
   readonly logger: Required<NetworkLogger>;
   readonly metric: NetworkMetricHandler | undefined;
@@ -41,8 +55,8 @@ type MailboxesOptions = {
  * Puts `entry` into the agent's mailbox for the run. When the mailbox is full, a transient
  * event replaces the oldest buffered transient event (or is dropped when there is none); a
  * durable one waits for room when `waitForRoom` is set, and is queued beyond the bound
- * otherwise. Only the wait for room is interruptible, so a mailbox marked as worked on always
- * gets its worker.
+ * otherwise. Only the wait for room is interruptible, so a worker counted for a mailbox always
+ * gets to work.
  *
  * Events the run's own agents emit never wait: their emits are already buffered in the run's
  * outbox, and an outbox waiting on one agent's mailbox would hold back every other delivery of
@@ -60,30 +74,35 @@ export type OfferToMailbox = (
 export function createMailboxes(options: MailboxesOptions): OfferToMailbox {
   const { capacity, handle, logger, metric } = options;
 
-  /** Runs the agent on the mailbox's events one by one; stops (and lets go) once it is empty. */
+  /**
+   * One worker: runs the agent on the mailbox's events one by one, and stops once it is empty. The
+   * last one to stop lets go of the mailbox.
+   */
   const drainMailbox = (
     agent: AttachedAgent,
     run: RunRecord,
     mailbox: Mailbox,
   ): Effect.Effect<void> => {
-    const next = Effect.sync(() => {
+    /** Takes an entry to handle, with its turn: so turns are in the order of the events. */
+    const next = Effect.sync((): Effect.Effect<void> | undefined => {
       const entry = mailbox.entries.shift();
-      if (entry) {
-        wakeWaiting(mailbox);
-      } else {
-        mailbox.working = false;
-        if (run.mailboxes.get(agent.agentId) === mailbox) run.mailboxes.delete(agent.agentId);
+      if (!entry) {
+        mailbox.workers--;
+        if (mailbox.workers === 0 && run.mailboxes.get(agent.agentId) === mailbox) {
+          run.mailboxes.delete(agent.agentId);
+        }
+        return undefined;
       }
-      return entry;
+      wakeWaiting(mailbox);
+      if (agent.parallel === 1) return handle(agent, run, entry, undefined);
+      const turn = takeTurn(mailbox);
+      return handle(agent, run, entry, turn).pipe(Effect.ensuring(Effect.sync(turn.begun)));
     });
     const loop = (): Effect.Effect<void> =>
-      Effect.flatMap(next, (entry) =>
-        entry === undefined
+      Effect.flatMap(next, (handling) =>
+        handling === undefined
           ? Effect.void
-          : handle(agent, run, entry).pipe(
-              Effect.ensuring(finishWork(run)),
-              Effect.andThen(Effect.suspend(loop)),
-            ),
+          : handling.pipe(Effect.ensuring(finishWork(run)), Effect.andThen(Effect.suspend(loop))),
       );
     return loop();
   };
@@ -103,7 +122,7 @@ export function createMailboxes(options: MailboxesOptions): OfferToMailbox {
         if (run.outcome) return Effect.void;
         let mailbox = run.mailboxes.get(agent.agentId);
         if (!mailbox) {
-          mailbox = { entries: [], waiting: new Set(), working: false };
+          mailbox = { entries: [], waiting: new Set(), workers: 0, lastBegun: undefined };
           run.mailboxes.set(agent.agentId, mailbox);
         }
 
@@ -135,8 +154,8 @@ export function createMailboxes(options: MailboxesOptions): OfferToMailbox {
           attributes: { agentId: agent.agentId },
         });
         beginWork(run);
-        if (mailbox.working) return Effect.void;
-        mailbox.working = true;
+        if (mailbox.workers >= agent.parallel) return Effect.void;
+        mailbox.workers++;
         return ensureOutbox(run, agent).pipe(
           Effect.andThen(forkForAgent(agent, drainMailbox(agent, run, mailbox))),
         );
@@ -154,6 +173,17 @@ export function closeMailboxes(run: RunRecord): void {
     wakeWaiting(mailbox);
   }
   run.mailboxes.clear();
+}
+
+function takeTurn(mailbox: Mailbox): Turn {
+  const [previous, begun] = [mailbox.lastBegun, Deferred.makeUnsafe<void>()];
+  mailbox.lastBegun = begun;
+  return {
+    before: previous ? Deferred.await(previous) : Effect.void,
+    begun: () => {
+      Deferred.doneUnsafe(begun, Exit.void);
+    },
+  };
 }
 
 function wakeWaiting(mailbox: Mailbox): void {

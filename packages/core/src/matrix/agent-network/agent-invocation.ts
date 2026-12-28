@@ -11,7 +11,7 @@ import type { Envelope } from './envelope.js';
 import { payloadForSpan } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
 import { storeKeyOf } from './history.js';
-import type { MailboxEntry } from './mailboxes.js';
+import type { MailboxEntry, Turn } from './mailboxes.js';
 import type { PlaneInternals } from './plane-internals.js';
 import {
   type AskOptions,
@@ -45,6 +45,7 @@ export function handleEntry(
   attached: AttachedAgent,
   run: RunRecord,
   entry: MailboxEntry,
+  turn?: Turn,
 ): Effect.Effect<void> {
   const { agent, agentId, publishesTo, tracer: networkTracer, layers } = attached;
   const { envelope, channel } = entry;
@@ -186,96 +187,102 @@ export function handleEntry(
           )
         : Effect.void;
 
-    const invoke = Effect.tryPromise({
-      try: (signal) =>
-        agent.invoke({
-          triggerEvent: envelope,
-          emit: (userEvent: { name: string; payload: unknown }) => {
-            if (runEnded()) return;
-            const targets = targetsFor(userEvent.name);
-            const published: Envelope = {
-              name: userEvent.name,
-              meta: emitMeta,
-              payload: userEvent.payload,
-            };
-            // Captured now: changing the payload after the emit changes nothing stored.
-            internals.payloads.prepareEmit(published, attached);
-            enqueueEmit(userEvent.name, (settle) => publishForRun(targets, published, settle));
-          },
-          ask: async (
-            userEvent: { name: string; payload: unknown },
-            awaited: AwaitedEvents,
-            { where, timeout }: AskOptions = {},
-          ): Promise<unknown> => {
-            const names = awaitedNames(awaited, 'ask');
-            const targets = targetsFor(userEvent.name);
-            internals.expectEvents(awaited);
-            const correlationId = crypto.randomUUID();
-            const request: Envelope = {
-              name: userEvent.name,
-              // An `eventId` up front: the transport tells the request from its replies by it.
-              meta: { ...emitMeta, correlationId, eventId: crypto.randomUUID() },
-              payload: userEvent.payload,
-            };
-            internals.payloads.prepareEmit(request, attached);
-            /**
-             * True for the answer. With `where` it need not carry the correlation, but it is always
-             * an event of this very run: a transport may carry those of others.
-             */
-            const isReply = (candidate: Envelope): boolean =>
-              names.has(candidate.name) &&
-              candidate.meta.runId === meta.runId &&
-              candidate.meta.principalId === meta.principalId &&
-              (where
-                ? where(candidate as Parameters<typeof where>[0])
-                : candidate.meta.correlationId === correlationId);
-            // The waiter lives until the invocation stops waiting.
-            const waiting = Effect.runSync(Scope.make());
-            const published = Deferred.makeUnsafe<Effect.Effect<Envelope>>();
-            // Registered and published in order with the invocation's other emits; the timeout
-            // starts then.
-            enqueueEmit(userEvent.name, (settle) =>
-              Scope.provide(internals.transport.expectReply(request, isReply), waiting).pipe(
-                Effect.tap(() => publishForRun(targets, request, settle)),
-                Effect.flatMap((reply) => Deferred.succeed(published, reply)),
-              ),
-            );
-            const reply = await Effect.runPromise(
-              Effect.raceFirst(
-                Deferred.await(published).pipe(
-                  Effect.flatMap((reply) => awaitReplyWithin(reply, request.name, timeout)),
-                ),
-                abortedByRunEnd,
-              ).pipe(Effect.ensuring(Scope.close(waiting, Exit.void))),
-            );
-            return awaitedResult(awaited, reply);
-          },
-          layers,
-          history,
-          foldReader,
-          principal,
-          tracing: scope,
-          signal,
-          reportUsage: (usage: UsageReport, source?: UsageSource) =>
-            internals.reportUsage(run, meta, usage, {
-              agentId,
-              source,
-              tracer: networkTracer,
-              scope,
-            }),
-          complete: () =>
-            enqueue(
-              plane
-                .endRun(meta, { status: 'completed', payload: { reason: 'agent', agentId } })
-                .pipe(Effect.asVoid),
+    const invokeAgent = (signal: AbortSignal): Promise<void> =>
+      agent.invoke({
+        triggerEvent: envelope,
+        emit: (userEvent: { name: string; payload: unknown }) => {
+          if (runEnded()) return;
+          const targets = targetsFor(userEvent.name);
+          const published: Envelope = {
+            name: userEvent.name,
+            meta: emitMeta,
+            payload: userEvent.payload,
+          };
+          // Captured now: changing the payload after the emit changes nothing stored.
+          internals.payloads.prepareEmit(published, attached);
+          enqueueEmit(userEvent.name, (settle) => publishForRun(targets, published, settle));
+        },
+        ask: async (
+          userEvent: { name: string; payload: unknown },
+          awaited: AwaitedEvents,
+          { where, timeout }: AskOptions = {},
+        ): Promise<unknown> => {
+          const names = awaitedNames(awaited, 'ask');
+          const targets = targetsFor(userEvent.name);
+          internals.expectEvents(awaited);
+          const correlationId = crypto.randomUUID();
+          const request: Envelope = {
+            name: userEvent.name,
+            // An `eventId` up front: the transport tells the request from its replies by it.
+            meta: { ...emitMeta, correlationId, eventId: crypto.randomUUID() },
+            payload: userEvent.payload,
+          };
+          internals.payloads.prepareEmit(request, attached);
+          /**
+           * True for the answer. With `where` it need not carry the correlation, but it is always
+           * an event of this very run: a transport may carry those of others.
+           */
+          const isReply = (candidate: Envelope): boolean =>
+            names.has(candidate.name) &&
+            candidate.meta.runId === meta.runId &&
+            candidate.meta.principalId === meta.principalId &&
+            (where
+              ? where(candidate as Parameters<typeof where>[0])
+              : candidate.meta.correlationId === correlationId);
+          // The waiter lives until the invocation stops waiting.
+          const waiting = Effect.runSync(Scope.make());
+          const published = Deferred.makeUnsafe<Effect.Effect<Envelope>>();
+          // Registered and published in order with the invocation's other emits; the timeout
+          // starts then.
+          enqueueEmit(userEvent.name, (settle) =>
+            Scope.provide(internals.transport.expectReply(request, isReply), waiting).pipe(
+              Effect.tap(() => publishForRun(targets, request, settle)),
+              Effect.flatMap((reply) => Deferred.succeed(published, reply)),
             ),
-          fail: (error: unknown) =>
-            enqueue(plane.endRun(meta, agentFailureOutcome(agentId, error)).pipe(Effect.asVoid)),
-        }),
+          );
+          const reply = await Effect.runPromise(
+            Effect.raceFirst(
+              Deferred.await(published).pipe(
+                Effect.flatMap((reply) => awaitReplyWithin(reply, request.name, timeout)),
+              ),
+              abortedByRunEnd,
+            ).pipe(Effect.ensuring(Scope.close(waiting, Exit.void))),
+          );
+          return awaitedResult(awaited, reply);
+        },
+        layers,
+        history,
+        foldReader,
+        principal,
+        tracing: scope,
+        signal,
+        reportUsage: (usage: UsageReport, source?: UsageSource) =>
+          internals.reportUsage(run, meta, usage, {
+            agentId,
+            source,
+            tracer: networkTracer,
+            scope,
+          }),
+        complete: () =>
+          enqueue(
+            plane
+              .endRun(meta, { status: 'completed', payload: { reason: 'agent', agentId } })
+              .pipe(Effect.asVoid),
+          ),
+        fail: (error: unknown) =>
+          enqueue(plane.endRun(meta, agentFailureOutcome(agentId, error)).pipe(Effect.asVoid)),
+      });
+    const invoke = Effect.tryPromise({
+      try: (signal) => {
+        const invocation = invokeAgent(signal);
+        // Its logic has run up to its first wait.
+        turn?.begun();
+        return invocation;
+      },
       catch: (error: unknown) => error,
     });
 
-    const result: InvocationResult = yield* Effect.withSpan('agent.listen', {
+    const traced = Effect.withSpan('agent.listen', {
       attributes: {
         agentId,
         'event.name': envelope.name,
@@ -290,6 +297,9 @@ export function handleEntry(
           'event.payload': payloadForSpan(envelope.payload),
         },
       })(invoke),
+    );
+    const result: InvocationResult = yield* (
+      turn ? Effect.andThen(turn.before, traced) : traced
     ).pipe(
       Effect.match({
         onSuccess: (): InvocationResult => ({ _tag: 'returned' }),

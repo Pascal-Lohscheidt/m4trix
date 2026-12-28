@@ -336,7 +336,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
 
     const offer = createMailboxes({
       capacity,
-      handle: (agent, run, entry) => handleEntry(plane, internals, agent, run, entry),
+      handle: (agent, run, entry, turn) =>
+        handleEntry(plane, internals, agent, run, entry, turn),
       logger,
       metric,
     });
@@ -1065,9 +1066,10 @@ export type RunOptions = {
  * all agents are attached, so an event published afterwards reaches every agent.
  *
  * Each agent gets one mailbox per run, merged across the channels it subscribes to, and handles
- * a run's events one at a time, in order; different runs proceed in parallel, up to the agent's
- * `concurrency` cap, which every plane of the network shares. Everything an agent invocation emits
- * is published in order by its run's outbox fiber, inside this scope.
+ * a run's events in order, one at a time or as many at once as it may (`parallel`); different runs
+ * proceed in parallel, up to the agent's `concurrency` cap, which every plane of the network
+ * shares. Everything an agent invocation emits is published in order by its run's outbox fiber,
+ * inside this scope.
  */
 export const startAgents = (
   network: AgentNetwork,
@@ -1091,6 +1093,7 @@ export const startAgents = (
         subscribedTo: new Set(reg.subscribedTo.map((channel) => channel.name)),
         publishesTo: reg.publishesTo,
         permits: permitsOf(reg),
+        parallel: reg.agent.getParallel?.() ?? 1,
         tracer,
         layers: options?.layers,
         scope,

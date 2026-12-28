@@ -66,6 +66,8 @@ export interface AnyAgent {
   getDependencyLayers?(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
   /** Max concurrent invocations across runs. Absent or `Infinity` = uncapped. */
   getConcurrency?(): number;
+  /** How many events of one run the agent handles at once. Absent = one after the other. */
+  getParallel?(): number;
   /** Names of transient events this agent listens to or emits. */
   getTransientEvents?(): readonly string[];
   /**

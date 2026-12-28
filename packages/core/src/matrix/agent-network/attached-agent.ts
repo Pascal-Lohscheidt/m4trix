@@ -14,6 +14,8 @@ export type AttachedAgent = {
   readonly publishesTo: readonly ConfiguredChannel[];
   /** Caps the agent's invocations across the network's planes (`permitsOf`); absent when uncapped. */
   readonly permits: Semaphore.Semaphore | undefined;
+  /** How many events of one run the agent handles at once (`AgentBuilder.parallel`). */
+  readonly parallel: number;
   readonly tracer: NetworkTracer;
   readonly layers: Record<string, unknown> | undefined;
   /** Scope of `startAgents`: the agent's per-run fibers live in it. */
