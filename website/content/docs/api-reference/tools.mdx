@@ -1,0 +1,103 @@
+---
+title: "Tool"
+description: "Tool.of and its methods, what a tool gets, tools in an agent, calling a tool, its errors, and the formats of the model SDKs."
+sidebarTitle: "Tool"
+---
+
+A tool is a function that a model can call. It has a name and a description for the model, and a schema for what goes in and what comes out.
+
+<Snippet file="guides/reference/tools.ts" region="tool" title="refund-order.ts" />
+
+Give it to an agent with [`.tools()`](agent.md#toolstools), or to a [loop agent](../guides/loop-agent.md#tools). Tools that you do not write yourself come from [tool sources](../guides/tool-sources.md): MCP servers, a JSON Schema, skills.
+
+## Methods
+
+Each returns a new `Tool`. `.input`, `.output` and `.define` are needed.
+
+| Method | |
+|--------|---|
+| `Tool.of({ name, description })` | The name has 1 to 64 letters, digits, `_` or `-` (`TOOL_NAME_PATTERN`): that is what all providers accept |
+| `.input(schema)` | An `S.Struct`. The model gets it as JSON Schema. `annotate({ description })` on a field tells the model more |
+| `.output(schema)` | What the function returns. Checked as well |
+| `.define(fn)` | The function. Returns the finished tool, so call it last |
+| `.dependsOn(...layers)` | [Layers](agent.md#dependency-layers) it needs. An agent with this tool needs them too |
+| `.emits(events, options?)` | Events it may emit, as for an [agent](agent.md#emitsevents). The agent does not have to repeat them |
+| `.timeout(duration)` | Ends each attempt after this time and aborts its `signal`. Off by default |
+| `.retry({ times, backoff? })` | Runs it again when it **throws**. Off by default |
+| `.needsApproval(rule?)` | Runs only when somebody [said yes](#needs-approval) |
+
+`times` counts the extra attempts. `backoff: { base, factor, max }` waits `base` before the first, and `factor` times longer before each next one (default `2`), up to `max`. Without `backoff` it does not wait. Wrong input, wrong output and a timeout are not retried.
+
+A definition that cannot work throws a `ToolDefinitionError` when your program starts: a bad name, an input that is not an object or has no JSON Schema, an invalid timeout or retry.
+
+[`Tool.fromJsonSchema`](../guides/tool-sources.md#a-tool-from-a-json-schema) makes a tool of a JSON Schema in one step.
+
+## What the function gets
+
+| Field | |
+|-------|---|
+| `input` | What the model sent, checked and decoded |
+| `layers` | Its dependency layers, by name |
+| `emit(event)`, `ask(request, reply, options?)` | As in an [agent](agent.md#emit) |
+| `signal` | Aborted when the run ends, or the attempt times out |
+| `principal` | Who the run acts for. **Check rights with it,** and not with anything the model sent |
+| `toolCallId` | The id that the provider gave the call, or a random one |
+| `reportUsage(usage)` | When the tool calls a model itself |
+| `complete()` | Ends the run as completed |
+
+## In an agent
+
+`tools` in the logic of an agent has all its tools, bound to the run.
+
+| Method | |
+|--------|---|
+| `toTools()` | An array of [bound tools](#call-a-tool), to call them yourself |
+| `toJsonSchemas()` | `{ name, description, parameters }` for each: what [`complete()`](../guides/models.md#tool-calls) takes |
+| `toAiSdk({ jsonSchema })` | For the AI SDK. Pass `jsonSchema` from `ai`. The SDK then calls the tools |
+| `toOpenAI()` | For OpenAI Chat Completions |
+| `toAnthropic()` | For the Messages API of Anthropic |
+| `toToolSchemas()` | Names, descriptions and Effect schemas |
+| `await with(more, { messages? })` | These and more tools or [sources](../guides/tool-sources.md#add-a-source-to-an-agent), as a new collection |
+
+[How to add tools to an agent](../getting-started/how-to.md#how-to-add-tools-to-an-agent) shows them with each SDK. For tools you have in a list of your own there are the functions `toAiSdkTools`, `toOpenAITools` and `toAnthropicTools`.
+
+`with` rejects with a `ToolDefinitionError` when two tools have the same name, or when one needs a layer or emits an event that the agent does not declare. When a source fails, it rejects with the error of the source.
+
+## Call a tool
+
+`tool.bind({ layers })` makes a finished tool ready to call, for a test or a script. In an agent, `tools.toTools()` has done that.
+
+<Snippet file="guides/reference/tools.ts" region="bind" title="script.ts" />
+
+| Method of a bound tool | |
+|--------|---|
+| `execute(input, options?)` | Resolves with the output, rejects with one of the [errors](#errors) |
+| `executeForModel(input, options?)` | Resolves with `{ ok: true, output }` or `{ ok: false, error }`, to send back to the model |
+| `needsApproval(input, options?)` | Whether this call needs a yes |
+| `toJsonSchema()` | Name, description and parameters |
+
+Options of a call: `toolCallId`, a `signal` for this call alone, and `approved: true`.
+
+`bind` also takes `emit`, `ask`, `signal`, `principal`, `tracing`, `reportUsage` and `complete`. Without them, emits go nowhere and `ask` rejects.
+
+## Needs approval
+
+`.needsApproval()` asks each time. With a function it depends on the call: `.needsApproval((input, { principal }) => input.amount > 100)`. It may be async. **Anything but `false` means yes,** also an error, so a mistake in it lets nothing through.
+
+A [loop agent](../guides/loop-agent.md#ask-before-a-tool-runs) asks the user by itself. In an agent of your own, ask `needsApproval(input)` first and run the call with `{ approved: true }` once it is allowed. Without that, both ways to call it reject with a `ToolApprovalError`, and the tool does not run.
+
+## Errors
+
+| `execute` rejects with | When | Fields | `error.kind` for the model |
+|-------|------|--------|---|
+| `ToolInputError` | The input does not fit | `issues` | `invalid_input` |
+| `ToolExecutionError` | The function threw, in the last attempt | `cause`, `attempts` | `execution_error` |
+| `ToolTimeoutError` | An attempt took too long | `timeoutMs` | `timeout` |
+| `ToolOutputError` | The function returned something else than its output schema says | `issues` | `invalid_output` |
+| `ToolApprovalError` | It needs a yes | | rejects |
+| `EmitValidationError` | It emitted an event it may not | `eventName`, `reason`, `issues` | rejects |
+| The reason of the `signal` | The run ended, or the call was aborted | | rejects |
+
+All of the `Tool…Error`s have `toolName`. `executeForModel` hands the first four to the model, as `{ kind, message, issues? }`. **The model gets the message of what your function threw,** but no stack trace. The others reject there too, because the model can do nothing about them. `toToolModelError(error)` does the same translation in code of your own.
+
+An `EmitValidationError` also fails the agent, as if it had [emitted](agent.md#emit) the event itself.

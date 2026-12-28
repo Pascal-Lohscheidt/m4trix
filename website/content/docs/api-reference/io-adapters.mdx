@@ -1,352 +1,245 @@
 ---
-title: "IO + Adapters (NextEndpoint, Express, etc.)"
+title: "Expose a Network over HTTP"
+description: "expose, registerSSEStream, FetchEndpoint and ExpressEndpoint: options, request checks, the event stream, resuming, how runs end, stopping them, and proxies of your own."
+sidebarTitle: "Expose over HTTP"
 ---
 
-The IO layer turns an `AgentNetwork` into an HTTP API. Built-in adapters: **NextEndpoint** (Next.js) and **ExpressEndpoint** (Express).
+`expose` lets clients start runs with a request and read their events as [server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events). An endpoint makes a route of it for your server.
 
-## Exposing a Network
+<Snippet file="guides/reference/io.ts" region="expose" title="api.ts" />
 
-```ts
-const api = network.expose(
-  registerSSEStream({
-    channel: 'client',
-    triggerEvents: [UserRequestEvent],
-  }),
-);
-```
+<Snippet file="guides/reference/io.ts" region="fetch" title="route.ts" />
 
-## registerSSEStream() Options
+For a first one, take a guide: [Next.js](../guides/nextjs.md) or [Express](../guides/express.md). How a browser reads the stream is in [Streaming](../guides/streaming.md).
 
-| Option | Description |
-|--------|-------------|
-| `auth` | Per-request auth callback: `async (req) => ({ allowed: true, principal? })` or `({ allowed: false, status?, message? })`. The `principal` (`{ id, ...claims }`) namespaces the run's history and reaches agents and tools as `ctx.principal`; without one the request is anonymous. See [Auth + Multi-Tenant](../guides/auth-multitenant.md) |
-| `channel` | Channel to stream from |
-| `events` | Filter to specific event names (string[]) |
-| `triggerEvents` | Event definitions that can trigger a run. Request payloads are validated against them before anything runs (see [Request validation](#request-validation)) |
-| `onRequest` | Callback before streaming; must call `emitStartEvent()` if provided. Receives `{ req, payload, principal, emitStartEvent, setRunId, setContextId }`; `emitStartEvent` stamps the request's principal on the start event, and validates the event when the network knows it (see [Request validation](#request-validation)) |
-| `plane` | Optional: reuse existing EventPlane |
-| `idleTimeout` | Fail the run when it sits idle this long: no agent invocation of the run in flight or queued and no event published for it. Time spent inside an invocation (an LLM call, a tool waiting for approval) never counts. Default `'60 seconds'`; `Infinity` disables |
-| `maxDuration` | Fail the run when it is still going after this long, stuck agents included. Default `'10 minutes'`; `Infinity` disables |
-| `reconnectWindow` | How long a run keeps going after its stream dropped, for a reconnect to [resume](#resuming-a-stream-last-event-id) it. Default `'30 seconds'` (`DEFAULT_RECONNECT_WINDOW`); afterwards the run is cancelled. `0` cancels it as soon as its stream closes. To stop a run at once, whatever the window, [cancel it](#cancelling-a-run) |
-| `maxDepth`, `maxEvents`, `maxTokens`, `maxCostUsd` | Run limits for each exposed run; they override the network's [setup options](agent-network.md#setup-options), also on a shared `plane` (for this stream's runs only) |
+| | |
+|---|---|
+| `app.expose(…)` | On a [started network](running-network.md). All requests share it, so `app.reply`, `app.cancel` and `app.stop` reach their runs. The usual way |
+| `network.expose(…)` | Without `start()`. Every request gets agents of its own, which end with its run. Give the [layers](agent.md#dependency-layers) as `layers` |
 
-## NextEndpoint
+## `registerSSEStream` options
 
-```ts
-import { NextEndpoint } from '@m4trix/core/matrix';
+All are optional.
 
-const handler = NextEndpoint.from(api).handler();
-export const GET = handler;
-export const POST = handler;
-```
+| Option | Default | |
+|--------|---------|---|
+| `channel` | the only one with `.proxy(proxy.sse())` | The channel whose events the client gets |
+| `triggerEvents` | | Events a request may start a run with, see [Request validation](#request-validation) |
+| `auth` | everybody | Who may come in, see [Auth](#auth) |
+| `onRequest` | | Makes the first event yourself, see [below](#onrequest) |
+| `events` | all | Names of events to send, when it should not be all of the channel. How the run ended is always sent |
+| `reconnectWindow` | `'30 seconds'` | How long a run goes on without a reader, see [Resuming](#resuming-a-stream-last-event-id). `0` ends it with its stream |
+| `idleTimeout`, `maxDuration`, `maxDepth`, `maxEvents`, `maxTokens`, `maxCostUsd` | those of the app or the network | [Limits](../guides/error-handling-observability.md#run-limits-usage-and-budgets) for the runs of this endpoint |
+| `layers` | | Only for `network.expose` |
+| `networkTracer`, `tracingLayer` | those of the network | [Traces](../guides/observability.md#traces), for `network.expose`. With an app, set them on the network |
 
-Maps `ExposedAPI` to Next.js App Router handlers. Handles `Request`, auth, payload extraction (POST body or GET `?payload=`), [resumes](#resuming-a-stream-last-event-id), SSE response.
+`expose` throws when the channel does not exist or has no such proxy, when several have one and `channel` is missing, when `mainChannel` does not [take](channel-api.md#events) a trigger event, and for a limit that is not a valid number.
 
-| Option | Description |
-|--------|-------------|
-| `requestToContextId`, `requestToRunId` | Map the request to the run's ids. Default: a fresh id per request |
-| `heartbeat` | Interval of the `: ping` comment that keeps idle streams open through proxies and load balancers. Default `'15 seconds'`; `Infinity` disables |
-| `logger` | Where stream failures are logged. Defaults to the network's [`logger`](../guides/error-handling-observability.md#logger) |
+With neither `triggerEvents` nor `onRequest`, a request to `app.expose` starts nothing. It reads what is published to the channel, for runs you start in another way.
 
-`NextEndpoint.from(api).cancelHandler()` answers stop requests: see [Cancelling a run](#cancelling-a-run).
+## Auth
 
-Responses carry `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `Connection: keep-alive` and `X-Accel-Buffering: no` (stops nginx from buffering the stream). A failure after the response started (the stream could not be read any more) is logged and ends the stream cleanly with a client-safe `m4trix:run.failed` (`kind: 'stream-error'`), unless the client is already gone.
+`auth` is called first, for every request: one that starts a run, resumes one or stops one.
 
-## ExpressEndpoint
+| It returns | |
+|--------|---|
+| `{ allowed: true, principal }` | The run and its conversation belong to `principal`, an object with an `id` and whatever agents should know |
+| `{ allowed: true }` | Come in without a name. All of these share one namespace: whoever knows a `contextId` reads the conversation |
+| `{ allowed: false, status?, message? }` | Refused, with 401 and `Unauthorized` if you say nothing else |
 
-```ts
-import { ExpressEndpoint } from '@m4trix/core/matrix';
+It gets `request` from `FetchEndpoint`, `req` and `res` from `ExpressEndpoint`, and the `contextId` and `runId` of the request. It does not get the payload. See [Auth and tenants](../guides/auth-multitenant.md).
 
-const handler = ExpressEndpoint.from(api).handler();
-app.get('/api/stream', handler);
-app.post('/api/stream', handler);
-```
+## `FetchEndpoint`
 
-Requires `express.json()` (or body-parser) for POST; GET takes the payload as `?payload=`. Handles client disconnect and `res.flush()` when available, and takes the same `heartbeat` and `logger` options and sends the same headers as `NextEndpoint`. `ExpressEndpoint.from(api).cancelHandler()` answers [stop requests](#cancelling-a-run).
+`FetchEndpoint.from(api, options?)` is for every server that turns a `Request` into a `Response`: Next.js, Hono, Bun, Deno and others.
 
-- **Back-pressure**: when `res.write()` returns `false` (the socket's buffer is full), the next write waits for `'drain'`, so a slow client holds back its own stream instead of filling the server's memory.
-- **Errors never reject the handler** (an async handler's rejection goes unhandled in Express 4): before the stream started they go to `next(error)` (a 500 without `next`); after it started they are logged and the stream ends with `m4trix:run.failed` (`kind: 'stream-error'`).
+| Method | |
+|--------|---|
+| `handler()` | The route for `POST` and `GET`: starts a run, or resumes one |
+| `cancelHandler({ requestToRunId? })` | The route that [stops](#cancelhandler) one |
+
+| Option | Default | |
+|--------|---------|---|
+| `requestToContextId` | a new id | Which conversation a request belongs to |
+| `requestToRunId` | a new id | The id of the run, when the client chooses it. Every request needs its own: with the id of a run that is over, no run starts |
+| `heartbeat` | `'15 seconds'` | How often a `: ping` is sent, so that proxies keep a silent stream open. `Infinity` turns it off |
+| `logger` | that of the network | Where a stream that breaks is logged |
+
+The response has the headers `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `Connection: keep-alive` and `X-Accel-Buffering: no`, which tells nginx not to hold it back.
+
+## `ExpressEndpoint`
+
+`ExpressEndpoint.from(api, options?)` has the same methods and options, for `(req, res, next)`.
+
+- **Use `express.json()` before it.** It takes the payload from `req.body`.
+- **Unexpected errors go to `next`,** so your [error handler](../guides/express.md) sees them. The handler itself never rejects.
+- **A slow client** holds back its own stream, not the memory of the server.
 
 ## Request validation
 
-Payloads usually come from a browser or another service, so `expose()` checks them before it creates a run, invokes an agent or starts a trace. `auth` runs first, so unauthenticated callers never learn about your schemas.
+A request is checked before anything runs.
 
-- **GET requests** carry the payload as `?payload=<URL-encoded JSON>`, since `EventSource` can only GET: `new EventSource('/api/chat?payload=' + encodeURIComponent(JSON.stringify({ message: 'Hi' })))`. It is checked exactly like a POST body (including the `{ name, payload }` shape below); a GET without it has the payload `{}`.
-- **Malformed JSON** (a POST with a JSON content type, a `?payload=`, or an Express `req.body` left as a JSON string or buffer by a raw/text body parser) is refused instead of becoming `{}`. An empty body still counts as `{}`.
-- **Without `onRequest`**, the payload is decoded with the trigger event's schema and the start event carries the decoded value (schema transformations applied, unknown properties dropped). The body is wire data, in the [wire format](#wire-format): it is decoded first, whatever it looks like, so for a string codec (`S.StringFromBase64`, `S.parseJson(S.String)`, `S.StringFromUriComponent`) `"aGk="` is base64 for `"hi"`, never the value `"aGk="` itself. Only a payload that does not decode but already is a value of the schema's type is taken as it is (e.g. a number sent for `S.NumberFromString`).
-  - One trigger event: the request body is its payload.
-  - Several trigger events: the body names the event, `{ "name": "<trigger event name>", "payload": { ... } }`. Trying each schema in turn was rejected on purpose: object schemas ignore unknown properties, so a permissive schema early in the list would silently claim payloads meant for another event. A missing or unknown `name` is refused with an issue at `name`; payload issues are located under `payload`.
-  - No trigger events: the payload is published unchecked as a `request` event, as before.
-- **With `onRequest`**, the body is only parsed; the event passed to `emitStartEvent` is checked against its definition when the network knows the name (a trigger event, or an event an agent listens to or emits, or a channel declares). An invalid one makes `emitStartEvent` throw; let it propagate out of `onRequest`. So does a reserved `m4trix:` name (issue at `name`): those belong to the runtime's own events, and a forwarded client-chosen name could otherwise forge one, e.g. a fold checkpoint.
-- **A start event the store cannot keep** is refused the same way, with or without `onRequest`: one whose payload JSON cannot hold, as `plane.publish` would refuse it with `NonJsonPayloadError` (e.g. a `Map` passed to `emitStartEvent`, or a value the schema the network encodes the event with cannot store). The issue is at the value's path, e.g. `{ "path": "files[0]", "message": "a Map is not JSON-compatible: events are stored as JSON, encoded with their schema" }`; no run is claimed or traced.
-- `expose()` throws at setup when the main channel declares `.events()` that exclude a trigger event.
+| | |
+|---|---|
+| `POST` | The payload is the JSON body, if the content type is JSON. **Without `content-type: application/json` it is `{}`**, and the answer is a 400 about missing fields |
+| `GET` | It is in the address: `?payload=<JSON, URL-encoded>` |
+| One trigger event | The payload is that of the event: `{ "text": "Hi" }` |
+| Several | It names the event: `{ "name": "question", "payload": { "text": "Hi" } }` |
 
-A refused request rejects `createStream` with `ExposeValidationError` (`status: 400`, `issues: { path, message }[]`). `NextEndpoint` and `ExpressEndpoint` answer it with a 400 and a JSON body:
+The payload is the [JSON form](#wire-format) of the event. Fields the schema does not know are dropped.
 
-```json
-{ "error": "invalid_request", "issues": [{ "path": "message", "message": "Expected string, actual 42" }] }
-```
+| Status | Body | When |
+|--------|------|------|
+| 400 | `{ "error": "invalid_request", "issues": [{ "path": "text", "message": "Missing key" }] }` | The payload does not match, or is not JSON |
+| 401, or what `auth` says | the `message`, as text | `auth` refused |
+| 403 | text | The run belongs to somebody else |
+| 404 | `{ "error": "run_not_found" }` | Nothing to [resume](#resuming-a-stream-last-event-id) or to [stop](#cancelhandler) |
+| 503 | `{ "error": "network_stopped" }` | After [`app.stop()`](running-network.md#stop) |
 
-Malformed JSON gives `issues: [{ "path": "", "message": "Request body is not valid JSON" }]` (`"The payload query parameter is not valid JSON"` for `?payload=`). The body never contains a raw `ParseError`. Custom proxies catch the same error and use `error.toJSON()` as the body:
+Any other error goes to your server: the handler of `FetchEndpoint` rejects.
 
-```ts
-try {
-  await api.createStream(req, consume);
-} catch (error) {
-  if (error instanceof ExposeValidationError) return reply(error.status, error.toJSON());
-  throw error;
-}
-```
+### onRequest
 
-Proxy `publish` / `publishInbound` take an event made with `Event.make` / `makeBound` (or `makeEffect` / `makeBoundEffect`) as the value it is: `make` decoded it with the event's schema already, so it is published as it is, like `plane.publish` does (`api.publish(Upload.make({ file: 'dGVzdA==' }))` reaches agents as `file: 'test'`, never decoded a second time). Every other payload is wire data, the form `subscribeOutbound` sends: each is decoded with the schema the network knows for its event name, the same way as a request body (decoded first, so string codecs are never taken for the decoded value; a payload that does not decode but already is a value of the type is taken as it is). The made event itself counts, not its contents: a copy (`{ ...Upload.make(…) }`) or an object literal is wire data, which only matters for string-to-string codecs (`S.StringFromBase64`, `S.parseJson(S.String)`, `S.StringFromUriComponent`). Agents get what an emit would have given them, and the store the event's encoded form. They do not refuse payloads for their type: one that is neither (or of an event without a known schema) is published as given and stored as given, and [folds](../concepts/context.md#stored-events-are-decoded) skip it, reported. They enforce the target channel's `.events()`. A reserved `m4trix:` name is refused: the promise rejects with `ReservedEventNameError` (`_tag`, `eventName`) and nothing is published. So is a payload JSON cannot hold (e.g. a `Map` an in-process bridge relays as it is): the promise rejects with `NonJsonPayloadError` (`_tag`, `eventName`, `path`, `found`), before the run is claimed, and nothing is published.
+For a request that does not look like your event, make the event yourself:
 
-## Response Format
+<Snippet file="guides/reference/io.ts" region="on-request" title="summaries.ts" />
 
-Events are streamed as SSE. Every durable event has an `id:` (its resume position); a stream that started a run first sends the position of its start event, without data:
+- **Call `emitStartEvent`.** Without it no run starts, and the client waits.
+- **Give it a plain `{ name, payload }`.** It checks the payload, and the client gets the 400 above. `Summarize.make(…)` and `Summarize.fromJson(…)` check it too, but throw an `InvalidEventError`, and this one is no 400.
+- **`payload` is unchecked** JSON from the client.
+- **It also gets** `req` as `auth` does, and the `principal` that `auth` returned. The run belongs to them, whatever you emit.
+
+## Wire format
+
+Each event is a frame with its name, and the whole event as JSON:
 
 ```text
 id: ctx-1/run-1/4f0c…
 
 id: ctx-1/run-1/9a2e…
-event: agent-response
-data: {"name":"agent-response","meta":{"runId":"run-1","contextId":"ctx-1","eventId":"9a2e…"},"payload":{"text":"Hello!"}}
+event: answer
+data: {"name":"answer","meta":{"runId":"run-1","contextId":"ctx-1",…},"payload":{"text":"Hi!"}}
 
 event: token
-data: {"name":"token","meta":{…},"payload":{"delta":"Hel"}}
+data: {"name":"token","meta":{…},"payload":{"text":"Hi"}}
 
 : ping
 ```
 
-- Transient events (`{ transient: true }`) have no `id:`: they are never stored, so a resume cannot replay them.
-- `: ping` is the [heartbeat](#nextendpoint) comment; clients ignore it.
-- Event names are kept on one line (line breaks become spaces), so a name cannot inject SSE fields. A payload `JSON.stringify` cannot serialize does not end the stream: BigInts are sent as strings and repeated (e.g. cyclic) objects as `"[Circular]"`, or, when even that fails, the payload is replaced by `{ "error": "unserializable-payload" }`; each case is logged as a warning.
+- **The payload is encoded with its schema,** as it is stored: a `Date` of an `S.Date` is an ISO string. `Answer.decode(event)` gives you the value again.
+- **`id`** is where the client is in the run. The first frame has nothing else. [Transient](agent-network-event.md#transient-events) events have none, as nobody can go back to them.
+- **`S.Redacted`** in a transient event arrives as `"<redacted>"`. Stored events cannot have one.
+- **What JSON cannot hold** does not break the stream: a `BigInt` becomes a string, a cycle `"[Circular]"`, and it is logged. It only happens with transient events, as others are [refused](agent-network-event.md#in-the-store-and-on-the-wire) before.
 
-### Wire format
+## Resuming a stream (`Last-Event-ID`)
 
-Payloads leave the network **encoded with their event's schema** (`S.encode`), the form the [store](agent-network.md#event-history-and-stores) keeps: a `Date` under `S.Date` is an ISO string, `S.NumberFromString` a string, `S.BigInt` a string, an `Option` `{ "_tag": "Some", "value": … }` (without the `"_id": "Option"` that `JSON.stringify` of an `Option` value writes), a class its fields, and a field renamed with `S.fromKey` appears under its encoded key. A durable event cannot hold `S.Redacted` (setup fails with [`durable-event-redacted`](agent-network.md#wiring-check)); a transient one sends each `Redacted` value as `"<redacted>"`, never the secret. A live stream and a [resumed](#resuming-a-stream-last-event-id) one send the same data: a durable event is sent as its stored copy, so the replay from the store repeats exactly what the live stream sent. A transient event is encoded with the schema the network knows for its name as it is sent, its `Redacted` values as `"<redacted>"`. A payload its schema cannot encode is sent as it is, unless the schema holds a `Redacted` value: then the whole payload is sent as `"<redacted>"` (which part held the secret is unknown). For plain schemas (strings, numbers, booleans, structs, arrays) the encoded form is the payload itself.
+A request that says which event it got last continues that run instead of starting one. `EventSource` does it by itself, with the header `Last-Event-ID`. `?lastEventId=` works too.
 
-Decode on the client with the same schema to get typed values back:
+It gets the stored events it missed, and then the rest live. Transient events are not repeated.
 
-```ts
-source.addEventListener('order-priced', (message) => {
-  const { payload } = JSON.parse(message.data);
-  const priced = S.decodeUnknownSync(OrderPriced.payload)(payload); // { at: Date, cents: number }
-});
-```
-
-The same holds for `ExposedStream` (what `createStream` hands a consumer, e.g. in a custom adapter) and for custom proxies' `subscribeOutbound`: everything leaving the network is in the wire form. Inside the network, agents (`triggerEvent`, `emitAndAwait` replies), `plane.subscribe` and fold handlers get decoded payloads.
-
-## Resuming a stream (Last-Event-ID)
-
-When an `EventSource` loses its connection it reconnects to the same URL and sends the last `id:` it received as the `Last-Event-ID` header. Polyfills that cannot set headers can pass it as `?lastEventId=` instead. Such a request **resumes** its run instead of starting one: no payload is read, `onRequest` is not called, nothing is published and no trace starts.
-
-1. The id names the run and the position: `<contextId>/<runId>/<eventId>` (each part URI-encoded). It identifies the run by itself, so resuming works whatever `requestToRunId` returns, also for random ids.
-2. The run's durable events after that position are read from the network's [store](agent-network.md#event-history-and-stores) (in the [wire format](#wire-format), as the live stream sent them), in the namespace of the request's own principal (`auth` runs first, as always). Only the events this stream would have carried are replayed: the stream's channel (stores keep the channels an event was published to), the `events` filter, and the run's lifecycle events (`m4trix:run.*`, `m4trix:agent.error`, stored like any event). Transient events and fold checkpoints (`m4trix:fold.checkpoint:*`, published to no channel) are not replayed.
-3. If the run is still going on this server, the stream continues live after the replay (events published meanwhile are not repeated). If it ended, the stream ends with its run-end event, also when the resume position is that very event.
-
-| Situation | Response |
+| The run | Answer |
 |-----------|----------|
-| Run ended (in the store) | Replay, ending with `m4trix:run.completed` / `failed` / `cancelled` |
-| Run still going on this server | Replay, then live until its run-end event |
-| Run unknown or expired, position not one of its events, malformed id, or the run of **another principal** (never told apart, so ids leak nothing) | `ExposeRunNotFoundError` → **404** `{ "error": "run_not_found" }`, which makes `EventSource` stop reconnecting |
-| Run has stored events but neither runs here nor has a run-end event (another instance runs it, or its server stopped) | Replay, then `m4trix:run.failed` with `kind: 'run-unavailable'`, sent to this stream only (never stored, no `id:`) |
+| goes on here | What was missed, then live |
+| is over | What was missed, with how it ended |
+| goes on in another process, or its server is gone | What is stored, then `m4trix:run.failed` with the kind `run-unavailable` |
+| is unknown, has expired, or belongs to somebody else | 404, and `EventSource` stops trying |
 
-A run whose stream drops keeps going for `reconnectWindow` (default 30 seconds) so its client can reconnect and continue live. Tune it, or set `0` to cancel the run as soon as its stream closes (a resume then replays the run up to its `m4trix:run.cancelled`):
+A run without a reader goes on for the `reconnectWindow`. The window starts again each time its last reader leaves. When it is over, the run is cancelled, with the reason `client-abort` or `stream-closed`. For more than one server see [Scaling out](../guides/deployment.md#scaling-out).
 
-```ts
-registerSSEStream({ triggerEvents: [chatRequest], reconnectWindow: '2 minutes' });
-registerSSEStream({ triggerEvents: [chatRequest], reconnectWindow: 0 }); // cancel at once
-```
+## Run lifecycle
 
-Within the window a resumed stream continues the run live (and the window restarts whenever the last stream of the run drops). Once nobody reads the run for the whole window, it is cancelled with the original reason (`client-abort` or `stream-closed`): its agents' `signal` aborts, and the tracer and `onMetric` report the run as cancelled. The request handler returns once the run ended or was cancelled, so a client that left for good holds the run (and its agents) for at most the window. Resuming needs the run's state on the server that answers the reconnect: see [Deployment](../guides/deployment.md#scaling-out) for several instances.
-
-On the client, `EventSource` does all of this by itself; close it on the run-end event, or it reconnects once more and gets the run-end event again:
-
-```ts
-const source = new EventSource(`/api/chat?payload=${encodeURIComponent(JSON.stringify({ message }))}`);
-source.addEventListener('agent-response', (e) => render(JSON.parse(e.data)));
-for (const end of ['m4trix:run.completed', 'm4trix:run.failed', 'm4trix:run.cancelled']) {
-  source.addEventListener(end, () => source.close());
-}
-```
-
-Fetch-based clients do the same by remembering the last `id:` and sending it as `Last-Event-ID` when they reconnect. Custom proxies get the ids from the stream: `stream.idOf(envelope)` (undefined for transient events) and `stream.startId`; `formatSSE(envelope, { id })` writes them.
-
-## Run Lifecycle
-
-Each request that publishes a start event owns a **run**. The run ends exactly once, and the stream closes right after it delivers the run-end event. A run ends when:
-
-- a terminal event declared with [`endsOn`](agent-network.md#endsonevent-when) is published,
-- an agent calls `complete()` or `fail(error)` in its logic (a tool can call `complete()`),
-- an agent throws, or emits an event it may not, and the network uses `onAgentError: 'fail'` (the default),
-- the run hits `idleTimeout` or `maxDuration`, or exceeds a run limit (`maxDepth`, `maxEvents`, `maxTokens`, `maxCostUsd`),
-- the client disconnects or the consumer stops reading, and nobody resumes the run within its `reconnectWindow`,
-- it is [cancelled](#cancelling-a-run) on request.
-
-The runtime publishes the outcome as an ordinary envelope on every channel. Custom proxies, stores and tracers see it like any other event:
+A run ends once, and its stream ends with it. The last event says how:
 
 | Event | Payload | When |
 |-------|---------|------|
-| `m4trix:run.completed` | `{ reason: 'terminal-event', event }` or `{ reason: 'agent', agentId }` | Terminal event or `complete()` |
-| `m4trix:run.failed` | `{ error: { name, message, kind }, agentId? }` | `kind`: `'agent-error'`, `'idle-timeout'`, `'max-duration'`, `'store-error'` (an event could not be written to the [store](agent-network.md#write-failures-and-ordering)), `'invalid-emit'` (an agent or tool emitted an undeclared event, an invalid payload, or to channels that refuse it; `error` also has the `event` name) or `'limit-exceeded'` (then `error` also has `limit: 'depth' \| 'events' \| 'tokens' \| 'cost'` and `max`). Two kinds only ever reach one stream and are never stored: `'run-unavailable'` ([resume](#resuming-a-stream-last-event-id) of a run this server neither runs nor has a run-end event of) and `'stream-error'` (the server failed to keep writing the stream) |
-| `m4trix:run.cancelled` | `{ reason: 'client-abort' \| 'stream-closed' \| 'requested' }` | `client-abort`, `stream-closed`: client gone; recorded for tracers and the store only. `requested`: someone [stopped the run](#cancelling-a-run); its streams end with it |
-| `m4trix:agent.error` | `{ agentId, trigger, error: { name, message } }` | Agent threw under `onAgentError: 'continue'`; the run goes on |
+| `m4trix:run.completed` | `{ reason: 'terminal-event', event }` | An event of [`endsOn`](agent-network.md#endson) was published |
+| | `{ reason: 'agent', agentId }` | An agent called `complete()` |
+| `m4trix:run.failed` | `{ error: { name, message, kind }, agentId? }` | See the kinds below |
+| `m4trix:run.cancelled` | `{ reason }` | `requested`: somebody stopped it. `client-abort`, `stream-closed`: nobody reads it any more. `shutdown`: the app stopped |
 
-The three run-end payloads also carry `usage` (totals and `byModel`) once an agent or tool called `reportUsage()` in the run. Timeouts and exceeded limits are failures with their own `kind`, not a separate event. Errors are sanitized: clients get `name` and `message`, never stack traces. The tracer's `onRunEnd(meta, error, { status })` gets the original error and `status: 'error'`; a cancelled run reports `status: 'cancelled'` (with a `RunCancelledError` as `error`, for tracers that ignore the status).
+A fourth one does not end the run: `m4trix:agent.error`, `{ agentId, trigger, error: { name, message } }`. An agent threw, and the network has [`onAgentError: 'continue'`](agent-network.md#setup-options).
 
-When a run ends, its in-flight agents are aborted through their `signal` and later emits for the run are dropped. Use the exported names and guards instead of string literals:
+| `kind` | |
+|--------|---|
+| `agent-error` | An agent threw, or called `fail()` |
+| `invalid-emit` | An agent emitted what it may not. `error.event` is the name |
+| `idle-timeout`, `max-duration` | It took too long |
+| `limit-exceeded` | `error.limit` is `depth`, `events`, `tokens` or `cost`, and `error.max` the limit |
+| `store-error` | An event could not be stored |
+| `run-unavailable`, `stream-error` | Only this stream ended: there is nothing to [resume](#resuming-a-stream-last-event-id) here, or the server could not go on writing it |
 
-```ts
-import { isRunEndEnvelope, RunLifecycleEvent } from '@m4trix/core/matrix';
+- **`usage`** is in all three payloads once an agent has [reported](../guides/error-handling-observability.md#run-limits-usage-and-budgets) some.
+- **The message of an agent's error reaches the client as it is,** without stack and cause. See [What the client sees](../guides/error-handling-observability.md#what-the-client-sees).
+- **They are stored** like other events, `run-unavailable` and `stream-error` excepted.
 
-for await (const envelope of stream) {
-  if (isRunEndEnvelope(envelope) && envelope.name === RunLifecycleEvent.failed) {
-    throw new Error(envelope.payload.error.message);
-  }
-  // ...
-}
-```
+In code, use the names and guards:
 
-A stream that owns a run only yields (and only buffers) that run's events, so concurrent requests on a shared `plane` never see each other's output, and a client that reads slowly only holds back its own run. A stream that publishes no start event (a shared `plane` without `onRequest`) only observes its channel: it yields the events of its own principal (`meta.principalId`; anonymous streams see anonymous events) until the client disconnects. Every stream is limited to its principal's events, and a request whose `runId` belongs to another principal's run fails with `ExposeAuthError` (403). `m4trix:*` names are reserved; `AgentNetworkEvent.of()` rejects them.
+<Snippet file="guides/reference/io.ts" region="guards" title="read.ts" />
 
-## Cancelling a run
+`isRunLifecycleEnvelope` is true for all four. `outcome()` of a [started run](running-network.md#the-handle) has the same payloads.
 
-`api.cancel(runId, { principal? })` ends a run that is still going, e.g. for a [Stop button](../guides/streaming.md#stop-button): its agents' `signal` aborts at once, and it ends as cancelled (`m4trix:run.cancelled`, `reason: 'requested'`), also for its own and resumed streams, the tracer and `onMetric`.
+## `cancelHandler`
 
-```ts
-const stopped = await api.cancel(runId, { principal: { id: session.userId } });
-```
+A route for a stop button. The request names the run as `runId`, in the query or in a JSON body: `DELETE /api/chat?runId=run-1`.
 
-- It finds the runs this handle streams, those without a reader within their `reconnectWindow` included, and every run on its shared `plane`. All of them in this process: see [Scaling out](../guides/deployment.md#scaling-out) for several instances.
-- `true` when this call ended the run, once its agents settled and its run-end event is stored (it waits up to 5 seconds for each). `false` when no such run is going on here, or when it belongs to another principal; the two are never told apart. A run started without a principal needs none here either.
-- It is a server-side call: it does not run `auth`, so you vouch for `principal`.
+For an id in the path, say where it is: `cancelHandler({ requestToRunId: (request) => … })`. Only that one counts then. The `requestToRunId` of the endpoint is not used here.
 
-To answer a client's stop request, use an adapter's `cancelHandler()`. It runs the handle's `auth` (its 401 / 403, as for streams) and cancels the run for the principal `auth` returns:
+| Status | When |
+|--------|------|
+| 200 `{ "cancelled": true }` | This request stopped it |
+| 404 `{ "error": "run_not_found" }` | No such run goes on in this process, or it belongs to somebody else |
+| 400 | No run id, or two different ones |
+| what `auth` says | `auth` refused |
 
-```ts
-export const DELETE = NextEndpoint.from(api).cancelHandler();
-app.delete('/api/stream', ExpressEndpoint.from(api).cancelHandler());
-```
+Only the principal of a run can stop it. If your `auth` returns none, let it decide by the `runId` it gets, or everybody can stop any run whose id they know.
 
-The request names the run with `runId`, in its JSON body or its query. When the id is somewhere else, e.g. in the path, map it; that id alone counts then:
+## The handle
 
-```ts
-app.post('/api/runs/:id/stop', ExpressEndpoint.from(api).cancelHandler({
-  requestToRunId: (req) => (req as Request).params.id,
-}));
-```
+What `expose` returns goes into an endpoint, and has methods for your own server code:
 
-The endpoint's own `requestToRunId` is for streams, which may make up a fresh id per request; stop requests do not use it. `auth` gets the id of the run that would be stopped as `req.runId`: decide by it when `auth` returns no principal, because then every caller it lets in can stop any anonymous run whose id they know.
+<Snippet file="guides/reference/io.ts" region="handle" title="actions.ts" />
 
-Answers: 200 `{ "cancelled": true }`; 404 `{ "error": "run_not_found" }`, also for a run that has not started yet; 400 for a request that names no run, or two different ones.
+| Method | |
+|--------|---|
+| `cancel(runId, { principal })` | As [`app.cancel`](running-network.md#cancel) |
+| `reply(to, event, { principal })` | As [`app.reply`](running-network.md#reply) |
+| `publish(event, { meta, principal, target })` | Puts an event into the run `meta.runId`. If it does not go on here, a handle of an app starts a run with it, but one [without time limits](types-advanced.md#the-event-plane): use `app.start` for that. `false` when nobody took it. `target` is `'main'`, or `'channel'` for the exposed one |
+| `withMeta(meta, { principal })` | The same `publish(event, target?)`, with the meta filled in |
+| `authorize(request)` | Runs `auth`. Gives you the principal, or rejects with an `ExposeAuthError` |
+| `createStream(request, consumer)` | For [an endpoint of your own](#an-endpoint-of-your-own) |
+| `plane`, `logger`, `protocol` | The [event plane](types-advanced.md#the-event-plane) of the app, the logger of the network, and `'sse'` |
 
-`cancel` and `authorize` (runs `auth` for a request without opening a stream) are optional on `InteractiveProxyHandle`, because a [custom proxy](#custom-proxies) builds its own handle. One that returns or spreads the handle of `createInteractiveStream()` has both. A custom proxy that checks requests itself instead of passing `auth` on must bring its own `authorize`, or stop requests go unchecked. `cancelHandler()` throws when a handle lacks one of the two.
+None of them but `authorize` and `createStream` asks `auth`. Pass the principal your own login gave you. A `principalId` in `meta` is ignored.
 
-## Full Example: Next.js Streaming API
+`publish` rejects with an `InvalidEventError`, a `NonJsonPayloadError` or, for a name that starts with `m4trix:`, a `ReservedEventNameError`.
 
-```ts
-// app/api/chat/route.ts
-import OpenAI from 'openai';
-import {
-  Agent,
-  AgentNetwork,
-  AgentNetworkEvent,
-  NextEndpoint,
-  registerSSEStream,
-  S,
-} from '@m4trix/core/matrix';
+## An endpoint of your own
 
-const chatRequest = AgentNetworkEvent.of('chat-request', S.Struct({ message: S.String }));
-const chatResponse = AgentNetworkEvent.of('chat-response', S.Struct({ text: S.String, done: S.Boolean }));
+For a server that has neither `Request` handlers nor Express, read the stream yourself:
 
-const chatAgent = Agent.of('chat')
-  .listensTo([chatRequest])
-  .emits([chatResponse])
-  .logic(async ({ triggerEvent, emit, signal }) => {
-    const openai = new OpenAI();
-    // `signal` aborts the LLM call when the run ends or the client disconnects.
-    const stream = await openai.chat.completions.create(
-      {
-        model: 'gpt-4o',
-        stream: true,
-        messages: [{ role: 'user', content: triggerEvent.payload.message }],
-      },
-      { signal },
-    );
-    for await (const chunk of stream) {
-      const text = chunk.choices[0]?.delta?.content;
-      if (text) emit({ name: 'chat-response', payload: { text, done: false } });
-    }
-    emit({ name: 'chat-response', payload: { text: '', done: true } });
-  })
-  .produce({});
+<Snippet file="guides/reference/io.ts" region="adapter" title="endpoint.ts" />
 
-const network = AgentNetwork.setup(
-  ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
-    const client = createChannel('client').proxy(proxy.sse());
-    registerAgent(chatAgent).subscribe(mainChannel).publishTo(client);
-    // The run, and the SSE response, ends with the final chunk.
-    endsOn(chatResponse, (event) => event.payload.done);
-  },
-);
+- **Read it inside the function you pass.** When that returns, nobody reads the run any more, and the `reconnectWindow` begins.
+- **`{ request }` is a `Request`.** Instead of one you can pass `{ req }` as Express has it. `contextId`, `runId` and `lastEventId` can be given too.
+- **`formatSSE(event, { id, logger })`** writes a frame. `toSSEStream(events, signal, { idOf, logger })` makes a `ReadableStream` of a whole stream, `SSE_HEARTBEAT` is the `: ping`, and `sseEventId(event.meta)` the id of an event.
 
-const api = network.expose(
-  registerSSEStream({
-    channel: 'client',
-    triggerEvents: [chatRequest],
-  }),
-);
+## Custom proxies
 
-const handler = NextEndpoint.from(api).handler();
-export const GET = handler;
-export const POST = handler;
-```
+A proxy carries the events of a channel somewhere else, for example to a webhook or a queue. `defineProxyKind(name)` gives you a mark for the channel and a function to open it with:
 
-## Migration
+<Snippet file="guides/reference/io.ts" region="custom" title="webhook.ts" />
 
-```ts
-// Before
-createChannel('client').sink(sink.httpStream());
-network.expose({ protocol: 'sse', select: { channels: 'client' }, onRequest });
+The function gets:
 
-// After — built-in SSE
-createChannel('client').proxy(proxy.sse());
-network.expose(registerSSEStream({ channel: 'client', onRequest }));
-```
+| | |
+|--------|---|
+| `options` | What you passed to `register`. `channel` can be left out when only one channel has the mark |
+| `subscribeOutbound(handler, signal?)` | Calls `handler` with each event of the channel, in its [JSON form](#wire-format) and one at a time. Ends when the app stops or `signal` aborts, and rejects when `handler` throws. Only on `app.expose` |
+| `publishInbound(event, target?, { principal })` | Publishes an event that came in over your wire, as JSON. `target` is `'main'` or the name of a channel |
+| `publish`, `withMeta` | As [above](#the-handle), for events you made in code |
+| `createInteractiveStream(options)` | A whole handle, with the options of [`registerSSEStream`](#registerssestream-options). Return it, or spread it into your own |
+| `network`, `channels`, `plane` | |
 
-## Custom Proxies
+It returns a handle. If you check requests yourself instead of passing `auth` to `createInteractiveStream`, put your own `authorize` into the handle, or everybody can stop runs.
 
-Use `defineProxyKind()` when an app needs to build its own transport around the shared event stream machinery.
-
-```ts
-const TrpcStreamProxy = defineProxyKind('trpc-stream');
-
-createChannel('client').proxy(TrpcStreamProxy.onChannel());
-
-const api = network.expose(
-  TrpcStreamProxy.register({ channel: 'client', onRequest }, ({ createInteractiveStream }) =>
-    createInteractiveStream({ onRequest }),
-  ),
-);
-```
-
-Streams created through `createInteractiveStream` get the same [run lifecycle](#run-lifecycle) as `registerSSEStream`.
-
-For inbound human-in-the-loop or control events on a long-lived runtime, expose with a shared `plane` and publish directly:
-
-```ts
-await api.publish(HumanApproved.make({ approved: true }), {
-  target: 'main',
-  meta: { runId, contextId },
-  // The run's principal, from your own auth. Never taken from the event or `meta`.
-  principal: { id: session.userId },
-});
-```
-
-Proxy publishes drop any `meta.principalId` the event carries; the `principal` option (also `withMeta(meta, { principal })` and a custom proxy's `publishInbound(envelope, target, { principal })`) is the only way to set it. Without it the event is anonymous, and `publish` resolves `false` when the event's run belongs to a principal. See [Auth + Multi-Tenant](../guides/auth-multitenant.md#proxy-publishes-publish-withmeta-publishinbound).
-
-## See Also
-
-- [Next.js Guide](../guides/nextjs.md)
-- [Express Guide](../guides/express.md)
-- [Auth + Multi-Tenant](../guides/auth-multitenant.md)
+`defineProxyKind(name, { direction: 'inbound' })` marks a channel that only takes events in. `registerCustomProxy({ kind, options, expose })` is the same as `register`, for a kind you only know as a string.

@@ -1,0 +1,133 @@
+---
+title: "A Started Network"
+description: "network.start() and everything the app it returns can do: run, start, follow, reply, cancel, history, fold, expose and stop."
+sidebarTitle: "Started Network (app)"
+---
+
+`network.start()` brings a [network](agent-network.md) to life and gives you an `app`. Start it once, when your program starts, and use it for every run.
+
+<Snippet file="guides/reference/running.ts" region="start" title="app.ts" />
+
+| Method | |
+|--------|---|
+| [`run(event, { until })`](#run) | Starts a run and gives you its answer |
+| [`start(event, options?)`](#start) | Starts a run to follow |
+| [`reply(to, event, options?)`](#reply) | Answers an agent that asked |
+| [`cancel(runId, options?)`](#cancel) | Stops a run |
+| [`history(scope)`, `fold(fold, scope)`](#history-and-fold) | Reads a conversation |
+| [`expose(consumer)`](#expose) | Lets clients start runs and follow them over HTTP |
+| [`stop({ drain? })`](#stop) | Stops everything |
+| [`plane`](types-advanced.md#the-event-plane) | The level below, for Effect code |
+
+## Options of `start()`
+
+All are optional, except `layers` for a network that has some.
+
+| Option | Default | |
+|--------|---------|---|
+| `layers` | | What the [layers](agent.md#dependency-layers) of the network are: `{ Db: Db.make(…) }` |
+| `idleTimeout` | `'60 seconds'` | Fails a run in which nothing happens for so long |
+| `maxDuration` | `'10 minutes'` | Fails a run that takes longer |
+| `maxDepth`, `maxEvents`, `maxTokens`, `maxCostUsd` | those of the network | [Limits of a run](../guides/error-handling-observability.md#run-limits-usage-and-budgets) |
+| `capacity` | `16` | How many events may wait for an agent in one run before events from outside have to wait, see [Concurrency model](agent-network.md#concurrency-model) |
+
+`start` rejects when a layer is missing or an option is invalid. Call [`app.stop()`](#stop) when you are done, also in a script: it waits until the traces are written.
+
+A network can be started more than once. The apps then share the [store](stores.md), and `reply` and `cancel` find the runs of all of them. Events stay in the app they were published in, unless you give the network a [transport](stores.md#event-transport).
+
+## `run`
+
+Starts a run, waits for its answer, and ends it:
+
+<Snippet file="guides/reference/running.ts" region="run" title="ask.ts" />
+
+`until` is the event you wait for, and you get its payload. For a list you get the event, and its `name` says which one came. The other options are those of [`app.start`](#start).
+
+It rejects with a [`RunEndedError`](errors.md#runs) when the run ends without such an event, and with whatever `start` rejects with.
+
+## `start`
+
+Starts a run and gives you a handle, as soon as the event is stored:
+
+<Snippet file="guides/reference/running.ts" region="follow" title="story.ts" />
+
+| Option | |
+|--------|---|
+| `contextId` | The conversation. Agents see what happened in it before. Default: a new one |
+| `runId` | Default: a new one. Give your own to be able to stop the run from elsewhere |
+| `principal` | Who the run is for: `{ id }` and anything else you want agents to see. The conversation then belongs to them, and nobody else can read it |
+| `signal` | Aborting it cancels the run |
+| `idleTimeout`, `maxDuration`, `maxDepth`, … | For this run only |
+
+It rejects, and no run starts, with
+
+- an `InvalidEventError` or a `NonJsonPayloadError` for an event that is not valid,
+- a `RunIdInUseError` for a `runId` that is taken,
+- a `NetworkStoppedError` after `stop()`,
+- an `Error` when `mainChannel` does not [take the event](channel-api.md#events).
+
+### The handle
+
+| | |
+|--------|---|
+| `runId`, `contextId` | |
+| `events(only?)` | The events of the run, to iterate over. `events([Token])` gives you those only, typed |
+| `outcome()` | How the run [ended](io-adapters.md#run-lifecycle), once it has: `{ status, payload }`, and the original `error` of a failed one. Never rejects |
+| `cancel()` | Stops the run. `false` when it was over already |
+
+### Events
+
+`run.events()` starts with the first event of the run, whenever you call it and as often as you like, and ends after the last one. Reading slowly does not hold up the run.
+
+All stored events are there. Of the [transient](agent-network-event.md#transient-events) ones the newest 1000 are kept, so read along if you need each of them.
+
+## `reply`
+
+Answers an agent that waits in [`ask`](agent.md#ask):
+
+<Snippet file="guides/reference/running.ts" region="reply" title="approve.ts" />
+
+The first argument is the `meta` of the event it asked with, as your client got it. It resolves with `false` when there is no such run in this process, or when it belongs to somebody else. It rejects with an `InvalidEventError` for an event that is not valid.
+
+Pass the `principal` that your own login gave you, and never one from the request. See [Answer an agent from outside](../guides/auth-multitenant.md#answer-an-agent-from-outside).
+
+## `cancel`
+
+`await app.cancel(runId, { principal })` stops a run: the `signal` of its agents aborts, and it ends as `cancelled` with the reason `requested`. `false` means that there is no such run in this process, that it is over, or that it belongs to somebody else.
+
+For a stop button there is a [ready handler](io-adapters.md#cancelhandler).
+
+## `history` and `fold`
+
+<Snippet file="guides/reference/running.ts" region="read" title="load-chat.ts" />
+
+`history({ contextId, principal })` reads the stored events of a conversation, with `context()` and `latest()`. With a `runId` it has `run()` too. See [Read the history](stores.md#read-the-history).
+
+`fold(fold, { contextId, principal })` gives you the state of a [fold](../concepts/context.md), as an agent gets it. It rejects for a fold with `scope: 'run'`.
+
+## `expose`
+
+`app.expose(registerSSEStream({ … }))` lets clients in over HTTP. The runs of their requests go on in this app, so `app.reply` and `app.cancel` find them, and `app.stop()` waits for them. All options are under [`expose`](io-adapters.md).
+
+## `stop`
+
+Starts no more runs, waits for those that are going on, and frees everything:
+
+<Snippet file="guides/reference/running.ts" region="stop" title="server.ts" />
+
+- **`drain`** is how long to wait for runs. By default not at all: they are cancelled, with the reason `shutdown`.
+- **After the runs** it waits up to 5 seconds more until their traces are written and their streams are sent.
+- **A second call** returns the same promise. With a shorter `drain` it ends the first one sooner.
+
+See [Restarts and deploys](../guides/deployment.md#restarts-and-deploys).
+
+## With Effect
+
+`network.startScoped(options?)` is `start` for code that uses [Effect](https://effect.website). The app stops when the scope closes:
+
+<Snippet file="guides/reference/scoped.ts" region="scoped" />
+
+## See also
+
+- [Networks](../concepts/networks.md), the idea
+- [Limits, timeouts and cancellation](../guides/error-handling-observability.md)

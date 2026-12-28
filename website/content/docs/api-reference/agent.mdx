@@ -1,0 +1,188 @@
+---
+title: "Agent"
+description: "Agent.of(name) and its builder methods, what an agent's logic gets, dependency layers, EventAggregator, and calling an agent without a network."
+---
+
+An agent listens to events, does something, and emits events.
+
+<Snippet file="guides/reference/agent.ts" region="first" title="answerer.ts" />
+
+`Agent.of(name)` starts it. Every method after that returns a **new** builder and leaves the old one as it is. Pass the last one to [`registerAgent`](agent-network.md#the-setup-function).
+
+## Name
+
+The name stands for the agent wherever one is reported: in errors, warnings, metrics, traces, and in `meta.agent` of its events. Clients can see it.
+
+- 1 to 64 letters, digits, `_` or `-`. Anything else throws.
+- Unique in a network. A second agent with the same name throws at setup. For two agents of one builder, name them in [`.produce()`](#produceparams-options).
+
+## Builder methods
+
+All but `.logic()` are optional.
+
+| Method | |
+|--------|---|
+| [`.listensTo(events)`](#listenstoevents) | The events it handles |
+| [`.emits(events)`](#emitsevents) | The events it may emit |
+| [`.logic(fn)`](#logicfn) | What it does |
+| [`.tools(...tools)`](#toolstools) | Tools it can call |
+| [`.dependsOn(...layers)`](#dependency-layers) | Things from outside, such as a database |
+| [`.folds(folds)`](#foldsfolds) | State made of the conversation's events |
+| [`.params(schema)`](#paramsschema) | Settings for each instance |
+| [`.concurrency(limit)`](#concurrencylimit) | How many runs it works on at once |
+| [`.produce(params, options)`](#produceparams-options) | Makes the `Agent` |
+
+`.listensTo`, `.emits`, `.tools`, `.dependsOn` and `.folds` add up when you call them again.
+
+### `.listensTo(events)`
+
+An array of [event definitions](agent-network-event.md). The agent gets an event when it listens to it **and** [subscribes](channel-api.md) to a channel that the event is published to.
+
+**Without `.listensTo` it gets every event** of its channels. `triggerEvent` then has no type: cast it to `Envelope`, as in the [audit log](../guides/observability.md#follow-one-event).
+
+### `.emits(events)`
+
+An array of event definitions, the only ones it may emit. **An agent without `.emits()` may emit nothing.** TypeScript checks that, and so does the network while it runs, because payloads often come from a model.
+
+`.emits([Reply], { reply: true })` says that the event only answers an [`ask`](#ask). The [wiring check](agent-network.md#wiring-check) then does not look for a listener.
+
+### `.logic(fn)`
+
+An async function that is called once for each event. It gets one object:
+
+| Field | |
+|-------|---|
+| `triggerEvent` | The event: `name`, `payload`, `meta` |
+| [`emit(event)`](#emit) | Publishes an event |
+| [`ask(request, reply, options?)`](#ask) | Publishes an event and waits for the answer |
+| `params` | What the agent was [produced](#produceparams-options) with |
+| `tools` | Its [tools](tools.md#in-an-agent), ready to use |
+| `layers` | Its [dependency layers](#dependency-layers), by name |
+| `folds` | Its [folds](#foldsfolds), by name |
+| `history` | The stored events of the run and the conversation, see [History](stores.md#read-the-history) |
+| `principal` | Who the run acts for: what [`auth`](io-adapters.md#auth) returned. `undefined` when nobody is logged in |
+| `signal` | An `AbortSignal`, aborted when the run ends. Pass it to `fetch` and to model calls |
+| `complete()` | Ends the run as completed, after what was emitted so far |
+| `fail(error)` | Ends the run as failed, whatever `onAgentError` says |
+| `reportUsage(usage)` | Adds tokens and cost to the run, see [Usage](types-advanced.md#usage) |
+| `tracing` | Adds [spans](../guides/observability.md#your-own-spans) to the trace |
+
+In one run an agent handles **one event at a time**, in the order they were published. Different runs do not wait for each other.
+
+When the function throws, the run fails. See [Errors](../guides/error-handling-observability.md#error-handling-in-agents).
+
+### `.tools(...tools)`
+
+`.tools(search, refund)` or `.tools([search, refund])`. The logic gets them as [`tools`](tools.md#in-an-agent). The layers that a tool depends on are added to those of the agent.
+
+### `.folds(folds)`
+
+An array of [context folds](../concepts/context.md). Each one is read by its name: `await folds.conversation()` gives its state, with everything that happened up to now.
+
+`folds.<name>.compact(…)` replaces the state for good, see [Compaction](../concepts/context.md#compaction).
+
+It throws a `ContextFoldDefinitionError` for something that is not a fold (a view, for example) or for a fold without any handler, and an `Error` when two folds have the same name.
+
+### `.params(schema)`
+
+Settings that differ between instances of the agent, checked with the schema when you produce it.
+
+### `.produce(params, options?)`
+
+Makes the finished `Agent`. You need it only when the agent takes params, when you want two of it, or to [call it yourself](#invoke). For all others `registerAgent` does it.
+
+<Snippet file="guides/reference/agent.ts" region="all" title="assistant.ts" />
+
+`options.name` names this one instance. It throws an `AgentParamsError` with `issues` when the params do not fit, and an `Error` when the agent has no `.logic()`.
+
+### `.concurrency(limit)`
+
+How many events the agent works on at once, over **all** runs of the network. Use it to stay within the rate limit of a model provider. The default is no limit.
+
+- `limit` is a positive integer or `Infinity`. Anything else throws.
+- It counts per network object and process. Three instances of your server make three times as many calls.
+- Waiting for a turn counts for `maxDuration` of the run, but not as idle.
+- An agent keeps its turn until its logic returns. **Do not wait for another run of the same network in it:** when every turn is taken by an agent that waits, nothing goes on any more.
+
+## `emit`
+
+`emit(Answer.make({ text }))` publishes an event to the channels that the agent [publishes to](agent-network.md#the-setup-function). It returns at once and does not wait for anybody. Events are delivered in the order they were emitted.
+
+It throws an `EmitValidationError` when
+
+- the event is not among `.emits()` (`reason: 'undeclared'`),
+- the payload does not fit the schema, or cannot be stored as JSON (`'invalid-payload'`, with `issues`),
+- none of the agent's channels takes the event (`'channel'`).
+
+**The agent then counts as failed, even if you catch the error.** To check a payload first, use [`Event.fromJson`](agent-network-event.md#fromjson): what it throws you can catch.
+
+After the run has ended, emits are dropped without an error.
+
+## `ask`
+
+`await ask(request, reply, options?)` emits `request` and waits for the event that answers it.
+
+<Snippet file="guides/reference/agent.ts" region="ask" title="deployer.ts" />
+
+- **What it gives you.** For one `reply` its payload. For a list, the event that came first, with `name`, `payload` and `meta`.
+- **Which event is the answer.** The first `reply` of the run with the `meta.correlationId` of the request. Agents pass that id on in what they emit, and [`app.reply`](running-network.md#reply) does it for answers from outside.
+- **`where: (event) => boolean`** chooses the answer in another way, for events that cannot carry the id.
+- **`timeout`** is off by default. The limits of the run end the wait.
+
+It rejects with an `EmitValidationError` like `emit`, with an `AskTimeoutError` after `timeout`, and with an `AgentAbortedError` when the run ends first. While it waits, the agent handles no other event of the run.
+
+See [Ask and wait](../guides/patterns.md#ask-and-wait) for a run you can step through.
+
+## Dependency layers
+
+A layer is something your agents and tools need from outside, such as a client or a database. Name it once, and pass the real thing when the network starts, or a stand-in in a test:
+
+<Snippet file="guides/reference/agent.ts" region="layer" title="network.ts" />
+
+- **`DependencyLayer.of({ name }).define<Type>()`**. The name is in PascalCase. It is the key in `layers`.
+- **`Db.make(value)`** makes what you pass as `layers`. Agents get the very object you gave it.
+- **The network has to name it too,** with `AgentNetwork.dependsOn(Db)`. Setup throws for an agent that needs a layer the network does not have, and `start` rejects when you do not pass it.
+
+A layer can have settings with a schema. They are checked by `make`:
+
+<Snippet file="guides/reference/agent.ts" region="layer-config" title="search.ts" />
+
+With `config`, the layer is a copy of the object you give to `make`. An instance of a class would lose its methods that way, so `make` throws for one.
+
+## EventAggregator
+
+An agent that acts only when it has seen enough. `emitWhen` is asked for every event, and when it says yes, `mapToEmit` is called:
+
+<Snippet file="guides/patterns/join.ts" region="join" title="editor.ts" />
+
+| Method | |
+|--------|---|
+| `.emitWhen(fn)` | Returns `true` when it is time. Without it, it always is |
+| `.mapToEmit(fn)` | What to do then. Returns the finished agent, so call it last |
+| `.listensTo`, `.emits`, `.dependsOn`, `.tools`, `.folds` | As for an agent |
+
+Both functions get [what an agent's logic gets](#logicfn). Pass the result to `registerAgent`.
+
+**Look at the history only up to the trigger,** as `draftsUpTo` does. When the first of the events is handled, the others may already be stored. If you only counted them, each one would find enough, and you would emit once for every one of them. The [Join](../guides/patterns.md#join-multiple-inputs) pattern has a run of this example.
+
+## `invoke`
+
+Calls the logic of an agent without a network, usually in a [test](../guides/testing.md):
+
+<Snippet file="guides/reference/agent.ts" region="invoke" title="answerer.test.ts" />
+
+All options are optional: `triggerEvent`, `emit`, `ask`, `layers`, `history`, `principal`, `signal`, `tracing`, `complete`, `fail`, `reportUsage`, and `foldReader`, which the network uses for its cache.
+
+- **It rejects** with what the logic throws, with the error of `fail(error)`, and with the `EmitValidationError` of a wrong emit.
+- **`ask`** is a function `(request, reply, options) => Promise`. What it returns is what the agent gets, unchecked: the payload, or for a list an event. Without it, `ask` in the agent throws.
+- **`folds`** are made of the `history` you pass. `compact` rejects.
+
+## Reading an agent
+
+`getName()`, `getListensToEvents()`, `getEmits()`, `getTools()`, `getDependencyLayers()`, `getFolds()` and `getConcurrency()` return what an agent was built with, for tools of your own. `getEmits()` includes what its tools emit. `getId()` is the same as `getName()`.
+
+## See also
+
+- [Agents](../concepts/agents.md), the idea
+- [Tools](tools.md)
+- [Loop agent](../guides/loop-agent.md), an agent that is already written: a model that calls tools

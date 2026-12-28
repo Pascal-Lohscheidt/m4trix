@@ -1,0 +1,58 @@
+import { Agent, AgentNetwork, AgentNetworkEvent, type RunningNetwork, S } from '@m4trix/core';
+
+const Question = AgentNetworkEvent.of('question', S.Struct({ text: S.String }));
+const Answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }));
+const setup: Parameters<typeof AgentNetwork.setup>[0] = () => {};
+declare const app: RunningNetwork;
+declare const contextId: string;
+declare const user: { id: string };
+
+// #region read
+const assistant = Agent.of('assistant')
+  .listensTo([Question])
+  .emits([Answer])
+  .logic(async ({ history, emit }) => {
+    const run = await history.run(); // the events of this run so far
+    const last = await history.latest([Answer.name]); // the newest answer: { event, cursor }
+    const { events } = await history.context({
+      names: [Question.name, Answer.name],
+      limit: 20,
+    }); // the newest 20 of the conversation, the oldest of them first
+
+    const questions = events.filter((event) => event.name === Question.name);
+    const texts = questions.map((event) => Question.decode(event).payload.text);
+    emit(Answer.make({ text: `${run.length} ${last?.event.name} ${texts.join()}` }));
+  });
+// #endregion read
+export { assistant };
+
+// #region pages
+const history = app.history({ contextId });
+const newest = await history.context({ limit: 50 });
+
+// The 50 before those. Without a `cursor` there are none.
+const older = newest.cursor && (await history.context({ limit: 50, before: newest.cursor }));
+
+// Later: only what came in since. A page without events has no `head`: keep the one you had.
+let head = newest.head;
+const news = await history.context({ after: head });
+head = news.head ?? head;
+// #endregion pages
+console.log(older, news);
+
+// #region memory
+import { createInMemoryNetworkStore } from '@m4trix/core';
+
+export const network = AgentNetwork.setup(setup, {
+  store: createInMemoryNetworkStore({ ttl: '2 hours', maxContexts: 5000 }),
+});
+// #endregion memory
+
+// #region delete
+import { principalNamespace } from '@m4trix/core';
+
+await network.getStore().deleteContext?.({
+  namespace: principalNamespace(user.id),
+  contextId,
+});
+// #endregion delete

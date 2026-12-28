@@ -1,0 +1,77 @@
+import {
+  Agent,
+  AgentNetwork,
+  AgentNetworkEvent,
+  ContextFold,
+  DependencyLayer,
+  type EventMeta,
+  type Principal,
+  S,
+} from '@m4trix/core';
+
+const Question = AgentNetworkEvent.of('question', S.Struct({ text: S.String }));
+const Token = AgentNetworkEvent.of('token', S.Struct({ text: S.String }), { transient: true });
+const Answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }));
+const Refused = AgentNetworkEvent.of('refused', S.Struct({ why: S.String }));
+const Approved = AgentNetworkEvent.of('approved', S.Struct({ by: S.String }));
+const Conversation = ContextFold.of('conversation')
+  .initial((): ReadonlyArray<string> => [])
+  .on(Question, (turns, { payload }) => [...turns, payload.text]);
+interface Database {
+  find(text: string): Promise<string>;
+}
+const Db = DependencyLayer.of({ name: 'Db' }).define<Database>();
+declare const database: Database;
+const answerer = Agent.of('answerer')
+  .listensTo([Question])
+  .emits([Token, Answer, Refused])
+  .dependsOn(Db)
+  .logic(async ({ emit }) => emit(Answer.make({ text: 'Hi' })));
+const network = AgentNetwork.dependsOn(Db).setup(({ mainChannel, registerAgent, endsOn }) => {
+  registerAgent(answerer).subscribe(mainChannel).publishTo(mainChannel);
+  endsOn(Answer);
+});
+declare const request: { meta: EventMeta };
+declare const principal: Principal;
+declare const contextId: string;
+
+// #region start
+export const app = await network.start({
+  layers: { Db: Db.make(database) },
+  maxDuration: '2 minutes',
+});
+// #endregion start
+
+// #region run
+const { text } = await app.run(Question.make({ text: 'Hi' }), { until: Answer });
+
+const first = await app.run(Question.make({ text: 'Hi' }), { until: [Answer, Refused] });
+console.log(text, first.name === 'answer' ? first.payload.text : first.payload.why);
+// #endregion run
+
+// #region follow
+const run = await app.start(Question.make({ text: 'Tell me a story' }), { contextId, principal });
+
+for await (const { payload } of run.events([Token])) process.stdout.write(payload.text);
+
+const outcome = await run.outcome();
+if (outcome.status === 'failed') console.error(outcome.error);
+// #endregion follow
+
+// #region reply
+await app.reply(request.meta, Approved.make({ by: 'Kim' }), { principal });
+// #endregion reply
+
+// #region read
+const page = await app.history({ contextId, principal }).context({ limit: 50 });
+const last = await app.history({ contextId, principal }).latest([Answer.name]);
+const turns = await app.fold(Conversation, { contextId, principal });
+// #endregion read
+console.log(page.events, last?.event, turns);
+
+// #region stop
+process.once('SIGTERM', async () => {
+  await app.stop({ drain: '30 seconds' });
+  process.exit(0);
+});
+// #endregion stop

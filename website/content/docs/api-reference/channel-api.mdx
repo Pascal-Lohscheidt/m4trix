@@ -1,68 +1,50 @@
 ---
 title: "Channel API"
+description: "Create channels, say which events they carry, and open one to clients."
 ---
 
-Channels are named conduits for events. They route events between agents and connect to external systems via proxies.
+Channels decide which agent gets which event. An agent publishes to channels and subscribes to channels.
 
-## Creating Channels
+<Snippet file="guides/reference/channels.ts" region="channels" title="network.ts" />
 
-### Main Channel
+## `mainChannel`
 
-```ts
-registerAgent(router).subscribe(mainChannel);
-```
+Every network has it. The event that [starts a run](running-network.md#start) is published there. Its name is `main`.
 
-`mainChannel` is the `main` channel the network creates; start events are published there. It is a channel, not a function, and `createChannel('main')` returns the same channel.
+## `createChannel(name)`
 
-### Additional Channels
+Makes a channel. The name is in kebab-case, such as `client-output`; anything else throws. Twice the same name gives you the same channel.
 
-```ts
-const processing = createChannel('processing');
-const client = createChannel('client');
-```
+## `.events([...])`
 
-Channel names must be **kebab-case** (e.g. `'main'`, `'client-output'`).
+Says which events the channel carries. Without it, it carries all.
 
-## Channel Configuration
+- **An agent emits** an event to those of its channels that take it. When none does, `emit` throws an `EmitValidationError` with the `reason: 'channel'`, and the agent fails.
+- **`publish` from outside** resolves with `false` for an event that the channel does not take, and the network's `logger` warns. The run goes on.
+- **`app.reply`** reaches the agent that asked in any case. Other agents get the reply only when `mainChannel` takes it.
+- **`app.start`** rejects when `mainChannel` does not take the event.
+- **Events of the network** (`m4trix:…`) always pass.
 
-### `.events([...])`
+Most mistakes show up before that: [`AgentNetwork.setup`](agent-network.md#wiring-check) throws when an agent emits something that none of its channels takes, or listens for something that never comes.
 
-Optionally declare which events a channel carries. The declaration is enforced:
+Call it once. A second call replaces the first.
 
-```ts
-const client = createChannel('client')
-  .events([responseEvent, errorEvent]);
-```
+## `.proxy(...proxies)`
 
-- An agent publishes each emitted event only to those of its `publishTo` channels that accept it. When none does, `emit` throws `EmitValidationError` (`reason: 'channel'`) and the agent's [`onAgentError`](agent-network.md#setup-options) policy applies (run failure `kind: 'invalid-emit'`).
-- An external publish (`plane.publish`, proxy `publish` / `publishInbound`) of an event the channel does not accept resolves `false`; the event is not delivered and a warning goes to the network's `logger`. The run is not failed, the same as an event refused because its run belongs to another principal.
-- Runtime `m4trix:*` events (run end, agent errors) always pass. Only the runtime publishes them: an external publish of an `m4trix:` name fails with `ReservedEventNameError`.
-- A channel without `.events()` carries every event.
+Opens the channel to the outside:
 
-Contradictions are caught when the network is set up: an agent that emits an event none of its publish channels accepts, or listens to one none of its subscribed channels accepts, makes `AgentNetwork.setup()` throw. See [Wiring check](agent-network.md#wiring-check).
-
-### `.proxy(...proxies)`
-
-Attach one or more proxy declarations. A channel can declare multiple proxies.
-
-```ts
-const client = createChannel('client').proxy(proxy.sse());
-const output = createChannel('output')
-  .proxy(proxy.sse())
-  .proxy(proxy.custom('queue', { topic: 'output-events' }));
-```
-
-## Proxy Factories
-
-| Proxy | Description |
+| Proxy | |
 |------|-------------|
-| `proxy.sse()` | Streams events as SSE to HTTP clients |
-| `proxy.custom(kind, config, direction)` | Declares a user-defined proxy kind (see [Custom Proxies](io-adapters.md#custom-proxies)) |
+| `proxy.sse()` | Clients can get the events as [server-sent events](io-adapters.md) |
+| `proxy.custom(kind, config?, direction?)` | For a [proxy of your own](io-adapters.md#custom-proxies) |
 
-Kafka and Socket.IO proxies are not built in; bridges for them are planned on top of [`EventTransport`](agent-network.md#event-transport).
+`proxy` comes with the setup function, and is also exported as `Proxy`. It only marks the channel. What opens it is [`expose`](io-adapters.md).
 
-## See Also
+## Reading a channel
 
-- [Channels (Concepts)](../concepts/channels.md)
-- [Streaming, Proxies & Adapters](../concepts/streaming-sinks-adapters.md)
-- [AgentNetwork](agent-network.md)
+`name`, `getEvents()` and `getProxies()`, for tools of your own.
+
+## See also
+
+- [Channels](../concepts/channels.md), the idea, with a run to step through
+- [Streaming](../guides/streaming.md)

@@ -1,0 +1,154 @@
+---
+title: "History and Stores"
+description: "Read the stored events of a run or a conversation, what the store guarantees, the store in memory, a store of your own, and event transports."
+---
+
+Every event that is not [transient](agent-network-event.md#transient-events) is kept in the **store** of the network. That is the memory of a conversation. By default it is in the process: gone after a restart, and not shared between servers. For more there is [Postgres](../guides/postgres-store.md).
+
+## Read the history
+
+Agents get `history`. Outside a run, `app.history({ contextId, principal })` has the same methods, except `run()`.
+
+<Snippet file="guides/reference/stores.ts" region="read" title="assistant.ts" />
+
+| Method | Returns |
+|--------|---------|
+| `run()` | All events of this run so far, the one that triggered the agent included |
+| `latest(names)` | The newest event with one of these names, as `{ event, cursor }`, or `undefined` |
+| `context(options?)` | A page of the conversation, over all its runs, the oldest event first |
+
+`context` takes:
+
+| Option | |
+|--------|---|
+| `limit` | How many events. The newest ones, or with `after` the oldest ones. Default: all |
+| `names` | Only events with these names |
+| `before` | A `cursor`: only what came before that page |
+| `after` | A `head`, or the `cursor` of `latest`: only what came after it. Not together with `before` |
+
+- **Names are strings,** so write `Answer.name`.
+- **Events are in their JSON form.** `Answer.decode(event)` gives you a typed one. `Answer.is(event)` is `false` when the schema turns text into something else, such as an `S.Date`. See [In the store and on the wire](agent-network-event.md#in-the-store-and-on-the-wire).
+- **They are read-only.** Those of the store in memory are frozen.
+- **It has events of the network too:** how each run [ended](io-adapters.md#run-lifecycle), and the checkpoints of [folds](../concepts/context.md#compaction). `isRunLifecycleEnvelope` and `isFoldCheckpointEvent` tell them apart.
+- **Only the conversation of this user.** The same `contextId` of another [principal](../guides/auth-multitenant.md) is another conversation.
+
+For a conversation as an agent needs it, a [fold](../concepts/context.md) is less work.
+
+### Pages
+
+<Snippet file="guides/reference/stores.ts" region="pages" title="load-chat.ts" />
+
+| Field of a page | |
+|-------|---|
+| `events` | The events, the oldest first |
+| `cursor` | Pass it as `before` for older events. Missing when there are none |
+| `head` | Where the page ends: pass it as `after` for newer events. Missing on an empty page |
+| `reset` | `true` when `after` leads nowhere any more, because the conversation was deleted or has expired. The page then starts at the beginning: forget what you had |
+
+## What is guaranteed
+
+- **Stored first, then delivered.** An agent finds the event it works on in the history, and everything before it.
+- **In order.** The events of a run are stored in the order they were published.
+- **Three tries.** If an event still cannot be stored, nobody gets it, and the run fails with `store-error`. Clients get a general message; the error of the store is the `cause` in your traces.
+- **Encoded.** The payload is stored as JSON, encoded with its schema. An event that [does not fit into JSON](agent-network-event.md#in-the-store-and-on-the-wire) is refused before anything is stored.
+
+## The store in memory
+
+<Snippet file="guides/reference/stores.ts" region="memory" title="network.ts" />
+
+| Option | Default | |
+|--------|---------|---|
+| `ttl` | `'30 minutes'` | How long a conversation is kept after its last event. Reading does not count |
+| `maxContexts` | `1000` | How many conversations are kept. One more pushes out the one that was not used for the longest time |
+| `clock` | | For tests: an object with `currentTimeMillisUnsafe()` |
+| `durable` | `false` | Only for tests of [`runs`](#a-record-of-runs) |
+
+`Infinity` turns either limit off.
+
+## Delete a conversation
+
+<Snippet file="guides/reference/stores.ts" region="delete" title="clear-chat.ts" />
+
+`principalNamespace(undefined)` is the namespace of users who are not logged in, also exported as `ANONYMOUS_NAMESPACE`. Every folded state of the conversation is made anew at its next read.
+
+## Writing a store adapter
+
+For Redis, DynamoDB or your own database, implement `AgentNetworkStore` and pass it as `store`:
+
+```ts
+interface AgentNetworkStore {
+  append(key: AgentNetworkStoreKey, event: StoredEvent, guard?: RunGuard): Promise<void>;
+  readRun(key: AgentNetworkStoreKey, runId: string): Promise<readonly StoredEvent[]>;
+  readContext(key: AgentNetworkStoreKey, options?: ReadContextOptions): Promise<EventPage>;
+  readLatest?(
+    key: AgentNetworkStoreKey,
+    names: readonly string[],
+  ): Promise<{ readonly event: StoredEvent; readonly cursor: string } | undefined>;
+  deleteContext?(key: AgentNetworkStoreKey): Promise<void>;
+  readonly runs?: RunLedger;
+}
+type AgentNetworkStoreKey = { readonly namespace: string; readonly contextId: string };
+```
+
+**The key.** `namespace` is the user, `contextId` the conversation. Use both for every read and every write. If you make one string of them, use `JSON.stringify([namespace, contextId])`: with a separator, two users could end up with the same key.
+
+**`append`** resolves once the event is safe, and rejects when it is not. The network then tries again.
+
+- **Once per `eventId`.** When the conversation has an event with this `meta.eventId`, resolve and store nothing. A write can arrive although it looked as if it failed.
+- **Give back what you got:** the same JSON, with `channels`. Do not turn date strings into dates. `channels` decides what a client gets that [reconnects](io-adapters.md#resuming-a-stream-last-event-id).
+- **The event is frozen.** To add a field, copy it.
+- **In one run** the network waits for each append before the next one. Different runs of a conversation append at the same time.
+
+**`readContext`** works as [above](#pages), with these rules:
+
+- **A cursor** is any string that says where in the conversation a page begins or ends. It must stay valid while events are added, and after an update of your store: folds keep them for a long time.
+- **New events come after every cursor you have given out.** That is easy to get wrong in a database: a sequence number is given before the transaction commits, so a lower number can appear after a higher one. Give numbers one after the other per conversation.
+- **An `after` that you do not know,** or of a conversation that was deleted since, is no error. Return the conversation from its start, with `reset: true`. So a cursor has to say which history it belongs to.
+- **With `names`,** cursors still mean positions among all events.
+
+**Optional:** `readLatest`, when your database finds the newest event of a name quickly. Otherwise the network reads a page with `limit: 1`. `deleteContext`, to delete a conversation. `runs`, [see below](#a-record-of-runs). Only stores with `runs` get a `guard`.
+
+The network never opens or closes the connection of a store. That is yours.
+
+Check your store with the contract that all others pass, `runStoreContract` from `@m4trix/core/testing`:
+
+<Snippet file="guides/testing/contracts-test.mts" region="contracts" title="contracts.test.ts" twoslash={false} />
+
+It works with any test runner that has `describe`, `it` and `expect`. Every case uses its own conversations, so one database is enough for all.
+
+A small and complete example is the store of the coding agent in the repository, which writes files: [`file-store.ts`](https://github.com/Pascal-Lohscheidt/m4trix/blob/main/examples/m4trix-code/src/file-store.ts).
+
+## A record of runs
+
+A store can also keep a record of runs, `store.runs`, with which several processes share the work: a request sent twice starts one run, a conversation has one run at a time, a message reaches a run in another process, and another process takes over when one dies.
+
+**Networks do not use it yet.** The store in memory and the [Postgres store](../guides/postgres-store.md#runs) have it. You need it only to build that yourself.
+
+| Method | |
+|--------|---|
+| `open(run)` | Starts a run and stores its first event. Or answers `duplicate`, or `busy` when another run has the conversation |
+| `close(run, end?)` | Ends it and stores its last event. Returns the messages that nobody took |
+| `get(key, runId)` | The record of a run |
+| `owned(owner)` | The open runs of a process |
+| `heartbeat({ owner, leaseMs, acknowledge? })` | Says that a process is alive, and gets the messages for its runs |
+| `claim({ owner, leaseMs, group, limit })` | Takes over runs of processes that are not |
+| `release(owner)` | Lets others take over at once, for example at a deploy |
+| `send(key, runId, message)` | Leaves a message for the process that has the run |
+| `note(run, id, value)`, `notes(run)` | Keeps small facts about an open run. The first value for an id stays |
+
+A store that has it guarantees that
+
+- **each method is one step:** the record and its event are both stored, or neither;
+- **a run has one writer.** Each `claim` raises its `epoch`. What an earlier owner still writes is refused with a `RunFencedError`;
+- **a call may come twice,** and does nothing the second time;
+- **the clock of the store** decides when a lease is over. With `durable: false` nobody can take over runs, because the store dies with its process.
+
+The comments of the type `RunLedger` describe all of it in full, and `runStoreContract` checks it.
+
+## Event transport
+
+A transport carries events from those who publish to those who listen, and answers to the `ask` that waits for them. By default every app has one of its own, in memory.
+
+`{ transport: createInMemoryTransport() }` in the [setup options](agent-network.md#setup-options) connects all apps and exposed handles of a network in one process: what is published in one is heard in all.
+
+To connect several servers, implement `EventTransport` on Redis, NATS or Kafka. There is none ready to use yet. It has three methods, `publish`, `subscribe` and `expectReply`, all in terms of [Effect](https://effect.website). Its comments say what each has to do, and `runTransportContract` from `@m4trix/core/testing` checks it. What it does **not** do is let a run move to another server, see [Scaling out](../guides/deployment.md#scaling-out).

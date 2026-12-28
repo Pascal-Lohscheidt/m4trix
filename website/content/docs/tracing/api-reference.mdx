@@ -55,6 +55,8 @@ For `@m4trix/core` agent networks, `toM4trixTracer(tracer, options?: M4trixTrace
 - `captureEvents?: boolean` — default `true`
 - `labels?: TraceLabels | Record<string, LabelValue | null | undefined>` — record-time labels applied to each network run's root trace
 
+Pass what it returns to the network as `networkTracer`, see [Traces](../guides/observability.md#traces).
+
 Core methods on `Tracer`:
 
 - `startRun(input: StartRunInput): RunHandle` — start any custom span; returns `{ runId, recorded, end, addEvent, traceparent }`. `StartRunInput` accepts `labels?: TraceLabels | Record<string, LabelValue | null | undefined>` (root runs merge with `defaultLabels` onto `Trace.annotation`; child runs attach to `TraceRun.annotation`; `null`, `''`, or `[]` suppresses a default key)

@@ -1,105 +1,91 @@
 ---
 title: "AgentNetworkEvent"
+description: "Define an event, make one, read one from JSON, transient events, the fields of meta, and what an event looks like in the store and on the wire."
 ---
 
-`AgentNetworkEvent` defines typed events with schema validation via [Effect Schema](https://effect.website/).
+An event has a name and a payload. `AgentNetworkEvent.of(name, schema, options?)` defines one:
 
-## Creating Events
+<Snippet file="guides/reference/events.ts" region="define" title="events.ts" />
 
-```ts
-AgentNetworkEvent.of(name, schema)
-```
+- **The name** is what tells events apart, so use it once per network. Names that start with `m4trix:` are [reserved](io-adapters.md#run-lifecycle), and throw.
+- **The schema** is an [Effect Schema](https://effect.website/docs/schema/introduction/). `S` is exported by `@m4trix/core`.
+- **`options.transient`** is for events [that nobody has to keep](#transient-events). Default: `false`.
 
-```ts
-const myEvent = AgentNetworkEvent.of('my-event', S.Struct({ value: S.Number }));
-```
-
-### Transient events
-
-```ts
-const tokenDelta = AgentNetworkEvent.of('token-delta', S.Struct({ text: S.String }), {
-  transient: true,
-});
-```
-
-`transient` (default `false`) marks events that may be dropped under back-pressure, such as token deltas or progress ticks. When an agent's mailbox for a run is full, a new transient event replaces the oldest buffered transient event instead of making the publisher wait (and is dropped if there is none to replace). Durable events always wait for room. Transient events are streamed and traced but never written to the network's store, so they never appear in `ctx.history`. The flag is readable as `myEvent.transient`.
-
-A plane knows an event is transient when an agent or aggregator started on it declares its definition (with `transient: true`) in `listensTo` or `emits`. An event only published from outside (e.g. `plane.publish`) whose definition no agent or aggregator of the network declares is treated as durable.
-
-Only a transient event may carry a secret (`S.Redacted`): it is never stored, and streams send each `Redacted` value as `"<redacted>"`, the rest of the payload encoded with its schema as usual (a payload the schema cannot encode is sent as `"<redacted>"` as a whole). A durable event whose schema holds `S.Redacted` anywhere fails `AgentNetwork.setup()` ([`durable-event-redacted`](agent-network.md#wiring-check)), since its encoded form, the one stored and streamed, is the secret in clear.
-
-## Stored and streamed form
-
-Inside the network a payload is a value of the schema's type: what `make` returns, what agents emit and receive as `triggerEvent`, what fold handlers get. The store, and everything that leaves the network (SSE streams, outbound proxies, `ctx.history`), carry it **encoded** with the schema (`S.encode`), as JSON: a `Date` under `S.Date` as an ISO string, `S.NumberFromString` as a string, an `Option` as `{ _tag, value }`. For a schema without transformations (strings, numbers, booleans, literals, structs, arrays) both forms are the same. So an emitted payload must encode to JSON, as `JSON.stringify` writes it: a value with a `toJSON` method in an `S.Unknown` field is stored as what that returns (a `Date` from a database row as its ISO string, which is what folds, history and streams see), but a `Map`, `Set`, `Error` or class instance without one, and a field typed `S.DateFromSelf` (its ISO string is no `Date`), make the emit throw `EmitValidationError`; give such values a schema that encodes them, or convert them first. `.is` checks the decoded form, so for events read from history or a stream it **silently returns `false`** when the schema transforms (no error): decode them with `.decode` (or `S.decodeUnknownSync(myEvent.payload)(event.payload)`). In the encoded form a field renamed with `S.fromKey` is under its encoded key and an `Option` is `{ _tag, value }` (no `_id`). `S.Redacted` would be the secret itself, in clear, so only [transient events](#transient-events) may hold it.
+The definition has the fields `name`, `payload` (the schema) and `transient`.
 
 ## Methods
 
-### `.make(payload)`
+| Method | Takes | Returns |
+|--------|-------|---------|
+| [`make(value)`](#make) | The payload as a value | `{ name, payload }`, to emit |
+| [`fromJson(json)`](#fromjson) | The payload as JSON | `{ name, payload }`, to emit |
+| [`makeBound(meta, value)`](#makebound) | Some `meta`, the payload as a value | The whole event |
+| [`decode(event)`](#decode-and-is) | A whole event as JSON | The whole event |
+| [`is(event)`](#decode-and-is) | Anything | Whether it is such an event |
 
-Creates an unbound event (name + payload) for use with `emit`. Meta is injected by the runtime when emitted.
+All but `is` throw an `InvalidEventError` with every mistake in `issues`: `{ path, message }`, for example `{ path: 'total', message: 'Expected a value greater than 0' }`. Fields that the schema does not know are dropped.
 
-```ts
-emit(myEvent.make({ value: 42 }));
-```
+### `make`
 
-### `.makeBound(meta, payload)`
+<Snippet file="guides/reference/events.ts" region="make" />
 
-Creates a full envelope for tests or manual triggers. `meta` needs a `runId` and a `contextId`. Sync, throws on invalid data.
+For events in your own code. The payload is typed, and is a **value**: the `Date` of `S.Date`, not its text.
 
-```ts
-const envelope = myEvent.makeBound(
-  { runId: crypto.randomUUID(), contextId: crypto.randomUUID() },
-  { value: 42 },
-);
-```
+### `fromJson`
 
-### `.makeEffect(payload)`
+<Snippet file="guides/reference/events.ts" region="from-json" />
 
-Effect version of `make`. Use in Effect pipelines.
+For JSON from elsewhere: a request, a webhook, or the answer of a model. This is the one place where JSON becomes an event. See [Check what a model wrote](../guides/error-handling-observability.md#check-what-a-model-wrote).
 
-### `.makeBoundEffect(meta, payload)`
+### `makeBound`
 
-Effect version of `makeBound`.
+<Snippet file="guides/reference/events.ts" region="bound" />
 
-### `.decode(unknown)`
+An event with its [`meta`](#meta), for a [test](../guides/testing.md). In a network you do not need it: the network adds `meta` to all that is emitted. A `runId` or a `contextId` that you leave out is made up.
 
-Decodes an unknown value into a validated event envelope. Useful for parsing incoming requests.
+### `decode` and `is`
 
-```ts
-const result = Effect.runSync(myEvent.decode(rawData));
-```
+<Snippet file="guides/reference/events.ts" region="decode" />
 
-### `.is(value)`
+`decode` reads a whole event that comes from the [store](stores.md#read-the-history) or from a [stream](io-adapters.md#wire-format). `is` only checks, and it checks the **value**. An event from the store with an `S.Date` has text there, so `is` says no: `decode` it first.
 
-Type guard that checks whether an unknown value matches this event's shape.
+## Transient events
 
-```ts
-if (myEvent.is(someValue)) {
-  console.log(someValue.payload.value);
-}
-```
+<Snippet file="guides/reference/events.ts" region="transient" />
 
-## Event Envelope
+For what is only worth something at this moment: pieces of an answer, progress.
 
-Every event has:
+- **It is not stored.** It is missing in `history` and in folds, and a client that reconnects does not get it again.
+- **It may be dropped.** When too many events wait for an agent, a new transient one takes the place of the oldest transient one. Clients that are connected get all of them.
+- **It does not count** for `maxEvents`.
+- **It may hold a secret.** A field of `S.Redacted(S.String)` is sent to clients as `"<redacted>"`. In an event that is stored, such a field makes [setup](agent-network.md#wiring-check) throw.
 
-```ts
-{
-  name: string;           // Event name
-  meta: {
-    runId: string;
-    contextId: string;
-    eventId?: string;       // Unique id; set on publish when missing
-    correlationId?: string; // Shared by an emitAndAwait request and its replies
-    causationId?: string;   // eventId of the event whose handling emitted this one
-    ts?: number;            // Publish time (epoch ms); set on publish when missing
-    depth?: number;         // Hops from the run's start event (0); checked against maxDepth
-  };
-  payload: T;            // Validated against schema
-}
-```
+The network knows it by the definition in `.listensTo` or `.emits` of an agent. An event that is only published from outside, and that no agent declares, is stored.
 
-## See Also
+## `meta`
 
-- [Events (Concepts)](../concepts/events.md)
+| Field | |
+|-------|---|
+| `runId`, `contextId` | The run, and the conversation it belongs to |
+| `eventId` | Unique id of this event |
+| `ts` | When it was published, in milliseconds since 1970 |
+| `agent` | The name of the agent that emitted it. Missing for events from outside |
+| `causationId` | The `eventId` of the event that led to this one |
+| `correlationId` | Shared by a request of [`ask`](agent.md#ask) and its answers |
+| `depth` | Steps from the event that started the run, which has `0`. See [`maxDepth`](../guides/error-handling-observability.md#run-limits-usage-and-budgets) |
+| `principalId` | Who the run belongs to. Missing when nobody was logged in |
+
+The network sets all of them. `runId` and `contextId` come from [`app.start`](running-network.md#start) or from the endpoint.
+
+## In the store and on the wire
+
+Your agents get payloads as values. The store, `history` and streams have them as JSON, encoded with the schema: the `Date` of an `S.Date` is an ISO string there. For strings, numbers, booleans, objects and arrays both are the same.
+
+So the payload of an event that is not transient has to fit into JSON. In a field of `S.Unknown`, a `Map`, an `Error`, `NaN` or an instance of a class makes `emit` throw. Give the field a schema, or convert the value first. For numbers from a calculation, `S.Finite` is a better choice than `S.Number`, which takes `NaN`.
+
+Events that are stored can be older than your code. How to change a schema then: [Stored events are decoded](../concepts/context.md#stored-events-are-decoded).
+
+## See also
+
+- [Events](../concepts/events.md), the idea
 - [Channels](channel-api.md)

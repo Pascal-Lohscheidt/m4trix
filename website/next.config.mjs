@@ -43,6 +43,16 @@ const nextConfig = {
       { source: '/docs/evals', destination: '/docs/evals/overview', permanent: true },
       { source: '/docs/tracing', destination: '/docs/tracing/overview', permanent: true },
       { source: '/docs/guides/next.js', destination: '/docs/guides/nextjs', permanent: true },
+      {
+        source: '/docs/api-reference/agent-factory',
+        destination: '/docs/api-reference/agent',
+        permanent: true,
+      },
+      {
+        source: '/docs/api-reference/agent-factory.md',
+        destination: '/docs/api-reference/agent.md',
+        permanent: true,
+      },
       { source: '/docs/README', destination: '/docs', permanent: true },
       { source: '/docs/index', destination: '/docs', permanent: true },
     ];

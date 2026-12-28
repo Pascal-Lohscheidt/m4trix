@@ -1,45 +1,130 @@
 ---
-title: "Types / Advanced Generics"
+title: "Types, Tracer and Event Plane"
+description: "Types for functions of your own, what a usage report holds, the hooks of a tracer, the event plane below the app, default values, and where every other type is explained."
+sidebarTitle: "Types, Tracer, Event Plane"
 ---
 
-m4trix provides full TypeScript inference from event schemas through agent logic to HTTP responses.
+TypeScript infers the types of an agent from its events, layers and folds. You only write one down when you move code into a function of its own.
 
-## Event Inference
+## Types for your own functions
 
-When you define events with `AgentNetworkEvent.of()`, the payload type is inferred from the Effect schema:
+<Snippet file="guides/reference/types.ts" region="helpers" title="assistant.ts" />
 
-```ts
-const req = AgentNetworkEvent.of('req', S.Struct({ query: S.String }));
-// req payload type: { query: string }
-```
+| Type | |
+|------|---|
+| `typeof Answer.payload.Type` | The payload of an event |
+| `EventEnvelope<typeof Answer>` | A whole event with `name`, `meta` and `payload`, as an agent gets it in `triggerEvent` |
+| `EmitPayload<typeof Answer>` | An event without `meta`, as `Answer.make` returns it and `emit` takes it |
+| `Envelope` | An event you know nothing about: its `payload` is `unknown`. `Answer.is(event)` and `Answer.decode(event)` make a typed one of it |
+| `EventMeta`, `Principal` | The `meta` of an event, and who a run is for |
+| `LayersFromDeps<typeof Db>` | `layers`, with one entry per [layer](agent.md#dependency-layers). For several: `LayersFromDeps<typeof Db \| typeof Mailer>` |
+| `FoldReadStateOf<typeof Conversation>` | The state of a [fold](../concepts/context.md) as an agent gets it |
+| `EventHistory`, `RunTraceScope`, `AgentToolCollection` | `history`, `tracing` and `tools` of an agent |
+| `AgentContext` | All an agent gets, with a type parameter for each part. Often it is less work to list the fields you need, as above |
+| `RunningNetwork`, `RunHandle`, `RunOutcome` | What `network.start()`, `app.start()` and `run.outcome()` return |
 
-## Agent Logic Inference
+## Usage
 
-In `.logic()`, `triggerEvent` is a union of all `listensTo` event envelopes:
+`reportUsage(usage)` in an agent or a tool takes a `UsageReport`. All fields are optional:
 
-```ts
-Agent.of('summarizer')
-  .listensTo([eventA, eventB])
-  .emits([outEvent])
-  .logic(async ({ triggerEvent, emit }) => {
-    // triggerEvent: { name: 'a', meta, payload: { x: number } }
-    //             | { name: 'b', meta, payload: { y: string } }
-    if (triggerEvent.name === 'a') {
-      emit({ name: 'out', payload: { result: String(triggerEvent.payload.x) } });
-    } else {
-      emit({ name: 'out', payload: { result: triggerEvent.payload.y } });
-    }
-  });
-```
+| Field | |
+|-------|---|
+| `inputTokens` | Tokens of the prompt, those from and into the cache included |
+| `outputTokens` | Tokens of the answer, reasoning included |
+| `totalTokens` | What `maxTokens` counts. Default: the two above |
+| `cacheReadTokens`, `cacheWriteTokens` | The part of `inputTokens` that came from the cache, or went into it |
+| `costUsd` | What `maxCostUsd` counts |
+| `model` | For the totals of each model |
 
-## Emit Typing
+A negative number or `NaN` is left out, with a warning in the [log](../guides/observability.md#logger).
 
-The `emit()` function only accepts events declared in `.emits()`. TypeScript will error if you emit an undeclared event or wrong payload shape. The same check runs at runtime (payloads built from model output bypass the types): an undeclared event or a payload that fails the schema throws `EmitValidationError` and fails the agent's invocation. See [`.emits()`](agent-factory.md#emitsevents).
+`RunUsage` is the sum of all reports: the same six numbers, and `byModel` with them for each model. It is the `usage` in the event that [ends a run](io-adapters.md#run-lifecycle). See [Limits, usage and budgets](../guides/error-handling-observability.md#run-limits-usage-and-budgets).
 
-## Channel Names
+## `NetworkTracer`
 
-Channel names use a branded type (`ChannelName`) and must be kebab-case. This is enforced at runtime.
+The `networkTracer` of a network is told what happens. [`@m4trix/tracing`](../guides/observability.md#traces) is one; to send runs elsewhere, write your own:
 
-## Effect Integration
+<Snippet file="guides/reference/types.ts" region="tracer" title="timings.ts" />
 
-m4trix uses [Effect](https://effect.website/) for schema validation and concurrency. The event plane runs inside an Effect scope. For advanced use, you can compose with Effect's `Effect` type and use `.makeEffect()` / `.makeBoundEffect()` for event creation.
+| Hook | Called |
+|------|--------|
+| `onRunStart({ runId, contextId })` | Before the first event of a run is published. The run waits for it, so be quick |
+| `onEventPublish({ channel, name, meta, payload })` | For each channel an event goes to |
+| `onAgentInvokeStart({ agentId, channel, trigger })` | An agent begins to work on an event. Returns the scope that the agent gets as `tracing` |
+| `onAgentInvokeEnd(scope, error?, { status })` | It is done |
+| `onUsage({ runId, contextId, agentId, tool, usage, runUsage, scope })` | Usage was reported. `runUsage` is the sum so far. The only hook you can leave out |
+| `onRunEnd({ runId, contextId }, error?, { status })` | The run is over |
+| `flush()` | Write what you still hold. Called when a run is over |
+
+- **`status`** is `ok`, `error` or `cancelled`. A cancelled run has an `error` too, a `RunCancelledError`, so look at `status` first.
+- **A scope** has `runId`, `contextId`, `startRun(type, name, input)` and `flush()`. `startRun` returns a span with a `runId` and `end(output?, error?)`. `type` is `'llm'`, `'tool'`, `'agent'` or `'chain'`. The network itself uses it for tools.
+- **A hook that throws** is logged and does no harm.
+
+`noopNetworkTracer` and `noopRunTraceScope(meta?)` do nothing, and are good to build on. `consoleNetworkTracer` prints every hook.
+
+The options `tracingLayer` and `consoleTracing` are something else: they are for the spans of [Effect](https://effect.website), which the network makes for its own steps. `consoleTracer` prints those, and `consoleTracerLayer` is the same as a layer.
+
+## The event plane
+
+`app.plane`, an `EventPlane`, is what carries the events of an app. `app.start`, `reply`, `history` and `expose` are built on it, and are what you want. Take the plane for things they do not offer, such as reading a channel over all runs. It speaks [Effect](https://effect.website), so you need the package `effect` in the version that `@m4trix/core` uses:
+
+<Snippet file="guides/reference/types.ts" region="plane" />
+
+| Member | |
+|--------|---|
+| `publish(channel, event)`, `publishToChannels(channels, event)` | Publish an event with its `meta`. `false` when nobody took it. Fail with a `PublishError`: one of the [errors of events](errors.md#events) |
+| `subscribe(channel, filter?)` | A queue with the events of the channel from now on. Read it: a full queue holds up the runs whose events it gets. `filter` keeps out what you do not need |
+| `publishAndAwait(channels, event, match, { timeout? })` | Publishes, and waits for the event that `match` returns `true` for. Fails with an [`AskTimeoutError`](errors.md#in-an-agent) after 30 seconds |
+| `history(scope)` | As [`app.history`](running-network.md#history-and-fold), with `{ runId, contextId, principalId? }` |
+| `getRunOutcome(runId)` | How a run ended. `undefined` while it goes on, and for runs from long ago |
+| `awaitRunEnd(runId)` | The same, as soon as it is over |
+| `endRun(meta, outcome)`, `reportAgentError(trigger, agentId, error)` | End a run from outside, or let an agent fail |
+| `superviseRun(meta, { idleTimeout, maxDuration })` | Watches the time limits of a run until it is over |
+| `shutdown` | Use [`app.stop()`](running-network.md#stop) instead |
+
+**A run that begins with `publish` has no time limits,** and tracers do not see it begin and end. `app.start` does both. If you need `publish` for it, add `superviseRun`.
+
+## Default values
+
+| Constant | Value |
+|----------|-------|
+| `DEFAULT_RUN_IDLE_TIMEOUT`, `DEFAULT_RUN_MAX_DURATION` | `'60 seconds'`, `'10 minutes'` |
+| `DEFAULT_RUN_MAX_DEPTH`, `DEFAULT_RUN_MAX_EVENTS` | `100`, `1000` |
+| `DEFAULT_RUN_LIMITS` | These two, and `Infinity` for `maxTokens` and `maxCostUsd` |
+| `DEFAULT_RECONNECT_WINDOW` | `'30 seconds'` |
+| `DEFAULT_IN_MEMORY_STORE_TTL`, `DEFAULT_IN_MEMORY_STORE_MAX_CONTEXTS` | `'30 minutes'`, `1000` |
+| `DEFAULT_FOLD_CACHE_TTL`, `DEFAULT_FOLD_CACHE_MAX_ENTRIES` | `'30 minutes'`, `1000` |
+| `DEFAULT_POSTGRES_SCHEMA` | `'m4trix'` |
+| `RESERVED_EVENT_PREFIX` | `'m4trix:'`. `isReservedEventName(name)` checks for it |
+
+`consoleNetworkLogger` is the logger of a network that you give none.
+
+## Where the other types belong
+
+Names of options and results that you rarely write yourself. Your editor shows their fields.
+
+| Explained in | Types |
+|--------------|-------|
+| [Events](agent-network-event.md) | `AgentNetworkEventDef`, `AgentNetworkEventOptions`, `EventMetaSchema`, `EnvelopeLike`, `UnboundEvent`, `ValidationIssue` |
+| [Agents](agent.md) | `AgentBuilder`, `AgentBinding`, `AgentRunControls`, `AnyAgent`, `EmitsOptions`, `EmitViolation`, `AskFn`, `AskHandler`, `AskOptions`, `AwaitedEvents`, `AwaitedResult`, `UsageReporter`, `UsageSource`, `UsageTotals` |
+| [Layers](agent.md#dependency-layers) | `DependencyLayerDef`, `DependencyLayerValue`, `DependencyLayerInstance`, `DependencyLayerInstanceTypeId`, `isDependencyLayerInstance`, `LayerInstancesFromDeps`, `LayerName` |
+| [Tools](tools.md) | `ToolDefinition`, `AnyToolDefinition`, `ToolExecutionContext`, `ToolExecuteOptions`, `ToolBindOptions`, `ToolRunControls`, `ToolEmitFn`, `ToolDeps`, `ToolRetryOptions`, `RetryOptions`, `ToolApprovalContext`, `BoundTool`, `ToolSchema`, `ToolIssue`, `ToolModelResult`, `ToolModelError`, `ToolModelErrorKind`, `ToolJsonSchema`, `ToolParametersJsonSchema`, `JsonSchemaToolOptions`, `AnthropicTool`, `OpenAIFunctionTool`, `AiSdkTool`, `AiSdkToolCallOptions`, `AiSdkHelpers` |
+| [Tool sources](../guides/tool-sources.md) | `ToolSourceContext`, `McpToolsOptions`, `McpClient`, `McpCallOptions`, `McpRequestOptions`, `SkillFiles`, `SkillSummary`, `SkillsDirectoryOptions`, `SkillsDirectoryEntry`, `ToolSearchOptions`, `CodeToolOptions`, `CodeSandbox`, `CodeSandboxOptions` |
+| [Models](../guides/models.md) | `ModelRequest`, `ModelCallOptions`, `ModelPart`, `ModelTextDelta`, `ModelReasoningDelta`, `ModelToolCall`, `ModelFinish`, `ModelFinishReason`, `ModelCompletion`, `CompleteOptions`, `ModelRetry`, `ModelToolChoice`, `ProviderData`, `AiSdkModelOptions`, `AiSdkStreamText`, `AiSdkStreamResult` |
+| [Messages for a model](../guides/models.md#keep-what-came-before) | `ModelMessage`, `ModelUserMessage`, `ModelAssistantMessage`, `ModelToolMessage`, `ModelToolResult`, `ModelText`, `ModelReasoning`, `ModelFile`, `ModelMessagesOptions`, `ConversationState`, `ConversationEntry` |
+| [Loop agent](../guides/loop-agent.md) | `LoopAgentOptions`, `LoopAgentContext`, `LoopAgentTools`, `LoopAgentHooks`, `LoopToolCall`, `LoopToolDecision`, `LoopToolResult`, `LoopFinishedToolCall` |
+| [Messages of a chat](../guides/loop-agent.md#stream-it-to-a-browser), from `@m4trix/core/chat` | `ChatUserMessage`, `ChatAssistantMessage`, `ChatTextPart`, `ChatReasoningPart`, `ChatToolPart`, `ChatFilePart`, `ChatEventLike` |
+| [Networks](agent-network.md) | `AgentNetworkBuilder`, `AgentNetworkSetupContext`, `AgentNetworkSetupOptions`, `AgentErrorPolicy`, `FoldCacheOptions`, `NetworkWiringOptions`, `NetworkValidationResult`, `WiringIssue`, `WiringErrorCode`, `WiringWarningCode`, `RegistrableAgent`, `RunTerminalEvent` |
+| [Channels](channel-api.md) | `ConfiguredChannel`, `ChannelName`, `ProxyDef`, `ProxyDirection` |
+| [A started network](running-network.md) | `NetworkStartOptions`, `StartRunOptions`, `RunUntilOptions`, `RunTimeoutOptions`, `RunLimitOptions`, `RunLimits`, `ResolvedRunLimits`, `RunMeta`, `ReplyTarget`, `ActingPrincipal`, `ConversationScope`, `HistoryScope`, `ConversationHistory` |
+| [Expose over HTTP](io-adapters.md) | `SseProxyConsumerOptions`, `SseProxyConsumer`, `SseProxyHandle`, `InteractiveProxyHandle`, `BoundProxyPublisher`, `ExposedAPI`, `ExposedStream`, `StreamFactory`, `ExposeRequest`, `AuthResult`, `OnRequestContext`, `PublishInboundOptions`, `PublishTarget`, `ProxyEventMeta`, `ProxyPrincipalOptions`, `FetchEndpointOptions`, `FetchHandler`, `ExpressEndpointOptions`, `ExpressHandler`, `ExpressRequest`, `ExpressResponse`, `FormatSSEOptions`, `ExposeValidationErrorBody`, `ExposeRunNotFoundErrorBody` |
+| [Custom proxies](io-adapters.md#custom-proxies) | `ProxyExposeContext`, `CustomProxyConsumer`, `ProxyConsumer`, of which `ProxyConsumer.sse` is another name for `registerSSEStream` |
+| [How a run ends](io-adapters.md#run-lifecycle) | `RunLifecycleEvent`, `isRunEndEnvelope`, `RunLifecycleEventName`, `RunLifecycleEnvelope`, `RunEndEnvelope`, `RunCompletedEnvelope`, `RunFailedEnvelope`, `RunCancelledEnvelope`, `AgentErrorEnvelope`, `RunCompletedPayload`, `RunFailedPayload`, `RunCancelledPayload`, `AgentErrorPayload`, `RunEndUsage`, `RunErrorKind`, `RunLimitName`, `SerializedRunError` |
+| [Logs, metrics and traces](../guides/observability.md) | `NetworkLogger`, `NetworkMetric`, `NetworkMetricName`, `NetworkMetricHandler`, `RunMetricStatus`, `NetworkUsageEvent`, `NetworkTraceStatus`, `NetworkTraceEndOptions`, `TraceRunType`, `RunSpan` |
+| [Stores](stores.md) | `InMemoryNetworkStoreOptions`, `OpenRun`, `OpenRunResult`, `CloseRun`, `RunRecord`, `RunRef`, `RunSlot`, `RunMessage`, `RunMessageRef`, and for [Postgres](../guides/postgres-store.md) `PostgresStore`, `PostgresStoreOptions`, `PostgresStoreAge`, `PostgresQuery` |
+| [Folds](../concepts/context.md) | `ContextFold`, `ContextFoldBuilder`, `ContextFoldBase`, `ContextFoldOptions`, `AnyContextFold`, `FoldScope`, `FoldStateOf`, `DeepReadonly`, `FoldAccessor`, `FoldAccessors`, `FoldReader`, `FoldCompact`, `FoldCompactFn`, `FoldCompactionErrorReason`, `FoldCheckpointEnvelope`, `FoldCheckpointEventName`, `FoldCheckpointPayload`, `foldCheckpointEventName` |
+| [Folds with segments](../concepts/context.md) | `SegmentedFold`, `Segment`, `SegmentAttachOptions`, `SegmentedFoldOptions`, `SegmentedState`, `AnySegmentedFold`, `AnySegmentedState`, `SegmentedCompactInput`, `SegmentedCompactOptions`, `SegmentedCompaction`, `SegmentedFoldCompact`, `SegmentOf`, `SegmentDataOf`, `SegmentDataOfKind`, `SegmentKindOf`, `SegmentTagOf`, `SummaryOf` |
+| [Views](../concepts/context.md) | `ContextView`, `ContextViewBuilder`, `SegmentedContextView`, `SegmentedViewOptions`, `StateViewOptions`, `ViewReadOptions`, `ViewResult`, `ViewSplit`, `ViewSplitOptions`, `ContextStrategy`, `SegmentContextStrategy`, `ContextStrategyBudget`, `CountUnitOf`, `DropOldestOptions`, `ElideOptions`, `KeepFrom`, `approxTokenCount` |
+| [Testing](../guides/testing.md), from `@m4trix/core/testing` | `ScriptedModel`, `ScriptedTurn`, `ScriptedToolCall`, `CreateStore`, `CreateTransport`, `StoreContractTestApi`, `TransportContractTestApi` |
+
+Some names only appear in messages of the compiler, and say what is wrong: `DuplicateFoldName`, `DuplicateFoldHandler`, `UniqueFolds`, `UnhandledFoldEvent`, `InvalidFoldName`, `ValidFoldName`, `InvalidSegmentTag`, `ValidSegmentTag`, `KindNeedsSegmentTag`, `FoldCannotCompact`, `ViewNeedsMeasure`.

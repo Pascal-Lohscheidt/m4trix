@@ -2,9 +2,10 @@ import { DOCS_SLUGS, docsHref } from './navigation';
 
 const KNOWN = new Set(DOCS_SLUGS);
 
-/** Old Mintlify paths that no longer match a file name. */
+/** Paths of pages that have another name now: the old ones of Mintlify, and renamed pages. */
 const ALIASES: Record<string, string> = {
   README: 'index',
+  'api-reference/agent-factory': 'api-reference/agent',
   'guides/next.js': 'guides/nextjs',
 };
 
