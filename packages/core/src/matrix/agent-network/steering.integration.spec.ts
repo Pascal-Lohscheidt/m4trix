@@ -551,6 +551,126 @@ describe('ctx.inbox', () => {
     await talk.expectNothingLeft();
   });
 
+  describe('takes what comes into the run because another agent has time for it', () => {
+    /** `reader` has nothing to do. `writer` does what the test says while the store is held up. */
+    const openWithReader = async (
+      atWork: (own: {
+        readonly take: () => string[];
+        readonly has: () => boolean;
+        readonly tell: (text: string) => void;
+      }) => Promise<void> | void,
+      isRefused: (text: string) => boolean = () => false,
+    ) => {
+      const { gate, reach, reached, open: letGo } = createGates();
+      const heard: string[] = [];
+      const listener = (id: string) => Agent.of(id).listensTo([Say]).emits([Note]);
+      const reader = listener('reader').logic(async ({ triggerEvent }) => {
+        heard.push(`reader ${textOf(triggerEvent)}`);
+      });
+      const writer = listener('writer').logic(async ({ triggerEvent, inbox, emit }) => {
+        const text = textOf(triggerEvent);
+        heard.push(`writer ${text}`);
+        if (text !== '1') return;
+        await gate('writer');
+        await atWork({
+          take: () => inbox.take().map(textOf),
+          has: () => inbox.has(),
+          tell: (more) => emit(note(more)),
+        });
+      });
+      const talk = await open({
+        ...only(reader, writer),
+        beforeAppend: async (event) => {
+          if (event.name !== 'say' && event.name !== 'note') return;
+          const text = textOf(event);
+          // It is held up once, however often the store is asked.
+          if (text !== '1' && !reached.includes(`store ${text}`)) await gate(`store ${text}`);
+          if (isRefused(text)) throw new Error('the store is down');
+        },
+      });
+      const run = await talk.app.start(say('1'), { contextId });
+      await reach('writer');
+      await vi.waitFor(() => expect(heard).toContain('reader 1'));
+      return { ...talk, run, heard, reach, letGo };
+    };
+
+    test('while the store is asked to keep it: it is before what the agent says next', async () => {
+      const seen: unknown[] = [];
+      const talk = await openWithReader(({ take, has, tell }) => {
+        seen.push(has(), take(), has(), take());
+        tell('read');
+      });
+      const steering = talk.app.start(say('2'), steer());
+      await talk.reach('store 2');
+      expect(talk.log()).toEqual(['say 1']);
+      talk.letGo('writer');
+      await vi.waitFor(() => expect(seen).toEqual([true, ['2'], false, []]));
+      talk.letGo('store 2');
+      await talk.reach('store read');
+      talk.letGo('store read');
+      expect((await steering).runId).toBe(talk.run.runId);
+      expect(await talk.run.outcome()).toMatchObject(settled);
+      expect(talk.log()).toEqual(['say 1', 'say 2', 'note read', 'completed']);
+      // Each of them had it once.
+      expect([...talk.heard].sort()).toEqual(['reader 1', 'reader 2', 'writer 1']);
+      await talk.expectNothingLeft();
+    });
+
+    test('while it waits behind other events: it is where the agent took it', async () => {
+      const seen: unknown[] = [];
+      let goOn = (): void => {};
+      const talk = await openWithReader(async ({ take, has, tell }) => {
+        tell('a');
+        await new Promise<void>((resolve) => {
+          goOn = resolve;
+        });
+        tell('b');
+        seen.push(has(), take(), has());
+        tell('c');
+      });
+      talk.letGo('writer');
+      await talk.reach('store a');
+      const steering = talk.app.start(say('2'), steer());
+      // It is in the queue of the run, so nobody else may have it.
+      await talk.inLine(1);
+      goOn();
+      await vi.waitFor(() => expect(seen).toEqual([true, ['2'], false]));
+      for (const text of ['a', 'b', '2', 'c']) {
+        await talk.reach(`store ${text}`);
+        talk.letGo(`store ${text}`);
+      }
+      expect((await steering).runId).toBe(talk.run.runId);
+      expect(await talk.run.outcome()).toMatchObject(settled);
+      expect(talk.log()).toEqual(['say 1', 'note a', 'note b', 'say 2', 'note c', 'completed']);
+      expect([...talk.heard].sort()).toEqual(['reader 1', 'reader 2', 'writer 1']);
+      await talk.expectNothingLeft();
+    });
+
+    test('when the store refuses it, the run fails and it begins the next one', async () => {
+      let refused = 0;
+      const taken: string[] = [];
+      const talk = await openWithReader(
+        ({ take }) => void taken.push(...take()),
+        (text) => {
+          const isDown = text === '2' && refused < 3;
+          if (isDown) refused += 1;
+          return isDown;
+        },
+      );
+      const steering = talk.app.start(say('2'), steer({ runId: 'next' }));
+      await talk.reach('store 2');
+      talk.letGo('writer');
+      await vi.waitFor(() => expect(taken).toEqual(['2']));
+      talk.letGo('store 2');
+      expect(await talk.run.outcome()).toMatchObject({ status: 'failed' });
+      const next = await steering;
+      expect(next.runId).toBe('next');
+      expect(await next.outcome()).toMatchObject(settled);
+      expect(talk.heard.filter((it) => it.endsWith('2')).sort()).toEqual(['reader 2', 'writer 2']);
+      await talk.expectNothingLeft();
+    });
+  });
+
   test('says whether something waits, and leaves it where it is', async () => {
     const { gate, reach, open: letGo } = createGates();
     const seen: boolean[] = [];

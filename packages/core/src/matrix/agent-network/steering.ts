@@ -125,8 +125,14 @@ export type TakenEvent = {
   readonly envelope: Envelope;
   /** Publishes it there; calls `onStored` once it is stored. To be carried out in the run's outbox. */
   readonly publish: (onStored: () => void) => Effect.Effect<void>;
-  /** To be called when that will never be. */
-  readonly drop: () => void;
+  /** Gives it back, for when that will never be. `false` once it is on its way to the store. */
+  readonly drop: () => boolean;
+};
+
+/** An event that is on its way into a run where an agent has time for it. */
+type Arriving = Pick<TakenEvent, 'envelope' | 'drop'> & {
+  readonly listeners: readonly AttachedAgent[];
+  isStored: boolean;
 };
 
 /** Has the runs that go on in the conversation of `meta` take what waits there. */
@@ -144,13 +150,13 @@ export type PlaneSteering = {
    * it. To be called whenever that may have changed: it does nothing where nobody steers.
    */
   readonly offer: (run: RunRecord) => void;
-  /** Whether something waits that `agent` listens to and `wants`, by its name. */
-  readonly waits: (
+  /** What waits that `agent` listens to and `wants`, by its name: in the order it came. */
+  readonly waiting: (
     agent: AttachedAgent,
     run: RunRecord,
     wants: (name: string) => boolean,
-  ) => boolean;
-  /** Takes it, in the order it came. */
+  ) => readonly Envelope[];
+  /** Takes it. */
   readonly take: (
     agent: AttachedAgent,
     run: RunRecord,
@@ -186,6 +192,21 @@ export function createPlaneSteering(own: {
     const ofRun = reserved.get(run) ?? new Map<AttachedAgent, number>();
     reserved.set(run, ofRun.set(agent, (ofRun.get(agent) ?? 0) + delta));
   };
+
+  /**
+   * For each run the events that others have time for, until all have them. An agent at work may want
+   * one before it is in its mailbox: once that is empty, the agent may end the run.
+   */
+  const arriving = new WeakMap<RunRecord, Set<Arriving>>();
+  const arrivingFor = (
+    agent: AttachedAgent,
+    run: RunRecord,
+    wants: (name: string) => boolean,
+  ): Arriving[] =>
+    [...(arriving.get(run) ?? [])].filter(
+      ({ envelope, listeners }) =>
+        wants(envelope.name) && listeners.includes(agent) && !agent.delivered.has(envelope),
+    );
 
   /** For each run what gives back the events that are in its queue, the first one first. */
   const queued = new WeakMap<RunRecord, Set<() => void>>();
@@ -251,9 +272,11 @@ export function createPlaneSteering(own: {
     const queue = queued.get(run) ?? new Set();
     queued.set(run, queue);
     // Whoever drops the queue calls it. Once the event is on its way it is the store that knows.
-    const drop = (): void => {
+    const drop = (): boolean => {
       run.unstored.delete(drop);
-      if (queue.delete(drop)) settle(false);
+      const isWaiting = queue.delete(drop);
+      if (isWaiting) settle(false);
+      return isWaiting;
     };
     run.unstored.add(drop);
     queue.add(drop);
@@ -304,11 +327,22 @@ export function createPlaneSteering(own: {
       const moving = move(steerer, run);
       if (!moving) continue;
       for (const agent of free) reserve(run, agent, 1);
+      const coming = arriving.get(run) ?? new Set();
+      const event: Arriving = {
+        envelope: moving.envelope,
+        listeners,
+        isStored: false,
+        drop: () => moving.drop() && coming.delete(event),
+      };
+      arriving.set(run, coming.add(event));
       const publishing = moving
-        .publish(() => {})
+        .publish(() => {
+          event.isStored = true;
+        })
         .pipe(
           Effect.ensuring(
             Effect.sync(() => {
+              coming.delete(event);
               for (const agent of free) reserve(run, agent, -1);
               // They may be done with it already.
               offer(run);
@@ -330,10 +364,32 @@ export function createPlaneSteering(own: {
         )
       : [];
 
+  /** Takes one that the store has or is asked to keep. By the turn of `publish` that is over. */
+  const takeArriving = (agent: AttachedAgent, event: Arriving): TakenEvent => {
+    agent.delivered.add(event.envelope);
+    return {
+      envelope: event.envelope,
+      publish: (onStored) =>
+        Effect.sync(() => {
+          if (event.isStored) onStored();
+        }),
+      drop: event.drop,
+    };
+  };
+
   return {
     offer,
-    waits: (...wanted) => forAgent(...wanted).length > 0,
-    take: (agent, run, wants) =>
-      forAgent(agent, run, wants).flatMap((steerer) => move(steerer, run, agent) ?? []),
+    waiting: (...wanted) => [
+      ...arrivingFor(...wanted).map(({ envelope }) => envelope),
+      ...forAgent(...wanted).map(({ event }) => event),
+    ],
+    take: (agent, run, wants) => {
+      // The others get it where this one takes it, unless it has a place in the run already.
+      const placed = arrivingFor(agent, run, wants).filter((event) => !event.drop());
+      return [
+        ...placed.map((event) => takeArriving(agent, event)),
+        ...forAgent(agent, run, wants).flatMap((steerer) => move(steerer, run, agent) ?? []),
+      ];
+    },
   };
 }

@@ -4,7 +4,7 @@ import { scriptedModel } from '../testing/scripted-model.js';
 import { Agent } from './agent.js';
 import type { EventEnvelope } from './agent-builder.js';
 import { AgentNetworkEvent } from './agent-network/agent-network-event.js';
-import type { AgentInbox } from './inbox.js';
+import { type AgentInbox, inboxFrom } from './inbox.js';
 import type { ModelMessage } from './model/chat-model.js';
 import { complete } from './model/complete.js';
 
@@ -125,6 +125,15 @@ describe('an agent that is invoked without a network', () => {
       inbox: [message('a'), answer, result(1), message('b')],
     });
     expect(taken).toEqual([['message', 'result', 'message'], [], ['answer'], []]);
+  });
+
+  test('may be looked into by the agents of this package', () => {
+    const waiting = [message('a'), result(1), message('b')];
+    const inbox = inboxFrom(waiting);
+    expect(inbox.peek([Message])).toEqual([message('a'), message('b')]);
+    expect(inbox.peek()).toEqual(waiting);
+    expect(inbox.take([Message])).toEqual([message('a'), message('b')]);
+    expect(inbox.peek()).toEqual([result(1)]);
   });
 
   test('takes from an inbox of your own', async () => {

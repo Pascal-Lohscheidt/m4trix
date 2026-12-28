@@ -1,7 +1,7 @@
 import { Cause, Clock, Deferred, Effect, Exit } from 'effect';
 import { type CallScope, createCallScope } from '../call-scope.js';
 import { createFoldReader } from '../context/fold-reader.js';
-import { type AgentInbox, wantsOnly } from '../inbox.js';
+import { type OpenInbox, wantsOnly } from '../inbox.js';
 import type { Principal } from '../principal.js';
 import { inSpan } from '../spans.js';
 import type { NetworkTraceStatus } from '../tracing/network-tracer.js';
@@ -19,7 +19,7 @@ import type { EventPlane } from './event-plane.js';
 import { isAbortOf, logFailure } from './failure-log.js';
 import { type HistoryScope, storeKeyOf } from './history.js';
 import { finishedInTime, finishOf, takesLastWords } from './last-words.js';
-import { type MailboxEntry, type Turn, takeFromMailbox, waitsInMailbox } from './mailboxes.js';
+import { type MailboxEntry, type Turn, takeFromMailbox, waitingInMailbox } from './mailboxes.js';
 import { createOpenCalls, type OpenCalls } from './open-calls.js';
 import { type Place, withPlace } from './place.js';
 import type { PlaneInternals } from './plane-internals.js';
@@ -231,24 +231,29 @@ export function handleEntry(
     onRead: foldReadReporter(internals.metric),
   });
   /** `ctx.inbox` of an invocation, until that `isOver`. What is stored already comes first. */
-  const inboxOf = (isOver: () => boolean): AgentInbox<Envelope> => ({
-    take: (only?: ReadonlyArray<{ readonly name: string }>): Envelope[] => {
+  const inboxOf = (isOver: () => boolean): OpenInbox<Envelope> => {
+    const peek = (only?: ReadonlyArray<{ readonly name: string }>): Envelope[] => {
       if (run.outcome || isOver()) return [];
       const wants = wantsOnly(only);
-      const taken = takeFromMailbox(attached, run, wants);
-      for (const { envelope, publish, drop } of internals.steering.take(attached, run, wants)) {
-        if (enqueueEmit(envelope.name, (settle) => publish(() => settle(true)))) {
-          taken.push(envelope);
-        } else drop();
-      }
-      return taken.map(triggerOf);
-    },
-    has: (only) => {
-      if (run.outcome || isOver()) return false;
-      const wants = wantsOnly(only);
-      return waitsInMailbox(attached, run, wants) || internals.steering.waits(attached, run, wants);
-    },
-  });
+      const steering = internals.steering.waiting(attached, run, wants);
+      return [...waitingInMailbox(attached, run, wants), ...steering].map(triggerOf);
+    };
+    return {
+      peek,
+      has: (only) => peek(only).length > 0,
+      take: (only?: ReadonlyArray<{ readonly name: string }>): Envelope[] => {
+        if (run.outcome || isOver()) return [];
+        const wants = wantsOnly(only);
+        const taken = takeFromMailbox(attached, run, wants);
+        for (const { envelope, publish, drop } of internals.steering.take(attached, run, wants)) {
+          if (enqueueEmit(envelope.name, (settle) => publish(() => settle(true)))) {
+            taken.push(envelope);
+          } else drop();
+        }
+        return taken.map(triggerOf);
+      },
+    };
+  };
   const invokeAndTrace = Effect.fnUntraced(function* (place: Place | undefined) {
     const scope = yield* Effect.promise(() =>
       networkTracer.onAgentInvokeStart({ agentId, channel, trigger: envelope }),

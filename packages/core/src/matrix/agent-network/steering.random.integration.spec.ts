@@ -123,13 +123,14 @@ function createWorld(random: Random, { failures, endsOnDone }: WorldOptions) {
         for (const { pause, does } of plan.steps) {
           await sleep(pause);
           if (does !== 'emit') {
-            const isStored = new Set(talk.stored.map(({ meta }) => meta.eventId));
+            // These have their place already.
+            const areWritten = new Set(written);
             const mayTake = inbox.has();
             const taken = does === 'take all' ? inbox.take() : inbox.take([Message]);
             if (does === 'take all') expect(taken.length > 0).toBe(mayTake);
             for (const event of taken) {
               handled.push({ agentId, id: idOf(event), runId, isTaken: true });
-              if (!isStored.has(event.meta.eventId)) ids.push(idOf(event));
+              if (!areWritten.has(idOf(event))) ids.push(idOf(event));
             }
           }
           say();

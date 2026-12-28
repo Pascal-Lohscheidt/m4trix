@@ -44,6 +44,12 @@ export type AgentInbox<TEvent> = {
   has(only?: ReadonlyArray<Takeable<NameOf<TEvent>>>): boolean;
 };
 
+/** @internal An inbox as the runtime makes it: agents of this package may look into it. */
+export type OpenInbox<TEvent> = AgentInbox<TEvent> & {
+  /** What `take` would give now. It stays where it is. */
+  peek(only?: ReadonlyArray<{ readonly name: string }>): TEvent[];
+};
+
 /** Which names `only` lets through: all without it. */
 export const wantsOnly = (
   only: ReadonlyArray<{ readonly name: string }> | undefined,
@@ -53,8 +59,8 @@ export const wantsOnly = (
 };
 
 /** Takes from the list `waiting`, for an agent outside a network. */
-export const inboxFrom = <TEvent>(waiting: TEvent[]): AgentInbox<TEvent> => {
-  const isIn = (only: ReadonlyArray<Takeable> | undefined) => {
+export const inboxFrom = <TEvent>(waiting: TEvent[]): OpenInbox<TEvent> => {
+  const isIn = (only: ReadonlyArray<{ readonly name: string }> | undefined) => {
     const wants = wantsOnly(only);
     return (event: TEvent): boolean => wants((event as { readonly name: string }).name);
   };
@@ -67,5 +73,6 @@ export const inboxFrom = <TEvent>(waiting: TEvent[]): AgentInbox<TEvent> => {
   return {
     take: take as AgentInbox<TEvent>['take'],
     has: (only) => waiting.some(isIn(only)),
+    peek: (only) => waiting.filter(isIn(only)),
   };
 };

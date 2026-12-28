@@ -222,13 +222,15 @@ export const ensureOutbox = (
 export const hasTime = (agent: AttachedAgent, run: RunRecord, more: number): boolean =>
   (run.mailboxes.get(agent.agentId)?.workers ?? 0) + more < agent.parallel;
 
-/** Whether the agent has events in its mailbox that it `wants`, by their name. */
-export const waitsInMailbox = (
+/** The events in its mailbox that the agent `wants`, by their name. */
+export const waitingInMailbox = (
   agent: AttachedAgent,
   run: RunRecord,
   wants: (name: string) => boolean,
-): boolean =>
-  run.mailboxes.get(agent.agentId)?.entries.some(({ envelope }) => wants(envelope.name)) ?? false;
+): Envelope[] =>
+  (run.mailboxes.get(agent.agentId)?.entries ?? []).flatMap(({ envelope }) =>
+    wants(envelope.name) ? [envelope] : [],
+  );
 
 /** Takes the events of its mailbox that the agent `wants`, by their name: it handles them now. */
 export function takeFromMailbox(
