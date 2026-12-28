@@ -105,7 +105,7 @@ To let a model correct itself instead of failing the run, validate before emitti
 
 Every run has structural limits that catch runaway agents, on by default:
 
-- **`maxDepth`** (default `25`): every event carries `meta.depth`, its distance from the run's start event (depth `0`). An agent handling an event at depth `d` emits at `d + 1`, through `emit`, `emitAndAwait` and tool emits alike. Two agents triggering each other (A → B → A …) hit the limit after 25 hops.
+- **`maxDepth`** (default `100`): every event carries `meta.depth`, its distance from the run's start event (depth `0`). An agent handling an event at depth `d` emits at `d + 1`, through `emit`, `emitAndAwait` and tool emits alike. Two agents triggering each other (A → B → A …) hit the limit after 100 hops. A tool loop spends hops the same way: with a model agent and a tool agent, every tool call is two hops (call → result → next call), so the default leaves room for 50 tool calls in one run; each agent in between adds one hop per call. For longer turns, raise it from the number of tool calls you allow (`maxDepth: maxToolCalls * 2 + 10`).
 - **`maxEvents`** (default `1000`): durable events published in the run, start event included. Transient events (token deltas, progress) and the runtime's `m4trix:*` events don't count: a streamed answer can be thousands of deltas, and loops among transient events still hit `maxDepth`.
 
 Agents and tools report what their model calls used with `reportUsage()`. Core is provider-agnostic: map your SDK's usage object yourself.

@@ -70,7 +70,7 @@ export function createCoderNetwork(options: CoderNetworkOptions) {
     },
     {
       // Each tool round trip is three hops (call → result → step-completed → next call), so the
-      // default maxDepth of 25 would stop a turn after ~8 tool steps. maxSteps bounds a turn instead.
+      // default maxDepth of 100 would stop a turn after ~33 tool steps. maxSteps bounds a turn instead.
       // A compaction's checkpoint is a runtime event: it does not count against maxEvents.
       maxDepth: options.maxSteps * 3 + 10,
       maxEvents: options.maxSteps * 40,

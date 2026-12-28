@@ -357,7 +357,7 @@ const CONTROLS: Control[] = [
   {
     api: 'maxDepth · maxEvents · maxCostUsd',
     title: 'Loops and spend have a ceiling',
-    body: 'A run fails 25 hops deep or past 1000 events. Report what each model call used and it also stops at your budget.',
+    body: 'A run fails 100 hops deep or past 1000 events. Report what each model call used and it also stops at your budget.',
     code: {
       file: 'network.ts',
       source: `AgentNetwork.setup(wire, { maxCostUsd: 0.5 })

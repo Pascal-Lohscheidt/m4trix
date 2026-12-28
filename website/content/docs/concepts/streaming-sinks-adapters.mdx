@@ -46,7 +46,7 @@ emit({ name: 'response', payload: { text: '', isFinal: true } });
 
 ### Ending a Stream
 
-A stream lasts as long as its **run**. The run ends on a terminal event declared with `endsOn`, when an agent calls `complete()` or fails, on the `idleTimeout` / `maxDuration` safety net (60 seconds idle, i.e. no agent running and no events / 10 minutes by default), when it exceeds a run limit (`maxDepth` 25 hops and `maxEvents` 1000 events by default; optional `maxTokens` / `maxCostUsd` budgets), or when it is cancelled: by a [stop request](../guides/streaming.md#stop-button), or because its client left and did not come back. The last event a client receives is `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled`; then the response closes.
+A stream lasts as long as its **run**. The run ends on a terminal event declared with `endsOn`, when an agent calls `complete()` or fails, on the `idleTimeout` / `maxDuration` safety net (60 seconds idle, i.e. no agent running and no events / 10 minutes by default), when it exceeds a run limit (`maxDepth` 100 hops and `maxEvents` 1000 events by default; optional `maxTokens` / `maxCostUsd` budgets), or when it is cancelled: by a [stop request](../guides/streaming.md#stop-button), or because its client left and did not come back. The last event a client receives is `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled`; then the response closes.
 
 ```ts
 AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {

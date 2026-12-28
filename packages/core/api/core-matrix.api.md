@@ -552,7 +552,7 @@ export const DEFAULT_RUN_IDLE_TIMEOUT = "60 seconds";
 export const DEFAULT_RUN_LIMITS: ResolvedRunLimits;
 
 // @public
-export const DEFAULT_RUN_MAX_DEPTH = 25;
+export const DEFAULT_RUN_MAX_DEPTH = 100;
 
 // @public
 export const DEFAULT_RUN_MAX_DURATION = "10 minutes";

@@ -260,7 +260,7 @@ describe('run limits', () => {
       expect(invocations).toEqual({ a: 3, b: 3 });
     });
 
-    test('defaults to 25 hops', async () => {
+    test('defaults to 100 hops', async () => {
       const { network } = pingPongNetwork();
 
       const { events } = await Effect.runPromise(
@@ -269,13 +269,13 @@ describe('run limits', () => {
         }).pipe(Effect.scoped),
       );
 
-      expect(DEFAULT_RUN_MAX_DEPTH).toBe(25);
-      expect(Math.max(...events.map((e) => e.meta.depth ?? 0))).toBe(25);
-      expect(events.at(-1)).toMatchObject(limitFailure('depth', 25));
+      expect(DEFAULT_RUN_MAX_DEPTH).toBe(100);
+      expect(Math.max(...events.map((e) => e.meta.depth ?? 0))).toBe(100);
+      expect(events.at(-1)).toMatchObject(limitFailure('depth', 100));
     });
 
     test('Infinity disables it', async () => {
-      const { network } = pingPongNetwork({ maxDepth: Infinity }, 30);
+      const { network } = pingPongNetwork({ maxDepth: Infinity }, 120);
 
       const { outcome } = await Effect.runPromise(
         Effect.gen(function* () {
@@ -484,13 +484,13 @@ describe('run limits', () => {
 
     test('the network reports its effective limits, defaults included', () => {
       expect(AgentNetwork.setup(() => {}).getRunLimits()).toEqual({
-        maxDepth: 25,
+        maxDepth: 100,
         maxEvents: 1000,
         maxTokens: Infinity,
         maxCostUsd: Infinity,
       });
       expect(AgentNetwork.setup(() => {}, { maxEvents: 50, maxCostUsd: 2 }).getRunLimits()).toEqual(
-        { maxDepth: 25, maxEvents: 50, maxTokens: Infinity, maxCostUsd: 2 },
+        { maxDepth: 100, maxEvents: 50, maxTokens: Infinity, maxCostUsd: 2 },
       );
     });
 

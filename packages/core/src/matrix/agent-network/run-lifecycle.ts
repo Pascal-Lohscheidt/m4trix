@@ -64,8 +64,11 @@ export const DEFAULT_RUN_MAX_DURATION = '10 minutes';
  */
 export const DEFAULT_RECONNECT_WINDOW = '30 seconds';
 
-/** Default `maxDepth` of a run: an event may be at most 25 hops away from its run's start. */
-export const DEFAULT_RUN_MAX_DEPTH = 25;
+/**
+ * Default `maxDepth` of a run: an event may be at most 100 hops away from its run's start. A tool
+ * loop over two agents takes two hops per tool call, so that is 50 tool calls.
+ */
+export const DEFAULT_RUN_MAX_DEPTH = 100;
 
 /** Default `maxEvents` of a run: at most 1000 durable events. */
 export const DEFAULT_RUN_MAX_EVENTS = 1_000;
@@ -80,7 +83,8 @@ export const DEFAULT_RUN_MAX_EVENTS = 1_000;
 export type RunLimitOptions = {
   /**
    * Max causation depth of an event (see `EventMeta.depth`): catches agents triggering each
-   * other in a loop. The event that would go deeper is not delivered. Default 25.
+   * other in a loop. The event that would go deeper is not delivered. A tool loop over two agents
+   * (call, result, call, ...) takes two hops per tool call. Default 100.
    */
   maxDepth?: number;
   /**

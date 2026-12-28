@@ -95,7 +95,7 @@ The second argument of `AgentNetwork.setup()`:
 | `tracingLayer` | Effect layer for event plane spans |
 | `store` | Where the network keeps event history (an [`AgentNetworkStore`](#event-history-and-stores)). Shared by every plane of the network. Default: `createInMemoryNetworkStore()` |
 | `foldCache` | Bounds of each plane's cache of [context fold](../concepts/context.md#caching-and-consistency) state: `{ maxEntries?, ttl?, clock? }`. `maxEntries` (default `1000`) evicts the least recently read state; `ttl` (default `'30 minutes'` after the last read) expires states lazily. `Infinity` lifts either; invalid values throw at setup. An evicted state is rebuilt on its next read, so the bounds only cost time, never correctness |
-| `maxDepth` | Fail a run when an event would be more than this many hops from its start event (`meta.depth`), e.g. two agents triggering each other in a loop. Default `25` |
+| `maxDepth` | Fail a run when an event would be more than this many hops from its start event (`meta.depth`), e.g. two agents triggering each other in a loop. Default `100` |
 | `maxEvents` | Fail a run when it publishes more durable events than this, its start event included. Transient and `m4trix:*` events don't count. Default `1000` |
 | `maxTokens` | Fail a run once its agents and tools reported more `totalTokens` than this with `reportUsage()`. Off by default |
 | `maxCostUsd` | Fail a run once its reported `costUsd` exceeds this. Off by default |
