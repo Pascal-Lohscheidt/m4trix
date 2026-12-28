@@ -543,6 +543,7 @@ describe('random runs of two processes with one store', () => {
     const there = await startProcess(truth, random, { failures });
     /** One that sleeps until the other one is done with everything. */
     const sleeper = seed % 4 === 0 ? there : undefined;
+    let isAsleep = sleeper !== undefined;
 
     const byKey = new Map<string, Start>();
     const drawStart = (own: Random, i: number): Start => {
@@ -583,20 +584,25 @@ describe('random runs of two processes with one store', () => {
     for (const process of [here, there]) process.calmDown();
     const tellingOf = (process: Process) =>
       Promise.all(begun.filter((it) => it.process === process).map(({ told }) => told));
-    /** Every conversation goes on, whatever was left in it. */
+    /**
+     * Every conversation goes on, whatever was left in it. What the sleeper has sent before may get
+     * into such a run, or interrupt it.
+     */
     const goOnIn = (process: Process) =>
       letTimePass(
         Promise.all(
           CONVERSATIONS.map(async (contextId) => {
             const run = await process.app.start(Work.make({ plan: lastPlan() }), { contextId });
-            expect(await run.outcome()).toMatchObject({ status: 'completed' });
+            const { status } = await run.outcome();
+            if (!isAsleep) expect(status).toBe('completed');
           }),
         ),
         20,
       );
     const told = await letTimePass(tellingOf(here), 20);
-    await goOnIn(here);
+    if (sleeper) await goOnIn(here);
     sleeper?.wakeUp();
+    isAsleep = false;
     told.push(...(await letTimePass(tellingOf(there), 20)));
     await goOnIn(there);
     await goOnIn(here);
