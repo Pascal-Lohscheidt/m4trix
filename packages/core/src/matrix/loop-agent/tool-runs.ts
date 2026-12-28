@@ -1,0 +1,117 @@
+import { Result } from 'effect';
+import type { ConversationStep } from '../chat/conversation.js';
+import { decodeWire } from '../json-codec.js';
+import type { BoundTool, ToolSchema } from '../tool.js';
+import { describeCause } from '../tool-errors.js';
+import { cannotAsk, innerCallsOf, type RunInnerTool } from '../tool-sources/inner-tools.js';
+import type { LoopAgentContext, LoopConfig, LoopToolCall, LoopToolResult } from './options.js';
+import { changedResult, refused, resultOf } from './tool-results.js';
+
+/** A call of a tool, by the model or by code that the model wrote. */
+export type ToolRun = {
+  readonly toolCallId: string;
+  readonly tool: BoundTool;
+  readonly input: unknown;
+};
+
+export type Approval = ConversationStep['approvals'][number];
+
+/** What to do about a call. */
+export type Plan =
+  | { readonly kind: 'run'; readonly run: ToolRun }
+  | { readonly kind: 'reply'; readonly toolName: string; readonly result: LoopToolResult }
+  | { readonly kind: 'ask'; readonly approval: Approval };
+
+type ToolDecision = {
+  readonly input?: unknown;
+  readonly refuse?: string;
+  readonly approval?: string;
+};
+
+/** The call that a call comes down to: tools that only pass one on do not count. */
+export function innermost(run: ToolRun): ToolRun {
+  const inner = innerCallsOf(run.tool)?.passedOn(run.input);
+  return inner ? innermost({ ...run, ...inner }) : run;
+}
+
+/** Whether a call may run: `beforeTool` has a say, then the tool. */
+export async function planRun(
+  config: LoopConfig,
+  ctx: LoopAgentContext<never>,
+  asked: ToolRun,
+): Promise<Plan> {
+  const { toolCallId, tool } = asked;
+  const { name: toolName } = tool.schema;
+  const decision: ToolDecision = (await config.beforeTool?.(hookCall(asked), ctx)) ?? {};
+  if (decision.refuse !== undefined) {
+    return { kind: 'reply', toolName, result: refused(decision.refuse) };
+  }
+  const input = 'input' in decision ? decision.input : asked.input;
+  const plan: Plan = { kind: 'run', run: { toolCallId, tool, input } };
+  // The tool tells the model what is wrong with an input. Nobody has to approve that.
+  if (!isValid(tool.schema, input)) return plan;
+  const reason = decision.approval;
+  if (reason === undefined && !(await tool.needsApproval(input, { toolCallId }))) return plan;
+  const approval = { toolCallId, toolName, input, ...(reason === undefined ? {} : { reason }) };
+  return { kind: 'ask', approval };
+}
+
+/** Runs a call that may run. Gives the result as the model gets it. */
+export async function runTool(
+  config: LoopConfig,
+  ctx: LoopAgentContext<never>,
+  run: ToolRun,
+  signal?: AbortSignal,
+): Promise<LoopToolResult> {
+  const { toolCallId, tool, input } = run;
+  /** What hooks threw about calls from code. It fails the run, also when the code caught it. */
+  const failures: unknown[] = [];
+  const runFromCode: RunInnerTool = async (innerTool, innerInput, options) => {
+    const asked = { toolCallId: options.toolCallId, tool: innerTool, input: innerInput };
+    const result = await runUnasked(config, ctx, innermost(asked), options.signal).catch(
+      (error: unknown) => {
+        // What a tool throws is a result, so this was a hook, unless the code has ended.
+        if (!options.signal.aborted) failures.push(error);
+        throw error;
+      },
+    );
+    if (result.isError) throw new Error(describeCause(result.output));
+    return result.output;
+  };
+  const running = innerCallsOf(tool)?.runWith(runFromCode) ?? tool;
+  // Whoever has to approve it did, or the tool said that nobody has to.
+  const result = await running.executeForModel(input, { toolCallId, signal, approved: true });
+  if (failures.length > 0) throw failures[0];
+
+  const stored = resultOf(tool.schema, result);
+  const outputOf = ({ schema }: { readonly schema: ToolSchema }) =>
+    result.ok && schema.name === tool.schema.name ? (result.output as never) : undefined;
+  const changed = await config.afterTool?.({ ...hookCall(run), outputOf }, stored, ctx);
+  return changed ? changedResult(changed) : stored;
+}
+
+/** Runs a call from code, which cannot wait for a person. */
+async function runUnasked(
+  config: LoopConfig,
+  ctx: LoopAgentContext<never>,
+  asked: ToolRun,
+  signal: AbortSignal,
+): Promise<LoopToolResult> {
+  const plan = await planRun(config, ctx, asked);
+  if (plan.kind === 'ask') return { output: cannotAsk(plan.approval.toolName), isError: true };
+  return plan.kind === 'reply' ? plan.result : runTool(config, ctx, plan.run, signal);
+}
+
+const isValid = ({ input: schema }: ToolSchema, input: unknown): boolean =>
+  Result.isSuccess(decodeWire(schema, input));
+
+const hookCall = ({ toolCallId, tool, input }: ToolRun): LoopToolCall => ({
+  toolCallId,
+  toolName: tool.schema.name,
+  input,
+  inputOf: ({ schema }) => {
+    if (schema.name !== tool.schema.name) return undefined;
+    const decoded = decodeWire(schema.input, input);
+    return Result.isSuccess(decoded) ? (decoded.success as never) : undefined;
+  },
+});

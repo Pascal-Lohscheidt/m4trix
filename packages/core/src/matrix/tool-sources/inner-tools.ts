@@ -8,8 +8,9 @@ import {
   type ToolExecuteOptions,
   type ToolExecutionContext,
 } from '../tool.js';
-import { ToolDefinitionError } from '../tool-errors.js';
+import { ToolApprovalError, ToolDefinitionError } from '../tool-errors.js';
 import type { ToolSource, ToolSourceContext } from '../tool-source.js';
+import { isRecord } from './json-schema-tool.js';
 
 /**
  * The tools for this run out of a list as in `tools.with`, or of one source. Rejects when two of
@@ -43,25 +44,66 @@ export async function toolsOf(
 export type CallInnerTool = (
   name: string,
   input: unknown,
-  options: ToolExecuteOptions,
+  options: InnerCallOptions,
 ) => Promise<unknown>;
 
+/** The same for a tool that was found by its name. */
+export type RunInnerTool = (
+  tool: BoundTool,
+  input: unknown,
+  options: InnerCallOptions,
+) => Promise<unknown>;
+
+type InnerCallOptions = ToolExecuteOptions & {
+  readonly toolCallId: string;
+  readonly signal: AbortSignal;
+};
+
+/** Why a call from code did not run. While the code waits, nobody can be asked. */
+export const cannotAsk = (toolName: string): string =>
+  `Tool "${toolName}" did not run: a person has to approve it, and code cannot ask for that. ` +
+  'Call the tool itself, not from code.';
+
+const runInnerTool: RunInnerTool = async (tool, input, options) => {
+  const result = await tool.executeForModel(input, options).catch((error: unknown) => {
+    throw error instanceof ToolApprovalError ? new Error(cannotAsk(error.toolName)) : error;
+  });
+  if (!result.ok) throw new Error(result.error.message);
+  // An output may be a Date or a class, and hold a secret as `Redacted`.
+  const json = wireCodecOf(tool.schema.output).encode(result.output);
+  return Result.isSuccess(json) ? json.success : result.output;
+};
+
 const callerOf =
-  (tools: ReadonlyMap<string, BoundTool>): CallInnerTool =>
+  (tools: ReadonlyMap<string, BoundTool>, run: RunInnerTool): CallInnerTool =>
   async (name, input, options) => {
     const tool = tools.get(name);
     if (!tool) throw new Error(`There is no tool ${JSON.stringify(name)}`);
-    const result = await tool.executeForModel(input, options);
-    if (!result.ok) throw new Error(result.error.message);
-    // An output may be a Date or a class, and hold a secret as `Redacted`.
-    const json = wireCodecOf(tool.schema.output).encode(result.output);
-    const output = Result.isSuccess(json) ? json.success : result.output;
-    return JSON.parse(JSON.stringify(output) ?? 'null');
+    return JSON.parse(JSON.stringify(await run(tool, input, options)) ?? 'null');
   };
+
+/** The call that a call of a tool passes on. */
+type PassedOn<TTool> = { readonly tool: TTool; readonly input: unknown };
+
+/** What a loop has to know of a tool that runs others, to have a say in those calls as well. */
+export type InnerCalls = {
+  /** The call behind this one, when the tool does nothing but pass it on to a tool it has. */
+  passedOn(input: unknown): PassedOn<BoundTool> | undefined;
+  /** The same tool, with the others run by `run`. */
+  runWith(run: RunInnerTool): BoundTool;
+};
+
+const innerCalls = new WeakMap<BoundTool, InnerCalls>();
+
+/** For a bound tool that runs others; `undefined` for any other. */
+export const innerCallsOf = (tool: BoundTool): InnerCalls | undefined => innerCalls.get(tool);
 
 const byName = <T extends { readonly name: string }>(all: ReadonlyArray<T>): ReadonlyArray<T> => [
   ...new Map(all.map((item) => [item.name, item])).values(),
 ];
+
+/** What `bind` hands over where other tools find their layers. */
+type Inner = { readonly call: CallInnerTool } & Pick<InnerCalls, 'passedOn'>;
 
 /**
  * A tool that runs others. Those are bound as it is: they get the layers, the signal and the
@@ -80,12 +122,19 @@ export function toolOverTools(options: {
       'input' | 'signal' | 'toolCallId'
     >,
   ) => Promise<unknown>;
+  /** For a tool that only passes a call on: to which one. It needs an approval when that one does. */
+  readonly passesOn?: (input: Record<string, unknown>) => PassedOn<string>;
 }): AnyToolDefinition {
-  const { tools, execute, ...told } = options;
+  const { tools, execute, passesOn, ...told } = options;
   const definition = Tool.fromJsonSchema({
     ...told,
-    // `bind` below hands over the bound tools where other tools find their layers.
-    execute: (ctx) => execute((ctx.layers as { call: CallInnerTool }).call, ctx),
+    execute: (ctx) => execute((ctx.layers as Inner).call, ctx),
+    ...(passesOn && {
+      needsApproval: async (input, { layers, toolCallId, signal }) => {
+        const inner = (layers as Inner).passedOn(input);
+        return (await inner?.tool.needsApproval(inner.input, { toolCallId, signal })) ?? false;
+      },
+    }),
   });
   return {
     ...definition,
@@ -93,9 +142,20 @@ export function toolOverTools(options: {
     emitEvents: byName(tools.flatMap((tool) => tool.emitEvents)),
     replyEvents: tools.flatMap((tool) => tool.replyEvents ?? []),
     bind: (bindOptions: ToolBindOptions<never>) => {
-      const bound = tools.map((tool) => (tool as unknown as typeof definition).bind(bindOptions));
-      const call = callerOf(new Map(bound.map((tool) => [tool.schema.name, tool])));
-      return definition.bind({ ...bindOptions, layers: { call } as never });
+      const all = tools.map((tool) => (tool as unknown as typeof definition).bind(bindOptions));
+      const bound = new Map(all.map((tool) => [tool.schema.name, tool as BoundTool]));
+      const passedOn = (given: unknown): PassedOn<BoundTool> | undefined => {
+        const inner = isRecord(given) ? passesOn?.(given) : undefined;
+        const tool = inner && bound.get(inner.tool);
+        return tool && { tool, input: inner.input };
+      };
+      const runWith = (run: RunInnerTool): BoundTool => {
+        const inner: Inner = { call: callerOf(bound, run), passedOn };
+        return definition.bind({ ...bindOptions, layers: inner as never });
+      };
+      const tool = runWith(runInnerTool);
+      innerCalls.set(tool, { passedOn, runWith });
+      return tool;
     },
   } as unknown as AnyToolDefinition;
 }

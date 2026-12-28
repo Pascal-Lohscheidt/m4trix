@@ -276,14 +276,21 @@ export function storedPayloadOf(schema: S.Constraint, value: unknown): PayloadFo
 }
 
 /**
- * @internal The payload `value` (of an event not stored, e.g. transient) as it is sent: its JSON
- * form, with each Redacted value as `"<redacted>"` (see `wireCodecOf`). One without a JSON form is
- * sent as it is, unless the schema holds a Redacted value: which part of the payload holds the
- * secret is unknown then, so all of it is sent as `"<redacted>"` (failing closed).
+ * @internal The JSON form of `value` for those who may not see its secrets: each Redacted value is
+ * `"<redacted>"` (see `wireCodecOf`). Fails as `storedPayloadOf` does.
+ */
+export function sentFormOf(schema: S.Constraint, value: unknown): PayloadForm {
+  return formOf(schema, wireCodecOf(schema), value);
+}
+
+/**
+ * @internal The payload `value` (of an event not stored, e.g. transient) as it is sent: its
+ * `sentFormOf`. One without a JSON form is sent as it is, unless the schema holds a Redacted value:
+ * which part of the payload holds the secret is unknown then, so all of it is sent as
+ * `"<redacted>"` (failing closed).
  */
 export function wirePayloadOf(schema: S.Constraint, value: unknown): unknown {
-  const codec = wireCodecOf(schema);
-  const sent = formOf(schema, codec, value);
+  const sent = sentFormOf(schema, value);
   if (Result.isSuccess(sent)) return sent.success;
-  return codec === jsonCodecOf(schema) ? value : REDACTED_ON_THE_WIRE;
+  return wireCodecOf(schema) === jsonCodecOf(schema) ? value : REDACTED_ON_THE_WIRE;
 }

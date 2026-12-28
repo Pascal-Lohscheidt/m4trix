@@ -45,6 +45,7 @@ Names, descriptions, schemas and results are text that somebody else wrote and y
 - Connect servers you trust, and list the tools you need in `include`. Then a tool that the server adds later does not reach the model.
 - Think about what the tools can do **together**. Reading private data, reading what strangers wrote and sending something out are fine alone, but not in one agent.
 - Do not rely on what a tool's description promises.
+- Let a person decide about calls that change something: `beforeTool` of a [loop agent](loop-agent.md#guardrails-and-logs) may return `{ approval: 'Why' }` for any tool.
 
 ### When a server is down
 
@@ -76,7 +77,7 @@ For calls of more than 10 minutes with progress, set `maxTotalTimeout` too. With
 
 <Snippet file="guides/tool-sources/more.ts" region="json-schema" title="weather.ts" />
 
-The model gets the schema as it is. The input is checked before `execute` runs, and the model is told what is wrong and where. **Not everything in a JSON Schema is checked:** types, required fields, `enum`, `anyOf` and limits are; `pattern`, `format`, `not`, `if` and a few others are not. Check those in `execute` when it matters.
+The model gets the schema as it is. `needsApproval` works [as with other tools](loop-agent.md#ask-before-a-tool-runs). The input is checked before `execute` runs, and the model is told what is wrong and where. **Not everything in a JSON Schema is checked:** types, required fields, `enum`, `anyOf` and limits are; `pattern`, `format`, `not`, `if` and a few others are not. Check those in `execute` when it matters.
 
 ## Many tools: search
 
@@ -88,6 +89,7 @@ The model calls `search_tools` with a few words, gets the names, descriptions an
 
 - **The search compares words** with names and descriptions. It knows no synonyms, so good descriptions matter.
 - **Keep the tools the agent always needs outside:** `tools.with([search, weather])`.
+- **A tool with `needsApproval`** needs one here too: `call_tool` asks for it.
 - The tools that were found do not become tools of the agent. That would change the list, which costs the prompt cache.
 
 ## Skills
@@ -136,4 +138,4 @@ This one starts a [Deno](https://deno.com) process without any permission for ea
 
 It keeps the code away from your network, files and keys. Deno itself [recommends more than one layer](https://docs.deno.com/runtime/fundamentals/security/#executing-untrusted-code) for code from strangers: run it in a container or a virtual machine too, or use a hosted sandbox.
 
-**A sandbox guards your machine, not your tools.** The code can call every tool you give it, a thousand times if it likes. Leave out what a person should agree to first.
+**A sandbox guards your machine, not your tools.** The code can call every tool you give it, a thousand times if it likes. A call that [needs an approval](loop-agent.md#ask-before-a-tool-runs) fails, because code cannot wait for a person. The model then has to call that tool itself, so give it to the agent as well.

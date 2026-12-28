@@ -1,4 +1,4 @@
-import type { ModelAssistantMessage } from '../model/chat-model.js';
+import type { ModelAssistantMessage, ModelToolCall } from '../model/chat-model.js';
 import type {
   ChatAssistantMessage,
   ChatFilePart,
@@ -7,7 +7,7 @@ import type {
   ChatTextPart,
   ChatToolPart,
 } from './chat-message.js';
-import { ANSWER_TOOL_NAME, ChatEventName, RUN_END_NAMES } from './event-names.js';
+import { ANSWER_TOOL_NAME, CALL_TOOL_NAME, ChatEventName, RUN_END_NAMES } from './event-names.js';
 
 // This file goes into browser bundles: it imports types and names, nothing that runs a network.
 
@@ -135,20 +135,22 @@ function shownParts(messageId: string, { content }: ModelAssistantMessage, isEnd
     if (part.type !== 'tool-call') {
       return part.text.trim() === '' ? [] : [{ type: part.type, messageId, text: part.text }];
     }
-    const { toolCallId, toolName, input, invalidInput } = part;
+    const { toolCallId, toolName } = part;
     // The turn is over, so calls next to an answer never run.
     if (isEnd || toolName === ANSWER_TOOL_NAME) return [];
-    return [
-      {
-        type: 'tool-call',
-        messageId,
-        toolCallId,
-        toolName,
-        input: invalidInput ?? input ?? {},
-        state: 'running',
-      },
-    ];
+    return [{ type: 'tool-call', messageId, toolCallId, ...shownCall(part), state: 'running' }];
   });
+}
+
+/** The tool that a call is for, and its input: `call_tool` only passes both on. */
+function shownCall({
+  toolName,
+  input,
+  invalidInput,
+}: ModelToolCall): Pick<ChatToolPart, 'toolName' | 'input'> {
+  const inner = toolName === CALL_TOOL_NAME ? (input as Record<string, unknown> | null) : undefined;
+  if (typeof inner?.name === 'string') return { toolName: inner.name, input: inner.input ?? {} };
+  return { toolName, input: invalidInput ?? input ?? {} };
 }
 
 function toolFinished(
@@ -164,15 +166,16 @@ function toolFinished(
 
 function approvalRequested(
   messages: Messages,
-  { calls }: { calls: ReadonlyArray<{ toolCallId: string; input: unknown; reason?: string }> },
+  { calls }: { calls: ReadonlyArray<Omit<ChatToolPart, 'type' | 'messageId' | 'state'>> },
 ): Messages {
   return calls.reduce(
-    (current, { toolCallId, input, reason }) =>
+    (current, { toolCallId, toolName, input, reason }) =>
       changeCall(current, toolCallId, (call) =>
         call.state === 'running' && call.approved === undefined
           ? {
               ...call,
               state: 'awaiting-approval',
+              toolName,
               input,
               ...(reason === undefined ? {} : { reason }),
             }

@@ -1,10 +1,10 @@
+import { cutError, cutJson, jsonText } from '../text.js';
 import type { AnyToolDefinition } from '../tool.js';
 import { describeCause } from '../tool-errors.js';
 import type { ToolSource } from '../tool-source.js';
 import { abortable } from './abortable.js';
 import { toolOverTools, toolsOf } from './inner-tools.js';
 import { signaturesOf } from './signatures.js';
-import { cutError, cutJson, jsonText } from '../text.js';
 
 /** What the code may use from outside of its sandbox. */
 export type CodeSandboxOptions = {
@@ -52,7 +52,8 @@ cancelled. Count on nothing but JavaScript and \`tools\`: no imports, no network
  * The model reads a TypeScript signature of every tool, made from its schemas. A call from the code
  * works as if the model had made it: the input is checked, it gets the agent's layers and a span of
  * its own, and it is cancelled when the run ends. Add the tools to the agent as well if the model
- * should also call them directly.
+ * should also call them directly. It has to for a call that needs an approval: in code such a call
+ * fails, because nobody can be asked while the code waits.
  *
  * **`run` executes code that nobody has read.** The model may have been talked into it by a web page
  * or a tool result, so take it for the code of an attacker. A sandbox that is safe
@@ -66,7 +67,7 @@ cancelled. Count on nothing but JavaScript and \`tools\`: no imports, no network
  *
  * `new Function`, `eval` and the `node:vm` module are **no** sandbox: code gets out of them, with all
  * the rights of your process. And a sandbox only guards your machine: with the tools, the code can do
- * all that they can, so give it no tool that needs a person to agree first.
+ * all that they can, as often as it likes: use `needsApproval` for what a person has to agree to.
  */
 export function codeTool(options: CodeToolOptions): ToolSource {
   const { run } = options;

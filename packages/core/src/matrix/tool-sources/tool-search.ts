@@ -1,9 +1,10 @@
+import { CALL_TOOL_NAME } from '../chat/event-names.js';
+import { cutJson, cutText } from '../text.js';
 import type { AnyToolDefinition } from '../tool.js';
 import { ToolDefinitionError } from '../tool-errors.js';
 import type { ToolJsonSchema } from '../tool-formatters.js';
 import type { ToolSource } from '../tool-source.js';
 import { toolOverTools, toolsOf } from './inner-tools.js';
-import { cutJson, cutText } from '../text.js';
 
 /** How long the list of names in the description of `search_tools` may be. */
 const MAX_NAMES_CHARS = 2_000;
@@ -101,8 +102,8 @@ function describeNames(names: ReadonlyArray<string>): string {
  * - What was found is **not** added to the agent's tools: a request with other tools than before
  *   loses the provider's prompt cache, and current Claude models refuse it when it hands their
  *   earlier thinking back. So keep the few tools that an agent always needs outside, next to this.
- * - A tool runs as if the agent had it: its input is checked, and it gets the agent's layers, its
- *   signal and a span of its own.
+ * - A tool runs as if the agent had it: its input is checked, it gets the agent's layers, its
+ *   signal and a span of its own, and `call_tool` needs an approval when the tool does.
  *
  * With no tools to search, there is nothing to add.
  */
@@ -146,7 +147,7 @@ const searchTools = (tools: ReadonlyArray<AnyToolDefinition>, limit: number): An
 
 const callTool = (tools: ReadonlyArray<AnyToolDefinition>): AnyToolDefinition =>
   toolOverTools({
-    name: 'call_tool',
+    name: CALL_TOOL_NAME,
     description: 'Runs a tool that search_tools has found.',
     parameters: {
       type: 'object',
@@ -157,6 +158,8 @@ const callTool = (tools: ReadonlyArray<AnyToolDefinition>): AnyToolDefinition =>
       required: ['name', 'input'],
     },
     tools,
-    execute: (call, { input, signal, toolCallId }) =>
-      call(String(input.name), input.input, { signal, toolCallId }),
+    passesOn: ({ name, input }) => ({ tool: String(name), input }),
+    // Whoever has to approve the call did: this tool asked for it in the name of the other.
+    execute: (call, { input: { name, input }, signal, toolCallId }) =>
+      call(String(name), input, { signal, toolCallId, approved: true }),
   });

@@ -87,12 +87,18 @@ export type LoopAgentHooks<TLayers = Readonly<Record<string, unknown>>> = {
   /**
    * Before a tool runs. Return nothing to allow the call, or a `LoopToolDecision`. Not asked about a
    * call that someone approved already, or that cannot run anyway.
+   *
+   * With `toolSearch` and `codeTool` it is asked about the tools behind them, by their own names.
+   * Code cannot wait for a person, so a call from code with an `approval` is refused.
    */
   readonly beforeTool?: (
     call: LoopToolCall,
     ctx: LoopAgentContext<TLayers>,
   ) => MaybePromise<LoopToolDecision | Nothing>;
-  /** Gets the result of a tool before it is stored. Return a changed one to replace it. */
+  /**
+   * Gets the result of a tool before it is stored, or before code gets it that called the tool.
+   * Return a changed one to replace it.
+   */
   readonly afterTool?: (
     call: LoopFinishedToolCall,
     result: LoopToolResult,

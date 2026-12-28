@@ -94,7 +94,7 @@ describe('nextStep', () => {
       const all = runs(asked, [decide('a', true)], [decide('b', false)]);
       expect(nextOf(all, 'e6')).toEqual({
         kind: 'run-calls',
-        calls: [{ call: call('a'), approved: { input: { shown: true } } }],
+        calls: [{ call: call('a'), approved: { toolName: 'refund', input: { shown: true } } }],
       });
       const refused = runs(asked, [decide('a', false)], [decide('b', false)]);
       expect(nextOf(refused, 'e6')).toMatchObject({ kind: 'call-model' });

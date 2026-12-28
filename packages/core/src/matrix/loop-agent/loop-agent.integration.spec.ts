@@ -1,4 +1,4 @@
-import { Schema as S } from 'effect';
+import { Redacted, Schema as S } from 'effect';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { scriptedModel } from '../../testing/scripted-model.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
@@ -172,6 +172,32 @@ describe('a turn', () => {
     // Only what ran has started.
     expect(run.of(ToolStarted)).toHaveLength(4);
     expect(chat.calls()['call-4']).toMatchObject({ state: 'failed' });
+  });
+
+  test('shows the secrets in an output to nobody', async () => {
+    const login = Tool.of({ name: 'login', description: 'Logs in' })
+      .input(S.Struct({}))
+      .output(S.Struct({ user: S.String, token: S.RedactedFromValue(S.String) }))
+      .define(() => ({ user: 'ann', token: Redacted.make('hunter2') }));
+    const tokens: unknown[] = [];
+    const model = strictModel([{ toolCalls: [{ toolName: 'login', toolCallId: 'in' }] }, 'Hi.']);
+    const support = LoopAgent.of('support', {
+      model,
+      tools: [login],
+      afterTool: (call) => {
+        const output = call.outputOf(login);
+        tokens.push(output && Redacted.value(output.token));
+      },
+    });
+    const chat = await open(LoopAgent.network(support));
+    const run = await chat.send(says('Log in'));
+
+    const shown = { user: 'ann', token: '<redacted>' };
+    expect(run.of(ToolFinished)).toMatchObject([{ output: shown }]);
+    expect(resultsIn(model.requests[1])).toEqual({ in: shown });
+    expect(JSON.stringify(run.events)).not.toContain('hunter2');
+    // Your own code may need it.
+    expect(tokens).toEqual(['hunter2']);
   });
 
   test('says that there are no tools to a model that calls one', async () => {

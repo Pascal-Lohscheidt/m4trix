@@ -12,7 +12,7 @@ import {
 } from './chat-history.spec-helper.js';
 import type { ChatMessage, ChatToolPart } from './chat-message.js';
 import { chatMessages } from './chat-messages.js';
-import { ANSWER_TOOL_NAME } from './event-names.js';
+import { ANSWER_TOOL_NAME, CALL_TOOL_NAME } from './event-names.js';
 import {
   ApprovalDecided,
   ApprovalRequested,
@@ -200,6 +200,30 @@ describe('chat messages', () => {
         ],
       },
     ]);
+  });
+
+  test('name the tool that runs, not the one of `toolSearch` that passes calls on', () => {
+    const passes = (toolCallId: string, input: unknown) => ({
+      ...call(toolCallId, input),
+      toolName: CALL_TOOL_NAME,
+    });
+    const said = says(
+      '',
+      passes('a', { name: 'refund', input: { amount: 5 } }),
+      passes('b', { name: 'refund' }),
+      passes('c', { name: 7 }),
+      passes('d', null),
+    );
+
+    expect(callsIn(shows([user('Refund me'), step('m1', said)]))).toMatchObject({
+      a: { toolName: 'refund', input: { amount: 5 } },
+      b: { toolName: 'refund', input: {} },
+      c: { toolName: 'call_tool', input: { name: 7 } },
+      d: { toolName: 'call_tool', input: {} },
+    });
+    expect(callsIn(shows([user('Refund me'), step('m1', said), asks('a')]))).toMatchObject({
+      a: { toolName: 'refund', input: { shown: 'a' }, state: 'awaiting-approval' },
+    });
   });
 
   describe('of calls that need a yes', () => {

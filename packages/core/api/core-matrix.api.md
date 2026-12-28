@@ -1298,6 +1298,7 @@ export type JsonSchemaToolOptions<TOutput = unknown> = {
     readonly description: string;
     readonly parameters: Readonly<Record<string, unknown>>;
     readonly execute: (ctx: ToolExecutionContext<Record<string, unknown>, object>) => TOutput | Promise<TOutput>;
+    readonly needsApproval?: (input: Record<string, unknown>, ctx: ToolApprovalContext<object>) => boolean | Promise<boolean>;
 };
 
 // @public

@@ -652,6 +652,7 @@ export class Tool<
       layers: [],
       emits: [],
       jsonSchema,
+      ...(options.needsApproval ? { approvalRule: options.needsApproval } : {}),
     }).define(options.execute);
   }
 

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, expectTypeOf, test } from 'vitest';
 import { type BoundTool, Tool } from '../tool.js';
-import { ToolDefinitionError, ToolInputError } from '../tool-errors.js';
+import { ToolApprovalError, ToolDefinitionError, ToolInputError } from '../tool-errors.js';
 
 /** A tool described by `parameters` that returns its input; what `execute` gets and refuses. */
 const echo = (parameters: Record<string, unknown>) => {
@@ -244,6 +244,24 @@ describe('Tool.fromJsonSchema', () => {
     expect(define('nothing', undefined)).toThrow(ToolDefinitionError);
     expect(define('nothing', null)).toThrow(/must have the type "object"/);
     expect(define('loop', loop)).toThrow(/Tool "loop": its parameters are not JSON/);
+  });
+
+  test('may need an approval, like any tool', async () => {
+    const refund = Tool.fromJsonSchema({
+      name: 'refund',
+      description: 'Gives money back',
+      parameters: object({ amount: { type: 'number' } }),
+      needsApproval: (input, { principal }) => Number(input.amount) > 100 && !principal,
+      execute: () => 'done',
+    });
+    const bound = refund.bind({ layers: {} });
+
+    expect(await bound.needsApproval({ amount: 5 })).toBe(false);
+    expect(await bound.execute({ amount: 5 })).toBe('done');
+    expect(await bound.needsApproval({ amount: 500 })).toBe(true);
+    await expect(bound.execute({ amount: 500 })).rejects.toBeInstanceOf(ToolApprovalError);
+    const forAnn = refund.bind({ layers: {}, principal: { id: 'ann' } });
+    expect(await forAnn.execute({ amount: 500 })).toBe('done');
   });
 
   test('stops with the call', async () => {

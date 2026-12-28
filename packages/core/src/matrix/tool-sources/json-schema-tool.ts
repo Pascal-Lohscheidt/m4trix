@@ -1,5 +1,5 @@
 import { JsonSchema, Schema as S, SchemaRepresentation } from 'effect';
-import type { ToolExecutionContext } from '../tool.js';
+import type { ToolApprovalContext, ToolExecutionContext } from '../tool.js';
 import { describeCause, ToolDefinitionError } from '../tool-errors.js';
 import type { ToolJsonSchema } from '../tool-formatters.js';
 
@@ -19,13 +19,20 @@ export type JsonSchemaToolOptions<TOutput = unknown> = {
   readonly execute: (
     ctx: ToolExecutionContext<Record<string, unknown>, object>,
   ) => TOutput | Promise<TOutput>;
+  /** Whether a call runs only when someone says yes: see {@link Tool.needsApproval}. */
+  readonly needsApproval?: (
+    input: Record<string, unknown>,
+    ctx: ToolApprovalContext<object>,
+  ) => boolean | Promise<boolean>;
 };
 
 /**
  * @internal The tool as a model is told about it: `parameters` as they are, in a copy. Throws a
  * `ToolDefinitionError` when no provider could take them.
  */
-export function givenJsonSchema(options: Omit<JsonSchemaToolOptions, 'execute'>): ToolJsonSchema {
+export function givenJsonSchema(
+  options: Pick<JsonSchemaToolOptions, 'name' | 'description' | 'parameters'>,
+): ToolJsonSchema {
   const { name, description } = options;
   const refuse = (reason: string) => new ToolDefinitionError(name, `Tool "${name}": ${reason}`);
   let parameters: unknown;

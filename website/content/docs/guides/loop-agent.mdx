@@ -61,6 +61,7 @@ The other calls of the step run first. Then the turn ends with an `ApprovalReque
 - **A new message instead of a decision** refuses what is open. The model is told.
 - **A decision about anything else** (an unknown call, one that was decided before) runs nothing.
 - **It can take days.** The question is in the store, so any server can go on from the answer.
+- **Tools behind [`toolSearch`](tool-sources.md#many-tools-search)** ask like all others. Code that runs with [`codeTool`](tool-sources.md#code-that-calls-tools) cannot wait for a person: there such a call fails.
 
 Whoever may write in a chat may decide in it. To let somebody else decide, check it in the `onRequest` of `registerSSEStream`.
 
@@ -80,7 +81,7 @@ A request may take `contextTokens` (default 100,000). When a chat gets longer, o
 
 ### Keep the start of a request the same
 
-Providers cache a request from its start, and Claude only keeps what it thought while nothing before it changes: see [Keep what came before](models.md#keep-what-came-before). The loop agent sees to that by itself, and makes room rarely and a lot at once. You can break it with two options:
+Providers cache a request from its start, and Claude only keeps what it thought while nothing before it changes. [Keep what came before](models.md#keep-what-came-before) has the setting that turns the cache on for Claude. The loop agent sees to the rest by itself, and makes room rarely and a lot at once. You can break it with two options:
 
 - **`system`** may be a function. It is asked once per turn, and a prompt that is different in each turn costs the cache of the whole chat, and what Claude thought in it. Put the time of day and the like into the user's message, or give the model a tool for it.
 - **`tools`** that change during a chat cost the same.
@@ -94,6 +95,7 @@ Four functions around the model and the tools. All are optional and may be async
 - **One that throws fails the run.** Nothing passes a guardrail that is down.
 - **`afterModel` comes after the text was streamed.** What it returns replaces the text on the page, but the user may have seen it.
 - **`beforeTool` is not asked again** about a call that a person has approved.
+- **`beforeTool` and `afterTool` see every tool that runs,** by its own name, also behind `toolSearch` and `codeTool`.
 
 Every function gets a context with `principal`, `layers`, `conversation`, `runId`, `contextId` and `signal`.
 

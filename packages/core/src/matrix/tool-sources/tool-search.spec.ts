@@ -6,10 +6,11 @@ import { DependencyLayer } from '../dependency-layer.js';
 import {
   AgentToolCollection,
   type AnyToolDefinition,
+  type BoundTool,
   Tool,
   type ToolRunControls,
 } from '../tool.js';
-import { ToolDefinitionError } from '../tool-errors.js';
+import { ToolApprovalError, ToolDefinitionError } from '../tool-errors.js';
 import type { ToolSource } from '../tool-source.js';
 import { toolSearch } from './tool-search.js';
 
@@ -262,6 +263,40 @@ describe('call_tool', () => {
     );
   });
 
+  test('needs an approval when the tool does, and then runs it', async () => {
+    const refunded: number[] = [];
+    const refund = Tool.of({ name: 'refund', description: 'Gives money back' })
+      .input(S.Struct({ amount: S.Number }))
+      .output(S.String)
+      .needsApproval(({ amount }, { principal }) => amount > 100 && principal?.id !== 'boss')
+      .define(({ input }) => {
+        refunded.push(input.amount);
+        return 'done';
+      });
+    const source = toolSearch({ tools: [refund] });
+    const callTool = async (principal?: { id: string }) => {
+      const all = await new AgentToolCollection([], {}, () => {}, undefined, { principal }).with([
+        source,
+      ]);
+      return all.toTools()[1] as BoundTool;
+    };
+    const refunds = (amount: unknown) => ({ name: 'refund', input: { amount } });
+    const tool = await callTool();
+
+    expect(await tool.needsApproval(refunds(5))).toBe(false);
+    expect(await tool.needsApproval(refunds(500))).toBe(true);
+    expect(await (await callTool({ id: 'boss' })).needsApproval(refunds(500))).toBe(false);
+    // Such calls fail anyway.
+    expect(await tool.needsApproval(refunds('all'))).toBe(false);
+    expect(await tool.needsApproval({ name: 'nobody', input: {} })).toBe(false);
+
+    await expect(tool.executeForModel(refunds(500))).rejects.toBeInstanceOf(ToolApprovalError);
+    expect(refunded).toEqual([]);
+    const approved = await tool.executeForModel(refunds(500), { approved: true });
+    expect(approved).toEqual({ ok: true, output: 'done' });
+    expect(refunded).toEqual([500]);
+  });
+
   test('works with a tool that was not made with `Tool`', async () => {
     const { schema, toJsonSchema, dependencyLayers, emitEvents } = named('own_kind');
     const execute = async () => ({ ok: true, output: { not: 'a string' } }) as never;
@@ -270,7 +305,13 @@ describe('call_tool', () => {
       toJsonSchema,
       dependencyLayers,
       emitEvents,
-      bind: () => ({ schema, toJsonSchema, execute, executeForModel: execute }),
+      bind: () => ({
+        schema,
+        toJsonSchema,
+        needsApproval: async () => false,
+        execute,
+        executeForModel: execute,
+      }),
     } as unknown as AnyToolDefinition;
     const { call } = await inAgent(toolSearch({ tools: [ownKind] }));
 

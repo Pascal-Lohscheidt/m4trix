@@ -9,6 +9,7 @@ export const claude = aiSdkModel({
   jsonSchema,
   providerOptions: {
     anthropic: {
+      cacheControl: { type: 'ephemeral' },
       thinking: { type: 'adaptive', blockBinding: { prefixMismatchBehavior: 'drop_block' } },
     },
   },

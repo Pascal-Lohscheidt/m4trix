@@ -1,5 +1,5 @@
 import { Result } from 'effect';
-import { storedPayloadOf, toStoredJson } from '../agent-network/stored-payload.js';
+import { sentFormOf, toStoredJson } from '../agent-network/stored-payload.js';
 import type { BoundTool, ToolSchema } from '../tool.js';
 import { describeCause, type ToolModelResult } from '../tool-errors.js';
 import type { LoopToolResult } from './options.js';
@@ -22,10 +22,10 @@ export const invalidJson = (): LoopToolResult => failure(INVALID_JSON);
 export const refused = (reason: string): LoopToolResult =>
   failure(`This call was not run: ${reason}`);
 
-/** What a tool returned, as the JSON that goes into the store and to the model. */
+/** What a tool returned, as the JSON that goes into the store and to the model: without secrets. */
 export function resultOf(schema: ToolSchema, result: ToolModelResult<unknown>): LoopToolResult {
   if (!result.ok) return failure(result.error.message);
-  const json = storedPayloadOf(schema.output, result.output);
+  const json = sentFormOf(schema.output, result.output);
   if (Result.isSuccess(json)) return { output: json.success ?? null };
   return failure(
     `Tool "${schema.name}" returned a result that is not JSON: ${describeCause(json.failure)}. ` +

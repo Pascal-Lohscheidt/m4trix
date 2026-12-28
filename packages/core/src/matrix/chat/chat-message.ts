@@ -57,6 +57,7 @@ export type ChatToolPart = {
   readonly type: 'tool-call';
   readonly messageId: string;
   readonly toolCallId: string;
+  /** The tool that runs, also when the model called it with the `call_tool` of `toolSearch`. */
   readonly toolName: string;
   /** What the model wrote, or what the user is asked to approve. */
   readonly input: unknown;

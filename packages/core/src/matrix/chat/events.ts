@@ -93,7 +93,7 @@ export const AssistantStep = AgentNetworkEvent.of(
   }),
 );
 
-/** A tool call begins to run. */
+/** A tool call begins to run. `toolName` is what runs, not the `call_tool` of `toolSearch`. */
 export const ToolStarted = AgentNetworkEvent.of(
   ChatEventName.toolStarted,
   S.Struct({ toolCallId: S.String, toolName: S.String }),

@@ -20,8 +20,8 @@ export type Trigger = Pick<EventMeta, 'eventId' | 'runId'>;
 
 export type PendingCall = {
   readonly call: ModelToolCall;
-  /** Someone allowed the call, with exactly this input. */
-  readonly approved?: { readonly input: unknown };
+  /** Someone allowed this tool to run, with exactly this input. */
+  readonly approved?: Pick<ConversationStep['approvals'][number], 'toolName' | 'input'>;
 };
 
 /** What a turn needs next. */
@@ -92,7 +92,8 @@ function pendingCalls({ message, results, approvals }: ConversationStep): Pendin
     if (results.some(({ toolCallId }) => toolCallId === call.toolCallId)) return [];
     const approval = approvals.find(({ toolCallId }) => toolCallId === call.toolCallId);
     if (!approval) return [{ call }];
-    return approval.decision?.approved ? [{ call, approved: { input: approval.input } }] : [];
+    const { toolName, input, decision } = approval;
+    return decision?.approved ? [{ call, approved: { toolName, input } }] : [];
   });
 }
 

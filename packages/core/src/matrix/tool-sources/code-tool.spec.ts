@@ -116,6 +116,30 @@ describe('run_code', () => {
     ).toMatchObject({ output: expect.stringMatching(/circular/i) });
   });
 
+  test('does not run what a person has to approve, and says so', async () => {
+    const refunded: number[] = [];
+    const refund = Tool.of({ name: 'refund', description: 'Gives money back' })
+      .input(S.Struct({ amount: S.Number }))
+      .output(S.String)
+      .needsApproval(({ amount }) => amount > 100)
+      .define(({ input }) => {
+        refunded.push(input.amount);
+        return 'done';
+      });
+    const { runCode } = await inAgent({ tools: [refund] });
+
+    expect(await runCode('return tools.refund({ amount: 5 })')).toMatchObject({ output: 'done' });
+    expect(await runCode('return tools.refund({ amount: 500 })')).toMatchObject({
+      ok: false,
+      error: {
+        message:
+          'Tool "run_code" failed: Tool "refund" did not run: a person has to approve it, and ' +
+          'code cannot ask for that. Call the tool itself, not from code.',
+      },
+    });
+    expect(refunded).toEqual([5]);
+  });
+
   test('tells the model what is wrong with its code, or with the sandbox', async () => {
     const { runCode } = await inAgent();
     const down = await inAgent({

@@ -26,3 +26,6 @@ export const RUN_END_NAMES: ReadonlyArray<string> = [
 
 /** The tool a model gives a typed answer with. How the answer is asked for, so nobody is shown it. */
 export const ANSWER_TOOL_NAME = 'm4trix_answer';
+
+/** The tool a model runs those with that `toolSearch` has found. A page shows the one that runs. */
+export const CALL_TOOL_NAME = 'call_tool';
