@@ -1,0 +1,101 @@
+---
+title: "Chat Endpoint and Browser Client"
+description: "chatEndpoint for the server; createChat, followRun, applyChatEvent and ChatError from @m4trix/core/chat for the page: options, requests, states and errors."
+sidebarTitle: "Chat Endpoint and Client"
+---
+
+`chatEndpoint` is the server of a chat, `createChat` its other side on the page. How to use them is in [Stream it to a browser](../guides/loop-agent.md#stream-it-to-a-browser).
+
+## `chatEndpoint`
+
+`chatEndpoint(app, options?)`, from `@m4trix/core`. `app` is a [started network](running-network.md) of a [loop agent](../guides/loop-agent.md), or of an agent of your own that speaks [the same events](../guides/loop-agent.md#an-agent-of-your-own). Better is a function that starts it: the first request calls it, and when it fails, the next one tries again.
+
+| Option | Default | |
+|--------|---------|---|
+| `auth(request)` | everybody | Who a request is from: `{ allowed: true, principal }` or `{ allowed: false, status?, message? }`. Asked first, once for every request. The chats are those of the `principal`. **Without `auth`, whoever knows the id of a chat can read it, write in it, stop it and decide in it** |
+| `chatId(request)` | `chat` in the query | Which chat it is about |
+| `children` | `false` | Also send what [sub-agents](../guides/loop-agent.md#show-what-a-sub-agent-does) do |
+| `maxDuration`, `idleTimeout`, `maxTokens`, `reconnectWindow`, … | | As for [`registerSSEStream`](io-adapters.md#registerssestream-options) |
+| `heartbeat`, `logger` | | As for [`FetchEndpoint`](io-adapters.md#fetchendpoint) |
+
+It returns `GET`, `POST` and `DELETE` for a route file of Next.js, and `fetch`, which is all three, for every other server: `Bun.serve({ fetch: chat.fetch })`, or `app.all('/api/chat', (c) => chat.fetch(c.req.raw))` in Hono.
+
+| Request | Answer |
+|---------|--------|
+| `GET ?chat=42` | The chat, a `StoredChat`: `{ messages, lastEventId? }`. With `lastEventId` a run is going on, and this is where to go on from |
+| `POST ?chat=42` with an event | Starts a run with a [`UserMessage` or an `ApprovalDecided`](../guides/loop-agent.md#an-agent-of-your-own), and [streams](io-adapters.md#wire-format) it. `run` in the query is an id for the run that the page has chosen |
+| `POST ?chat=42` with `Last-Event-ID` | [Goes on](io-adapters.md#resuming-a-stream-last-event-id) with a run |
+| `DELETE ?chat=42` | Stops what goes on in the chat, or only the run named by `run` |
+
+| Status | Body | When |
+|--------|------|------|
+| 400 | `{ "error": "invalid_request", "issues": […] }` | No id of a chat, or an event that does not fit |
+| 401, or what `auth` says | the `message`, as text | `auth` refused |
+| 404 | `{ "error": "run_not_found" }` | Nothing to go on with or to stop, for this user |
+| 409 | `{ "error": "run_id_in_use" }` | A run with this `run` has begun already: the message has arrived |
+| 503 | `{ "error": "network_stopped" }` | The app is stopping |
+
+Any other error goes to your server. How large a request may be is up to your server as well: m4trix sets no limit.
+
+A run can only be followed and stopped where it goes on. With several servers, send the requests of a chat to the same one: [Scaling out](../guides/deployment.md#scaling-out).
+
+## `createChat`
+
+`createChat({ url, headers?, fetch? })`, from `@m4trix/core/chat`. `url` has the id of the chat: `/api/chat?chat=42`.
+
+| Option | |
+|--------|---|
+| `headers` | Sent with every request. A function, which may be async, is asked each time: for tokens |
+| `fetch` | In place of the one of the browser, for example with `credentials: 'include'` |
+
+| Member | |
+|--------|---|
+| `getSnapshot()` | `{ messages, status, error? }`, a new object after each change |
+| `subscribe(listener)` | Calls `listener` after each change, until you call what it returns. The first one opens the chat, and when the last one is gone it is closed |
+| `send(text, { files? })` | Sends a message. Resolves when the server has it. **Throws a `ChatError` (`busy`) while a run goes on**, unless you called `stop()` |
+| `decide(toolCallId, approved, reason?)` | Answers a tool call that awaits an approval. Does nothing for any other |
+| `stop()` | Stops the run that goes on, also one that another tab has begun |
+| `reload()` | Loads the chat again, after it `failed` |
+| `close()` | Stops following. The run goes on for the `reconnectWindow` |
+
+A message that does not reach the server leaves `messages` again, and the promise of `send` rejects. You need not wait for it: the snapshot has the same `error`.
+
+| `status` | |
+|----------|---|
+| `loading` | The messages are not there yet |
+| `ready` | The user may write |
+| `running` | Something was sent, or a run goes on |
+| `awaiting-approval` | It goes on once the calls with this `state` are decided. The user may write something else instead |
+| `failed` | See `error`. The user may write |
+
+It makes no request before the first `subscribe` or `send`, so you can create it while rendering, on a server too.
+
+## `followRun`
+
+`followRun(url, options?)`, from `@m4trix/core/chat`, is an async iterable of the events of a run, up to its end. It works with every [SSE endpoint](io-adapters.md). See [Read it with followRun](../guides/streaming.md#read-it-with-followrun).
+
+| Option | |
+|--------|---|
+| `start` | What starts the run: the JSON body of the request. For a chat, `userMessage(text, { files? })` or `approvalDecided(toolCallId, approved, reason?)` |
+| `lastEventId` | Goes on with a run after this position, instead of starting one |
+| `signal` | Aborting it ends the iteration. The run goes on |
+| `headers`, `fetch` | As for `createChat` |
+
+Each event has `name`, `payload` and `meta`, and the `lastEventId` to go on from. `isRunEnd(event)` says whether it is the last one.
+
+It connects again up to 10 times, waiting from a quarter of a second to 10 seconds in between. A connection that has been silent for 45 seconds counts as lost, so leave the `heartbeat` of the endpoint below that.
+
+## `applyChatEvent`
+
+`applyChatEvent(messages, event)` returns the messages one event later. It is pure, so it fits a reducer or a setter of React. Start with the `messages` of a `GET`, or with `[]`. Events that change nothing return the same array. What you send with `userMessage` or `approvalDecided` you can apply at once, before the server has it.
+
+## `ChatError`
+
+What `error` of a chat is, and what `followRun` throws. Its `message` is for you: write your own for the user.
+
+| `kind` | | Fields |
+|--------|---|--------|
+| `refused` | The server answered with an error, or a file could not be read | `status`, and `code`: the `error` in the body |
+| `disconnected` | The server could not be reached, or not again. A run may still go on there | `cause` |
+| `failed` | The run ended without an answer | `failure`: the `error` of [`m4trix:run.failed`](io-adapters.md#run-lifecycle) |
+| `busy` | A run goes on, so nothing was sent | |

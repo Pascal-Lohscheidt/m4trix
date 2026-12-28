@@ -38,7 +38,7 @@ See [Auth + multi-tenant](../guides/auth-multitenant.md).
 ## What a model may do
 
 - **Text from outside can carry instructions:** web pages, documents, tool outputs, messages of users. Assume that a model may follow them, and give it only tools whose worst use you can live with.
-- **Approvals show the exact input,** and only that runs. Anyone who may write in the chat may approve: check it in `onRequest` if somebody else has to.
+- **Approvals show the exact input,** and only that runs. Anyone who may write in the chat may approve: check it in [`auth`](../guides/loop-agent.md#ask-before-a-tool-runs) if only some may.
 - **MCP servers are not your code:** [A server is not your code](../guides/tool-sources.md#a-server-is-not-your-code).
 
 ## Keys

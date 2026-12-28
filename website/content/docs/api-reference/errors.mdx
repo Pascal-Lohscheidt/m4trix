@@ -3,7 +3,7 @@ title: "Errors"
 description: "Every error class of @m4trix/core: when it is thrown, which fields it has, and what an endpoint answers with it."
 ---
 
-All errors are exported from `@m4trix/core`, so you can tell them apart with `instanceof`. Their `name` is the name of the class, for logs and for code that has two copies of the package.
+All errors are exported from `@m4trix/core`, so you can tell them apart with `instanceof`. Only the [`ChatError`](chat.md#chaterror) of a page is in `@m4trix/core/chat`. Their `name` is the name of the class, for logs and for code that has two copies of the package.
 
 <Snippet file="guides/reference/errors.ts" region="catch" title="ask.ts" />
 

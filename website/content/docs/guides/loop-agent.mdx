@@ -14,7 +14,7 @@ Only `model` is needed. It is a [`ChatModel`](models.md): one of the AI SDK, one
 
 `LoopAgent.network` puts the agent into a network of its own. To use it next to other agents, register it like any agent in `AgentNetwork.setup`, and call `endsOn` for `AssistantMessage` and for `ApprovalRequested`. Set `maxEvents: Infinity` there as well: a long turn stores more than the 1,000 events a run may have by default, and `maxSteps` limits it already.
 
-**A run is a turn.** A `UserMessage` starts it, and an `AssistantMessage` with the answer ends it. All turns with the same `contextId` are one chat. Two messages at the same time are two turns, and neither answer knows of the other message. So wait for the end of a turn before you send the next message, or stop the turn first.
+**A run is a turn.** A `UserMessage` starts it, and an `AssistantMessage` with the answer ends it. All turns with the same `contextId` are one chat. Two messages at the same time are two turns, and neither answer knows of the other message. So wait for the end of a turn before you send the next message, or stop the turn first. `createChat`, [below](#stream-it-to-a-browser), sees to that.
 
 ## Tools
 
@@ -31,25 +31,42 @@ Only `model` is needed. It is a [`ChatModel`](models.md): one of the AI SDK, one
 
 <Snippet file="guides/loop-agent/agent.ts" region="route" title="app/api/chat/route.ts" />
 
-The chat belongs to the user `auth` names: another user with the same chat id gets a chat of their own.
+This is the whole server of a chat. `GET` gives the page the chat, `POST` takes what the user did and streams what the agent does, `DELETE` is the stop button. In Next.js this is a route file; elsewhere pass requests to the `fetch` of what `chatEndpoint` returns.
 
-In the browser, `applyChatEvent` turns the events into messages to show. It is a pure function, and `@m4trix/core/chat` brings nothing else into your bundle:
+- **The chat belongs to the user `auth` names.** Another user with the same chat id has a chat of their own. **Without `auth` all chats are everybody's:** whoever knows the id of one can read it, write in it and decide in it.
+- **The first request starts the network,** and all later ones share it.
+
+On the page, `createChat` does the rest. It loads the messages, sends, and follows the answer:
 
 <Snippet file="guides/loop-agent/client.ts" region="client" title="chat.ts" />
 
-With React, `update` is the setter of a `useState<ReadonlyArray<ChatMessage>>([])`. Each message has `parts`: texts, reasoning and tool calls with their `state`. Those of the agent have a `status`, and the `runId` of the run that works on them.
+With React, that is `useSyncExternalStore`:
+
+<Snippet file="guides/loop-agent/chat.tsx" region="component" title="chat.tsx" twoslash={false} />
+
+- **`messages`** have `parts`: texts, reasoning and tool calls with their `state`. What the user has just sent is among them at once.
+- **`status`** is `loading`, `ready`, `running`, `awaiting-approval` or `failed`. While it is `running`, `send` throws and sends nothing: let the user wait or press stop. After `chat.stop()` you may send at once.
+- **A lost connection** is taken up again where it was. When the server cannot be reached for about a minute, the status is `failed`, and `chat.reload()` tries again.
+- **After a reload** in the middle of an answer the page goes on with it. It shows what is written from then on, and the whole text once the answer is there.
+- **A second tab** shows what happened in the first when the user comes back to it.
+- **The login** goes along as a cookie. For a token, pass a function. A 401 is a `failed` with the `error.status`; after the login call `chat.reload()`:
+
+<Snippet file="guides/loop-agent/client.ts" region="token" title="chat.ts" />
+
+- **Files** go along as `files`, straight from an `<input type="file">`:
+
+<Snippet file="guides/loop-agent/client.ts" region="files" title="chat.ts" />
+
+They are sent as base64, which is a third larger. **m4trix does not limit how large a request may be:** that is up to your server, and many hosts have a limit of their own. The agent takes base64 and `data:` URLs. It leaves out the web URL of a file, because your server might be the one to fetch it: allow the ones you trust with its option `allowFileUrl: (url) => boolean`.
+
+- **A turn that was stopped** does no harm: the next message goes on from what was stored.
+- **A turn may take 10 minutes,** then it fails. For longer ones pass `maxDuration` to `chatEndpoint`. It takes all [limits and options of a stream](../api-reference/chat.md#chatendpoint).
+
+`@m4trix/core/chat` brings nothing of the server into your bundle, and is about 6 KB. All it has is in the [reference](../api-reference/chat.md). For a page with a state of its own there are its two halves: [`followRun`](streaming.md#read-it-with-followrun) reads the events of a run, and `applyChatEvent`, a pure function, puts one into the messages. Apply the `userMessage(text)` you send at once, and the page shows it before the server has it.
 
 The `input` and `output` of a tool call are JSON. Where you have the tool itself, on a server or in a test, `inputOf` and `outputOf` give them typed, and `undefined` for a call of another tool:
 
 <Snippet file="guides/loop-agent/sub-agents.ts" region="part" title="describe.ts" />
-
-When the page loads, get the chat from the store. The same function makes the same messages of it:
-
-<Snippet file="guides/loop-agent/agent.ts" region="load" title="load-chat.ts" />
-
-- **The [stop button](streaming.md#stop-button)** is the `DELETE` above. A turn that was stopped does no harm: the next message goes on from what was stored.
-- **A turn may take 10 minutes,** then it fails. For longer ones set `maxDuration` in `registerSSEStream`.
-- **Files** go along in `payload.files`, as base64 or a `data:` URL with a `mediaType`. A web URL is left out, because your server might be the one to fetch it. Allow the ones you trust with the option `allowFileUrl: (url) => boolean`.
 
 ## Ask before a tool runs
 
@@ -57,9 +74,11 @@ When the page loads, get the chat from the store. The same function makes the sa
 
 Without a function, `.needsApproval()` asks every time. A function that throws means yes, ask.
 
-The other calls of the step run first. Then the turn ends with an `ApprovalRequested`, and the page shows the call with `state: 'awaiting-approval'` and its `input`. Answer each call with an `ApprovalDecided`, by the `toolCallId` of that part:
+The other calls of the step run first. Then the turn ends with an `ApprovalRequested`, and the page shows the call with `state: 'awaiting-approval'` and its `input`. Answer each call by the `toolCallId` of that part:
 
 <Snippet file="guides/loop-agent/client.ts" region="decide" title="chat.ts" />
+
+Each answer is an event, `ApprovalDecided`, that starts a run.
 
 - **Once all are decided,** the allowed calls run with exactly the input that was shown. Until then they have the `state: 'approved'`. For a refused one, the model gets the `reason`.
 - **A new message instead of a decision** refuses what is open. The model is told.
@@ -67,7 +86,7 @@ The other calls of the step run first. Then the turn ends with an `ApprovalReque
 - **It can take days.** The question is in the store, so any server can go on from the answer.
 - **Tools behind [`toolSearch`](tool-sources.md#many-tools-search)** ask like all others. Code that runs with [`codeTool`](tool-sources.md#code-that-calls-tools) cannot wait for a person: there such a call fails.
 
-Whoever may write in a chat may decide in it. To let somebody else decide, check it in the `onRequest` of `registerSSEStream`.
+Whoever may write in a chat may decide in it. If only some may decide, let `auth` read the event of a `POST`, `await request.clone().json()`, and refuse those with the `name` `chat.approval-decided` with a 403.
 
 Tools with `needsApproval` are safe in agents you write yourself as well: `execute` rejects with a `ToolApprovalError` unless you pass `{ approved: true }`.
 
@@ -99,11 +118,11 @@ For a task of one or two calls, give the agent the tools instead.
 
 ### Show what a sub-agent does
 
-By default the page shows the call and, at the end, its result. With `children: true` the stream also has what sub-agents say and do:
+By default the page shows the call and, at the end, its result. With `children: true` it also gets what sub-agents say and do:
 
 <Snippet file="guides/loop-agent/sub-agents.ts" region="stream" title="app/api/chat/route.ts" />
 
-`applyChatEvent` puts that into the `messages` of the tool call: `ChatMessage`s like those of the chat, so you can show them with the same component. **They are only there live.** After a reload the call has its result and no `messages`.
+That is in the `messages` of the tool call: `ChatMessage`s like those of the chat, so you can show them with the same component. **They are only there live.** After a reload the call has its result and no `messages`.
 
 Whoever may follow the chat then sees everything its sub-agents write, and the results of their tools.
 

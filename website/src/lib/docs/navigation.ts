@@ -78,6 +78,7 @@ export const DOCS_TABS: DocsTab[] = [
           'api-reference/channel-api',
           'api-reference/running-network',
           'api-reference/io-adapters',
+          'api-reference/chat',
           'api-reference/stores',
           'api-reference/errors',
           'api-reference/types-advanced',

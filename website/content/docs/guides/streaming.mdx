@@ -1,12 +1,12 @@
 ---
 title: "Streaming to a Browser"
-description: "Stream an answer while it is written: transient events, reading the stream with fetch or EventSource, reconnects and a stop button."
+description: "Stream an answer while it is written: transient events, reading the stream with followRun or EventSource, reconnects and a stop button."
 sidebarTitle: "Streaming to a Browser"
 ---
 
 An agent emits events, a channel streams them to the client as [server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events). This guide shows the text of an answer while it is written, and what happens when the client goes away.
 
-For a chat with a model you do not have to build this: the [loop agent](loop-agent.md) streams its text, its tool calls and its errors, and `applyChatEvent` turns them into messages to show.
+For a chat with a model you do not have to build this: the [loop agent](loop-agent.md#stream-it-to-a-browser) streams its text, its tool calls and its errors, and `createChat` makes messages of them for your page.
 
 ## Emit pieces
 
@@ -47,13 +47,18 @@ data: {"name":"m4trix:run.completed","meta":{…},"payload":{"reason":"terminal-
 - **The last event says how the run ended:** `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled`. Then the response closes. See [Run lifecycle](../api-reference/io-adapters.md#run-lifecycle).
 - **Payloads are JSON.** A `Date` arrives as an ISO string. Decode the event with its definition when you need the value: `Answer.decode(event)`. See [Wire format](../api-reference/io-adapters.md#wire-format).
 
-## Read it with fetch
+## Read it with followRun
 
-<Snippet file="guides/streaming/client.ts" region="fetch" title="ask.ts" />
+`followRun` from `@m4trix/core/chat` sends the start event and gives you the events of the run, up to the one that says how it ended:
 
-**Send `content-type: application/json`.** Without it the body is not read, and the answer is a 400 that says the fields of your event are missing.
+<Snippet file="guides/streaming/client.ts" region="follow" title="ask.ts" />
 
-An error of the run is not an error of the request: the response is a 200, and its last event is `m4trix:run.failed`. Show the user something then.
+- **A lost connection** is taken up again, waiting a little longer after each try. You get what was missing, but for the transient events.
+- **It throws a `ChatError`** when the server refuses the request (`refused`, with the `status`), or when it cannot be reached (`disconnected`).
+- **An error of the run is not an error of the request:** the response is a 200, and the last event is `m4trix:run.failed`. Show the user something then.
+- **The start event is sent once.** When the connection is lost before the server has answered, nobody knows whether the run began, and it throws instead of trying again.
+
+For a `fetch` of your own, send `content-type: application/json`. Without it the body is not read, and the answer is a 400 that says the fields of your event are missing.
 
 ## Read it with EventSource
 
@@ -66,7 +71,11 @@ An error of the run is not an error of the request: the response is a 200, and i
 
 ## When the connection drops
 
-The run goes on for 30 seconds, so that a phone in a tunnel finds its answer still being written. Whoever comes back in time and says which event was the last gets what is missing, and then the rest live. `EventSource` does that by itself. With `fetch`, keep the last `id:` you read and send it as the header `Last-Event-ID`. See [Resuming a stream](../api-reference/io-adapters.md#resuming-a-stream-last-event-id).
+The run goes on for 30 seconds, so that a phone in a tunnel finds its answer still being written. Whoever comes back in time and says which event was the last gets what is missing, and then the rest live. `followRun` and `EventSource` do that by themselves. In a client of your own, keep the last `id:` you read and send it as the header `Last-Event-ID`. See [Resuming a stream](../api-reference/io-adapters.md#resuming-a-stream-last-event-id).
+
+To go on after a reload of the page, keep the `lastEventId` of each event:
+
+<Snippet file="guides/streaming/client.ts" region="resume" title="ask.ts" />
 
 When nobody comes back, the run is cancelled, and `signal` aborts in its agents. Change the time with `reconnectWindow`:
 

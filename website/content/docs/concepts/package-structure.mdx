@@ -11,7 +11,7 @@ Agents, networks and everything around them are in one package, `@m4trix/core`. 
 | Import from | What is in it |
 | --- | --- |
 | `@m4trix/core` | `Agent`, `AgentNetwork`, `AgentNetworkEvent`, `S`, `LoopAgent`, `Tool`, models, stores, `FetchEndpoint`, `ExpressEndpoint`, … |
-| `@m4trix/core/chat` | `applyChatEvent`, `chatMessages` and their types: what a page needs to show a chat |
+| `@m4trix/core/chat` | `createChat`, `followRun`, `applyChatEvent` and their types: what a page needs to show a chat or follow a run |
 | `@m4trix/core/testing` | `scriptedModel`, and `runStoreContract` and `runTransportContract` to check a store or transport of your own |
 
 **In the browser,** import from `@m4trix/core/chat`. The main entry would bring the whole runtime into your bundle. Types are fine from anywhere, with `import type`.

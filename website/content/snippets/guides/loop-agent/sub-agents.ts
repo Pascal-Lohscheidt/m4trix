@@ -3,7 +3,7 @@ import type { ChatModel, ToolSource } from '@m4trix/core';
 import { LoopAgent, S, subAgentTool } from '@m4trix/core';
 // #endregion sub-agent
 // #region stream
-import { ApprovalDecided, registerSSEStream, UserMessage } from '@m4trix/core';
+import { chatEndpoint } from '@m4trix/core';
 
 // #endregion stream
 // #region part
@@ -38,9 +38,7 @@ const compare = subAgentTool('compare_prices', {
 const network = LoopAgent.network(support);
 
 // #region stream
-const api = network.expose(
-  registerSSEStream({ triggerEvents: [UserMessage, ApprovalDecided], children: true }),
-);
+export const { GET, POST, DELETE } = chatEndpoint(() => network.start(), { children: true });
 // #endregion stream
 
 // #region part
@@ -52,5 +50,3 @@ export function describe(part: ChatToolPart): string {
   return best ? `${best.price} at ${best.shop}` : `Comparing: ${input.task}`;
 }
 // #endregion part
-
-export { api };

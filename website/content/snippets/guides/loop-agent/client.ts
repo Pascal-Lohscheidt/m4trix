@@ -1,41 +1,35 @@
+declare function show(snapshot: ChatSnapshot): void;
+declare const input: HTMLInputElement;
+declare const files: HTMLInputElement;
+declare const part: ChatToolPart;
+declare const token: string;
+
 // #region client
-import { applyChatEvent, type ChatMessage } from '@m4trix/core/chat';
+import { createChat } from '@m4trix/core/chat';
 
-/** Sends what the user did, and shows what comes back until the turn is over. */
-async function send(
-  chatId: string,
-  event: { name: string; payload: unknown },
-  update: (change: (all: ReadonlyArray<ChatMessage>) => ReadonlyArray<ChatMessage>) => void,
-) {
-  const response = await fetch(`/api/chat?chat=${encodeURIComponent(chatId)}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(event),
-  });
-  if (!response.ok || !response.body) throw new Error(`The chat answered ${response.status}`);
+const chat = createChat({ url: '/api/chat?chat=42' });
 
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let received = '';
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) return;
-    const frames = (received + value).split('\n\n');
-    received = frames.pop() ?? '';
-    for (const frame of frames) {
-      const data = frame.split('\n').find((line) => line.startsWith('data: '));
-      if (data) update((all) => applyChatEvent(all, JSON.parse(data.slice('data: '.length))));
-    }
-  }
+chat.subscribe(() => show(chat.getSnapshot())); // { messages, status, error }
+
+export async function submit() {
+  const text = input.value;
+  input.value = '';
+  // It did not get to the server, so the user has it back.
+  await chat.send(text).catch(() => (input.value = text));
 }
-
-export const write = (chatId: string, text: string, update: Parameters<typeof send>[2]) =>
-  send(chatId, { name: 'chat.user-message', payload: { text } }, update);
 // #endregion client
 
+import type { ChatSnapshot, ChatToolPart } from '@m4trix/core/chat';
+
+// #region files
+chat.send('What is on this picture?', { files: files.files });
+// #endregion files
+
 // #region decide
-export const decide = (
-  chatId: string,
-  decision: { toolCallId: string; approved: boolean; reason?: string },
-  update: Parameters<typeof send>[2],
-) => send(chatId, { name: 'chat.approval-decided', payload: decision }, update);
+chat.decide(part.toolCallId, true);
+chat.decide(part.toolCallId, false, 'Refunds over 100 euros need a manager');
 // #endregion decide
+
+// #region token
+createChat({ url: '/api/chat?chat=42', headers: () => ({ authorization: `Bearer ${token}` }) });
+// #endregion token

@@ -18,45 +18,39 @@ export function askWithEventSource(text: string) {
 }
 // #endregion event-source
 
-// #region fetch
-type StreamedEvent = {
-  name: string;
-  meta: { runId: string; contextId: string };
-  payload: unknown;
-};
+// #region follow
+import { followRun, isRunEnd } from '@m4trix/core/chat';
 
-export async function askWithFetch(text: string, onEvent: (event: StreamedEvent) => void) {
-  const response = await fetch('/api/chat', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text }),
-  });
-  if (!response.ok || !response.body) throw new Error(`The server answered ${response.status}`);
-
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let received = '';
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) return; // the server closes the response when the run is over
-    const frames = (received + value).split('\n\n');
-    received = frames.pop() ?? ''; // the last one may be incomplete
-    for (const frame of frames) {
-      const data = frame.split('\n').find((line) => line.startsWith('data: '));
-      if (data) onEvent(JSON.parse(data.slice('data: '.length)));
+export async function ask(text: string) {
+  for await (const event of followRun('/api/chat', { start: { text } })) {
+    if (event.name === 'token') show((event.payload as { text: string }).text);
+    if (isRunEnd(event) && event.name === 'm4trix:run.failed') {
+      showError(event.payload.error.message);
     }
   }
 }
-// #endregion fetch
+// #endregion follow
+
+// #region resume
+export async function goOn() {
+  const lastEventId = sessionStorage.getItem('position');
+  if (!lastEventId) return;
+  for await (const event of followRun('/api/chat', { lastEventId })) {
+    sessionStorage.setItem('position', event.lastEventId ?? '');
+    // … show the event …
+  }
+}
+// #endregion resume
 
 // #region stop
 let runId: string | undefined;
 
 export async function send(text: string) {
   runId = undefined; // the run of the message before is over
-  await askWithFetch(text, (event) => {
+  for await (const event of followRun('/api/chat', { start: { text } })) {
     runId = event.meta.runId;
     // … show the event …
-  });
+  }
 }
 
 export async function stop() {

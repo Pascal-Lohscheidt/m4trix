@@ -6,17 +6,8 @@ import { aiSdkModel, LoopAgent } from '@m4trix/core';
 import { DependencyLayer, S, Tool } from '@m4trix/core';
 // #endregion tools
 // #region route
-import {
-  ApprovalDecided,
-  createInMemoryNetworkStore,
-  FetchEndpoint,
-  registerSSEStream,
-  UserMessage,
-} from '@m4trix/core';
+import { chatEndpoint, createInMemoryNetworkStore } from '@m4trix/core';
 // #endregion route
-// #region load
-import { applyChatEvent, type ChatMessage, principalNamespace } from '@m4trix/core';
-// #endregion load
 // #region first
 import { jsonSchema, streamText } from 'ai';
 
@@ -48,40 +39,22 @@ export const shopSupport = LoopAgent.of('support', {
 });
 // #endregion tools
 
-declare const auth: (request: Request) => Promise<{ id: string } | undefined>;
+declare const userOf: (request: Request) => Promise<{ id: string } | undefined>;
 declare const orders: { find(id: string): Promise<{ status: string; total: number }> };
 
 // #region route
 const store = createInMemoryNetworkStore(); // in production one that lasts
 const shopNetwork = LoopAgent.network(shopSupport, { store });
 
-const api = shopNetwork.expose(
-  registerSSEStream({
-    triggerEvents: [UserMessage, ApprovalDecided],
-    layers: { Orders: Orders.make(orders) },
-    auth: async ({ request }) => {
-      const user = await auth(request as Request);
+export const { GET, POST, DELETE } = chatEndpoint(
+  () => shopNetwork.start({ layers: { Orders: Orders.make(orders) } }),
+  {
+    auth: async (request) => {
+      const user = await userOf(request); // your sign-in
       return user ? { allowed: true, principal: { id: user.id } } : { allowed: false };
     },
-  }),
+  },
 );
-
-const endpoint = FetchEndpoint.from(api, {
-  requestToContextId: (request) =>
-    new URL(request.url).searchParams.get('chat') ?? crypto.randomUUID(),
-});
-export const POST = endpoint.handler();
-export const DELETE = endpoint.cancelHandler(); // the stop button
 // #endregion route
-
-// #region load
-export async function loadChat(chatId: string, userId: string) {
-  const { events } = await store.readContext({
-    contextId: chatId,
-    namespace: principalNamespace(userId),
-  });
-  return events.reduce<ReadonlyArray<ChatMessage>>(applyChatEvent, []);
-}
-// #endregion load
 
 export { network };

@@ -5,7 +5,7 @@ description: "Stream an agent network from a Next.js route, show the answer in a
 
 `FetchEndpoint` makes a route handler of a network: a function from `Request` to `Response`, as the App Router of Next.js takes it. Three files give you a page that asks an agent and shows its answer.
 
-For a chat with a model and tools, start with the [loop agent](loop-agent.md) instead. Its route looks the same, and it brings what the page needs to show the messages.
+For a chat with a model and tools you need less: see [A chat with a loop agent](#a-chat-with-a-loop-agent) at the end.
 
 ## Install
 
@@ -37,7 +37,9 @@ A payload that does not fit the event gets a 400 before anything runs, with what
 
 <Snippet file="guides/nextjs/chat.tsx" region="component" title="app/chat.tsx" twoslash={false} />
 
-Put `<Chat />` into a page, start `next dev` and ask something. [Streaming to a Browser](streaming.md) goes on from here: text while it is written, reconnects, `EventSource`.
+`followRun` sends the question and gives you the events of the run. When the connection is lost it goes on where it was.
+
+Put `<Chat />` into a page, start `next dev` and ask something. [Streaming to a Browser](streaming.md) goes on from here: text while it is written, reloads, a stop button.
 
 ## Conversations and users
 
@@ -61,3 +63,11 @@ When the host is first, the client gets no `m4trix:run.failed`, only the end of 
 ## Edge runtime
 
 `@m4trix/core` uses web APIs only and runs on the Edge runtime as well. See [Edge and serverless](deployment.md#edge--serverless).
+
+## A chat with a loop agent
+
+The route is a few lines, for a [loop agent](loop-agent.md) from `lib/support.ts`:
+
+<Snippet file="guides/nextjs/loop-agent-route.ts" region="route" title="app/api/chat/route.ts" />
+
+The page has one call, `createChat`, which loads, sends, streams, stops and connects again. [Stream it to a browser](loop-agent.md#stream-it-to-a-browser) has the component, and `auth` for the route: **without it, whoever knows the id of a chat can read it.** The [example app](../examples/minimal-starter.md) is a whole chat that you can run.
