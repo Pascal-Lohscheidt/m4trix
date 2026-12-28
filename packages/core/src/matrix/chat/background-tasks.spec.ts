@@ -237,6 +237,27 @@ describe('a task in the background, for the model', () => {
     expect(lastOf(messages)).toBe(note(`${'x'.repeat(200)}…`, { result: 'Found.' }));
   });
 
+  test('looks at a step no more often when there are many tasks', () => {
+    const ids = Array.from({ length: 100 }, (_, index) => `t${index}`);
+    const begins = ids.flatMap((id) => [step(id), begun(id)]);
+    const { segments } = conversationOf(
+      historyOf(inRun('r1', user('Go'), ...begins, ...ids.map((id) => over(id)))),
+    );
+    let looks = 0;
+    const watched = segments.map(({ id, data }) => {
+      if (data.kind !== 'step') return { id, data };
+      const { message, ...rest } = data;
+      const get = () => {
+        looks += 1;
+        return message;
+      };
+      return { id, data: Object.defineProperty(rest, 'message', { get }) as typeof data };
+    });
+
+    expect(modelMessages({ segments: watched })).toEqual(modelMessages({ segments }));
+    expect(looks / ids.length).toBeLessThan(10);
+  });
+
   test('leaves an approval open that it finds', () => {
     const asks = ApprovalRequested.make({
       calls: [{ toolCallId: 'b', toolName: 'refund', input: {} }],

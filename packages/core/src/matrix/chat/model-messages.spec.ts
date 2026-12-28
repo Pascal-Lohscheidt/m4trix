@@ -166,7 +166,7 @@ describe('modelMessages', () => {
         content: [
           {
             type: 'text',
-            text: expect.stringMatching(/not a message from the user.*They talked\.$/s),
+            text: expect.stringMatching(/not a message of the user.*They talked\.$/s),
           },
           { type: 'text', text: 'Hi' },
         ],
@@ -305,7 +305,10 @@ describe('modelMessages', () => {
         message: { role: 'assistant', content: text },
         stopped: how,
       });
-    const note = { type: 'text', text: expect.stringMatching(/^\(Your answer .* was cut off/) };
+    const note = {
+      type: 'text',
+      text: expect.stringMatching(/^\(A note .* Your answer .* was cut off/),
+    };
 
     test('is followed by a note, in the next message of the user', () => {
       const messages = requestAfter([user('Hi'), stopped('Hel')], [user('Hm?'), answer('Yes?')]);

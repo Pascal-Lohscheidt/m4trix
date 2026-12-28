@@ -1,5 +1,6 @@
 import type { ModelAssistantMessage } from '../model/chat-model.js';
 import { withoutReasoning } from '../model/reasoning.js';
+import { appNote } from './app-notes.js';
 import {
   type ConversationEntry,
   type ConversationState,
@@ -118,10 +119,11 @@ function withoutTurnOf(segments: Segments, answer: SaidEntry): Segments {
   });
   const tools = [...new Set(called)].filter((name) => name !== ANSWER_TOOL_NAME);
   const isOfTask = segments[start]?.data.kind === 'task';
-  const text =
-    `(${isOfTask ? 'A note of the app about a task' : 'A message of the user'} and what came of it ` +
-    'were left out here: the model declined to answer.' +
-    `${tools.length > 0 ? ` These tools were called for it: ${tools.join(', ')}.` : ''})`;
+  const text = appNote(
+    `${isOfTask ? 'A note about a task' : 'A message of the user'} and what came of it were left ` +
+      'out here: the model declined to answer.' +
+      `${tools.length > 0 ? ` These tools were called for it: ${tools.join(', ')}.` : ''}`,
+  );
   return segments.flatMap(({ id, data }, index): Segments => {
     const { runId, contextId } = data;
     if (index === end) {
@@ -129,7 +131,9 @@ function withoutTurnOf(segments: Segments, answer: SaidEntry): Segments {
       const { number } = answer;
       return [{ id, data: { kind: 'answer', runId, contextId, number, message, text: '' } }];
     }
-    if (index === start) return [{ id, data: { kind: 'user', runId, contextId, text } }];
+    if (index === start) {
+      return [{ id, data: { kind: 'user', runId, contextId, text, isNote: true } }];
+    }
     return gone.has(index) ? [] : [{ id, data }];
   });
 }

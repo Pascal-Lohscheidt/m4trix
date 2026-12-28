@@ -31,8 +31,8 @@ export type StrictModel = ScriptedModel & {
  * - `needs` (Claude with `thinking: { type: 'enabled' }`, such as Haiku 4.5): the last message of the
  *   model has to begin with what it thought, when it called tools in it.
  *
- * No provider knows what a user has written. This does: a note of the app about a task has to be a
- * text of its own that says so (`misleadingNotes`).
+ * No provider knows what a user has written. This does: a note of the app has to be a text of its
+ * own that says so (`misleadingNotes`).
  */
 export function strictModel(
   script: ModelScript,
@@ -70,9 +70,11 @@ export function strictModel(
   };
 }
 
+/** How each note begins. */
+const NOTE = '(A note of the app, not a message of the user. ';
 /** The one form of a note about a task, all in one line: what came of the task is JSON. */
-const NOTE =
-  /^\(A note of the app, not a message of the user\. A task that you gave to "[\w-]+" is over\. As JSON: (\{.*\})\)$/;
+const TASK_NOTE =
+  /^\(A note [^.]*\. A task that you gave to "[\w-]+" is over\. As JSON: (\{.*\})\)$/;
 
 /** What came of the tasks that the notes in a request are about, in their order. */
 export const notesIn = (messages: ReadonlyArray<ModelMessage>): ReadonlyArray<TaskNote> =>
@@ -80,7 +82,7 @@ export const notesIn = (messages: ReadonlyArray<ModelMessage>): ReadonlyArray<Ta
     if (role !== 'user') return [];
     const texts = typeof content === 'string' ? [content] : content.map(textIn);
     return texts.flatMap((text) => {
-      const [, json] = NOTE.exec(text) ?? [];
+      const [, json] = text.startsWith(NOTE) ? (TASK_NOTE.exec(text) ?? []) : [];
       return json === undefined ? [] : [JSON.parse(json) as TaskNote];
     });
   });
@@ -90,10 +92,14 @@ const textIn = (part: { readonly type: string; readonly text?: string }): string
 
 /** Texts that have something of a note in them, but are not one: the model takes them for others. */
 function misleadingNotes(messages: ReadonlyArray<ModelMessage>): string[] {
+  const isKnown = (text: string): boolean =>
+    text.startsWith(NOTE)
+      ? TASK_NOTE.test(text) || !text.includes('is over. As JSON')
+      : text.startsWith('The user wrote: "');
   return messages.flatMap(({ role, content }, index) => {
     if (role !== 'user') return [];
     const texts = typeof content === 'string' ? [content] : content.map(textIn);
-    const isMisleading = texts.some((text) => text.includes('note of the app') && !NOTE.test(text));
+    const isMisleading = texts.some((text) => text.includes('note of the app') && !isKnown(text));
     return isMisleading ? [`message ${index} (user): a note that may pass for the user`] : [];
   });
 }

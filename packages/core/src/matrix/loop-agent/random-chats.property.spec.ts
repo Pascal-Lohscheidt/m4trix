@@ -471,8 +471,7 @@ describe('any chat of a loop agent', () => {
       for (const { request } of asked) {
         // At most one note in a message, where the answer is that it is about.
         request.messages.forEach((message, index) => {
-          const notes =
-            JSON.stringify(message.content).split('(Your answer before this').length - 1;
+          const notes = JSON.stringify(message.content).split('Your answer before this').length - 1;
           expect(notes).toBeLessThanOrEqual(1);
           if (notes === 1) expect(request.messages[index - 1]?.role).toBe('assistant');
           count.noted += notes;

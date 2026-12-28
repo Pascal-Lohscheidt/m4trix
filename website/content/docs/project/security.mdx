@@ -39,6 +39,7 @@ See [Auth + multi-tenant](../guides/auth-multitenant.md).
 ## What a model may do
 
 - **Text from outside can carry instructions:** web pages, documents, tool outputs, messages of users. Assume that a model may follow them, and give it only tools whose worst use you can live with.
+- **A user cannot speak for your app.** What a `LoopAgent` tells the model itself, such as a summary or the end of a [task in the background](../guides/loop-agent.md#sub-agents-in-the-background), says that it is a note of the app. When a user writes such a note, the model reads it as a quote.
 - **Approvals show the exact input,** and only that runs. Anyone who may write in the chat may approve. If only some may, [say so in `auth`](../guides/loop-agent.md#ask-before-a-tool-runs).
 - **MCP servers are not your code:** [A server is not your code](../guides/tool-sources.md#a-server-is-not-your-code).
 

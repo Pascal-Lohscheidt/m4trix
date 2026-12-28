@@ -7,6 +7,7 @@ import type {
   ModelUserMessage,
 } from '../model/chat-model.js';
 import { withoutReasoning } from '../model/reasoning.js';
+import { appNote, userText } from './app-notes.js';
 import { shownCall } from './apply-chat-event.js';
 import {
   type ConversationEntry,
@@ -36,13 +37,12 @@ type UserPart = Exclude<ModelUserMessage['content'], string>[number];
 /** What the model gets for a call that the user never decided about. */
 export const NOT_APPROVED =
   'This call was not run: it needed the approval of the user, who wrote a new message instead.';
-const CUT_OFF =
-  '(Your answer before this was cut off: it was stopped before you had finished, so the user has no ' +
-  'more of it than you see.)';
+const CUT_OFF = appNote(
+  'Your answer before this was cut off: it was stopped before you had finished, so the user has no ' +
+    'more of it than you see.',
+);
 const START = '(The conversation so far.)';
-const SUMMARY =
-  '(What was said before this, in a summary. The app wrote it as a record for you: it is not a ' +
-  'message from the user.)';
+const SUMMARY = appNote('What was said before this, in a summary:');
 
 /** How much of the task a note repeats, so that the model knows which one it is about. */
 const TASK_CHARACTERS = 200;
@@ -53,7 +53,8 @@ const TASK_CHARACTERS = 200;
  * (the run was stopped, or failed) has an error result that says so. The summary of a compacted
  * conversation comes first, as a message of its own. After an answer that was stopped in the middle
  * (`stopped: 'cancelled'`), the next message of the user begins with a note about that. What came of
- * a task in the background is a note of the app: a text of its own, that says so.
+ * a task in the background is a note, too. Each note is a text of its own that says that it is from
+ * the app. What a user wrote in the same words is quoted.
  *
  * Left out is what a provider would refuse all of it for: a file whose URL is not allowed, or that
  * two turns in a row failed on; what an answer says was `leftOut` before it; and a turn that the
@@ -77,6 +78,8 @@ export function renderMessages(
   const rendered: RenderedMessage[] = [];
   const entries = segments.map(({ data }) => data);
   const callIds = new Set<string>();
+  /** Those so far, by the ids they are stored with. */
+  const calls = new Map<string, StoredToolCall>();
   if (summary) {
     add(rendered, { message: { role: 'user', content: [textPart(`${SUMMARY}\n\n${summary}`)] } });
   }
@@ -87,10 +90,11 @@ export function renderMessages(
       const isSent = (url: string) => !failed && (isInline(url) || allowFileUrl(url));
       const note = wasStopped(entries[index - 1]) ? [textPart(CUT_OFF)] : [];
       const parts =
-        entry.kind === 'user' ? userParts(entry, isSent) : [textPart(noteOf(entry, entries))];
+        entry.kind === 'user' ? userParts(entry, isSent) : [textPart(noteOf(entry, calls))];
       add(rendered, { message: { role: 'user', content: [...note, ...parts] } });
       return;
     }
+    for (const call of toolCallsOf(entry.message)) calls.set(call.toolCallId, call);
     const message = sendableAnswer(entry, callIds);
     if (message) {
       add(rendered, { message, ...(entry.tokens === undefined ? {} : { tokens: entry.tokens }) });
@@ -155,13 +159,13 @@ const wasStopped = (entry: ConversationEntry | undefined): boolean =>
   entry?.kind === 'answer' && entry.stopped === 'cancelled' && entry.text.trim() !== '';
 
 function userParts(
-  { text, files = [] }: Extract<ConversationEntry, { kind: 'user' }>,
+  { text, files = [], isNote }: Extract<ConversationEntry, { kind: 'user' }>,
   isSent: (url: string) => boolean,
 ): UserPart[] {
   const parts = files.map((file): UserPart => {
-    return isSent(file.data) ? { type: 'file', ...file } : textPart(noteFor(file));
+    return isSent(file.data) ? { type: 'file', ...file } : textPart(userText(noteFor(file)));
   });
-  if (text.trim() !== '') parts.unshift(textPart(text));
+  if (text.trim() !== '') parts.unshift(textPart(isNote ? text : userText(text)));
   return parts.length > 0 ? parts : [textPart('(empty message)')];
 }
 
@@ -170,10 +174,9 @@ type TaskEntry = Extract<ConversationEntry, { kind: 'task' }>;
 /** What came of a task. As JSON, which is one line, nothing in it can end the note and go on. */
 function noteOf(
   { toolCallId, toolName, output, isError }: TaskEntry,
-  entries: ReadonlyArray<ConversationEntry>,
+  calls: ReadonlyMap<string, StoredToolCall>,
 ): string {
-  const calls = entries.flatMap((entry) => (isSaid(entry) ? toolCallsOf(entry.message) : []));
-  const call = calls.find((one) => one.toolCallId === toolCallId);
+  const call = calls.get(toolCallId);
   const { input } = call ? shownCall(call) : { input: undefined };
   const { task = JSON.stringify(input) } = (input ?? {}) as { readonly task?: unknown };
   const text = String(task ?? '');
@@ -182,10 +185,8 @@ function noteOf(
     ...(call ? { task: isLong ? `${text.slice(0, TASK_CHARACTERS)}…` : text } : {}),
     [isError ? 'error' : 'result']: output,
   };
-  return (
-    `(A note of the app, not a message of the user. A task that you gave to ` +
-    `"${allowedName(toolName)}" is over. As JSON: ${JSON.stringify(about)})`
-  );
+  const name = allowedName(toolName);
+  return appNote(`A task that you gave to "${name}" is over. As JSON: ${JSON.stringify(about)}`);
 }
 
 /** The answer as every provider takes it back; `undefined` when nothing of it is left. */

@@ -142,7 +142,7 @@ A turn waits for its sub-agents. When a task takes minutes, let it go on without
 <Snippet file="guides/loop-agent/background.ts" region="background" title="support.ts" />
 
 1. The model is told at once that the task has begun. It says so to the user, or does something else, and the turn ends.
-2. When the task is over, the agent emits a `TaskFinished` with the `output`. The model reads that as a note of your app, not as words of the user.
+2. When the task is over, the agent emits a `TaskFinished` with the `output`. The model reads that as a note of your app, not as words of the user. When a user writes such a note, the model reads it as a quote.
 3. The model tells the user what came of it: in the turn that goes on, or in one of its own when nobody has written.
 
 - **On the page** the call has `background: 'running'`, and then `'done'` or `'failed'` with the `output`. `createChat` shows what the agent says about it when the user comes back to the page. To show it at once, [follow the whole chat](streaming.md#one-stream-for-a-whole-chat).
@@ -234,6 +234,7 @@ An answer that does not fit goes back to the model with what is wrong. After thr
 - **`maxSteps`** counts from the newest message.
 - **A tool that [asks first](#ask-before-a-tool-runs)** does not ask when a message came in the same step. The call is refused, as when the user writes instead of deciding.
 - **When it comes after the last look** of the agent, it starts the next turn.
+- **With `app.run`** each caller gets the answer that comes after its message. For two messages in one turn that is the same one.
 
 ### Let it stop the turn
 

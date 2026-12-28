@@ -40,6 +40,8 @@ const UserEntry = S.Struct({
   files: S.optional(S.Array(ChatFile)),
   /** Another agent has asked it (`ask`), and waits for the answer to this one alone. */
   asked: S.optional(S.Literal(true)),
+  /** The app has written it for the model, in place of a turn that this has declined to answer. */
+  isNote: S.optional(S.Literal(true)),
   cutOff,
 });
 

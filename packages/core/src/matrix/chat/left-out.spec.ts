@@ -73,7 +73,9 @@ const textsOf = (state: ConversationState | undefined) =>
       .join(' ');
   });
 
-const NOTE = expect.stringMatching(/^\(A message of the user and what came of it were left out/);
+const NOTE = expect.stringMatching(
+  /^\(A note .*\. A message of the user and what came of it were left/,
+);
 
 describe('withoutRefused', () => {
   test('is the same conversation when nothing in it was refused', () => {
@@ -157,7 +159,7 @@ describe('withoutRefused', () => {
       expect(textsOf(withoutRefused(state))).toEqual([
         ...['Hi', 'Hm. [a]', 'Hm. Later.'],
         expect.stringMatching(
-          /^\(A note of the app about a task and what came of it were left out/,
+          /^\(A note .*\. A note about a task and what came of it were left out/,
         ),
         ...['', 'Sorry'],
       ]);

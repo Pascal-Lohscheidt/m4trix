@@ -19,7 +19,7 @@ const never = new Promise<never>(() => {});
 const quiet = { logger: { warn: vi.fn(), error: vi.fn() } };
 
 /** What the model of the next turn is told of an answer that was stopped. */
-const NOTE = { type: 'text', text: expect.stringMatching(/^\(Your answer .* cut off/) };
+const NOTE = { type: 'text', text: expect.stringMatching(/^\(A note .* Your answer .* cut off/) };
 
 type Turns = ReadonlyArray<ScriptedTurn>;
 
