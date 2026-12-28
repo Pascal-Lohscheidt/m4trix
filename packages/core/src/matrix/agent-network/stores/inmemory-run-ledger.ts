@@ -143,10 +143,11 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
     };
   };
 
-  const find = (key: AgentNetworkStoreKey, runId: string): Run | undefined => {
+  const find = (key: Parameters<RunLedger['get']>[0], runId: string): Run | undefined => {
     host.sweep();
     const run = byRunId.get(idOf(key.namespace, runId));
-    return run?.key.contextId === key.contextId ? run : undefined;
+    const isThere = key.contextId === undefined || run?.key.contextId === key.contextId;
+    return isThere ? run : undefined;
   };
 
   /** The run that has the idempotency key; failing that, the one that has the id. */

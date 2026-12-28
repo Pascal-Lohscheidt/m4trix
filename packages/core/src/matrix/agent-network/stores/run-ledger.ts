@@ -200,8 +200,15 @@ export interface RunLedger {
   /**
    * The record of a run, open or closed, as long as its conversation exists. `undefined` for a
    * run the conversation does not have.
+   *
+   * Without `contextId` the run is found in any conversation of the namespace: a run id is taken
+   * once in a namespace. This is how a run is reached that somebody knows by its id only
+   * (`app.cancel`).
    */
-  get(key: AgentNetworkStoreKey, runId: string): Promise<RunRecord | undefined>;
+  get(
+    key: { readonly namespace: string; readonly contextId?: string },
+    runId: string,
+  ): Promise<RunRecord | undefined>;
 
   /**
    * The run that `open` would answer with as a `duplicate`, for a caller that must not open one yet:

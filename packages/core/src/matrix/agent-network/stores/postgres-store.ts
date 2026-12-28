@@ -553,7 +553,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     [key.namespace, key.contextId, runId, epoch] as const;
 
   const GET = `SELECT ${RECORD}::text AS r FROM ${RECORDS}
-    WHERE r.namespace = $1 AND r.run_id = $3 AND c.context_id = $2`;
+    WHERE r.namespace = $1 AND r.run_id = $3 AND ($2::text IS NULL OR c.context_id = $2)`;
 
   /** The run that has the idempotency key `$3` in the network `$2`, or else the run id `$4`. */
   const NAMED = `coalesce((

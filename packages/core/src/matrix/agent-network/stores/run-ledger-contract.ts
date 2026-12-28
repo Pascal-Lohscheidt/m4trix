@@ -156,6 +156,23 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       expect(await runs.get(run.key, unique('run'))).toEqual(undefined);
     });
 
+    it('get finds a run by its id alone, in whatever conversation of the namespace it is', async ({
+      runs,
+      open,
+    }) => {
+      const run = await open();
+      const other = await open({ key: freshKey(run.key.namespace) });
+      const { namespace } = run.key;
+
+      expect(await runs.get({ namespace }, run.runId)).toEqual(run);
+      expect(await runs.get({ namespace }, other.runId)).toEqual(other);
+      expect(await runs.get({ namespace }, unique('run'))).toEqual(undefined);
+      expect(await runs.get({ namespace: unique('tenant') }, run.runId)).toEqual(undefined);
+
+      await runs.close(run, {});
+      expect((await runs.get({ namespace }, run.runId))?.open).toEqual(false);
+    });
+
     it('of simultaneous exclusive runs of one conversation exactly one starts', async ({
       store,
       runs,
