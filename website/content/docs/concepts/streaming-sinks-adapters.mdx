@@ -48,6 +48,10 @@ The run goes on for 30 seconds (`reconnectWindow`). An `EventSource` connects ag
 
 A `fetch` does not connect again by itself. See [Resuming a stream](../api-reference/io-adapters.md#resuming-a-stream-last-event-id).
 
+## A whole conversation
+
+The stream above is about one run, for the page that began it. A page can also follow a conversation: one stream has the events of all runs in it, for every open tab, and stays open between them. `FetchEndpoint` and `ExpressEndpoint` have `conversationHandler()` for it. See [One stream for a whole chat](../guides/streaming.md#one-stream-for-a-whole-chat).
+
 ## Adapters
 
 | Your server | Adapter |

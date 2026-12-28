@@ -20,7 +20,7 @@ A network is a part of your server, so it goes wherever your [Next.js](nextjs.md
 
 - **Buffering.** A proxy that collects a response before it sends it breaks streaming. Responses have the header `X-Accel-Buffering: no`, which nginx follows. Turn buffering off yourself in other proxies.
 - **Idle connections.** While nothing happens, a comment (`: ping`) is sent every 8 seconds, so that nobody closes the connection. Change that with the option `heartbeat` of the endpoint.
-- **Long responses.** If your proxy limits how long a response may take, set that limit above the `maxDuration` of your runs.
+- **Long responses.** If your proxy limits how long a response may take, set that limit above the `maxDuration` of your runs. The stream of a [whole conversation](streaming.md#one-stream-for-a-whole-chat) has no end. When the proxy cuts it off, the client comes back and gets what was stored in the meantime.
 
 ## Restarts and deploys
 
@@ -28,7 +28,7 @@ A run is in the memory of its process. When the process ends, the run ends. Let 
 
 <Snippet file="guides/express/server.ts" region="stop" title="server.ts" />
 
-`app.stop({ drain })` starts no new runs and waits up to that time for those that are going on. Then it cancels the rest: their streams end with `m4trix:run.cancelled` and the reason `shutdown`. Without `drain` it waits for none.
+`app.stop({ drain })` starts no new runs and waits up to that time for those that are going on. Then it cancels the rest: their streams end with `m4trix:run.cancelled` and the reason `shutdown`. Without `drain` it waits for none. Streams of whole conversations end last, and their clients connect again, to the new process.
 
 Give your platform a longer grace period than `drain`, or it kills the process in the middle. Ten seconds more are enough: agents that are stopped may take five to [finish](error-handling-observability.md#finish-after-a-stop), and traces and streams five more.
 
@@ -67,6 +67,7 @@ What happens when a request reaches another instance:
 |---------|--------------|
 | A new message | A new run. With a shared store it has the whole history |
 | A reconnect | The stored events of the run, then `m4trix:run.failed` with the kind `run-unavailable`, for this stream only. The run itself goes on |
+| A stream of a [whole conversation](streaming.md#one-stream-for-a-whole-chat) | What is stored, but not live: events of a run on another instance come with the next event of a run on this one |
 | A request to stop | A 404 |
 | An answer to an `ask` | `reply` resolves `false` |
 
@@ -100,6 +101,7 @@ A run that sleeps and goes on after a restart does not exist.
 - **Set a `store`.** The next request may reach another process.
 - **Keep `maxDuration` below the limit of your platform.** Otherwise the platform cuts the response off, and the client gets no event that says why.
 - **A reconnect** gets the rest of a run live only when it reaches the same process.
+- **A stream of a [whole conversation](streaming.md#one-stream-for-a-whole-chat)** shows live only what happens in the same process. Run it on a server of your own.
 
 ## Keys
 

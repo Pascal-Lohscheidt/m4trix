@@ -1,6 +1,6 @@
 ---
 title: "Streaming to a Browser"
-description: "Stream an answer while it is written: transient events, reading the stream with followRun or EventSource, reconnects and a stop button."
+description: "Stream an answer while it is written: transient events, reading the stream with followRun or EventSource, reconnects, a stop button, and one stream for a whole chat."
 sidebarTitle: "Streaming to a Browser"
 ---
 
@@ -109,6 +109,51 @@ Go on reading after `stop()`: the stream ends with `m4trix:run.cancelled` and th
 - **One process.** A run is found where it is going on. With several servers, send the request to the right one, see [Scaling out](deployment.md#scaling-out).
 - **From your own code** on the server: `await api.cancel(runId, { principal: { id: user.id } })`. It resolves `true` when it stopped the run.
 
+## One stream for a whole chat
+
+The streams above are about one run: a page sends a question and reads its answer. A second tab sees nothing of it, and no page sees a run that your server begins by itself.
+
+When you need that, let each page open one stream for the whole chat, and send the questions without one. The stream has the events of all runs in the conversation, whoever begins them, and it stays open between them.
+
+### The server
+
+<Snippet file="guides/streaming/conversation.ts" region="network" title="network.ts" />
+
+<Snippet file="guides/streaming/conversation.ts" region="route" title="app/api/chat/route.ts" />
+
+- **The stream has what is on the channel.** Questions are published to `mainChannel`. A second tab should show them too, so here this is the channel that clients read.
+- **`conversationHandler()`** follows the conversation that `requestToContextId` names. It never begins a run.
+- **Start the network once,** with `network.start()`. These runs go on after the request that began them, and `network.expose` ends a run with its request. In Next.js, give `FetchEndpoint.from` [a function that starts it](../api-reference/io-adapters.md#fetchendpoint), or it would already start while Next.js builds your app.
+
+### The page
+
+<Snippet file="guides/streaming/conversation-client.ts" region="follow" title="chat.ts" />
+
+<Snippet file="guides/streaming/conversation-client.ts" region="send" title="chat.ts" />
+
+- **`accept: application/json`** says that the page wants no stream for this run. The answer is a 202, as soon as the run has begun. Without this header the page gets the events twice: from the run, and from the chat.
+- **`meta.runId`** of an event says which run it is from. `m4trix:run.completed` ends that run, but not the stream.
+- **Call `follow` when the page opens,** before the user can send something.
+
+### What happened before
+
+Without a `lastEventId` the stream begins now. So load what the chat has already, and let the stream go on after it:
+
+<Snippet file="guides/streaming/conversation.ts" region="load" title="load-chat.ts" />
+
+Show the `events`, then call `follow(chat, lastEventId)`. Nothing is missing in between, and nothing comes twice. A new chat has no events and no `lastEventId`.
+
+In Next.js, another route file or a page may get its own copy of the app, which does not know what is in the memory of the first one. Set a [`store`](postgres-store.md) when you call `load` there.
+
+### Good to know
+
+- **A lost connection:** `EventSource` comes back by itself and gets the stored events that it has missed, but no tokens. When the event it had last was deleted or has expired, it gets a 404 and gives up. Then load the chat again.
+- **As long as one page follows the chat, its runs go on.** When the last one is closed, the `reconnectWindow` begins. For answers that should be finished in any case, set `reconnectWindow: Infinity`: they are in the history when the user comes back.
+- **Every open page keeps one connection.** With HTTP/1.1 a browser opens only six to one host, for all tabs together. With HTTP/2 there can be about a hundred.
+- **Your own code** can follow a conversation too, with [`app.events`](../api-reference/running-network.md#follow-a-conversation).
+
+What the server answers in each case is in the [reference](../api-reference/io-adapters.md#conversationhandler).
+
 ## Slow clients
 
 Nobody waits for a client that reads slowly: not the agents of its run, not the end of the run, not other clients. It gets the events in order as it reads them. All durable ones are kept for it, and the newest 1000 transient ones, so a very slow client may miss some tokens but never the message.
@@ -117,4 +162,4 @@ A stream that starts no run, but reads what is published to a channel, is closed
 
 ## WebSockets
 
-m4trix streams server-sent events only. For a WebSocket, start the run yourself and send what `run.events()` gives you, see [the running network](../api-reference/running-network.md#events). Messages from the client become `app.start(…)`, `app.reply(…)` and `app.cancel(…)`.
+m4trix streams server-sent events only. For a WebSocket, start the run yourself and send what `run.events()` gives you, or `app.events()` for a whole conversation. See [the running network](../api-reference/running-network.md#events). Messages from the client become `app.start(…)`, `app.reply(…)` and `app.cancel(…)`.

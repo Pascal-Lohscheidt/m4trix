@@ -307,7 +307,7 @@ const answer = await app.run(Question.make({ text }), { until: Answer, contextId
 
 - **`publishInbound` takes JSON** as it came over the wire, decodes it, and refuses what does not match, in `name` and `meta` too. What it says about `depth`, `ts`, `eventId` or `parentRunId` is dropped. For values, there is `publish`.
 - **The `plane`** that you handed to your proxy is `ctx.plane` now, when it is exposed with `app.expose`.
-- **`createInteractiveStream()`** returns a handle with `cancel` and `authorize` as well. Mocks of it need them.
+- **`createInteractiveStream()`** returns a handle with `cancel`, `authorize` and `createConversationStream` as well. Mocks of it need them.
 
 ### Stores of your own
 
@@ -351,6 +351,7 @@ The compiler does not find these. Go through the list once.
 - **A run begins with one event.** When `onRequest` calls `emitStartEvent` twice with the same `runId`, or without one, the second call throws. Before, both events went into one run. Put the second one in with `publish` of the handle, or give it a `runId` of its own.
 - **An `onRequest` that begins no run answers 204.** Before, the response stayed open. `emitStartEvent` throws once `onRequest` has returned: return the promise of what it waits for.
 - **A `POST` without `content-type: application/json`** gets a 400 that says so, also when no field of the event is required.
+- **A request with `Accept: application/json`** and no other type gets no stream any more, but a [202](../api-reference/io-adapters.md#start-without-a-stream), and from `network.expose` a 406. Clients that read the stream send `Accept: text/event-stream`, or leave the header out.
 - **`m4trix:run.cancelled` has two more reasons:** `requested` for a stop button, and `shutdown` when the network stops.
 
 ### What you publish is checked
@@ -398,7 +399,7 @@ Then run your tests, and send one request to each route.
 
 ## What you can use now
 
-Not needed for the move, but good to know: a [chat with tools](../guides/loop-agent.md) in a few lines, [models](../guides/models.md) with retries, a [Postgres store](../guides/postgres-store.md), [tools of MCP servers](../guides/tool-sources.md), a [stop button](../guides/streaming.md#stop-button).
+Not needed for the move, but good to know: a [chat with tools](../guides/loop-agent.md) in a few lines, [models](../guides/models.md) with retries, a [Postgres store](../guides/postgres-store.md), [tools of MCP servers](../guides/tool-sources.md), a [stop button](../guides/streaming.md#stop-button), [one stream for all open tabs of a chat](../guides/streaming.md#one-stream-for-a-whole-chat).
 
 ## Other packages
 

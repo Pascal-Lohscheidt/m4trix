@@ -15,6 +15,7 @@ sidebarTitle: "Started Network (app)"
 | [`reply(to, event, options?)`](#reply) | Answers an agent that asked |
 | [`cancel(runId, options?)`](#cancel) | Stops a run |
 | [`history(scope)`, `fold(fold, scope)`](#history-and-fold) | Reads a conversation |
+| [`events(scope, options?)`](#follow-a-conversation) | Follows a conversation, across all its runs |
 | [`expose(consumer)`](#expose) | Lets clients start runs and follow them over HTTP |
 | [`stop({ drain? })`](#stop) | Stops everything |
 | [`plane`](types-advanced.md#the-event-plane) | The level below, for Effect code |
@@ -110,6 +111,30 @@ For a stop button there is a [ready handler](io-adapters.md#cancelhandler).
 `history({ contextId, principal })` reads the stored events of a conversation, with `context()` and `latest()`. With a `runId` it has `run()` too. See [Read the history](stores.md#read-the-history).
 
 `fold(fold, { contextId, principal })` gives you the state of a [fold](../concepts/context.md), as an agent gets it. It rejects for a fold with `scope: 'run'`.
+
+## Follow a conversation
+
+`app.events({ contextId, principal }, options?)` gives you the events of a conversation as they come, across all its runs, whoever starts them:
+
+<Snippet file="guides/reference/running.ts" region="conversation" title="follow-chat.ts" />
+
+| Option | |
+|--------|---|
+| `after` | Where to begin: after this event. It is the `meta` of a stored event, its [SSE id](io-adapters.md#wire-format), or the `head` of a [page of the history](stores.md#pages). Without it: from now on |
+| `events` | Only the events of these definitions, typed |
+| `children` | `true`: also the events of the [runs that agents begin](agent.md#run) in it, as for [`run.events`](#events) |
+
+- **Each stored event comes once,** in the order of the store, also when several runs go on at the same time. Of the [transient](agent-network-event.md#transient-events) ones you get those that are published while you read.
+- **It goes on between runs.** It ends when you stop reading, for example with `break`, or when the app stops.
+- **To go on later,** keep the `meta` of the last stored event you had, and pass it as `after`.
+- **Payloads are values,** as agents get them. Those of the history are in their JSON form.
+- **Reading slowly holds up no run.** The newest 1000 transient events are kept for you.
+- **While you read, the runs in the conversation have a reader.** None is cancelled because its client has left, see [`reconnectWindow`](io-adapters.md#resuming-a-stream-last-event-id).
+- **It sees the runs of this process.** What other processes store comes with the next event from here.
+
+Reading rejects with a [`PositionNotFoundError`](errors.md#runs) when the conversation does not have the event of `after`. It also does when the conversation is deleted or expires while you read. When the store fails several times in a row, it rejects with that error.
+
+For a browser there is a [ready handler](io-adapters.md#conversationhandler).
 
 ## `expose`
 

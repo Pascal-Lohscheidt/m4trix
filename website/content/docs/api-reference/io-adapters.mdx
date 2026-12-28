@@ -1,6 +1,6 @@
 ---
 title: "Expose a Network over HTTP"
-description: "expose, registerSSEStream, FetchEndpoint and ExpressEndpoint: options, request checks, the event stream, resuming, how runs end, stopping them, and proxies of your own."
+description: "expose, registerSSEStream, FetchEndpoint and ExpressEndpoint: options, request checks, the event stream, resuming, how runs end, stopping them, following a conversation, and proxies of your own."
 sidebarTitle: "Expose over HTTP"
 ---
 
@@ -29,7 +29,7 @@ All are optional.
 | `onRequest` | | Makes the first event yourself, see [below](#onrequest) |
 | `events` | all | Names of events to send, when it should not be all of the channel. How the run ended is always sent |
 | `children` | `false` | Also the events of the [runs that agents begin](#child-runs) in the run, as far as they are published to this channel |
-| `reconnectWindow` | `'30 seconds'` | How long a run goes on without a reader, see [Resuming](#resuming-a-stream-last-event-id). `0` ends it with its stream |
+| `reconnectWindow` | `'30 seconds'` | How long a run goes on when nobody reads it or [follows its conversation](#conversationhandler), see [Resuming](#resuming-a-stream-last-event-id). `0` ends it with its last reader, `Infinity` lets it finish without one |
 | `idleTimeout`, `maxDuration`, `maxDepth`, `maxEvents`, `maxRuns`, `maxTokens`, `maxCostUsd` | those of the app or the network | [Limits](../guides/error-handling-observability.md#run-limits-usage-and-budgets) for the runs of this endpoint |
 | `errorMessage` | a general sentence for errors of agents, of the store and of the stream | What the client reads as `error.message`: `({ kind, name, message, agentId }) => string`. See [What the client sees](../guides/error-handling-observability.md#what-the-client-sees) |
 | `layers` | | Only for `network.expose` |
@@ -41,7 +41,7 @@ With neither `triggerEvents` nor `onRequest`, a request to `app.expose` starts n
 
 ## Auth
 
-`auth` is called first, for every request: one that starts a run, resumes one or stops one.
+`auth` is called first, for every request: one that starts a run, resumes one, stops one, or follows a conversation.
 
 | It returns | |
 |--------|---|
@@ -58,7 +58,7 @@ To let only some send an event, ask for it with the second argument:
 <Snippet file="guides/reference/io.ts" region="auth-event" title="approvals.ts" />
 
 - **`event()`** is one of your `triggerEvents`: its `name`, and its `payload` as agents get it. It is what the run begins with.
-- **It is `undefined`** for a request that starts no run, but resumes or stops one, or reads a channel. `auth` is asked about these as well.
+- **It is `undefined`** for a request that starts no run, but resumes or stops one, follows a conversation, or reads a channel. `auth` is asked about these as well.
 - **The body is read when you ask,** and only once. One that is wrong is the [400](#request-validation) it always is: `event()` rejects with it, so do not catch that.
 - **With an `onRequest`** it always rejects, as only that knows what will start. Decide there: it gets the `principal` and the `payload`. Throw an `ExposeAuthError('Only managers approve', 403)`.
 
@@ -68,12 +68,13 @@ To let only some send an event, ask for it with the second argument:
 
 | Method | |
 |--------|---|
-| `handler()` | The route for `POST` and `GET`: starts a run, or resumes one |
+| `handler()` | The route for `POST` and `GET`: starts a run and streams it, or resumes one. It can also start one [without a stream](#start-without-a-stream) |
+| `conversationHandler()` | The route for `GET` that [follows a conversation](#conversationhandler) across its runs |
 | `cancelHandler({ requestToRunId? })` | The route that [stops](#cancelhandler) one |
 
 | Option | Default | |
 |--------|---------|---|
-| `requestToContextId` | a new id | Which conversation a request belongs to |
+| `requestToContextId` | a new id | Which conversation a request belongs to. `conversationHandler()` needs it |
 | `requestToRunId` | a new id | The id of the run, when the client chooses it. Every request needs its own: with one that a run has or had, it gets a 409 |
 | `heartbeat` | `'8 seconds'` | How often a `: ping` is sent, so that proxies keep a silent stream open, and Bun, which waits for 10 seconds. `Infinity` turns it off |
 | `logger` | that of the network | Where a stream that breaks is logged |
@@ -105,11 +106,13 @@ The payload is the [JSON form](#wire-format) of the event. Fields the schema doe
 
 | Status | Body | When |
 |--------|------|------|
+| 202 | `{ "runId": …, "contextId": …, "lastEventId": … }` | The run has begun, and the request wants [no stream](#start-without-a-stream) |
 | 204 | none | [`onRequest`](#onrequest) began no run |
 | 400 | `{ "error": "invalid_request", "issues": [{ "path": "text", "message": "Missing key" }] }` | The payload does not match, or is not JSON. Or an id is empty or longer than 255 characters, or the `contextId` is that of a [child run](#child-runs) |
 | 401, or what `auth` says | the `message`, as text | `auth` refused |
 | 403 | `{ "error": "cross_origin", "message": … }` | It came from a [page on another origin](#pages-on-another-origin), and is no `POST` with JSON |
 | 404 | `{ "error": "run_not_found" }` | Nothing to [resume](#resuming-a-stream-last-event-id) or to [stop](#cancelhandler) |
+| 406 | `{ "error": "not_acceptable", "message": … }` | It wants no stream, and there is no [app](#start-without-a-stream) |
 | 409 | `{ "error": "run_id_in_use" }` | A run with this `runId` goes on or has ended, whoever it belongs to |
 | 503 | `{ "error": "network_stopped" }` | After [`app.stop()`](running-network.md#stop) |
 
@@ -127,14 +130,39 @@ For a request that does not look like your event, make the event yourself:
 - **`payload` is unchecked** JSON from the client.
 - **It also gets** `req` as `auth` does, and the `principal` that `auth` returned. The run belongs to them, whatever you emit.
 
+### Start without a stream
+
+A page that [follows the conversation](#conversationhandler) needs no second stream for each message. Its request says so, with `Accept: application/json`:
+
+```text
+POST /api/chat?chat=42
+Accept: application/json
+Content-Type: application/json
+
+{ "text": "Hi" }
+```
+
+```text
+202 Accepted
+
+{ "runId": "8d2a…", "contextId": "42", "lastEventId": "42/8d2a…/4f0c…" }
+```
+
+- **The answer comes as soon as the run has begun,** when its first event is stored. `lastEventId` is the position of this event.
+- **It needs an app:** `network.start()`, then `app.expose`. With `network.expose` a run ends with its request, so the answer is a 406 that says so.
+- **The run still needs a reader:** somebody who follows its conversation or [resumes](#resuming-a-stream-last-event-id) its stream. Without one it is cancelled after the `reconnectWindow`. With `reconnectWindow: Infinity` it finishes in any case.
+- **Any other `Accept`** gets the stream: `text/event-stream`, `*/*`, or no such header.
+
 ## Pages on another origin
 
 **No other site can start or stop a run for your users.** A browser sends some requests to every site without asking first, and the user's cookies with them. A page anywhere could send a form to your server, and the run would be that of the user who is logged in. So these get a 403, and nothing runs:
 
 | From a page on another origin | |
 |---|---|
-| Every `GET` | `EventSource`, a link, an image |
+| Every `GET` to `handler()` | `EventSource`, a link, an image |
 | A `POST` that is not declared as JSON | A form, `sendBeacon`, a `fetch` with a text, or with no body |
+
+A `GET` that [follows a conversation](#conversationhandler) is not refused, as it begins nothing. The page cannot read the answer until you let its origin in.
 
 The browser says where the page is, in the header `Sec-Fetch-Site`. A subdomain or another port is another origin too. Requests of your own pages, and of clients that are no browsers, do not change. Browsers have sent the header since 2023, over `https` and to `localhost`: **use `https`.**
 
@@ -183,7 +211,7 @@ data: {"name":"token","meta":{…},"payload":{"text":"Hi"}}
 
 - **The payload is encoded with its schema,** as it is stored: a `Date` of an `S.Date` is an ISO string. `Answer.decode(event)` gives you the value again.
 - **Lines that begin with a colon** mean nothing. One comes first, also when a stream is resumed, so that the client knows at once that it is there.
-- **`id`** is where the client is in the run. The first frame has nothing else. [Transient](agent-network-event.md#transient-events) events have none, as nobody can go back to them, and those of [child runs](#child-runs) have none either.
+- **`id`** is where the client is in the run and in its conversation. The first frame has nothing else. [Transient](agent-network-event.md#transient-events) events have none, as nobody can go back to them, and those of [child runs](#child-runs) have none either.
 - **`S.Redacted`** in a transient event arrives as `"<redacted>"`. Stored events cannot have one.
 - **What JSON cannot hold** does not break the stream: a `BigInt` becomes a string, a cycle `"[Circular]"`, and it is logged. It only happens with transient events, as others are [refused](agent-network-event.md#in-the-store-and-on-the-wire) before.
 
@@ -274,6 +302,30 @@ For an id in the path, say where it is: `cancelHandler({ requestToRunId: (reques
 
 Only the principal of a run can stop it. If your `auth` returns none, let it decide by the `runId` it gets, or everybody can stop any run whose id they know.
 
+## `conversationHandler`
+
+A route for `GET` that streams a whole conversation: the events of all runs in it, whoever begins them. It begins none itself. [One stream for a whole chat](../guides/streaming.md#one-stream-for-a-whole-chat) shows it with a page.
+
+`requestToContextId` of the endpoint says which conversation it is.
+
+| The request | What it gets |
+|--------|------|
+| Has no `Last-Event-ID` | What happens from now on. The first frame has an `id`, also in a new conversation |
+| Has one, or `?lastEventId=` | The stored events after that one, in the order of the store, and then live |
+| Names an event that the conversation does not have, or not any more | 404 `{ "error": "position_not_found" }`. `EventSource` stops trying: load the conversation again |
+| Names the conversation of a [child run](#child-runs) | 404 `{ "error": "conversation_not_found" }` |
+| Names no conversation, or one with more than 255 characters | 400 |
+| Is refused by `auth` | what `auth` says |
+
+- **It has what the streams of its runs have:** the events of the `channel`, as `events`, `children` and `errorMessage` say, with the same ids. How a run ended is always sent, and `meta.runId` says which one it was.
+- **It goes on between runs,** until the client leaves or the app stops. After `app.stop()` the client comes back, to the next process.
+- **It counts as a reader** of all runs in the conversation. The `reconnectWindow` of a run begins when the last one has left.
+- **A conversation without events** is a silent stream and no 404. So is one that belongs to somebody else.
+- **When the conversation is deleted** or its events expire, the stream closes with the next event. The client comes back and gets the 404.
+- **When the store fails,** the stream closes, without a `m4trix:run.failed`. The client comes back and misses nothing that is stored.
+- **It shows the runs of this process live.** What another one stores comes with the next event from here, or when the client comes back.
+- **It works with `network.expose` too.** Only a run [without a stream](#start-without-a-stream) needs an app.
+
 ## The handle
 
 What `expose` returns goes into an endpoint, and has methods for your own server code:
@@ -287,10 +339,10 @@ What `expose` returns goes into an endpoint, and has methods for your own server
 | `publish(event, { meta, principal, target })` | Puts an event into the run `meta.runId`. If no run had this id yet, a handle of an app starts one with it, with the limits, timeouts and tracer of the handle. `false` when nobody took it. `target` is `'main'`, or `'channel'` for the exposed one |
 | `withMeta(meta, { principal })` | The same `publish(event, target?)`, with the meta filled in |
 | `authorize(request)` | Runs `auth`. Gives you the principal, or rejects with an `ExposeAuthError` |
-| `createStream(request, consumer)` | For [an endpoint of your own](#an-endpoint-of-your-own) |
+| `createStream(request, consumer)`, `createConversationStream(request, consumer)`, `startRun(request)` | For [an endpoint of your own](#an-endpoint-of-your-own) |
 | `plane`, `logger`, `protocol` | The [event plane](types-advanced.md#the-event-plane) of the app, the logger of the network, and `'sse'` |
 
-None of them but `authorize` and `createStream` asks `auth`. Pass the principal your own login gave you. A `principalId` in `meta` is ignored.
+Only `authorize` and those that take a `request` ask `auth`. To the others, pass the principal your own login gave you. A `principalId` in `meta` is ignored.
 
 `publish` rejects with an `InvalidEventError`, a `NonJsonPayloadError` or, for a name that starts with `m4trix:`, a `ReservedEventNameError`.
 
@@ -304,6 +356,8 @@ For a server that has neither `Request` handlers nor Express, read the stream yo
 - **`events.runId`** is the run it is about. With `children: true` the stream has the ends of other runs in it too.
 - **`events.isEmpty`** is `true` when [`onRequest`](#onrequest) began no run. Answer with a 204.
 - **`{ request }` is a `Request`.** Instead of one you can pass `{ req }` as Express has it. `contextId`, `runId` and `lastEventId` can be given too.
+- **`api.createConversationStream`** is the same for a [conversation](#conversationhandler), the `contextId` of the request. It can also reject with a `PositionNotFoundError` or an `ExposeConversationNotFoundError`. When reading fails later, close the response without an event: the client comes back.
+- **`api.startRun({ request })`** begins a run [without a stream](#start-without-a-stream). It resolves with what goes into the 202, or with `undefined` for a 204.
 - **The stream ends when the client is gone,** which the `signal` of the `Request` says. If your server tells you in another way, pass a `signal` of your own: `{ request, signal }`.
 - **`formatSSE(event, { id, logger })`** writes a frame. `toSSEStream(events, signal, { idOf, logger })` makes a `ReadableStream` of a whole stream, and `sseEventId(event.meta)` is the id of an event.
 - **`SSE_HEARTBEAT`** is the `: ping`. Send one first, and one every few seconds while there is nothing else to send. Otherwise somebody in between may close the connection.

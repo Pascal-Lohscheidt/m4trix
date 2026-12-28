@@ -69,6 +69,17 @@ const turns = await app.fold(Conversation, { contextId, principal });
 // #endregion read
 console.log(page.events, last?.event, turns);
 
+// #region conversation
+const shown = await app.history({ contextId, principal }).context({ limit: 50 });
+
+for await (const { payload } of app.events(
+  { contextId, principal },
+  { after: shown.head, events: [Question, Answer] },
+)) {
+  console.log(payload.text);
+}
+// #endregion conversation
+
 // #region stop
 process.once('SIGTERM', async () => {
   await app.stop({ drain: '30 seconds' });

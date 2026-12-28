@@ -82,10 +82,10 @@ const chats = app.expose(
   }),
 );
 
-server.post(
-  '/api/chats/:chat',
-  ExpressEndpoint.from(chats, {
-    requestToContextId: (req) => String((req as express.Request).params.chat),
-  }).handler(),
-);
+const chat = ExpressEndpoint.from(chats, {
+  requestToContextId: (req) => String((req as express.Request).params.chat),
+});
+
+server.post('/api/chats/:chat', chat.handler()); // starts a run in it
+server.get('/api/chats/:chat', chat.conversationHandler()); // follows all its runs
 // #endregion conversations

@@ -46,6 +46,8 @@ For a conversation as an agent needs it, a [fold](../concepts/context.md) is les
 | `head` | Where the page ends: pass it as `after` for newer events. Missing on an empty page |
 | `reset` | `true` when `after` leads nowhere any more, because the conversation was deleted or has expired. The page then starts at the beginning: forget what you had |
 
+To get what comes next without asking again and again, [follow the conversation](running-network.md#follow-a-conversation).
+
 ## What is guaranteed
 
 - **Stored first, then delivered.** An agent finds the event it works on in the history, and everything before it.

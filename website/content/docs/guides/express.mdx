@@ -56,11 +56,13 @@ Runs with the same `contextId` are one conversation. The path says which one, an
 
 The conversation is looked up among those of this user, so an id of somebody else's finds nothing. Without `auth`, everybody who knows an id can read the conversation. See [Auth and tenants](auth-multitenant.md).
 
+The `GET` is one stream for the whole conversation, so that every open tab shows what happens in it. The page for it, and how to send a message without a second stream, is in [One stream for a whole chat](streaming.md#one-stream-for-a-whole-chat).
+
 ## Shut down
 
 <Snippet file="guides/express/server.ts" region="stop" title="server.ts" />
 
-`app.stop` waits up to 20 seconds for the runs that are going on. Then it cancels the rest: their streams end with `m4trix:run.cancelled` and the reason `shutdown`. It starts no new runs. A request that still arrives over an open connection gets a 503. See [Deployment](deployment.md#restarts-and-deploys).
+`app.stop` waits up to 20 seconds for the runs that are going on. Then it cancels the rest: their streams end with `m4trix:run.cancelled` and the reason `shutdown`. Streams of whole conversations end then too. It starts no new runs. A request that still arrives over an open connection gets a 503. See [Deployment](deployment.md#restarts-and-deploys).
 
 ## Good to know
 

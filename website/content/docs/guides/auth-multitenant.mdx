@@ -24,7 +24,7 @@ A client says which conversation it is in. It must not be able to say whose. So 
 | History | Two users with the same `contextId` have two conversations. `history` and [folds](../concepts/context.md) read only that of the run's principal |
 | Agents and tools | Get it as `principal`, with all its fields |
 | Events | Carry its id in `meta.principalId` |
-| Streams | A stream has only events of its principal |
+| Streams | A stream has only events of its principal, that of a [whole conversation](streaming.md#one-stream-for-a-whole-chat) too |
 | Stopping and answering a run | Only its principal can. For everybody else the run does not exist |
 
 ## Use the claims
