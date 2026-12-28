@@ -1,4 +1,4 @@
-import type { RunCompletedPayload, RunOutcome } from './run-lifecycle.js';
+import type { FailedOutcome, RunCompletedPayload, RunOutcome } from './run-lifecycle.js';
 
 /** The network was stopped (`app.stop()`): it starts no new runs. */
 export class NetworkStoppedError extends Error {
@@ -35,8 +35,8 @@ export class RunIdInUseError extends Error {
 }
 
 /**
- * A run was to start with an event no agent of the network listens to on its main channel: nothing
- * would happen in it until it times out. Nothing was started.
+ * A run was to start with an event that no agent of the network listens to on its main channel, so
+ * nothing would happen in it. It was not started.
  */
 export class NoListenerError extends Error {
   readonly _tag = 'NoListenerError' as const;
@@ -82,16 +82,42 @@ function describeCompletion(payload: RunCompletedPayload): string {
   }
 }
 
+/**
+ * The failure that `outcome` goes back to: of a run begun in this one, or in that one, and so on.
+ * `level` is 0 when the run failed by itself.
+ */
+function originOf(outcome: FailedOutcome): {
+  readonly outcome: FailedOutcome;
+  readonly level: number;
+} {
+  let origin = { outcome, level: 0 };
+  const seen = new Set<Error>();
+  let error = outcome.error;
+  while (error instanceof Error && !seen.has(error)) {
+    seen.add(error);
+    if (error instanceof RunEndedError && error.outcome.status === 'failed') {
+      origin = { outcome: error.outcome, level: origin.level + 1 };
+    }
+    error = (error as { cause?: unknown }).cause;
+  }
+  return origin;
+}
+
+function describeFailure(failed: FailedOutcome): string {
+  const { outcome, level } = originOf(failed);
+  const { agentId, error } = outcome.payload;
+  const below = level === 1 ? ' in a run begun in it' : ` in a run ${level} levels below it`;
+  const who = agentId === undefined ? '' : `agent "${agentId}": `;
+  return `it failed (${error.kind})${level === 0 ? '' : below}: ${who}${error.message}`;
+}
+
 /** How the run ended, in the words of `RunEndedError`. */
 function describeEnd(outcome: RunOutcome): string {
   switch (outcome.status) {
     case 'completed':
       return describeCompletion(outcome.payload);
-    case 'failed': {
-      const { agentId, error } = outcome.payload;
-      const who = agentId === undefined ? '' : `agent "${agentId}": `;
-      return `it failed (${error.kind}): ${who}${error.message}`;
-    }
+    case 'failed':
+      return describeFailure(outcome);
     case 'cancelled':
       return `it was cancelled (${outcome.payload.reason})`;
   }
@@ -101,7 +127,8 @@ function describeEnd(outcome: RunOutcome): string {
  * A run of `app.run(event, { until })` or `ctx.run(event, { until })` ended without one of its
  * `until` events: an agent failed or completed it, it went over a limit or a timeout, or it was
  * cancelled. The message says which, `outcome` holds the details, and `cause` the original error of
- * a failed run (what the agent threw).
+ * a failed run (what the agent threw). When that is the `RunEndedError` of a run begun in this one,
+ * the message names the failure it goes back to.
  */
 export class RunEndedError extends Error {
   readonly _tag = 'RunEndedError' as const;
@@ -114,7 +141,7 @@ export class RunEndedError extends Error {
     until: Iterable<string>,
   ) {
     const events = [...until].map((name) => JSON.stringify(name)).join(' or ');
-    super(`Run ${runId} ended without ${events}: ${describeEnd(outcome)}`);
+    super(`Run ended without ${events}: ${describeEnd(outcome)}`);
     this.name = 'RunEndedError';
     // Not enumerable, like that of any `Error`: `outcome` holds it already, and a run that failed
     // for one below it, and so on, would say all of it twice per level as JSON.

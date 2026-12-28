@@ -29,7 +29,7 @@ Nothing is published then.
 | `NetworkStoppedError` | `app.start`, `app.run`: after `app.stop()` | `status` (503) |
 | `SlowReaderError` | [`plane.subscribe`](types-advanced.md#the-event-plane), [`subscribeOutbound`](io-adapters.md#custom-proxies): you did not read fast enough, so you get no more events | `channel`, `waiting` |
 
-When an agent fails with the `RunEndedError` of a run it began, that error is the `cause` of the next one. The last `cause` is what went wrong first.
+When an agent fails with the `RunEndedError` of a run it began, that error is the `cause` of the next one. The last `cause` is what went wrong first, and the message of each `RunEndedError` names it.
 
 `app.start` does not reject for a run that fails later. How it ended is in `await run.outcome()`, and for a failed run its `error` is the original one:
 
@@ -49,7 +49,7 @@ Two more you only see in a [tracer](types-advanced.md#networktracer) or a stream
 |-------|------|--------|
 | `AskFailedError` | [`ask`](agent.md#ask): an agent failed while it worked on the request | `eventName` of the request, `agent`, `trigger`: the event it was handling, and as `cause` what it threw |
 | `AskTimeoutError` | [`ask`](agent.md#ask) got no answer within its `timeout` | `eventName`, `timeout` |
-| `AgentAbortedError` | The run ended while the agent waited in `ask` or `run` | `runStatus`: how it ended |
+| `AgentAbortedError` | The run ended while the agent waited: in `ask`, in `run`, or to [read the conversation](../concepts/context.md) with what it emitted | `runStatus`: how it ended |
 | `AgentParamsError` | [`.produce(params)`](agent.md#produceparams-options) got params that do not fit | `issues` |
 | `FoldCompactionError` | `folds.<name>.compact()` got a state that does not fit its schema, or the fold [cannot be compacted](../concepts/context.md#compaction) | `foldName`, `reason` (`invalid-state`, `unsupported`), `cause` |
 

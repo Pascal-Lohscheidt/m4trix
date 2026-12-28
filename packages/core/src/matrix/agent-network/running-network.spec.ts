@@ -162,7 +162,7 @@ describe('app.run', () => {
         _tag: 'RunEndedError',
         runId: 'r',
         message:
-          'Run r ended without "answered": it failed (agent-error): agent "worker": The model is down',
+          'Run ended without "answered": it failed (agent-error): agent "worker": The model is down',
         outcome: { status: 'failed', payload: { agentId: 'worker' } },
       });
       expect((error as RunEndedError).cause).toBe(boom);
@@ -179,7 +179,7 @@ describe('app.run', () => {
       );
 
       expect(String(error)).toContain(
-        `RunEndedError: Run r ended without "answered" or "refused": ${message}`,
+        `RunEndedError: Run ended without "answered" or "refused": ${message}`,
       );
       expect(error).toHaveProperty('_tag', 'RunEndedError');
     });
@@ -197,11 +197,11 @@ describe('app.run', () => {
 
     expect(refused).toHaveProperty(
       'message',
-      'Run refused ended without "answered": "refused" ends every run of this network (endsOn)',
+      'Run ended without "answered": "refused" ends every run of this network (endsOn)',
     );
     expect(await waiting).toHaveProperty(
       'message',
-      'Run waiting ended without "answered": it was cancelled (shutdown)',
+      'Run ended without "answered": it was cancelled (shutdown)',
     );
     expect(await waiting).toHaveProperty('cause', undefined);
   });
