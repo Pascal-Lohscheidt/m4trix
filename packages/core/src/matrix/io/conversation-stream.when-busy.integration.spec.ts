@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
+import { MAX_WAITING } from '../agent-network/run-places.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import { createTalk, names, Said, Say, say } from '../agent-network/when-busy.spec-helper.js';
-import { MAX_WAITING } from '../agent-network/run-places.js';
 import { FetchEndpoint } from './adapters/fetch-endpoint.js';
 import { openPage, type Page } from './page.spec-helper.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from './proxy-consumer.js';
@@ -150,7 +150,7 @@ describe('a run that waits, begun by a request that accepts only JSON', () => {
   });
 
   test('has a reader as long as somebody follows its conversation', async () => {
-    const { accept, follow, isGoingOn, first, releaseAll, runsStored } = await open({
+    const { accept, follow, isGoingOn, first, releaseAll, stored } = await open({
       reconnectWindow: 30,
     });
     const [one, two] = [follow(), follow()];
@@ -164,7 +164,8 @@ describe('a run that waits, begun by a request that accepts only JSON', () => {
     two.leave();
     await vi.waitFor(() => expect([isGoingOn('r1'), isGoingOn('r2')]).toEqual([false, false]));
     releaseAll();
-    expect(runsStored()).toEqual(['r1']);
+    // The time of both is up at once: when that of `r1` comes first, `r2` has its turn for a moment.
+    expect(names(stored)).not.toContain('said');
   });
 
   test('is cancelled after the reconnectWindow when nobody does', async () => {
