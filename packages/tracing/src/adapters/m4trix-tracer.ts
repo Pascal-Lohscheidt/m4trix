@@ -31,11 +31,12 @@ type OpenCalls = {
 /**
  * Adapts a {@link Tracer} to core's `NetworkTracer`. A network run becomes a trace whose session is
  * the run's context id; agent invocations nest under it, and published events are recorded on it.
- * A run begun in another one (`ctx.run`, `ctx.start`) nests under the invocation that began it, so
- * one trace shows all of them and what they cost together.
+ * A run begun in another one (`ctx.run`, `ctx.start`) has the name of the event it begins with, and
+ * nests under the invocation that began it, or under the tool call that did. So one trace shows all
+ * of them and what they cost together.
  *
  * Usage an agent reports before it ends the `llm` span of the call is recorded on that span. All
- * other usage is a finished `llm` run of its own.
+ * other usage is a finished `llm` run of its own, that of a tool under its call.
  */
 export function toM4trixTracer(tracer: Tracer, options: M4trixTracerOptions = {}): NetworkTracer {
   const captureEvents = options.captureEvents ?? true;
@@ -74,16 +75,18 @@ export function toM4trixTracer(tracer: Tracer, options: M4trixTracerOptions = {}
   };
 
   return {
-    onRunStart: async ({ runId, contextId, parent }) => {
-      const run = { runId, type: 'chain', name: options.name ?? 'agent-network' } as const;
+    onRunStart: async ({ runId, contextId, event, parent }) => {
       if (parent) {
         // Session, project and labels are the trace's, which its first run has set.
-        const parentRunId = parent.scope?.runId ?? parent.runId;
-        tracer.startRun({ ...run, parentRunId, metadata: { contextId } });
+        const parentRunId = placeOf(parent);
+        const metadata = { contextId };
+        tracer.startRun({ runId, type: 'chain', name: event, parentRunId, metadata });
         return;
       }
       tracer.startRun({
-        ...run,
+        runId,
+        type: 'chain',
+        name: options.name ?? 'agent-network',
         sessionId: contextId,
         ...(options.projectId ? { projectId: options.projectId } : {}),
         ...(options.labels ? { labels: options.labels } : {}),
@@ -133,16 +136,24 @@ export function toM4trixTracer(tracer: Tracer, options: M4trixTracerOptions = {}
   };
 }
 
+/** Where in the trace something belongs: to the call of a tool, the invocation or the network run. */
+const placeOf = ({
+  runId,
+  tool,
+  scope,
+}: Pick<NetworkUsageEvent, 'runId' | 'tool' | 'scope'>): string =>
+  tool?.span?.runId ?? scope?.runId ?? runId;
+
 /**
- * Records a `reportUsage()` call as a finished `llm` run under the reporting invocation (or the
- * network run), so its tokens and cost count toward the trace's totals.
+ * Records a `reportUsage()` call as a finished `llm` run, so its tokens and cost count toward the
+ * trace's totals.
  */
 async function recordUsage(tracer: Tracer, event: NetworkUsageEvent): Promise<void> {
   const { usage, tool } = event;
   const run = tracer.startRun({
     type: 'llm',
     name: tool?.name ?? usage.model ?? 'usage',
-    parentRunId: event.scope?.runId ?? event.runId,
+    parentRunId: placeOf(event),
     ...(usage.model ? { model: usage.model } : {}),
     metadata: {
       source: 'reportUsage',

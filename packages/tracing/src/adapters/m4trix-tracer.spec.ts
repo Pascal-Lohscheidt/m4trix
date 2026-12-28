@@ -30,6 +30,8 @@ const trigger = (runId: string) => ({
   payload: { message: 'hello' },
 });
 
+const firstRun = { runId: 'run-1', contextId: 'ctx-1', event: 'message' };
+
 /** The run's usage so far, which the tracer has no use for. */
 const runUsage = {
   inputTokens: 0,
@@ -52,7 +54,7 @@ describe('toM4trixTracer', () => {
     const { tracer, structure } = setup();
     const network = toM4trixTracer(tracer, { name: 'support-bot', projectId: 'support' });
 
-    await network.onRunStart({ runId: 'run-1', contextId: 'ctx-1' });
+    await network.onRunStart(firstRun);
     await network.onRunEnd({ runId: 'run-1', contextId: 'ctx-1' });
 
     expect(structure.trace('run-1')).toMatchObject({
@@ -68,42 +70,90 @@ describe('toM4trixTracer', () => {
     const network = toM4trixTracer(tracer, { name: 'support-bot', labels: { source: 'prod' } });
     const parent = { runId: 'run-1', agentId: 'planner' };
 
-    await network.onRunStart({ runId: 'run-1', contextId: 'ctx-1' });
+    await network.onRunStart(firstRun);
     const scope = await network.onAgentInvokeStart({
       agentId: 'planner',
       trigger: trigger('run-1'),
     });
-    await network.onRunStart({
-      runId: 'run-2',
-      contextId: 'ctx-2',
-      parent: { ...parent, scope },
-    });
+    const child = { contextId: 'ctx-2', event: 'research' };
+    await network.onRunStart({ ...child, runId: 'run-2', parent: { ...parent, scope } });
     // Without a scope (e.g. the tracer failed on the invocation) it lands under the run itself.
-    await network.onRunStart({ runId: 'run-3', contextId: 'ctx-3', parent });
-    await network.onRunEnd({ runId: 'run-3', contextId: 'ctx-3' });
+    await network.onRunStart({ ...child, runId: 'run-3', parent });
+    await network.onRunEnd({ runId: 'run-3', contextId: 'ctx-2' });
     await network.onRunEnd({ runId: 'run-2', contextId: 'ctx-2' }, new Error('gave up'));
     await network.onAgentInvokeEnd(scope);
     await network.onRunEnd({ runId: 'run-1', contextId: 'ctx-1' });
 
+    // Named after the event it was begun with: the name of the network is that of the trace.
     expect(structure.run('run-2')).toMatchObject({
       traceId: 'run-1',
       parentRunId: scope.runId,
       type: 'chain',
-      name: 'support-bot',
+      name: 'research',
       metadata: { contextId: 'ctx-2' },
       status: 'error',
     });
     expect(structure.run('run-3')).toMatchObject({ traceId: 'run-1', parentRunId: 'run-1' });
     // The session, the project and the labels are those of the whole trace.
     expect(structure.run('run-2')?.annotation).toBeUndefined();
-    expect(structure.trace('run-1')).toMatchObject({ sessionId: 'ctx-1', runCount: 4 });
+    expect(structure.trace('run-1')).toMatchObject({
+      name: 'support-bot',
+      sessionId: 'ctx-1',
+      runCount: 4,
+    });
+  });
+
+  it('nests what the call of a tool began or used under the span of the call', async () => {
+    const { tracer, structure } = setup();
+    const network = toM4trixTracer(tracer);
+
+    await network.onRunStart(firstRun);
+    const scope = await network.onAgentInvokeStart({
+      agentId: 'planner',
+      trigger: trigger('run-1'),
+    });
+    const calls = ['call-1', 'call-2'].map((toolCallId) => ({
+      name: 'search',
+      toolCallId,
+      span: scope.startRun('tool', 'search', toolCallId),
+    }));
+    for (const [index, tool] of calls.entries()) {
+      const run = { runId: `child-${index + 1}`, contextId: 'ctx-2' };
+      const parent = { runId: 'run-1', agentId: 'planner', tool, scope };
+      await network.onRunStart({ ...run, event: 'research', parent });
+      await network.onUsage?.({
+        runId: 'run-1',
+        contextId: 'ctx-1',
+        agentId: 'planner',
+        tool,
+        usage: { inputTokens: 5, model: tool.toolCallId },
+        runUsage,
+        scope,
+      });
+      // A run that goes on when the call is over is a part of it, too.
+      await tool.span.end('found');
+      await network.onRunEnd(run);
+    }
+    await network.onAgentInvokeEnd(scope);
+    await network.onRunEnd({ runId: 'run-1', contextId: 'ctx-1' });
+
+    const runs = (await structure.getTrace('run-1'))?.runs ?? [];
+    for (const [index, { span, toolCallId }] of calls.entries()) {
+      expect(structure.run(`child-${index + 1}`)).toMatchObject({ parentRunId: span.runId });
+      expect(runs.find(({ model }) => model === toolCallId)).toMatchObject({
+        parentRunId: span.runId,
+        name: 'search',
+        metadata: { source: 'reportUsage', agentId: 'planner', tool: 'search', toolCallId },
+      });
+    }
+    expect(structure.trace('run-1')).toMatchObject({ tokens: { input: 10, output: 0 } });
   });
 
   it('nests agent invocations and their spans, reading usage from LLM span output', async () => {
     const { tracer, structure, payloads } = setup();
     const network = toM4trixTracer(tracer);
 
-    await network.onRunStart({ runId: 'run-1', contextId: 'ctx-1' });
+    await network.onRunStart(firstRun);
     const scope = await network.onAgentInvokeStart({
       agentId: 'planner',
       channel: 'main',
@@ -154,7 +204,7 @@ describe('toM4trixTracer', () => {
   it('records reported usage as an llm run under the reporting invocation', async () => {
     const { tracer, structure } = setup();
     const network = toM4trixTracer(tracer);
-    await network.onRunStart({ runId: 'run-1', contextId: 'ctx-1' });
+    await network.onRunStart(firstRun);
     const scope = await network.onAgentInvokeStart({
       agentId: 'planner',
       trigger: trigger('run-1'),
@@ -221,7 +271,7 @@ describe('toM4trixTracer', () => {
     async function invocation() {
       const { tracer, structure } = setup();
       const network = toM4trixTracer(tracer);
-      await network.onRunStart({ runId: 'run-1', contextId: 'ctx-1' });
+      await network.onRunStart(firstRun);
       const scope = await network.onAgentInvokeStart({
         agentId: 'planner',
         trigger: trigger('run-1'),
@@ -393,7 +443,7 @@ describe('toM4trixTracer', () => {
       const { tracer, structure, payloads } = setup();
       const network = toM4trixTracer(tracer, { captureEvents });
 
-      await network.onRunStart({ runId: 'run-1', contextId: 'ctx-1' });
+      await network.onRunStart(firstRun);
       await network.onEventPublish({
         channel: 'main',
         name: 'message',
@@ -421,7 +471,7 @@ describe('toM4trixTracer', () => {
     const { tracer, structure } = setup();
     const network = toM4trixTracer(tracer);
 
-    await network.onRunStart({ runId: 'run-1', contextId: 'ctx-1' });
+    await network.onRunStart(firstRun);
     const scope = await network.onAgentInvokeStart({
       agentId: 'planner',
       trigger: trigger('run-1'),
@@ -443,7 +493,7 @@ describe('toM4trixTracer', () => {
     const { tracer, structure } = setup();
     const network = toM4trixTracer(tracer);
 
-    await network.onRunStart({ runId: 'run-1', contextId: 'ctx-1' });
+    await network.onRunStart(firstRun);
     const scope = await network.onAgentInvokeStart({
       agentId: 'planner',
       trigger: trigger('run-1'),
@@ -467,7 +517,7 @@ describe('toM4trixTracer', () => {
     const { tracer, structure } = setup();
     const network = toM4trixTracer(tracer);
 
-    await network.onRunStart({ runId: 'run-1', contextId: 'ctx-1' });
+    await network.onRunStart(firstRun);
     await network.onRunEnd({ runId: 'run-1', contextId: 'ctx-1' }, new Error('boom'), {
       status: 'error',
     });
@@ -483,7 +533,7 @@ describe('toM4trixTracer', () => {
       labels: { pii: 'containsPII', source: 'network' },
     });
 
-    await network.onRunStart({ runId: 'run-1', contextId: 'ctx-1' });
+    await network.onRunStart(firstRun);
     const scope = await network.onAgentInvokeStart({
       agentId: 'planner',
       channel: 'main',
@@ -706,7 +756,7 @@ describe('toM4trixTracer in an agent network', () => {
       const run = runs.find((candidate) => candidate.runId === runId);
       return run ? [...path(run.parentRunId), run.name] : [];
     };
-    const branch = ['agent-network', 'lead', 'agent-network', 'researcher'];
+    const branch = ['agent-network', 'lead', 'research', 'researcher'];
     expect(
       runs
         .filter(({ type }) => type === 'agent')
@@ -717,8 +767,8 @@ describe('toM4trixTracer in an agent network', () => {
         branch.slice(0, 2),
         branch,
         branch,
-        [...branch, 'agent-network', 'researcher'],
-        [...branch, 'agent-network', 'researcher'],
+        [...branch, 'research', 'researcher'],
+        [...branch, 'research', 'researcher'],
       ].map((names) => names.join(' > ')),
     );
   });

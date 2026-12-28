@@ -146,12 +146,12 @@ A stream has the same option. To show the pages while they are read, publish the
 
 ## In a trace
 
-With a [tracer](observability.md#traces) a child run is not a trace of its own. It is under the agent that began it, so one trace shows the whole job and what it cost:
+With a [tracer](observability.md#traces) a child run is not a trace of its own. It is under the agent that began it, or under the call of the tool that did, so one trace shows the whole job and what it cost:
 
 ```text
 chat                      38,400 tokens, $0.04
 └─ assistant
-   └─ chat                the child run
+   └─ research            the child run: it has the name of its first event
       └─ researcher
          └─ small-model   38,400 tokens, $0.04
 ```

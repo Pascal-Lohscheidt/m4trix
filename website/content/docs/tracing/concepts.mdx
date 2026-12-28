@@ -22,7 +22,7 @@ A `TraceRun` is one node in the trace tree:
 - optional `inputRef`, `outputRef`, `eventsRef`, `truncated`
 - optional `metadata`, `annotation`, and `extra`
 
-With `toM4trixTracer`, each run of an [agent network](../guides/observability.md#traces) is a trace. A run that an agent began in it, with `run` or `start`, is not a trace of its own: it is nested under the agent run that began it. So one trace shows a whole job of [several agents](../guides/sub-agents.md#in-a-trace), with the tokens and the cost of all of them.
+With `toM4trixTracer`, each run of an [agent network](../guides/observability.md#traces) is a trace. A run that an agent began in it, with `run` or `start`, is not a trace of its own: it is nested under the agent run that began it, or under the tool run when a tool did, and has the name of the event it begins with. So one trace shows a whole job of [several agents](../guides/sub-agents.md#in-a-trace), with the tokens and the cost of all of them.
 
 The tracer derives the `traceId` from the root run. Child runs keep their own `runId` and point back to their parent with `parentRunId`.
 
