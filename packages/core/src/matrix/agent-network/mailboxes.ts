@@ -5,6 +5,7 @@ import { type AttachedAgent, forkForAgent } from './attached-agent.js';
 import type { ChannelName } from './channel.js';
 import type { Envelope } from './envelope.js';
 import { beginWork, finishWork, type Outbox, type RunRecord } from './run-records.js';
+import { LONG_WAIT, watchForAskedBack } from './stuck-wait.js';
 
 export type MailboxEntry = {
   readonly envelope: Envelope;
@@ -116,6 +117,28 @@ export function createMailboxes(options: MailboxesOptions): OfferToMailbox {
       return forkForAgent(agent, drainOutbox(outbox, logger));
     });
 
+  /** To be called when `entry` has to wait for an agent that is busy with as many as it may be. */
+  const watchForStuck = (
+    { agentId, parallel }: AttachedAgent,
+    run: RunRecord,
+    { entries }: Mailbox,
+    { envelope }: MailboxEntry,
+  ): void =>
+    watchForAskedBack(
+      run,
+      agentId,
+      envelope,
+      () => entries.map((entry) => entry.envelope),
+      ({ request, event }) =>
+        logger.warn(
+          `[m4trix] agent "${agentId}" may be waiting for itself: it asked with "${request}", and ` +
+            `"${event}", which came of that, has waited ${LONG_WAIT / 1_000} seconds for it. With ` +
+            `.parallel(${parallel}) it handles nothing else of the run until it has its answer: ` +
+            `allow more, or let another agent handle "${event}"`,
+          { agentId, event, runId: envelope.meta.runId },
+        ),
+    );
+
   const offer: OfferToMailbox = (agent, run, entry, waitForRoom) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.suspend(() => {
@@ -154,7 +177,10 @@ export function createMailboxes(options: MailboxesOptions): OfferToMailbox {
           attributes: { agentId: agent.agentId },
         });
         beginWork(run);
-        if (mailbox.workers >= agent.parallel) return Effect.void;
+        if (mailbox.workers >= agent.parallel) {
+          watchForStuck(agent, run, mailbox, entry);
+          return Effect.void;
+        }
         mailbox.workers++;
         return ensureOutbox(run, agent).pipe(
           Effect.andThen(forkForAgent(agent, drainMailbox(agent, run, mailbox))),

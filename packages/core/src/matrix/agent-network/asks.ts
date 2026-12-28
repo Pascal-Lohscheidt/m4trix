@@ -12,9 +12,12 @@ import {
 } from './replies.js';
 
 /** An `ask` made in a run. */
-type Ask = {
+export type Ask = {
   /** Name of its request. */
   readonly eventName: string;
+  /** The agent that asked, and the id of the event it was handling. */
+  readonly agentId: string | undefined;
+  readonly trigger: string | undefined;
   /** The ask the asker was handling itself when it asked, by its correlation (nested asks). */
   readonly within: string | undefined;
   readonly failure: Deferred.Deferred<never, AskFailedError>;
@@ -22,6 +25,8 @@ type Ask = {
   state: 'open' | 'answered' | 'given-up';
   /** Whether an event answers it, which it has then; unset until its request is on its way. */
   isAnswer?: (candidate: Envelope) => boolean;
+  /** Its asker is looked after, as that may be waiting for itself (see `watchForAskedBack`). */
+  isWatched?: boolean;
 };
 
 /**
@@ -54,6 +59,24 @@ export function failAsk(
     Exit.fail(new AskFailedError(ask.eventName, agentId, cause, name)),
   );
   return 'told';
+}
+
+/** The ask of `agentId` that `event` came of, if that one is still open. */
+export function openAskBehind(asks: RunAsks, { meta }: Envelope, agentId: string): Ask | undefined {
+  let ask = meta.correlationId === undefined ? undefined : asks.get(meta.correlationId);
+  while (ask && !(ask.state === 'open' && ask.agentId === agentId)) {
+    ask = ask.within === undefined ? undefined : asks.get(ask.within);
+  }
+  return ask;
+}
+
+/** How many invocations wait for the answer to one of `asks`. */
+export function countAskers(asks: RunAsks): number {
+  const askers = new Set<string>();
+  for (const { state, agentId, trigger } of asks.values()) {
+    if (state === 'open') askers.add(`${trigger} ${agentId}`);
+  }
+  return askers.size;
 }
 
 /**
@@ -104,9 +127,11 @@ export function askInRun({
 }: AskInRun): Effect.Effect<Envelope, AskTimeoutError | AskFailedError> {
   const names = awaitedNames(awaited, 'ask');
   if (timeout !== undefined) assertDuration(timeout, 'ask: timeout');
-  const { runId, principalId } = request.meta;
+  const { runId, principalId, agent, causationId } = request.meta;
   const ask: Ask = {
     eventName: request.name,
+    agentId: agent,
+    trigger: causationId,
     within,
     failure: Deferred.makeUnsafe(),
     state: 'open',

@@ -59,7 +59,7 @@ Events flow through a series of agents. Each agent subscribes to the channel the
 <RunPlayer run="guides/patterns/ask" region="agents" />
 
 - **What the answer is.** The first `task-result` of the run with the `meta.correlationId` of the request. An agent passes that id on in everything it emits, so `worker` does nothing for it.
-- **Somebody else has to answer.** An agent handles the events of a run one at a time, if it has no `.parallel(n)`. While it waits, it cannot handle the event it would have to answer itself, and the wait never ends.
+- **Somebody else has to answer.** An agent handles the events of a run one at a time, if it has no `.parallel(n)`. While it waits, it cannot handle the event it would have to answer itself, and the wait never ends. After ten seconds of that, a warning is logged.
 - **`{ reply: true }`** says that `task-result` only answers a request. Otherwise the [wiring check](../api-reference/agent-network.md#wiring-check) warns that nobody listens to it.
 - **It can fail.** When `worker` throws, `ask` rejects with an `AskFailedError`, and the run goes on. A `coordinator` that does not catch it fails as well, and by default that ends the run.
 - **Several possible answers:** `const reply = await ask(Task.make(…), [TaskResult, TaskRefused])` gives you the event, and `reply.name` says which one it is.
