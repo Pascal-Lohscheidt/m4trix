@@ -313,6 +313,8 @@ const answer = await app.run(Question.make({ text }), { until: Answer, contextId
 
 - **`append` stores an event once** for each `meta.eventId`. If the conversation already has an event with this id, resolve without storing it. In SQL that is a unique index and `ON CONFLICT DO NOTHING`.
 - **`append` has a third parameter,** `guard`. A store that wraps another one passes it on: `append: (key, event, guard) => inner.append(key, event, guard)`.
+- **The network waits 10 seconds for each answer** of a store. It tries three times to store an event, then the run fails. Before, it waited for ever. For a slower store, set [`storeTimeout`](../api-reference/stores.md#when-the-store-is-slow).
+- **`deleteContext`,** if your store has it, also deletes each conversation whose id begins with `childContextPrefix(contextId)`. They belong to runs that an agent began with `run` or `start`, which are new.
 
 Run [`runStoreContract`](../api-reference/agent-network.md#event-history-and-stores) to check yours. For Postgres there is one [ready to use](../guides/postgres-store.md).
 
@@ -332,6 +334,7 @@ Run [`runStoreContract`](../api-reference/agent-network.md#event-history-and-sto
 | `EventAggregatorInstance` | `Agent` |
 | `EmitAndAwaitFn`, `ToolEmitAndAwaitFn` | `AskFn`; in tests `AskHandler` |
 | `FoldReadAccessors` | `FoldAccessors`. Aggregators can `compact` too |
+| `ToolIssue` | `ValidationIssue` |
 
 ## 6. What behaves differently
 
@@ -339,22 +342,30 @@ The compiler does not find these. Go through the list once.
 
 ### Runs
 
+- **A conversation has one run at a time.** A run that is started while another one goes on in the same conversation (`contextId`, of one principal) waits until that is over. Before, both went on at once. If runs of yours share a `contextId` on purpose, set `whenBusy: 'parallel'` in the options of `AgentNetwork.setup`. `'reject'` and `'interrupt'` are the other [choices](../api-reference/running-network.md#when-the-conversation-is-busy).
+- **An agent that calls `app.run` with its own `contextId`** waits for itself now, until `maxDuration`. Use `run`, which every agent [gets](../api-reference/agent.md#run).
 - **A run without an end of its own is complete when nothing is left to do.** Before, it failed 60 seconds later. It ends with `m4trix:run.completed` and the reason `settled`. If your network waits for events from outside without an `ask`, name the last event with `endsOn`, or set an `idleTimeout`: the run then stays open that long.
 - **What an agent does after its logic has returned does not count.** What it emits once the run is complete is dropped, with a warning. `await` it in the logic.
 - **Runs have timeouts, also without HTTP.** A run that waits for its last event (`endsOn`, `until`) fails after 60 seconds in which nothing is left to do, and every run after 10 minutes in all. Set `idleTimeout` and `maxDuration` in `network.start()` or for one run; `Infinity` means none.
+- **Runs that you publish to a plane** have these timeouts too, and the limits of the network. Tracers see them begin and end.
 - **`plane.superviseRun` is gone.** Every run is supervised. The type `RunLimits` is now `RunTimeouts`.
+- **An agent that fails while another one waits for its reply** no longer ends the run. The `ask` rejects with an [`AskFailedError`](../guides/error-handling-observability.md#when-another-agent-asked), and the run only fails when the agent that asked does not catch it.
+- **What an agent emits after a stop counts.** When a run is cancelled, its agents have up to 5 seconds, and what they emit until they return is stored and sent. Before, it was dropped. So check `signal.aborted` before an `emit` that should not happen then. See [Finish after a stop](../guides/error-handling-observability.md#finish-after-a-stop).
+- **An answer that goes over `maxTokens` or `maxCostUsd` counts,** when it ends the run and is emitted right after `reportUsage`. Before, the run failed, and the answer that was paid for was lost.
 - **A chain of agents may be 100 long,** not 25, before the run fails. For the old limit, set `maxDepth: 25` in the options of `AgentNetwork.setup`.
 - **`.concurrency(n)` counts over all requests** of the process. Before, each request had `n` of its own, so the same number now allows less. An agent that starts a run of its own network and waits for it should have no limit, or it can wait for itself.
-- **Runs that you publish to a plane have them too,** with the other limits of the network, and tracers see them begin and end.
+- **`m4trix:run.cancelled` has three more reasons:** `requested` for a stop button, `shutdown` when the network stops, and `interrupted` when another run took its place.
+
+### Requests and streams
+
+- **A page on another origin** gets a 403 for each `GET`, so for `EventSource` too, and for a `POST` that is not declared as JSON. Another port is another origin, also on `localhost`. Send JSON with a `POST`, as [`followRun`](../guides/streaming.md#read-it-with-followrun) does, and let that origin in, or use a proxy while you develop: [Pages on another origin](../api-reference/io-adapters.md#pages-on-another-origin).
+- **A `POST` without `content-type: application/json`** gets a 400 that says so, also when no field of the event is required.
+- **A request with `Accept: application/json`** and no other type gets no stream any more, but a [202](../api-reference/io-adapters.md#start-without-a-stream), and from `network.expose` a 406. Clients that read the stream send `Accept: text/event-stream`, or leave the header out.
 - **A run id is used once.** A request with the `runId` of another run gets a 409, whoever that belongs to. Before, it was a 403 for a run of somebody else.
 - **Ids have 1 to 255 characters.** A request with another `runId` or `contextId` gets a 400, and `app.start` rejects. So check those that your clients make up.
 - **A run begins with one event.** When `onRequest` calls `emitStartEvent` twice with the same `runId`, or without one, the second call throws. Before, both events went into one run. Put the second one in with `publish` of the handle, or give it a `runId` of its own.
 - **An `onRequest` that begins no run answers 204.** Before, the response stayed open. `emitStartEvent` throws once `onRequest` has returned: return the promise of what it waits for.
-- **A `POST` without `content-type: application/json`** gets a 400 that says so, also when no field of the event is required.
-- **A request with `Accept: application/json`** and no other type gets no stream any more, but a [202](../api-reference/io-adapters.md#start-without-a-stream), and from `network.expose` a 406. Clients that read the stream send `Accept: text/event-stream`, or leave the header out.
-- **A conversation has one run at a time.** A run that is started while another one goes on in the same conversation (`contextId`, of one principal) waits until that is over. Before, both went on at once. If runs of yours share a `contextId` on purpose, set `whenBusy: 'parallel'` in the options of `AgentNetwork.setup`. `'reject'` and `'interrupt'` are the other [choices](../api-reference/running-network.md#when-the-conversation-is-busy).
-- **An agent that calls `app.run` with its own `contextId`** waits for itself now, until `maxDuration`. Use `run`, which every agent [gets](../api-reference/agent.md#run).
-- **`m4trix:run.cancelled` has three more reasons:** `requested` for a stop button, `shutdown` when the network stops, and `interrupted` when another run took its place.
+- **Streams have more comments,** lines that begin with a colon: `: open` comes first, and `: ping` every 8 seconds, not every 15. `EventSource` skips them. Code of your own that reads a stream has to do that too.
 
 ### What you publish is checked
 
@@ -369,6 +380,7 @@ The compiler does not find these. Go through the list once.
 - **Clients no longer get the message of an error that an agent threw,** but `Something went wrong on the server`. The `name` and the `kind` are the same as before. For the old behaviour, pass `errorMessage: ({ message }) => message` to `registerSSEStream`; better, let only the errors through that are [meant for the user](../guides/error-handling-observability.md#what-the-client-sees).
 - **The `logger` gets the errors that no code of yours gets:** that of a run which a request or a `publish` began, that of one which `app.start` or `start` began when nobody asks for its `outcome()`, and that of an agent the run goes on without. `error` has a third argument for them, with `runId`, `contextId`, `agentId` and `kind`. A logger that you wrote works as it is. See [Failures that are logged](../guides/observability.md#failures-that-are-logged).
 - **The texts of validation errors are different:** `Missing key` instead of `is missing`. Compare `path`, not `message`.
+- **A model reads the plain message of a tool that threw:** `database is down`, without `Tool "find_user" failed:` before it.
 - **Errors come as they were thrown,** also those of `onRequest`, so `instanceof` works. Before, they were wrapped into a `FiberFailure` or an `UnknownException`.
 - **The id of an agent** in errors, traces and metrics is its name, not `agent-<uuid>`. Dashboards may need a new filter.
 - **A negative duration** is an error when the network is set up. Use `0`. So is `NaN`, also as the `timeout` of an `ask`.
