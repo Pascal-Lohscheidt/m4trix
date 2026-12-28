@@ -197,6 +197,8 @@ type ConstructorParams<
   /** Told to models instead of what the input schema gives. */
   jsonSchema?: ToolJsonSchema;
   approvalRule?: ApprovalRule<TInput, LayersFromDeps<TDeps>>;
+  /** What `.rerun()` was told. */
+  rerun?: boolean;
 };
 
 /** Opt-in retries for a tool's execution errors (see `Tool#retry`). */
@@ -254,6 +256,8 @@ export type BoundTool<TInput = unknown, TOutput = unknown> = {
    * an input the tool does not take: the call then fails with `ToolInputError`.
    */
   needsApproval(input: unknown, options?: ToolExecuteOptions): Promise<boolean>;
+  /** See `ToolDefinition`. */
+  readonly rerun?: boolean;
   /**
    * Runs the tool. Rejects with `ToolInputError`, `ToolExecutionError`, `ToolOutputError` or
    * `ToolTimeoutError`; when the call is cancelled (bound or per-call signal aborted) it rejects
@@ -332,6 +336,11 @@ export type ToolDefinition<
    * tool works for, as far as its channels take the event. See `subAgentTool`.
    */
   readonly agents?: ReadonlyArray<AnyAgent>;
+  /**
+   * Whether a call runs again that was at work when its server died (see `Tool#rerun`). Not set: yes,
+   * unless somebody has approved the call.
+   */
+  readonly rerun?: boolean;
   /** Provider-neutral JSON Schema of the tool (name, description, input parameters). */
   toJsonSchema(): ToolJsonSchema;
   bind(options: ToolBindOptions<LayersFromDeps<TDeps>, TEmits>): BoundTool<TInput, TOutput>;
@@ -764,6 +773,7 @@ export class Tool<
   private _retry: RetryPolicy | undefined;
   private _jsonSchema: ToolJsonSchema | undefined;
   private _approvalRule: ApprovalRule<TInput, LayersFromDeps<TDeps>> | undefined;
+  private _rerun: boolean | undefined;
 
   private constructor(params: ConstructorParams<TInput, TOutput, TDeps, TEmits>) {
     this._name = params.name;
@@ -779,6 +789,7 @@ export class Tool<
     this._retry = params.retry;
     this._jsonSchema = params.jsonSchema;
     this._approvalRule = params.approvalRule;
+    this._rerun = params.rerun;
   }
 
   private getState(): ConstructorParams<TInput, TOutput, TDeps, TEmits> {
@@ -794,6 +805,7 @@ export class Tool<
       retry: this._retry,
       jsonSchema: this._jsonSchema,
       approvalRule: this._approvalRule,
+      rerun: this._rerun,
     };
   }
 
@@ -861,6 +873,7 @@ export class Tool<
       emits: [],
       jsonSchema,
       ...(options.needsApproval ? { approvalRule: options.needsApproval } : {}),
+      ...(options.rerun === undefined ? {} : { rerun: options.rerun }),
     }).define(options.execute);
   }
 
@@ -993,6 +1006,31 @@ export class Tool<
     return new Tool({ ...this.getState(), approvalRule: rule });
   }
 
+  /**
+   * Whether a call runs again when its server died in the middle of it. Nobody can know then how far
+   * it came: it may have done all of its work. `LoopAgent` goes by this when another server goes on
+   * with the turn.
+   *
+   * - `true`, the default: it runs again, with the same `toolCallId` and input. What it has done with
+   *   `once`, `ask`, `run` and `start` it finds again. Everything else it does another time.
+   * - `false`: it does not run again. The model is told that nobody knows whether the call took
+   *   effect. Choose this for what must not happen twice, such as a payment, unless `once` and the
+   *   `idempotencyKey` of the service see to that.
+   *
+   * With `.needsApproval()` the default is `false`: somebody has allowed the call once. The same goes
+   * for a call that a hook had approved.
+   *
+   * ```ts
+   * const pay = Tool.of({ name: 'pay', description: 'Pays an invoice' })
+   *   .input(S.Struct({ invoice: S.String }))
+   *   .rerun(false)
+   *   .define(({ input }) => bank.pay(input.invoice));
+   * ```
+   */
+  rerun(again: boolean): Tool<TInput, TOutput, TDeps, TEmits> {
+    return new Tool({ ...this.getState(), rerun: again });
+  }
+
   /** What the tool does. Without `.output()` its result has the type that `fn` returns. */
   define<TReturned = TOutput>(
     fn: ToolExecuteFn<TInput, OutputOf<TOutput, TReturned>, LayersFromDeps<TDeps>, TEmits>,
@@ -1023,12 +1061,15 @@ export class Tool<
     const decodeOutput = decodeWith(outputSchema);
     const { timeoutMs, approvalRule } = state;
     const retry = state.retry ?? { times: 0, baseMs: 0, factor: 1, maxMs: 0 };
+    const isRunAgain = state.rerun ?? (approvalRule ? false : undefined);
+    const rerun = isRunAgain === undefined ? {} : { rerun: isRunAgain };
 
     return {
       schema,
       dependencyLayers,
       emitEvents,
       replyEvents: state.replyEvents ?? [],
+      ...rerun,
       toJsonSchema: () => structuredClone(jsonSchema),
       bind(options: ToolBindOptions<LayersFromDeps<TDeps>, TEmits>): BoundTool<TInput, TOutput> {
         // Emits are checked against the tool's own declared events, wherever it is bound.
@@ -1192,6 +1233,7 @@ export class Tool<
         };
         return {
           schema,
+          ...rerun,
           toJsonSchema: () => structuredClone(jsonSchema),
           needsApproval: async (input, callOptions) => {
             const decoded = decodeInput(input);

@@ -378,6 +378,7 @@ export function handleEntry(
       const link = {
         callIdOf,
         once: onceOf(() => openCalls.settle(Effect.never, invocation)),
+        stored: awaitOwnEmits,
       };
       return agent.invoke({
         triggerEvent: triggerOf(envelope),

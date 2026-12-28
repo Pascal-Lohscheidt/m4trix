@@ -193,7 +193,9 @@ export function subAgentTool<
     .input(Task)
     .output((options.output ?? S.String) as S.Schema<unknown>)
     .dependsOn(agent.getDependencyLayers())
-    .emits([task]);
+    .emits([task])
+    // A call that is made again goes on with the run that it had begun.
+    .rerun(true);
   const asking = needsApproval ? tool.needsApproval(needsApproval as never) : tool;
   const waits = asking.define(async ({ input, run }) => {
     const { runId, own, event } = begun(input);

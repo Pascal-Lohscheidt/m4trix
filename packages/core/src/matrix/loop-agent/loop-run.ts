@@ -28,6 +28,8 @@ export type LoopRun = {
   readonly triggerEvent: LoopEvent;
   readonly inbox: Pick<OpenInbox<LoopEvent>, 'peek' | 'take'>;
   readonly emit: (event: { readonly name: string; readonly payload: unknown }) => void;
+  /** Resolves when all that it has emitted is in the store. Rejects when the run is over instead. */
+  readonly stored: () => Promise<void>;
   /** Reads the conversation, with what the run has added to it. */
   readonly conversation: (() => Promise<ConversationState>) & {
     readonly compact: SegmentedFoldCompact<ConversationEntry, string>;

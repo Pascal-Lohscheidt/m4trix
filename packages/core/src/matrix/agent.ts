@@ -18,7 +18,7 @@ import {
 } from './context/fold-reader.js';
 import type { DependencyLayerDef, LayersFromDeps } from './dependency-layer.js';
 import { type AgentInbox, inboxFrom } from './inbox.js';
-import { linkOf } from './invocation-link.js';
+import { forLogic, linkOf } from './invocation-link.js';
 import { createOnce, type OnceFn } from './once.js';
 import type { Principal } from './principal.js';
 import { AgentToolCollection, type AnyToolDefinition } from './tool.js';
@@ -408,7 +408,7 @@ export class Agent<
       await logic({
         params,
         triggerEvent: triggerEvent ?? (undefined as TTriggerEvent),
-        emit: guardEmit(rawEmit, guard),
+        emit: forLogic(guardEmit(rawEmit, guard), rawEmit),
         ask: guardAsk<TEmitEvent>(rawAsk, guard),
         run: guardRun<TEmitEvent>(rawRun, guard, invocation),
         start: guardStart<TEmitEvent>(rawStart, guard),

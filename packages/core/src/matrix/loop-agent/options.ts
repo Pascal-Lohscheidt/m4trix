@@ -72,6 +72,10 @@ type Nothing = undefined | void;
  *
  * They are for this agent alone. A sub-agent (`subAgentTool`) has its own: give it those that have
  * to hold for what it does, too.
+ *
+ * When a server dies in the middle of a turn and another one goes on with it, they run again for
+ * what is done again: the model call that was cut off, and each tool that runs again (see
+ * `Tool#rerun`). They do not run again for what is stored.
  */
 export type LoopAgentHooks<TLayers = Readonly<Record<string, unknown>>> = {
   /**

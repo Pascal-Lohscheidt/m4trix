@@ -4,7 +4,6 @@
  */
 import { Schema as S } from 'effect';
 import { describe, expect, test } from 'vitest';
-import type { ScriptedTurn } from '../../testing/scripted-model.js';
 import { Agent } from '../agent.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import { useFakeProcesses } from '../agent-network/processes.spec-helper.js';
@@ -17,24 +16,23 @@ import { codeTool } from '../tool-sources/code-tool.js';
 import { toolSearch } from '../tool-sources/tool-search.js';
 import { LoopAgent } from './loop-agent.js';
 import {
+  agents,
   callsOn,
+  expectWhole,
   killedAtEachCall,
-  type MortalChat,
+  models,
+  moment,
   type NetworkFor,
+  outputsOn,
   type Sent,
-  twiceIn,
 } from './mortal-chat.spec-helper.js';
 import { textOf } from './model-step.js';
 import type { LoopToolCall } from './options.js';
-import { type StrictModel, strictModel } from './strict-model.spec-helper.js';
 import { subAgentTool } from './sub-agent-tool.js';
 
 useFakeProcesses();
 
 const nr = S.Struct({ nr: S.Number });
-/** Long enough for all else that goes on: time passes in steps of 100 ms here. */
-const moment = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 500));
-
 /** A tool that notes which calls it has worked on, and takes some time. */
 const reader = (ran: string[]) =>
   Tool.of({ name: 'read', description: 'Reads a page' })
@@ -47,38 +45,11 @@ const reader = (ran: string[]) =>
       return `page ${input.nr}`;
     });
 
-/** Models that all answer the same: `answer` says what, by the request. */
-const models = (answer: (request: ModelRequest, step: number) => ScriptedTurn) => {
-  const all: StrictModel[] = [];
-  return {
-    make: () => {
-      const model = strictModel((request) => {
-        const { messages } = request;
-        const from = messages.map(({ role }) => role).lastIndexOf('user');
-        const steps = messages.slice(from).filter(({ role }) => role === 'assistant');
-        return answer(request, steps.length);
-      });
-      all.push(model);
-      return model;
-    },
-    refused: () => all.flatMap(({ refused }) => [...refused]),
-  };
-};
-
 const reads = (...pages: number[]) => ({
   reasoning: 'Hm.',
   text: ['Let me', ' look.'],
   toolCalls: pages.map((page) => ({ toolName: 'read', input: { nr: page } })),
 });
-
-/** A play whose agents all have the same `options`, but models of their own. */
-const agents = (
-  { make }: ReturnType<typeof models>,
-  options: Omit<Parameters<typeof LoopAgent.of>[1], 'model'>,
-): NetworkFor => {
-  const agent = LoopAgent.of('support', { ...options, model: make() });
-  return (setup) => LoopAgent.network(agent as never, setup);
-};
 
 /** How many messages of the user a request has: several in a row may be one for the model. */
 const writtenIn = (messages: ModelRequest['messages']): number =>
@@ -86,16 +57,8 @@ const writtenIn = (messages: ModelRequest['messages']): number =>
     role !== 'user' ? [] : typeof content === 'string' ? [content] : [...content],
   ).length;
 
-/** What is true of every chat: nothing is twice in the log, and every request was valid. */
-const expectWhole = async (chat: MortalChat, { refused }: ReturnType<typeof models>) => {
-  expect(refused()).toEqual([]);
-  expect(twiceIn(await chat.events())).toEqual([]);
-};
 const textIn = (data: ConversationEntry): string =>
   data.kind === 'step' || data.kind === 'answer' ? textOf(data.message) : data.kind;
-const outputsOn = async (chat: MortalChat) =>
-  callsOn(await chat.page()).map(({ output }) => output);
-
 describe('a turn whose process is killed at any call of the store', () => {
   test('ends as if nothing had happened', async () => {
     const played = await killedAtEachCall(async (open) => {

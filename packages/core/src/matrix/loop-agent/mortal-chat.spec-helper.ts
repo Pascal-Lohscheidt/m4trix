@@ -1,3 +1,8 @@
+import { expect } from 'vitest';
+import type { ModelRequest } from '../model/chat-model.js';
+import type { ScriptedTurn } from '../../testing/scripted-model.js';
+import { LoopAgent } from './loop-agent.js';
+import { type StrictModel, strictModel } from './strict-model.spec-helper.js';
 import type { AgentNetwork, AgentNetworkSetupOptions } from '../agent-network/agent-network.js';
 import { soon } from '../agent-network/processes.spec-helper.js';
 import {
@@ -301,3 +306,41 @@ export async function killedAtEachCall(
   }
   return calls.length * 2;
 }
+
+/** Long enough for all else that goes on: time passes in steps of 100 ms here. */
+export const moment = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 500));
+
+/** Models that all answer the same: `answer` says what, by the request. */
+export const models = (answer: (request: ModelRequest, step: number) => ScriptedTurn) => {
+  const all: StrictModel[] = [];
+  return {
+    make: () => {
+      const model = strictModel((request) => {
+        const { messages } = request;
+        const from = messages.map(({ role }) => role).lastIndexOf('user');
+        const steps = messages.slice(from).filter(({ role }) => role === 'assistant');
+        return answer(request, steps.length);
+      });
+      all.push(model);
+      return model;
+    },
+    refused: () => all.flatMap(({ refused }) => [...refused]),
+  };
+};
+
+/** A play whose agents all have the same `options`, but models of their own. */
+export const agents = (
+  { make }: ReturnType<typeof models>,
+  options: Omit<Parameters<typeof LoopAgent.of>[1], 'model'>,
+): NetworkFor => {
+  const agent = LoopAgent.of('support', { ...options, model: make() });
+  return (setup) => LoopAgent.network(agent as never, setup);
+};
+
+/** What is true of every chat: nothing is twice in the log, and every request was valid. */
+export const expectWhole = async (chat: MortalChat, { refused }: ReturnType<typeof models>) => {
+  expect(refused()).toEqual([]);
+  expect(twiceIn(await chat.events())).toEqual([]);
+};
+export const outputsOn = async (chat: MortalChat) =>
+  callsOn(await chat.page()).map(({ output }) => output);

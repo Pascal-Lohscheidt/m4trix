@@ -152,6 +152,10 @@ export function toolOverTools(options: {
   const definition = Tool.fromJsonSchema({
     ...told,
     execute: (ctx) => execute((ctx.layers as Inner).call, ctx),
+    // Nobody knows which of the others it had called.
+    ...(tools.some((tool) => tool.rerun === false)
+      ? { rerun: false }
+      : passesOn && { rerun: true }),
     ...(passesOn && {
       needsApproval: async (input, { layers, toolCallId, signal }) => {
         const inner = (layers as Inner).passedOn(input);

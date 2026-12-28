@@ -24,6 +24,8 @@ export type JsonSchemaToolOptions<TOutput = unknown> = {
     input: Record<string, unknown>,
     ctx: ToolApprovalContext<object>,
   ) => boolean | Promise<boolean>;
+  /** Whether a call runs again when its server died in the middle of it: see {@link Tool.rerun}. */
+  readonly rerun?: boolean;
 };
 
 /**

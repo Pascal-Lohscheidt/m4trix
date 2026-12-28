@@ -82,6 +82,15 @@ export type McpToolsOptions = {
    * later too, stay out. A name it does not have is passed over.
    */
   readonly include?: ReadonlyArray<string>;
+  /**
+   * Whether a call of the tool `name`, as the server calls it, runs again when your server died in the
+   * middle of it: see `Tool#rerun`. Default: it does, unless somebody has approved the call.
+   *
+   * ```ts
+   * mcpTools(client, { rerun: (name) => name !== 'create_payment' });
+   * ```
+   */
+  readonly rerun?: (name: string) => boolean;
 };
 
 /** The tools of an MCP server, as {@link mcpTools} returns them. */
@@ -250,7 +259,7 @@ function saysUnknown(error: unknown): boolean {
  * and give the agent no tool that would be dangerous in the hands of the server.
  */
 export function mcpTools(client: McpClient, options: McpToolsOptions = {}): McpToolSource {
-  const { prefix, include } = options;
+  const { prefix, include, rerun } = options;
   if (prefix !== undefined && !PREFIX_PATTERN.test(prefix)) {
     throw new ToolDefinitionError(
       prefix,
@@ -301,6 +310,7 @@ export function mcpTools(client: McpClient, options: McpToolsOptions = {}): McpT
       description: told.description,
       parameters: { type: 'object' },
       execute: ({ input, signal }) => call(tool.name, input, signal),
+      ...(rerun && { rerun: rerun(tool.name) }),
     });
     const toJsonSchema = () => structuredClone(told);
     const defined = {

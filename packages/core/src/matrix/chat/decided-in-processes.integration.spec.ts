@@ -10,7 +10,7 @@ import { serveStore } from '../agent-network/stores/remote-store.spec-helper.js'
  */
 
 /** A shop: `todo` has a `page()` that sends an event, and writes what comes of it line by line. */
-const shop = (port: number, model: string, todo: string) => `
+const shop = (port: number, model: string, todo: string, rerun = '') => `
   import { Schema as S } from 'effect';
   import { chatEndpoint, LoopAgent, Tool } from './index.js';
   import { approvalDecided, followRun, userMessage } from './chat/index.js';
@@ -23,7 +23,7 @@ const shop = (port: number, model: string, todo: string) => `
   const refund = Tool.of({ name: 'refund', description: 'Gives money back' })
     .input(S.Struct({ amount: S.Number }))
     .output(S.String)
-    .needsApproval()
+    .needsApproval()${rerun}
     .define(({ input, once }) =>
       once('refund', async ({ idempotencyKey }) => {
         console.log('refunding ' + JSON.stringify(input) + ' with the key ' + idempotencyKey);
@@ -118,14 +118,33 @@ describe('a person decides when the process that asked is gone', () => {
     ]);
   }, 30_000);
 
-  it('gives the money back with the same key when the process that did so has died', async () => {
-    const port = await askAndDie();
-    const dying = await startScript(shop(port, '[]', `works.until = never; ${decides(true)}`));
+  /** Another process hears the decision, and is gone while it gives the money back. */
+  const refundAndDie = async (port: number, rerun?: string) => {
+    const todo = `works.until = never; ${decides(true)}`;
+    const dying = await startScript(shop(port, '[]', todo, rerun));
     await expect.poll(dying.output, { timeout: 10_000 }).toContain('refunding');
     dying.child.kill('SIGKILL');
     await dying.exited;
+    return dying;
+  };
 
-    const next = await startScript(shop(port, `['Done.']`, decides(true)));
+  it('says that nobody knows whether the money went back when the process that did so has died', async () => {
+    const port = await askAndDie();
+    const dying = await refundAndDie(port);
+
+    const next = await startScript(shop(port, `['I will look.']`, decides(true)));
+    expect(await next.exited).toBe(0);
+    expect(next.output()).toContain('m4trix:run.completed');
+    expect(next.output()).toContain('"state":"failed","approved":true');
+    expect(next.output()).toContain('nobody knows whether it took effect');
+    expect(refundsIn(dying.output, next.output)).toHaveLength(1);
+  }, 30_000);
+
+  it('gives it back with the same key then, for a tool that says that it may run again', async () => {
+    const port = await askAndDie();
+    const dying = await refundAndDie(port, '.rerun(true)');
+
+    const next = await startScript(shop(port, `['Done.']`, decides(true), '.rerun(true)'));
     expect(await next.exited).toBe(0);
     expect(next.output()).toContain('m4trix:run.completed');
     expect(next.output()).toContain('"state":"done","approved":true,"output":"10 refunded"');

@@ -13,9 +13,16 @@ export type InvocationLink = {
   readonly callIdOf: (toolName: string, input: unknown) => string;
   /** The steps of `ctx.once`, for the agent and its tools. */
   readonly once: Once;
+  /**
+   * Resolves when all that the agent and its tools have emitted so far is in the store. Rejects when
+   * some of it never gets there, as the run is over.
+   */
+  readonly stored: () => Promise<void>;
 };
 
 const links = new WeakMap<object, InvocationLink>();
+/** Of the `emit` that the logic of an agent gets. */
+const ofLogic = new WeakMap<object, InvocationLink>();
 
 /**
  * @internal `fn`, an `emit` or `ask` of the runtime's own. A tool that uses it passes on for which
@@ -28,3 +35,16 @@ export function linkedTo<F extends object>(fn: F, link: InvocationLink): F {
 
 /** @internal The invocation that `fn` was made for by the runtime, if it was. */
 export const linkOf = (fn: object | undefined): InvocationLink | undefined => fn && links.get(fn);
+
+/** @internal `emit` as the logic gets it: made from `raw`, that of the runtime. */
+export function forLogic<F extends object>(emit: F, raw: object): F {
+  const link = linkOf(raw);
+  if (link) ofLogic.set(emit, link);
+  return emit;
+}
+
+/**
+ * @internal The invocation of an agent, by the `emit` that its logic has. It is not `linkOf`, so that a
+ * tool which somebody binds with that `emit` gets no more than they pass on.
+ */
+export const linkOfLogic = (emit: object): InvocationLink | undefined => ofLogic.get(emit);
