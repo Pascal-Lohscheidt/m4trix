@@ -1,24 +1,26 @@
-import { Effect, type Layer, Queue, type Schema as S } from 'effect';
+import { Effect, type Layer, Result, type Schema as S } from 'effect';
 import type * as Duration from 'effect/Duration';
 import type { AgentNetwork } from '../agent-network/agent-network.js';
-import {
-  type AgentNetworkEventDef,
-  type EventMeta,
-  isMadeEvent,
-} from '../agent-network/agent-network-event.js';
+import type { AgentNetworkEventDef, EventMeta } from '../agent-network/agent-network-event.js';
 import {
   Proxy as ChannelProxy,
   channelHasProxy,
   type ProxyDirection,
 } from '../agent-network/channel.js';
 import {
+  acceptPublish,
+  acceptWire,
   claimRun,
   type Envelope,
   type EventPlane,
-  fromWireEnvelope,
-  preparePublish,
-  wireEnvelope,
+  inspectRun,
+  runStreams,
 } from '../agent-network/event-plane.js';
+import {
+  type ActingPrincipal,
+  publishIntoRuns,
+  type ReplyTarget,
+} from '../agent-network/run-control.js';
 import {
   isReservedEventName,
   ReservedEventNameError,
@@ -28,6 +30,7 @@ import type { DependencyLayerDef, LayerInstancesFromDeps } from '../dependency-l
 import { ChannelName, type ChannelName as ChannelNameType } from '../identifiers/channel-name.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import type { NetworkTracer } from '../tracing/network-tracer.js';
+import { takeWireEvent } from './take-event.js';
 import type {
   AuthResult,
   ExposedAPI,
@@ -38,7 +41,8 @@ import type {
 
 /**
  * Options of `registerSSEStream()`. The run limits (`maxDepth`, `maxEvents`, `maxTokens`,
- * `maxCostUsd`) apply to each exposed run and override the network's, also on a shared `plane`.
+ * `maxCostUsd`) apply to each exposed run and override those of the network, and of the app it is
+ * exposed on (`app.expose`).
  */
 export type SseProxyConsumerOptions<
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
@@ -46,7 +50,6 @@ export type SseProxyConsumerOptions<
   channel?: ChannelNameType | string;
   events?: string[];
   auth?: (req: ExposeRequest) => AuthResult | Promise<AuthResult>;
-  plane?: EventPlane;
   /**
    * Events that start a run. Without `onRequest`, the request payload is decoded with the trigger
    * event's schema before anything runs (a 400 `ExposeValidationError` otherwise). With one trigger
@@ -56,15 +59,19 @@ export type SseProxyConsumerOptions<
   onRequest?: <T = unknown>(ctx: OnRequestContext<T>) => void | Promise<void>;
   tracingLayer?: Layer.Layer<never>;
   networkTracer?: NetworkTracer;
+  /**
+   * What the network's layers are made of, for the agents of `network.expose`; on an app
+   * (`app.expose`) they are those it was started with.
+   */
   layers?: [TDeps] extends [never] ? Record<string, never> : LayerInstancesFromDeps<TDeps>;
   /**
    * Fail the run (`m4trix:run.failed`, kind `idle-timeout`) when no event is published for it
-   * within this window. Default `'60 seconds'`; `Infinity` disables it.
+   * within this window. Default: the app's, else `'60 seconds'`; `Infinity` disables it.
    */
   idleTimeout?: Duration.Input;
   /**
    * Fail the run (`m4trix:run.failed`, kind `max-duration`) when it is still going after this
-   * long. Default `'10 minutes'`; `Infinity` disables it.
+   * long. Default: the app's, else `'10 minutes'`; `Infinity` disables it.
    */
   maxDuration?: Duration.Input;
   /**
@@ -91,6 +98,7 @@ export type ProxyExposeContext<
   network: AgentNetwork<TDeps>;
   channels: ChannelNameType[];
   options: TOptions;
+  /** The app's plane when the proxy is exposed on one (`app.expose`). */
   plane?: EventPlane;
   createInteractiveStream: (
     opts: Omit<SseProxyConsumerOptions<TDeps>, 'channel'>,
@@ -98,16 +106,21 @@ export type ProxyExposeContext<
   publish: (event: UnboundEvent | Envelope, opts?: PublishInboundOptions) => Promise<boolean>;
   withMeta: (meta: ProxyEventMeta, options?: ProxyPrincipalOptions) => BoundProxyPublisher;
   /**
-   * Publishes `envelope` as it came, except for its principal (see
-   * `PublishInboundOptions.principal`) and its payload: wire data, decoded with its event's schema,
-   * unless it was made with `Event.makeBound` (a value already), like `publish`'s (see the
-   * `publish` of `InteractiveProxyHandle`).
+   * Publishes an event that arrived over the proxy's wire, as `publish` of
+   * `InteractiveProxyHandle` does, but its payload is the JSON form: it is decoded with the
+   * event's schema, so agents get what an emit would give them. Rejects with `InvalidEventError`
+   * when it does not match. The rest of the event is taken as it came, except for its principal
+   * (see `ProxyPrincipalOptions`).
    */
   publishInbound: (
     envelope: Envelope,
     target?: 'main' | ChannelNameType,
     options?: ProxyPrincipalOptions,
   ) => Promise<boolean>;
+  /**
+   * Calls `handler` with every event published to the proxy's channel, in its JSON form, until
+   * the app stops, or up to the first event after `signal` aborted. Needs an app (`app.expose`).
+   */
   subscribeOutbound: (
     handler: (envelope: Envelope) => void | Promise<void>,
     signal?: AbortSignal,
@@ -130,8 +143,11 @@ export type ProxyConsumer<TDeps extends DependencyLayerDef<string, unknown, S.Co
 
 export type PublishTarget = 'main' | 'channel';
 
-/** Meta a proxy publish may set. The principal is not part of it: see `ProxyPrincipalOptions`. */
-export type ProxyEventMeta = Partial<Omit<EventMeta, 'principalId'>>;
+/**
+ * Meta a proxy publish may set. The principal is not part of it (see `ProxyPrincipalOptions`), nor
+ * is the agent: an event from outside is from none.
+ */
+export type ProxyEventMeta = Partial<Omit<EventMeta, 'principalId' | 'agent'>>;
 
 export type ProxyPrincipalOptions = {
   /**
@@ -149,30 +165,38 @@ export type PublishInboundOptions = {
 } & ProxyPrincipalOptions;
 
 /**
- * What `network.expose()` returns, and a custom proxy builds. `cancel` and `authorize` are optional
- * here because a custom proxy may not offer them: spread the handle of `createInteractiveStream()`
- * to pass them on (its `authorize` runs the `auth` given there; a proxy that authenticates
- * requests itself brings its own).
+ * What `network.expose()` and `app.expose()` return, and a custom proxy builds. `cancel`, `reply`
+ * and `authorize` are optional here because a custom proxy may not offer them: spread the handle
+ * of `createInteractiveStream()` to pass them on (its `authorize` runs the `auth` given there; a
+ * proxy that authenticates requests itself brings its own).
  */
 export type InteractiveProxyHandle = ExposedAPI & {
+  /** The app's plane, on a handle of `app.expose()`. */
   readonly plane?: EventPlane;
   /**
-   * Publishes an event from outside. An event made with `Event.make` / `makeBound` (or their
-   * Effect variants) holds a value already and is published as it is, like `plane.publish` does.
-   * Any other payload is wire data, as `subscribeOutbound` and SSE streams send it: decoded with
-   * the schema the network knows for its name, so agents get what an emit would give them (a
-   * payload that does not decode but already is a value of the type is taken as it is; one that
-   * is neither is published as given). A copy of a made event (`{ ...event }`) is wire data again.
-   * Resolves `false` when the event was refused (e.g. its run belongs to another principal);
-   * rejects with `ReservedEventNameError` or `NonJsonPayloadError`, publishing nothing.
+   * Publishes an event from outside: into the run `meta.runId` names, when it is going on in this
+   * process, else (on an app only) as the first event of that run. The payload is a value, as
+   * `Event.make` and `makeBound` hold it; make an event of JSON with `Event.fromJson`. Resolves
+   * `false` when nobody took it (the run is over, or belongs to another principal); rejects with
+   * `InvalidEventError`, `ReservedEventNameError` or `NonJsonPayloadError`, publishing nothing.
    */
   publish(event: UnboundEvent | Envelope, opts?: PublishInboundOptions): Promise<boolean>;
   withMeta(meta: ProxyEventMeta, options?: ProxyPrincipalOptions): BoundProxyPublisher;
+  /**
+   * Answers an agent's `ask`: `to` is the `meta` of the event it asked with, as the client got it
+   * over its stream. Resolves `false` when the run is not going on in this process or belongs to
+   * somebody else; rejects with `InvalidEventError` for an event that does not match its schema. A
+   * server-side call: you vouch for `principal`.
+   */
+  reply?(to: ReplyTarget, event: UnboundEvent, options?: ActingPrincipal): Promise<boolean>;
 };
 
-/** The handle of `registerSSEStream()`: an `InteractiveProxyHandle` that can cancel its runs. */
+/**
+ * The handle of `registerSSEStream()`: an `InteractiveProxyHandle` that can cancel runs and answer
+ * their agents.
+ */
 export type SseProxyHandle = InteractiveProxyHandle &
-  Required<Pick<InteractiveProxyHandle, 'authorize' | 'cancel'>>;
+  Required<Pick<InteractiveProxyHandle, 'authorize' | 'cancel' | 'reply'>>;
 
 export type BoundProxyPublisher = {
   publish(event: UnboundEvent | Envelope, target?: PublishTarget): Promise<boolean>;
@@ -271,14 +295,9 @@ export function createInboundPublisher(ctx: {
     event: UnboundEvent | Envelope,
     opts?: PublishInboundOptions,
   ): Promise<boolean> => {
-    if (!ctx.plane) {
-      throw new Error('proxy.publish requires a shared event plane');
-    }
-
-    const target = opts?.target ?? 'main';
-    const channelName = resolvePublishTarget(ctx.network, ctx.channels, target);
-    const bound = isEnvelope(event) ? event : bindEnvelope(opts?.meta ?? {}, event);
-    return publishAsPrincipal(ctx.plane, channelName, bound, opts?.principal, isMadeEvent(event));
+    const channel = resolvePublishTarget(ctx.network, ctx.channels, opts?.target ?? 'main');
+    const meta = isEnvelope(event) ? event.meta : (opts?.meta ?? {});
+    return publishAsPrincipal({ ...ctx, channel, event, meta, principal: opts?.principal });
   };
 
   return {
@@ -296,11 +315,12 @@ export function createProxyExposeContext<
   network: AgentNetwork<TDeps>;
   channels: ChannelNameType[];
   options: TOptions;
+  plane: EventPlane | undefined;
   createInteractiveStream: (
     opts: Omit<SseProxyConsumerOptions<TDeps>, 'channel'>,
   ) => SseProxyHandle;
 }): ProxyExposeContext<TDeps, TOptions> {
-  const plane = (ctx.options as { plane?: EventPlane }).plane;
+  const { plane } = ctx;
   const inbound = createInboundPublisher({
     plane,
     network: ctx.network,
@@ -316,21 +336,20 @@ export function createProxyExposeContext<
     publish: inbound.publish,
     withMeta: inbound.withMeta,
     publishInbound: async (envelope, target = 'main', options) => {
-      if (!plane) {
-        throw new Error('proxy.publishInbound requires a shared event plane');
-      }
       const channel =
         target === 'main' ? ctx.network.getMainChannel()?.name : ChannelName(target as string);
       if (!channel) {
         throw new Error('proxy.publishInbound target "main" requires a main channel');
       }
-      return publishAsPrincipal(
+      return publishAsPrincipal({
         plane,
+        network: ctx.network,
         channel,
-        envelope,
-        options?.principal,
-        isMadeEvent(envelope),
-      );
+        event: envelope,
+        meta: envelope.meta,
+        principal: options?.principal,
+        accept: acceptWire,
+      });
     },
     subscribeOutbound: (handler, signal) =>
       subscribeOutbound({
@@ -359,55 +378,58 @@ function resolvePublishTarget(
 }
 
 /**
- * Publishes `envelope` for `principal` (anonymously without one): its own `principalId`, if any,
- * is replaced, never trusted. Its payload is wire data, decoded with its event's schema (see
- * `fromWireEnvelope`), as `subscribeOutbound` sends it, unless the event was `made` by its
- * definition (`Event.make`, `makeBound`, ...; see `isMadeEvent`): that payload is a value already,
- * published as it is, like `plane.publish` does. Rejects, before it claims the run and publishing
- * nothing, with `ReservedEventNameError` for a reserved `m4trix:` name, which inbound events
- * never carry (they could forge the runtime's own events), and with `NonJsonPayloadError` for a
- * payload the store cannot keep as JSON.
+ * Publishes `event` with `meta` for `principal` (anonymously without one): a `principalId` in
+ * `meta` is dropped, never trusted. It goes into the run `meta.runId` where that one is going on,
+ * else to `plane`, where it may start one. `accept` says what form the payload has: a value
+ * (`acceptPublish`) or JSON (`acceptWire`). Rejects, before it claims the run and publishing
+ * nothing, with `ReservedEventNameError` for a reserved `m4trix:` name (an inbound event could
+ * forge the runtime's own), and with `InvalidEventError` or `NonJsonPayloadError` for its payload.
  */
-function publishAsPrincipal(
-  plane: EventPlane,
-  channel: ChannelNameType,
-  envelope: Envelope,
-  principal: Principal | undefined,
-  made: boolean,
-): Promise<boolean> {
-  if (isReservedEventName(envelope.name)) {
-    return Promise.reject(new ReservedEventNameError(envelope.name));
-  }
+async function publishAsPrincipal(input: {
+  readonly network: AgentNetwork;
+  readonly plane?: EventPlane;
+  readonly channel: ChannelNameType;
+  readonly event: { readonly name: string; readonly payload: unknown };
+  readonly meta: Partial<EventMeta>;
+  readonly principal: Principal | undefined;
+  readonly accept?: typeof acceptPublish;
+}): Promise<boolean> {
+  const { network, plane, channel, event, principal, accept = acceptPublish } = input;
   if (principal !== undefined) assertPrincipal(principal, 'proxy.publish');
-  const { principalId: _untrusted, ...meta } = envelope.meta;
-  const owned: Envelope = {
-    ...envelope,
-    meta: principal === undefined ? meta : { ...meta, principalId: principal.id },
-  };
-  const published = made ? owned : fromWireEnvelope(plane, owned);
-  const unstorable = preparePublish(plane, published);
-  if (unstorable) return Promise.reject(unstorable);
-  // The full principal reaches the run's agents when this event starts the run.
-  if (principal !== undefined && !claimRun(plane, envelope.meta.runId, principal)) {
-    return Promise.resolve(false);
+  if (isReservedEventName(event.name)) throw new ReservedEventNameError(event.name);
+  const { principalId: _untrusted, runId, contextId, ...meta } = input.meta;
+  if (runId === undefined && !plane) {
+    throw new Error(
+      'proxy.publish: say which run the event goes into, publish(event, { meta: { runId } }). ' +
+        'Only a handle of app.expose() can start one this way',
+    );
   }
-  return Effect.runPromise(plane.publish(channel, published));
-}
+  if (runId !== undefined) {
+    const running = network
+      .getRunRegistry()
+      .find(runId, principal?.id)
+      .filter((run) => contextId === undefined || run.meta.contextId === contextId);
+    if (running.length > 0) return publishIntoRuns(running, channel, event, meta, accept);
+  }
+  if (!plane) return false;
 
-function bindEnvelope(meta: ProxyEventMeta, event: UnboundEvent): Envelope {
-  return {
-    name: event.name,
-    meta: {
-      runId: meta.runId ?? crypto.randomUUID(),
-      contextId: meta.contextId ?? crypto.randomUUID(),
-      eventId: meta.eventId,
-      correlationId: meta.correlationId,
-      causationId: meta.causationId,
-      ts: meta.ts,
-      depth: meta.depth,
-    },
-    payload: event.payload,
+  const run = {
+    runId: runId ?? crypto.randomUUID(),
+    contextId: contextId ?? crypto.randomUUID(),
   };
+  const accepted = accept(plane, {
+    name: event.name,
+    meta: { ...meta, ...run, ...(principal !== undefined && { principalId: principal.id }) },
+    payload: event.payload,
+  });
+  if (Result.isFailure(accepted)) throw accepted.failure;
+  // The run's end is its last event: nothing is added to one that is over. (Somebody else's run is
+  // refused below, or by the plane, which reports it.)
+  const known = inspectRun(plane, run.runId);
+  if (known?.outcome && known.principalId === principal?.id) return false;
+  // The full principal reaches the run's agents when this event starts the run.
+  if (principal !== undefined && !claimRun(plane, run, principal)) return false;
+  return Effect.runPromise(plane.publish(channel, accepted.success));
 }
 
 function isEnvelope(event: UnboundEvent | Envelope): event is Envelope {
@@ -420,10 +442,10 @@ async function subscribeOutbound(input: {
   handler: (envelope: Envelope) => void | Promise<void>;
   signal?: AbortSignal;
 }): Promise<void> {
-  if (!input.plane) {
-    throw new Error('proxy.subscribeOutbound requires a shared event plane');
+  const { plane, signal } = input;
+  if (!plane) {
+    throw new Error('proxy.subscribeOutbound: expose the proxy on a started app, app.expose(...)');
   }
-  const plane = input.plane;
   const channel = input.channels[0];
   if (!channel) {
     throw new Error('proxy.subscribeOutbound requires a proxy channel');
@@ -433,9 +455,11 @@ async function subscribeOutbound(input: {
     Effect.scoped(
       Effect.gen(function* () {
         const dequeue = yield* plane.subscribe(channel);
-        while (!input.signal?.aborted) {
-          // Leaving the network: in the wire form, as SSE streams send it.
-          const envelope = wireEnvelope(plane, yield* Queue.take(dequeue));
+        const close = runStreams(plane).open();
+        yield* Effect.addFinalizer(() => Effect.sync(close));
+        while (!signal?.aborted) {
+          const envelope = yield* Effect.promise(() => takeWireEvent(plane, dequeue, true));
+          if (!envelope) return;
           yield* Effect.promise(() => Promise.resolve(input.handler(envelope)));
         }
       }),

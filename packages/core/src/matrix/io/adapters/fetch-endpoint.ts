@@ -1,15 +1,16 @@
 import type * as Duration from 'effect/Duration';
 import { consoleNetworkLogger, type NetworkLogger, resolveLogger } from '../../logger.js';
+import { NetworkStoppedError } from '../../agent-network/run-errors.js';
 import { ExposeAuthError, ExposeRunNotFoundError, ExposeValidationError } from '../expose.js';
 import type { ExposedAPI } from '../types.js';
 import { CANCELLED_BODY, cancelCapable, cancelRequestedRun } from './cancel-request.js';
 import { heartbeatMillis, pipeSSE } from './sse-writer.js';
 
-/** Next.js App Router GET/POST handler signature */
-export type NextGetHandler = (request: Request) => Promise<Response>;
+/** A route as every web-standard server takes one. */
+export type FetchHandler = (request: Request) => Promise<Response>;
 
-/** Options of `NextEndpoint.from()`. */
-export type NextEndpointOptions = {
+/** Options of `FetchEndpoint.from()`. */
+export type FetchEndpointOptions = {
   /** The run's conversation id for a request. Default: a fresh id per request. */
   requestToContextId?: (request: Request) => string;
   /** The run id for a request. Default: a fresh id per request. */
@@ -37,39 +38,43 @@ function refusal(e: unknown): Response {
   if (e instanceof ExposeAuthError) {
     return new Response(e.message, { status: e.status });
   }
-  if (e instanceof ExposeValidationError || e instanceof ExposeRunNotFoundError) {
+  if (
+    e instanceof ExposeValidationError ||
+    e instanceof ExposeRunNotFoundError ||
+    e instanceof NetworkStoppedError
+  ) {
     return Response.json(e.toJSON(), { status: e.status });
   }
   throw e;
 }
 
 /**
- * Adapter for Next.js App Router. Maps an ExposedAPI to a route handler
- * that streams events as SSE. Use for both GET and POST; POST with JSON body
- * is recommended for passing the start event payload (GET takes it as `?payload=`).
+ * Makes a route of an exposed network that streams its events as SSE: a function from a `Request`
+ * to a `Response`, for Next.js (App Router), Hono, Bun, Deno, Cloudflare Workers and every other
+ * server that takes one. Use it for both GET and POST; POST with a JSON body is recommended for
+ * the start event's payload (GET takes it as `?payload=`).
  *
  * Every durable event carries an SSE `id:`; a reconnect with `Last-Event-ID` (or
  * `?lastEventId=`) resumes the run instead of starting one (see `registerSSEStream`).
  *
  * @example
- * const api = agentNetwork.expose(registerSSEStream({ channel: 'client', auth }));
- * const handler = NextEndpoint.from(api, {
- *   requestToContextId: (req) => req.headers.get('x-correlation-id') ?? crypto.randomUUID(),
- *   requestToRunId: () => crypto.randomUUID(),
+ * const api = network.expose(registerSSEStream({ channel: 'client', auth, triggerEvents: [Ask] }));
+ * const handler = FetchEndpoint.from(api, {
+ *   requestToContextId: (req) => req.headers.get('x-conversation-id') ?? crypto.randomUUID(),
  * }).handler();
  * export const GET = handler;
  * export const POST = handler;
  *
- * // A "Stop" button: `DELETE /api/chat?runId=...`, in the same route file, so on the same `api`.
- * export const DELETE = NextEndpoint.from(api).cancelHandler();
+ * // A "Stop" button: `DELETE /api/chat?runId=...`.
+ * export const DELETE = FetchEndpoint.from(api).cancelHandler();
  */
-export const NextEndpoint = {
+export const FetchEndpoint = {
   from(
     api: ExposedAPI,
-    options: NextEndpointOptions = {},
+    options: FetchEndpointOptions = {},
   ): {
     /** Streams a run as SSE: a new one, or the one a reconnecting client resumes. */
-    handler(): NextGetHandler;
+    handler(): FetchHandler;
     /**
      * Stops a run that is still going (a "Stop" button): the one `runId` names in the JSON body or
      * the query, or, with a `requestToRunId` of its own, the one that returns (e.g. from the
@@ -81,10 +86,10 @@ export const NextEndpoint = {
      */
     cancelHandler(options?: {
       requestToRunId?: (request: Request) => string | undefined;
-    }): NextGetHandler;
+    }): FetchHandler;
   } {
     if (api.protocol !== 'sse') {
-      throw new Error(`NextEndpoint: unsupported protocol "${api.protocol}"`);
+      throw new Error(`FetchEndpoint: unsupported protocol "${api.protocol}"`);
     }
 
     const {
@@ -95,7 +100,7 @@ export const NextEndpoint = {
     const logger = resolveLogger(options.logger ?? api.logger ?? consoleNetworkLogger);
 
     return {
-      handler(): NextGetHandler {
+      handler(): FetchHandler {
         return async (request: Request) => {
           const req = {
             request,
@@ -145,8 +150,8 @@ export const NextEndpoint = {
         };
       },
 
-      cancelHandler({ requestToRunId: runIdOf } = {}): NextGetHandler {
-        const cancellable = cancelCapable(api, 'NextEndpoint');
+      cancelHandler({ requestToRunId: runIdOf } = {}): FetchHandler {
+        const cancellable = cancelCapable(api, 'FetchEndpoint');
         return async (request: Request) => {
           try {
             await cancelRequestedRun(

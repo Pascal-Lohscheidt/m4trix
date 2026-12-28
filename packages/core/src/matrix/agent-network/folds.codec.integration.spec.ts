@@ -6,7 +6,7 @@
  */
 import { Effect, Option, Schema as S } from 'effect';
 import { describe, expect, test, vi } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { ContextFold } from '../context/context-fold.js';
 import { isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import { ChannelName } from '../identifiers/channel-name.js';
@@ -69,7 +69,7 @@ function storeOf(variant: 'in-memory' | 'json-clone'): AgentNetworkStore {
 function ledgerNetwork(store: AgentNetworkStore, reads: LedgerState[], compactOn?: string) {
   return AgentNetwork.setup(
     ({ mainChannel, registerAgent, endsOn }) => {
-      const clerk = AgentFactory.run()
+      const clerk = Agent.of('clerk')
         .listensTo([Order])
         .emits([Priced, Shipped])
         .logic(async ({ triggerEvent, emit }) => {
@@ -88,9 +88,8 @@ function ledgerNetwork(store: AgentNetworkStore, reads: LedgerState[], compactOn
             name: 'shipped',
             payload: { item, parcel: new Parcel({ weight: n * 1.5, since: day(n + 1) }) },
           });
-        })
-        .produce({});
-      const bookkeeper = AgentFactory.run()
+        });
+      const bookkeeper = Agent.of('bookkeeper')
         .listensTo([Shipped])
         .emits([Done])
         .folds([Ledger])
@@ -106,8 +105,7 @@ function ledgerNetwork(store: AgentNetworkStore, reads: LedgerState[], compactOn
             );
           }
           emit(Done.make({}));
-        })
-        .produce({});
+        });
       registerAgent(clerk).subscribe(mainChannel).publishTo(mainChannel);
       registerAgent(bookkeeper).subscribe(mainChannel).publishTo(mainChannel);
       endsOn(Done);
@@ -132,7 +130,7 @@ async function scenario(variant: 'in-memory' | 'json-clone') {
   const warm: LedgerState[] = [];
   await Effect.runPromise(
     Effect.gen(function* () {
-      const plane = yield* ledgerNetwork(store, warm, 'c').run();
+      const { plane } = yield* ledgerNetwork(store, warm, 'c').startScoped();
       yield* order(plane, 'run-1', 'a', 100);
       yield* order(plane, 'run-2', 'b', 200);
       yield* order(plane, 'run-3', 'c', 300);
@@ -142,7 +140,7 @@ async function scenario(variant: 'in-memory' | 'json-clone') {
   const cold: LedgerState[] = [];
   await Effect.runPromise(
     Effect.gen(function* () {
-      const plane = yield* ledgerNetwork(store, cold).run();
+      const { plane } = yield* ledgerNetwork(store, cold).startScoped();
       yield* order(plane, 'run-5', 'e', 500);
     }).pipe(Effect.scoped),
   );
@@ -214,7 +212,7 @@ describe('values with a toJSON in S.Unknown fields: folded as their JSON, warm a
   const toolNetwork = (store: AgentNetworkStore, reads: OutputsState[], compactOn?: string) =>
     AgentNetwork.setup(
       ({ mainChannel, registerAgent, endsOn }) => {
-        const tool = AgentFactory.run()
+        const tool = Agent.of('tool')
           .listensTo([Call])
           .emits([ToolUsed, Row])
           .logic(async ({ triggerEvent, emit }) => {
@@ -225,8 +223,8 @@ describe('values with a toJSON in S.Unknown fields: folded as their JSON, warm a
             });
             emit({ name: 'row', payload: { item, createdAt: day(n), seenAt: [day(n + 1)] } });
           })
-          .produce({});
-        const reader = AgentFactory.run()
+          .produce();
+        const reader = Agent.of('reader')
           .listensTo([Row])
           .emits([Done])
           .folds([Outputs])
@@ -242,8 +240,7 @@ describe('values with a toJSON in S.Unknown fields: folded as their JSON, warm a
               );
             }
             emit(Done.make({}));
-          })
-          .produce({});
+          });
         registerAgent(tool).subscribe(mainChannel).publishTo(mainChannel);
         registerAgent(reader).subscribe(mainChannel).publishTo(mainChannel);
         endsOn(Done);
@@ -267,7 +264,7 @@ describe('values with a toJSON in S.Unknown fields: folded as their JSON, warm a
     const warm: OutputsState[] = [];
     await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* toolNetwork(store, warm, 'b').run();
+        const { plane } = yield* toolNetwork(store, warm, 'b').startScoped();
         yield* call(plane, 'run-1', 'a', 1);
         yield* call(plane, 'run-2', 'b', 2);
         yield* call(plane, 'run-3', 'c', 3);
@@ -276,7 +273,7 @@ describe('values with a toJSON in S.Unknown fields: folded as their JSON, warm a
     const cold: OutputsState[] = [];
     await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* toolNetwork(store, cold).run();
+        const { plane } = yield* toolNetwork(store, cold).startScoped();
         yield* call(plane, 'run-4', 'd', 4);
       }).pipe(Effect.scoped),
     );

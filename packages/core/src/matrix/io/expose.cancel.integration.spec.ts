@@ -60,8 +60,7 @@ function workingNetwork(options: AgentNetworkSetupOptions & { steps?: number } =
           signals.set(`${triggerEvent.meta.principalId ?? ''}/${triggerEvent.meta.runId}`, signal);
           for (let step = 1; step <= steps; step++) emit(progress.make({ step }));
           await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
-        })
-        .produce({}),
+        }),
     )
       .subscribe(mainChannel)
       .publishTo(createChannel('client').proxy(proxy.sse()));
@@ -254,8 +253,7 @@ describe('cancel(runId)', () => {
           .logic(async ({ triggerEvent, signal }) => {
             invoked.push(triggerEvent.meta.runId);
             await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
-          })
-          .produce({}),
+          }),
       ).subscribe(mainChannel);
       createChannel('client');
     });
@@ -395,8 +393,9 @@ describe('cancel(runId)', () => {
 
       const outcome = await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
-          const api = network.expose(registerSSEStream({ plane }));
+          const app = yield* network.startScoped();
+          const { plane } = app;
+          const api = app.expose(registerSSEStream());
           yield* plane.publish(
             main,
             start.makeBound({ runId: 'r', contextId: 'c', principalId: 'alice' }, {}),
@@ -432,10 +431,9 @@ describe('cancel(runId)', () => {
 
       const seen = await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
-          const api = network.expose(
+          const app = yield* network.startScoped();
+          const api = app.expose(
             registerSSEStream({
-              plane,
               onRequest: ({ emitStartEvent }) =>
                 emitStartEvent({ runId: 'r', contextId: 'c', event: start.make({}) }),
             }),
@@ -457,10 +455,9 @@ describe('cancel(runId)', () => {
 
       const seen = await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
-          const api = network.expose(
+          const app = yield* network.startScoped();
+          const api = app.expose(
             registerSSEStream({
-              plane,
               onRequest: ({ emitStartEvent }) =>
                 emitStartEvent({ runId: 'r', contextId: 'c', event: start.make({}) }),
             }),
@@ -594,10 +591,10 @@ describe('cancel(runId)', () => {
     const ends: unknown[] = [];
     const runEnds = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
-        const api = network.expose(
+        const app = yield* network.startScoped();
+        const { plane } = app;
+        const api = app.expose(
           registerSSEStream({
-            plane,
             onRequest: ({ emitStartEvent }) =>
               emitStartEvent({ runId: 'r', contextId: 'c', event: start.make({}) }),
             networkTracer: {
@@ -689,7 +686,7 @@ describe('cancel(runId)', () => {
       SseProxyHandle['cancel'] | undefined
     >();
     expectTypeOf<RunCancelledPayload['reason']>().toEqualTypeOf<
-      'client-abort' | 'stream-closed' | 'requested'
+      'client-abort' | 'stream-closed' | 'requested' | 'shutdown'
     >();
   });
 });

@@ -1,7 +1,7 @@
 import { Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
-import type { EmitsOptions } from '../agent-factory.js';
-import { AgentFactory } from '../agent-factory.js';
+import type { EmitsOptions } from '../agent-builder.js';
+import { Agent } from '../agent.js';
 import { type AnyContextFold, ContextFold } from '../context/context-fold.js';
 import { Tool } from '../tool.js';
 import {
@@ -31,15 +31,16 @@ const recordingLogger = () => ({ warn: vi.fn<(message: string, data?: unknown) =
 
 const agent = (
   options: {
+    name?: string;
     listensTo?: (typeof start)[];
     emits?: Array<typeof answer | typeof note | typeof done>;
   } = {},
 ) =>
-  AgentFactory.run()
+  Agent.of(options.name ?? 'agent')
     .listensTo(options.listensTo ?? [start])
     .emits(options.emits ?? [])
     .logic(async () => {})
-    .produce({});
+    .produce();
 
 const setupError = (fn: () => unknown): NetworkWiringError => {
   try {
@@ -54,11 +55,11 @@ const setupError = (fn: () => unknown): NetworkWiringError => {
 describe('network wiring check', () => {
   test('setup fails on contradictions, listing every problem at once', () => {
     const emitter = agent({ emits: [note] });
-    const listener = AgentFactory.run()
+    const listener = Agent.of('listener')
       .listensTo([note])
       .logic(async () => {})
-      .produce({});
-    const toolUser = AgentFactory.run()
+      .produce();
+    const toolUser = Agent.of('tool-user')
       .listensTo([start])
       .tools(
         Tool.of({ name: 'noter', description: 'Notes' })
@@ -68,7 +69,7 @@ describe('network wiring check', () => {
           .define(() => ({})),
       )
       .logic(async () => {})
-      .produce({});
+      .produce();
 
     const error = setupError(() =>
       AgentNetwork.setup(
@@ -97,10 +98,10 @@ describe('network wiring check', () => {
   test('an event is fine when one of several channels accepts it', () => {
     const logger = recordingLogger();
     const emitter = agent({ emits: [note, answer] });
-    const listener = AgentFactory.run()
+    const listener = Agent.of('listener')
       .listensTo([note])
       .logic(async () => {})
-      .produce({});
+      .produce();
 
     const network = AgentNetwork.setup(
       ({ mainChannel, createChannel, registerAgent, proxy }) => {
@@ -118,13 +119,13 @@ describe('network wiring check', () => {
 
   test('smells are logged as warnings through the injected logger', () => {
     const logger = recordingLogger();
-    const unconsumed = agent({ emits: [note] });
-    const loner = agent();
-    const deaf = AgentFactory.run()
+    const unconsumed = agent({ name: 'unconsumed', emits: [note] });
+    const loner = agent({ name: 'loner' });
+    const deaf = Agent.of('deaf')
       .listensTo([answer])
       .logic(async () => {})
-      .produce({});
-    const mute = agent({ emits: [answer] });
+      .produce();
+    const mute = agent({ name: 'mute', emits: [answer] });
 
     const network = AgentNetwork.setup(
       ({ mainChannel, createChannel, registerAgent, endsOn }) => {
@@ -157,10 +158,10 @@ describe('network wiring check', () => {
   test('events streamed to a proxy channel, listened to, or ending the run are consumed', () => {
     const logger = recordingLogger();
     const emitter = agent({ emits: [answer, note, done] });
-    const listener = AgentFactory.run()
+    const listener = Agent.of('listener')
       .listensTo([note])
       .logic(async () => {})
-      .produce({});
+      .produce();
 
     AgentNetwork.setup(
       ({ mainChannel, createChannel, registerAgent, proxy, endsOn }) => {
@@ -177,13 +178,12 @@ describe('network wiring check', () => {
   });
 
   describe('reply events', () => {
-    /** Asks on `work` with emitAndAwait; the answerer replies there and nobody else listens. */
+    /** Asks on `work` with ask; the answerer replies there and nobody else listens. */
     const replyNetwork = (answerer: AnyAgent, logger = recordingLogger()) => {
-      const asker = AgentFactory.run()
+      const asker = Agent.of('asker')
         .listensTo([start])
         .emits([note])
-        .logic(async () => {})
-        .produce({});
+        .logic(async () => {});
       const network = AgentNetwork.setup(
         ({ mainChannel, createChannel, registerAgent }) => {
           const work = createChannel('work');
@@ -196,11 +196,11 @@ describe('network wiring check', () => {
     };
 
     test('an event declared as a reply is not reported as unconsumed', () => {
-      const answerer = AgentFactory.run()
+      const answerer = Agent.of('answerer')
         .listensTo([note])
         .emits([answer], { reply: true })
         .logic(async () => {})
-        .produce({});
+        .produce();
 
       const { network, logger } = replyNetwork(answerer);
 
@@ -210,11 +210,11 @@ describe('network wiring check', () => {
     });
 
     test('without the reply option the same event is reported', () => {
-      const answerer = AgentFactory.run()
+      const answerer = Agent.of('answerer')
         .listensTo([note])
         .emits([answer])
         .logic(async () => {})
-        .produce({});
+        .produce();
 
       const { network } = replyNetwork(answerer);
 
@@ -233,11 +233,11 @@ describe('network wiring check', () => {
         .output(S.Struct({}))
         .emits([answer], { reply: true })
         .define(async () => ({}));
-      const answerer = AgentFactory.run()
+      const answerer = Agent.of('answerer')
         .listensTo([note])
         .tools(replier)
         .logic(async () => {})
-        .produce({});
+        .produce();
 
       const { network } = replyNetwork(answerer);
 
@@ -247,11 +247,11 @@ describe('network wiring check', () => {
     });
 
     test('a reply event must still be accepted by the channels it goes to', () => {
-      const answerer = AgentFactory.run()
+      const answerer = Agent.of('answerer')
         .listensTo([note])
         .emits([answer], { reply: true })
         .logic(async () => {})
-        .produce({});
+        .produce();
 
       const error = setupError(() =>
         AgentNetwork.setup(
@@ -283,11 +283,11 @@ describe('network wiring check', () => {
       .on(note, (n) => n + 1)
       .on(done, (n) => n + 1);
     const reader = (folds: ReadonlyArray<AnyContextFold> = [Conversation]) =>
-      AgentFactory.run()
+      Agent.of('reader')
         .listensTo([start])
         .folds(folds as [typeof Conversation])
         .logic(async () => {})
-        .produce({});
+        .produce();
     const foldWarnings = (result: NetworkValidationResult) =>
       result.warnings.filter((w) => w.code === 'fold-event-unpublished');
 
@@ -362,13 +362,14 @@ describe('network wiring check', () => {
     });
 
     test("an aggregator's folds are checked too", () => {
-      const aggregator = EventAggregator.listensTo([start])
+      const aggregator = EventAggregator.of('aggregator')
+        .listensTo([start])
         .folds([Conversation])
         .mapToEmit(() => {});
       const network = AgentNetwork.setup(
-        ({ mainChannel, registerAggregator }) => {
+        ({ mainChannel, registerAgent }) => {
           mainChannel.events([start, answer, done]);
-          registerAggregator(aggregator).subscribe(mainChannel);
+          registerAgent(aggregator).subscribe(mainChannel);
         },
         { logger: recordingLogger() },
       );
@@ -388,6 +389,21 @@ describe('network wiring check', () => {
       );
 
       expect(foldWarnings(network.validate())).toEqual([]);
+    });
+
+    test('an event on the main channel counts as consumed: the runs of an app are read there', () => {
+      const logger = recordingLogger();
+      const network = AgentNetwork.setup(
+        ({ mainChannel, registerAgent }) => {
+          registerAgent(agent({ emits: [note] }))
+            .subscribe(mainChannel)
+            .publishTo(mainChannel);
+        },
+        { logger },
+      );
+
+      expect(network.validate()).toEqual({ errors: [], warnings: [] });
+      expect(logger.warn).not.toHaveBeenCalled();
     });
 
     describe('a folded event counts as consumed', () => {
@@ -413,10 +429,11 @@ describe('network wiring check', () => {
 
       test("by an aggregator's fold too", () => {
         const network = AgentNetwork.setup(
-          ({ mainChannel, createChannel, registerAgent, registerAggregator }) => {
+          ({ mainChannel, createChannel, registerAgent }) => {
             registerAgent(noter()).subscribe(mainChannel).publishTo(createChannel('work'));
-            registerAggregator(
-              EventAggregator.listensTo([start])
+            registerAgent(
+              EventAggregator.of('aggregator')
+                .listensTo([start])
                 .folds([Conversation])
                 .mapToEmit(() => {}),
             ).subscribe(mainChannel);
@@ -455,11 +472,11 @@ describe('network wiring check', () => {
         const Ticks = ContextFold.of('ticks')
           .initial(() => 0)
           .on(tick, (n) => n + 1);
-        const ticker = AgentFactory.run()
+        const ticker = Agent.of('ticker')
           .listensTo([start])
           .emits([tick])
           .logic(async () => {})
-          .produce({});
+          .produce();
         const network = AgentNetwork.setup(
           ({ mainChannel, createChannel, registerAgent }) => {
             registerAgent(ticker).subscribe(mainChannel).publishTo(createChannel('work'));
@@ -491,28 +508,29 @@ describe('network wiring check', () => {
       [...result.errors, ...result.warnings].filter((issue) =>
         ['fold-name-shared', 'fold-checkpoint-shared'].includes(issue.code),
       );
-    const reads = (fold: AnyContextFold) =>
-      AgentFactory.run()
+    const reads = (fold: AnyContextFold, name = 'reader') =>
+      Agent.of(name)
         .listensTo([start])
         .folds([fold as typeof Conversation])
         .logic(async () => {})
-        .produce({});
+        .produce();
     const reader = (id: string) => `agent "${id}" (listens to "start"; emits nothing)`;
 
     test('folds that would share checkpoints fail setup: compactable, one name and version', () => {
       const logger = recordingLogger();
       // A factory-built copy: the same definition, but another fold object.
-      const model = reads(makeLog());
-      const auditor = reads(makeLog());
-      const aggregator = EventAggregator.listensTo([start])
+      const model = reads(makeLog(), 'model');
+      const auditor = reads(makeLog(), 'auditor');
+      const aggregator = EventAggregator.of('aggregator')
+        .listensTo([start])
         .folds([makeLog()])
         .mapToEmit(() => {});
       const error = setupError(() =>
         AgentNetwork.setup(
-          ({ mainChannel, registerAgent, registerAggregator }) => {
+          ({ mainChannel, registerAgent }) => {
             registerAgent(model).subscribe(mainChannel);
             registerAgent(auditor).subscribe(mainChannel);
-            registerAggregator(aggregator).subscribe(mainChannel);
+            registerAgent(aggregator).subscribe(mainChannel);
           },
           { logger },
         ),
@@ -534,16 +552,17 @@ describe('network wiring check', () => {
       const logger = recordingLogger();
       // A schema-less copy: it can never compact, so nothing is shared in the store.
       const Copy = makeCount();
-      const model = reads(Conversation);
-      const auditor = reads(Copy);
-      const aggregator = EventAggregator.listensTo([start])
+      const model = reads(Conversation, 'model');
+      const auditor = reads(Copy, 'auditor');
+      const aggregator = EventAggregator.of('aggregator')
+        .listensTo([start])
         .folds([Copy])
         .mapToEmit(() => {});
       const network = AgentNetwork.setup(
-        ({ mainChannel, registerAgent, registerAggregator }) => {
+        ({ mainChannel, registerAgent }) => {
           registerAgent(model).subscribe(mainChannel);
           registerAgent(auditor).subscribe(mainChannel);
-          registerAggregator(aggregator).subscribe(mainChannel);
+          registerAgent(aggregator).subscribe(mainChannel);
         },
         { logger },
       );
@@ -575,7 +594,9 @@ describe('network wiring check', () => {
     ])('%s share no checkpoints: a warning', (_, folds) => {
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent }) => {
-          for (const fold of folds()) registerAgent(reads(fold)).subscribe(mainChannel);
+          for (const [i, fold] of folds().entries()) {
+            registerAgent(reads(fold, `reader-${i}`)).subscribe(mainChannel);
+          }
         },
         { logger: recordingLogger() },
       );
@@ -589,24 +610,23 @@ describe('network wiring check', () => {
         .on(answer, (n) => n + 1);
       const Log = makeLog();
       const network = AgentNetwork.setup(
-        ({ mainChannel, registerAgent, registerAggregator }) => {
+        ({ mainChannel, registerAgent }) => {
           registerAgent(
-            AgentFactory.run()
+            Agent.of('start-listener')
               .listensTo([start])
               .folds([Conversation, Replies])
-              .logic(async () => {})
-              .produce({}),
+              .logic(async () => {}),
           ).subscribe(mainChannel);
           registerAgent(reads(Conversation)).subscribe(mainChannel);
           registerAgent(
-            AgentFactory.run()
+            Agent.of('start-listener-2')
               .listensTo([start])
               .folds([Log])
-              .logic(async () => {})
-              .produce({}),
+              .logic(async () => {}),
           );
-          registerAggregator(
-            EventAggregator.listensTo([start])
+          registerAgent(
+            EventAggregator.of('aggregator')
+              .listensTo([start])
               .folds([Conversation, Replies])
               .mapToEmit(() => {}),
           ).subscribe(mainChannel);
@@ -622,16 +642,16 @@ describe('network wiring check', () => {
       const logger = recordingLogger();
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent }) => {
-          registerAgent(reads(Conversation)).subscribe(mainChannel);
-          registerAgent(reads(makeCount())).subscribe(mainChannel);
+          registerAgent(reads(Conversation, 'model')).subscribe(mainChannel);
+          registerAgent(reads(makeCount(), 'auditor')).subscribe(mainChannel);
         },
         { logger, wiring: { ignore: ['fold-name-shared'] } },
       );
       const error = setupError(() =>
         AgentNetwork.setup(
           ({ mainChannel, registerAgent }) => {
-            registerAgent(reads(makeLog())).subscribe(mainChannel);
-            registerAgent(reads(makeLog())).subscribe(mainChannel);
+            registerAgent(reads(makeLog(), 'model')).subscribe(mainChannel);
+            registerAgent(reads(makeLog(), 'auditor')).subscribe(mainChannel);
           },
           // @ts-expect-error - errors cannot be ignored
           { logger: recordingLogger(), wiring: { ignore: ['fold-checkpoint-shared'] } },
@@ -651,12 +671,12 @@ describe('network wiring check', () => {
       .initial(() => 0)
       .on(StampDate, (count) => count + 1);
     const stamper = (emits: typeof StampDate | typeof StampText = StampDate) =>
-      AgentFactory.run()
+      Agent.of('stamper')
         .listensTo([start])
         .emits([emits])
         .folds([Stamps])
         .logic(async () => {})
-        .produce({});
+        .produce();
     const warningsOf = (
       setup: Parameters<typeof AgentNetwork.setup>[0],
       code: WiringWarningCode,
@@ -706,10 +726,10 @@ describe('network wiring check', () => {
       const OneAgain = AgentNetworkEvent.of('big', positive(0n));
       const Two = AgentNetworkEvent.of('big', positive(1n));
       const listener = (event: typeof One) =>
-        AgentFactory.run()
+        Agent.of('listener')
           .listensTo([event])
           .logic(async () => {})
-          .produce({});
+          .produce();
 
       const mismatchesWith = (other: typeof One) =>
         warningsOf(({ mainChannel, registerAgent }) => {
@@ -732,10 +752,10 @@ describe('network wiring check', () => {
       );
       const Plain = AgentNetworkEvent.of('odd', S.Struct({ a: S.String }));
       const listener = (event: typeof Plain) =>
-        AgentFactory.run()
+        Agent.of('listener')
           .listensTo([event])
           .logic(async () => {})
-          .produce({});
+          .produce();
       const mismatchesWith = (other: typeof Plain) =>
         warningsOf(({ mainChannel, registerAgent }) => {
           mainChannel.events([Odd]);
@@ -756,11 +776,11 @@ describe('network wiring check', () => {
         transient: true,
       });
       const Fine = AgentNetworkEvent.of('fine', S.Struct({ at: S.Date }));
-      const emitter = AgentFactory.run()
+      const emitter = Agent.of('emitter')
         .listensTo([start])
         .emits([Raw, Live, Fine])
         .logic(async () => {})
-        .produce({});
+        .produce();
 
       const warnings = warningsOf(
         ({ mainChannel, registerAgent }) => {
@@ -798,11 +818,11 @@ describe('network wiring check', () => {
           any: S.Unknown,
         }),
       );
-      const emitter = AgentFactory.run()
+      const emitter = Agent.of('emitter')
         .listensTo([start])
         .emits([Rich])
         .logic(async () => {})
-        .produce({});
+        .produce();
 
       expect(
         warningsOf(({ mainChannel, registerAgent }) => {
@@ -816,11 +836,11 @@ describe('network wiring check', () => {
       const Read = ContextFold.of('read')
         .initial(() => 0)
         .on(Raw, (count) => count + 1);
-      const reader = AgentFactory.run()
+      const reader = Agent.of('reader')
         .listensTo([Raw])
         .folds([Read])
         .logic(async () => {})
-        .produce({});
+        .produce();
 
       const [warning] = warningsOf(({ mainChannel, registerAgent }) => {
         mainChannel.events([Raw]);
@@ -876,11 +896,11 @@ describe('network wiring check', () => {
       ['the payload itself', S.Redacted(S.String), '(root)'],
     ])('fail setup, in %s', (_label, schema, at) => {
       const Login = AgentNetworkEvent.of('login', schema);
-      const emitter = AgentFactory.run()
+      const emitter = Agent.of('emitter')
         .listensTo([start])
         .emits([Login])
         .logic(async () => {})
-        .produce({});
+        .produce();
 
       const errors = redactedErrors(({ mainChannel, registerAgent }) => {
         registerAgent(emitter).subscribe(mainChannel).publishTo(mainChannel);
@@ -908,11 +928,11 @@ describe('network wiring check', () => {
         S.Struct({ token: S.Redacted(S.String), text: S.String }),
         { transient: true },
       );
-      const emitter = AgentFactory.run()
+      const emitter = Agent.of('emitter')
         .listensTo([start])
         .emits([Typing])
         .logic(async () => {})
-        .produce({});
+        .produce();
 
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent }) => {
@@ -933,11 +953,11 @@ describe('network wiring check', () => {
       const Seen = ContextFold.of('seen')
         .initial(() => 0)
         .on(Secret, (count) => count + 1);
-      const reader = AgentFactory.run()
+      const reader = Agent.of('reader')
         .listensTo([start])
         .folds([Seen])
         .logic(async () => {})
-        .produce({});
+        .produce();
 
       const errors = redactedErrors(({ mainChannel, registerAgent }) => {
         mainChannel.events([start, Marked]);
@@ -959,7 +979,7 @@ describe('network wiring check', () => {
           registerAgent(agent({ emits: [note] }))
             .subscribe(mainChannel)
             .publishTo(mainChannel);
-          registerAgent(agent());
+          registerAgent(agent({ name: 'loner' }));
         },
         { logger, wiring: { ignore: ['unconsumed-event'] } },
       );
@@ -1049,7 +1069,7 @@ describe('network wiring check', () => {
       readonly ignore?: ReadonlyArray<WiringWarningCode>;
     }>();
     expectTypeOf<EmitsOptions>().toEqualTypeOf<{ readonly reply?: boolean }>();
-    expectTypeOf(AgentFactory.run().emits).parameter(1).toEqualTypeOf<EmitsOptions | undefined>();
+    expectTypeOf(Agent.of('listener').emits).parameter(1).toEqualTypeOf<EmitsOptions | undefined>();
     expectTypeOf(Tool.of({ name: 't', description: 'd' }).emits)
       .parameter(1)
       .toEqualTypeOf<EmitsOptions | undefined>();

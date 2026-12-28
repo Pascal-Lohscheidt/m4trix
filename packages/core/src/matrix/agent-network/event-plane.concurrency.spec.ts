@@ -1,6 +1,7 @@
 import { Effect, Fiber, Layer, Queue, Schema as S, Tracer } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
+import { AgentBuilder } from '../agent-builder.js';
 import { ChannelName } from '../identifiers/channel-name.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
 import type { ExposedStream } from '../io/types.js';
@@ -75,7 +76,7 @@ describe('event plane concurrency', () => {
     const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
       const out = createChannel('client');
       registerAgent(
-        AgentFactory.run()
+        Agent.of('job-listener')
           .listensTo([job])
           .emits([done])
           .logic(async ({ triggerEvent, emit }) => {
@@ -85,15 +86,14 @@ describe('event plane concurrency', () => {
               aInFlight = false;
             }
             emit(done.make({ n: triggerEvent.payload.n }));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(out);
     });
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const { plane } = yield* network.startScoped();
       const out = yield* plane.subscribe(client);
       yield* plane.publish(main, job.makeBound(meta('run-a'), { n: 1 }));
       yield* plane.publish(main, job.makeBound(meta('run-b'), { n: 2 }));
@@ -119,7 +119,7 @@ describe('event plane concurrency', () => {
     const seen = new Map<string, number[]>();
     const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
       registerAgent(
-        AgentFactory.run()
+        Agent.of('job-listener')
           .listensTo([job])
           .logic(async ({ triggerEvent }) => {
             const { runId } = triggerEvent.meta;
@@ -128,13 +128,12 @@ describe('event plane concurrency', () => {
             await sleep(12 - 2 * triggerEvent.payload.n);
             seen.set(runId, [...(seen.get(runId) ?? []), triggerEvent.payload.n]);
             tracker.leave(runId);
-          })
-          .produce({}),
+          }),
       ).subscribe(mainChannel);
     });
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const { plane } = yield* network.startScoped();
       for (let n = 0; n < 5; n++) {
         yield* plane.publish(main, job.makeBound(meta('run-1'), { n }));
         yield* plane.publish(main, job.makeBound(meta('run-2'), { n }));
@@ -158,7 +157,7 @@ describe('event plane concurrency', () => {
     let finished = 0;
     const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
       registerAgent(
-        AgentFactory.run()
+        Agent.of('job-listener')
           .listensTo([job])
           .concurrency(2)
           .logic(async ({ triggerEvent }) => {
@@ -166,13 +165,12 @@ describe('event plane concurrency', () => {
             await sleep(15);
             tracker.leave(triggerEvent.meta.runId);
             finished++;
-          })
-          .produce({}),
+          }),
       ).subscribe(mainChannel);
     });
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const { plane } = yield* network.startScoped();
       for (let n = 0; n < 6; n++) {
         yield* plane.publish(main, job.makeBound(meta(`run-${n}`), { n }));
       }
@@ -190,7 +188,7 @@ describe('event plane concurrency', () => {
     const seen: string[] = [];
     const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
       registerAgent(
-        AgentFactory.run()
+        Agent.of('job-listener')
           .listensTo([job, tick])
           .logic(async ({ triggerEvent }) => {
             const { runId } = triggerEvent.meta;
@@ -198,35 +196,30 @@ describe('event plane concurrency', () => {
             if (runId === 'run-a' && triggerEvent.name === 'job' && triggerEvent.payload.n === 1) {
               await holdA.wait;
             }
-          })
-          .produce({}),
+          }),
       ).subscribe(mainChannel);
     });
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run({ capacity: 2 });
+      const { plane } = yield* network.startScoped({ capacity: 2 });
       // Job 1 is taken and held; job 2 and one tick fill the mailbox.
       yield* plane.publish(main, job.makeBound(meta('run-a'), { n: 1 }));
       yield* Effect.promise(() => sleep(10));
       yield* plane.publish(main, job.makeBound(meta('run-a'), { n: 2 }));
       yield* plane.publish(main, tick.makeBound(meta('run-a'), { n: 1 }));
       // Transient events never block: each replaces the oldest buffered tick.
-      yield* plane
-        .publish(main, tick.makeBound(meta('run-a'), { n: 2 }))
-        .pipe(
-          Effect.timeoutOrElse({
-            duration: '50 millis',
-            orElse: () => Effect.fail('tick 2 blocked'),
-          }),
-        );
-      yield* plane
-        .publish(main, tick.makeBound(meta('run-a'), { n: 3 }))
-        .pipe(
-          Effect.timeoutOrElse({
-            duration: '50 millis',
-            orElse: () => Effect.fail('tick 3 blocked'),
-          }),
-        );
+      yield* plane.publish(main, tick.makeBound(meta('run-a'), { n: 2 })).pipe(
+        Effect.timeoutOrElse({
+          duration: '50 millis',
+          orElse: () => Effect.fail('tick 2 blocked'),
+        }),
+      );
+      yield* plane.publish(main, tick.makeBound(meta('run-a'), { n: 3 })).pipe(
+        Effect.timeoutOrElse({
+          duration: '50 millis',
+          orElse: () => Effect.fail('tick 3 blocked'),
+        }),
+      );
       // A durable event for the full mailbox waits for room...
       const blockedA = yield* Effect.forkChild(
         plane.publish(main, job.makeBound(meta('run-a'), { n: 3 })),
@@ -234,14 +227,12 @@ describe('event plane concurrency', () => {
       yield* Effect.promise(() => sleep(20));
       const aBlocked = blockedA.pollUnsafe() === undefined;
       // ...while run B goes straight through.
-      yield* plane
-        .publish(main, job.makeBound(meta('run-b'), { n: 1 }))
-        .pipe(
-          Effect.timeoutOrElse({
-            duration: '50 millis',
-            orElse: () => Effect.fail('run B blocked'),
-          }),
-        );
+      yield* plane.publish(main, job.makeBound(meta('run-b'), { n: 1 })).pipe(
+        Effect.timeoutOrElse({
+          duration: '50 millis',
+          orElse: () => Effect.fail('run B blocked'),
+        }),
+      );
       yield* Effect.promise(() => sleep(20));
       const seenWhileHeld = [...seen];
 
@@ -277,20 +268,19 @@ describe('event plane concurrency', () => {
     const network = AgentNetwork.setup(
       ({ mainChannel, registerAgent }) => {
         registerAgent(
-          AgentFactory.run()
+          Agent.of('job-listener')
             .listensTo([job])
             .logic(async ({ triggerEvent, signal }) => {
               seen.push(triggerEvent.payload.n);
               await new Promise((resolve) => signal.addEventListener('abort', resolve));
-            })
-            .produce({}),
+            }),
         ).subscribe(mainChannel);
       },
       { networkTracer: tracer },
     );
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run({ capacity: 1 });
+      const { plane } = yield* network.startScoped({ capacity: 1 });
       yield* plane.publish(main, job.makeBound(meta('run-a'), { n: 1 }));
       yield* Effect.promise(() => sleep(10));
       yield* plane.publish(main, job.makeBound(meta('run-a'), { n: 2 }));
@@ -326,22 +316,21 @@ describe('event plane concurrency', () => {
     const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
       const sideChannel = createChannel('side');
       registerAgent(
-        AgentFactory.run()
+        Agent.of('job-listener')
           .listensTo([job])
           .logic(async ({ triggerEvent }) => {
             tracker.enter(triggerEvent.meta.runId);
             await sleep(12 - 3 * triggerEvent.payload.n);
             seen.push(triggerEvent.payload.n);
             tracker.leave(triggerEvent.meta.runId);
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .subscribe(sideChannel);
     });
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const { plane } = yield* network.startScoped();
       const channels = network.getChannels();
       const both = [channels.get(main), channels.get(side)].filter((c) => c !== undefined);
       yield* plane.publish(main, job.makeBound(meta('run-1'), { n: 0 }));
@@ -359,7 +348,7 @@ describe('event plane concurrency', () => {
     expect(tracker.maxFor('run-1')).toBe(1);
   });
 
-  test('emits keep their order on network.run() with a slow, variable-latency tracer', async () => {
+  test('emits keep their order on network.start() with a slow, variable-latency tracer', async () => {
     const request = AgentNetworkEvent.of('request', S.Struct({ n: S.Number }));
     const reply = AgentNetworkEvent.of('reply', S.Struct({ n: S.Number }));
     // Earlier events take longer to trace: any out-of-band publish overtakes them.
@@ -379,26 +368,24 @@ describe('event plane concurrency', () => {
         const out = createChannel('client');
         const work = createChannel('work');
         registerAgent(
-          AgentFactory.run()
+          Agent.of('job-listener')
             .listensTo([job])
             .emits([done, request])
-            .logic(async ({ emit, emitAndAwait }) => {
+            .logic(async ({ emit, ask }) => {
               emit(done.make({ n: 1 }));
               emit(done.make({ n: 2 }));
-              await emitAndAwait(request.make({ n: 3 }), (e) => e.name === 'reply');
+              await ask(request.make({ n: 3 }), reply);
               emit(done.make({ n: 4 }));
-            })
-            .produce({}),
+            }),
         )
           .subscribe(mainChannel)
           .publishTo(out)
           .publishTo(work);
         registerAgent(
-          AgentFactory.run()
+          Agent.of('request-listener')
             .listensTo([request])
             .emits([reply], { reply: true })
-            .logic(async ({ emit }) => emit(reply.make({ n: 0 })))
-            .produce({}),
+            .logic(async ({ emit }) => emit(reply.make({ n: 0 }))),
         )
           .subscribe(work)
           .publishTo(work);
@@ -407,7 +394,7 @@ describe('event plane concurrency', () => {
     );
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const { plane } = yield* network.startScoped();
       const out = yield* plane.subscribe(client);
       yield* plane.publish(main, job.makeBound(meta('run-1'), { n: 0 }));
       const received: Envelope[] = [];
@@ -434,39 +421,35 @@ describe('event plane concurrency', () => {
       // X asks Y and waits; Y first floods X's mailbox with jobs (the run's outbox delivers
       // them in order), then replies. The reply must not wait for X's mailbox to drain.
       registerAgent(
-        AgentFactory.run()
+        Agent.of('job-listener')
           .listensTo([job])
           .emits([request])
-          .logic(async ({ triggerEvent, emitAndAwait }) => {
+          .logic(async ({ triggerEvent, ask }) => {
             seen.push(triggerEvent.payload.n);
             if (triggerEvent.payload.n !== 0) return;
             const startedAt = Date.now();
-            await emitAndAwait(request.make({ n: 0 }), (e) => e.name === 'reply', {
-              timeout: '3 seconds',
-            });
+            await ask(request.make({ n: 0 }), reply, { timeout: '3 seconds' });
             waitedMs = Date.now() - startedAt;
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(mainChannel);
       registerAgent(
-        AgentFactory.run()
+        Agent.of('request-listener')
           .listensTo([request])
           .emits([job])
           .emits([reply], { reply: true })
           .logic(async ({ emit }) => {
             for (let n = 1; n <= 5; n++) emit(job.make({ n }));
             emit(reply.make({ n: 0 }));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(mainChannel);
     });
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run({ capacity: 2 });
+      const { plane } = yield* network.startScoped({ capacity: 2 });
       yield* plane.publish(main, job.makeBound(meta('run-1'), { n: 0 }));
       yield* Effect.promise(() => until(() => seen.length >= 6));
     });
@@ -493,17 +476,16 @@ describe('event plane concurrency', () => {
     const network = AgentNetwork.setup(
       ({ mainChannel, registerAgent }) => {
         registerAgent(
-          AgentFactory.run()
+          Agent.of('job-listener')
             .listensTo([job])
-            .logic(async () => {})
-            .produce({}),
+            .logic(async () => {}),
         ).subscribe(mainChannel);
       },
       { tracingLayer: Layer.succeed(Tracer.Tracer, recordingTracer) },
     );
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const { plane } = yield* network.startScoped();
       // Published from a plain promise, outside the network's tracing layer.
       yield* Effect.promise(() =>
         Effect.runPromise(plane.publish(main, job.makeBound(meta('run-1'), { n: 1 }))),
@@ -533,19 +515,18 @@ describe('event plane concurrency', () => {
     const network = AgentNetwork.setup(
       ({ mainChannel, registerAgent }) => {
         registerAgent(
-          AgentFactory.run()
+          Agent.of('job-listener')
             .listensTo([job])
             .logic(async ({ triggerEvent }) => {
               seen.push(triggerEvent.payload.n);
-            })
-            .produce({}),
+            }),
         ).subscribe(mainChannel);
       },
       { tracingLayer: Layer.succeed(Tracer.Tracer, flaky), logger: { warn: () => {}, error } },
     );
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const { plane } = yield* network.startScoped();
       yield* plane.publish(main, job.makeBound(meta('run-1'), { n: 1 }));
       yield* plane.publish(main, job.makeBound(meta('run-1'), { n: 2 }));
       yield* Effect.promise(() => until(() => seen.length > 0));
@@ -563,14 +544,13 @@ describe('event plane concurrency', () => {
     const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent, endsOn }) => {
       const out = createChannel('client');
       registerAgent(
-        AgentFactory.run()
+        Agent.of('job-listener')
           .listensTo([job])
           .emits([done])
           .logic(async ({ triggerEvent, emit }) => {
             await sleep(5);
             emit(done.make({ n: triggerEvent.payload.n }));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(out);
@@ -578,7 +558,7 @@ describe('event plane concurrency', () => {
     });
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const { plane } = yield* network.startScoped();
       for (let n = 0; n < 10; n++) {
         yield* plane.publish(main, job.makeBound(meta(`run-${n}`), { n }));
       }
@@ -607,7 +587,7 @@ describe('.concurrency(n) across the planes of a network', () => {
   function cappedAgent(limit: number, ms: number) {
     const tracker = inFlightTracker();
     const started: string[] = [];
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([job])
       .emits([done])
       .concurrency(limit)
@@ -622,7 +602,7 @@ describe('.concurrency(n) across the planes of a network', () => {
         tracker.leave(runId);
         emit(done.make({ n: triggerEvent.payload.n }));
       })
-      .produce({});
+      .produce();
     return { agent, tracker, started };
   }
 
@@ -661,13 +641,13 @@ describe('.concurrency(n) across the planes of a network', () => {
     expect(tracker.max).toBe(2);
   });
 
-  test('run() planes and exposed requests share it too', async () => {
+  test('started apps and exposed requests share it too', async () => {
     const { agent, tracker, started } = cappedAgent(2, 15);
     const network = networkOf(agent);
     const api = network.expose(registerSSEStream({ triggerEvents: [job] }));
 
     const program = Effect.gen(function* () {
-      const planes = [yield* network.run(), yield* network.run()];
+      const planes = [(yield* network.startScoped()).plane, (yield* network.startScoped()).plane];
       const streams = Array.from({ length: 4 }, (_, n) =>
         api.createStream(request(`exposed-${n}`, n), lastName),
       );
@@ -705,7 +685,7 @@ describe('.concurrency(n) across the planes of a network', () => {
     const network = networkOf(agent);
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const { plane } = yield* network.startScoped();
       yield* plane.publish(main, job.makeBound(meta('holds'), { n: 0 }));
       yield* Effect.promise(() => until(() => started.length === 1));
       yield* plane.publish(main, job.makeBound(meta('waits'), { n: 1 }));
@@ -749,18 +729,18 @@ describe('.concurrency(n) across the planes of a network', () => {
 });
 
 describe('event plane concurrency types', () => {
-  test('.concurrency() keeps the factory type and takes a number', () => {
-    const factory = AgentFactory.run().listensTo([job]).emits([done]);
-    expectTypeOf(factory.concurrency(4)).toEqualTypeOf(factory);
-    expectTypeOf(factory.concurrency).parameters.toEqualTypeOf<[limit: number]>();
+  test('.concurrency() keeps the builder type and takes a number', () => {
+    const builder = Agent.of('agent').listensTo([job]).emits([done]);
+    expectTypeOf(builder.concurrency(4)).toEqualTypeOf(builder);
+    expectTypeOf(builder.concurrency).parameters.toEqualTypeOf<[limit: number]>();
   });
 
   test('.concurrency() rejects anything but a positive integer or Infinity', () => {
-    const factory = AgentFactory.run();
-    expect(() => factory.concurrency(0)).toThrow(/positive integer/);
-    expect(() => factory.concurrency(1.5)).toThrow(/positive integer/);
-    expect(() => factory.concurrency(Number.NaN)).toThrow(/positive integer/);
-    expect(factory.concurrency(Infinity)).toBeInstanceOf(AgentFactory);
+    const builder = Agent.of('agent');
+    expect(() => builder.concurrency(0)).toThrow(/positive integer/);
+    expect(() => builder.concurrency(1.5)).toThrow(/positive integer/);
+    expect(() => builder.concurrency(Number.NaN)).toThrow(/positive integer/);
+    expect(builder.concurrency(Infinity)).toBeInstanceOf(AgentBuilder);
   });
 
   test('transient flag on event definitions defaults to false', () => {

@@ -20,7 +20,7 @@ describe('@m4trix/core/testing', () => {
   // The public contract suite, run against the public in-memory store.
   runStoreContract({ describe, it, expect }, () => createInMemoryNetworkStore());
 
-  it('exports the store API from @m4trix/core/matrix', () => {
+  it('exports the store API from @m4trix/core', () => {
     expect(ANONYMOUS_NAMESPACE).toBe('anonymous');
     expect(principalNamespace('alice')).toBe('principal:alice');
     expect(principalNamespace(undefined)).toBe('anonymous');

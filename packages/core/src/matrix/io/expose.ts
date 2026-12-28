@@ -11,17 +11,19 @@ import type {
   TrackedRun,
 } from '../agent-network/event-plane.js';
 import {
+  acceptPublish,
   claimRun,
   createEventPlane,
   inspectRun,
   isTransientEvent,
-  preparePublish,
+  runStreams,
   setRunLimits,
   startAgents,
   trackRun,
-  wireEnvelope,
 } from '../agent-network/event-plane.js';
 import { storeKeyOf } from '../agent-network/history.js';
+import { cancelRunningRuns, replyToRun } from '../agent-network/run-control.js';
+import { NetworkStoppedError } from '../agent-network/run-errors.js';
 import {
   DEFAULT_RECONNECT_WINDOW,
   DEFAULT_RUN_IDLE_TIMEOUT,
@@ -35,17 +37,18 @@ import {
   runEndEnvelope,
   runUnavailableEnvelope,
 } from '../agent-network/run-lifecycle.js';
+import type { AppHost } from '../agent-network/running-network.js';
+import { NonJsonPayloadError } from '../agent-network/stored-payload.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
 import { isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import { assertLayersProvided, type DependencyLayerDef } from '../dependency-layer.js';
-import { decodeWire } from '../json-codec.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import {
   guardNetworkTracer,
   noopNetworkTracer,
   tracerFailureLogger,
 } from '../tracing/network-tracer.js';
-import { decodeOrAccept, toValidationIssues, type ValidationIssue } from '../validation.js';
+import { acceptJson, acceptValue, type ValidationIssue } from '../validation.js';
 import {
   createInboundPublisher,
   createProxyExposeContext,
@@ -55,6 +58,7 @@ import {
   type SseProxyConsumerOptions,
   type SseProxyHandle,
 } from './proxy-consumer.js';
+import { takeWireEvent } from './take-event.js';
 import type { ExposedStream, ExposeRequest, StreamFactory } from './types.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
@@ -159,25 +163,24 @@ const underPath = (prefix: string, issues: ReadonlyArray<ValidationIssue>): Vali
   }));
 
 /**
- * `payload` (an unbound event's, e.g. `Event.make(...)`'s) checked with `def`'s schema: a value of
- * its type is taken as it is, anything else decoded; `ExposeValidationError` otherwise.
+ * `payload` (an unbound event's, e.g. `Event.make(...)`'s) checked with `def`'s schema;
+ * `ExposeValidationError` when it is no value of its type.
  */
-function decodeStartPayload(def: EventDef, payload: unknown): unknown {
-  const decoded = decodeOrAccept(def.payload, payload);
-  if (Result.isFailure(decoded)) throw new ExposeValidationError(decoded.failure);
-  return decoded.success;
+function checkStartPayload(def: EventDef, payload: unknown): unknown {
+  const checked = acceptValue(def.payload, payload);
+  if (Result.isFailure(checked)) throw new ExposeValidationError(checked.failure);
+  return checked.success;
 }
 
 /**
  * A request's payload for the trigger `def`: wire data (JSON a client sent), decoded with the
- * event's schema whatever it looks like (see `decodeWire`); `ExposeValidationError` (issues under
- * `at`) when it is neither its JSON form nor a value of its type.
+ * event's schema whatever it looks like; `ExposeValidationError` (issues under `at`) when it is not
+ * its JSON form.
  */
 function decodeRequestPayload(def: EventDef, payload: unknown, at = ''): unknown {
-  // Every issue of the request, not only the first one.
-  const decoded = decodeWire(def.payload, payload, { errors: 'all' });
+  const decoded = acceptJson(def.payload, payload);
   if (Result.isSuccess(decoded)) return decoded.success;
-  throw new ExposeValidationError(underPath(at, toValidationIssues(decoded.failure)));
+  throw new ExposeValidationError(underPath(at, decoded.failure));
 }
 
 /**
@@ -281,10 +284,11 @@ function lastEventIdOf(request: Request | undefined): string | undefined {
  * A stream of one run (with `runId`) or of everything on the channel: first `replay`, then what
  * `take` delivers (skipping events whose id is in `seen`), respecting the AbortSignal. With a
  * `runId` it only yields the run's events and ends after its run-end lifecycle event. Both yield
- * the wire form (see `wireEnvelope`): `replay` comes from the store, `take` maps live events.
+ * the wire form (see `wireEnvelope`): `replay` comes from the store, `take` maps live events. Ends
+ * when `take` has no more (its app was stopped).
  */
 function createExposedStream(input: {
-  take?: () => Promise<Envelope>;
+  take?: () => Promise<Envelope | undefined>;
   signal?: AbortSignal | null;
   eventFilter?: string[];
   runId?: string;
@@ -317,11 +321,8 @@ function createExposedStream(input: {
       while (!signal?.aborted) {
         const takePromise = take();
         const next = await Promise.race([takePromise, abortPromise]);
-        if (next === aborted) {
-          // The pending take is interrupted when the stream's subscription shuts down.
-          takePromise.catch(() => {});
-          return;
-        }
+        // An aborted stream's pending take ends when its subscription shuts down.
+        if (next === aborted || next === undefined) return;
 
         if (runId !== undefined && next.meta.runId !== runId) continue;
         if (next.meta.eventId !== undefined && seen?.has(next.meta.eventId)) continue;
@@ -360,16 +361,18 @@ export function createInteractiveStream<
   network: AgentNetwork<TDeps>,
   channels: readonly ConfiguredChannel['name'][],
   options: SseProxyConsumerOptions<TDeps>,
+  app?: AppHost,
 ): SseProxyHandle {
+  /** The app's plane; without an app, every request gets one of its own. */
+  const providedPlane = app?.plane;
   const {
     auth,
-    plane: providedPlane,
     onRequest,
     triggerEvents,
     tracingLayer = network.getTracingLayer(),
     layers,
-    idleTimeout = DEFAULT_RUN_IDLE_TIMEOUT,
-    maxDuration = DEFAULT_RUN_MAX_DURATION,
+    idleTimeout = app?.timeouts.idleTimeout ?? DEFAULT_RUN_IDLE_TIMEOUT,
+    maxDuration = app?.timeouts.maxDuration ?? DEFAULT_RUN_MAX_DURATION,
     reconnectWindow = DEFAULT_RECONNECT_WINDOW,
   } = options;
   const reconnectMillis = Duration.toMillis(reconnectWindow);
@@ -378,7 +381,12 @@ export function createInteractiveStream<
       `registerSSEStream: reconnectWindow must be a non-negative duration, got ${String(reconnectWindow)}`,
     );
   }
-  /** Runs this handle streams: where a resume or a cancel finds one that is still going. */
+  /**
+   * True when a request starts a run. On an app, one that says nothing about it (no `onRequest`,
+   * no `triggerEvents`) reads what is published to the channel.
+   */
+  const startsRuns = !app || onRequest !== undefined || (triggerEvents?.length ?? 0) > 0;
+  /** Runs this handle streams: where a resume finds one that is still going. */
   const liveRuns = new Set<LiveRun>();
   /**
    * The runs `runId` of `principalId` this handle streams that are going on, oldest first. A plane
@@ -389,7 +397,7 @@ export function createInteractiveStream<
       (live) =>
         live.meta.runId === runId && live.principalId === principalId && !live.run.outcome(),
     );
-  /** The run `runId` of `principalId` going on on the handle's `plane`, whoever started it. */
+  /** The run `runId` of `principalId` going on on the app's plane, whoever started it. */
   const findOnPlane = (runId: string, principalId: string | undefined): RunInfo | undefined => {
     const info = providedPlane && inspectRun(providedPlane, runId);
     return info && !info.outcome && info.principalId === principalId ? info : undefined;
@@ -408,10 +416,13 @@ export function createInteractiveStream<
     options.networkTracer ?? network.getNetworkTracer() ?? noopNetworkTracer,
     tracerFailureLogger(logger),
   );
-  assertLayersProvided(
-    network.getDependencyLayers(),
-    layers as Record<string, unknown> | undefined,
-  );
+  // An app has its layers.
+  if (!app) {
+    assertLayersProvided(
+      network.getDependencyLayers(),
+      layers as Record<string, unknown> | undefined,
+    );
+  }
   // Checked once, up front: a bad limit is a setup error, not a failed request.
   const runLimits = pickRunLimits(options, 'registerSSEStream');
   const hasRunLimits = Object.keys(runLimits).length > 0;
@@ -445,10 +456,11 @@ export function createInteractiveStream<
     // A reconnect resumes its run: nothing is validated, published or started.
     const position = req.lastEventId || lastEventIdOf(req.request);
     if (position) return resumeStream(position, req, principal, consumer);
+    app?.assertRunning();
 
     const payload = await extractPayload(req);
     const startEvent =
-      onRequest || providedPlane ? undefined : startEventFromPayload(triggerEvents, payload);
+      onRequest || !startsRuns ? undefined : startEventFromPayload(triggerEvents, payload);
     const signal = req.request?.signal;
     // The request's namespace: its events carry it, and it only sees events that do.
     const principalId = principal?.id;
@@ -466,6 +478,8 @@ export function createInteractiveStream<
     };
     // The run this stream owns: only once it publishes a start event.
     let liveRun: LiveRun | undefined;
+    // Ends the request's count among the plane's streams.
+    let closeCounted: (() => void) | undefined;
 
     // The traced run starts once its ids are final (`onRequest` and the start event may set
     // them), so agent spans, which nest under the start event's run id, find their root run.
@@ -526,35 +540,40 @@ export function createInteractiveStream<
           changed: Deferred.makeUnsafe<void>(),
         };
         liveRuns.add(liveRun);
+        closeCounted = runStreams(plane).open();
       };
 
-      /** Makes the request's principal the owner of `runId`; a run of someone else is off-limits. */
-      const claim = (runId: string): void => {
-        if (!claimRun(plane, runId, principal)) {
+      /** Makes the request's principal the owner of the run; one of someone else is off-limits. */
+      const claim = (meta: RunMeta): void => {
+        // Stopped since the request came in: nothing may start any more.
+        app?.assertRunning();
+        if (!claimRun(plane, meta, principal)) {
           throw new ExposeAuthError('Forbidden: the run belongs to another principal', 403);
         }
       };
 
       /**
-       * Refuses (a 400, `ExposeValidationError`) a start event whose payload the store cannot
-       * keep as JSON, the way `plane.publish` would (`NonJsonPayloadError`), before its run is
-       * claimed or traced: the request never started a run. `at`: the payload's place in the
-       * request, for the issue.
+       * Refuses (a 400, `ExposeValidationError`) a start event `plane.publish` would refuse for its
+       * payload, before its run is claimed or traced: the request never started a run. `at`: the
+       * payload's place in the request, for the issues.
        */
-      const refuseUnstorable = (envelope: Envelope, at: string): void => {
-        const unstorable = preparePublish(plane, envelope);
-        if (!unstorable) return;
+      const refuseInvalid = (envelope: Envelope, at: string): void => {
+        const accepted = acceptPublish(plane, envelope);
+        if (Result.isSuccess(accepted)) return;
         runState.refused = true;
-        throw new ExposeValidationError(
-          underPath(at, [
-            {
-              path: unstorable.path,
-              message:
-                `${unstorable.found} is not JSON-compatible: events are stored as JSON, ` +
-                'encoded with their schema',
-            },
-          ]),
-        );
+        const { failure } = accepted;
+        const issues =
+          failure instanceof NonJsonPayloadError
+            ? [
+                {
+                  path: failure.path,
+                  message:
+                    `${failure.found} is not JSON-compatible: events are stored as JSON, ` +
+                    'encoded with their schema',
+                },
+              ]
+            : failure.issues;
+        throw new ExposeValidationError(underPath(at, issues));
       };
 
       const emitStartEvent = (opts: {
@@ -574,12 +593,12 @@ export function createInteractiveStream<
             },
           ]);
         }
-        // Events the network knows are checked (and decoded) against their schema.
+        // Server code hands over a value: checked against the schema of an event the network knows.
         const def = eventDefFor(opts.event.name);
         let eventPayload = opts.event.payload;
         if (def) {
           try {
-            eventPayload = decodeStartPayload(def, opts.event.payload);
+            eventPayload = checkStartPayload(def, opts.event.payload);
           } catch (error) {
             runState.refused = true;
             throw error;
@@ -594,8 +613,8 @@ export function createInteractiveStream<
           meta,
           payload: eventPayload,
         };
-        refuseUnstorable(envelope, '');
-        claim(opts.runId);
+        refuseInvalid(envelope, '');
+        claim({ runId: opts.runId, contextId: opts.contextId });
         runState.startId ??= sseEventId(meta);
         if (!tracedRunStarted) {
           runState.runId = opts.runId;
@@ -685,9 +704,9 @@ export function createInteractiveStream<
             },
             payload: startEvent.payload,
           };
-          refuseUnstorable(envelope, startEvent.at);
+          refuseInvalid(envelope, startEvent.at);
           yield* Effect.promise(startTracedRun);
-          claim(runState.runId);
+          claim({ runId: runState.runId, contextId: runState.contextId });
           runState.startId = sseEventId(envelope.meta);
           ownRun();
           limitRun(runState.runId);
@@ -698,14 +717,14 @@ export function createInteractiveStream<
         const run = liveRun?.meta;
         if (run) {
           yield* Effect.forkScoped(plane.superviseRun(run, { idleTimeout, maxDuration }));
+        } else {
+          closeCounted = runStreams(plane).open();
         }
 
-        // Live events leave in their wire form: what a resumed stream replays from the store.
-        const take = async (): Promise<Envelope> =>
-          wireEnvelope(plane, await Effect.runPromise(Queue.take(dequeue)));
-
         const stream = createExposedStream({
-          take,
+          // Live events leave in their wire form: what a resumed stream replays from the store.
+          // A stream without a run of its own ends with the app.
+          take: () => takeWireEvent(plane, dequeue, !run),
           signal,
           eventFilter,
           runId: run?.runId,
@@ -743,6 +762,7 @@ export function createInteractiveStream<
           await networkTracer.flush();
         }),
       ),
+      Effect.ensuring(Effect.sync(() => closeCounted?.())),
     );
 
     const runnable = tracingLayer
@@ -814,6 +834,10 @@ export function createInteractiveStream<
         changeStreams(live, 1);
         yield* Effect.addFinalizer(() => Effect.sync(() => changeStreams(live, -1)));
       }
+      if (running) {
+        const close = runStreams(running.plane).open();
+        yield* Effect.addFinalizer(() => Effect.sync(close));
+      }
 
       const stored = yield* Effect.promise(() =>
         store.readRun(storeKeyOf({ contextId, principalId }), runId),
@@ -855,9 +879,7 @@ export function createInteractiveStream<
         replay,
         // The run goes on here: its live events follow, in their wire form like the replay.
         take:
-          !ended && running && dequeue
-            ? async () => wireEnvelope(running.plane, await Effect.runPromise(Queue.take(dequeue)))
-            : undefined,
+          !ended && running && dequeue ? () => takeWireEvent(running.plane, dequeue) : undefined,
         seen,
         signal: req.request?.signal,
         eventFilter,
@@ -883,23 +905,14 @@ export function createInteractiveStream<
     return result.principal;
   };
 
-  const cancel: SseProxyHandle['cancel'] = async (runId, { principal } = {}) => {
-    if (principal !== undefined) assertPrincipal(principal, 'cancel');
-    const runs = findLiveRuns(runId, principal?.id).map((live) => live.run);
-    const contextId = findOnPlane(runId, principal?.id)?.contextId;
-    // Started without a stream of this handle (a run without a context has no event yet).
-    if (providedPlane && contextId !== undefined && runs.length === 0) {
-      runs.push(trackRun(providedPlane, { runId, contextId }));
-    }
-    const ended = await Promise.all(runs.map((run) => Effect.runPromise(run.cancel('requested'))));
-    return ended.includes(true);
-  };
-
   const api = {
     protocol: 'sse',
     logger,
     authorize,
-    cancel,
+    cancel: (runId, cancelOptions) =>
+      cancelRunningRuns(network as AgentNetwork, runId, cancelOptions),
+    reply: (to, event, replyOptions) =>
+      replyToRun(network as AgentNetwork, to, event, replyOptions),
     createStream: (async (
       req: ExposeRequest,
       consumer?: (stream: ExposedStream) => Promise<unknown>,
@@ -912,20 +925,17 @@ export function createInteractiveStream<
 }
 
 /**
- * Expose the agent network as a streamable API. Returns an InteractiveProxyHandle that
- * adapters (NextEndpoint, ExpressEndpoint) consume to produce streamed responses.
- *
- * @example
- * const api = network.expose(registerSSEStream({ channel: "client", auth }));
- * export const GET = NextEndpoint.from(api, { requestToContextId, requestToRunId }).handler();
+ * @internal `network.expose(consumer)`, whose requests get a plane each, and with `app`
+ * `app.expose(consumer)`, whose requests share the app's.
  */
 export function expose<TDeps extends DependencyLayerDef<string, unknown, S.Constraint>>(
   network: AgentNetwork<TDeps>,
   consumer: ProxyConsumer<TDeps>,
+  app?: AppHost,
 ): InteractiveProxyHandle {
   if (consumer._tag === 'BuiltinProxyConsumer' && consumer.kind === 'sse') {
     const channels = resolveChannelsForProxyKind(network, 'sse', consumer.options.channel);
-    return createInteractiveStream(network, channels, consumer.options);
+    return createInteractiveStream(network, channels, consumer.options, app);
   }
 
   if (consumer._tag === 'CustomProxyConsumer') {
@@ -935,7 +945,8 @@ export function expose<TDeps extends DependencyLayerDef<string, unknown, S.Const
         network,
         channels,
         options: consumer.options,
-        createInteractiveStream: (opts) => createInteractiveStream(network, channels, opts),
+        plane: app?.plane,
+        createInteractiveStream: (opts) => createInteractiveStream(network, channels, opts, app),
       }),
     );
   }
@@ -943,19 +954,20 @@ export function expose<TDeps extends DependencyLayerDef<string, unknown, S.Const
   throw new Error('expose: unsupported proxy consumer');
 }
 
-/**
- * The `ExposeAuthError` or `ExposeValidationError` that failed a request, also when user code
- * (`onRequest`) let it through.
- */
-function exposeErrorIn(
-  cause: Cause.Cause<unknown>,
-): ExposeAuthError | ExposeValidationError | ExposeRunNotFoundError | undefined {
-  const isExposeError = (
-    e: unknown,
-  ): e is ExposeAuthError | ExposeValidationError | ExposeRunNotFoundError =>
+/** Why a request was refused: errors with an HTTP status, which adapters answer it with. */
+type ExposeError =
+  | ExposeAuthError
+  | ExposeValidationError
+  | ExposeRunNotFoundError
+  | NetworkStoppedError;
+
+/** The `ExposeError` that failed a request, also when user code (`onRequest`) let it through. */
+function exposeErrorIn(cause: Cause.Cause<unknown>): ExposeError | undefined {
+  const isExposeError = (e: unknown): e is ExposeError =>
     e instanceof ExposeAuthError ||
     e instanceof ExposeValidationError ||
-    e instanceof ExposeRunNotFoundError;
+    e instanceof ExposeRunNotFoundError ||
+    e instanceof NetworkStoppedError;
   for (const reason of cause.reasons) {
     const failure = Cause.squash(Cause.fromReasons([reason]));
     if (isExposeError(failure)) return failure;
@@ -987,7 +999,7 @@ export type ExposeValidationErrorBody = {
  * Thrown (by `createStream`) when a request's payload is malformed JSON or does not match the
  * trigger event's schema, or when `emitStartEvent` is given an event its schema rejects or a
  * reserved `m4trix:` name (issue path `name`). Nothing
- * ran: no run, no agent, no trace. `NextEndpoint` and `ExpressEndpoint` answer it with a 400 and
+ * ran: no run, no agent, no trace. `FetchEndpoint` and `ExpressEndpoint` answer it with a 400 and
  * `toJSON()` as the body; custom proxies can do the same.
  */
 export class ExposeValidationError extends Error {
@@ -1013,7 +1025,7 @@ export type ExposeRunNotFoundErrorBody = { readonly error: 'run_not_found' };
 /**
  * Thrown (by `createStream`) for a reconnect (`Last-Event-ID`) whose run or position the request's
  * principal does not have: an unknown or expired run, another principal's run (never told apart,
- * so run ids leak nothing), or an id not made by `sseEventId`. `NextEndpoint` and
+ * so run ids leak nothing), or an id not made by `sseEventId`. `FetchEndpoint` and
  * `ExpressEndpoint` answer it with a 404, which makes `EventSource` stop reconnecting.
  */
 export class ExposeRunNotFoundError extends Error {

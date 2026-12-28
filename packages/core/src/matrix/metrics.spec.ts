@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { Effect, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
-import { AgentFactory } from './agent-factory.js';
+import { Agent } from './agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network/agent-network.js';
 import { AgentNetworkEvent } from './agent-network/agent-network-event.js';
 import type { Envelope } from './agent-network/event-plane.js';
@@ -43,21 +43,20 @@ function metricsNetwork(
   return AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
     const client = createChannel('client').proxy(proxy.sse());
     const steps = createChannel('steps');
-    const agent = worker().logic(logic).produce({});
+    const agent = worker().logic(logic);
     registerAgent(agent).subscribe(mainChannel).publishTo(client).publishTo(steps);
     registerAgent(
-      AgentFactory.run()
+      Agent.of('step-listener')
         .listensTo([step])
         .logic(async () => {
           await new Promise((resolve) => setTimeout(resolve, 5));
-        })
-        .produce({}),
+        }),
     ).subscribe(steps);
     endsOn(answer);
   }, options);
 }
 
-const worker = () => AgentFactory.run().listensTo([start]).emits([step, tick, answer]);
+const worker = () => Agent.of('worker').listensTo([start]).emits([step, tick, answer]);
 
 const byName = <N extends NetworkMetricName>(metrics: NetworkMetric[], name: N) =>
   metrics.filter((m): m is Extract<NetworkMetric, { name: N }> => m.name === name);
@@ -126,7 +125,7 @@ describe('metrics hook (onMetric)', () => {
     expect(invocations.length).toBeGreaterThanOrEqual(2);
     for (const invocation of invocations) {
       expect(invocation).toMatchObject({ kind: 'histogram', unit: 'ms' });
-      expect(invocation.attributes.agentId).toMatch(/^agent-/);
+      expect(['worker', 'step-listener']).toContain(invocation.attributes.agentId);
       expect(['ok', 'cancelled']).toContain(invocation.attributes.status);
     }
 
@@ -160,7 +159,7 @@ describe('metrics hook (onMetric)', () => {
 
     expect(byName(metrics, 'm4trix.agent.invocation.duration_ms')).toEqual([
       expect.objectContaining({
-        attributes: { agentId: expect.stringMatching(/^agent-/), status: 'error' },
+        attributes: { agentId: 'worker', status: 'error' },
       }),
     ]);
     expect(byName(metrics, 'm4trix.run.duration_ms')).toEqual([
@@ -259,7 +258,7 @@ describe('metrics hook (onMetric)', () => {
     expect(metricWarnings).toHaveLength(1);
   });
 
-  test('network.run() planes report too', async () => {
+  test('network.start() planes report too', async () => {
     const metrics: NetworkMetric[] = [];
     const network = metricsNetwork(
       async ({ emit }) => {
@@ -270,7 +269,7 @@ describe('metrics hook (onMetric)', () => {
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           const main = network.getMainChannel();
           if (!main) throw new Error('no main channel');
           yield* plane.publish(main.name, {

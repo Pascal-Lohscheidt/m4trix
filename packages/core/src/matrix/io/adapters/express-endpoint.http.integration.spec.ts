@@ -39,8 +39,7 @@ function echoNetwork() {
             // Long after Node closed the request, whose body has been read.
             await new Promise((resolve) => setTimeout(resolve, 20));
             emit(answer.make({ text: triggerEvent.payload.text }));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(createChannel('client').proxy(proxy.sse()));

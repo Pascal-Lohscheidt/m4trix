@@ -288,12 +288,8 @@ describe('a hook that throws', () => {
 });
 
 test('the functions know the agent and who asks', async () => {
-  const Shop = DependencyLayer.of({ name: 'Shop', config: S.Struct({}) }).define<{
-    greeting: string;
-  }>();
-  const Till = DependencyLayer.of({ name: 'Till', config: S.Struct({}) }).define<{
-    open: boolean;
-  }>();
+  const Shop = DependencyLayer.of({ name: 'Shop' }).define<{ greeting: string }>();
+  const Till = DependencyLayer.of({ name: 'Till' }).define<{ open: boolean }>();
   const till = Tool.of({ name: 'till', description: 'Is it open?' })
     .dependsOn(Till)
     .input(S.Struct({}))
@@ -326,8 +322,8 @@ test('the functions know the agent and who asks', async () => {
     },
   });
   const chat = await open(LoopAgent.network(support), {
-    Shop: Shop.make({ greeting: 'Welcome.', config: {} }),
-    Till: Till.make({ open: true, config: {} }),
+    Shop: Shop.make({ greeting: 'Welcome.' }),
+    Till: Till.make({ open: true }),
   });
   const run = await chat.send(says('Open?'), { principalId: 'ann' });
 

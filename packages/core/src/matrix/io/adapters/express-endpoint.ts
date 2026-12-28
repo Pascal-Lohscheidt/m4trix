@@ -1,5 +1,6 @@
 import type * as Duration from 'effect/Duration';
 import { consoleNetworkLogger, type NetworkLogger, resolveLogger } from '../../logger.js';
+import { NetworkStoppedError } from '../../agent-network/run-errors.js';
 import { ExposeAuthError, ExposeRunNotFoundError, ExposeValidationError } from '../expose.js';
 import type { ExposedAPI } from '../types.js';
 import { CANCELLED_BODY, cancelCapable, cancelRequestedRun } from './cancel-request.js';
@@ -88,13 +89,11 @@ function lastEventIdOf(req: ExpressRequest): string | undefined {
  * `m4trix:run.failed` (kind `stream-error`).
  *
  * @example
- * const api = agentNetwork.expose(registerSSEStream({ channel: 'client', auth }));
- * app.get("/events", ExpressEndpoint.from(api, {
- *   requestToContextId: (req) => req.headers?.['x-correlation-id'] ?? crypto.randomUUID(),
- *   requestToRunId: () => crypto.randomUUID(),
- * }).handler());
- * // A "Stop" button: `DELETE /events?runId=...`.
- * app.delete("/events", ExpressEndpoint.from(api).cancelHandler());
+ * const app = await network.start();
+ * const api = app.expose(registerSSEStream({ channel: 'client', auth, triggerEvents: [Ask] }));
+ * server.post('/chat', ExpressEndpoint.from(api).handler());
+ * // A "Stop" button: `DELETE /chat?runId=...`.
+ * server.delete('/chat', ExpressEndpoint.from(api).cancelHandler());
  */
 export const ExpressEndpoint = {
   from(
@@ -143,7 +142,11 @@ export const ExpressEndpoint = {
     ): void => {
       if (e instanceof ExposeAuthError) {
         res.status(e.status).send(e.message);
-      } else if (e instanceof ExposeValidationError || e instanceof ExposeRunNotFoundError) {
+      } else if (
+        e instanceof ExposeValidationError ||
+        e instanceof ExposeRunNotFoundError ||
+        e instanceof NetworkStoppedError
+      ) {
         sendJson(res, e.status, e.toJSON());
       } else if (next) {
         next(e);

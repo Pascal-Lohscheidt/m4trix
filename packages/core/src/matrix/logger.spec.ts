@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Effect, Schema as S } from 'effect';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
-import { AgentFactory } from './agent-factory.js';
+import { Agent } from './agent.js';
 import {
   AgentNetwork,
   type AgentNetworkSetupOptions,
@@ -59,12 +59,12 @@ function network(
   const { endsOn: when, ...setup } = options;
   return AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
     const client = createChannel('client').proxy(proxy.sse());
-    registerAgent(answerAgent().logic(logic).produce({})).subscribe(mainChannel).publishTo(client);
+    registerAgent(answerAgent().logic(logic)).subscribe(mainChannel).publishTo(client);
     endsOn(answer, when);
   }, setup);
 }
 
-const answerAgent = () => AgentFactory.run().listensTo([start]).emits([answer]);
+const answerAgent = () => Agent.of('answer-agent').listensTo([start]).emits([answer]);
 
 describe('injectable logger', () => {
   const consoleSpies: Array<ReturnType<typeof vi.spyOn>> = [];
@@ -145,7 +145,7 @@ describe('injectable logger', () => {
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const plane = yield* net.run();
+          const { plane } = yield* net.startScoped();
           const main = net.getMainChannel()?.name;
           if (!main) throw new Error('no main channel');
           yield* plane.publish(main, {

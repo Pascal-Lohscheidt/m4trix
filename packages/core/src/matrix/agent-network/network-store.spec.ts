@@ -1,6 +1,6 @@
 import { Effect, Fiber, Queue, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { DependencyLayer } from '../dependency-layer.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
 import type { ExposedStream } from '../io/types.js';
@@ -68,13 +68,13 @@ function post(payload: unknown): Request {
 function echoNetwork(options?: AgentNetworkSetupOptions) {
   return AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
     const client = createChannel('client').proxy(proxy.sse());
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([requestEvent])
       .emits([answerEvent])
       .logic(async ({ triggerEvent, emit }) => {
         emit(answerEvent.make({ text: `echo ${triggerEvent.payload.text}` }));
       })
-      .produce({});
+      .produce();
     registerAgent(agent).subscribe(mainChannel).publishTo(client);
     endsOn(answerEvent);
   }, options);
@@ -82,13 +82,13 @@ function echoNetwork(options?: AgentNetworkSetupOptions) {
 
 describe('network store', () => {
   describe('store option', () => {
-    test('network.run() writes to the store passed at setup', async () => {
+    test('network.start() writes to the store passed at setup', async () => {
       const { store, appended } = recordingStore();
       const network = echoNetwork({ store });
       expect(network.getStore()).toBe(store);
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const client = yield* plane.subscribe(ChannelNameOf(network, 'client'));
         yield* plane.publish(ChannelNameOf(network, 'main'), {
           name: 'request',
@@ -164,7 +164,7 @@ describe('network store', () => {
       const network = AgentNetwork.setup(
         ({ mainChannel, createChannel, registerAgent, endsOn }) => {
           const client = createChannel('client');
-          const agent = AgentFactory.run()
+          const agent = Agent.of('agent')
             .listensTo([requestEvent])
             .emits([answerEvent])
             .logic(async ({ history, emit }) => {
@@ -172,7 +172,7 @@ describe('network store', () => {
               result = { value: await read(history) };
               emit(answerEvent.make({ text: 'done' }));
             })
-            .produce({});
+            .produce();
           registerAgent(agent).subscribe(mainChannel).publishTo(client);
           endsOn(answerEvent);
         },
@@ -181,7 +181,7 @@ describe('network store', () => {
       const meta = options.meta ?? { runId: 'run-1', contextId: 'ctx' };
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           const client = yield* plane.subscribe(ChannelNameOf(network, 'client'));
           yield* plane.publish(ChannelNameOf(network, 'main'), {
             name: 'request',
@@ -200,22 +200,20 @@ describe('network store', () => {
       const network = AgentNetwork.setup(
         ({ mainChannel, createChannel, registerAgent, endsOn }) => {
           const client = createChannel('client');
-          const asker = AgentFactory.run()
+          const asker = Agent.of('asker')
             .listensTo([requestEvent])
             .emits([answerEvent])
             .logic(async ({ history, emit }) => {
               seen.push((await history.run()).map((e) => e.name));
               emit(answerEvent.make({ text: 'a' }));
-            })
-            .produce({});
-          const reader = AgentFactory.run()
+            });
+          const reader = Agent.of('reader')
             .listensTo([answerEvent])
             .emits([doneEvent])
             .logic(async ({ history, emit }) => {
               seen.push((await history.run()).map((e) => e.name));
               emit(doneEvent.make({}));
-            })
-            .produce({});
+            });
           registerAgent(asker).subscribe(mainChannel).publishTo(mainChannel);
           registerAgent(reader).subscribe(mainChannel).publishTo(client);
           endsOn(doneEvent);
@@ -224,7 +222,7 @@ describe('network store', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           const client = yield* plane.subscribe(ChannelNameOf(network, 'client'));
           // An earlier run of the same context is not part of this run's history.
           yield* plane.publish(ChannelNameOf(network, 'client'), {
@@ -319,9 +317,10 @@ describe('network store', () => {
     test('aggregators read history in emitWhen and mapToEmit', async () => {
       const calls: Array<{ hook: string; run: string[] }> = [];
       const network = AgentNetwork.setup(
-        ({ mainChannel, createChannel, registerAggregator, endsOn }) => {
+        ({ mainChannel, createChannel, registerAgent, endsOn }) => {
           const client = createChannel('client');
-          const aggregator = EventAggregator.listensTo([requestEvent])
+          const aggregator = EventAggregator.of('aggregator')
+            .listensTo([requestEvent])
             .emits([answerEvent])
             .emitWhen(async ({ history }) => {
               expectTypeOf(history).toEqualTypeOf<EventHistory>();
@@ -334,14 +333,14 @@ describe('network store', () => {
               calls.push({ hook: 'mapToEmit', run: page.events.map((e) => e.name) });
               emit(answerEvent.make({ text: 'summary' }));
             });
-          registerAggregator(aggregator).subscribe(mainChannel).publishTo(client);
+          registerAgent(aggregator).subscribe(mainChannel).publishTo(client);
           endsOn(answerEvent);
         },
       );
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           const client = yield* plane.subscribe(ChannelNameOf(network, 'client'));
           yield* plane.publish(ChannelNameOf(network, 'main'), {
             name: 'request',
@@ -363,7 +362,7 @@ describe('network store', () => {
 
       const { run, context, anonymousRun } = await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           for (const [runId, name] of [
             ['run-1', 'a'],
             ['run-2', 'b'],
@@ -392,12 +391,12 @@ describe('network store', () => {
 
     test('a standalone agent gets an empty history', async () => {
       let read: { run: readonly StoredEvent[]; context: EventPage } | undefined;
-      const agent = AgentFactory.run()
+      const agent = Agent.of('agent')
         .listensTo([requestEvent])
         .logic(async ({ history }) => {
           read = { run: await history.run(), context: await history.context({ limit: 5 }) };
         })
-        .produce({});
+        .produce();
 
       await agent.invoke({
         triggerEvent: requestEvent.makeBound({ runId: 'r', contextId: 'c' }, { text: 'x' }),
@@ -411,7 +410,7 @@ describe('network store', () => {
       expectTypeOf<EventHistory['context']>().toEqualTypeOf<
         (options?: ReadContextOptions) => Promise<EventPage>
       >();
-      AgentFactory.run()
+      Agent.of('request-listener')
         .listensTo([requestEvent])
         .logic(async (ctx) => {
           expectTypeOf(ctx).not.toHaveProperty('runEvents');
@@ -442,7 +441,7 @@ describe('network store', () => {
       const network = AgentNetwork.setup(
         ({ mainChannel, createChannel, registerAgent, endsOn }) => {
           const client = createChannel('client');
-          const writer = AgentFactory.run()
+          const writer = Agent.of('writer')
             .listensTo([requestEvent])
             .emits([tokenEvent, answerEvent])
             .logic(async ({ emit }) => {
@@ -450,15 +449,14 @@ describe('network store', () => {
               emit(tokenEvent.make({ delta: 'llo' }));
               emit(answerEvent.make({ text: 'hello' }));
             })
-            .produce({});
-          const reader = AgentFactory.run()
+            .produce();
+          const reader = Agent.of('reader')
             .listensTo([answerEvent])
             .emits([doneEvent])
             .logic(async ({ history, emit }) => {
               historyOfReader = (await history.run()).map((e) => e.name);
               emit(doneEvent.make({}));
-            })
-            .produce({});
+            });
           registerAgent(writer).subscribe(mainChannel).publishTo(client).publishTo(mainChannel);
           registerAgent(reader).subscribe(mainChannel).publishTo(client);
           endsOn(doneEvent);
@@ -468,7 +466,7 @@ describe('network store', () => {
 
       const streamed = await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           const client = yield* plane.subscribe(ChannelNameOf(network, 'client'));
           yield* plane.publish(ChannelNameOf(network, 'main'), {
             name: 'request',
@@ -509,7 +507,7 @@ describe('network store', () => {
           emit(tokenEvent.make({ delta: input.text }));
           return { ok: true };
         });
-      const writer = AgentFactory.run()
+      const writer = Agent.of('writer')
         .listensTo([requestEvent])
         .emits([answerEvent])
         .tools(typeOut)
@@ -517,7 +515,7 @@ describe('network store', () => {
           await tools.toTools()[0]?.execute({ text: 'he' });
           emit(answerEvent.make({ text: 'hello' }));
         })
-        .produce({});
+        .produce();
       // The agent's own `emits` do not name the event: only its tool does.
       expect(writer.getTransientEvents()).toEqual(['token']);
 
@@ -532,7 +530,7 @@ describe('network store', () => {
 
       const streamed = await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           const client = yield* plane.subscribe(ChannelNameOf(network, 'client'));
           yield* plane.publish(ChannelNameOf(network, 'main'), {
             name: 'request',
@@ -555,15 +553,16 @@ describe('network store', () => {
     test('an aggregator declares the transient events it emits', async () => {
       const { store, appended } = recordingStore();
       const network = AgentNetwork.setup(
-        ({ mainChannel, createChannel, registerAggregator, endsOn }) => {
+        ({ mainChannel, createChannel, registerAgent, endsOn }) => {
           const client = createChannel('client');
-          const aggregator = EventAggregator.listensTo([requestEvent])
+          const aggregator = EventAggregator.of('aggregator')
+            .listensTo([requestEvent])
             .emits([tokenEvent, answerEvent])
             .mapToEmit(({ emit }) => {
               emit(tokenEvent.make({ delta: 'x' }));
               emit(answerEvent.make({ text: 'x' }));
             });
-          registerAggregator(aggregator).subscribe(mainChannel).publishTo(client);
+          registerAgent(aggregator).subscribe(mainChannel).publishTo(client);
           endsOn(answerEvent);
         },
         { store },
@@ -571,7 +570,7 @@ describe('network store', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           const client = yield* plane.subscribe(ChannelNameOf(network, 'client'));
           yield* plane.publish(ChannelNameOf(network, 'main'), {
             name: 'request',
@@ -617,22 +616,21 @@ describe('network store', () => {
       const network = AgentNetwork.setup(
         ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
           const client = createChannel('client').proxy(proxy.sse());
-          const writer = AgentFactory.run()
+          const writer = Agent.of('writer')
             .listensTo([requestEvent])
             .emits([answerEvent])
             .logic(async ({ triggerEvent, emit }) => {
               delivered.push(triggerEvent.name);
               emit(answerEvent.make({ text: 'a' }));
             })
-            .produce({});
-          const reader = AgentFactory.run()
+            .produce();
+          const reader = Agent.of('reader')
             .listensTo([answerEvent])
             .emits([doneEvent])
             .logic(async ({ triggerEvent, emit }) => {
               delivered.push(triggerEvent.name);
               emit(doneEvent.make({}));
-            })
-            .produce({});
+            });
           registerAgent(writer).subscribe(mainChannel).publishTo(mainChannel).publishTo(client);
           registerAgent(reader).subscribe(mainChannel).publishTo(client);
           endsOn(doneEvent);
@@ -645,7 +643,7 @@ describe('network store', () => {
     function runRequest(network: AgentNetwork) {
       return Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           const client = yield* plane.subscribe(ChannelNameOf(network, 'client'));
           yield* plane.publish(ChannelNameOf(network, 'main'), {
             name: 'request',
@@ -757,7 +755,7 @@ describe('network store', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           // Concurrent publishers into one run, started in order.
           yield* Effect.forEach(
             names,
@@ -772,8 +770,10 @@ describe('network store', () => {
         }).pipe(Effect.scoped),
       );
 
-      expect(committed).toEqual(names);
-      expect((await store.readRun(anonymous('ctx'), 'run-1')).map((e) => e.name)).toEqual(names);
+      // The run was still open when the network stopped: that ended it.
+      const all = [...names, RunLifecycleEvent.cancelled];
+      expect(committed).toEqual(all);
+      expect((await store.readRun(anonymous('ctx'), 'run-1')).map((e) => e.name)).toEqual(all);
     });
 
     test('a slow write in one run does not hold back other runs', async () => {
@@ -793,7 +793,7 @@ describe('network store', () => {
 
       const order = await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           const done: string[] = [];
           const publish = (runId: string) =>
             plane

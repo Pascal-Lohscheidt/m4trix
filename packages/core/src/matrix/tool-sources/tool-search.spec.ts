@@ -212,9 +212,7 @@ describe('call_tool', () => {
   });
 
   test('hands the agent on: layers, principal, events, usage, a span and the call id', async () => {
-    const Db = DependencyLayer.of({ name: 'Db', config: S.Struct({}) }).define<{
-      find: (id: string) => string;
-    }>();
+    const Db = DependencyLayer.of({ name: 'Db' }).define<{ find: (id: string) => string }>();
     const Progress = AgentNetworkEvent.of('progress', S.Struct({ step: S.Number }));
     const Asked = AgentNetworkEvent.of('asked', S.Struct({}));
     const lookUp = Tool.of({ name: 'look_up', description: 'Looks a row up' })

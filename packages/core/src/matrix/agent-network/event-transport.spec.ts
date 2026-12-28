@@ -2,12 +2,8 @@
 import { Cause, Deferred, Effect, Exit, Fiber, Queue, Schema as S, type Scope } from 'effect';
 import { describe, expect, expectTypeOf, it, test, vi } from 'vitest';
 import { runTransportContract } from '../../testing/index.js';
-import { AgentFactory } from '../agent-factory.js';
-import {
-  createInMemoryTransport,
-  type EventTransport,
-  PublishAndAwaitTimeoutError,
-} from '../index.js';
+import { Agent } from '../agent.js';
+import { createInMemoryTransport, type EventTransport, AskTimeoutError } from '../index.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
@@ -16,7 +12,7 @@ import { createEventPlane, type Envelope } from './event-plane.js';
 import { RunLifecycleEvent } from './run-lifecycle.js';
 
 const start = AgentNetworkEvent.of('start', S.Struct({}));
-const ask = AgentNetworkEvent.of('ask', S.Struct({ q: S.String }));
+const question = AgentNetworkEvent.of('ask', S.Struct({ q: S.String }));
 const reply = AgentNetworkEvent.of('reply', S.Struct({ a: S.String }));
 const done = AgentNetworkEvent.of('done', S.Struct({ a: S.String }));
 
@@ -42,32 +38,29 @@ function recordingTransport(inner: EventTransport = createInMemoryTransport()) {
   return { transport, published, subscribed, replies };
 }
 
-/** start -> asker (emitAndAwait ask) -> answerer (reply) -> asker emits done to client. */
+/** start -> asker (asks the question) -> answerer (reply) -> asker emits done to client. */
 function askNetwork(options?: AgentNetworkSetupOptions) {
   return AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
     const work = createChannel('work');
     const client = createChannel('client').proxy(proxy.sse());
     registerAgent(
-      AgentFactory.run()
+      Agent.of('start-listener')
         .listensTo([start])
-        .emits([ask, done])
-        .logic(async ({ emitAndAwait, emit }) => {
-          const answer = await emitAndAwait(ask.make({ q: 'why' }), (e) => e.name === 'reply');
-          emit(done.make({ a: (answer.payload as { a: string }).a }));
-        })
-        .produce({}),
+        .emits([question, done])
+        .logic(async ({ ask, emit }) => {
+          emit(done.make(await ask(question.make({ q: 'why' }), reply)));
+        }),
     )
       .subscribe(mainChannel)
       .publishTo(work)
       .publishTo(client);
     registerAgent(
-      AgentFactory.run()
-        .listensTo([ask])
+      Agent.of('ask-listener')
+        .listensTo([question])
         .emits([reply], { reply: true })
         .logic(async ({ emit }) => {
           emit(reply.make({ a: 'because' }));
-        })
-        .produce({}),
+        }),
     )
       .subscribe(work)
       .publishTo(work);
@@ -117,7 +110,7 @@ describe('EventTransport', () => {
   });
 
   describe('the event plane works through its transport', () => {
-    test('network.run() publishes, subscribes and awaits replies through the setup transport', async () => {
+    test('network.start() publishes, subscribes and awaits replies through the setup transport', async () => {
       const recorded = recordingTransport();
       const network = askNetwork({ transport: recorded.transport });
       expect(network.getTransport()).toBe(recorded.transport);
@@ -125,7 +118,7 @@ describe('EventTransport', () => {
       const names = await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
-            const plane = yield* network.run();
+            const { plane } = yield* network.startScoped();
             const client = yield* plane.subscribe(ChannelName('client'));
             yield* plane.publish(ChannelName('main'), startEnvelope('run-1'));
             return yield* takeUntilRunEnd(client);
@@ -252,14 +245,13 @@ describe('EventTransport', () => {
       const network = AgentNetwork.setup(
         ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
           registerAgent(
-            AgentFactory.run()
+            Agent.of('start-listener')
               .listensTo([start])
               .emits([reply, done])
               .logic(async ({ emit }) => {
                 emit(reply.make({ a: 'lost' }));
                 emit(done.make({ a: 'kept' }));
-              })
-              .produce({}),
+              }),
           )
             .subscribe(mainChannel)
             .publishTo(createChannel('client').proxy(proxy.sse()));
@@ -286,7 +278,7 @@ describe('EventTransport', () => {
     });
   });
 
-  describe('PublishAndAwaitTimeoutError', () => {
+  describe('AskTimeoutError', () => {
     test('is exported and is what a timed-out publishAndAwait fails with', async () => {
       const network = askNetwork({ logger: { warn: () => {} } });
       const error = await Effect.runPromise(
@@ -307,9 +299,9 @@ describe('EventTransport', () => {
         ),
       );
 
-      expect(error).toBeInstanceOf(PublishAndAwaitTimeoutError);
-      expect(error._tag).toBe('PublishAndAwaitTimeoutError');
-      expect((error as PublishAndAwaitTimeoutError).timeout).toBe('10 millis');
+      expect(error).toBeInstanceOf(AskTimeoutError);
+      expect(error._tag).toBe('AskTimeoutError');
+      expect((error as AskTimeoutError).timeout).toBe('10 millis');
     });
   });
 
@@ -333,8 +325,6 @@ describe('EventTransport', () => {
     expectTypeOf<AgentNetworkSetupOptions['transport']>().toEqualTypeOf<
       EventTransport | undefined
     >();
-    expectTypeOf<
-      PublishAndAwaitTimeoutError['_tag']
-    >().toEqualTypeOf<'PublishAndAwaitTimeoutError'>();
+    expectTypeOf<AskTimeoutError['_tag']>().toEqualTypeOf<'AskTimeoutError'>();
   });
 });

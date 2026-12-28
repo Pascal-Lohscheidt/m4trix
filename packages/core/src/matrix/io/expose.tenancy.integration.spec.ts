@@ -1,10 +1,11 @@
 import { Effect, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
-import type { Envelope } from '../agent-network/event-plane.js';
+import type { Envelope, EventPlane } from '../agent-network/event-plane.js';
 import { RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
+import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { ChannelName } from '../identifiers/channel-name.js';
@@ -52,7 +53,7 @@ function historyNetwork(options: AgentNetworkSetupOptions = {}) {
   const network = AgentNetwork.setup(
     ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
       const client = createChannel('client').proxy(proxy.sse());
-      const agent = AgentFactory.run()
+      const agent = Agent.of('agent')
         .listensTo([messageEvent])
         .emits([replyEvent])
         .logic(async ({ history, principal, emit }) => {
@@ -61,8 +62,7 @@ function historyNetwork(options: AgentNetworkSetupOptions = {}) {
             .filter(messageEvent.is)
             .map((e) => e.payload.text);
           emit(replyEvent.make({ seen, principalId: principal?.id ?? null }));
-        })
-        .produce({});
+        });
       registerAgent(agent).subscribe(mainChannel).publishTo(client);
       endsOn(replyEvent);
     },
@@ -178,7 +178,7 @@ describe('expose tenancy', () => {
       const network = AgentNetwork.setup(
         ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
           const client = createChannel('client').proxy(proxy.sse());
-          const agent = AgentFactory.run()
+          const agent = Agent.of('agent')
             .listensTo([messageEvent])
             .emits([replyEvent])
             .tools(whoami)
@@ -186,8 +186,7 @@ describe('expose tenancy', () => {
               const [tool] = tools.toTools();
               const id = (await tool?.execute({})) as string;
               emit(replyEvent.make({ seen: [], principalId: id }));
-            })
-            .produce({});
+            });
           registerAgent(agent).subscribe(mainChannel).publishTo(client);
           endsOn(replyEvent);
         },
@@ -215,7 +214,7 @@ describe('expose tenancy', () => {
             emitStartEvent({
               runId: 'run-1',
               contextId: 'ctx',
-              event: messageEvent.make(payload),
+              event: messageEvent.fromJson(payload),
             });
           },
         }),
@@ -251,17 +250,19 @@ describe('expose tenancy', () => {
     function withSharedPlane<T>(
       network: AgentNetwork,
       body: (ctx: {
-        plane: import('../agent-network/event-plane.js').EventPlane;
-        api: ReturnType<AgentNetwork['expose']>;
+        app: RunningNetwork;
+        plane: EventPlane;
+        api: ReturnType<RunningNetwork['expose']>;
       }) => Promise<T>,
     ): Promise<T> {
       return Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
-          const api = network.expose(
-            registerSSEStream({ plane, triggerEvents: [messageEvent], auth: headerAuth }),
+          const app = yield* network.startScoped();
+          const { plane } = app;
+          const api = app.expose(
+            registerSSEStream({ triggerEvents: [messageEvent], auth: headerAuth }),
           );
-          return yield* Effect.promise(() => body({ plane, api }));
+          return yield* Effect.promise(() => body({ app, plane, api }));
         }).pipe(Effect.scoped),
       );
     }
@@ -360,7 +361,7 @@ describe('expose tenancy', () => {
     test("a request reusing another principal's runId is forbidden", async () => {
       const { network } = historyNetwork();
 
-      const error = await withSharedPlane(network, async ({ plane }) => {
+      const error = await withSharedPlane(network, async ({ app, plane }) => {
         await Effect.runPromise(
           plane.publish(ChannelName('main'), {
             name: 'message',
@@ -368,16 +369,15 @@ describe('expose tenancy', () => {
             payload: { text: 'from alice' },
           }),
         );
-        const api = network.expose(
+        const api = app.expose(
           registerSSEStream({
-            plane,
             triggerEvents: [messageEvent],
             auth: headerAuth,
             onRequest: ({ emitStartEvent, payload, req }) =>
               emitStartEvent({
                 runId: req.runId ?? 'x',
                 contextId: 'ctx',
-                event: messageEvent.make(payload),
+                event: messageEvent.fromJson(payload),
               }),
           }),
         );
@@ -398,8 +398,9 @@ describe('expose tenancy', () => {
 
       const received = await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* passive.run();
-          const api = passive.expose(registerSSEStream({ plane, auth: headerAuth }));
+          const app = yield* passive.startScoped();
+          const { plane } = app;
+          const api = app.expose(registerSSEStream({ auth: headerAuth }));
           const abort = new AbortController();
           const seen: Envelope[] = [];
           const reading = api.createStream(
@@ -449,7 +450,7 @@ describe('expose tenancy', () => {
     expectTypeOf<PublishInboundOptions['principal']>().toEqualTypeOf<Principal | undefined>();
     // Proxy meta cannot carry a principal: it is passed explicitly.
     expectTypeOf<NonNullable<PublishInboundOptions['meta']>>().not.toHaveProperty('principalId');
-    AgentFactory.run()
+    Agent.of('message-listener')
       .listensTo([messageEvent])
       .logic(async (ctx) => {
         expectTypeOf(ctx.principal).toEqualTypeOf<Principal | undefined>();

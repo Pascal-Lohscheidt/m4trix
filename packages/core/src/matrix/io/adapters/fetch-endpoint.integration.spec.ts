@@ -1,10 +1,10 @@
 import { Effect, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';
-import { AgentFactory } from '../../agent-factory.js';
+import { Agent } from '../../agent.js';
 import { AgentNetwork } from '../../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../../agent-network/agent-network-event.js';
 import { registerSSEStream } from '../proxy-consumer.js';
-import { NextEndpoint, type NextEndpointOptions } from './next-endpoint.js';
+import { FetchEndpoint, type FetchEndpointOptions } from './fetch-endpoint.js';
 
 /** Consume a ReadableStream<Uint8Array> collecting at most `maxEvents` SSE data payloads */
 async function readSSEEvents(
@@ -45,7 +45,7 @@ function setupEchoNetwork() {
     const main = mainChannel;
     const client = createChannel('client').proxy(proxy.sse());
     registerAgent(
-      AgentFactory.run()
+      Agent.of('request-listener')
         .listensTo([requestEvent])
         .emits([responseEvent])
         .logic(async ({ triggerEvent, emit }) => {
@@ -54,8 +54,7 @@ function setupEchoNetwork() {
             name: 'echo-response',
             payload: { reply: `Echo: ${msg}` },
           });
-        })
-        .produce({}),
+        }),
     )
       .subscribe(main)
       .publishTo(client);
@@ -80,13 +79,12 @@ function idEchoNetwork() {
     ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
       const client = createChannel('client').proxy(proxy.sse());
       registerAgent(
-        AgentFactory.run()
+        Agent.of('request-listener')
           .listensTo([requestEvent])
           .emits([responseEvent])
           .logic(async ({ triggerEvent, emit }) => {
             emit(responseEvent.make({ ...triggerEvent.meta }));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(client);
@@ -96,11 +94,11 @@ function idEchoNetwork() {
   return { network, requestEvent };
 }
 
-describe('NextEndpoint integration', () => {
+describe('FetchEndpoint integration', () => {
   test('without options each request gets fresh run and context ids', async () => {
     const { network, requestEvent } = idEchoNetwork();
     const api = network.expose(registerSSEStream({ triggerEvents: [requestEvent] }));
-    const handler = NextEndpoint.from(api).handler();
+    const handler = FetchEndpoint.from(api).handler();
     const post = (): Request =>
       new Request('http://test/api', {
         method: 'POST',
@@ -122,19 +120,18 @@ describe('NextEndpoint integration', () => {
     expect(first?.payload.contextId).toMatch(/^[\w-]{36}$/);
     expect(second?.payload.runId).not.toBe(first?.payload.runId);
     expect(second?.payload.contextId).not.toBe(first?.payload.contextId);
-    expectTypeOf(NextEndpoint.from).parameter(1).toEqualTypeOf<NextEndpointOptions | undefined>();
+    expectTypeOf(FetchEndpoint.from).parameter(1).toEqualTypeOf<FetchEndpointOptions | undefined>();
   });
 
   test('POST handler streams SSE response with correct headers', async () => {
     const { network, requestEvent } = setupEchoNetwork();
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const app = yield* network.startScoped();
       yield* Effect.sleep('10 millis');
 
-      const api = network.expose(
+      const api = app.expose(
         registerSSEStream({
-          plane,
           channel: 'client',
           triggerEvents: [requestEvent],
           onRequest: ({ emitStartEvent, req, payload }) =>
@@ -146,7 +143,7 @@ describe('NextEndpoint integration', () => {
         }),
       );
 
-      const handler = NextEndpoint.from(api, defaultIdOptions).handler();
+      const handler = FetchEndpoint.from(api, defaultIdOptions).handler();
       const request = new Request('http://test/api', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -177,12 +174,11 @@ describe('NextEndpoint integration', () => {
     const { network, requestEvent } = setupEchoNetwork();
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const app = yield* network.startScoped();
       yield* Effect.sleep('10 millis');
 
-      const api = network.expose(
+      const api = app.expose(
         registerSSEStream({
-          plane,
           channel: 'client',
           triggerEvents: [requestEvent],
           onRequest: ({ emitStartEvent, req }) => {
@@ -199,7 +195,7 @@ describe('NextEndpoint integration', () => {
         }),
       );
 
-      const handler = NextEndpoint.from(api, defaultIdOptions).handler();
+      const handler = FetchEndpoint.from(api, defaultIdOptions).handler();
       const request = new Request('http://test/api?message=from-get', {
         method: 'GET',
       });
@@ -232,7 +228,7 @@ describe('NextEndpoint integration', () => {
       }),
     );
 
-    const handler = NextEndpoint.from(api, defaultIdOptions).handler();
+    const handler = FetchEndpoint.from(api, defaultIdOptions).handler();
     const request = new Request('http://test/api', { method: 'POST' });
     const response = await handler(request);
 
@@ -253,7 +249,7 @@ describe('NextEndpoint integration', () => {
       }),
     );
 
-    const handler = NextEndpoint.from(api, defaultIdOptions).handler();
+    const handler = FetchEndpoint.from(api, defaultIdOptions).handler();
     const request = new Request('http://test/api', { method: 'POST' });
     const response = await handler(request);
 
@@ -266,12 +262,11 @@ describe('NextEndpoint integration', () => {
     const { network, requestEvent } = setupEchoNetwork();
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const app = yield* network.startScoped();
       yield* Effect.sleep('10 millis');
 
-      const api = network.expose(
+      const api = app.expose(
         registerSSEStream({
-          plane,
           channel: 'client',
           triggerEvents: [requestEvent],
           onRequest: ({ emitStartEvent, req, payload }) =>
@@ -283,7 +278,7 @@ describe('NextEndpoint integration', () => {
         }),
       );
 
-      const handler = NextEndpoint.from(api, defaultIdOptions).handler();
+      const handler = FetchEndpoint.from(api, defaultIdOptions).handler();
       const request = new Request('http://test/api', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -306,7 +301,7 @@ describe('NextEndpoint integration', () => {
     });
   });
 
-  test('onRequest payload mapping flows through NextEndpoint', async () => {
+  test('onRequest payload mapping flows through FetchEndpoint', async () => {
     const requestEvent = AgentNetworkEvent.of('task', S.Struct({ task: S.String }));
     const resultEvent = AgentNetworkEvent.of('task-done', S.Struct({ result: S.String }));
 
@@ -314,7 +309,7 @@ describe('NextEndpoint integration', () => {
       const main = mainChannel;
       const client = createChannel('client').proxy(proxy.sse());
       registerAgent(
-        AgentFactory.run()
+        Agent.of('request-listener')
           .listensTo([requestEvent])
           .emits([resultEvent])
           .logic(async ({ triggerEvent, emit }) => {
@@ -323,20 +318,18 @@ describe('NextEndpoint integration', () => {
               name: 'task-done',
               payload: { result: `Done: ${task}` },
             });
-          })
-          .produce({}),
+          }),
       )
         .subscribe(main)
         .publishTo(client);
     });
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const app = yield* network.startScoped();
       yield* Effect.sleep('10 millis');
 
-      const api = network.expose(
+      const api = app.expose(
         registerSSEStream({
-          plane,
           channel: 'client',
           triggerEvents: [requestEvent],
           onRequest: ({ emitStartEvent, req, payload }) => {
@@ -350,7 +343,7 @@ describe('NextEndpoint integration', () => {
         }),
       );
 
-      const handler = NextEndpoint.from(api, defaultIdOptions).handler();
+      const handler = FetchEndpoint.from(api, defaultIdOptions).handler();
       const request = new Request('http://test/api', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -384,7 +377,7 @@ describe('NextEndpoint integration', () => {
       const main = mainChannel;
       const client = createChannel('client').proxy(proxy.sse());
       registerAgent(
-        AgentFactory.run()
+        Agent.of('request-listener')
           .listensTo([requestEvent])
           .emits([responseEvent])
           .logic(async ({ triggerEvent, emit }) => {
@@ -397,20 +390,18 @@ describe('NextEndpoint integration', () => {
                 },
               },
             });
-          })
-          .produce({}),
+          }),
       )
         .subscribe(main)
         .publishTo(client);
     });
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const app = yield* network.startScoped();
       yield* Effect.sleep('10 millis');
 
-      const api = network.expose(
+      const api = app.expose(
         registerSSEStream({
-          plane,
           channel: 'client',
           onRequest: ({ emitStartEvent, req, payload }) =>
             emitStartEvent({
@@ -421,7 +412,7 @@ describe('NextEndpoint integration', () => {
         }),
       );
 
-      const handler = NextEndpoint.from(api, {
+      const handler = FetchEndpoint.from(api, {
         requestToContextId: (r) => r.headers.get('x-correlation-id') ?? 'fallback-context',
         requestToRunId: () => 'custom-run-id',
       }).handler();
@@ -455,7 +446,7 @@ describe('NextEndpoint integration', () => {
   });
 
   test('throws for unsupported protocol', () => {
-    expect(() => NextEndpoint.from({ protocol: 'ws' } as never, defaultIdOptions)).toThrow(
+    expect(() => FetchEndpoint.from({ protocol: 'ws' } as never, defaultIdOptions)).toThrow(
       'unsupported protocol',
     );
   });

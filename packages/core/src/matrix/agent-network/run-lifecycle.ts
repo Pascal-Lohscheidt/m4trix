@@ -52,10 +52,10 @@ export class ReservedEventNameError extends Error {
 
 /* ─── Safety Net Defaults ─── */
 
-/** Default `idleTimeout` of an exposed run: fail it after 60 seconds without events. */
+/** Default `idleTimeout` of a run: fail it after 60 seconds without events. */
 export const DEFAULT_RUN_IDLE_TIMEOUT = '60 seconds';
 
-/** Default `maxDuration` of an exposed run: fail it after 10 minutes. */
+/** Default `maxDuration` of a run: fail it after 10 minutes. */
 export const DEFAULT_RUN_MAX_DURATION = '10 minutes';
 
 /**
@@ -77,8 +77,8 @@ export const DEFAULT_RUN_MAX_EVENTS = 1_000;
 
 /**
  * Per-run limits. Exceeding one fails the run with `m4trix:run.failed` (kind `limit-exceeded`).
- * `Infinity` disables a limit. Set them at network setup, override them per plane
- * (`network.run()`) or per exposed run (`registerSSEStream`).
+ * `Infinity` disables a limit. Set them at network setup, override them for a started app
+ * (`network.start()`), for one run (`app.start()`) or per exposed run (`registerSSEStream`).
  */
 export type RunLimitOptions = {
   /**
@@ -233,11 +233,12 @@ export type RunFailedPayload = {
 
 export type RunCancelledPayload = {
   /**
-   * `client-abort`: the request signal aborted. `stream-closed`: the consumer stopped reading.
-   * `requested`: someone asked to stop the run (the exposed handle's `cancel()`, an adapter's
-   * `cancelHandler()`).
+   * `client-abort`: the request's signal aborted, or the one passed to `app.start`.
+   * `stream-closed`: the consumer stopped reading. `requested`: someone asked to stop the run
+   * (`app.cancel()`, the exposed handle's `cancel()`, an adapter's `cancelHandler()`).
+   * `shutdown`: the app was stopped (`app.stop()`) while the run was going on.
    */
-  reason: 'client-abort' | 'stream-closed' | 'requested';
+  reason: 'client-abort' | 'stream-closed' | 'requested' | 'shutdown';
 } & RunEndUsage;
 
 export type AgentErrorPayload = {

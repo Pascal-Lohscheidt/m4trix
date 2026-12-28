@@ -57,7 +57,7 @@ describe('chat events', () => {
     const step = AssistantStep.make({ messageId: 'm1', message });
     const stored = JSON.parse(JSON.stringify(step.payload));
 
-    expect(AssistantStep.make(stored).payload).toEqual({ messageId: 'm1', message });
+    expect(AssistantStep.fromJson(stored).payload).toEqual({ messageId: 'm1', message });
     expectTypeOf(step.payload.message).toExtend<ModelAssistantMessage>();
     expectTypeOf<ModelAssistantMessage>().toExtend<(typeof step)['payload']['message']>();
   });
@@ -68,6 +68,7 @@ describe('chat events', () => {
     expect(UserMessage.make({ text: 'What is this?', files: [file] }).payload.files).toEqual([
       file,
     ]);
-    expect(() => UserMessage.make({ files: [file] })).toThrow();
+    // @ts-expect-error a user says something, with or without files
+    expect(() => UserMessage.make({ files: [file] })).toThrow('- text: ');
   });
 });

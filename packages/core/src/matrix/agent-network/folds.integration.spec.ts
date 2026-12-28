@@ -1,6 +1,6 @@
 import { Effect, Queue, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { ContextFold } from '../context/context-fold.js';
 import type { FoldCacheOptions } from '../context/fold-cache.js';
 import { isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
@@ -10,6 +10,7 @@ import { ChannelName } from '../identifiers/channel-name.js';
 import type { NetworkMetric } from '../metrics.js';
 import { AgentNetwork, type AgentNetworkSetupOptions, type AnyAgent } from './agent-network.js';
 import { AgentNetworkEvent, type EventMeta } from './agent-network-event.js';
+import type { ConfiguredChannel } from './channel.js';
 import { EventAggregator } from './event-aggregator.js';
 import { type EventPlane, inspectEventPlane } from './event-plane.js';
 import { AgentAbortedError } from './run-lifecycle.js';
@@ -63,7 +64,7 @@ const chatNetwork = (
   const Conversation = makeConversation(options.applied ?? []);
   return AgentNetwork.setup(
     ({ mainChannel, registerAgent, endsOn }) => {
-      const model = AgentFactory.run()
+      const model = Agent.of('model')
         .listensTo([UserPrompt])
         .emits([Reply])
         .folds([Conversation])
@@ -72,7 +73,7 @@ const chatNetwork = (
           options.reads?.push(lines);
           emit(Reply.make({ text: `re ${triggerEvent.payload.text}` }));
         })
-        .produce({});
+        .produce();
       registerAgent(model).subscribe(mainChannel).publishTo(mainChannel);
       endsOn(Reply);
     },
@@ -90,7 +91,7 @@ describe('folds in a network', () => {
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         yield* prompt(plane, 'a', meta('run-1'));
         yield* prompt(plane, 'b', meta('run-2'));
         yield* prompt(plane, 'c', meta('run-3'));
@@ -116,17 +117,17 @@ describe('folds in a network', () => {
     const reads: Lines[] = [];
     // Three agents read on every prompt, each twice at once; nothing ends the runs, so no read
     // is cut short.
-    const reader = () =>
-      AgentFactory.run()
+    const reader = (n: number) =>
+      Agent.of(`reader-${n}`)
         .listensTo([UserPrompt])
         .folds([Conversation])
         .logic(async ({ folds }) => {
           reads.push(...(await Promise.all([folds.conversation(), folds.conversation()])));
         })
-        .produce({});
+        .produce();
     const network = AgentNetwork.setup(
       ({ mainChannel, registerAgent }) => {
-        for (let i = 0; i < 3; i++) registerAgent(reader()).subscribe(mainChannel);
+        for (let i = 0; i < 3; i++) registerAgent(reader(i)).subscribe(mainChannel);
       },
       { logger: quietLogger() },
     );
@@ -143,7 +144,7 @@ describe('folds in a network', () => {
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         yield* publish(plane, 'a', 'run-1');
         yield* readsReach(6);
         yield* publish(plane, 'b', 'run-2');
@@ -164,7 +165,7 @@ describe('folds in a network', () => {
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         yield* prompt(plane, 'secret', meta('run-1'));
         yield* Effect.promise(async () =>
           network.getStore().deleteContext?.({ namespace: 'anonymous', contextId: 'ctx-1' }),
@@ -183,12 +184,12 @@ describe('folds in a network', () => {
     const ReplyReady = AgentNetworkEvent.of('reply-ready', S.Struct({}));
     const network = AgentNetwork.setup(
       ({ mainChannel, registerAgent, endsOn }) => {
-        const model = AgentFactory.run()
+        const model = Agent.of('model')
           .listensTo([UserPrompt])
           .emits([Reply])
           .logic(async ({ emit }) => emit(Reply.make({ text: 'one' })))
-          .produce({});
-        const counter = AgentFactory.run()
+          .produce();
+        const counter = Agent.of('counter')
           .listensTo([Reply])
           .emits([ReplyReady])
           .folds([Replies, Conversation])
@@ -196,8 +197,7 @@ describe('folds in a network', () => {
             counts.push(await folds.replies());
             await folds.conversation();
             emit(ReplyReady.make({}));
-          })
-          .produce({});
+          });
         registerAgent(model).subscribe(mainChannel).publishTo(mainChannel);
         registerAgent(counter).subscribe(mainChannel).publishTo(mainChannel);
         endsOn(ReplyReady);
@@ -207,7 +207,7 @@ describe('folds in a network', () => {
 
     const stats = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         yield* prompt(plane, 'a', meta('run-1'));
         yield* prompt(plane, 'b', meta('run-2'));
         return inspectEventPlane(plane);
@@ -224,18 +224,18 @@ describe('folds in a network', () => {
     const Conversation = makeConversation(applied);
     const sizes: number[] = [];
     const network = AgentNetwork.setup(
-      ({ mainChannel, registerAgent, registerAggregator, endsOn }) => {
+      ({ mainChannel, registerAgent, endsOn }) => {
         registerAgent(
-          AgentFactory.run()
+          Agent.of('user-prompt-listener')
             .listensTo([UserPrompt])
             .emits([CompactionRequested])
-            .logic(async ({ emit }) => emit(CompactionRequested.make({})))
-            .produce({}),
+            .logic(async ({ emit }) => emit(CompactionRequested.make({}))),
         )
           .subscribe(mainChannel)
           .publishTo(mainChannel);
-        registerAggregator(
-          EventAggregator.listensTo([CompactionRequested])
+        registerAgent(
+          EventAggregator.of('aggregator')
+            .listensTo([CompactionRequested])
             .emits([Reply])
             .folds([Conversation])
             .emitWhen(async ({ folds }) => (await folds.conversation()).length > 0)
@@ -253,7 +253,7 @@ describe('folds in a network', () => {
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         yield* prompt(plane, 'a', meta('run-1'));
         yield* prompt(plane, 'b', meta('run-2'));
       }).pipe(Effect.scoped),
@@ -284,7 +284,7 @@ describe('folds in a network', () => {
       );
       const foldStates = await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* prompt(plane, 'a', meta('run-1'));
           yield* prompt(plane, 'b', meta('run-2'));
           return inspectEventPlane(plane).foldStates;
@@ -307,7 +307,7 @@ describe('folds in a network', () => {
         .on(UserPrompt, (lines, { payload }) => [...lines, `> ${payload.text}`])
         .on(Reply, (lines, { payload }) => [...lines, `< ${payload.text}`]);
       const reads: { model: Lines[]; auditor: Lines[] } = { model: [], auditor: [] };
-      const model = AgentFactory.run()
+      const model = Agent.of('model')
         .listensTo([UserPrompt])
         .emits([Reply])
         .folds([Transcript])
@@ -315,8 +315,8 @@ describe('folds in a network', () => {
           reads.model.push(await folds.conversation());
           emit(Reply.make({ text: `re ${triggerEvent.payload.text}` }));
         })
-        .produce({});
-      const auditor = AgentFactory.run()
+        .produce();
+      const auditor = Agent.of('auditor')
         .listensTo([Reply])
         .emits([Audited])
         .folds([AuditLog])
@@ -324,7 +324,7 @@ describe('folds in a network', () => {
           reads.auditor.push(await folds.conversation());
           emit(Audited.make({}));
         })
-        .produce({});
+        .produce();
 
       const { starts, foldStates } = await runModelThenAuditor(model, auditor);
 
@@ -346,15 +346,18 @@ describe('folds in a network', () => {
         ContextFold.of('conversation', { state: S.Array(S.String) })
           .initial(() => [])
           .on(UserPrompt, (lines, { payload }) => [...lines, `${prefix}${payload.text}`]);
-      const agent = (fold: ReturnType<typeof compactable>) =>
-        AgentFactory.run()
+      const agent = (name: string, fold: ReturnType<typeof compactable>) =>
+        Agent.of(name)
           .listensTo([UserPrompt])
           .folds([fold])
           .logic(async () => {})
-          .produce({});
+          .produce();
 
       await expect(
-        runModelThenAuditor(agent(compactable('user: ')), agent(compactable('> '))),
+        runModelThenAuditor(
+          agent('model', compactable('user: ')),
+          agent('auditor', compactable('> ')),
+        ),
       ).rejects.toMatchObject({
         _tag: 'NetworkWiringError',
         errors: [{ code: 'fold-checkpoint-shared' }],
@@ -365,7 +368,7 @@ describe('folds in a network', () => {
       const applied: string[] = [];
       const Conversation = makeConversation(applied);
       const reads: Lines[] = [];
-      const model = AgentFactory.run()
+      const model = Agent.of('model')
         .listensTo([UserPrompt])
         .emits([Reply])
         .folds([Conversation])
@@ -373,8 +376,8 @@ describe('folds in a network', () => {
           reads.push(await folds.conversation());
           emit(Reply.make({ text: `re ${triggerEvent.payload.text}` }));
         })
-        .produce({});
-      const auditor = AgentFactory.run()
+        .produce();
+      const auditor = Agent.of('auditor')
         .listensTo([Reply])
         .emits([Audited])
         .folds([Conversation])
@@ -382,7 +385,7 @@ describe('folds in a network', () => {
           reads.push(await folds.conversation());
           emit(Audited.make({}));
         })
-        .produce({});
+        .produce();
 
       const { starts, foldStates } = await runModelThenAuditor(model, auditor);
 
@@ -409,7 +412,7 @@ describe('folds in a network', () => {
       });
       const reads: unknown[] = [];
       const views: unknown[] = [];
-      const model = AgentFactory.run()
+      const model = Agent.of('model')
         .listensTo([UserPrompt])
         .emits([Reply])
         .folds([Conversation])
@@ -417,8 +420,8 @@ describe('folds in a network', () => {
           reads.push(await folds.conversation());
           emit(Reply.make({ text: `re ${triggerEvent.payload.text}` }));
         })
-        .produce({});
-      const auditor = AgentFactory.run()
+        .produce();
+      const auditor = Agent.of('auditor')
         .listensTo([Reply])
         .emits([Audited])
         .folds([Conversation])
@@ -430,7 +433,7 @@ describe('folds in a network', () => {
           views.push(chat.state);
           emit(Audited.make({}));
         })
-        .produce({});
+        .produce();
 
       const { starts, foldStates } = await runModelThenAuditor(model, auditor);
 
@@ -494,7 +497,7 @@ describe('folds in a network', () => {
       const seen: Lines[] = [];
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent, endsOn }) => {
-          const model = AgentFactory.run()
+          const model = Agent.of('model')
             .listensTo([UserPrompt])
             .emits([Step, Done])
             .folds([Steps])
@@ -506,7 +509,7 @@ describe('folds in a network', () => {
               seen.push(await folds.steps());
               emit(Done.make({}));
             })
-            .produce({});
+            .produce();
           registerAgent(model).subscribe(mainChannel).publishTo(mainChannel);
           endsOn(Done);
         },
@@ -515,7 +518,7 @@ describe('folds in a network', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* prompt(plane, 'go', meta('run-1'));
         }).pipe(Effect.scoped),
       );
@@ -530,7 +533,7 @@ describe('folds in a network', () => {
       const counts: number[] = [];
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent, endsOn }) => {
-          const model = AgentFactory.run()
+          const model = Agent.of('model')
             .listensTo([UserPrompt])
             .emits([Step, Done])
             .folds([StepCount])
@@ -541,7 +544,7 @@ describe('folds in a network', () => {
               counts.push(await folds.stepCount());
               emit(Done.make({}));
             })
-            .produce({});
+            .produce();
           registerAgent(model).subscribe(mainChannel).publishTo(mainChannel);
           endsOn(Done);
         },
@@ -550,7 +553,7 @@ describe('folds in a network', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* prompt(plane, 'go', meta('run-1'));
         }).pipe(Effect.scoped),
       );
@@ -561,9 +564,10 @@ describe('folds in a network', () => {
     test("an aggregator's mapToEmit reads its own emits too", async () => {
       const counts: number[] = [];
       const network = AgentNetwork.setup(
-        ({ mainChannel, registerAggregator, endsOn }) => {
-          registerAggregator(
-            EventAggregator.listensTo([UserPrompt])
+        ({ mainChannel, registerAgent, endsOn }) => {
+          registerAgent(
+            EventAggregator.of('aggregator')
+              .listensTo([UserPrompt])
               .emits([Step, Done])
               .folds([StepCount])
               .mapToEmit(async ({ folds, emit }) => {
@@ -581,7 +585,7 @@ describe('folds in a network', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* prompt(plane, 'go', meta('run-1'));
         }).pipe(Effect.scoped),
       );
@@ -589,32 +593,27 @@ describe('folds in a network', () => {
       expect(counts).toEqual([1]);
     });
 
-    test('a read during emitAndAwait includes the request, and the reply arrives', async () => {
+    test('a read during ask includes the request, and the reply arrives', async () => {
       const counts: number[] = [];
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent, endsOn }) => {
-          const asker = AgentFactory.run()
+          const asker = Agent.of('asker')
             .listensTo([UserPrompt])
             .emits([Ask, Done])
             .folds([StepCount])
-            .logic(async ({ folds, emit, emitAndAwait }) => {
-              const [, count] = await Promise.all([
-                emitAndAwait(Ask.make({}), Answer.is),
-                folds.stepCount(),
-              ]);
+            .logic(async ({ folds, emit, ask }) => {
+              const [, count] = await Promise.all([ask(Ask.make({}), Answer), folds.stepCount()]);
               counts.push(count);
               emit(Done.make({}));
-            })
-            .produce({});
-          const answerer = AgentFactory.run()
+            });
+          const answerer = Agent.of('answerer')
             .listensTo([Ask])
             .emits([Answer], { reply: true })
             .folds([StepCount])
             .logic(async ({ folds, emit }) => {
               counts.push(await folds.stepCount());
               emit(Answer.make({}));
-            })
-            .produce({});
+            });
           registerAgent(asker).subscribe(mainChannel).publishTo(mainChannel);
           registerAgent(answerer).subscribe(mainChannel).publishTo(mainChannel);
           endsOn(Done);
@@ -624,7 +623,7 @@ describe('folds in a network', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* prompt(plane, 'go', meta('run-1'));
         }).pipe(Effect.scoped),
       );
@@ -642,7 +641,7 @@ describe('folds in a network', () => {
       const seen: Record<string, Lines> = {};
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent }) => {
-          const writer = AgentFactory.run()
+          const writer = Agent.of('writer')
             .listensTo([UserPrompt])
             .emits([Step])
             .folds([Steps])
@@ -650,8 +649,8 @@ describe('folds in a network', () => {
               emit(Step.make({ n: 1 }));
               seen.writer = await folds.steps();
             })
-            .produce({});
-          const reader = AgentFactory.run()
+            .produce();
+          const reader = Agent.of('reader')
             .listensTo([UserPrompt])
             .emits([Progress])
             .folds([Steps])
@@ -659,7 +658,7 @@ describe('folds in a network', () => {
               emit(Progress.make({}));
               seen.reader = await folds.steps();
             })
-            .produce({});
+            .produce();
           registerAgent(writer).subscribe(mainChannel).publishTo(mainChannel);
           registerAgent(reader).subscribe(mainChannel).publishTo(mainChannel);
         },
@@ -668,7 +667,7 @@ describe('folds in a network', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* plane.publish(ChannelName('main'), {
             name: 'user-prompt',
             meta: meta('run-1'),
@@ -701,7 +700,7 @@ describe('folds in a network', () => {
         let read: Promise<Lines> | undefined;
         const network = AgentNetwork.setup(
           ({ mainChannel, registerAgent }) => {
-            const model = AgentFactory.run()
+            const model = Agent.of('model')
               .listensTo([UserPrompt])
               .emits([Step])
               .folds([Steps])
@@ -709,14 +708,14 @@ describe('folds in a network', () => {
                 read = emitThenRead({ emit, complete, read: () => folds.steps() });
                 read.catch(() => undefined);
               })
-              .produce({});
+              .produce();
             registerAgent(model).subscribe(mainChannel).publishTo(mainChannel);
           },
           { logger: quietLogger(), ...setup },
         );
         const outcome = await Effect.runPromise(
           Effect.gen(function* () {
-            const plane = yield* network.run();
+            const { plane } = yield* network.startScoped();
             yield* plane.publish(ChannelName('main'), {
               name: 'user-prompt',
               meta: meta('run-1'),
@@ -789,7 +788,7 @@ describe('folds in a network', () => {
       let read: Promise<Lines> | undefined;
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent }) => {
-          const model = AgentFactory.run()
+          const model = Agent.of('model')
             .listensTo([UserPrompt])
             .emits([Step])
             .folds([Steps])
@@ -800,7 +799,7 @@ describe('folds in a network', () => {
               read = folds.steps();
               await read.catch(() => undefined);
             })
-            .produce({});
+            .produce();
           registerAgent(model).subscribe(mainChannel).publishTo(mainChannel);
         },
         { logger: quietLogger() },
@@ -808,7 +807,7 @@ describe('folds in a network', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* plane.publish(ChannelName('main'), {
             name: 'user-prompt',
             meta: meta('run-1'),
@@ -831,25 +830,31 @@ describe('folds in a network', () => {
     ])('the network stops before the emits are stored (%s): cancelled', async (_, shutdown) => {
       let read: Promise<Lines> | undefined;
       let appending = false;
+      let answer!: () => void;
+      const answered = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
       const store = slowStore((event) => {
         if (event.name !== 'step') return undefined;
         appending = true;
-        return new Promise<void>(() => {});
+        return answered;
       });
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent }) => {
-          const model = AgentFactory.run()
+          const model = Agent.of('model')
             .listensTo([UserPrompt])
             .emits([Step])
             .folds([Steps])
-            .logic(async ({ folds, emit }) => {
-              // The first append never returns; the second emit waits behind it in the outbox.
+            .logic(async ({ folds, emit, signal }) => {
+              // The first append returns once the run is over; the second emit waits behind it in
+              // the outbox.
+              signal.addEventListener('abort', answer);
               emit(Step.make({ n: 1 }));
               emit(Step.make({ n: 2 }));
               read = folds.steps();
               await read.catch(() => undefined);
             })
-            .produce({});
+            .produce();
           registerAgent(model).subscribe(mainChannel).publishTo(mainChannel);
         },
         { logger: quietLogger(), store },
@@ -857,7 +862,7 @@ describe('folds in a network', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* plane.publish(ChannelName('main'), {
             name: 'user-prompt',
             meta: meta('run-1'),
@@ -888,7 +893,7 @@ describe('folds in a network', () => {
     const compactingNetwork = (
       logic: (ctx: {
         folds: FoldAccessors<typeof Log>;
-        emitAndAwait: (event: ReturnType<typeof NoteRequested.make>) => Promise<unknown>;
+        askForNote: () => Promise<unknown>;
         complete: () => void;
       }) => Promise<void>,
       setup: AgentNetworkSetupOptions = {},
@@ -896,30 +901,23 @@ describe('folds in a network', () => {
       const observed: string[] = [];
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent }) => {
-          const compactor = AgentFactory.run()
+          const compactor = Agent.of('compactor')
             .listensTo([UserPrompt])
             .emits([NoteRequested])
             .folds([Log])
-            .logic(async ({ folds, emitAndAwait, complete }) =>
-              logic({
-                folds,
-                emitAndAwait: (event) => emitAndAwait(event, (reply) => reply.name === 'reply'),
-                complete,
-              }),
-            )
-            .produce({});
+            .logic(async ({ folds, ask, complete }) =>
+              logic({ folds, askForNote: () => ask(NoteRequested.make({}), Reply), complete }),
+            );
           // Answers a note request with a reply: an event of the fold, from another agent.
-          const noter = AgentFactory.run()
+          const noter = Agent.of('noter')
             .listensTo([NoteRequested])
             .emits([Reply], { reply: true })
-            .logic(async ({ emit }) => emit(Reply.make({ text: 'note' })))
-            .produce({});
-          const observer = AgentFactory.run()
+            .logic(async ({ emit }) => emit(Reply.make({ text: 'note' })));
+          const observer = Agent.of('observer')
             // No listensTo: every event of the channel, runtime ones excepted.
             .logic(async ({ triggerEvent }) => {
               observed.push((triggerEvent as { name: string }).name);
-            })
-            .produce({});
+            });
           registerAgent(compactor).subscribe(mainChannel).publishTo(mainChannel);
           registerAgent(noter).subscribe(mainChannel).publishTo(mainChannel);
           registerAgent(observer).subscribe(mainChannel);
@@ -945,21 +943,21 @@ describe('folds in a network', () => {
       const reads: unknown[] = [];
       const reader = AgentNetwork.setup(
         ({ mainChannel, registerAgent }) => {
-          const agent = AgentFactory.run()
+          const agent = Agent.of('agent')
             .listensTo([UserPrompt])
             .folds([Log])
             .logic(async ({ folds, complete }) => {
               reads.push(await folds.log());
               complete();
             })
-            .produce({});
+            .produce();
           registerAgent(agent).subscribe(mainChannel);
         },
         { logger: quietLogger(), store },
       );
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* reader.run();
+          const { plane } = yield* reader.startScoped();
           yield* promptAndWait(plane, 'after restart', 'run-cold');
         }).pipe(Effect.scoped),
       );
@@ -970,11 +968,11 @@ describe('folds in a network', () => {
       const store = createInMemoryNetworkStore();
       const seen: Record<string, unknown> = {};
       const { network } = compactingNetwork(
-        async ({ folds, emitAndAwait, complete }) => {
+        async ({ folds, askForNote, complete }) => {
           seen.compacted = await folds.log.compact(async (lines) => {
             seen.summarized = lines;
             // Another agent publishes a fold event while the summary is written.
-            await emitAndAwait(NoteRequested.make({}));
+            await askForNote();
             return [`summary of ${lines.length} lines`];
           });
           seen.reread = await folds.log();
@@ -985,7 +983,7 @@ describe('folds in a network', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* promptAndWait(plane, 'hi', 'run-1');
         }).pipe(Effect.scoped),
       );
@@ -1039,7 +1037,7 @@ describe('folds in a network', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           const queue = yield* plane.subscribe(ChannelName('main'));
           yield* promptAndWait(plane, 'hi', 'run-1');
           subscribed.push(...(yield* Queue.clear(queue)).map((e) => e.name));
@@ -1070,43 +1068,39 @@ describe('folds in a network', () => {
       ]);
     });
 
-    test('a checkpoint never answers an emitAndAwait, even one whose match takes anything', async () => {
-      let answer: string | undefined;
+    test('a checkpoint never answers a request, even one whose match takes anything', async () => {
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent }) => {
-          const requester = AgentFactory.run()
-            .listensTo([UserPrompt])
-            .emits([NoteRequested])
-            .logic(async ({ emitAndAwait, complete }) => {
-              // Any event correlated with the request would do.
-              answer = (await emitAndAwait(NoteRequested.make({}), () => true)).name;
-              complete();
-            })
-            .produce({});
           // Compacts before it answers: its checkpoint carries the request's correlationId.
-          const responder = AgentFactory.run()
+          const responder = Agent.of('responder')
             .listensTo([NoteRequested])
             .emits([Reply], { reply: true })
             .folds([Log])
             .logic(async ({ folds, emit }) => {
               await folds.log.compact(() => ['summary']);
               emit(Reply.make({ text: 'answer' }));
-            })
-            .produce({});
-          registerAgent(requester).subscribe(mainChannel).publishTo(mainChannel);
+            });
           registerAgent(responder).subscribe(mainChannel).publishTo(mainChannel);
         },
         { logger: quietLogger() },
       );
 
-      await Effect.runPromise(
-        Effect.gen(function* () {
-          const plane = yield* network.run();
-          yield* promptAndWait(plane, 'hi', 'run-1');
-        }).pipe(Effect.scoped),
+      const app = await network.start();
+      const answer = await Effect.runPromise(
+        app.plane.publishAndAwait(
+          [network.getMainChannel() as ConfiguredChannel],
+          NoteRequested.makeBound(meta('run-1'), {}),
+          // Any event correlated with the request would do.
+          () => true,
+        ),
       );
+      const events = (await app.history({ contextId: 'ctx-1', runId: 'run-1' }).run()).map(
+        (e) => e.name,
+      );
+      await app.stop();
 
-      expect(answer).toBe('reply');
+      expect(answer.name).toBe('reply');
+      expect(events).toContain('m4trix:fold.checkpoint:log@1');
     });
 
     test('a checkpoint does not count against maxEvents', async () => {
@@ -1121,7 +1115,7 @@ describe('folds in a network', () => {
 
       const outcome = await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* promptAndWait(plane, 'hi', 'run-1');
           return plane.getRunOutcome('run-1');
         }).pipe(Effect.scoped),
@@ -1150,7 +1144,7 @@ describe('folds in a network', () => {
 
       const outcome = await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* promptAndWait(plane, 'hi', 'run-1');
           return plane.getRunOutcome('run-1');
         }).pipe(Effect.scoped),
@@ -1177,7 +1171,7 @@ describe('folds in a network', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* promptAndWait(plane, 'hi', 'run-1');
         }).pipe(Effect.scoped),
       );
@@ -1209,7 +1203,7 @@ describe('folds in a network', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* promptAndWait(plane, 'new', 'run-1');
         }).pipe(Effect.scoped),
       );
@@ -1233,7 +1227,7 @@ describe('folds in a network', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* prompt(plane, 'a', meta('run-1', 'ctx-a'));
           yield* prompt(plane, 'b', meta('run-2', 'ctx-b'));
           yield* prompt(plane, 'c', meta('run-3', 'ctx-a'));
@@ -1271,7 +1265,7 @@ describe('folds in a network', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* prompt(plane, 'a', meta('run-1'));
           now += 60_000;
           yield* prompt(plane, 'b', meta('run-2'));

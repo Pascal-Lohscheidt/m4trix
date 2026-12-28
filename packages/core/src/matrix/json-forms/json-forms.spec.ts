@@ -33,7 +33,7 @@ import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-net
 import { ContextFold } from '../context/context-fold.js';
 import { isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import { SegmentedFold } from '../context/segmented-fold.js';
-import { NextEndpoint } from '../io/adapters/next-endpoint.js';
+import { FetchEndpoint } from '../io/adapters/fetch-endpoint.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
 import { Tool } from '../tool.js';
 import { toAiSdkTools, toAnthropicTools, toOpenAITools } from '../tool-formatters.js';
@@ -597,7 +597,10 @@ const post = (body: unknown): Request =>
     body: JSON.stringify(body),
   });
 
-/** `text` with the random ids numbered in order of appearance, and the time and cursors fixed. */
+/**
+ * `text` with the random ids numbered in order of appearance, and the time and cursors fixed;
+ * without `meta.agent`, who emitted the event: 0.18 did not say (see `emitted`).
+ */
 function normalized(text: string): string {
   const uuids = new Map<string, string>();
   return text
@@ -607,6 +610,7 @@ function normalized(text: string): string {
       return uuids.get(uuid) as string;
     })
     .replace(/"ts":\d+/g, '"ts":0')
+    .replace(/"agent":"[^"]+",/g, '')
     .replace(/"(through|cursor)":"[^"]+"/g, '"$1":"cursor"')
     .replace(/^id: .*$/gm, 'id: cursor');
 }
@@ -641,8 +645,7 @@ async function readBack(schema: S.Constraint, stored: StoredEvent): Promise<unkn
           .logic(async ({ folds, emit }) => {
             read = await folds.seen();
             emit(Done.make({}));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(createChannel('client').proxy(proxy.sse()));
@@ -651,7 +654,7 @@ async function readBack(schema: S.Constraint, stored: StoredEvent): Promise<unkn
     { store, logger: quiet },
   );
   const api = network.expose(registerSSEStream({ triggerEvents: [Start] }));
-  const next = NextEndpoint.from(api, { ...ids, requestToRunId: () => 'run-2' });
+  const next = FetchEndpoint.from(api, { ...ids, requestToRunId: () => 'run-2' });
   await (await next.handler()(post({}))).text();
   return read.length === 1 ? shown(read[0]) : { $notRead: read.length };
 }
@@ -674,8 +677,7 @@ async function emitted({ schema, transient }: PayloadCase, value: unknown) {
               error = (thrown as Error).message;
             }
             emit(Done.make({}));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(createChannel('client').proxy(proxy.sse()));
@@ -684,11 +686,12 @@ async function emitted({ schema, transient }: PayloadCase, value: unknown) {
     { store, logger: quiet },
   );
   const api = network.expose(registerSSEStream({ triggerEvents: [Start] }));
-  const text = await (await NextEndpoint.from(api, ids).handler()(post({}))).text();
+  const text = await (await FetchEndpoint.from(api, ids).handler()(post({}))).text();
   if (error !== undefined) return { error };
   const frame = normalized(frameOf(text, 'subject') ?? 'none');
   const [event] = await storedNamed(store, 'subject');
   if (!event) return { stored: 'none', frame };
+  expect(event.meta.agent).toBe('writer');
   const stored = normalizedJson(event) as StoredEvent;
   return { stored, frame, read: await readBack(schema, stored) };
 }
@@ -706,8 +709,7 @@ async function requested({ schema, transient }: PayloadCase, body: unknown) {
           .logic(async ({ triggerEvent, emit }) => {
             seen = shown(triggerEvent.payload);
             emit(Done.make({}));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(createChannel('client').proxy(proxy.sse()));
@@ -716,7 +718,7 @@ async function requested({ schema, transient }: PayloadCase, body: unknown) {
     { logger: quiet },
   );
   const api = network.expose(registerSSEStream({ triggerEvents: [Subject] }));
-  const response = await NextEndpoint.from(api, ids).handler()(post(body));
+  const response = await FetchEndpoint.from(api, ids).handler()(post(body));
   if (response.status !== 200) return { status: response.status, body: await response.json() };
   await response.text();
   return { seen };
@@ -1064,8 +1066,7 @@ describe('compaction checkpoints', () => {
                 }));
               }
               emit(Done.make({}));
-            })
-            .produce({}),
+            }),
         )
           .subscribe(mainChannel)
           .publishTo(createChannel('client').proxy(proxy.sse()));
@@ -1077,7 +1078,7 @@ describe('compaction checkpoints', () => {
   const say = async (store: AgentNetworkStore, id: string, compact: boolean) => {
     const reads: unknown[] = [];
     const api = network(store, reads, compact).expose(registerSSEStream({ triggerEvents: [Said] }));
-    const next = NextEndpoint.from(api, { ...ids, requestToRunId: () => `run-${id}` });
+    const next = FetchEndpoint.from(api, { ...ids, requestToRunId: () => `run-${id}` });
     await (await next.handler()(post({ id, at: AT, extra: { at: AT } }))).text();
     return reads;
   };

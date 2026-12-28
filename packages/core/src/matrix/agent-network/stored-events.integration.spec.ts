@@ -6,14 +6,14 @@
 import { Effect, Queue, Result, Schema as S, SchemaGetter, SchemaIssue, type Scope } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import * as root from '../../index.js';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { ContextFold } from '../context/context-fold.js';
 import { isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import { SegmentedFold } from '../context/segmented-fold.js';
 import { ChannelName } from '../identifiers/channel-name.js';
 import * as matrix from '../index.js';
 import type { NetworkMetric } from '../metrics.js';
-import { EmitValidationError } from '../validation.js';
+import { EmitValidationError, InvalidEventError } from '../validation.js';
 import { AgentNetwork, type AgentNetworkSetupOptions, type AnyAgent } from './agent-network.js';
 import { AgentNetworkEvent, type EventMeta } from './agent-network-event.js';
 import { type EventPlane, inspectEventPlane, wireEnvelope } from './event-plane.js';
@@ -53,7 +53,7 @@ function networkOf(agents: AnyAgent[], options: AgentNetworkSetupOptions = {}) {
         registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
       endsOn(Done);
     },
-    { logger: quietLogger(), wiring: { ignore: ['unconsumed-event'] }, ...options },
+    { logger: quietLogger(), ...options },
   );
 }
 
@@ -75,7 +75,7 @@ const startRun = (plane: EventPlane, runId: string, text = 'go') =>
 const runOnce = (network: AgentNetwork, runId = 'run-1') =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const plane = yield* network.run();
+      const { plane } = yield* network.startScoped();
       return yield* startRun(plane, runId);
     }).pipe(Effect.scoped),
   );
@@ -88,22 +88,22 @@ describe('encode on append: the store gets a frozen JSON copy, encoded with the 
     const store = createInMemoryNetworkStore();
     let emitted: { n: number; at: Date } | undefined;
     let received: unknown;
-    const measurer = AgentFactory.run()
+    const measurer = Agent.of('measurer')
       .listensTo([Start])
       .emits([Measured])
       .logic(async ({ emit }) => {
         emitted = { n: 2, at: day(1) };
         emit({ name: 'measured', payload: emitted });
       })
-      .produce({});
-    const receiver = AgentFactory.run()
+      .produce();
+    const receiver = Agent.of('receiver')
       .listensTo([Measured])
       .emits([Done])
       .logic(async ({ triggerEvent, emit }) => {
         received = triggerEvent.payload;
         emit(Done.make({}));
       })
-      .produce({});
+      .produce();
 
     await runOnce(networkOf([measurer, receiver], { store }));
 
@@ -122,21 +122,20 @@ describe('encode on append: the store gets a frozen JSON copy, encoded with the 
     // ...and emitted by the agent with its own definition, which encodes it as a string: no
     // toJSON gives one for the other.
     const CountString = AgentNetworkEvent.of('count', S.Struct({ n: S.NumberFromString }));
-    const counter = AgentFactory.run()
+    const counter = Agent.of('counter')
       .listensTo([Start])
       .emits([CountString, Done])
       .logic(async ({ emit }) => {
         emit({ name: 'count', payload: { n: 2 } });
         emit(Done.make({}));
-      })
-      .produce({});
+      });
     const network = AgentNetwork.setup(
       ({ mainChannel, registerAgent, endsOn }) => {
         mainChannel.events([CountNumber, Start, Done]);
         registerAgent(counter).subscribe(mainChannel).publishTo(mainChannel);
         endsOn(Done);
       },
-      { store, logger: quietLogger(), wiring: { ignore: ['unconsumed-event'] } },
+      { store, logger: quietLogger() },
     );
 
     const outcome = await runOnce(network);
@@ -147,7 +146,7 @@ describe('encode on append: the store gets a frozen JSON copy, encoded with the 
 
   test('the payload is captured when emitted: changing it afterwards changes nothing stored', async () => {
     const store = createInMemoryNetworkStore();
-    const lister = AgentFactory.run()
+    const lister = Agent.of('lister')
       .listensTo([Start])
       .emits([Listed, Done])
       .logic(async ({ emit }) => {
@@ -156,7 +155,7 @@ describe('encode on append: the store gets a frozen JSON copy, encoded with the 
         items.push('changed after emit');
         emit(Done.make({}));
       })
-      .produce({});
+      .produce();
 
     await runOnce(networkOf([lister], { store }));
 
@@ -170,12 +169,12 @@ describe('encode on append: the store gets a frozen JSON copy, encoded with the 
       .initial((): readonly string[] => [])
       .on(Listed, (all, { payload }) => [...all, ...payload.items]);
     let read: unknown;
-    const lister = AgentFactory.run()
+    const lister = Agent.of('lister')
       .listensTo([Start])
       .emits([Listed])
       .logic(async ({ emit }) => emit(Listed.make({ items: ['a'] })))
-      .produce({});
-    const vandal = AgentFactory.run()
+      .produce();
+    const vandal = Agent.of('vandal')
       .listensTo([Listed])
       .emits([Done])
       .folds([Items])
@@ -184,7 +183,7 @@ describe('encode on append: the store gets a frozen JSON copy, encoded with the 
         read = await folds.items();
         emit(Done.make({}));
       })
-      .produce({});
+      .produce();
 
     await runOnce(networkOf([lister, vandal], { store }));
 
@@ -195,14 +194,14 @@ describe('encode on append: the store gets a frozen JSON copy, encoded with the 
   test('history events are frozen: writing to them throws', async () => {
     const store = createInMemoryNetworkStore();
     let events: readonly StoredEvent[] = [];
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([Start])
       .emits([Done])
       .logic(async ({ history, emit }) => {
         events = await history.run();
         emit(Done.make({}));
       })
-      .produce({});
+      .produce();
 
     await runOnce(networkOf([agent], { store }));
 
@@ -214,31 +213,26 @@ describe('encode on append: the store gets a frozen JSON copy, encoded with the 
     expect((await store.readRun(key, 'run-1')).every(deepFrozen)).toBe(true);
   });
 
-  test('a published event of a channel: a value of its type is encoded, an encoded one kept', async () => {
+  test('a published event of a channel is encoded with its schema', async () => {
     const store = createInMemoryNetworkStore();
     // Only the channel declares Measured: no agent or fold mentions it.
     const network = AgentNetwork.setup(
       ({ createChannel }) => {
         createChannel('metrics').events([Measured]);
       },
-      { store, logger: quietLogger(), wiring: { ignore: ['unconsumed-event'] } },
+      { store, logger: quietLogger() },
     );
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const channel = ChannelName('metrics');
         yield* plane.publish(channel, {
           name: 'measured',
           meta: meta('run-1'),
           payload: { n: 1, at: day(1) },
         });
-        // Already in its encoded form, as a client or a proxy sends it.
-        yield* plane.publish(channel, {
-          name: 'measured',
-          meta: meta('run-1'),
-          payload: { n: '2', at: '2026-01-02T00:00:00.000Z' },
-        });
+        yield* plane.publish(channel, Measured.makeBound(meta('run-1'), { n: 2, at: day(2) }));
       }).pipe(Effect.scoped),
     );
 
@@ -253,26 +247,22 @@ describe('encode on append: the store gets a frozen JSON copy, encoded with the 
     const Days = ContextFold.of('days')
       .initial((): readonly number[] => [])
       .on(Measured, (days, { payload }) => [...days, payload.at.getUTCDate()]);
-    const reader = AgentFactory.run()
+    const reader = Agent.of('reader')
       .listensTo([Start])
       .folds([Days])
       .logic(async () => {})
-      .produce({});
+      .produce();
     const network = networkOf([reader], { store });
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         yield* plane.publish(main, {
           name: 'measured',
           meta: meta('run-1'),
           payload: { n: 1, at: day(1) },
         });
-        yield* plane.publish(main, {
-          name: 'measured',
-          meta: meta('run-1'),
-          payload: { n: '2', at: '2026-01-02T00:00:00.000Z' },
-        });
+        yield* plane.publish(main, Measured.makeBound(meta('run-1'), { n: 2, at: day(2) }));
       }).pipe(Effect.scoped),
     );
 
@@ -299,7 +289,7 @@ describe('encode on append: the store gets a frozen JSON copy, encoded with the 
           registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
           endsOn(Done);
         },
-        { store, logger: quietLogger(), wiring: { ignore: ['unconsumed-event'] } },
+        { store, logger: quietLogger() },
       );
     const done = Done.make({});
 
@@ -329,7 +319,7 @@ describe('encode on append: the store gets a frozen JSON copy, encoded with the 
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         yield* plane.publish(main, { name: 'request', meta: meta('run-1'), payload });
       }).pipe(Effect.scoped),
     );
@@ -347,7 +337,7 @@ describe('encode on append: the store gets a frozen JSON copy, encoded with the 
       .initial(() => ({ first: day(1), count: 0 }))
       .on(Start, (state) => ({ ...state, count: state.count + 1 }));
     let afterCompaction: unknown;
-    const compactor = AgentFactory.run()
+    const compactor = Agent.of('compactor')
       .listensTo([Start])
       .emits([Done])
       .folds([Since])
@@ -355,7 +345,7 @@ describe('encode on append: the store gets a frozen JSON copy, encoded with the 
         afterCompaction = await folds.since.compact((state) => ({ ...state, first: day(9) }));
         emit(Done.make({}));
       })
-      .produce({});
+      .produce();
 
     await runOnce(networkOf([compactor], { store }));
 
@@ -397,7 +387,7 @@ describe('a payload that cannot be stored', () => {
   const emitting = async (emitted: () => { name: string; payload: unknown }) => {
     const store = createInMemoryNetworkStore();
     let caught: unknown;
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([Start])
       .emits([Sized, Stamped, ToolUsed, Anything])
       .logic(async ({ emit }) => {
@@ -407,7 +397,7 @@ describe('a payload that cannot be stored', () => {
           caught = error;
         }
       })
-      .produce({});
+      .produce();
     const outcome = await runOnce(networkOf([agent], { store }));
     return { caught, outcome, store, agentId: agent.getId() };
   };
@@ -429,6 +419,24 @@ describe('a payload that cannot be stored', () => {
       issues: [{ path: 'size', message: expect.stringContaining('too large to encode') }],
     });
     expect(failure(outcome)).toMatchObject({ kind: 'invalid-emit', event: 'sized' });
+    expect(await storedOf(store, 'sized')).toEqual([]);
+  });
+
+  test('publishing one from outside is refused with InvalidEventError, and publishes nothing', async () => {
+    const listener = Agent.of('listener')
+      .listensTo([Sized])
+      .logic(async () => {});
+    const store = createInMemoryNetworkStore();
+    const app = await networkOf([listener.produce()], { store }).start();
+
+    const error = await app.start(Sized.make({ size: 1000 }), { runId: 'run-1' }).catch((e) => e);
+    await app.stop();
+
+    expect(error).toBeInstanceOf(InvalidEventError);
+    expect(error).toMatchObject({
+      eventName: 'sized',
+      issues: [{ path: 'size', message: expect.stringContaining('too large to encode') }],
+    });
     expect(await storedOf(store, 'sized')).toEqual([]);
   });
 
@@ -500,20 +508,20 @@ describe('a payload that cannot be stored', () => {
     const Row = AgentNetworkEvent.of('row', S.Record(S.String, S.Unknown));
     const Stamp = AgentNetworkEvent.of('stamp', S.Struct({ at: S.Date, on: S.DateFromString }));
     const received: unknown[] = [];
-    const emitter = AgentFactory.run()
+    const emitter = Agent.of('emitter')
       .listensTo([Start])
       .emits([ToolUsed, Row, Stamp, Done])
       .logic(async ({ emit }) => {
         for (const event of payloads) emit(event as never);
         emit(Done.make({}));
       })
-      .produce({});
-    const receiver = AgentFactory.run()
+      .produce();
+    const receiver = Agent.of('receiver')
       .listensTo([ToolUsed, Row])
       .logic(async ({ triggerEvent }) => {
         received.push(triggerEvent.payload);
       })
-      .produce({});
+      .produce();
     const outcome = await runOnce(networkOf([emitter, receiver], { store }));
     const stored = (await store.readRun(key, 'run-1'))
       .filter((event) => payloads.some(({ name }) => name === event.name))
@@ -556,7 +564,7 @@ describe('a payload that cannot be stored', () => {
   test('transient events are never stored: they are not checked for JSON', async () => {
     let caught: unknown;
     const delivered: unknown[] = [];
-    const ticker = AgentFactory.run()
+    const ticker = Agent.of('ticker')
       .listensTo([Start])
       .emits([Ticked, Done])
       .logic(async ({ emit }) => {
@@ -566,15 +574,15 @@ describe('a payload that cannot be stored', () => {
           caught = error;
         }
       })
-      .produce({});
-    const watcher = AgentFactory.run()
+      .produce();
+    const watcher = Agent.of('watcher')
       .listensTo([Ticked])
       .emits([Done])
       .logic(async ({ triggerEvent, emit }) => {
         delivered.push(triggerEvent.payload.at);
         emit(Done.make({}));
       })
-      .produce({});
+      .produce();
 
     const outcome = await runOnce(networkOf([ticker, watcher]));
 
@@ -600,14 +608,14 @@ describe('a payload published from outside that JSON cannot hold: the publish it
     };
     const logger = quietLogger();
     const notes: unknown[] = [];
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([Start, Note, Stamped])
       .emits([Done])
       .logic(async ({ triggerEvent, emit }) => {
         if (triggerEvent.name === 'start') emit(Done.make({}));
         else notes.push(triggerEvent.payload);
       })
-      .produce({});
+      .produce();
     return { network: networkOf([agent], { store, logger }), appended, logger, notes, store };
   };
 
@@ -616,7 +624,7 @@ describe('a payload published from outside that JSON cannot hold: the publish it
 
     const { refused, outcome } = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const note = (data: unknown) => ({ name: 'note', meta: meta('run-1'), payload: { data } });
         const refused = yield* Effect.result(plane.publish(main, note(new Map())));
         yield* plane.publish(main, note('kept'));
@@ -651,7 +659,7 @@ describe('a payload published from outside that JSON cannot hold: the publish it
 
     const results = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const channels = [...network.getChannels().values()];
         const note = { name: 'note', meta: meta('run-1'), payload: { data: [1, 2n] } };
         const results: Array<Result.Result<unknown, Error>> = [
@@ -682,7 +690,7 @@ describe('a payload published from outside that JSON cannot hold: the publish it
 
     const refused = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         yield* plane.publish(main, {
           name: 'note',
           meta: meta('run-1'),
@@ -724,7 +732,7 @@ describe('a payload published from outside that JSON cannot hold: the publish it
 
     const refused = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const note = (data: unknown) => ({ name: 'note', meta: meta('run-1'), payload: { data } });
         const refused = [
           yield* Effect.result(plane.publish(main, note(throwing))),
@@ -755,7 +763,7 @@ describe('a payload published from outside that JSON cannot hold: the publish it
 
     const outcome = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const before = Date.now();
         // A finite ts and depth a publisher set are kept, also when the eventId is stamped.
         yield* plane.publish(main, {
@@ -787,7 +795,7 @@ describe('a payload published from outside that JSON cannot hold: the publish it
 
     const outcome = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         yield* plane.publish(main, {
           name: 'note',
           meta: { ...meta('run-1'), trace: 1n } as EventMeta,
@@ -806,9 +814,9 @@ describe('a payload published from outside that JSON cannot hold: the publish it
     );
   });
 
-  test('types: plane.publish fails with ReservedEventNameError or NonJsonPayloadError; exported', () => {
+  test('types: NonJsonPayloadError is one of the ways plane.publish fails; exported', () => {
     expectTypeOf<Effect.Error<ReturnType<EventPlane['publish']>>>().toEqualTypeOf<
-      ReservedEventNameError | NonJsonPayloadError
+      InvalidEventError | ReservedEventNameError | NonJsonPayloadError
     >();
     expectTypeOf<NonJsonPayloadError['found']>().toEqualTypeOf<string>();
     for (const entry of [root, matrix]) expect(entry.NonJsonPayloadError).toBe(NonJsonPayloadError);
@@ -822,25 +830,24 @@ describe('the wire fails closed for secrets', () => {
       S.Struct({ token: S.Redacted(S.String), n: S.Number }),
       { transient: true },
     );
-    const agent = AgentFactory.run()
-      .listensTo([Start, Tick])
-      .emits([Done])
-      .logic(async ({ triggerEvent, emit }) => {
-        if (triggerEvent.name === 'start') emit(Done.make({}));
-      })
-      .produce({});
-    const network = networkOf([agent]);
+    // Written by hand, so its emits are not checked: a plain string where a Redacted value belongs.
+    const careless: AnyAgent = {
+      getId: () => 'careless',
+      invoke: async ({ emit, triggerEvent }) => {
+        if (triggerEvent?.name !== 'start') return;
+        emit({ name: 'tick', payload: { token: 'hunter2', n: 1 } });
+        emit(Done.make({}));
+      },
+    };
+    const reader = Agent.of('reader')
+      .listensTo([Tick])
+      .logic(async () => {});
+    const network = networkOf([careless, reader.produce()]);
 
     const sent = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const queue = yield* plane.subscribe(main);
-        // From outside, unchecked: a plain string where a Redacted value belongs.
-        yield* plane.publish(main, {
-          name: 'tick',
-          meta: meta('run-1'),
-          payload: { token: 'hunter2', n: 1 },
-        });
         yield* startRun(plane, 'run-1');
         const events = yield* Queue.clear(queue);
         return events
@@ -866,7 +873,7 @@ describe('fields a schema does not know: stripped on read, so compaction keeps w
 
   /** Reads the log, compacts it to its newest item and reads it again. */
   const compactingReader = (results: unknown[]) =>
-    AgentFactory.run()
+    Agent.of('compacting-reader')
       .listensTo([Start])
       .emits([Done])
       .folds([Log])
@@ -875,7 +882,7 @@ describe('fields a schema does not know: stripped on read, so compaction keeps w
         results.push(await folds.log.compact((state) => ({ items: state.items.slice(-1) })));
         emit(Done.make({}));
       })
-      .produce({});
+      .produce();
 
   test('an outside publish with an extra field folds without it, and the fold compacts', async () => {
     const results: unknown[] = [];
@@ -883,7 +890,7 @@ describe('fields a schema does not know: stripped on read, so compaction keeps w
 
     const outcome = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         // As server code relays JSON it received; the schema has no `legacy` field.
         yield* plane.publish(main, {
           name: 'msg',
@@ -938,7 +945,7 @@ describe('skip and report: folds leave out what no longer decodes, and the netwo
   /** Reads `Days` on every start; `reads` collects the states. */
   const readingNetwork = (options: AgentNetworkSetupOptions) => {
     const reads: unknown[] = [];
-    const reader = AgentFactory.run()
+    const reader = Agent.of('reader')
       .listensTo([Start])
       .emits([Done])
       .folds([Days])
@@ -946,7 +953,7 @@ describe('skip and report: folds leave out what no longer decodes, and the netwo
         reads.push(await folds.days());
         emit(Done.make({}));
       })
-      .produce({});
+      .produce();
     return { network: networkOf([reader], options), reads };
   };
 
@@ -965,7 +972,7 @@ describe('skip and report: folds leave out what no longer decodes, and the netwo
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         yield* startRun(plane, 'run-1');
         now += 120_000;
         yield* startRun(plane, 'run-2');
@@ -1010,7 +1017,7 @@ describe('skip and report: folds leave out what no longer decodes, and the netwo
     });
     await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         for (const [index, contextId] of contexts.entries()) {
           now += 120_000;
           yield* plane.publish(
@@ -1071,7 +1078,7 @@ describe('skip and report: folds leave out what no longer decodes, and the netwo
     const logger = quietLogger();
     const metrics: NetworkMetric[] = [];
     let read: unknown;
-    const reader = AgentFactory.run()
+    const reader = Agent.of('reader')
       .listensTo([Start])
       .emits([Done])
       .folds([Log])
@@ -1079,7 +1086,7 @@ describe('skip and report: folds leave out what no longer decodes, and the netwo
         read = await folds.log();
         emit(Done.make({}));
       })
-      .produce({});
+      .produce();
 
     await runOnce(networkOf([reader], { store, logger, onMetric: (m) => metrics.push(m) }));
 
@@ -1124,7 +1131,7 @@ describe('skip and report: folds leave out what no longer decodes, and the netwo
     const logger = quietLogger();
     const metrics: NetworkMetric[] = [];
     let read: unknown;
-    const reader = AgentFactory.run()
+    const reader = Agent.of('reader')
       .listensTo([Start])
       .emits([Done])
       .folds([Notes])
@@ -1132,7 +1139,7 @@ describe('skip and report: folds leave out what no longer decodes, and the netwo
         read = await folds.notes();
         emit(Done.make({}));
       })
-      .produce({});
+      .produce();
 
     await runOnce(networkOf([reader], { store, logger, onMetric: (m) => metrics.push(m) }));
 
@@ -1174,16 +1181,16 @@ describe('wireEnvelope: an event as it leaves the network', () => {
   const Ticked = AgentNetworkEvent.of('ticked', S.Struct({ n: S.NumberFromString }), {
     transient: true,
   });
-  const ticker = AgentFactory.run()
+  const ticker = Agent.of('ticker')
     .listensTo([Start])
     .emits([Ticked])
     .logic(async () => {})
-    .produce({});
+    .produce();
 
   const onPlane = <A, E>(use: (plane: EventPlane) => Effect.Effect<A, E, Scope.Scope>) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        return yield* use(yield* networkOf([ticker]).run());
+        return yield* use((yield* networkOf([ticker]).startScoped()).plane);
       }).pipe(Effect.scoped),
     );
 

@@ -1,0 +1,187 @@
+import { Clock, Deferred, Effect, Exit, Queue } from 'effect';
+import type { Principal } from '../principal.js';
+import type { RunUsage } from '../usage.js';
+import type { Envelope } from './envelope.js';
+import type { Mailbox } from './mailboxes.js';
+import type { ResolvedRunLimits, RunOutcome } from './run-lifecycle.js';
+
+/**
+ * How many ended runs a plane remembers after releasing their state, so that late events for
+ * them are still recognised (and dropped) and `getRunOutcome` still answers.
+ */
+const ENDED_RUNS_REMEMBERED = 1_000;
+
+/** Effects a run's agents queued for publishing, run in order by one drain fiber. */
+export type Outbox = Queue.Queue<Effect.Effect<void>>;
+
+/** Everything a plane holds about one run. */
+export type RunRecord = {
+  readonly ended: Deferred.Deferred<RunOutcome>;
+  /** See `TrackedRun.awaitConcluded`. */
+  readonly concluded: Deferred.Deferred<void>;
+  outcome: RunOutcome | undefined;
+  /** Clock time of the run's last activity: an event published, or its agents going quiet. */
+  lastActivity: number;
+  /** Invocations `endRun` waits for (each settles once its tracing is done). */
+  readonly invocations: Set<Deferred.Deferred<void>>;
+  /** Events accepted into the run's mailboxes and not yet handled (queued or in flight). */
+  pending: number;
+  /** Resolves when `pending` drops back to zero. */
+  quiet: Deferred.Deferred<void> | undefined;
+  /** Mailboxes by agent id; only agents with pending events have one. */
+  readonly mailboxes: Map<string, Mailbox>;
+  /** The run's limits: the plane's, plus any set for this run (`setRunLimits`). */
+  limits: ResolvedRunLimits;
+  /** Durable events published in the run so far, counted against `limits.maxEvents`. */
+  durableEvents: number;
+  /** Transient events published in the run so far (for metrics). */
+  transientEvents: number;
+  /** Clock time of the run's first event; unset until then. */
+  startedAt: number | undefined;
+  /** What the run's agents and tools reported with `reportUsage()`; unset until they do. */
+  usage: RunUsage | undefined;
+  /** The conversation the run is in, as its first event says; `undefined` until then. */
+  contextId: string | undefined;
+  /**
+   * The principal the run belongs to, fixed by its first event (`meta.principalId`) or by
+   * `claimRun`; `undefined` until then. Events for the run with another `principalId` are
+   * refused, and its lifecycle events carry it, so they land in the run's store namespace.
+   */
+  owner: RunOwner | undefined;
+  /**
+   * Settles once the run's latest store write did. Each write starts after the one before it, so
+   * a run's events reach the store in publish order whatever the store's latency.
+   */
+  writes: Promise<void>;
+  /**
+   * Effects the run's agents queued for publishing (emits, `complete()`, failures), run in order
+   * by one drain fiber, so an invocation's emits stay in order and ahead of the run end it causes.
+   */
+  outbox: Outbox | undefined;
+  /**
+   * Settles the durable emits of the run's agents that are neither stored nor dropped yet, as
+   * not stored (see `handleEntry`): called for those left in the outbox when it is dropped.
+   */
+  readonly unstored: Set<(stored: boolean) => void>;
+  /** Told about every event of the run, in order: a durable one once it is stored (`listen`). */
+  readonly listeners: Set<(envelope: Envelope) => void>;
+  /** The events that complete the run, on top of the network's `endsOn` (see `completeOn`). */
+  until: RunUntil | undefined;
+  /** Takes the run out of the network's registry; unset while it is not in it. */
+  unregister: (() => void) | undefined;
+};
+
+/** Which events complete a run: any of `names`, except the start event itself. */
+export type RunUntil = { readonly names: ReadonlySet<string>; readonly startId: string };
+
+export type RunOwner = {
+  /** `undefined` for an anonymous run. */
+  readonly principalId: string | undefined;
+  /** The full principal when the run was claimed with one (`claimRun`), e.g. from `auth`. */
+  principal: Principal | undefined;
+};
+
+/** The runs a plane has seen: those going on, and the most recently ended ones. */
+export type RunRecords = {
+  /** The run `runId` (going on or remembered), a new one when the plane has not seen it. */
+  readonly record: (runId: string) => RunRecord;
+  /** The run `runId`; `undefined` when the plane has not seen it, or has forgotten it. */
+  readonly find: (runId: string) => RunRecord | undefined;
+  /** The runs seen and not yet ended (and released). */
+  readonly active: () => Iterable<RunRecord>;
+  /** Moves an ended run to the remembered ones. */
+  readonly remember: (runId: string, run: RunRecord) => void;
+  readonly activeCount: () => number;
+  readonly rememberedCount: () => number;
+  /** All of them, going on and remembered. */
+  readonly all: () => RunRecord[];
+};
+
+/** Creates a plane's run records; a new run starts with `limits`. */
+export function createRunRecords(limits: ResolvedRunLimits): RunRecords {
+  // Active runs are tracked by id from their first event on. Once a run ended and its state
+  // was released, it moves to `endedRuns` so late events can still be recognised and dropped.
+  const runs = new Map<string, RunRecord>();
+  const endedRuns = new Map<string, RunRecord>();
+  const find = (runId: string): RunRecord | undefined => runs.get(runId) ?? endedRuns.get(runId);
+  return {
+    find,
+    record: (runId) => {
+      let record = find(runId);
+      if (!record) {
+        record = newRunRecord(limits);
+        runs.set(runId, record);
+      }
+      return record;
+    },
+    active: () => runs.values(),
+    remember: (runId, run) => {
+      if (runs.get(runId) !== run) return;
+      runs.delete(runId);
+      endedRuns.set(runId, run);
+      if (endedRuns.size > ENDED_RUNS_REMEMBERED) {
+        const oldest = endedRuns.keys().next().value;
+        if (oldest !== undefined) endedRuns.delete(oldest);
+      }
+    },
+    activeCount: () => runs.size,
+    rememberedCount: () => endedRuns.size,
+    all: () => [...runs.values(), ...endedRuns.values()],
+  };
+}
+
+const newRunRecord = (limits: ResolvedRunLimits): RunRecord => ({
+  ended: Deferred.makeUnsafe<RunOutcome>(),
+  concluded: Deferred.makeUnsafe<void>(),
+  outcome: undefined,
+  lastActivity: 0,
+  invocations: new Set(),
+  pending: 0,
+  quiet: undefined,
+  mailboxes: new Map(),
+  limits,
+  durableEvents: 0,
+  transientEvents: 0,
+  startedAt: undefined,
+  usage: undefined,
+  outbox: undefined,
+  contextId: undefined,
+  owner: undefined,
+  writes: Promise.resolve(),
+  unstored: new Set(),
+  listeners: new Set(),
+  until: undefined,
+  unregister: undefined,
+});
+
+/** Settles the run's emits that were neither stored nor dropped yet: they never will be. */
+export function dropUnstored(run: RunRecord): void {
+  for (const settle of [...run.unstored]) settle(false);
+}
+
+/** Counts an event accepted into one of the run's mailboxes. */
+export function beginWork(run: RunRecord): void {
+  if (run.pending++ === 0) run.quiet = Deferred.makeUnsafe<void>();
+}
+
+/** Counts an event of the run's mailboxes as handled. */
+export const finishWork = (run: RunRecord): Effect.Effect<void> =>
+  Effect.flatMap(Clock.currentTimeMillis, (now) =>
+    Effect.sync(() => {
+      run.pending = Math.max(0, run.pending - 1);
+      if (run.pending === 0 && run.quiet) {
+        // Idle time starts once the run's agents have nothing left to do.
+        run.lastActivity = Math.max(run.lastActivity, now);
+        Deferred.doneUnsafe(run.quiet, Exit.void);
+        run.quiet = undefined;
+      }
+    }),
+  );
+
+/** Shuts the run's outbox down; what is still queued in it is dropped. */
+export function closeOutbox(run: RunRecord): Effect.Effect<void> {
+  const outbox = run.outbox;
+  run.outbox = undefined;
+  // The drain may be running this very effect (`complete()`): it stops at its next take.
+  return outbox ? Effect.asVoid(Queue.shutdown(outbox)) : Effect.void;
+}

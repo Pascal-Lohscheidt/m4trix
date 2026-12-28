@@ -12,7 +12,7 @@ import {
   type ExpressRequest,
   type ExpressResponse,
 } from './express-endpoint.js';
-import { NextEndpoint, type NextGetHandler } from './next-endpoint.js';
+import { FetchEndpoint, type FetchHandler } from './fetch-endpoint.js';
 
 const start = AgentNetworkEvent.of('start', S.Struct({}));
 const working = AgentNetworkEvent.of('working', S.Struct({}));
@@ -27,8 +27,7 @@ function workingNetwork(): AgentNetwork {
         .logic(async ({ emit, signal }) => {
           emit(working.make({}));
           await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
-        })
-        .produce({}),
+        }),
     )
       .subscribe(mainChannel)
       .publishTo(createChannel('client').proxy(proxy.sse()));
@@ -67,7 +66,7 @@ const next = async (
   { method = 'POST', url = 'http://test/stop', user, type, body }: StopRequest,
   { endpoint, ...options }: StopOptions = {},
 ): Promise<Answer> => {
-  const response = await NextEndpoint.from(api, endpoint).cancelHandler(options)(
+  const response = await FetchEndpoint.from(api, endpoint).cancelHandler(options)(
     new Request(url, {
       method,
       headers: { 'Content-Type': type ?? 'application/json', ...(user && { 'x-user': user }) },
@@ -117,7 +116,7 @@ const express = async (
 const runNotFound = { status: 404, body: '{"error":"run_not_found"}' };
 
 describe.each([
-  ['NextEndpoint', next],
+  ['FetchEndpoint', next],
   ['ExpressEndpoint', express],
 ] as const)('%s.from(api).cancelHandler()', (_name, stop) => {
   const open: Array<() => Promise<void>> = [];
@@ -304,7 +303,7 @@ describe.each([
   });
 });
 
-test('NextEndpoint reads a body that says it is JSON only, like the stream does', async () => {
+test('FetchEndpoint reads a body that says it is JSON only, like the stream does', async () => {
   const api = workingNetwork().expose(registerSSEStream({ triggerEvents: [start] }));
   const body = { runId: 'r' };
 
@@ -323,7 +322,7 @@ describe('cancelHandler() errors', () => {
       }),
     );
 
-  test('NextEndpoint rejects, for Next.js to answer', async () => {
+  test('FetchEndpoint rejects, for Next.js to answer', async () => {
     await expect(next(failing(), { body: { runId: 'r' } })).rejects.toThrow('session store down');
   });
 
@@ -349,11 +348,11 @@ describe('cancelHandler() errors', () => {
   });
 
   test('types', () => {
-    expectTypeOf(NextEndpoint.from).returns.toEqualTypeOf<{
-      handler(): NextGetHandler;
+    expectTypeOf(FetchEndpoint.from).returns.toEqualTypeOf<{
+      handler(): FetchHandler;
       cancelHandler(options?: {
         requestToRunId?: (request: Request) => string | undefined;
-      }): NextGetHandler;
+      }): FetchHandler;
     }>();
     expectTypeOf(ExpressEndpoint.from).returns.toEqualTypeOf<{
       handler(): ExpressHandler;

@@ -5,14 +5,15 @@
  */
 import { Effect, Redacted, Schema as S } from 'effect';
 import { describe, expect, test, vi } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import type { Envelope } from '../agent-network/event-plane.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { ContextFold } from '../context/context-fold.js';
 import { RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
-import { NextEndpoint } from './adapters/next-endpoint.js';
+import { FetchEndpoint } from './adapters/fetch-endpoint.js';
+import { InvalidEventError } from '../validation.js';
 import { defineProxyKind, registerSSEStream } from './proxy-consumer.js';
 import type { ExposedStream } from './types.js';
 
@@ -30,7 +31,7 @@ function measuringNetwork() {
   return AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
     const client = createChannel('client').proxy(proxy.sse());
     registerAgent(
-      AgentFactory.run()
+      Agent.of('start-listener')
         .listensTo([Start])
         .emits([Measured, Ticked, Answer])
         .logic(async ({ triggerEvent, emit }) => {
@@ -40,8 +41,7 @@ function measuringNetwork() {
           emit({ name: 'ticked', payload: { big: 12345678901234567890n } });
           emit({ name: 'measured', payload: { n: count + 1, at: day(2) } });
           emit({ name: 'answer', payload: { total: count * 2 + 1 } });
-        })
-        .produce({}),
+        }),
     )
       .subscribe(mainChannel)
       .publishTo(client);
@@ -77,7 +77,7 @@ const sseData = (text: string) =>
 describe('wire format: payloads leave the network encoded with their event schema', () => {
   test('a live SSE stream sends encoded payloads, durable and transient alike', async () => {
     const api = measuringNetwork().expose(registerSSEStream({ triggerEvents: [Start] }));
-    const handler = NextEndpoint.from(api, {
+    const handler = FetchEndpoint.from(api, {
       requestToContextId: () => 'ctx',
       requestToRunId: () => 'run-1',
     }).handler();
@@ -102,21 +102,20 @@ describe('wire format: payloads leave the network encoded with their event schem
       ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('start-listener')
             .listensTo([Start])
             .emits([Typing, Answer])
             .logic(async ({ emit }) => {
               emit({ name: 'typing', payload: { token: Redacted.make('hunter2'), n: 1 } });
               emit({ name: 'answer', payload: { total: 1 } });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(mainChannel)
           .publishTo(client);
         endsOn(Answer);
       },
     );
-    const handler = NextEndpoint.from(
+    const handler = FetchEndpoint.from(
       network.expose(registerSSEStream({ triggerEvents: [Start] })),
       {
         requestToContextId: () => 'ctx',
@@ -172,11 +171,10 @@ describe('wire format: payloads leave the network encoded with their event schem
     const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
       const feed = createChannel('feed').proxy(outbound.onChannel());
       registerAgent(
-        AgentFactory.run()
+        Agent.of('start-listener')
           .listensTo([Start])
           .emits([Measured])
-          .logic(async ({ emit }) => emit({ name: 'measured', payload: { n: 7, at: day(3) } }))
-          .produce({}),
+          .logic(async ({ emit }) => emit({ name: 'measured', payload: { n: 7, at: day(3) } })),
       )
         .subscribe(mainChannel)
         .publishTo(feed);
@@ -184,7 +182,8 @@ describe('wire format: payloads leave the network encoded with their event schem
 
     const received = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
+        const { plane } = app;
         const controller = new AbortController();
         const seen: Envelope[] = [];
         let done!: () => void;
@@ -195,14 +194,14 @@ describe('wire format: payloads leave the network encoded with their event schem
         const ready = new Promise<void>((resolve) => {
           subscribed = resolve;
         });
-        network.expose(
-          outbound.register({ channel: 'feed', plane }, (ctx) => {
+        app.expose(
+          outbound.register({ channel: 'feed' }, (ctx) => {
             void ctx.subscribeOutbound((envelope) => {
               seen.push(envelope);
               done();
             }, controller.signal);
             subscribed();
-            return ctx.createInteractiveStream({ plane, reconnectWindow: 0 });
+            return ctx.createInteractiveStream({ reconnectWindow: 0 });
           }),
         );
         yield* Effect.promise(() => ready);
@@ -222,7 +221,7 @@ describe('wire format: payloads leave the network encoded with their event schem
   });
 });
 
-describe('inbound: what arrives from outside is wire data, decoded with its event schema', () => {
+describe('inbound: server code publishes values, what arrives over a wire is the JSON form', () => {
   /** String-to-string codecs (any string is both an encoded and a decoded value), and others. */
   const Coded = AgentNetworkEvent.of(
     'coded',
@@ -262,7 +261,7 @@ describe('inbound: what arrives from outside is wire data, decoded with its even
       ({ mainChannel, registerAgent, endsOn }) => {
         mainChannel.proxy(Inbound.onChannel());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('event-listener')
             .listensTo([event])
             .emits([Done])
             .folds([Seen])
@@ -270,8 +269,7 @@ describe('inbound: what arrives from outside is wire data, decoded with its even
               received.push(triggerEvent.payload);
               folded.push(...(await folds.seen()));
               emit(Done.make({}));
-            })
-            .produce({}),
+            }),
         )
           .subscribe(mainChannel)
           .publishTo(mainChannel);
@@ -286,145 +284,98 @@ describe('inbound: what arrives from outside is wire data, decoded with its even
     return { network, received, folded, stored };
   };
 
-  /** Publishes `payload` through a proxy of a shared plane; resolves once the run ended. */
-  const viaProxy = (
+  const meta = { runId: 'run-1', contextId: 'ctx' };
+  type Publishers = {
+    readonly ctx: Parameters<Parameters<typeof Inbound.register>[1]>[0];
+    readonly api: ReturnType<AgentNetwork['expose']>;
+  };
+
+  /** Publishes on a started app, through a custom proxy (`ctx`) or a stream handle (`api`). */
+  const publishing = async (
     network: AgentNetwork,
-    payload: unknown,
-    publish: 'publish' | 'publishInbound' = 'publish',
-    name = 'coded',
-  ) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const plane = yield* network.run();
-        let ctx!: Parameters<Parameters<typeof Inbound.register>[1]>[0];
-        network.expose(
-          Inbound.register({ channel: 'main', plane }, (context) => {
-            ctx = context;
-            return context.createInteractiveStream({ plane, reconnectWindow: 0 });
-          }),
-        );
-        const meta = { runId: 'run-1', contextId: 'ctx' };
-        yield* Effect.promise(() =>
-          publish === 'publish'
-            ? ctx.publish({ name, payload }, { meta })
-            : ctx.publishInbound({ name, meta, payload }),
-        );
-        return yield* plane.awaitRunEnd('run-1');
-      }).pipe(Effect.scoped),
+    publish: (on: Publishers) => Promise<boolean>,
+  ): Promise<void> => {
+    const app = await network.start();
+    try {
+      let ctx!: Publishers['ctx'];
+      app.expose(
+        Inbound.register({ channel: 'main' }, (context) => {
+          ctx = context;
+          return context.createInteractiveStream({ reconnectWindow: 0 });
+        }),
+      );
+      const api = app.expose(registerSSEStream({ reconnectWindow: 0 }));
+      if (await publish({ ctx, api })) await Effect.runPromise(app.plane.awaitRunEnd('run-1'));
+    } finally {
+      await app.stop();
+    }
+  };
+
+  test('publishInbound decodes: agents and folds get the values, the store the same wire form', async () => {
+    const { network, received, folded, stored } = recording();
+
+    await publishing(network, ({ ctx }) =>
+      ctx.publishInbound({ name: 'coded', meta, payload: wire }),
     );
 
-  test.each([
-    'publish',
-    'publishInbound',
-  ] as const)("a proxy's %s decodes: agents and folds get the values, the store the same wire form", async (publish) => {
-    const { network, received, folded, stored } = recording();
-
-    await viaProxy(network, wire, publish);
-
     expect(received).toEqual([decoded]);
     expect(folded).toEqual([decoded]);
     expect(await stored('coded')).toEqual(wire);
   });
 
-  test('a payload already of the type (e.g. relayed in process) is taken as it is', async () => {
-    const { network, received, folded, stored } = recording();
-
-    await viaProxy(network, decoded);
-
-    expect(received).toEqual([decoded]);
-    expect(folded).toEqual([decoded]);
-    expect(await stored('coded')).toEqual(wire);
-  });
-
-  test('a string that is not valid encoded data is the decoded value: agents and folds agree', async () => {
-    const { network, received, folded, stored } = recording(Strings);
-    // Not base64, so it cannot be wire data: the only consistent reading is the value itself.
-    const literal = { b64: '%%%', uri: 'a b' };
-
-    await viaProxy(network, literal, 'publish', 'strings');
-
-    expect(received).toEqual([literal]);
-    expect(folded).toEqual([literal]);
-    expect(await stored('strings')).toEqual({ b64: 'JSUl', uri: 'a%20b' });
-  });
-
-  test('a payload that is neither is published and stored as given; folds skip it', async () => {
-    const { network, received, folded, stored } = recording(Strings);
-    const broken = { b64: 42, uri: 'a%20b' };
-
-    await viaProxy(network, broken, 'publish', 'strings');
-
-    // As before for agents; the store keeps it as it came, and folds skip (and report) it.
-    expect(received).toEqual([broken]);
-    expect(await stored('strings')).toEqual(broken);
-    expect(folded).toEqual([]);
-  });
-
-  describe('events made with make / makeBound are values, published as they are', () => {
-    // As `make` returns it, decoded: the base64 of "test" and a URI-encoded "%20".
-    const input = { b64: 'dGVzdA==', uri: 'a%2520b' };
+  describe('publish takes the value, never decoded again', () => {
+    // The base64 of "test" and a URI-encoded "%20": both would decode once more.
     const value = { b64: 'test', uri: 'a%20b' };
-    const meta = { runId: 'run-1', contextId: 'ctx' };
-    type Publishers = {
-      readonly ctx: Parameters<Parameters<typeof Inbound.register>[1]>[0];
-      readonly api: ReturnType<AgentNetwork['expose']>;
-    };
+    const encoded = { b64: 'dGVzdA==', uri: 'a%2520b' };
 
-    /** Publishes with `publish` on a shared plane; resolves once the run ended. */
-    const publishing = (network: AgentNetwork, publish: (on: Publishers) => Promise<unknown>) =>
-      Effect.runPromise(
-        Effect.gen(function* () {
-          const plane = yield* network.run();
-          let ctx!: Publishers['ctx'];
-          network.expose(
-            Inbound.register({ channel: 'main', plane }, (context) => {
-              ctx = context;
-              return context.createInteractiveStream({ plane, reconnectWindow: 0 });
-            }),
-          );
-          const api = network.expose(registerSSEStream({ plane, reconnectWindow: 0 }));
-          yield* Effect.promise(() => publish({ ctx, api }));
-          return yield* plane.awaitRunEnd('run-1');
-        }).pipe(Effect.scoped),
-      );
-
-    test.each<[string, (on: Publishers) => Promise<unknown>]>([
-      ['api.publish(make)', ({ api }) => api.publish(Strings.make(input), { meta })],
+    test.each<[string, (on: Publishers) => Promise<boolean>]>([
+      ['api.publish(make)', ({ api }) => api.publish(Strings.make(value), { meta })],
       [
         'api.withMeta().publish(make)',
-        ({ api }) => api.withMeta(meta).publish(Strings.make(input)),
+        ({ api }) => api.withMeta(meta).publish(Strings.make(value)),
       ],
-      ['ctx.publish(make)', ({ ctx }) => ctx.publish(Strings.make(input), { meta })],
-      [
-        'ctx.publish(makeEffect)',
-        ({ ctx }) => ctx.publish(Effect.runSync(Strings.makeEffect(input)), { meta }),
-      ],
-      [
-        'ctx.publishInbound(makeBound)',
-        ({ ctx }) => ctx.publishInbound(Strings.makeBound(meta, input)),
-      ],
-      [
-        'ctx.publishInbound(makeBoundEffect)',
-        ({ ctx }) => ctx.publishInbound(Effect.runSync(Strings.makeBoundEffect(meta, input))),
-      ],
-    ])('%s: agents and folds get the value, never decoded again', async (_label, publish) => {
+      ['ctx.publish(make)', ({ ctx }) => ctx.publish(Strings.make(value), { meta })],
+      ['ctx.publish(fromJson)', ({ ctx }) => ctx.publish(Strings.fromJson(encoded), { meta })],
+      ['ctx.publish(a copy)', ({ ctx }) => ctx.publish({ ...Strings.make(value) }, { meta })],
+    ])('%s', async (_label, publish) => {
       const { network, received, folded, stored } = recording(Strings);
 
       await publishing(network, publish);
 
       expect(received).toEqual([value]);
       expect(folded).toEqual([value]);
-      expect(await stored('strings')).toEqual(input);
+      expect(await stored('strings')).toEqual(encoded);
     });
+  });
 
-    test('a copy of a made event is data from outside again: decoded as wire data', async () => {
-      const { network, received } = recording(Strings);
+  test.each<[string, (on: Publishers) => Promise<boolean>, string[]]>([
+    [
+      'publish: the JSON form instead of the value',
+      ({ api }) => api.publish({ name: 'coded', payload: wire }, { meta }),
+      ['n', 'at'],
+    ],
+    [
+      'publishInbound: JSON that does not decode',
+      ({ ctx }) =>
+        ctx.publishInbound({ name: 'coded', meta, payload: { ...wire, b64: '%%%', at: 7 } }),
+      ['b64', 'at'],
+    ],
+  ])('%s is refused, naming event and paths: nothing is published', async (_label, publish, paths) => {
+    const { network, received, stored } = recording();
+    let error: unknown;
 
-      await publishing(network, ({ ctx }) => ctx.publish({ ...Strings.make(input) }, { meta }));
+    await publishing(network, (on) =>
+      publish(on).catch((thrown: unknown) => {
+        error = thrown;
+        return false;
+      }),
+    );
 
-      // "test" read as base64, "a%20b" as URI-encoded: the wire rule, for an object of unknown origin.
-      expect(received).toEqual([{ b64: Buffer.from('test', 'base64').toString(), uri: 'a b' }]);
-    });
+    expect(error).toBeInstanceOf(InvalidEventError);
+    expect(error).toMatchObject({ eventName: 'coded' });
+    expect((error as InvalidEventError).issues.map((issue) => issue.path)).toEqual(paths);
+    expect(received).toEqual([]);
+    expect(await stored('coded')).toBeUndefined();
   });
 
   test('a request body is wire data too: the start event is decoded, not taken as it is', async () => {

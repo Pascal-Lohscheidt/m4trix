@@ -111,9 +111,7 @@
                 "list": []
               }
             },
-            "channels": [
-              "client"
-            ]
+            "channels": ["client"]
           },
           ".frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"text\":\"\",\"n\":\"NaN\",\"flag\":false,\"nothing\":null,\"nested\":{\"list\":[]}}}\n\n",
           ".read": {
@@ -146,15 +144,10 @@
               "flag": false,
               "nothing": null,
               "nested": {
-                "list": [
-                  1,
-                  "Infinity"
-                ]
+                "list": [1, "Infinity"]
               }
             },
-            "channels": [
-              "client"
-            ]
+            "channels": ["client"]
           },
           ".frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"text\":\"\",\"n\":1,\"flag\":false,\"nothing\":null,\"nested\":{\"list\":[1,\"Infinity\"]}}}\n\n",
           ".read": {
@@ -223,9 +216,7 @@
             "payload": {
               "v": "2026-01-02T03:04:05.006Z"
             },
-            "channels": [
-              "client"
-            ]
+            "channels": ["client"]
           },
           ".frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":\"2026-01-02T03:04:05.006Z\"}}\n\n",
           ".read": {
@@ -247,26 +238,14 @@
               "ts": 0
             },
             "payload": {
-              "v": [
-                [
-                  "a",
-                  1
-                ]
-              ]
+              "v": [["a", 1]]
             },
-            "channels": [
-              "client"
-            ]
+            "channels": ["client"]
           },
           ".frame": "id: cursor\nevent: subject\ndata: {\"name\":\"subject\",\"meta\":{\"runId\":\"run-1\",\"contextId\":\"ctx\",\"causationId\":\"uuid-2\",\"depth\":1,\"eventId\":\"uuid-1\",\"ts\":0},\"payload\":{\"v\":[[\"a\",1]]}}\n\n",
           ".read": {
             "v": {
-              "$map": [
-                [
-                  "a",
-                  1
-                ]
-              ]
+              "$map": [["a", 1]]
             }
           }
         }
@@ -680,18 +659,13 @@
           ".parameters.properties.trimmed.description": "a string that will be decoded as a trimmed string",
           ".parameters.properties.big.description": "(nothing)",
           ".parameters.properties.big.pattern": "^-?\\d+$",
-          ".parameters.properties.note.anyOf[0].required": [
-            "_tag",
-            "value"
-          ],
+          ".parameters.properties.note.anyOf[0].required": ["_tag", "value"],
           ".parameters.properties.note.anyOf[0].properties._tag.enum[0]": "Some",
           ".parameters.properties.note.anyOf[0].properties.value": {
             "type": "string"
           },
           ".parameters.properties.note.anyOf[0].description": "(nothing)",
-          ".parameters.properties.note.anyOf[1].required": [
-            "_tag"
-          ],
+          ".parameters.properties.note.anyOf[1].required": ["_tag"],
           ".parameters.properties.note.anyOf[1].properties._tag.enum[0]": "None",
           ".parameters.properties.note.anyOf[1].properties.value": "(nothing)",
           ".parameters.properties.note.anyOf[1].description": "(nothing)",
@@ -743,6 +717,46 @@
               "type": "string"
             }
           ]
+        }
+      }
+    }
+  },
+  {
+    "reason": "An agent emits the value of an event. 0.18 took its JSON form too, and filled in what decoding fills in; `Event.fromJson(json)` does that now.",
+    "now": {
+      "payloads.json": {
+        "date: an ISO string": {
+          ".stored": "(nothing)",
+          ".frame": "(nothing)",
+          ".read": "(nothing)",
+          ".error": "Agent \"writer\" emitted \"subject\" with a payload that does not match its schema (at at)"
+        },
+        "number from string: a string": {
+          ".stored": "(nothing)",
+          ".frame": "(nothing)",
+          ".read": "(nothing)",
+          ".error": "Agent \"writer\" emitted \"subject\" with a payload that does not match its schema (at n)"
+        },
+        "class: the encoded form": {
+          ".stored": "(nothing)",
+          ".frame": "(nothing)",
+          ".read": "(nothing)",
+          ".error": "Agent \"writer\" emitted \"subject\" with a payload that does not match its schema (at money)"
+        },
+        "optional with a default: absent": {
+          ".stored": "(nothing)",
+          ".frame": "(nothing)",
+          ".read": "(nothing)",
+          ".error": "Agent \"writer\" emitted \"subject\" with a payload that does not match its schema (at a)"
+        },
+        "optional with a default: undefined": {
+          ".stored": "(nothing)",
+          ".frame": "(nothing)",
+          ".read": "(nothing)",
+          ".error": "Agent \"writer\" emitted \"subject\" with a payload that does not match its schema (at a)"
+        },
+        "redacted, transient: too short": {
+          ".error": "Agent \"writer\" emitted \"subject\" with a payload that does not match its schema (at token.value)"
         }
       }
     }

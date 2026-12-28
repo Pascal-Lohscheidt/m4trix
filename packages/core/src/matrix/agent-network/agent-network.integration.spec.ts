@@ -1,6 +1,6 @@
 import { Effect, Queue, Schema as S } from 'effect';
 import { describe, expect, test, vitest } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
 import type { EventMeta } from './agent-network-event.js';
@@ -47,19 +47,18 @@ describe('AgentNetwork integration', () => {
         const main = mainChannel;
         const client = createChannel('client');
         registerAgent(
-          AgentFactory.run()
+          Agent.of('weather-set-listener')
             .listensTo([weatherSet])
             .emits([weatherForecast])
             // biome-ignore lint/suspicious/noExplicitAny: needed for builder pattern
-            .logic(logicSpy as any)
-            .produce({}),
+            .logic(logicSpy as any),
         )
           .subscribe(main)
           .publishTo(client);
       }, directSubscribers);
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const mainCh = network.getMainChannel()!;
         const clientCh = network.getChannels().get('client')!;
 
@@ -137,30 +136,28 @@ describe('AgentNetwork integration', () => {
         const orderOut = createChannel('order-out');
 
         registerAgent(
-          AgentFactory.run()
+          Agent.of('weather-set-listener')
             .listensTo([weatherSet])
             .emits([weatherForecast])
             // biome-ignore lint/suspicious/noExplicitAny: needed for builder pattern
-            .logic(weatherSpy as any)
-            .produce({}),
+            .logic(weatherSpy as any),
         )
           .subscribe(main)
           .publishTo(weatherOut);
 
         registerAgent(
-          AgentFactory.run()
+          Agent.of('order-placed-listener')
             .listensTo([orderPlaced])
             .emits([orderConfirmed])
             // biome-ignore lint/suspicious/noExplicitAny: needed for builder pattern
-            .logic(orderSpy as any)
-            .produce({}),
+            .logic(orderSpy as any),
         )
           .subscribe(main)
           .publishTo(orderOut);
       }, directSubscribers);
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const mainCh = network.getMainChannel()!;
         const weatherOutCh = network.getChannels().get('weather-out')!;
         const orderOutCh = network.getChannels().get('order-out')!;
@@ -237,19 +234,18 @@ describe('AgentNetwork integration', () => {
         const main = mainChannel;
         const out = createChannel('out');
         registerAgent(
-          AgentFactory.run()
+          Agent.of('event-a-listener')
             .listensTo([eventA, eventB])
             .emits([resultEvent])
             // biome-ignore lint/suspicious/noExplicitAny: needed for builder pattern
-            .logic(multiSpy as any)
-            .produce({}),
+            .logic(multiSpy as any),
         )
           .subscribe(main)
           .publishTo(out);
       }, directSubscribers);
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const mainCh = network.getMainChannel()!;
         const outCh = network.getChannels().get('out')!;
 
@@ -309,7 +305,7 @@ describe('AgentNetwork integration', () => {
         const finalized = createChannel('finalized');
 
         registerAgent(
-          AgentFactory.run()
+          Agent.of('task-created-listener')
             .listensTo([taskCreated])
             .emits([taskEnriched])
             .logic(async ({ triggerEvent, emit }) => {
@@ -321,14 +317,13 @@ describe('AgentNetwork integration', () => {
                   slug: p.title.toLowerCase().replace(/\s+/g, '-'),
                 },
               });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(main)
           .publishTo(enriched);
 
         registerAgent(
-          AgentFactory.run()
+          Agent.of('task-enriched-listener')
             .listensTo([taskEnriched])
             .emits([taskFinalized])
             .logic(async ({ triggerEvent, emit }) => {
@@ -343,15 +338,14 @@ describe('AgentNetwork integration', () => {
                   id: `task-${p.slug}`,
                 },
               });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(enriched)
           .publishTo(finalized);
       }, directSubscribers);
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const mainCh = network.getMainChannel()!;
         const finalizedCh = network.getChannels().get('finalized')!;
 
@@ -411,12 +405,11 @@ describe('AgentNetwork integration', () => {
         const out = createChannel('out');
 
         registerAgent(
-          AgentFactory.run()
+          Agent.of('main-listener')
             .listensTo([mainEvent, logsEvent])
             .emits([combined])
             // biome-ignore lint/suspicious/noExplicitAny: needed for builder pattern
-            .logic(combinedSpy as any)
-            .produce({}),
+            .logic(combinedSpy as any),
         )
           .subscribe(main)
           .subscribe(logs)
@@ -424,7 +417,7 @@ describe('AgentNetwork integration', () => {
       }, directSubscribers);
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const mainCh = network.getMainChannel()!;
         const logsCh = network.getChannels().get('logs')!;
         const outCh = network.getChannels().get('out')!;
@@ -498,18 +491,17 @@ describe('AgentNetwork integration', () => {
         const main = mainChannel;
         const out = createChannel('out');
         registerAgent(
-          AgentFactory.run()
+          Agent.of('listener')
             .emits([resultEvent])
             // biome-ignore lint/suspicious/noExplicitAny: needed for builder pattern
-            .logic(catchAllSpy as any)
-            .produce({}),
+            .logic(catchAllSpy as any),
         )
           .subscribe(main)
           .publishTo(out);
       }, directSubscribers);
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const mainCh = network.getMainChannel()!;
         const outCh = network.getChannels().get('out')!;
 
@@ -576,19 +568,18 @@ describe('AgentNetwork integration', () => {
         const main = mainChannel;
         const out = createChannel('out');
         registerAgent(
-          AgentFactory.run()
+          Agent.of('tick-listener')
             .listensTo([tick])
             .emits([tock])
             // biome-ignore lint/suspicious/noExplicitAny: needed for builder pattern
-            .logic(counterSpy as any)
-            .produce({}),
+            .logic(counterSpy as any),
         )
           .subscribe(main)
           .publishTo(out);
       }, directSubscribers);
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const mainCh = network.getMainChannel()!;
         const outCh = network.getChannels().get('out')!;
 
@@ -635,7 +626,7 @@ describe('AgentNetwork integration', () => {
         const main = mainChannel;
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('weather-set-listener')
             .listensTo([weatherSet])
             .emits([weatherForecast])
             .logic(async ({ triggerEvent, emit }) => {
@@ -645,22 +636,21 @@ describe('AgentNetwork integration', () => {
                   forecast: `Temp was ${(triggerEvent.payload as { temp: number }).temp}`,
                 },
               });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(main)
           .publishTo(client);
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
+        const { plane } = app;
         const mainCh = network.getMainChannel()!;
 
         yield* Effect.sleep('10 millis');
 
-        const api = network.expose(
+        const api = app.expose(
           registerSSEStream({
-            plane,
             channel: ChannelName('client'),
           }),
         );
@@ -695,12 +685,13 @@ describe('AgentNetwork integration', () => {
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
+        const { plane } = app;
         const clientCh = network.getChannels().get('client')!;
 
         yield* Effect.sleep('10 millis');
 
-        const api = network.expose(registerSSEStream({ plane }));
+        const api = app.expose(registerSSEStream());
 
         yield* Effect.forkChild(
           Effect.sleep('20 millis').pipe(
@@ -740,12 +731,13 @@ describe('AgentNetwork integration', () => {
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
+        const { plane } = app;
         const outCh = network.getChannels().get('out')!;
 
         yield* Effect.sleep('10 millis');
 
-        const api = network.expose(registerSSEStream({ plane }));
+        const api = app.expose(registerSSEStream());
 
         yield* Effect.forkChild(
           Effect.sleep('20 millis').pipe(

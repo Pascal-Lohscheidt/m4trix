@@ -1,22 +1,43 @@
 import { Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';
-import { AgentFactory } from './agent-factory.js';
+import { Agent } from './agent.js';
+import { AgentBuilder } from './agent-builder.js';
 import { AgentNetworkEvent } from './agent-network/agent-network-event.js';
 import { DependencyLayer } from './dependency-layer.js';
 import { Tool } from './tool.js';
 import { AgentParamsError, type ValidationIssue } from './validation.js';
 
-describe('AgentFactory', () => {
-  test('should create an agent that works with basic setup', () => {
-    const agentFactory = AgentFactory.run();
-    expect(agentFactory).toBeDefined();
+describe('AgentBuilder', () => {
+  test('Agent.of starts one; its constructor is not for users', () => {
+    const builder = Agent.of('agent');
+
+    expect(builder).toBeInstanceOf(AgentBuilder);
+    // @ts-expect-error - the constructor is private
+    const construct = () => new AgentBuilder({});
+    expect(construct).toBeTypeOf('function');
+  });
+
+  test('an agent without logic is refused when it is used, by its name', () => {
+    expect(() => Agent.of('idle').produce()).toThrow(
+      'Agent "idle" has no logic: call .logic(...) before it is used',
+    );
+  });
+
+  test('getters tell what was declared; the logic stays when more is added after it', () => {
+    const Asked = AgentNetworkEvent.of('asked', S.Struct({}));
+    const logic = async () => {};
+    const builder = Agent.of('agent').logic(logic).listensTo([Asked]);
+
+    expect(Agent.of('agent').getLogic()).toBeUndefined();
+    expect(builder.getLogic()).toBe(logic);
+    expect(builder.produce().getListensTo()).toEqual(['asked']);
   });
 
   test('listensTo accumulates event types', () => {
     const AddTask = AgentNetworkEvent.of('add-task', S.Struct({ title: S.String }));
     const RemoveTask = AgentNetworkEvent.of('remove-task', S.Struct({ id: S.String }));
 
-    const factory = AgentFactory.run().listensTo([AddTask, RemoveTask]);
+    const factory = Agent.of('agent').listensTo([AddTask, RemoveTask]);
 
     const events = factory.getListensTo();
     expect(events).toHaveLength(2);
@@ -28,7 +49,7 @@ describe('AgentFactory', () => {
     const TaskAdded = AgentNetworkEvent.of('task-added', S.Struct({ title: S.String }));
     const TaskRemoved = AgentNetworkEvent.of('task-removed', S.Struct({ id: S.String }));
 
-    const factory = AgentFactory.run().emits([TaskAdded, TaskRemoved]);
+    const factory = Agent.of('agent').emits([TaskAdded, TaskRemoved]);
 
     const events = factory.getEmits();
     expect(events).toHaveLength(2);
@@ -41,7 +62,7 @@ describe('AgentFactory', () => {
     const RemoveTask = AgentNetworkEvent.of('remove-task', S.Struct({ id: S.String }));
     const TaskAdded = AgentNetworkEvent.of('task-added', S.Struct({ title: S.String }));
 
-    const factory = AgentFactory.run()
+    const factory = Agent.of('agent')
       .listensTo([AddTask, RemoveTask])
       .emits([TaskAdded])
       .logic(({ triggerEvent, emit }) => {
@@ -58,7 +79,7 @@ describe('AgentFactory', () => {
         return Promise.resolve();
       });
 
-    const agent = factory.produce({});
+    const agent = factory.produce();
     expect(agent).toBeDefined();
   });
 
@@ -68,7 +89,7 @@ describe('AgentFactory', () => {
       model: S.String,
     });
 
-    const factory = AgentFactory.run()
+    const factory = Agent.of('agent')
       .params(paramsSchema)
       .logic(({ params }) => {
         expectTypeOf(params).toEqualTypeOf(paramsSchema.Type);
@@ -90,7 +111,7 @@ describe('AgentFactory', () => {
       config: openAiConfig,
     }).define<{ client: { complete: (prompt: string) => Promise<string> } }>();
 
-    const factory = AgentFactory.run()
+    const factory = Agent.of('agent')
       .dependsOn(openAiLayer)
       .logic(({ layers }) => {
         const openAi = layers.OpenAi;
@@ -110,7 +131,7 @@ describe('AgentFactory', () => {
       config: S.Struct({}),
     });
 
-    expect(() => AgentFactory.run().dependsOn(layer).dependsOn(layer)).toThrow(
+    expect(() => Agent.of('listener').dependsOn(layer).dependsOn(layer)).toThrow(
       /Duplicate layer name: Db/,
     );
   });
@@ -122,11 +143,11 @@ describe('AgentFactory', () => {
       config: S.Struct({ url: S.String }),
     });
 
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .dependsOn(dbLayer)
       .listensTo([taskRequested])
       .logic(() => Promise.resolve())
-      .produce({});
+      .produce();
 
     expect(agent.getListensTo()).toEqual(['task-requested']);
     expect(agent.getDependencyLayers()).toEqual([dbLayer]);
@@ -147,7 +168,7 @@ describe('AgentFactory', () => {
         return { name };
       });
 
-    const factory = AgentFactory.run()
+    const factory = Agent.of('agent')
       .tools(findUser)
       .logic(({ tools }) => {
         expect(tools.toToolSchemas()).toHaveLength(1);
@@ -178,7 +199,7 @@ describe('AgentFactory', () => {
       .dependsOn(dbLayer)
       .define(async () => ({ ok: true }));
 
-    const factory = AgentFactory.run().tools([toolA, toolB]);
+    const factory = Agent.of('agent').tools([toolA, toolB]);
 
     expect(factory.getDependencyLayers()).toEqual([dbLayer]);
   });
@@ -195,7 +216,7 @@ describe('AgentFactory', () => {
       .output(S.Struct({ text: S.String }))
       .define(({ input }) => input);
 
-    const factory = AgentFactory.run().tools(tool);
+    const factory = Agent.of('agent').tools(tool);
 
     expect(factory.getTools()[0]?.emitEvents).toEqual([ToolUsed]);
   });
@@ -208,7 +229,7 @@ describe('AgentFactory', () => {
       config: S.Struct({}),
     });
 
-    const base = AgentFactory.run();
+    const base = Agent.of('base');
     const withParams = base.params(S.Struct({ userId: S.String }));
     const withListensTo = withParams.listensTo([taskRequested]);
     const withEmits = withListensTo.emits([taskCreated]);
@@ -235,7 +256,7 @@ describe('AgentFactory', () => {
       config: dbConfig,
     }).define<{ pool: { query: (sql: string) => Promise<unknown> } }>();
 
-    const factory = AgentFactory.run()
+    const factory = Agent.of('agent')
       .params(paramsSchema)
       .dependsOn(dbLayer)
       .listensTo([taskRequested])
@@ -257,9 +278,9 @@ describe('AgentFactory', () => {
   });
 });
 
-describe('AgentFactory.produce params validation', () => {
+describe('AgentBuilder.produce', () => {
   const paramsSchema = S.Struct({ model: S.Trim, maxLoops: S.Number });
-  const factory = AgentFactory.run()
+  const factory = Agent.of('agent')
     .params(paramsSchema)
     .logic(async () => {});
 
@@ -282,7 +303,7 @@ describe('AgentFactory.produce params validation', () => {
 
   test('the agent receives the decoded params (schema transformations applied)', async () => {
     let received: unknown;
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .params(paramsSchema)
       .logic(async ({ params }) => {
         received = params;
@@ -296,7 +317,7 @@ describe('AgentFactory.produce params validation', () => {
 
   test('values already of the schema type pass, also for transforming schemas', async () => {
     let received: unknown;
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .params(S.Struct({ count: S.NumberFromString }))
       .logic(async ({ params }) => {
         received = params;
@@ -308,9 +329,19 @@ describe('AgentFactory.produce params validation', () => {
     expect(received).toEqual({ count: 3 });
   });
 
+  test('params are required for an agent that takes them, and typed', () => {
+    const check = () => {
+      // @ts-expect-error - the agent takes params
+      factory.produce();
+      // @ts-expect-error - "modell" is unknown
+      factory.produce({ modell: 'gpt', maxLoops: 1 });
+    };
+    expect(check).toThrow(AgentParamsError);
+  });
+
   test('factories without paramsSchema accept any params', () => {
     expect(() =>
-      AgentFactory.run()
+      Agent.of('listener')
         .logic(async () => {})
         .produce({ anything: 1 }),
     ).not.toThrow();

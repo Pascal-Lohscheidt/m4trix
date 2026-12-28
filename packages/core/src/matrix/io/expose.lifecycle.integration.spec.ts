@@ -1,6 +1,6 @@
 import { Effect, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import type { Envelope } from '../agent-network/event-plane.js';
@@ -88,7 +88,7 @@ function recordingTracer(options: { invokeEndDelayMs?: number } = {}): {
   return { tracer, calls };
 }
 
-const requestAgent = AgentFactory.run()
+const requestAgent = Agent.of('request-agent')
   .listensTo([requestEvent])
   .emits([answerEvent, progressEvent]);
 type RequestAgentLogic = Parameters<typeof requestAgent.logic>[0];
@@ -100,7 +100,7 @@ function singleAgentNetwork(
 ) {
   return AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
     const client = createChannel('client').proxy(proxy.sse());
-    registerAgent(requestAgent.logic(logic).produce({})).subscribe(mainChannel).publishTo(client);
+    registerAgent(requestAgent.logic(logic)).subscribe(mainChannel).publishTo(client);
     if (options.endsOnAnswer) endsOn(answerEvent);
   }, options.setup);
 }
@@ -135,13 +135,12 @@ describe('expose run lifecycle', () => {
         ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
           const client = createChannel('client').proxy(proxy.sse());
           registerAgent(
-            AgentFactory.run()
+            Agent.of('message-listener')
               .listensTo([message])
               .emits([message])
               .logic(async ({ triggerEvent, emit }) => {
                 emit(message.make({ role: 'assistant', text: `re: ${triggerEvent.payload.text}` }));
-              })
-              .produce({}),
+              }),
           )
             .subscribe(mainChannel)
             .publishTo(client);
@@ -167,7 +166,7 @@ describe('expose run lifecycle', () => {
       let agentId: string | undefined;
       const network = AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent }) => {
         const client = createChannel('client').proxy(proxy.sse());
-        const agent = AgentFactory.run()
+        const agent = Agent.of('agent')
           .listensTo([requestEvent])
           .emits([answerEvent])
           .logic(async ({ emit, complete }) => {
@@ -175,7 +174,7 @@ describe('expose run lifecycle', () => {
             emit(answerEvent.make({ answer: 'b' }));
             complete();
           })
-          .produce({});
+          .produce();
         agentId = agent.getId();
         registerAgent(agent).subscribe(mainChannel).publishTo(client);
       });
@@ -201,15 +200,14 @@ describe('expose run lifecycle', () => {
       const network = AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent }) => {
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('request-listener')
             .listensTo([requestEvent])
             .emits([answerEvent])
             .tools(finish)
             .logic(async ({ emit, tools }) => {
               emit(answerEvent.make({ answer: 'done' }));
               await tools.toTools()[0]?.execute({});
-            })
-            .produce({}),
+            }),
         )
           .subscribe(mainChannel)
           .publishTo(client);
@@ -231,23 +229,21 @@ describe('expose run lifecycle', () => {
         ({ mainChannel, createChannel, proxy, registerAgent }) => {
           const client = createChannel('client').proxy(proxy.sse());
           registerAgent(
-            AgentFactory.run()
+            Agent.of('request-listener')
               .listensTo([requestEvent])
               .logic(async () => {
                 throw boom;
-              })
-              .produce({}),
+              }),
           )
             .subscribe(mainChannel)
             .publishTo(client);
           registerAgent(
-            AgentFactory.run()
+            Agent.of('request-listener-2')
               .listensTo([requestEvent])
               .logic(async ({ signal }) => {
                 siblingSignal = signal;
                 await aborted(signal);
-              })
-              .produce({}),
+              }),
           )
             .subscribe(mainChannel)
             .publishTo(client);
@@ -305,24 +301,22 @@ describe('expose run lifecycle', () => {
         ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
           const client = createChannel('client').proxy(proxy.sse());
           registerAgent(
-            AgentFactory.run()
+            Agent.of('request-listener')
               .listensTo([requestEvent])
               .logic(async () => {
                 throw new Error('flaky');
-              })
-              .produce({}),
+              }),
           )
             .subscribe(mainChannel)
             .publishTo(client);
           registerAgent(
-            AgentFactory.run()
+            Agent.of('request-listener-2')
               .listensTo([requestEvent])
               .emits([answerEvent])
               .logic(async ({ emit }) => {
                 await new Promise((resolve) => setTimeout(resolve, 20));
                 emit(answerEvent.make({ answer: 'still here' }));
-              })
-              .produce({}),
+              }),
           )
             .subscribe(mainChannel)
             .publishTo(client);
@@ -517,7 +511,7 @@ describe('expose run lifecycle', () => {
         ({ mainChannel, createChannel, proxy, registerAgent }) => {
           const client = createChannel('client').proxy(proxy.sse());
           registerAgent(
-            AgentFactory.run()
+            Agent.of('request-listener')
               .listensTo([requestEvent])
               .emits([progressEvent])
               .tools(waitForAbort)
@@ -527,8 +521,7 @@ describe('expose run lifecycle', () => {
                 await tools.toTools()[0]?.execute({});
                 // The run is over: this emit is dropped on purpose.
                 emit(progressEvent.make({ step: 2 }));
-              })
-              .produce({}),
+              }),
           )
             .subscribe(mainChannel)
             .publishTo(client);
@@ -619,16 +612,15 @@ describe('expose run lifecycle', () => {
     });
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
-      const api = network.expose(
+      const app = yield* network.startScoped();
+      const api = app.expose(
         registerSSEStream({
           reconnectWindow: 0,
-          plane,
           onRequest: async ({ emitStartEvent, payload }) => {
             emitStartEvent({
               runId: 'half-started',
               contextId: 'ctx',
-              event: requestEvent.make(payload),
+              event: requestEvent.fromJson(payload),
             });
             await new Promise((resolve) => setTimeout(resolve, 10));
             throw new Error('lookup failed');
@@ -676,14 +668,15 @@ describe('expose run lifecycle', () => {
       });
     });
 
-    test('network.run() returns once agents are subscribed', async () => {
+    test('network.start() returns once agents are subscribed', async () => {
       const network = singleAgentNetwork(async ({ emit }) => {
         emit(answerEvent.make({ answer: 'ready' }));
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
-        const api = network.expose(registerSSEStream({ plane }));
+        const app = yield* network.startScoped();
+        const { plane } = app;
+        const api = app.expose(registerSSEStream());
         const main = ChannelName('main');
         return yield* Effect.tryPromise(() =>
           api.createStream({ request: post({}) }, async (stream) => {
@@ -717,15 +710,14 @@ describe('expose run lifecycle', () => {
       const stalledReader = gateForTest();
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
-        const api = network.expose(
+        const app = yield* network.startScoped();
+        const api = app.expose(
           registerSSEStream({
-            plane,
             onRequest: ({ emitStartEvent, req, payload }) =>
               emitStartEvent({
                 runId: req.runId ?? crypto.randomUUID(),
                 contextId: 'shared',
-                event: requestEvent.make(payload),
+                event: requestEvent.fromJson(payload),
               }),
           }),
         );
@@ -768,15 +760,14 @@ describe('expose run lifecycle', () => {
       );
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
-        const api = network.expose(
+        const app = yield* network.startScoped();
+        const api = app.expose(
           registerSSEStream({
-            plane,
             onRequest: ({ emitStartEvent, req, payload }) =>
               emitStartEvent({
                 runId: req.runId ?? crypto.randomUUID(),
                 contextId: 'shared',
-                event: requestEvent.make(payload),
+                event: requestEvent.fromJson(payload),
               }),
           }),
         );

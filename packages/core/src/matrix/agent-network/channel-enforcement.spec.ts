@@ -1,6 +1,6 @@
 import { Effect, Queue, Schema as S } from 'effect';
 import { describe, expect, test, vi } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { ChannelName } from '../identifiers/channel-name.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
 import { EmitValidationError } from '../validation.js';
@@ -33,7 +33,7 @@ function onPlane<A>(
 ): Promise<A> {
   return Effect.runPromise(
     Effect.gen(function* () {
-      const plane = yield* network.run();
+      const { plane } = yield* network.startScoped();
       return yield* body({
         plane,
         main: yield* plane.subscribe(main),
@@ -47,7 +47,7 @@ describe('channel.events([...]) enforcement', () => {
   test('an agent publishing only to channels that do not accept an event fails with EmitValidationError (channel)', async () => {
     let caught: unknown;
     let clientChannel: ConfiguredChannel | undefined;
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([start])
       .emits([answer, note])
       .logic(async ({ emit }) => {
@@ -57,7 +57,7 @@ describe('channel.events([...]) enforcement', () => {
           caught = error;
         }
       })
-      .produce({});
+      .produce();
     const network = AgentNetwork.setup(
       ({ mainChannel, createChannel, registerAgent }) => {
         clientChannel = createChannel('client');
@@ -88,14 +88,14 @@ describe('channel.events([...]) enforcement', () => {
   });
 
   test("an agent's event goes to those of its channels that accept it", async () => {
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([start])
       .emits([answer, note])
       .logic(async ({ emit }) => {
         emit(note.make({ from: 'agent' }));
         emit(answer.make({ text: 'ok' }));
       })
-      .produce({});
+      .produce();
     const network = AgentNetwork.setup(
       ({ mainChannel, createChannel, registerAgent, endsOn }) => {
         const clientChannel = createChannel('client').events([answer]);
@@ -132,11 +132,9 @@ describe('channel.events([...]) enforcement', () => {
         const clientChannel = createChannel('client').events([answer]);
         // Listens to everything on client.
         registerAgent(
-          AgentFactory.run()
-            .logic(async ({ triggerEvent }) => {
-              triggers.push((triggerEvent as Envelope).name);
-            })
-            .produce({}),
+          Agent.of('listener').logic(async ({ triggerEvent }) => {
+            triggers.push((triggerEvent as Envelope).name);
+          }),
         ).subscribe(clientChannel);
       },
       { logger },
@@ -170,15 +168,13 @@ describe('channel.events([...]) enforcement', () => {
       { logger: quietLogger() },
     );
 
-    const results = await onPlane(network, ({ plane }) =>
-      Effect.promise(async () => {
-        const api = network.expose(registerSSEStream({ plane }));
-        return [
-          await api.publish(note.make({ from: 'proxy' }), { meta }),
-          await api.publish(start.make({}), { meta }),
-        ];
-      }),
-    );
+    const app = await network.start();
+    const api = app.expose(registerSSEStream());
+    const results = [
+      await api.publish(note.make({ from: 'proxy' }), { meta }),
+      await api.publish(start.make({}), { meta }),
+    ];
+    await app.stop();
 
     expect(results).toEqual([false, true]);
   });

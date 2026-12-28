@@ -1,6 +1,6 @@
 import { Effect, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { DependencyLayer } from '../dependency-layer.js';
 import { AgentNetwork } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
@@ -23,12 +23,11 @@ describe('AgentNetwork dependency layers', () => {
   }).define<{ pool: { query: (sql: string) => Promise<unknown> } }>();
 
   test('registers agent when network declares matching dependencies', () => {
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .dependsOn(openAiLayer)
       .listensTo([pingEvent])
       .emits([pongEvent])
-      .logic(async () => {})
-      .produce({});
+      .logic(async () => {});
 
     expect(() =>
       AgentNetwork.dependsOn(openAiLayer).setup(
@@ -47,11 +46,22 @@ describe('AgentNetwork dependency layers', () => {
     expectTypeOf(network).toEqualTypeOf<AgentNetwork<typeof openAiLayer>>();
   });
 
+  test('dependsOn accumulates layers; two of one name are refused', () => {
+    const network = AgentNetwork.dependsOn(openAiLayer)
+      .dependsOn(dbLayer)
+      .setup(() => {});
+
+    expect(network.getDependencyLayers()).toEqual([openAiLayer, dbLayer]);
+    expectTypeOf(network).toEqualTypeOf<AgentNetwork<typeof openAiLayer | typeof dbLayer>>();
+    expect(() => AgentNetwork.dependsOn(dbLayer).dependsOn([dbLayer])).toThrow(
+      'Duplicate layer name: Db',
+    );
+  });
+
   test('throws dependency mismatch when registering agent', () => {
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .dependsOn(openAiLayer)
-      .logic(async () => {})
-      .produce({});
+      .logic(async () => {});
 
     expect(() =>
       AgentNetwork.dependsOn(dbLayer).setup(({ mainChannel, registerAgent }) => {
@@ -60,25 +70,29 @@ describe('AgentNetwork dependency layers', () => {
     ).toThrow('Dependency mismatch for agent');
   });
 
-  test('throws when run is missing required layer injection', () => {
+  test('throws when run is missing required layer injection', async () => {
     const network = AgentNetwork.dependsOn(openAiLayer).setup(({ mainChannel, registerAgent }) => {
-      const agent = AgentFactory.run()
+      const agent = Agent.of('agent')
         .dependsOn(openAiLayer)
         .listensTo([pingEvent])
-        .logic(async () => {})
-        .produce({});
+        .logic(async () => {});
       registerAgent(agent).subscribe(mainChannel);
     });
 
-    expect(() => network.run()).toThrow(
-      'Network run requires layers injection for declared dependencies',
+    // @ts-expect-error - the network declares a layer
+    expect(() => network.startScoped()).toThrow(
+      'The network needs its layers: pass { layers } with OpenAi',
+    );
+    // @ts-expect-error - the network declares a layer
+    await expect(network.start()).rejects.toThrow(
+      'The network needs its layers: pass { layers } with OpenAi',
     );
   });
 
   test('injects layers into agent logic during run', async () => {
     const createSpy = vi.fn(async () => ({ choices: [{ message: { content: 'ok' } }] }));
 
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .dependsOn(openAiLayer)
       .listensTo([pingEvent])
       .emits([pongEvent])
@@ -89,16 +103,11 @@ describe('AgentNetwork dependency layers', () => {
           messages: [{ role: 'user', content: String(triggerEvent.payload.n) }],
         });
         emit({ name: 'pong', payload: { n: triggerEvent.payload.n + 1 } });
-      })
-      .produce({});
+      });
 
-    // The test reads the pong from the run's history: nothing listens to it.
-    const network = AgentNetwork.dependsOn(openAiLayer).setup(
-      ({ mainChannel, registerAgent }) => {
-        registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
-      },
-      { wiring: { ignore: ['unconsumed-event'] } },
-    );
+    const network = AgentNetwork.dependsOn(openAiLayer).setup(({ mainChannel, registerAgent }) => {
+      registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+    });
     const openAiInstance = openAiLayer.make({
       client: {
         chat: {
@@ -112,7 +121,7 @@ describe('AgentNetwork dependency layers', () => {
     const typeOnly = false as boolean;
 
     if (typeOnly) {
-      network.run({
+      network.startScoped({
         layers: {
           // @ts-expect-error - runtime layers must be constructed with layer.make(...)
           OpenAi: {
@@ -130,13 +139,13 @@ describe('AgentNetwork dependency layers', () => {
     }
 
     const program = network
-      .run({
+      .startScoped({
         layers: {
           OpenAi: openAiInstance,
         },
       })
       .pipe(
-        Effect.flatMap((plane) =>
+        Effect.flatMap(({ plane }) =>
           Effect.gen(function* () {
             yield* Effect.sleep('10 millis');
             yield* plane.publish(ChannelName('main'), {
@@ -164,24 +173,19 @@ describe('AgentNetwork dependency layers', () => {
   });
 
   test('network without dependencies still runs without layer injection', async () => {
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([pingEvent])
       .emits([pongEvent])
       .logic(async ({ emit, triggerEvent }) => {
         emit({ name: 'pong', payload: { n: triggerEvent.payload.n + 1 } });
-      })
-      .produce({});
+      });
 
-    // The test reads the pong from the run's history: nothing listens to it.
-    const network = AgentNetwork.setup(
-      ({ mainChannel, registerAgent }) => {
-        registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
-      },
-      { wiring: { ignore: ['unconsumed-event'] } },
-    );
+    const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+      registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+    });
 
-    const program = network.run().pipe(
-      Effect.flatMap((plane) =>
+    const program = network.startScoped().pipe(
+      Effect.flatMap(({ plane }) =>
         Effect.gen(function* () {
           yield* Effect.sleep('10 millis');
           yield* plane.publish(ChannelName('main'), {

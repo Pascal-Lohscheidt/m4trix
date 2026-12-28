@@ -5,15 +5,15 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { describe, expect, test } from 'vitest';
 import { type ScriptedTurn, scriptedModel } from '../../testing/index.js';
 import {
-  AgentFactory,
+  Agent,
   AgentNetwork,
   AgentNetworkEvent,
   codeTool,
   complete,
+  FetchEndpoint,
   type ModelMessage,
   type ModelToolResult,
   mcpTools,
-  NextEndpoint,
   registerSSEStream,
   S,
   type SseProxyConsumerOptions,
@@ -47,7 +47,7 @@ const ask = async (
 ) => {
   const model = scriptedModel(turns);
   const results: Array<ModelToolResult> = [];
-  const agent = AgentFactory.run()
+  const agent = Agent.of('answerer')
     .listensTo([Question])
     .emits([Answer])
     .tools([now])
@@ -74,8 +74,7 @@ const ask = async (
         results.push(...content);
         messages.push({ role: 'tool', content });
       }
-    })
-    .produce({});
+    });
   const network = AgentNetwork.setup(
     ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
       const client = createChannel('client').proxy(proxy.sse());
@@ -83,7 +82,7 @@ const ask = async (
       endsOn(Answer);
     },
   );
-  const POST = NextEndpoint.from(
+  const POST = FetchEndpoint.from(
     network.expose(registerSSEStream({ channel: 'client', triggerEvents: [Question], ...limits })),
   ).handler();
   const response = await POST(

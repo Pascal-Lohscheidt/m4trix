@@ -1,5 +1,5 @@
 /**
- * The public surface of `@m4trix/core` (`.`, `./matrix`, `./testing`): what users need is
+ * The public surface of `@m4trix/core` (`.`, `./testing`): what users need is
  * exported, internal helpers and removed APIs are not. The full surface, with signatures, is
  * checked by the API report (`pnpm --filter @m4trix/core api:check`).
  */
@@ -35,11 +35,11 @@ import * as testing from './testing/index.js';
 /** Runtime exports of the root entry point that users rely on. */
 const expectedValues = [
   'Agent',
-  'AgentFactory',
   'AgentNetwork',
   'AgentNetworkEvent',
   'AgentAbortedError',
   'AgentParamsError',
+  'AskTimeoutError',
   'ConfiguredChannel',
   'ChannelName',
   'ContextFold',
@@ -51,29 +51,32 @@ const expectedValues = [
   'DEFAULT_RUN_MAX_DURATION',
   'DependencyLayer',
   'DependencyLayerInstanceTypeId',
-  'Done',
   'EmitValidationError',
   'EventAggregator',
   'ExposeAuthError',
   'ExposeRunNotFoundError',
   'ExposeValidationError',
   'ExpressEndpoint',
+  'FetchEndpoint',
+  'InvalidEventError',
   'LayerName',
   'ModelError',
+  'NetworkStoppedError',
   'NetworkStoreError',
   'NetworkWiringError',
-  'NextEndpoint',
+  'NonJsonPayloadError',
   'Proxy',
-  'PublishAndAwaitTimeoutError',
+  'ReservedEventNameError',
   'RunCancelledError',
+  'RunEndedError',
   'RunFencedError',
+  'RunIdInUseError',
   'RunLifecycleEvent',
   'RunLimitExceededError',
   'RunTimeoutError',
   'RunUnavailableError',
   'S',
   'SegmentedFold',
-  'Skill',
   'ApprovalDecided',
   'ApprovalRequested',
   'AssistantMessage',
@@ -133,8 +136,17 @@ const expectedValues = [
 /** Names that are internal (or removed) and must not be part of the public surface. */
 const hiddenValues = [
   // removed APIs
-  'SocketIoFactory',
+  'AgentFactory',
   'DepedencyLayer',
+  'Done',
+  'EventAggregatorInstance',
+  'NextEndpoint',
+  'PublishAndAwaitTimeoutError',
+  'Skill',
+  'SocketIoFactory',
+  // types only: `Agent.of(name)` and `network.start()` make them
+  'AgentBuilder',
+  'startNetwork',
   // generic names kept off the root: the strategies live on ContextStrategy
   'approxTokens',
   'dropOldest',
@@ -222,7 +234,7 @@ describe('public API', () => {
     expect(exported.filter((name) => hiddenValues.includes(name))).toEqual([]);
   });
 
-  test('./matrix exports the same values as the root entry point', () => {
+  test('the root exports what the modules under matrix/ export, all of it', () => {
     expect(Object.keys(matrix).sort()).toEqual(Object.keys(root).sort());
   });
 

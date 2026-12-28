@@ -1,6 +1,6 @@
 import { Effect, Schema as S } from 'effect';
 import { describe, expect, test } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import { defineProxyKind, registerSSEStream } from './proxy-consumer.js';
@@ -30,7 +30,7 @@ describe('proxy integration', () => {
     const network = AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent }) => {
       const client = createChannel('client').proxy(proxy.sse());
       registerAgent(
-        AgentFactory.run()
+        Agent.of('request-listener')
           .listensTo([request])
           .emits([response])
           .logic(async ({ triggerEvent, emit }) => {
@@ -39,28 +39,26 @@ describe('proxy integration', () => {
                 message: `Echo: ${(triggerEvent.payload as { message: string }).message}`,
               }),
             );
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(client);
     });
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const app = yield* network.startScoped();
       yield* Effect.sleep('10 millis');
 
-      const api = network.expose(
+      const api = app.expose(
         registerSSEStream({
           reconnectWindow: 0,
           channel: 'client',
-          plane,
           triggerEvents: [request],
           onRequest: ({ emitStartEvent, req, payload }) =>
             emitStartEvent({
               contextId: req.contextId ?? crypto.randomUUID(),
               runId: req.runId ?? crypto.randomUUID(),
-              event: request.make(payload),
+              event: request.fromJson(payload),
             }),
         }),
       );
@@ -92,22 +90,21 @@ describe('proxy integration', () => {
     const network = AgentNetwork.setup(({ mainChannel, createChannel, proxy, registerAgent }) => {
       const client = createChannel('client').proxy(proxy.sse());
       registerAgent(
-        AgentFactory.run()
+        Agent.of('approved-listener')
           .listensTo([approved])
           .emits([ack])
           .logic(async ({ triggerEvent, emit }) => {
             emit(ack.make({ approved: (triggerEvent.payload as { approved: boolean }).approved }));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(client);
     });
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const app = yield* network.startScoped();
       yield* Effect.sleep('10 millis');
-      const api = network.expose(registerSSEStream({ channel: 'client', plane }));
+      const api = app.expose(registerSSEStream({ channel: 'client' }));
 
       const started = deferred();
       const receivedPromise = api.createStream(
@@ -144,33 +141,31 @@ describe('proxy integration', () => {
     const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
       const client = createChannel('client').proxy(custom.onChannel());
       registerAgent(
-        AgentFactory.run()
+        Agent.of('request-listener')
           .listensTo([request])
           .emits([response])
           .logic(async ({ triggerEvent, emit }) => {
             emit(response.make({ value: (triggerEvent.payload as { value: number }).value + 1 }));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(client);
     });
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const app = yield* network.startScoped();
       yield* Effect.sleep('10 millis');
 
-      const api = network.expose(
-        custom.register({ channel: 'client', plane }, ({ createInteractiveStream }) =>
+      const api = app.expose(
+        custom.register({ channel: 'client' }, ({ createInteractiveStream }) =>
           createInteractiveStream({
-            plane,
             triggerEvents: [request],
             reconnectWindow: 0,
             onRequest: ({ emitStartEvent, req, payload }) =>
               emitStartEvent({
                 contextId: req.contextId ?? crypto.randomUUID(),
                 runId: req.runId ?? crypto.randomUUID(),
-                event: request.make(payload),
+                event: request.fromJson(payload),
               }),
           }),
         ),

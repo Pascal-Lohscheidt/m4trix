@@ -1,6 +1,6 @@
 import { Effect, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import type { Envelope } from '../agent-network/event-plane.js';
@@ -11,7 +11,7 @@ import type { NetworkTracer } from '../tracing/network-tracer.js';
 import { noopRunTraceScope } from '../tracing/network-tracer.js';
 import type { ValidationIssue } from '../validation.js';
 import { ExpressEndpoint, type ExpressRequest } from './adapters/express-endpoint.js';
-import { NextEndpoint } from './adapters/next-endpoint.js';
+import { FetchEndpoint } from './adapters/fetch-endpoint.js';
 import { ExposeValidationError, type ExposeValidationErrorBody } from './expose.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from './proxy-consumer.js';
 import type { AuthResult, ExposedStream } from './types.js';
@@ -62,14 +62,13 @@ function fixture(options: Omit<SseProxyConsumerOptions, 'channel'> = {}) {
     ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
       const client = createChannel('client').proxy(proxy.sse());
       registerAgent(
-        AgentFactory.run()
+        Agent.of('ask-listener')
           .listensTo([ask, other])
           .emits([reply])
           .logic(async ({ triggerEvent, emit }) => {
             triggers.push(triggerEvent);
             emit(reply.make({ text: 'ok' }));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(client);
@@ -136,10 +135,10 @@ function expressRes(): MockRes {
 }
 
 describe('inbound payload validation', () => {
-  describe('NextEndpoint', () => {
+  describe('FetchEndpoint', () => {
     test('a payload that fails the trigger schema is a 400 with structured issues; nothing runs', async () => {
       const { api, triggers, tracerCalls, appends } = fixture();
-      const handler = NextEndpoint.from(api, ids).handler();
+      const handler = FetchEndpoint.from(api, ids).handler();
 
       const response = await handler(post(JSON.stringify({ question: 42 })));
 
@@ -159,7 +158,7 @@ describe('inbound payload validation', () => {
 
     test('malformed JSON is a 400, not an empty payload', async () => {
       const { api, triggers, tracerCalls, appends } = fixture();
-      const handler = NextEndpoint.from(api, ids).handler();
+      const handler = FetchEndpoint.from(api, ids).handler();
 
       const response = await handler(post('{"question": "hi",'));
 
@@ -176,7 +175,7 @@ describe('inbound payload validation', () => {
     test('auth runs first: a denied request is a 401 whatever its payload', async () => {
       const auth = vi.fn((): AuthResult => ({ allowed: false, status: 401, message: 'Nope' }));
       const { api } = fixture({ auth });
-      const handler = NextEndpoint.from(api, ids).handler();
+      const handler = FetchEndpoint.from(api, ids).handler();
 
       const response = await handler(post('not json at all'));
 
@@ -188,7 +187,7 @@ describe('inbound payload validation', () => {
     test('an allowed request is validated after auth', async () => {
       const auth = vi.fn((): AuthResult => ({ allowed: true }));
       const { api } = fixture({ auth });
-      const handler = NextEndpoint.from(api, ids).handler();
+      const handler = FetchEndpoint.from(api, ids).handler();
 
       const response = await handler(post(JSON.stringify({})));
 
@@ -198,7 +197,7 @@ describe('inbound payload validation', () => {
 
     test('a valid payload starts the run with the decoded values', async () => {
       const { api, triggers } = fixture();
-      const handler = NextEndpoint.from(api, ids).handler();
+      const handler = FetchEndpoint.from(api, ids).handler();
 
       const response = await handler(post(JSON.stringify({ question: '  why?  ', limit: '3' })));
       await response.text();
@@ -223,12 +222,11 @@ describe('inbound payload validation', () => {
         mainChannel.events([StampKept]);
         createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('stamp-in-listener')
             .listensTo([StampIn])
             .logic(async ({ triggerEvent }) => {
               triggers.push(triggerEvent);
-            })
-            .produce({}),
+            }),
         ).subscribe(mainChannel);
       },
       {
@@ -243,7 +241,7 @@ describe('inbound payload validation', () => {
       },
     );
     const api = network.expose(registerSSEStream({ triggerEvents: [StampIn] }));
-    const handler = NextEndpoint.from(api, ids).handler();
+    const handler = FetchEndpoint.from(api, ids).handler();
 
     const response = await handler(post(JSON.stringify({ at: '2026-01-01T00:00:00.000Z' })));
 
@@ -268,12 +266,10 @@ describe('inbound payload validation', () => {
       ({ mainChannel, createChannel, proxy, registerAgent }) => {
         createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
-            .logic(async ({ triggerEvent, complete }) => {
-              received.push(triggerEvent);
-              complete();
-            })
-            .produce({}),
+          Agent.of('listener').logic(async ({ triggerEvent, complete }) => {
+            received.push(triggerEvent);
+            complete();
+          }),
         ).subscribe(mainChannel);
       },
       { logger: { warn: vi.fn() } },
@@ -432,10 +428,10 @@ describe('inbound payload validation', () => {
       expect(tracerCalls).toEqual([]);
     });
 
-    test('a schema-invalid payload is a 400 through NextEndpoint', async () => {
+    test('a schema-invalid payload is a 400 through FetchEndpoint', async () => {
       const { api, triggers } = fixture();
 
-      const response = await NextEndpoint.from(api, ids).handler()(
+      const response = await FetchEndpoint.from(api, ids).handler()(
         get(JSON.stringify({ question: 'q' })),
       );
 
@@ -508,7 +504,7 @@ describe('inbound payload validation', () => {
           });
         },
       });
-      const handler = NextEndpoint.from(api, ids).handler();
+      const handler = FetchEndpoint.from(api, ids).handler();
 
       const response = await handler(new Request('http://test/api'));
 
@@ -539,7 +535,7 @@ describe('inbound payload validation', () => {
           });
         },
       });
-      const handler = NextEndpoint.from(api, ids).handler();
+      const handler = FetchEndpoint.from(api, ids).handler();
 
       const response = await handler(new Request('http://test/api'));
 
@@ -564,7 +560,7 @@ describe('inbound payload validation', () => {
           });
         },
       });
-      const handler = NextEndpoint.from(api, ids).handler();
+      const handler = FetchEndpoint.from(api, ids).handler();
 
       const response = await handler(new Request('http://test/api'));
 
@@ -614,7 +610,7 @@ describe('inbound payload validation', () => {
       await api.createStream({ request: new Request('http://test/api') }, collect);
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* plane.publish(ChannelName('main'), {
             name: 'upload',
             meta: { runId: 'run-2', contextId: 'ctx-1' },
@@ -649,14 +645,13 @@ describe('inbound payload validation', () => {
       expect(triggers).toEqual([]);
     });
 
-    test('a start event from make() is accepted and published decoded', async () => {
+    test.each([
+      ['make()', () => ask.make({ question: 'hi', limit: 2 })],
+      ['fromJson()', () => ask.fromJson({ question: ' hi ', limit: '2' })],
+    ])('a start event from %s is accepted and published decoded', async (_label, event) => {
       const { api, triggers } = fixture({
         onRequest: ({ emitStartEvent }) => {
-          emitStartEvent({
-            runId: 'run-1',
-            contextId: 'ctx-1',
-            event: ask.make({ question: ' hi ', limit: '2' }),
-          });
+          emitStartEvent({ runId: 'run-1', contextId: 'ctx-1', event: event() });
         },
       });
 
@@ -695,11 +690,10 @@ describe('inbound payload validation', () => {
       mainChannel.events([other]);
       const client = createChannel('client').proxy(proxy.sse());
       registerAgent(
-        AgentFactory.run()
+        Agent.of('other-listener')
           .listensTo([other])
           .emits([reply])
-          .logic(async () => {})
-          .produce({}),
+          .logic(async () => {}),
       )
         .subscribe(mainChannel)
         .publishTo(client);

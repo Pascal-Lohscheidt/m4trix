@@ -85,24 +85,23 @@ export const LoopAgent = {
     } as unknown as LoopConfig;
     assertOptions(config, own);
 
-    const agent = produced(
-      Agent.of(name)
-        .listensTo([UserMessage, ApprovalDecided])
-        .emits([
-          TextDelta,
-          ReasoningDelta,
-          MessageDiscarded,
-          AssistantStep,
-          ToolStarted,
-          ToolFinished,
-          AssistantMessage,
-          ApprovalRequested,
-        ])
-        .dependsOn(dependsOn as ReadonlyArray<AnyLayer>)
-        .tools(config.answerTool ? [...own, config.answerTool] : own)
-        .folds([ModelConversation])
-        .logic((run) => runTurn(config, run as unknown as LoopRun)),
-    );
+    const agent = Agent.of(name)
+      .listensTo([UserMessage, ApprovalDecided])
+      .emits([
+        TextDelta,
+        ReasoningDelta,
+        MessageDiscarded,
+        AssistantStep,
+        ToolStarted,
+        ToolFinished,
+        AssistantMessage,
+        ApprovalRequested,
+      ])
+      .dependsOn(dependsOn as ReadonlyArray<AnyLayer>)
+      .tools(config.answerTool ? [...own, config.answerTool] : own)
+      .folds([ModelConversation])
+      .logic((run) => runTurn(config, run as unknown as LoopRun))
+      .produce();
     return Object.assign(agent, { outputSchema: output }) as never;
   },
 
@@ -130,10 +129,6 @@ export const LoopAgent = {
 
 const isTool = (tool: AnyToolDefinition | ToolSource): tool is AnyToolDefinition =>
   typeof tool !== 'function';
-
-/** The one place that knows how an agent is finished. */
-const produced = <T>(builder: { produce(params: Record<string, never>): T }): T =>
-  builder.produce({});
 
 function assertOptions(
   { name, maxSteps, contextTokens, retry, model }: LoopConfig,

@@ -5,7 +5,6 @@ import type { StoredEvent } from '../agent-network/stores/agent-network-store.js
 import {
   type AnyContextFold,
   ContextFold,
-  type FoldReadStateOf,
   type FoldSkip,
   foldStoredEvents,
 } from './context-fold.js';
@@ -30,22 +29,14 @@ import { compactor, type FoldAccessor } from './fold-compaction.js';
  * network it is the cached state itself, shared by every reader. Stored events are decoded with
  * their event's schema before they are folded; one that no longer decodes is left out and
  * reported (the network's logger and the `m4trix.fold.read.skipped` metric). Each call reads again
- * (folding the events published since the previous read), so read it after an `emitAndAwait` to
- * see what that changed. In a network, a read includes every event the invocation emitted before
+ * (folding the events published since the previous read), so read it after an `ask` to see what
+ * that changed. In a network, a read includes every event the invocation emitted before
  * it: it waits until they are stored, and rejects with `AgentAbortedError` when one never will be
  * (the run is over). To trim a state to a budget, pass it to a view (`ContextView.of`); to replace
  * it for good (a compaction), call its `compact` (see `FoldCompact`).
  */
 export type FoldAccessors<TFolds extends AnyContextFold> = {
   readonly [F in TFolds as F['name']]: FoldAccessor<F>;
-};
-
-/**
- * `ctx.folds` of an aggregator: the read accessors of `FoldAccessors`, without `compact`
- * (compaction belongs in an agent, which has the layers to write a summary).
- */
-export type FoldReadAccessors<TFolds extends AnyContextFold> = {
-  readonly [F in TFolds as F['name']]: () => Promise<FoldReadStateOf<F>>;
 };
 
 /**
@@ -386,32 +377,19 @@ export function createFoldReader(options: FoldReaderOptions): CompactingFoldRead
 }
 
 /**
- * @internal `ctx.folds`: an accessor per fold, each reading it with `reader`; for an agent, each
- * with `compact` (see `FoldCompact`); `{ compact: false }` for an aggregator's read accessors.
+ * @internal `ctx.folds`: an accessor per fold, each reading it with `reader` and with a `compact`
+ * (see `FoldCompact`).
  */
 export function foldAccessors<TFolds extends AnyContextFold>(
   folds: ReadonlyArray<TFolds>,
   reader: CompactingFoldReader,
-): FoldAccessors<TFolds>;
-export function foldAccessors<TFolds extends AnyContextFold>(
-  folds: ReadonlyArray<TFolds>,
-  reader: CompactingFoldReader,
-  options: { readonly compact: false },
-): FoldReadAccessors<TFolds>;
-export function foldAccessors(
-  folds: ReadonlyArray<AnyContextFold>,
-  reader: CompactingFoldReader,
-  options?: { readonly compact: false },
-): Record<string, () => Promise<unknown>> {
+): FoldAccessors<TFolds> {
   const accessors: Record<string, () => Promise<unknown>> = {};
   for (const fold of folds) {
     const read = () => reader(fold);
-    accessors[fold.name] =
-      options?.compact === false
-        ? read
-        : Object.freeze(Object.assign(read, { compact: compactor(fold, reader) }));
+    accessors[fold.name] = Object.freeze(Object.assign(read, { compact: compactor(fold, reader) }));
   }
-  return Object.freeze(accessors);
+  return Object.freeze(accessors) as FoldAccessors<TFolds>;
 }
 
 /** Type-level marker: two folds of one agent have this name (their accessor in `ctx.folds`). */

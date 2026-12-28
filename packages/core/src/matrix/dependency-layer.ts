@@ -1,4 +1,4 @@
-import { Brand, Effect, type Schema as S } from 'effect';
+import { Brand, Effect, Schema as S } from 'effect';
 import { decodeGiven } from './json-codec.js';
 
 /** Regex: PascalCase (e.g. MyLayerFoo) */
@@ -23,12 +23,20 @@ export const LayerName = Brand.make<LayerName>(
 /** Error type when DepType contains reserved 'config' - produces explicit type error */
 type ReservedConfigError = "DepType must not contain 'config' - it is reserved by the layer";
 
-export type DependencyLayerValue<DepType, ConfigSchema extends S.Constraint> = Omit<
-  DepType,
-  'config'
-> & {
-  config: S.Schema.Type<ConfigSchema>;
-};
+/**
+ * The `config` of a layer. Optional where only "some layer" is known (`S.Constraint`): if it were
+ * required there, a layer without config would not count as a layer.
+ */
+type ConfigField<ConfigSchema extends S.Constraint, TConfig> = [ConfigSchema] extends [S.Top]
+  ? { config: TConfig }
+  : { config?: TConfig };
+
+/** What agents and tools get for a layer: what it was made of, with its config if it has one. */
+export type DependencyLayerValue<DepType, ConfigSchema extends S.Constraint> = [
+  S.Schema.Type<ConfigSchema>,
+] extends [never]
+  ? DepType
+  : Omit<DepType, 'config'> & ConfigField<ConfigSchema, S.Schema.Type<ConfigSchema>>;
 
 export type DependencyLayerInstance<
   N extends string,
@@ -40,16 +48,26 @@ export type DependencyLayerInstance<
   };
 };
 
-type DependencyLayerMakeInput<DepType> = Omit<DepType, 'config'> & { config: unknown };
+/** What `make` takes. A layer declared without `config` has none. */
+type DependencyLayerMakeInput<DepType, ConfigSchema extends S.Constraint> = [
+  S.Schema.Type<ConfigSchema>,
+] extends [never]
+  ? DepType
+  : Omit<DepType, 'config'> & ConfigField<ConfigSchema, unknown>;
 
-/** Definition of a single dependency layer with a branded name and config schema */
+/**
+ * Definition of a single dependency layer with a branded name and config schema (`S.Never` for a
+ * layer without config).
+ */
 export type DependencyLayerDef<N extends string, DepType, ConfigSchema extends S.Constraint> = {
   readonly _tag: 'DependencyLayerDef';
   readonly name: LayerName;
   readonly _name: N;
   readonly config: ConfigSchema;
   readonly decodeConfig: (u: unknown) => Effect.Effect<S.Schema.Type<ConfigSchema>, S.SchemaError>;
-  make(value: DependencyLayerMakeInput<DepType>): DependencyLayerInstance<N, DepType, ConfigSchema>;
+  make(
+    value: DependencyLayerMakeInput<DepType, ConfigSchema>,
+  ): DependencyLayerInstance<N, DepType, ConfigSchema>;
 };
 
 /** Build layers object type from a tuple of dependency definitions */
@@ -93,24 +111,34 @@ type DependencyLayerBuilder<
 };
 
 export const DependencyLayer = {
-  of<const N extends string, ConfigSchema extends S.Constraint>(def: {
+  /**
+   * Declares something agents and tools need from outside (a client, a database): its name
+   * (PascalCase), its type with `.define<T>()`, and `config` for settings checked by a schema when
+   * the layer is made. Without `config`, neither `make()` nor `layers.<Name>` has one.
+   *
+   * ```ts
+   * const Db = DependencyLayer.of({ name: 'Db' }).define<{ query: (sql: string) => Promise<Row[]> }>();
+   * const app = await network.start({ layers: { Db: Db.make({ query }) } });
+   * ```
+   */
+  of<const N extends string, ConfigSchema extends S.Constraint = S.Never>(def: {
     name: N;
-    config: ConfigSchema;
+    config?: ConfigSchema;
   }): DependencyLayerBuilder<N, ConfigSchema> {
     const name = LayerName(def.name as string);
+    const config = def.config ?? (S.Never as S.Constraint as ConfigSchema);
     const decodeConfig = (u: unknown): Effect.Effect<S.Schema.Type<ConfigSchema>, S.SchemaError> =>
-      Effect.suspend(() => Effect.fromResult(decodeGiven(def.config, u)));
+      Effect.suspend(() => Effect.fromResult(decodeGiven(config, u)));
     const dep = {
       _tag: 'DependencyLayerDef' as const,
       name,
       _name: def.name,
-      config: def.config,
+      config,
       decodeConfig,
-      make(value: DependencyLayerMakeInput<unknown>) {
-        const decodedConfig = Effect.runSync(decodeConfig(value.config));
+      make(value: object & { config?: unknown }) {
         const instance = {
           ...value,
-          config: decodedConfig,
+          ...(def.config && { config: Effect.runSync(decodeConfig(value.config)) }),
         } as DependencyLayerInstance<N, unknown, ConfigSchema>;
 
         Object.defineProperty(instance, DependencyLayerInstanceTypeId, {
@@ -201,7 +229,8 @@ export function assertLayersProvided(
   }
 
   if (!injected) {
-    throw new Error('Network run requires layers injection for declared dependencies');
+    const names = networkLayers.map((layer) => layer._name).join(', ');
+    throw new Error(`The network needs its layers: pass { layers } with ${names}`);
   }
 
   const missing = networkLayers.map((layer) => layer._name).filter((name) => !(name in injected));

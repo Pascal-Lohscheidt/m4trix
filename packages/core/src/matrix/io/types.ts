@@ -1,8 +1,9 @@
 import type { Envelope, EventPlane, RunLimits, RunMeta } from '../agent-network/event-plane.js';
+import type { UnboundEvent } from '../agent-network/run-control.js';
 import type { NetworkLogger } from '../logger.js';
 import type { Principal } from '../principal.js';
 
-export type { EventPlane, RunLimits, RunMeta };
+export type { EventPlane, RunLimits, RunMeta, UnboundEvent };
 
 /** Request context passed to auth and used by adapters */
 export type ExposeRequest = {
@@ -40,18 +41,16 @@ export type AuthResult =
   | { allowed: true; principal?: Principal }
   | { allowed: false; status?: number; message?: string };
 
-/** Unbound event shape (name + payload, no meta) - use eventDef.make(payload) to create */
-export type UnboundEvent = { name: string; payload: unknown };
-
 /** Context passed to onRequest callback */
 export type OnRequestContext<T = unknown> = {
   setRunId: (id: string) => void;
   setContextId: (id: string) => void;
   /**
    * Emit the start event. Pass { contextId, runId, event } where event is the unbound version of
-   * one of triggerEvents (e.g. MessageEvent.make(payload)). An event the network knows (a trigger
-   * event, or one its agents listen to or emit) is validated and published decoded; an invalid one
-   * throws `ExposeValidationError` (a 400), so let it propagate out of `onRequest`.
+   * one of triggerEvents: `MessageEvent.make(value)`, or `MessageEvent.fromJson(payload)` for the
+   * request's payload. Its payload is checked against the event's schema (a trigger event, or one
+   * the network's agents listen to or emit); an invalid one throws `ExposeValidationError` (a 400),
+   * so let it propagate out of `onRequest`.
    */
   emitStartEvent: (opts: { contextId: string; runId: string; event: UnboundEvent }) => void;
   /** The raw request context */
@@ -90,7 +89,7 @@ export type StreamFactory = {
   <T>(req: ExposeRequest, consumer: (stream: ExposedStream) => Promise<T>): Promise<T>;
 };
 
-/** API returned by agentNetwork.expose() - consumed by adapters */
+/** What the adapters (`FetchEndpoint`, `ExpressEndpoint`) need of an exposed network. */
 export type ExposedAPI = {
   protocol: 'sse';
   /** The network's logger; adapters log stream failures to it unless given their own. */
@@ -106,9 +105,8 @@ export type ExposedAPI = {
   authorize?: (req: ExposeRequest) => Promise<Principal | undefined>;
   /**
    * Stops a run that is still going, e.g. for a "Stop" button: its agents' `signal`s abort at once,
-   * and it ends (also for its streams) with `m4trix:run.cancelled`, reason `requested`. Finds the
-   * runs this handle streams, within their `reconnectWindow` too, and the runs of its `plane`, in
-   * this process only.
+   * and it ends (also for its streams) with `m4trix:run.cancelled`, reason `requested`. Finds
+   * every run of the network that is going on in this process, whoever started it.
    *
    * Resolves `true` when this call ended the run; `false` when no such run is going on here, or
    * when it belongs to another principal than `principal` (never told apart). A server-side call:

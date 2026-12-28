@@ -1,5 +1,8 @@
 import { Effect, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';
+import { Agent } from './agent.js';
+import { AgentNetwork } from './agent-network/agent-network.js';
+import type { RunningNetwork } from './agent-network/running-network.js';
 import {
   assertDependencyMatch,
   assertLayersProvided,
@@ -9,6 +12,7 @@ import {
   isDependencyLayerInstance,
   LayerName,
 } from './dependency-layer.js';
+import { Tool } from './tool.js';
 
 describe('LayerName', () => {
   test('accepts valid PascalCase strings', () => {
@@ -103,6 +107,51 @@ describe('DependencyLayer', () => {
     >();
   });
 
+  test('without config, neither make() nor the layer value has one', () => {
+    const Db = DependencyLayer.of({ name: 'Db' }).define<{ query: (sql: string) => string }>();
+
+    const db = Db.make({ query: (sql) => sql });
+
+    expect(db.query('select 1')).toBe('select 1');
+    expect('config' in db).toBe(false);
+    expect(Object.keys(db)).toEqual(['query']);
+    expect(isDependencyLayerInstance(db)).toBe(true);
+    // @ts-expect-error - there is no config
+    expect(db.config).toBeUndefined();
+    // @ts-expect-error - nor does make() take one
+    Db.make({ query: (sql) => sql, config: {} });
+
+    Agent.of('reader')
+      .dependsOn(Db)
+      .logic(async ({ layers }) => {
+        expectTypeOf(layers.Db).toEqualTypeOf<{ query: (sql: string) => string }>();
+      });
+  });
+
+  test('a layer without config is a layer wherever one is taken', async () => {
+    const Db = DependencyLayer.of({ name: 'Db' }).define<{ find: (id: string) => string }>();
+    const Find = Tool.of({ name: 'find', description: 'Finds an entry' })
+      .input(S.Struct({ id: S.String }))
+      .output(S.String)
+      .dependsOn(Db)
+      .define(({ input, layers }) => layers.Db.find(input.id));
+    const finder = Agent.of('finder')
+      .tools(Find)
+      .logic(async ({ layers }) => {
+        expectTypeOf(layers.Db.find).toEqualTypeOf<(id: string) => string>();
+      });
+    const network = AgentNetwork.dependsOn(Db).setup(({ mainChannel, registerAgent }) => {
+      registerAgent(finder).subscribe(mainChannel);
+    });
+    const def: DependencyLayerDef<string, unknown, S.Constraint> = Db;
+
+    const app: RunningNetwork<typeof Db> = await network.start({
+      layers: { Db: Db.make({ find: (id) => id }) },
+    });
+    await app.stop();
+    expect(network.getDependencyLayers()).toEqual([def]);
+  });
+
   test('make rejects invalid config', () => {
     const OpenAi = DependencyLayer.of({
       name: 'OpenAi',
@@ -162,7 +211,7 @@ describe('assertLayersProvided', () => {
 
   test('throws when layers are required but not injected', () => {
     expect(() => assertLayersProvided([openAiLayer], undefined)).toThrow(
-      'Network run requires layers injection for declared dependencies',
+      'The network needs its layers: pass { layers } with OpenAi',
     );
   });
 

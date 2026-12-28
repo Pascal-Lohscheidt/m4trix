@@ -1,11 +1,10 @@
 import type { Schema as S } from 'effect';
-import type * as Duration from 'effect/Duration';
-// A cycle (the factory makes agents), but only used when `Agent.of` is called.
-import { AgentFactory } from './agent-factory.js';
+// A cycle (the builder makes agents), but only used when `Agent.of` is called.
+import { AgentBuilder } from './agent-builder.js';
 import { assertAgentName } from './agent-name.js';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
-import type { Envelope } from './agent-network/event-plane.js';
 import { type EventHistory, emptyEventHistory } from './agent-network/history.js';
+import type { AskFn, AskHandler } from './agent-network/replies.js';
 import type { AnyContextFold } from './context/context-fold.js';
 import {
   createFoldReader,
@@ -18,61 +17,70 @@ import type { Principal } from './principal.js';
 import { AgentToolCollection, type AnyToolDefinition } from './tool.js';
 import { noopRunTraceScope, type RunTraceScope } from './tracing/network-tracer.js';
 import type { UsageReport, UsageReporter } from './usage.js';
-import { type EmitValidationError, guardEmit, guardEmitAndAwait } from './validation.js';
+import { type EmitValidationError, guardAsk, guardEmit, type RawAsk } from './validation.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
-export type EmitAndAwaitFn<TEvent = never> = (
-  event: TEvent,
-  match: (reply: Envelope) => boolean,
-  options?: { timeout?: Duration.Input },
-) => Promise<Envelope>;
+/** What an agent's `.logic(...)` gets for every event it handles. */
+export type AgentContext<
+  TParams = unknown,
+  TTriggerEvent = never,
+  TEmitEvent = never,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
+  TTools extends AnyToolDefinition = never,
+  TFolds extends AnyContextFold = never,
+> = {
+  /** What the agent was produced with (`.produce(params)`). */
+  params: TParams;
+  /** The event being handled: one the agent listens to, its payload decoded. */
+  triggerEvent: TTriggerEvent;
+  /**
+   * Publishes one of the agent's declared `emits`: `emit(Answer.make({ text }))`. The payload is a
+   * value of the event's type. A durable event is stored encoded with its schema, as JSON,
+   * captured at the call (changing the payload afterwards changes nothing stored). Throws
+   * `EmitValidationError` for an undeclared event, an invalid payload (also one that does not
+   * encode to JSON, e.g. a `Date` under `S.instanceOf(Date)`) or an event none of its channels
+   * accepts; the invocation then fails even if the error is caught.
+   */
+  emit: (event: TEmitEvent) => void;
+  /**
+   * Emits a request and waits for the answer: `await ask(Request.make(...), Reply)` resolves with
+   * the reply's payload (see `AskFn`).
+   */
+  ask: AskFn<TEmitEvent>;
+  /** The dependency layers declared with `.dependsOn(...)`, by name. */
+  layers: LayersFromDeps<TDeps>;
+  tools: AgentToolCollection<TTools, TDeps, TEmitEvent>;
+  /**
+   * Durable event history of the run and its context, read on demand (see `EventHistory`):
+   * stored events, read-only, payloads encoded with their event's schema.
+   */
+  history: EventHistory;
+  /**
+   * The `.folds([...])` folds, by name: `await folds.conversation()` folds the context's
+   * events into the fold's state (cached in a network, so only new events are folded) and
+   * returns it, read-only and frozen (`FoldReadStateOf`: it may be the cached state, shared by
+   * every reader); pass it to a view (`ContextView.of`) to trim it to a budget. Every call reads
+   * again, so a read after `ask` sees the events published meanwhile. In a network, a read also
+   * includes every event this invocation emitted before it (it waits until they are stored), and
+   * rejects with `AgentAbortedError` when one of them never will be because the run is over.
+   * `folds.<name>.compact(...)` replaces a fold's state for good (see `FoldCompact`).
+   */
+  folds: FoldAccessors<TFolds>;
+  /** Who the run acts for (from `auth`); `undefined` for anonymous runs. */
+  principal: Principal | undefined;
+  tracing: RunTraceScope;
+} & AgentRunControls;
 
-type LogicFn<
+/** @internal An agent's `.logic(...)`. */
+export type AgentLogic<
   TParams,
   TTriggerEvent,
   TEmitEvent,
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
   TTools extends AnyToolDefinition,
-  TFolds extends AnyContextFold = never,
-> = (
-  ctx: {
-    params: TParams;
-    triggerEvent: TTriggerEvent;
-    /**
-     * Publishes one of the agent's declared `emits`, its payload decoded with the event's schema.
-     * A durable event is stored encoded with that schema, as JSON, captured at the call (changing
-     * the payload afterwards changes nothing stored). Throws `EmitValidationError` for an
-     * undeclared event, an invalid payload (also one that does not encode to JSON, e.g. a `Date`
-     * under `S.instanceOf(Date)`) or an event none of its channels accepts; the invocation then fails
-     * even if the error is caught.
-     */
-    emit: (event: TEmitEvent) => void;
-    /** Like `emit`, then waits for a matching reply; rejects with `EmitValidationError` likewise. */
-    emitAndAwait: EmitAndAwaitFn<TEmitEvent>;
-    layers: LayersFromDeps<TDeps>;
-    tools: AgentToolCollection<TTools, TDeps, TEmitEvent>;
-    /**
-     * Durable event history of the run and its context, read on demand (see `EventHistory`):
-     * stored events, read-only, payloads encoded with their event's schema.
-     */
-    history: EventHistory;
-    /**
-     * The `.folds([...])` folds, by name: `await folds.conversation()` folds the context's
-     * events into the fold's state (cached in a network, so only new events are folded) and
-     * returns it, read-only and frozen (`FoldReadStateOf`: it may be the cached state, shared by
-     * every reader); pass it to a view (`ContextView.of`) to trim it to a budget. Every call reads
-     * again, so a read after `emitAndAwait` sees the events published meanwhile. In a network, a
-     * read also includes every event this invocation emitted before it (it waits until they are
-     * stored), and rejects with `AgentAbortedError` when one of them never will be because the run
-     * is over. `folds.<name>.compact(...)` replaces a fold's state for good (see `FoldCompact`).
-     */
-    folds: FoldAccessors<TFolds>;
-    /** Who the run acts for (from `auth`); `undefined` for anonymous runs. */
-    principal: Principal | undefined;
-    tracing: RunTraceScope;
-  } & AgentRunControls,
-) => Promise<void>;
+  TFolds extends AnyContextFold,
+> = (ctx: AgentContext<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>) => Promise<void>;
 
 /** Run lifecycle controls every agent invocation receives. */
 export type AgentRunControls = {
@@ -93,142 +101,135 @@ export type AgentRunControls = {
   reportUsage: (usage: UsageReport) => void;
 };
 
-/** Runtime settings an agent carries into a network. */
-export type AgentRuntimeOptions = {
-  /** The agent's name, which is then its id (see `Agent.of`). Default: unnamed, a random id. */
-  name?: string;
-  /**
-   * Max concurrent invocations across the runs of a network (see `AgentFactory.concurrency`).
-   * Default unbounded.
-   */
-  concurrency?: number;
-  /** Names of the transient events this agent listens to or emits. */
-  transientEvents?: readonly string[];
-  /**
-   * The events the agent may emit. Every `emit` / `emitAndAwait` is checked against them (and
-   * the payload decoded with the event's schema); without any, the agent may emit nothing.
-   */
-  emits?: ReadonlyArray<EventDef>;
-  /** Definitions of the events the agent listens to (their names are `listensTo`). */
-  listensToEvents?: ReadonlyArray<EventDef>;
-  /** Names of the `emits` that only answer an `emitAndAwait` (see `EmitsOptions.reply`). */
-  replyEvents?: readonly string[];
-  /** The `.folds([...])` folds, read through `ctx.folds`. */
-  folds?: ReadonlyArray<AnyContextFold>;
+/** @internal What `.produce()` makes an agent of. */
+export type AgentDefinition<
+  TParams,
+  TTriggerEvent,
+  TEmitEvent,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
+  TTools extends AnyToolDefinition,
+  TFolds extends AnyContextFold,
+> = {
+  readonly name: string;
+  readonly params: TParams;
+  readonly logic: AgentLogic<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>;
+  readonly listensTo: ReadonlyArray<EventDef>;
+  readonly emits: ReadonlyArray<EventDef>;
+  /** Names of the `emits` that only answer an `ask` (see `EmitsOptions.reply`). */
+  readonly replyEvents: ReadonlyArray<string>;
+  readonly dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
+  readonly tools: ReadonlyArray<TTools>;
+  readonly concurrency: number;
+  readonly folds: ReadonlyArray<AnyContextFold>;
 };
 
+/** An agent ready to register: `Agent.of(name)…logic(…)`, then `.produce(params)`. */
 export class Agent<
-  TParams,
+  TParams = unknown,
   TTriggerEvent = never,
   TEmitEvent = never,
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
   TTools extends AnyToolDefinition = never,
   TFolds extends AnyContextFold = never,
 > {
-  #params: TParams;
-  #logic: LogicFn<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>;
-  #id: string;
-  #name: string | undefined;
-  #listensTo: readonly string[];
-  #dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
-  #tools: ReadonlyArray<TTools>;
-  #concurrency: number;
-  #transientEvents: readonly string[];
-  #emits: ReadonlyArray<EventDef>;
-  #listensToEvents: ReadonlyArray<EventDef>;
-  #replyEvents: readonly string[];
-  #folds: ReadonlyArray<AnyContextFold>;
+  readonly #definition: AgentDefinition<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>;
   /** Names of `getEmits()`, for the tools an invocation adds. */
-  #declaredEmits: readonly string[];
+  readonly #declaredEmits: readonly string[];
 
   /**
-   * Starts building an agent named `name`: chain `.listensTo([...])`, `.logic(...)` and so on, then
-   * `.produce(params)`. The name is the agent's id everywhere one is reported: errors, wiring
-   * messages, metrics, traces and run failures, the same in every process. It has 1 to 64 letters,
-   * digits, underscores or dashes (throws otherwise) and is unique in a network: name a second
-   * instance of one agent with `.produce(params, { name })`.
+   * Starts building an agent named `name`: chain `.listensTo([...])`, `.emits([...])`,
+   * `.logic(...)` and so on, then pass it to `registerAgent`. The name is what identifies the
+   * agent everywhere one is reported: errors, wiring messages, metrics, traces, run failures and
+   * the `meta.agent` of its events, the same in every process. It has 1 to 64 letters, digits,
+   * underscores or dashes (throws otherwise) and is unique in a network: name a second instance of
+   * one agent with `.produce(params, { name })`.
+   *
+   * ```ts
+   * const answerer = Agent.of('answerer')
+   *   .listensTo([Question])
+   *   .emits([Answer])
+   *   .logic(async ({ triggerEvent, emit }) => {
+   *     emit(Answer.make({ text: `You asked: ${triggerEvent.payload.text}` }));
+   *   });
+   * ```
    */
-  static of(name: string): AgentFactory<unknown, never, never, never, never, never> {
-    assertAgentName(name, 'Agent.of');
-    return AgentFactory.named(name);
+  static of(name: string): AgentBuilder {
+    return AgentBuilder.named(name);
   }
 
-  constructor(
-    logic: LogicFn<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>,
-    params: TParams,
-    listensTo?: readonly string[],
-    dependencyLayers?: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>,
-    tools?: ReadonlyArray<TTools>,
-    runtimeOptions?: AgentRuntimeOptions,
+  private constructor(
+    definition: AgentDefinition<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>,
   ) {
-    this.#logic = logic;
-    this.#params = params;
-    this.#name = runtimeOptions?.name;
-    if (this.#name !== undefined) assertAgentName(this.#name, 'Agent');
-    this.#id = this.#name ?? `agent-${crypto.randomUUID()}`;
-    this.#listensTo = listensTo ?? [];
-    this.#dependencyLayers = dependencyLayers ?? [];
-    this.#tools = tools ?? [];
-    this.#concurrency = runtimeOptions?.concurrency ?? Number.POSITIVE_INFINITY;
-    this.#transientEvents = runtimeOptions?.transientEvents ?? [];
-    this.#emits = runtimeOptions?.emits ?? [];
-    this.#listensToEvents = runtimeOptions?.listensToEvents ?? [];
-    this.#replyEvents = runtimeOptions?.replyEvents ?? [];
-    this.#folds = runtimeOptions?.folds ?? [];
+    assertAgentName(definition.name, 'Agent');
+    this.#definition = definition;
     this.#declaredEmits = this.getEmits().map((def) => def.name);
+  }
+
+  /** @internal The agent `.produce()` returns. */
+  static create<
+    TParams,
+    TTriggerEvent,
+    TEmitEvent,
+    TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
+    TTools extends AnyToolDefinition,
+    TFolds extends AnyContextFold,
+  >(
+    definition: AgentDefinition<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>,
+  ): Agent<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds> {
+    return new Agent(definition);
   }
 
   /** The folds `ctx.folds` reads (`.folds([...])`), in declaration order. */
   getFolds(): ReadonlyArray<AnyContextFold> {
-    return this.#folds;
+    return this.#definition.folds;
   }
 
-  /** Emitted events (its own and its tools') that only answer an `emitAndAwait`. */
+  /** Emitted events (its own and its tools') that only answer an `ask`. */
   getReplyEvents(): readonly string[] {
-    const all = [...this.#replyEvents, ...this.#tools.flatMap((tool) => tool.replyEvents ?? [])];
-    return [...new Set(all)];
+    const { replyEvents, tools } = this.#definition;
+    return [...new Set([...replyEvents, ...tools.flatMap((tool) => tool.replyEvents ?? [])])];
   }
 
   /** Events this agent and its tools may emit (their declared `emits`). */
   getEmits(): ReadonlyArray<EventDef> {
-    const all = [...this.#emits, ...this.#tools.flatMap((tool) => tool.emitEvents)];
+    const { emits, tools } = this.#definition;
+    const all = [...emits, ...tools.flatMap((tool) => tool.emitEvents)];
     return all.filter((def, i) => all.findIndex((other) => other.name === def.name) === i);
   }
 
   /** Definitions of the events this agent listens to. */
   getListensToEvents(): ReadonlyArray<EventDef> {
-    return this.#listensToEvents;
+    return this.#definition.listensTo;
   }
 
   /** Max concurrent invocations of this agent across runs; `Infinity` when uncapped. */
   getConcurrency(): number {
-    return this.#concurrency;
+    return this.#definition.concurrency;
   }
 
   /** Names of the transient events this agent listens to or emits (its tools' emits included). */
   getTransientEvents(): readonly string[] {
-    const fromTools = this.#tools.flatMap((tool) =>
-      tool.emitEvents.filter((event) => event.transient).map((event) => event.name),
-    );
-    return [...new Set([...this.#transientEvents, ...fromTools])];
+    const { listensTo, emits, tools } = this.#definition;
+    const all = [...listensTo, ...emits, ...tools.flatMap((tool) => tool.emitEvents)];
+    return [...new Set(all.filter((event) => event.transient).map((event) => event.name))];
   }
 
   getListensTo(): readonly string[] {
-    return this.#listensTo;
+    return this.#definition.listensTo.map((event) => event.name);
   }
 
   getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>> {
-    return this.#dependencyLayers;
+    return this.#definition.dependencyLayers;
   }
 
   getTools(): ReadonlyArray<TTools> {
-    return this.#tools;
+    return this.#definition.tools;
   }
 
   async invoke(options?: {
     triggerEvent?: TTriggerEvent;
     emit?: (event: TEmitEvent) => void;
-    emitAndAwait?: EmitAndAwaitFn<TEmitEvent>;
+    ask?: AskHandler<TEmitEvent>;
     layers?: LayersFromDeps<TDeps>;
     history?: EventHistory;
     /**
@@ -244,7 +245,9 @@ export class Agent<
     fail?: (error: unknown) => void;
     reportUsage?: UsageReporter;
   }): Promise<void> {
-    const { triggerEvent, emit, emitAndAwait, layers, history, principal, tracing } = options ?? {};
+    const { params, logic, emits, tools, folds } = this.#definition;
+    const { triggerEvent, emit, ask, layers, history, principal, tracing } = options ?? {};
+    const agentId = this.getId();
     const layersObj = (layers ?? {}) as LayersFromDeps<TDeps>;
     const signal = options?.signal ?? new AbortController().signal;
     const complete =
@@ -271,21 +274,16 @@ export class Agent<
       ((_event: TEmitEvent): void => {
         // no-op – will be wired by the network at runtime
       });
-    const rawEmitAndAwait =
-      emitAndAwait ??
-      (async (): Promise<Envelope> => {
-        throw new Error(
-          'emitAndAwait is only available when the agent is running in an event plane',
-        );
-      });
+    const rawAsk = (ask ??
+      (async () => {
+        throw new Error('ask is only available to an agent running in a network');
+      })) as RawAsk;
     // An invalid emit fails the invocation even when the logic catches it.
     let invalidEmit: EmitValidationError | undefined;
     const onInvalidEmit = (error: EmitValidationError): void => {
       invalidEmit ??= error;
     };
-    const guard = { emits: this.#emits, source: { agentId: this.#id }, onInvalidEmit };
-    const emitFn = guardEmit(rawEmit, guard);
-    const emitAndAwaitFn = guardEmitAndAwait(rawEmitAndAwait, guard);
+    const guard = { emits, source: { agentId }, onInvalidEmit };
 
     const triggerMeta =
       triggerEvent &&
@@ -299,15 +297,15 @@ export class Agent<
     const { runId = crypto.randomUUID(), contextId = crypto.randomUUID() } = triggerMeta ?? {};
     const tracingScope = tracing ?? noopRunTraceScope({ runId, contextId });
     try {
-      await this.#logic({
-        params: this.#params,
+      await logic({
+        params,
         triggerEvent: triggerEvent ?? (undefined as TTriggerEvent),
-        emit: emitFn,
-        emitAndAwait: emitAndAwaitFn,
+        emit: guardEmit(rawEmit, guard),
+        ask: guardAsk<TEmitEvent>(rawAsk, guard),
         layers: layersObj,
         // Tools check emits against their own declared events.
-        tools: new AgentToolCollection(this.#tools, layersObj, rawEmit, rawEmitAndAwait, {
-          agentId: this.#id,
+        tools: new AgentToolCollection(tools, layersObj, rawEmit, rawAsk, {
+          agentId,
           onInvalidEmit,
           signal,
           complete,
@@ -320,7 +318,7 @@ export class Agent<
         }),
         history: history ?? emptyEventHistory,
         folds: foldAccessors(
-          this.#folds as ReadonlyArray<TFolds>,
+          folds as ReadonlyArray<TFolds>,
           options?.foldReader ?? createFoldReader({ history: history ?? emptyEventHistory }),
         ),
         principal,
@@ -337,13 +335,13 @@ export class Agent<
     if (standaloneFailure) throw standaloneFailure.error;
   }
 
-  /** What identifies the agent in its network, errors, metrics and traces: its name, if it has one. */
+  /** What identifies the agent in its network, errors, metrics and traces: its name. */
   getId(): string {
-    return this.#id;
+    return this.#definition.name;
   }
 
-  /** The name given with `Agent.of(name)` or `.produce(params, { name })`; `undefined` without one. */
-  getName(): string | undefined {
-    return this.#name;
+  /** The name given with `Agent.of(name)` or `.produce(params, { name })`. */
+  getName(): string {
+    return this.#definition.name;
   }
 }

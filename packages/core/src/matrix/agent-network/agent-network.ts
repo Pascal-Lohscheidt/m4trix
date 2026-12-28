@@ -1,15 +1,13 @@
 import type { Schema as S } from 'effect';
 import { Effect, type Layer, type Scope } from 'effect';
-import type { EventEnvelope } from '../agent-factory.js';
+import type { EventEnvelope } from '../agent-builder.js';
 import { consoleTracerLayer } from '../console-tracer.js';
 import type { AnyContextFold } from '../context/context-fold.js';
 import { type FoldCacheOptions, resolveFoldCacheOptions } from '../context/fold-cache.js';
 import {
   assertDependencyMatch,
-  assertLayersProvided,
   assertUniqueLayerNames,
   type DependencyLayerDef,
-  type LayerInstancesFromDeps,
   toLayerArray,
 } from '../dependency-layer.js';
 import { expose } from '../io/expose.js';
@@ -28,8 +26,7 @@ import {
 } from '../tracing/network-tracer.js';
 import type { AgentNetworkEventDef } from './agent-network-event.js';
 import { ChannelName, Proxy as ChannelProxy, ConfiguredChannel } from './channel.js';
-import type { Envelope, EventPlane } from './event-plane.js';
-import { createEventPlane, startAgents } from './event-plane.js';
+import type { Envelope } from './envelope.js';
 import type { EventTransport } from './event-transport.js';
 import {
   type AgentErrorPolicy,
@@ -38,6 +35,8 @@ import {
   type RunLimitOptions,
   resolveRunLimits,
 } from './run-lifecycle.js';
+import { createRunRegistry, type RunRegistry } from './run-registry.js';
+import { type NetworkStartOptions, type RunningNetwork, startNetwork } from './running-network.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import {
@@ -75,7 +74,7 @@ export interface AnyAgent {
   /** Definitions of the events this agent listens to. */
   getListensToEvents?(): ReadonlyArray<EventDef>;
   /**
-   * Emitted events that only answer an `emitAndAwait` (`.emits([...], { reply: true })`): the
+   * Emitted events that only answer an `ask` (`.emits([...], { reply: true })`): the
    * wiring check does not report them as unconsumed.
    */
   getReplyEvents?(): readonly string[];
@@ -107,7 +106,7 @@ export type AgentNetworkSetupOptions = {
   onAgentError?: AgentErrorPolicy;
   /**
    * Where the network keeps event history (`ctx.history`). Shared by every plane of the network
-   * (`run()`, `expose()`). Defaults to a bounded in-memory store (`createInMemoryNetworkStore`).
+   * (`start()`, `expose()`). Defaults to a bounded in-memory store (`createInMemoryNetworkStore`).
    */
   store?: AgentNetworkStore;
   /**
@@ -116,7 +115,7 @@ export type AgentNetworkSetupOptions = {
    */
   logger?: NetworkLogger;
   /**
-   * Carries channel events and `emitAndAwait` replies between the network's planes (see
+   * Carries channel events and `ask` replies between the network's planes (see
    * `EventTransport`). Without it each plane gets its own in-memory transport. One
    * `createInMemoryTransport()` connects all planes of the network in this process; a
    * distributed transport would connect several instances.
@@ -144,13 +143,25 @@ export type RunTerminalEvent = {
   readonly when?: (envelope: Envelope) => boolean;
 };
 
-export type NetworkRunOptions<
-  TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
-> = ([TDeps] extends [never]
-  ? { capacity?: number; layers?: Record<string, never> }
-  : { capacity?: number; layers: LayerInstancesFromDeps<TDeps> }) &
-  /** Limits for every run on the returned plane; they override the network's. */
-  RunLimitOptions;
+/** Arguments of `start()`: the options are required when the network depends on layers. */
+type StartArgs<TDeps extends DependencyLayerDef<string, unknown, S.Constraint>> = [TDeps] extends [
+  never,
+]
+  ? [options?: NetworkStartOptions<TDeps>]
+  : [options: NetworkStartOptions<TDeps>];
+
+/**
+ * What `registerAgent` takes: a produced agent, or a builder (`Agent.of(name)…logic(…)`) whose
+ * agent needs no params.
+ */
+export type RegistrableAgent = AnyAgent | { produce(...args: never): AnyAgent };
+
+/** `unknown` for what `registerAgent` takes as it is; else what to do instead, as a type error. */
+type ParamsProvided<TAgent> = TAgent extends { produce(...args: infer TArgs): AnyAgent }
+  ? [] extends TArgs
+    ? unknown
+    : 'This agent takes params: pass agent.produce(params) to registerAgent'
+  : unknown;
 
 function resolveSetupTracing(options?: AgentNetworkSetupOptions): {
   networkTracer: NetworkTracer;
@@ -171,12 +182,13 @@ export type AgentNetworkSetupContext = {
   createChannel: (name: string) => ConfiguredChannel;
   proxy: typeof ChannelProxy;
   /**
-   * Adds an agent; chain `.subscribe(channel)` and `.publishTo(channel)` on what it returns. Throws
-   * for an id (name) the network already has, and for the same agent registered twice.
+   * Adds an agent; chain `.subscribe(channel)` and `.publishTo(channel)` on what it returns. An
+   * agent with `.params(schema)` is registered as `agent.produce(params)`. Throws for a name the
+   * network already has, and for the same agent registered twice.
    */
-  registerAgent: (agent: AnyAgent) => AgentBinding;
-  /** Like `registerAgent`, for an `EventAggregator`. */
-  registerAggregator: (aggregator: AnyAgent) => AgentBinding;
+  registerAgent: <TAgent extends RegistrableAgent>(
+    agent: TAgent & ParamsProvided<TAgent>,
+  ) => AgentBinding;
   /**
    * Declares a terminal event: when it is published in a run (and `when` accepts it, if given),
    * the run completes with `m4trix:run.completed`, its in-flight agents are aborted and its
@@ -188,6 +200,8 @@ export type AgentNetworkSetupContext = {
 /* ─── Internal Registration Records ─── */
 
 type AgentRegistration = {
+  /** What `registerAgent` was given: the agent, or the builder it was produced from. */
+  source: RegistrableAgent;
   agent: AnyAgent;
   subscribedTo: ConfiguredChannel[];
   publishesTo: ConfiguredChannel[];
@@ -263,6 +277,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
   private _metricHandler: NetworkMetricHandler | undefined;
   private _wiring: NetworkWiringOptions;
   private _foldCache: FoldCacheOptions;
+  private readonly _runRegistry: RunRegistry = createRunRegistry();
 
   constructor(
     options?: AgentNetworkSetupOptions,
@@ -310,7 +325,6 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
       createChannel: (name: string) => this.addChannel(name),
       proxy: ChannelProxy,
       registerAgent: (agent) => this.registerAgentInternal(agent),
-      registerAggregator: (aggregator) => this.registerAggregatorInternal(aggregator),
       endsOn: (event, when) => {
         this._terminalEvents.push({
           name: event.name,
@@ -334,17 +348,18 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     return channel;
   }
 
-  private registerAgentInternal(agent: AnyAgent): AgentBinding {
+  private registerAgentInternal(source: RegistrableAgent): AgentBinding {
+    const agent = 'produce' in source ? (source.produce as () => AnyAgent)() : source;
     const id = agent.getId();
     const registered = this.agentRegistrations.get(id);
     if (registered) {
       throw new Error(
-        registered.agent === agent
+        registered.source === source
           ? `AgentNetwork.setup: agent "${id}" is registered twice. Register it once, with all ` +
               'its channels: registerAgent(agent).subscribe(a).subscribe(b)'
           : `AgentNetwork.setup: two agents are named "${id}", but names are unique in a ` +
-              `network. Rename one: .produce(params, { name: '${id}-2' }), or ` +
-              'EventAggregator.of(name) for an aggregator',
+              'network. Give each its own: Agent.of(name), or for a second instance of one agent ' +
+              `.produce(params, { name: '${id}-2' })`,
       );
     }
     assertDependencyMatch({
@@ -354,6 +369,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     });
 
     const registration: AgentRegistration = {
+      source,
       agent,
       subscribedTo: [],
       publishesTo: [],
@@ -372,10 +388,6 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     };
 
     return binding;
-  }
-
-  private registerAggregatorInternal(aggregator: AnyAgent): AgentBinding {
-    return this.registerAgentInternal(aggregator);
   }
 
   /* ─── Accessors ─── */
@@ -411,6 +423,11 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     return this._foldCache;
   }
 
+  /** @internal The network's runs going on in this process, on any of its planes. */
+  getRunRegistry(): RunRegistry {
+    return this._runRegistry;
+  }
+
   /** @internal The `onMetric` handler, guarded; `undefined` without one. */
   getMetricHandler(): NetworkMetricHandler | undefined {
     return this._metricHandler;
@@ -421,7 +438,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     return this._transport;
   }
 
-  /** NetworkTracer configured at setup time. Used by run() and expose() unless overridden. */
+  /** NetworkTracer configured at setup time. Used by start() and expose() unless overridden. */
   getNetworkTracer(): NetworkTracer {
     return this._networkTracer;
   }
@@ -459,19 +476,21 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     return this._logger;
   }
 
-  /** Effect tracing layer configured at setup time. Used by run() and expose() unless overridden. */
+  /** Effect tracing layer configured at setup time. Used by start() and expose() unless overridden. */
   getTracingLayer(): Layer.Layer<never> | undefined {
     return this._tracingLayer;
   }
 
   /**
-   * Expose the network as a streamable API (e.g. SSE). Returns an ExposedAPI
-   * that adapters (NextEndpoint, ExpressEndpoint) consume to produce streamed
-   * responses, and whose `cancel(runId)` stops a run.
+   * Streams the network's runs to clients (SSE), each request with agents of its own that live as
+   * long as it does: what serverless and Edge functions need. In a long-running server, start the
+   * network once and use `app.expose`. Returns the handle that `FetchEndpoint` and
+   * `ExpressEndpoint` make a route of, and whose `cancel`, `reply` and `publish` reach the runs
+   * going on in this process.
    *
    * @example
-   * const api = network.expose(registerSSEStream({ channel: "client", auth }));
-   * export const GET = NextEndpoint.from(api, { requestToContextId, requestToRunId }).handler();
+   * const api = network.expose(registerSSEStream({ channel: 'client', auth, triggerEvents: [Ask] }));
+   * export const POST = FetchEndpoint.from(api).handler();
    */
   expose(consumer: SseProxyConsumer<TDeps>): SseProxyHandle;
   /** Exposes the network through a custom proxy, whose handle may not offer `cancel`. */
@@ -481,39 +500,27 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
   }
 
   /**
-   * Starts the event plane: creates one PubSub per channel and runs subscriber
-   * loops for each (agent, channel) pair. Agents subscribed to a channel are
-   * invoked concurrently when events are published to that channel.
+   * Starts the network: its agents listen until `app.stop()`.
    *
-   * Returns the EventPlane for publishing once every agent is subscribed, so events
-   * published right away are not missed. Use `Effect.scoped` so the run is interrupted
-   * when the scope ends.
+   * ```ts
+   * const app = await network.start();
+   * const { text } = await app.run(Question.make({ text: 'Hi' }), { until: Answer });
+   * await app.stop();
+   * ```
+   *
+   * With `AgentNetwork.dependsOn(...)`, `options.layers` holds an instance of each layer. Limits
+   * and timeouts in `options` hold for the app's runs.
    */
-  run(options?: NetworkRunOptions<TDeps>): Effect.Effect<EventPlane, never, Scope.Scope> {
-    assertLayersProvided(this._dependencyLayers, options?.layers as Record<string, unknown>);
-    return this.runScoped(this, options);
+  async start(...[options]: StartArgs<TDeps>): Promise<RunningNetwork<TDeps>> {
+    return Effect.runPromise(startNetwork(this, options, 'network.start'));
   }
 
-  private runScoped(
-    network: AgentNetwork<TDeps>,
-    options?: NetworkRunOptions<TDeps>,
-  ): Effect.Effect<EventPlane, never, Scope.Scope> {
-    const networkTracer = network.getNetworkTracer();
-    const program = Effect.gen(function* () {
-      const plane = yield* createEventPlane({
-        network,
-        capacity: options?.capacity,
-        store: network.getStore(),
-        networkTracer,
-        limits: pickRunLimits(options, 'network.run'),
-      });
-      yield* startAgents(network, plane, {
-        networkTracer,
-        layers: options?.layers as unknown as Record<string, unknown> | undefined,
-      });
-      return plane;
-    });
-    const tracingLayer = network.getTracingLayer();
-    return tracingLayer ? program.pipe(Effect.provide(tracingLayer)) : program;
+  /** `start` for Effect code: the network runs until the scope closes, which stops it. */
+  startScoped(
+    ...[options]: StartArgs<TDeps>
+  ): Effect.Effect<RunningNetwork<TDeps>, never, Scope.Scope> {
+    return Effect.acquireRelease(startNetwork(this, options, 'network.startScoped'), (app) =>
+      Effect.promise(() => app.stop()),
+    );
   }
 }

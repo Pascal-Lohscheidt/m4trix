@@ -1,8 +1,8 @@
 import { Result, Schema as S } from 'effect';
 import * as Duration from 'effect/Duration';
-import type { EmitPayload, EmitsOptions } from './agent-factory.js';
+import type { EmitPayload, EmitsOptions } from './agent-builder.js';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
-import type { Envelope } from './agent-network/event-plane.js';
+import type { AskFn, AskHandler } from './agent-network/replies.js';
 import {
   assertUniqueLayerNames,
   type DependencyLayerDef,
@@ -45,9 +45,10 @@ import type { RunSpan, RunTraceScope } from './tracing/network-tracer.js';
 import type { UsageReport, UsageReporter } from './usage.js';
 import {
   type EmitValidationError,
+  guardAsk,
   guardEmit,
-  guardEmitAndAwait,
   isEmitValidationError,
+  type RawAsk,
 } from './validation.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
@@ -60,21 +61,20 @@ export type ToolSchema<TInput = unknown, TOutput = unknown> = {
 };
 
 export type ToolEmitFn<TEvent = never> = (event: TEvent) => void;
-export type ToolEmitAndAwaitFn<TEvent = never> = (
-  event: TEvent,
-  match: (reply: Envelope) => boolean,
-  options?: { timeout?: Duration.Input },
-) => Promise<Envelope>;
 
 export type ToolExecutionContext<TInput, TLayers, TEmits extends EventDef = never> = {
   readonly input: TInput;
   readonly layers: TLayers;
   /**
-   * Publishes one of the tool's declared `emits` (payload decoded with its schema). Throws
+   * Publishes one of the tool's declared `emits`: `emit(Progress.make({ done: 1 }))`. Throws
    * `EmitValidationError` for anything else; inside an agent that fails the agent's invocation.
    */
   readonly emit: ToolEmitFn<EmitPayload<TEmits>>;
-  readonly emitAndAwait: ToolEmitAndAwaitFn<EmitPayload<TEmits>>;
+  /**
+   * Emits a request and waits for the answer: `await ask(Request.make(...), Reply)` resolves with
+   * the reply's payload (see `AskFn`).
+   */
+  readonly ask: AskFn<EmitPayload<TEmits>>;
   readonly toolCallId: string;
   /** The calling agent's signal: aborted when its run ends. Never aborts for unbound use. */
   readonly signal: AbortSignal;
@@ -166,7 +166,11 @@ type RetryPolicy = { times: number; baseMs: number; factor: number; maxMs: numbe
 
 type AnyLayers = LayersFromDeps<DependencyLayerDef<string, unknown, S.Constraint>>;
 type AnyToolEmitFn = ToolEmitFn<unknown>;
-type AnyToolEmitAndAwaitFn = ToolEmitAndAwaitFn<unknown>;
+
+/** The `ask` of a tool used without a network: nobody could answer. */
+const askOutsideNetwork: RawAsk = async () => {
+  throw new Error('ask is only available to a tool of an agent running in a network');
+};
 
 type BindableTool = {
   bind(options: ToolBindOptions<AnyLayers, EventDef>): BoundTool;
@@ -211,7 +215,7 @@ export type BoundTool<TInput = unknown, TOutput = unknown> = {
 export type ToolBindOptions<TLayers, TEmits extends EventDef = never> = {
   readonly layers: TLayers;
   readonly emit?: ToolEmitFn<EmitPayload<TEmits>>;
-  readonly emitAndAwait?: ToolEmitAndAwaitFn<EmitPayload<TEmits>>;
+  readonly ask?: AskHandler<EmitPayload<TEmits>>;
   readonly signal?: AbortSignal;
   readonly complete?: () => void;
   /** When set, every call opens a `tool` span (raw input) and ends it with the output or error. */
@@ -431,22 +435,21 @@ export class AgentToolCollection<
   readonly #definitions: ReadonlyArray<TTools>;
   readonly #layers: LayersFromDeps<TAgentDeps>;
   readonly #emit: ToolEmitFn<TAgentEmit>;
-  readonly #emitAndAwait: ToolEmitAndAwaitFn<TAgentEmit>;
+  readonly #ask: RawAsk;
   readonly #runControls: ToolRunControls;
 
+  /** @internal The runtime makes one per invocation (`ctx.tools`). */
   constructor(
     definitions: ReadonlyArray<TTools>,
     layers: LayersFromDeps<TAgentDeps>,
     emit: ToolEmitFn<TAgentEmit>,
-    emitAndAwait: ToolEmitAndAwaitFn<TAgentEmit> = async () => {
-      throw new Error('emitAndAwait is only available when the tool is running in an event plane');
-    },
+    ask: RawAsk = askOutsideNetwork,
     runControls: ToolRunControls = {},
   ) {
     this.#definitions = definitions;
     this.#layers = layers;
     this.#emit = emit;
-    this.#emitAndAwait = emitAndAwait;
+    this.#ask = ask;
     this.#runControls = runControls;
   }
 
@@ -531,7 +534,7 @@ export class AgentToolCollection<
       definitions,
       this.#layers,
       this.#emit,
-      this.#emitAndAwait,
+      this.#ask,
       this.#runControls,
     );
   }
@@ -542,7 +545,7 @@ export class AgentToolCollection<
       return bindable.bind({
         layers: this.#layers as unknown as AnyLayers,
         emit: this.#emit as AnyToolEmitFn,
-        emitAndAwait: this.#emitAndAwait as AnyToolEmitAndAwaitFn,
+        ask: this.#ask as AskHandler<unknown>,
         signal: this.#runControls.signal,
         complete: this.#runControls.complete,
         tracing: this.#runControls.tracing,
@@ -697,8 +700,8 @@ export class Tool<
   }
 
   /**
-   * Declares events the tool may emit. With `{ reply: true }` they only answer an
-   * `emitAndAwait`, so the wiring check does not expect a listener for them.
+   * Declares events the tool may emit. With `{ reply: true }` they only answer an `ask`, so the
+   * wiring check does not expect a listener for them.
    */
   emits<E extends EventDef>(
     events: Array<E>,
@@ -827,13 +830,8 @@ export class Tool<
             }),
           guard,
         );
-        const emitAndAwait = guardEmitAndAwait(
-          options.emitAndAwait ??
-            (async (): Promise<Envelope> => {
-              throw new Error(
-                'emitAndAwait is only available when the tool is running in an event plane',
-              );
-            }),
+        const ask = guardAsk<EmitPayload<TEmits>>(
+          (options.ask as RawAsk | undefined) ?? askOutsideNetwork,
           guard,
         );
         const signal = options.signal ?? new AbortController().signal;
@@ -884,7 +882,7 @@ export class Tool<
                 input: decodedInput.success,
                 layers: options.layers,
                 emit,
-                emitAndAwait,
+                ask,
                 toolCallId,
                 signal: attemptSignal,
                 complete,

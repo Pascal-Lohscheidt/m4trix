@@ -1,6 +1,6 @@
 import { Effect, Queue, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { ChannelName } from '../identifiers/channel-name.js';
 import { Tool } from '../tool.js';
 import { EmitValidationError, type ValidationIssue } from '../validation.js';
@@ -26,17 +26,11 @@ const meta = { runId: 'run-1', contextId: 'ctx-1' };
 /** Lets a test emit what the agent's types would not allow, as model output would. */
 const untyped = <T>(event: { name: string; payload: unknown }): T => event as T;
 
-/** The tests read main with `plane.subscribe` (`runOnce`): no agent consumes the emits. */
-const mainReaders: AgentNetworkSetupOptions = { wiring: { ignore: ['unconsumed-event'] } };
-
 /** One agent on main (listening to `start`), publishing to main. */
 function networkWith(agent: AnyAgent, options?: AgentNetworkSetupOptions) {
-  return AgentNetwork.setup(
-    ({ mainChannel, registerAgent }) => {
-      registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
-    },
-    { ...mainReaders, ...options },
-  );
+  return AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+    registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+  }, options);
 }
 
 /** Publishes `start` and collects what main saw until the run ended (or `waitFor` was seen). */
@@ -46,7 +40,7 @@ async function runOnce(
 ): Promise<{ events: Envelope[]; outcome: RunOutcome | undefined }> {
   return Effect.runPromise(
     Effect.gen(function* () {
-      const plane = yield* network.run();
+      const { plane } = yield* network.startScoped();
       const seen = yield* plane.subscribe(main);
       yield* plane.publish(main, start.makeBound(meta, {}));
       const events: Envelope[] = [];
@@ -73,7 +67,7 @@ describe('strict emit validation', () => {
   test('an undeclared emit throws EmitValidationError, is not published and fails the run (invalid-emit)', async () => {
     let caught: unknown;
     let agentId = '';
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([start])
       .emits([answer])
       .logic(async ({ emit }) => {
@@ -83,7 +77,7 @@ describe('strict emit validation', () => {
           caught = error;
         }
       })
-      .produce({});
+      .produce();
     agentId = agent.getId();
 
     const { events } = await runOnce(networkWith(agent));
@@ -112,7 +106,7 @@ describe('strict emit validation', () => {
 
   test('a payload that fails the event schema throws, is not published, and the failure stays sanitized', async () => {
     let caught: unknown;
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([start])
       .emits([answer])
       .logic(async ({ emit }) => {
@@ -123,7 +117,7 @@ describe('strict emit validation', () => {
           throw error;
         }
       })
-      .produce({});
+      .produce();
 
     const { events } = await runOnce(networkWith(agent));
 
@@ -141,13 +135,13 @@ describe('strict emit validation', () => {
   });
 
   test("under onAgentError 'continue' an invalid emit publishes m4trix:agent.error and the run goes on", async () => {
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([start])
       .emits([answer])
       .logic(async ({ emit }) => {
         emit(untyped(note.make({ from: 'agent' })));
       })
-      .produce({});
+      .produce();
 
     const { events, outcome } = await runOnce(networkWith(agent, { onAgentError: 'continue' }), {
       waitFor: RunLifecycleEvent.agentError,
@@ -162,22 +156,22 @@ describe('strict emit validation', () => {
     expect(outcome).toBeUndefined();
   });
 
-  test('the decoded payload is published (schema transformations applied)', async () => {
-    const agent = AgentFactory.run()
+  test('the decoded value is published, from make() or fromJson()', async () => {
+    const agent = Agent.of('agent')
       .listensTo([start])
       .emits([count, answer])
       .logic(async ({ emit }) => {
-        // Raw (encoded) model output is decoded ...
-        emit(untyped({ name: 'count', payload: { n: '42' } }));
-        // ... and a value that already is of the event's type (from make()) is accepted as is.
-        emit(count.make({ n: '7' }));
+        // Raw (encoded) model output is decoded where it comes in ...
+        emit(count.fromJson({ n: '42' }));
+        // ... and a value of the event's type is accepted as is.
+        emit(count.make({ n: 7 }));
         emit(answer.make({ text: 'done' }));
       })
-      .produce({});
+      .produce();
     const network = AgentNetwork.setup(({ mainChannel, registerAgent, endsOn }) => {
       registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
       endsOn(answer);
-    }, mainReaders);
+    });
 
     const { events } = await runOnce(network);
 
@@ -187,41 +181,62 @@ describe('strict emit validation', () => {
     ]);
   });
 
+  test('a payload in its JSON form is refused: emit takes the decoded value', async () => {
+    const agent = Agent.of('agent')
+      .listensTo([start])
+      .emits([count])
+      .logic(async ({ emit }) => {
+        emit(untyped({ name: 'count', payload: { n: '42' } }));
+      });
+    const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+      registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+    });
+
+    const { events } = await runOnce(network);
+
+    expect(events.map((e) => e.name)).toEqual(['start', RunLifecycleEvent.failed]);
+    expect(failedPayload(events).error).toMatchObject({
+      kind: 'invalid-emit',
+      event: 'count',
+      message: 'Agent "agent" emitted "count" with a payload that does not match its schema (at n)',
+    });
+  });
+
   test('a payload that already is exactly of the event type is published as is (same object)', async () => {
     const made = answer.make({ text: 'done' });
     const extra = { name: 'note', payload: { from: 'agent', debug: 'stripped' } };
     let published: Envelope[] = [];
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([start])
       .emits([answer, note])
       .logic(async ({ emit }) => {
         emit(untyped(extra));
         emit(made);
       })
-      .produce({});
+      .produce();
     const network = AgentNetwork.setup(({ mainChannel, registerAgent, endsOn }) => {
       registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
       endsOn(answer);
-    }, mainReaders);
+    });
 
     published = (await runOnce(network)).events;
 
     expect(published.find((e) => e.name === 'answer')?.payload).toBe(made.payload);
-    // Excess properties are not part of the event: the payload is decoded, which drops them.
+    // Excess properties are not part of the event: they are dropped.
     expect(published.find((e) => e.name === 'note')?.payload).toEqual({ from: 'agent' });
   });
 
-  test('emitAndAwait rejects with EmitValidationError and publishes nothing', async () => {
+  test('ask rejects with EmitValidationError and publishes nothing', async () => {
     let caught: unknown;
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([start])
       .emits([answer])
-      .logic(async ({ emitAndAwait }) => {
-        caught = await emitAndAwait(untyped(note.make({ from: 'agent' })), () => true).catch(
+      .logic(async ({ ask }) => {
+        caught = await ask(untyped(note.make({ from: 'agent' })), answer).catch(
           (error: unknown) => error,
         );
       })
-      .produce({});
+      .produce();
 
     const { events } = await runOnce(networkWith(agent));
 
@@ -231,12 +246,12 @@ describe('strict emit validation', () => {
   });
 
   test('an agent without emits() may emit nothing', async () => {
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([start])
       .logic(async ({ emit }) => {
         emit(untyped(answer.make({ text: 'hi' })));
       })
-      .produce({});
+      .produce();
 
     const { events } = await runOnce(networkWith(agent));
 
@@ -245,13 +260,13 @@ describe('strict emit validation', () => {
   });
 
   test('reserved m4trix:* names cannot be emitted', async () => {
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([start])
       .emits([answer])
       .logic(async ({ emit }) => {
         emit(untyped({ name: RunLifecycleEvent.completed, payload: { reason: 'agent' } }));
       })
-      .produce({});
+      .produce();
 
     const { events } = await runOnce(networkWith(agent));
 
@@ -270,7 +285,7 @@ describe('strict emit validation', () => {
           return {};
         });
       let caught: unknown;
-      const agent = AgentFactory.run()
+      const agent = Agent.of('agent')
         .listensTo([start])
         .emits([answer])
         .tools(leaky)
@@ -280,7 +295,7 @@ describe('strict emit validation', () => {
             ?.executeForModel({})
             .catch((error: unknown) => error);
         })
-        .produce({});
+        .produce();
 
       const { events } = await runOnce(networkWith(agent));
 
@@ -311,7 +326,7 @@ describe('strict emit validation', () => {
           return {};
         });
       let caught: unknown;
-      const agent = AgentFactory.run()
+      const agent = Agent.of('agent')
         .listensTo([start])
         .tools(bad)
         .logic(async ({ tools }) => {
@@ -320,7 +335,7 @@ describe('strict emit validation', () => {
             ?.execute({})
             .catch((error: unknown) => error);
         })
-        .produce({});
+        .produce();
 
       const { events } = await runOnce(networkWith(agent));
 
@@ -342,7 +357,7 @@ describe('strict emit validation', () => {
           emit(note.make({ from: 'tool' }));
           return {};
         });
-      const agent = AgentFactory.run()
+      const agent = Agent.of('agent')
         .listensTo([start])
         .emits([answer])
         .tools(noter)
@@ -350,11 +365,11 @@ describe('strict emit validation', () => {
           await tools.toTools()[0]?.execute({});
           emit(answer.make({ text: 'ok' }));
         })
-        .produce({});
+        .produce();
       const network = AgentNetwork.setup(({ mainChannel, registerAgent, endsOn }) => {
         registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
         endsOn(answer);
-      }, mainReaders);
+      });
 
       const { events } = await runOnce(network);
 
@@ -373,7 +388,7 @@ describe('strict emit validation', () => {
         .output(S.Struct({}))
         .emits([count])
         .define(({ emit }) => {
-          emit(untyped({ name: 'count', payload: { n: '5' } }));
+          emit(count.make({ n: 5 }));
           emit(untyped(note.make({ from: 'x' })));
           return {};
         });
@@ -390,14 +405,15 @@ describe('strict emit validation', () => {
   });
 
   test('event aggregators validate their emits too', async () => {
-    const aggregator = EventAggregator.listensTo([start])
+    const aggregator = EventAggregator.of('aggregator')
+      .listensTo([start])
       .emits([answer])
       .mapToEmit(({ emit }) => {
         emit(untyped(note.make({ from: 'aggregator' })));
       });
-    const network = AgentNetwork.setup(({ mainChannel, registerAggregator }) => {
-      registerAggregator(aggregator).subscribe(mainChannel).publishTo(mainChannel);
-    }, mainReaders);
+    const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+      registerAgent(aggregator).subscribe(mainChannel).publishTo(mainChannel);
+    });
 
     const { events } = await runOnce(network);
 
@@ -408,15 +424,15 @@ describe('strict emit validation', () => {
     });
   });
 
-  test('a standalone invocation hands decoded events to emit and rejects invalid ones', async () => {
+  test('a standalone invocation hands events to emit and rejects invalid ones', async () => {
     const emitted: unknown[] = [];
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .emits([count])
       .logic(async ({ emit }) => {
-        emit(untyped({ name: 'count', payload: { n: '3' } }));
+        emit(count.make({ n: 3 }));
         emit(untyped({ name: 'count', payload: { n: 'three' } }));
       })
-      .produce({});
+      .produce();
 
     const error = await agent.invoke({ emit: (event) => emitted.push(event) }).catch((e) => e);
 

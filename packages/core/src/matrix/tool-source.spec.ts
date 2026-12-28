@@ -1,6 +1,5 @@
 import { describe, expect, expectTypeOf, test } from 'vitest';
 import { Agent } from './agent.js';
-import { AgentFactory } from './agent-factory.js';
 import { AgentNetworkEvent, S } from './agent-network/agent-network-event.js';
 import { DependencyLayer } from './dependency-layer.js';
 import type { ModelMessage } from './model/chat-model.js';
@@ -37,7 +36,7 @@ const inAgent = async (
     .dependsOn([Db])
     .tools([named('own')])
     .logic(logic)
-    .produce({})
+    .produce()
     .invoke({
       triggerEvent: Ask.makeBound({ runId: 'run-1', contextId: 'chat-1' }, {}),
       layers: { Db: { config: {}, find: (id) => `row ${id}` } },
@@ -177,7 +176,7 @@ describe('tools.with', () => {
   });
 
   test('is typed inside the logic of an agent', () => {
-    AgentFactory.run()
+    Agent.of('listener')
       .tools([named('own')])
       .logic(async ({ tools }) => {
         const all = await tools.with([() => [named('late')]]);

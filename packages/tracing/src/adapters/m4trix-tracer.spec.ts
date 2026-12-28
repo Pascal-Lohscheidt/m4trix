@@ -1,6 +1,6 @@
 import { AIMessage } from '@langchain/core/messages';
-import { Agent, AgentNetwork, AgentNetworkEvent, registerSSEStream } from '@m4trix/core/matrix';
-import { Effect, Schema as S } from 'effect';
+import { Agent, AgentNetwork, AgentNetworkEvent, registerSSEStream } from '@m4trix/core';
+import { Schema as S } from 'effect';
 import { describe, expect, it } from 'vitest';
 import {
   readAnnotationHistory,
@@ -329,8 +329,7 @@ describe('toM4trixTracer in an agent network', () => {
                 }),
               );
               emit({ name: 'response', payload: { response: 'pong' } });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(mainChannel)
           .publishTo(client);
@@ -340,38 +339,32 @@ describe('toM4trixTracer in an agent network', () => {
   }
 
   async function ask(tracer: Tracer): Promise<unknown> {
-    const agents = network(tracer);
-    const program = Effect.gen(function* () {
-      const plane = yield* agents.run();
-      yield* Effect.sleep('10 millis');
-      const api = agents.expose(
-        registerSSEStream({
-          plane,
-          channel: 'client',
-          triggerEvents: [request],
-          onRequest: ({ emitStartEvent, payload }) =>
-            emitStartEvent({
-              contextId: 'conversation-1',
-              runId: crypto.randomUUID(),
-              event: request.make(payload as { request: string }),
-            }),
-        }),
-      );
-      const httpRequest = new Request('http://test/api', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ request: 'ping' }),
-      });
-      return yield* Effect.tryPromise(() =>
-        api.createStream({ request: httpRequest }, async (stream) => {
-          // Read until the run ends; stopping early would cancel the run.
-          const events = [];
-          for await (const event of stream) events.push(event);
-          return events[0];
-        }),
-      );
+    const app = await network(tracer).start();
+    const api = app.expose(
+      registerSSEStream({
+        channel: 'client',
+        triggerEvents: [request],
+        onRequest: ({ emitStartEvent, payload }) =>
+          emitStartEvent({
+            contextId: 'conversation-1',
+            runId: crypto.randomUUID(),
+            event: request.fromJson(payload),
+          }),
+      }),
+    );
+    const httpRequest = new Request('http://test/api', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ request: 'ping' }),
     });
-    return Effect.runPromise(program.pipe(Effect.scoped));
+    const received = await api.createStream({ request: httpRequest }, async (stream) => {
+      // Read until the run ends; stopping early would cancel the run.
+      const events = [];
+      for await (const event of stream) events.push(event);
+      return events[0];
+    });
+    await app.stop();
+    return received;
   }
 
   it('records the whole request as one trace: run, agent, LLM span, and events', async () => {
@@ -426,8 +419,7 @@ describe('toM4trixTracer in an agent network', () => {
             .logic(async ({ emit, signal }) => {
               emit(progress.make({ step: 1 }));
               await new Promise((resolve) => signal.addEventListener('abort', resolve));
-            })
-            .produce({}),
+            }),
         )
           .subscribe(mainChannel)
           .publishTo(client);

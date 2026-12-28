@@ -7,7 +7,7 @@ import { applyChatEvent } from '../chat/apply-chat-event.js';
 import type { ChatMessage } from '../chat/chat-message.js';
 import { ApprovalDecided, AssistantMessage, UserMessage } from '../chat/events.js';
 import { DependencyLayer } from '../dependency-layer.js';
-import { NextEndpoint, registerSSEStream } from '../io/index.js';
+import { FetchEndpoint, registerSSEStream } from '../io/index.js';
 import { Tool } from '../tool.js';
 import type { ToolSource } from '../tool-source.js';
 import { LoopAgent } from './loop-agent.js';
@@ -15,10 +15,10 @@ import { chats } from './open-chat.spec-helper.js';
 import { resultsIn, strictModel } from './strict-model.spec-helper.js';
 
 const open = chats(afterEach);
-const Database = DependencyLayer.of({ name: 'Database', config: S.Struct({}) }).define<{
+const Database = DependencyLayer.of({ name: 'Database' }).define<{
   find(id: string): string;
 }>();
-const Clock = DependencyLayer.of({ name: 'Clock', config: S.Struct({}) }).define<{ now: number }>();
+const Clock = DependencyLayer.of({ name: 'Clock' }).define<{ now: number }>();
 const find = Tool.of({ name: 'find', description: 'Finds an order' })
   .dependsOn(Database)
   .input(S.Struct({ id: S.String }))
@@ -127,7 +127,7 @@ describe('LoopAgent.network', () => {
     expectTypeOf(network).toEqualTypeOf<AgentNetwork<typeof Database>>();
 
     const chat = await open(network, {
-      Database: Database.make({ find: (id) => `Order ${id}`, config: {} }),
+      Database: Database.make({ find: (id) => `Order ${id}` }),
     });
     await chat.send(UserMessage.make({ text: 'Where is order 7?' }));
     expect(resultsIn(shop.requests[1])).toEqual({ 'call-1': 'Order 7' });
@@ -181,7 +181,7 @@ test('a page follows the chat over HTTP, approvals included', async () => {
   const support = LoopAgent.of('support', { model: strictModel(turns), tools: [refund] });
   const network = LoopAgent.network(support, { store: createInMemoryNetworkStore() });
   const api = network.expose(registerSSEStream({ triggerEvents: [UserMessage, ApprovalDecided] }));
-  const handler = NextEndpoint.from(api, {
+  const handler = FetchEndpoint.from(api, {
     requestToContextId: () => 'chat',
   }).handler();
 

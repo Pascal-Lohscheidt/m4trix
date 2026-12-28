@@ -1,6 +1,7 @@
 import { Result, type Schema as S } from 'effect';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
-import { jsonCodecOf } from './json-codec.js';
+import type { AskFn, AskHandler, AskOptions, AwaitedEvents } from './agent-network/replies.js';
+import { decodeWire, jsonCodecOf } from './json-codec.js';
 import { type ToolIssue, toToolIssues } from './tool-errors.js';
 
 /**
@@ -19,7 +20,25 @@ function formatIssueList(issues: ReadonlyArray<ValidationIssue>): string {
     .join('\n');
 }
 
-/** `AgentFactory.produce(params)` was given params that do not match the factory's `params()` schema. */
+/**
+ * A value is no valid event `eventName`. Thrown by `Event.make`, `fromJson`, `makeBound` and
+ * `decode`, and what publishing such an event fails with (`app.start`, `app.reply`, a handle's
+ * `publish`, `plane.publish`): it is not published at all. `issues` says what is wrong where, in
+ * the payload; an issue about the rest of an event is at `meta` or `name`.
+ */
+export class InvalidEventError extends Error {
+  readonly _tag = 'InvalidEventError' as const;
+
+  constructor(
+    readonly eventName: string,
+    readonly issues: ReadonlyArray<ValidationIssue>,
+  ) {
+    super(`Invalid ${JSON.stringify(eventName)} event:\n${formatIssueList(issues)}`);
+    this.name = 'InvalidEventError';
+  }
+}
+
+/** `produce(params)` was given params that do not match the agent's `params()` schema. */
 export class AgentParamsError extends Error {
   readonly _tag = 'AgentParamsError' as const;
   readonly issues: ReadonlyArray<ValidationIssue>;
@@ -32,11 +51,35 @@ export class AgentParamsError extends Error {
 }
 
 /**
- * Checks `value` against `schema`. A value that already is exactly of the schema's type (e.g.
- * from `event.make()`) passes as is, by reference; anything else is decoded from the schema's
- * JSON form, so transformations apply and excess properties are dropped. A value of the
- * schema's type that only carries excess properties is accepted without them. A failure holds
- * the issues of the decode attempt.
+ * @internal Checks that `value` is of the schema's type, as server code hands it over (an event's
+ * payload from `Event.make`). One that is exactly of it passes by reference; fields the schema
+ * does not know are dropped. The JSON form is not decoded: that is what `Event.fromJson` is for.
+ */
+export function acceptValue(
+  schema: S.Constraint,
+  value: unknown,
+): Result.Result<unknown, ReadonlyArray<ValidationIssue>> {
+  const codec = jsonCodecOf(schema);
+  if (codec.isExact(value)) return Result.succeed(value);
+  return Result.mapError(codec.validate(value, { errors: 'all' }), toValidationIssues);
+}
+
+/**
+ * @internal Decodes `json`, an event's payload as it came over a wire (see `decodeWire`), with
+ * `schema`. A failure holds every issue.
+ */
+export function acceptJson(
+  schema: S.Constraint,
+  json: unknown,
+): Result.Result<unknown, ReadonlyArray<ValidationIssue>> {
+  return Result.mapError(decodeWire(schema, json, { errors: 'all' }), toValidationIssues);
+}
+
+/**
+ * Checks `value` against `schema`. A value that already is exactly of the schema's type passes
+ * as is, by reference; anything else is decoded from the schema's JSON form, so transformations
+ * apply and excess properties are dropped. A value of the schema's type that only carries excess
+ * properties is accepted without them. A failure holds the issues of the decode attempt.
  */
 export function decodeOrAccept<Schema extends S.Constraint>(
   schema: Schema,
@@ -73,8 +116,8 @@ type EmitValidationErrorOptions = {
 };
 
 /**
- * An agent (or a tool bound to it) emitted an event it may not: thrown by `emit`, and
- * `emitAndAwait` rejects with it. The event is not published. Inside a network the invocation
+ * An agent (or a tool bound to it) emitted an event it may not: thrown by `emit`, and `ask`
+ * rejects with it. The event is not published. Inside a network the invocation
  * fails with it even when the agent catches it, so the network's `onAgentError` policy applies
  * (run failure kind `invalid-emit`). The message names the event and the offending paths but
  * never quotes payload values; `issues` carries the full schema messages.
@@ -171,7 +214,8 @@ export type EmitGuardOptions = {
 
 /**
  * @internal The event as it is published: `event` checked against the declared `emits`, its
- * payload decoded with the event's schema. Throws `EmitValidationError`.
+ * payload with the event's schema (fields it does not know are dropped). Throws
+ * `EmitValidationError`.
  */
 export function validateEmit(
   emits: ReadonlyArray<EventDef>,
@@ -192,16 +236,16 @@ export function validateEmit(
       allowed: [...new Set(emits.map((e) => e.name))],
     });
   }
-  const decoded = decodeOrAccept(def.payload, candidate.payload);
-  if (Result.isFailure(decoded)) {
+  const payload = acceptValue(def.payload, candidate.payload);
+  if (Result.isFailure(payload)) {
     throw new EmitValidationError({
       eventName,
       ...source,
       reason: 'invalid-payload',
-      issues: decoded.failure,
+      issues: payload.failure,
     });
   }
-  return { name: def.name, payload: decoded.success };
+  return { name: def.name, payload: payload.success };
 }
 
 /** Runs `fn`; an `EmitValidationError` it throws is attributed to the source and reported. */
@@ -216,7 +260,7 @@ function reportingInvalidEmits<T>(options: EmitGuardOptions, fn: () => T): T {
   }
 }
 
-/** @internal `emit`, publishing only valid events (decoded) and throwing on the rest. */
+/** @internal `emit`, publishing only valid events and throwing on the rest. */
 export function guardEmit<E>(
   emit: (event: E) => void,
   options: EmitGuardOptions,
@@ -227,18 +271,21 @@ export function guardEmit<E>(
     );
 }
 
-/** @internal `emitAndAwait`, rejecting with `EmitValidationError` for invalid events. */
-export function guardEmitAndAwait<E, TRest extends unknown[], R>(
-  emitAndAwait: (event: E, ...rest: TRest) => Promise<R>,
-  options: EmitGuardOptions,
-): (event: E, ...rest: TRest) => Promise<R> {
-  return (event, ...rest) => {
-    try {
-      return reportingInvalidEmits(options, () =>
-        emitAndAwait(validateEmit(options.emits, event, options.source) as E, ...rest),
-      );
-    } catch (error) {
-      return Promise.reject(error);
-    }
-  };
+/**
+ * @internal `ask` as the runtime passes it to agents and tools, before it is checked and typed
+ * (see `guardAsk`).
+ */
+export type RawAsk = AskHandler<{ name: string; payload: unknown }>;
+
+/** @internal The `ask` of an agent or tool: rejects with `EmitValidationError` for invalid requests. */
+export function guardAsk<TRequest>(ask: RawAsk, options: EmitGuardOptions): AskFn<TRequest> {
+  const guarded = async (
+    request: TRequest,
+    reply: AwaitedEvents,
+    askOptions?: AskOptions,
+  ): Promise<unknown> =>
+    reportingInvalidEmits(options, () =>
+      ask(validateEmit(options.emits, request, options.source), reply, askOptions),
+    );
+  return guarded as AskFn<TRequest>;
 }

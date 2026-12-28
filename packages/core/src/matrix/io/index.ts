@@ -6,10 +6,10 @@ export {
   type ExpressResponse,
 } from './adapters/express-endpoint.js';
 export {
-  NextEndpoint,
-  type NextEndpointOptions,
-  type NextGetHandler,
-} from './adapters/next-endpoint.js';
+  FetchEndpoint,
+  type FetchEndpointOptions,
+  type FetchHandler,
+} from './adapters/fetch-endpoint.js';
 export {
   ExposeAuthError,
   ExposeRunNotFoundError,

@@ -3,7 +3,7 @@ import type { Envelope } from './event-plane.js';
 
 /**
  * Carries a network's events between publishers and subscribers: the fan-out of each channel and
- * the matching of `emitAndAwait` replies. The event plane keeps everything per run above it
+ * the matching of `ask` replies. The event plane keeps everything per run above it
  * (mailboxes, ordering, limits, ownership, run ends) and stores durable events before handing
  * them over.
  *
@@ -38,8 +38,9 @@ export type EventTransport = {
    * Returns the effect that waits for it; the waiter is dropped when the scope closes. Register
    * before publishing the request, so a fast reply is not missed.
    *
-   * Replies of `emitAndAwait` carry the request's `meta.correlationId`, so a distributed transport
-   * can route them to the instance that waits; `match` itself never leaves the process.
+   * Replies to an `ask` carry the request's `meta.correlationId` (unless it was asked with
+   * `where`), so a distributed transport can route them to the instance that waits; `match` itself
+   * never leaves the process.
    */
   readonly expectReply: (
     request: Envelope,

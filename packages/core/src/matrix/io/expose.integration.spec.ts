@@ -1,6 +1,6 @@
 import { Effect, Schema as S } from 'effect';
 import { describe, expect, test } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import { ExposeAuthError } from './expose.js';
@@ -65,7 +65,7 @@ describe('expose integration', () => {
         const main = mainChannel;
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('request-listener')
             .listensTo([requestEvent])
             .emits([responseEvent])
             .logic(async ({ triggerEvent, emit }) => {
@@ -74,21 +74,19 @@ describe('expose integration', () => {
                 name: 'reasoning-response',
                 payload: { response: `Echo: ${req}` },
               });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(main)
           .publishTo(client);
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
         yield* Effect.sleep('10 millis');
 
-        const api = network.expose(
+        const api = app.expose(
           registerSSEStream({
             reconnectWindow: 0,
-            plane,
             channel: 'client',
             triggerEvents: [requestEvent],
             onRequest: ({ emitStartEvent, req, payload }) =>
@@ -121,7 +119,7 @@ describe('expose integration', () => {
         const main = mainChannel;
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('request-evt-listener')
             .listensTo([requestEvt])
             .emits([responseEvt])
             .logic(async ({ emit }) => {
@@ -129,21 +127,19 @@ describe('expose integration', () => {
                 name: 'response',
                 payload: { ok: true },
               });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(main)
           .publishTo(client);
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
         yield* Effect.sleep('10 millis');
 
-        const api = network.expose(
+        const api = app.expose(
           registerSSEStream({
             reconnectWindow: 0,
-            plane,
             channel: 'client',
             onRequest: ({ emitStartEvent, req, payload }) =>
               emitStartEvent({
@@ -178,7 +174,7 @@ describe('expose integration', () => {
         const main = mainChannel;
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('request-evt-listener')
             .listensTo([requestEvt])
             .emits([responseEvt])
             .logic(async ({ triggerEvent, emit }) => {
@@ -187,8 +183,7 @@ describe('expose integration', () => {
                 name: 'reasoning-response',
                 payload: { response: `Echo: ${req}` },
               });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(main)
           .publishTo(client);
@@ -221,7 +216,7 @@ describe('expose integration', () => {
         const main = mainChannel;
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('request-listener')
             .listensTo([requestEvent])
             .emits([taskDoneEvent])
             .logic(async ({ triggerEvent, emit }) => {
@@ -230,21 +225,19 @@ describe('expose integration', () => {
                 name: 'task-done',
                 payload: { result: `Done: ${task}` },
               });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(main)
           .publishTo(client);
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
         yield* Effect.sleep('10 millis');
 
-        const api = network.expose(
+        const api = app.expose(
           registerSSEStream({
             reconnectWindow: 0,
-            plane,
             channel: 'client',
             triggerEvents: [requestEvent],
             onRequest: ({ emitStartEvent, req, payload }) => {
@@ -280,7 +273,7 @@ describe('expose integration', () => {
         const main = mainChannel;
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('request-listener')
             .listensTo([requestEvent])
             .emits([queryResultEvent])
             .logic(async ({ triggerEvent, emit }) => {
@@ -289,21 +282,19 @@ describe('expose integration', () => {
                 name: 'query-result',
                 payload: { answer: q },
               });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(main)
           .publishTo(client);
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
         yield* Effect.sleep('10 millis');
 
-        const api = network.expose(
+        const api = app.expose(
           registerSSEStream({
             reconnectWindow: 0,
-            plane,
             channel: 'client',
             triggerEvents: [requestEvent],
             onRequest: ({ emitStartEvent, req }) => {
@@ -341,7 +332,7 @@ describe('expose integration', () => {
         const main = mainChannel;
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('request-evt-listener')
             .listensTo([requestEvt])
             .emits([responseEvt])
             .logic(async ({ emit }) => {
@@ -349,20 +340,18 @@ describe('expose integration', () => {
                 name: 'response',
                 payload: { ok: true },
               });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(main)
           .publishTo(client);
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
         yield* Effect.sleep('10 millis');
 
-        const api = network.expose(
+        const api = app.expose(
           registerSSEStream({
-            plane,
             channel: 'client',
             onRequest: () => {
               // Intentionally not calling emitStartEvent
@@ -425,7 +414,7 @@ describe('expose integration', () => {
         const main = mainChannel;
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('request-evt-listener')
             .listensTo([requestEvt])
             .emits([responseEvt])
             .logic(async ({ emit }) => {
@@ -433,28 +422,26 @@ describe('expose integration', () => {
                 name: 'response',
                 payload: { ok: true },
               });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(main)
           .publishTo(client);
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
         yield* Effect.sleep('10 millis');
 
-        const api = network.expose(
+        const api = app.expose(
           registerSSEStream({
             reconnectWindow: 0,
-            plane,
             channel: 'client',
             auth: () => ({ allowed: true }),
             onRequest: ({ emitStartEvent, req, payload }) =>
               emitStartEvent({
                 contextId: req.contextId ?? crypto.randomUUID(),
                 runId: req.runId ?? crypto.randomUUID(),
-                event: requestEvt.make(payload as { x: number }),
+                event: requestEvt.fromJson(payload),
               }),
           }),
         );
@@ -482,7 +469,7 @@ describe('expose integration', () => {
         const main = mainChannel;
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('request-evt-listener')
             .listensTo([requestEvt])
             .emits([responseEvt])
             .logic(async ({ triggerEvent, emit }) => {
@@ -491,28 +478,26 @@ describe('expose integration', () => {
                 name: 'response',
                 payload: { doubled: p.x * 2 },
               });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(main)
           .publishTo(client);
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
         yield* Effect.sleep('10 millis');
 
-        const api = network.expose(
+        const api = app.expose(
           registerSSEStream({
             reconnectWindow: 0,
-            plane,
             channel: 'client',
             triggerEvents: [requestEvt],
             onRequest: ({ emitStartEvent, req, payload }) =>
               emitStartEvent({
                 contextId: req.contextId ?? crypto.randomUUID(),
                 runId: req.runId ?? crypto.randomUUID(),
-                event: requestEvt.make(payload as { x: number }),
+                event: requestEvt.fromJson(payload),
               }),
           }),
         );
@@ -546,32 +531,30 @@ describe('expose integration', () => {
         const main = mainChannel;
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('request-evt-listener')
             .listensTo([requestEvt])
             .emits([responseEvt])
             .logic(async ({ emit }) => {
               emit({ name: 'response', payload: { ok: true } });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(main)
           .publishTo(client);
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
         yield* Effect.sleep('10 millis');
 
-        const api = network.expose(
+        const api = app.expose(
           registerSSEStream({
             reconnectWindow: 0,
-            plane,
             channel: 'client',
             onRequest: ({ emitStartEvent, req, payload }) =>
               emitStartEvent({
                 contextId: req.contextId ?? crypto.randomUUID(),
                 runId: req.runId ?? crypto.randomUUID(),
-                event: requestEvt.make(payload as { x: number }),
+                event: requestEvt.fromJson(payload),
               }),
           }),
         );
@@ -599,7 +582,7 @@ describe('expose integration', () => {
         const main = mainChannel;
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('request-evt-listener')
             .listensTo([requestEvt])
             .emits([responseEvt])
             .logic(async ({ triggerEvent, emit }) => {
@@ -612,24 +595,22 @@ describe('expose integration', () => {
                   },
                 },
               });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(main)
           .publishTo(client);
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
         yield* Effect.sleep('10 millis');
 
         const customRunId = 'custom-run-123';
         const customContextId = 'custom-context-456';
 
-        const api = network.expose(
+        const api = app.expose(
           registerSSEStream({
             reconnectWindow: 0,
-            plane,
             channel: 'client',
             onRequest: ({ setRunId, setContextId, emitStartEvent, payload }) => {
               setRunId(customRunId);
@@ -637,7 +618,7 @@ describe('expose integration', () => {
               emitStartEvent({
                 contextId: customContextId,
                 runId: customRunId,
-                event: requestEvt.make(payload as { x: number }),
+                event: requestEvt.fromJson(payload),
               });
             },
           }),
@@ -668,7 +649,7 @@ describe('expose integration', () => {
         const main = mainChannel;
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('request-evt-listener')
             .listensTo([requestEvt])
             .emits([responseEvt])
             .logic(async ({ triggerEvent, emit }) => {
@@ -681,27 +662,25 @@ describe('expose integration', () => {
                   },
                 },
               });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(main)
           .publishTo(client);
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
         yield* Effect.sleep('10 millis');
 
-        const api = network.expose(
+        const api = app.expose(
           registerSSEStream({
             reconnectWindow: 0,
-            plane,
             channel: 'client',
             onRequest: ({ emitStartEvent, payload }) =>
               emitStartEvent({
                 contextId: 'explicit-context',
                 runId: 'explicit-run',
-                event: requestEvt.make(payload as { x: number }),
+                event: requestEvt.fromJson(payload),
               }),
           }),
         );
@@ -728,33 +707,31 @@ describe('expose integration', () => {
         const main = mainChannel;
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('a-evt-listener')
             .listensTo([aEvt])
             .emits([bEvt])
             .logic(async ({ emit }) => {
               emit({ name: 'b', payload: { v: 2 } });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(main)
           .publishTo(client);
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
         yield* Effect.sleep('10 millis');
 
-        const api = network.expose(
+        const api = app.expose(
           registerSSEStream({
             reconnectWindow: 0,
-            plane,
             channel: 'client',
             triggerEvents: [aEvt, bEvt],
             onRequest: ({ emitStartEvent, req, payload }) =>
               emitStartEvent({
                 contextId: req.contextId ?? crypto.randomUUID(),
                 runId: req.runId ?? crypto.randomUUID(),
-                event: aEvt.make(payload ?? { v: 1 }),
+                event: aEvt.fromJson(payload),
               }),
           }),
         );
@@ -779,7 +756,7 @@ describe('expose integration', () => {
         const main = mainChannel;
         const client = createChannel('client').proxy(proxy.sse());
         registerAgent(
-          AgentFactory.run()
+          Agent.of('request-evt-listener')
             .listensTo([requestEvt])
             .emits([aEvt, bEvt])
             .logic(async ({ emit }) => {
@@ -791,28 +768,26 @@ describe('expose integration', () => {
                 name: 'b',
                 payload: { v: 2 },
               });
-            })
-            .produce({}),
+            }),
         )
           .subscribe(main)
           .publishTo(client);
       });
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
         yield* Effect.sleep('10 millis');
 
-        const api = network.expose(
+        const api = app.expose(
           registerSSEStream({
             reconnectWindow: 0,
-            plane,
             channel: 'client',
             events: ['b'],
             onRequest: ({ emitStartEvent, req, payload }) =>
               emitStartEvent({
                 contextId: req.contextId ?? crypto.randomUUID(),
                 runId: req.runId ?? crypto.randomUUID(),
-                event: requestEvt.make(payload as { x: number }),
+                event: requestEvt.fromJson(payload),
               }),
           }),
         );

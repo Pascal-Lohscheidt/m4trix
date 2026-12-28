@@ -1,6 +1,6 @@
 import { Effect, Schema as S, Tracer } from 'effect';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { AgentFactory } from './agent-factory.js';
+import { Agent } from './agent.js';
 import { AgentNetwork } from './agent-network/agent-network.js';
 import { AgentNetworkEvent } from './agent-network/agent-network-event.js';
 import { ChannelName } from './agent-network/channel.js';
@@ -69,12 +69,11 @@ describe('consoleTracerLayer', () => {
     const network = AgentNetwork.setup(
       ({ mainChannel, registerAgent }) => {
         registerAgent(
-          AgentFactory.run()
+          Agent.of('start-listener')
             .listensTo([start])
             .logic(async () => {
               setTimeout(invoked, 5);
-            })
-            .produce({}),
+            }),
         ).subscribe(mainChannel);
       },
       { consoleTracing: true, logger: { warn: () => {} } },
@@ -82,7 +81,7 @@ describe('consoleTracerLayer', () => {
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         yield* plane.publish(ChannelName('main'), {
           name: 'start',
           meta: { runId: 'r', contextId: 'c' },

@@ -1,5 +1,5 @@
 import { Schema as S } from 'effect';
-import type { EventEnvelope } from '../agent-factory.js';
+import type { EventEnvelope } from '../agent-builder.js';
 import type { AgentNetworkEventDef, EnvelopeLike } from '../agent-network/agent-network-event.js';
 import type { FoldCheckpointEventName } from './fold-checkpoint.js';
 import {

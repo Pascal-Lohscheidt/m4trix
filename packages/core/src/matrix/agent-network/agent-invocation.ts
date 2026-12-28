@@ -1,0 +1,367 @@
+import { Cause, Clock, Deferred, Effect, Exit, Scope } from 'effect';
+import { createFoldReader } from '../context/fold-reader.js';
+import type { Principal } from '../principal.js';
+import type { NetworkTraceStatus } from '../tracing/network-tracer.js';
+import type { UsageReport, UsageSource } from '../usage.js';
+import { EmitValidationError } from '../validation.js';
+import type { EventMeta } from './agent-network-event.js';
+import type { AttachedAgent } from './attached-agent.js';
+import { type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
+import type { Envelope } from './envelope.js';
+import { payloadForSpan } from './event-payloads.js';
+import type { EventPlane } from './event-plane.js';
+import { storeKeyOf } from './history.js';
+import type { MailboxEntry } from './mailboxes.js';
+import type { PlaneInternals } from './plane-internals.js';
+import {
+  type AskOptions,
+  awaitedNames,
+  awaitedResult,
+  awaitReplyWithin,
+  type AwaitedEvents,
+} from './replies.js';
+import {
+  AgentAbortedError,
+  agentFailureOutcome,
+  outcomeTraceStatus,
+  type RunOutcome,
+} from './run-lifecycle.js';
+import { foldReadReporter } from './run-metrics.js';
+import type { RunRecord } from './run-records.js';
+
+type InvocationResult =
+  | { readonly _tag: 'returned' }
+  | { readonly _tag: 'threw'; readonly error: unknown }
+  | { readonly _tag: 'aborted'; readonly outcome: RunOutcome };
+
+/**
+ * Handles one mailbox entry: invokes the agent with the envelope as `triggerEvent` (within the
+ * agent's concurrency cap), traces it, and applies the failure policy. The invocation races the
+ * end of its run: when the run ends first it is interrupted, which aborts the agent's `signal`.
+ */
+export function handleEntry(
+  plane: EventPlane,
+  internals: PlaneInternals,
+  attached: AttachedAgent,
+  run: RunRecord,
+  entry: MailboxEntry,
+): Effect.Effect<void> {
+  const { agent, agentId, publishesTo, tracer: networkTracer, layers } = attached;
+  const { envelope, channel } = entry;
+  const meta = envelope.meta;
+  const runEnded = (): boolean => run.outcome !== undefined;
+  // Everything an invocation publishes goes through its run's outbox, in call order.
+  const enqueue = (effect: Effect.Effect<void>): void => {
+    internals.enqueue(run, effect);
+  };
+  // The invocation's durable emits that are neither stored nor dropped yet: its fold reads wait
+  // for them (read-your-writes), each read for the ones emitted before it.
+  const unstored = new Set<Promise<void>>();
+  // Set once one of its emits was dropped instead of stored: no later read can include it.
+  let lostEmit = false;
+  // Emits that reach the outbox after the run ended are dropped on purpose.
+  const publishForRun = (
+    targets: readonly ConfiguredChannel[],
+    fullEnvelope: Envelope,
+    settle: (stored: boolean) => void,
+  ): Effect.Effect<void> =>
+    Effect.suspend(() =>
+      runEnded()
+        ? Effect.void
+        : internals.publishFromRun(targets, fullEnvelope, () => settle(true)).pipe(Effect.asVoid),
+    );
+  /**
+   * Queues `publish` (an emit of event `name`) on the run's outbox. A durable emit is tracked from
+   * the call on, so a read right after it waits for it. It always settles: with `true` once
+   * stored, else with `false` (refused, over a limit, the store failed, the run ended first, or the
+   * outbox was dropped with the emit still in it).
+   */
+  const enqueueEmit = (
+    name: string,
+    publish: (settle: (stored: boolean) => void) => Effect.Effect<void>,
+  ): void => {
+    let settle = (_stored: boolean): void => {};
+    if (!internals.isTransient(name)) {
+      let resolve!: () => void;
+      const stored = new Promise<void>((done) => {
+        resolve = done;
+      });
+      settle = (wasStored) => {
+        if (!unstored.delete(stored)) return;
+        run.unstored.delete(settle);
+        if (!wasStored) lostEmit = true;
+        resolve();
+      };
+      unstored.add(stored);
+      run.unstored.add(settle);
+    }
+    const queued = internals.enqueue(
+      run,
+      publish(settle).pipe(Effect.ensuring(Effect.sync(() => settle(false)))),
+    );
+    if (!queued) settle(false);
+  };
+  /**
+   * Read-your-writes: resolves once the emits the invocation issued so far are settled. Rejects
+   * with `AgentAbortedError` when one of its emits was dropped instead of stored; that only
+   * happens once the run has ended (or the network stopped), so the read could not include it.
+   */
+  const awaitOwnEmits = async (): Promise<void> => {
+    await Promise.all([...unstored]);
+    if (lostEmit) throw new AgentAbortedError(run.outcome?.status ?? 'cancelled');
+  };
+  /**
+   * The agent's publish channels that accept `name`. Throws `EmitValidationError` (reason
+   * `channel`) when it has some and none does.
+   */
+  const targetsFor = (name: string): readonly ConfiguredChannel[] => {
+    const targets = publishesTo.filter((channel) => channelAcceptsEvent(channel, name));
+    if (targets.length === 0 && publishesTo.length > 0) {
+      throw new EmitValidationError({
+        eventName: name,
+        agentId,
+        reason: 'channel',
+        allowed: publishesTo.map((channel) => channel.name),
+      });
+    }
+    return targets;
+  };
+  // Everything the invocation emits is one hop further from the start than its trigger.
+  const emitMeta: EventMeta = {
+    agent: agentId,
+    runId: meta.runId,
+    contextId: meta.contextId,
+    ...(meta.principalId !== undefined && { principalId: meta.principalId }),
+    ...(meta.correlationId !== undefined && { correlationId: meta.correlationId }),
+    ...(meta.eventId !== undefined && { causationId: meta.eventId }),
+    depth: (meta.depth ?? 0) + 1,
+  };
+  // The run's principal as it was claimed (e.g. from `auth`), else just its id.
+  const principal: Principal | undefined =
+    run.owner?.principal ?? (meta.principalId !== undefined ? { id: meta.principalId } : undefined);
+  const abortedByRunEnd = Deferred.await(run.ended).pipe(
+    Effect.flatMap((outcome) => Effect.fail(new AgentAbortedError(outcome.status))),
+  );
+  const history = plane.history({
+    runId: meta.runId,
+    contextId: meta.contextId,
+    ...(meta.principalId !== undefined && { principalId: meta.principalId }),
+  });
+  // `ctx.folds` of the invocation: cached per context (or run) in the plane, read over `history`.
+  const foldReader = createFoldReader({
+    history,
+    cache: {
+      cache: internals.foldCache,
+      scope: { ...storeKeyOf(meta), runId: meta.runId },
+      runActive: () => !runEnded(),
+    },
+    // A read starts once the invocation's earlier emits are stored; with none pending, right away.
+    beforeRead: () => (unstored.size === 0 && !lostEmit ? undefined : awaitOwnEmits()),
+    // The runtime publishes a fold's checkpoint for the invocation, in order with its emits: so
+    // the read after it waits for it, and it never outruns an emit made before the compaction.
+    publishCheckpoint: ({ name, payload }) =>
+      enqueueEmit(name, (settle) => publishForRun([], { name, meta: emitMeta, payload }, settle)),
+    // Old history never breaks a read: what does not decode is left out, and reported.
+    onSkip: internals.reportSkip,
+    onRead: foldReadReporter(internals.metric),
+  });
+  const invokeAndTrace = Effect.gen(function* () {
+    const scope = yield* Effect.promise(() =>
+      networkTracer.onAgentInvokeStart({ agentId, channel, trigger: envelope }),
+    );
+
+    const invokedAt = yield* Clock.currentTimeMillis;
+    const recordInvocation = (status: NetworkTraceStatus): Effect.Effect<void> =>
+      internals.metric
+        ? Effect.flatMap(Clock.currentTimeMillis, (now) =>
+            Effect.sync(() =>
+              internals.metric?.({
+                name: 'm4trix.agent.invocation.duration_ms',
+                kind: 'histogram',
+                unit: 'ms',
+                value: now - invokedAt,
+                attributes: { agentId, status },
+              }),
+            ),
+          )
+        : Effect.void;
+
+    const invoke = Effect.tryPromise({
+      try: (signal) =>
+        agent.invoke({
+          triggerEvent: envelope,
+          emit: (userEvent: { name: string; payload: unknown }) => {
+            if (runEnded()) return;
+            const targets = targetsFor(userEvent.name);
+            const published: Envelope = {
+              name: userEvent.name,
+              meta: emitMeta,
+              payload: userEvent.payload,
+            };
+            // Captured now: changing the payload after the emit changes nothing stored.
+            internals.payloads.prepareEmit(published, attached);
+            enqueueEmit(userEvent.name, (settle) => publishForRun(targets, published, settle));
+          },
+          ask: async (
+            userEvent: { name: string; payload: unknown },
+            awaited: AwaitedEvents,
+            { where, timeout }: AskOptions = {},
+          ): Promise<unknown> => {
+            const names = awaitedNames(awaited, 'ask');
+            const targets = targetsFor(userEvent.name);
+            internals.expectEvents(awaited);
+            const correlationId = crypto.randomUUID();
+            const request: Envelope = {
+              name: userEvent.name,
+              // An `eventId` up front: the transport tells the request from its replies by it.
+              meta: { ...emitMeta, correlationId, eventId: crypto.randomUUID() },
+              payload: userEvent.payload,
+            };
+            internals.payloads.prepareEmit(request, attached);
+            /**
+             * True for the answer. With `where` it need not carry the correlation, but it is always
+             * an event of this very run: a transport may carry those of others.
+             */
+            const isReply = (candidate: Envelope): boolean =>
+              names.has(candidate.name) &&
+              candidate.meta.runId === meta.runId &&
+              candidate.meta.principalId === meta.principalId &&
+              (where
+                ? where(candidate as Parameters<typeof where>[0])
+                : candidate.meta.correlationId === correlationId);
+            // The waiter lives until the invocation stops waiting.
+            const waiting = Effect.runSync(Scope.make());
+            const published = Deferred.makeUnsafe<Effect.Effect<Envelope>>();
+            // Registered and published in order with the invocation's other emits; the timeout
+            // starts then.
+            enqueueEmit(userEvent.name, (settle) =>
+              Scope.provide(internals.transport.expectReply(request, isReply), waiting).pipe(
+                Effect.tap(() => publishForRun(targets, request, settle)),
+                Effect.flatMap((reply) => Deferred.succeed(published, reply)),
+              ),
+            );
+            const reply = await Effect.runPromise(
+              Effect.raceFirst(
+                Deferred.await(published).pipe(
+                  Effect.flatMap((reply) => awaitReplyWithin(reply, request.name, timeout)),
+                ),
+                abortedByRunEnd,
+              ).pipe(Effect.ensuring(Scope.close(waiting, Exit.void))),
+            );
+            return awaitedResult(awaited, reply);
+          },
+          layers,
+          history,
+          foldReader,
+          principal,
+          tracing: scope,
+          signal,
+          reportUsage: (usage: UsageReport, source?: UsageSource) =>
+            internals.reportUsage(run, meta, usage, {
+              agentId,
+              source,
+              tracer: networkTracer,
+              scope,
+            }),
+          complete: () =>
+            enqueue(
+              plane
+                .endRun(meta, { status: 'completed', payload: { reason: 'agent', agentId } })
+                .pipe(Effect.asVoid),
+            ),
+          fail: (error: unknown) =>
+            enqueue(plane.endRun(meta, agentFailureOutcome(agentId, error)).pipe(Effect.asVoid)),
+        }),
+      catch: (error: unknown) => error,
+    });
+
+    const result: InvocationResult = yield* Effect.withSpan('agent.listen', {
+      attributes: {
+        agentId,
+        'event.name': envelope.name,
+        'event.payload': payloadForSpan(envelope.payload),
+        channel,
+      },
+    })(
+      Effect.withSpan('agent.invoke', {
+        attributes: {
+          agentId,
+          'event.name': envelope.name,
+          'event.payload': payloadForSpan(envelope.payload),
+        },
+      })(invoke),
+    ).pipe(
+      Effect.match({
+        onSuccess: (): InvocationResult => ({ _tag: 'returned' }),
+        onFailure: (error): InvocationResult => ({ _tag: 'threw', error }),
+      }),
+      Effect.raceFirst(
+        Deferred.await(run.ended).pipe(
+          Effect.map((outcome): InvocationResult => ({ _tag: 'aborted', outcome })),
+        ),
+      ),
+    );
+
+    yield* recordInvocation(
+      result._tag === 'returned'
+        ? 'ok'
+        : result._tag === 'threw'
+          ? 'error'
+          : outcomeTraceStatus(result.outcome),
+    );
+    switch (result._tag) {
+      case 'returned':
+        yield* Effect.promise(() =>
+          networkTracer.onAgentInvokeEnd(scope, undefined, { status: 'ok' }),
+        );
+        return;
+      case 'threw':
+        yield* Effect.promise(() =>
+          networkTracer.onAgentInvokeEnd(scope, result.error as Error, { status: 'error' }),
+        );
+        // Queued behind the invocation's emits, so a `complete()` it made still wins.
+        enqueue(plane.reportAgentError(envelope, agentId, result.error));
+        return;
+      case 'aborted':
+        // Cut short by a completed run is a normal shutdown; otherwise the span records why.
+        yield* Effect.promise(() =>
+          networkTracer.onAgentInvokeEnd(
+            scope,
+            result.outcome.status === 'completed'
+              ? undefined
+              : new AgentAbortedError(result.outcome.status),
+            { status: outcomeTraceStatus(result.outcome) },
+          ),
+        );
+        return;
+    }
+  });
+
+  // `endRun` waits for tracked invocations, so their spans close before the run's.
+  const tracked = Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const settled = Deferred.makeUnsafe<void>();
+      run.invocations.add(settled);
+      return settled;
+    }),
+    () => invokeAndTrace,
+    (settled) =>
+      Effect.sync(() => {
+        run.invocations.delete(settled);
+        Deferred.doneUnsafe(settled, Exit.void);
+      }),
+  );
+  // An ended run starts no new invocations, including ones that waited for a permit.
+  const guarded = Effect.suspend(() => (runEnded() ? Effect.void : tracked));
+
+  return (attached.permits ? attached.permits.withPermits(1)(guarded) : guarded).pipe(
+    // Agent failures are handled above; anything reaching here is a runtime defect.
+    Effect.catchCause((cause: Cause.Cause<unknown>) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.void
+        : Effect.sync(() => {
+            internals.logger.error(`[m4trix] agent ${agentId} failed:`, Cause.pretty(cause));
+          }),
+    ),
+  );
+}

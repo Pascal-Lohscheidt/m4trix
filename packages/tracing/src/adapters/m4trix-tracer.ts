@@ -5,7 +5,7 @@ import type {
   RunSpan,
   RunTraceScope,
   TraceRunType,
-} from '@m4trix/core/matrix';
+} from '@m4trix/core';
 import { readLlmOutput } from '../llm-output.js';
 import type { EndRunInput } from '../recorder.js';
 import type { Tracer } from '../tracer.js';

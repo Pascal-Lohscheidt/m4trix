@@ -1,0 +1,46 @@
+import { type Context, Effect, type Schema as S, type Scope, type Semaphore } from 'effect';
+import type { NetworkTracer } from '../tracing/network-tracer.js';
+import type { AnyAgent } from './agent-network.js';
+import type { AgentNetworkEventDef } from './agent-network-event.js';
+import type { ChannelName, ConfiguredChannel } from './channel.js';
+import type { Envelope } from './envelope.js';
+
+/** An agent started on a plane by `startAgents`. */
+export type AttachedAgent = {
+  readonly agent: AnyAgent;
+  readonly agentId: string;
+  readonly listensTo: readonly string[];
+  readonly subscribedTo: ReadonlySet<ChannelName>;
+  readonly publishesTo: readonly ConfiguredChannel[];
+  /** Caps the agent's invocations across the network's planes (`permitsOf`); absent when uncapped. */
+  readonly permits: Semaphore.Semaphore | undefined;
+  readonly tracer: NetworkTracer;
+  readonly layers: Record<string, unknown> | undefined;
+  /** Scope of `startAgents`: the agent's per-run fibers live in it. */
+  readonly scope: Scope.Scope;
+  /**
+   * Context of `startAgents` (tracer, log level, current span, ...). Per-run fibers run with it
+   * rather than with that of whichever publisher happened to fork them.
+   */
+  readonly context: Context.Context<never>;
+  /** Envelopes already delivered, so one published to several of its channels arrives once. */
+  readonly delivered: WeakSet<Envelope>;
+  /** The agent's own definitions of the events it emits (its tools' included), by name. */
+  readonly emitDefs: ReadonlyMap<string, AgentNetworkEventDef<string, S.Constraint>>;
+};
+
+/**
+ * Forks `effect` into the agents' scope, running with the context of `startAgents`. The fork may
+ * happen in an uninterruptible region (see `OfferToMailbox`); the forked fiber is interruptible.
+ */
+export function forkForAgent(
+  agent: AttachedAgent,
+  effect: Effect.Effect<unknown>,
+): Effect.Effect<void> {
+  return effect.pipe(
+    // Replaced, not merged: nothing of the publisher's context reaches the agent.
+    Effect.updateContext((_publisher: Context.Context<never>) => agent.context),
+    Effect.forkIn(agent.scope),
+    Effect.asVoid,
+  );
+}

@@ -1,6 +1,6 @@
 import { Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vitest } from 'vitest';
-import { AgentFactory } from './agent-factory.js';
+import { Agent } from './agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network/agent-network.js';
 import { AgentNetworkEvent } from './agent-network/agent-network-event.js';
 import type { Envelope } from './agent-network/event-plane.js';
@@ -44,7 +44,10 @@ const embed = Tool.of({ name: 'embed', description: 'Embeds text' })
     return {};
   });
 
-const agentFactory = AgentFactory.run().listensTo([request]).emits([note, done]).tools(embed);
+const agentFactory = Agent.of('agent-factory')
+  .listensTo([request])
+  .emits([note, done])
+  .tools(embed);
 type Logic = Parameters<typeof agentFactory.logic>[0];
 
 /** One agent on main, publishing to an SSE client channel; the run ends on `done`. */
@@ -53,7 +56,7 @@ function usageNetwork(logic: Logic, options: AgentNetworkSetupOptions = {}) {
   const network = AgentNetwork.setup(
     ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
       const client = createChannel('client').proxy(proxy.sse());
-      const agent = agentFactory.logic(logic).produce({});
+      const agent = agentFactory.logic(logic).produce();
       agentId = agent.getId();
       registerAgent(agent).subscribe(mainChannel).publishTo(client);
       endsOn(done);
@@ -243,7 +246,7 @@ describe('usage', () => {
   test('outside a network reportUsage is a no-op; a bound tool forwards it with its source', async () => {
     const agent = agentFactory
       .logic(async ({ reportUsage }) => reportUsage({ outputTokens: 1 }))
-      .produce({});
+      .produce();
     await expect(agent.invoke()).resolves.toBeUndefined();
 
     const reports: unknown[] = [];

@@ -8,15 +8,17 @@ import { Effect, Result, Queue, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import type * as Root from '../../index.js';
 import * as root from '../../index.js';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { ContextFold } from '../context/context-fold.js';
 import { isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import type { FoldAccessors } from '../context/fold-reader.js';
 import { ChannelName } from '../identifiers/channel-name.js';
 import * as matrix from '../index.js';
+import type { InvalidEventError } from '../validation.js';
 import { AgentNetwork } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
-import type { EventPlane, PublishAndAwaitTimeoutError } from './event-plane.js';
+import type { EventPlane } from './event-plane.js';
+import type { AskTimeoutError } from './replies.js';
 import { ReservedEventNameError, RunLifecycleEvent } from './run-lifecycle.js';
 import type { NonJsonPayloadError } from './stored-payload.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
@@ -35,15 +37,14 @@ const logNetwork = (onPrompt?: (folds: FoldAccessors<typeof Log>) => Promise<voi
   const network = AgentNetwork.setup(
     ({ mainChannel, registerAgent }) => {
       registerAgent(
-        AgentFactory.run()
+        Agent.of('user-prompt-listener')
           .listensTo([UserPrompt])
           .folds([Log])
           .logic(async ({ folds, complete }) => {
             reads.push(await folds.log());
             await onPrompt?.(folds);
             complete();
-          })
-          .produce({}),
+          }),
       ).subscribe(mainChannel);
     },
     { logger: { warn: vi.fn(), error: vi.fn() }, store },
@@ -73,7 +74,7 @@ describe('reserved m4trix: names are refused on external publishes', () => {
 
     const refused = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const result = yield* Effect.result(plane.publish(main, forgedCheckpoint));
         yield* prompt(plane, 'run-1', 'hi');
         return result;
@@ -100,7 +101,7 @@ describe('reserved m4trix: names are refused on external publishes', () => {
 
     const { results, seen, outcome } = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const queue = yield* plane.subscribe(main);
         const channels = [...network.getChannels().values()];
         const runEnd = {
@@ -132,7 +133,7 @@ describe('reserved m4trix: names are refused on external publishes', () => {
 
     const seen = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const queue = yield* plane.subscribe(main);
         yield* prompt(plane, 'run-1', 'hi');
         // The run-end event follows the end of the run: wait for it.
@@ -148,18 +149,18 @@ describe('reserved m4trix: names are refused on external publishes', () => {
   });
 
   test('types: the error is in the error channel of the plane publish methods; it is exported', () => {
-    // Next to NonJsonPayloadError, for a payload JSON cannot hold (see stored-events).
+    // Next to InvalidEventError, for a payload that does not match its event's schema, and
+    // NonJsonPayloadError, for one JSON cannot hold (see stored-events).
+    type Refused = InvalidEventError | ReservedEventNameError | NonJsonPayloadError;
+    expectTypeOf<Root.PublishError>().toEqualTypeOf<Refused>();
     expectTypeOf<ReturnType<EventPlane['publish']>>().toEqualTypeOf<
-      Effect.Effect<boolean, ReservedEventNameError | NonJsonPayloadError>
+      Effect.Effect<boolean, Refused>
     >();
     expectTypeOf<ReturnType<EventPlane['publishToChannels']>>().toEqualTypeOf<
-      Effect.Effect<boolean, ReservedEventNameError | NonJsonPayloadError>
+      Effect.Effect<boolean, Refused>
     >();
     expectTypeOf<ReturnType<EventPlane['publishAndAwait']>>().toEqualTypeOf<
-      Effect.Effect<
-        Root.Envelope,
-        PublishAndAwaitTimeoutError | ReservedEventNameError | NonJsonPayloadError
-      >
+      Effect.Effect<Root.Envelope, AskTimeoutError | Refused>
     >();
     expectTypeOf<Root.ReservedEventNameError>().toEqualTypeOf<ReservedEventNameError>();
     for (const entry of [root, matrix])

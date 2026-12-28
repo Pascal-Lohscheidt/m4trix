@@ -1,0 +1,243 @@
+import { Result, type Schema as S } from 'effect';
+import {
+  acceptJson,
+  acceptValue,
+  EmitValidationError,
+  InvalidEventError,
+  toValidationIssues,
+  type ValidationIssue,
+} from '../validation.js';
+import type { AgentNetwork } from './agent-network.js';
+import type { AgentNetworkEventDef } from './agent-network-event.js';
+import type { ChannelName } from './channel.js';
+import type { Envelope } from './envelope.js';
+import {
+  NonJsonPayloadError,
+  NotJsonCompatibleError,
+  storedJsonOf,
+  storedPayloadOf,
+  wirePayloadOf,
+} from './stored-payload.js';
+import type { StoredEvent } from './stores/agent-network-store.js';
+import { declaredEventDefinitions } from './wiring.js';
+
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
+
+/** The stored copy of each durable envelope a plane appended (its wire form, `wireEnvelope`). */
+const storedCopies = new WeakMap<Envelope, StoredEvent>();
+
+/** The wire form of each stored copy, made on first use. */
+const wireForms = new WeakMap<StoredEvent, Envelope>();
+
+/** The forms a plane's events take: what agents get, what the store keeps, what streams send. */
+export type EventPayloads = {
+  /**
+   * Remembers the schema of an event an agent waits for (`ask`), whose answer may come from
+   * outside: when nothing in the network declares it, nothing else says what it looks like.
+   * `false` for an event that has a schema already.
+   */
+  readonly learn: (def: EventDef) => boolean;
+  /**
+   * Makes the stored payload of a durable event `emitter` emits, when it emits it: encoded with
+   * its definition of the event, as a frozen JSON copy. Throws `EmitValidationError`
+   * (`invalid-payload`) when the payload cannot be stored.
+   */
+  readonly prepareEmit: (
+    envelope: Envelope,
+    emitter: { readonly agentId: string; readonly emitDefs: ReadonlyMap<string, EventDef> },
+  ) => void;
+  /** See `acceptPublish`. */
+  readonly accept: (envelope: Envelope) => AcceptedPublish;
+  /** See `acceptWire`. */
+  readonly acceptWire: (envelope: Envelope) => AcceptedPublish;
+  /** Gives `copy`, a stamped copy of `envelope`, the payload prepared for it. */
+  readonly sharePrepared: (envelope: Envelope, copy: Envelope) => void;
+  /**
+   * The stored copy of the durable event `envelope` (published to `targets`): its name, meta,
+   * payload and channels, as a deep-frozen JSON copy. The payload is the one made before it was
+   * published (see `preparedPayloads`). A runtime event (lifecycle, checkpoint) has no schema:
+   * it is copied as it is (a checkpoint's state is encoded by its fold already). A failure for what
+   * is not JSON-compatible: a runtime event's payload, or meta fields an untyped caller added
+   * (typed meta is JSON: a non-finite `ts` or `depth` is stamped, see `stampEnvelope`).
+   */
+  readonly storedCopyOf: (
+    envelope: Envelope,
+    targets: readonly ChannelName[],
+  ) => Result.Result<StoredEvent, NotJsonCompatibleError>;
+  /** See `wireEnvelope`. */
+  readonly wire: (envelope: Envelope) => Envelope;
+};
+
+/** An event from outside as it is published, or why it is refused (see `acceptPublish`). */
+export type AcceptedPublish = Result.Result<Envelope, InvalidEventError | NonJsonPayloadError>;
+
+export function createEventPayloads(
+  network: AgentNetwork,
+  isTransient: (name: string) => boolean,
+): EventPayloads {
+  let eventSchemas: Map<string, S.Constraint> | undefined;
+  const schemas = (): Map<string, S.Constraint> => {
+    eventSchemas ??= eventSchemasOf(network);
+    return eventSchemas;
+  };
+  /**
+   * The payload schema of the event `name` as the network declares it (see `eventSchemasOf`), or
+   * as an `ask` waited for it (see `learn`).
+   */
+  const schemaOf = (name: string): S.Constraint | undefined => schemas().get(name);
+  /**
+   * Stored payloads made before an event is published: when an agent emits it (`prepareEmit`)
+   * or when it is published from outside (`accept`). A stamped copy of the envelope gets its
+   * payload too (see `sharePrepared`).
+   */
+  const preparedPayloads = new WeakMap<Envelope, unknown>();
+  /**
+   * What `accept` made of each envelope: one published twice (to two channels, or checked before
+   * it is published) is the same event both times.
+   */
+  const acceptedEnvelopes = new WeakMap<Envelope, Envelope>();
+
+  /** `envelope` as it is published with `payload`, a value of its schema's type. */
+  const acceptAs = (envelope: Envelope, payload: unknown): AcceptedPublish => {
+    // Only the runtime says which agent emitted an event: a claim from outside is dropped.
+    const { agent: claimed, ...meta } = envelope.meta;
+    const accepted =
+      payload === envelope.payload && claimed === undefined
+        ? envelope
+        : { ...envelope, meta, payload };
+    // Transient events are never stored.
+    if (!isTransient(envelope.name)) {
+      const schema = schemaOf(envelope.name);
+      const stored = schema ? storedPayloadOf(schema, payload) : storedJsonOf(payload);
+      if (Result.isFailure(stored)) {
+        const error = stored.failure;
+        return Result.fail(
+          error instanceof NotJsonCompatibleError
+            ? new NonJsonPayloadError(envelope.name, error.path, error.what)
+            : new InvalidEventError(envelope.name, toValidationIssues(error)),
+        );
+      }
+      preparedPayloads.set(accepted, stored.success);
+    }
+    acceptedEnvelopes.set(envelope, accepted);
+    acceptedEnvelopes.set(accepted, accepted);
+    return Result.succeed(accepted);
+  };
+
+  /** `acceptAs` with what `read` makes of the payload; an event without a schema as it is. */
+  const acceptWith = (envelope: Envelope, read: typeof acceptValue): AcceptedPublish => {
+    const schema = schemaOf(envelope.name);
+    if (!schema) return acceptAs(envelope, envelope.payload);
+    const payload = read(schema, envelope.payload);
+    return Result.isSuccess(payload)
+      ? acceptAs(envelope, payload.success)
+      : Result.fail(new InvalidEventError(envelope.name, payload.failure));
+  };
+
+  return {
+    learn: (def) => {
+      if (schemas().has(def.name)) return false;
+      schemas().set(def.name, def.payload);
+      return true;
+    },
+
+    prepareEmit: (envelope, emitter) => {
+      // Transient events are never stored.
+      if (isTransient(envelope.name)) return;
+      const schema = emitter.emitDefs.get(envelope.name)?.payload ?? schemaOf(envelope.name);
+      const stored = schema
+        ? storedPayloadOf(schema, envelope.payload)
+        : storedJsonOf(envelope.payload);
+      if (Result.isFailure(stored)) {
+        const error = stored.failure;
+        throw new EmitValidationError({
+          eventName: envelope.name,
+          agentId: emitter.agentId,
+          reason: 'invalid-payload',
+          ...(error instanceof NotJsonCompatibleError
+            ? { issues: [notJsonIssue(error)], notJson: { what: error.what, path: error.path } }
+            : { issues: toValidationIssues(error) }),
+        });
+      }
+      preparedPayloads.set(envelope, stored.success);
+    },
+
+    accept: (envelope) => {
+      const accepted = acceptedEnvelopes.get(envelope);
+      return accepted ? Result.succeed(accepted) : acceptWith(envelope, acceptValue);
+    },
+
+    acceptWire: (envelope) => acceptWith(envelope, acceptJson),
+
+    sharePrepared: (envelope, copy) => {
+      if (preparedPayloads.has(envelope)) {
+        preparedPayloads.set(copy, preparedPayloads.get(envelope));
+      }
+    },
+
+    storedCopyOf: (envelope, targets) => {
+      const payload = preparedPayloads.has(envelope)
+        ? preparedPayloads.get(envelope)
+        : envelope.payload;
+      // The channels are kept with the event: a resumed stream replays only its channel's.
+      const copy = { name: envelope.name, meta: envelope.meta, payload, channels: [...targets] };
+      const stored = storedJsonOf(copy) as Result.Result<StoredEvent, NotJsonCompatibleError>;
+      if (Result.isSuccess(stored)) storedCopies.set(envelope, stored.success);
+      return stored;
+    },
+
+    wire: (envelope) => {
+      const stored = storedCopies.get(envelope);
+      if (stored) return wireOf(stored);
+      const schema = schemaOf(envelope.name);
+      if (!schema) return envelope;
+      // A transient event may hold a secret (S.Redacted): it is sent as "<redacted>".
+      const payload = wirePayloadOf(schema, envelope.payload);
+      return payload === envelope.payload ? envelope : { ...envelope, payload };
+    },
+  };
+}
+
+/**
+ * The payload schema of every event the network declares, by name (see
+ * `declaredEventDefinitions`): the first definition of a name wins. The wiring check warns when a
+ * name has different schemas (`event-schema-mismatch`).
+ */
+function eventSchemasOf(network: AgentNetwork): Map<string, S.Constraint> {
+  const schemas = new Map<string, S.Constraint>();
+  for (const { def } of declaredEventDefinitions(network)) {
+    if (!schemas.has(def.name)) schemas.set(def.name, def.payload);
+  }
+  return schemas;
+}
+
+/** The issue of an emit whose (encoded) payload is not JSON-compatible. */
+function notJsonIssue(error: NotJsonCompatibleError): ValidationIssue {
+  return {
+    path: error.path,
+    message:
+      `${error.what} is not JSON-compatible: events are stored as JSON, encoded with their ` +
+      'schema; give it a schema with a JSON form (e.g. S.Date, not S.instanceOf(Date))',
+  };
+}
+
+/** A stored event as it is sent: without its storage-only `channels`. */
+function wireOf(stored: StoredEvent): Envelope {
+  let wire = wireForms.get(stored);
+  if (!wire) {
+    const { channels: _channels, ...envelope } = stored;
+    wire = envelope;
+    wireForms.set(stored, wire);
+  }
+  return wire;
+}
+
+/** Serialize payload for span attributes; truncate if too long */
+export function payloadForSpan(payload: unknown, maxLen = 500): string {
+  try {
+    const s = JSON.stringify(payload);
+    return s.length > maxLen ? `${s.slice(0, maxLen)}...` : s;
+  } catch {
+    return String(payload);
+  }
+}

@@ -1,6 +1,6 @@
 import { Effect, Queue, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { ChannelName } from '../identifiers/channel-name.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from '../io/proxy-consumer.js';
 import type { ExposedStream } from '../io/types.js';
@@ -16,10 +16,11 @@ import {
   type RunLimitName,
   type RunLimitOptions,
 } from './run-lifecycle.js';
+import type { NetworkStartOptions, StartRunOptions } from './running-network.js';
 
 const start = AgentNetworkEvent.of('start', S.Struct({}));
 const note = AgentNetworkEvent.of('note', S.Struct({ from: S.String }));
-const ask = AgentNetworkEvent.of('ask', S.Struct({}));
+const question = AgentNetworkEvent.of('ask', S.Struct({}));
 const answer = AgentNetworkEvent.of('answer', S.Struct({}));
 const done = AgentNetworkEvent.of('done', S.Struct({}));
 
@@ -36,8 +37,6 @@ const byName = (events: readonly Envelope[], name: string): Envelope => {
   return found;
 };
 
-/** Networks whose events are read from the store or with `plane.subscribe`, not by agents. */
-const storeReaders: AgentNetworkSetupOptions = { wiring: { ignore: ['unconsumed-event'] } };
 describe('event meta', () => {
   test('every published envelope gets an eventId, ts and depth; emits point to their cause', async () => {
     const noteTool = Tool.of({ name: 'note', description: 'Leaves a note' })
@@ -50,37 +49,34 @@ describe('event meta', () => {
       });
     const network = AgentNetwork.setup(({ mainChannel, registerAgent, endsOn }) => {
       registerAgent(
-        AgentFactory.run()
+        Agent.of('start-listener')
           .listensTo([start])
-          .emits([note, ask, done])
+          .emits([note, question, done])
           .tools(noteTool)
-          .logic(async ({ emit, emitAndAwait, tools }) => {
+          .logic(async ({ emit, ask, tools }) => {
             emit(note.make({ from: 'agent' }));
             await tools.toTools()[0]?.execute({});
-            await emitAndAwait(ask.make({}), (e) => e.name === 'answer');
+            await ask(question.make({}), answer);
             emit(done.make({}));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(mainChannel);
       registerAgent(
-        AgentFactory.run()
-          .listensTo([ask])
+        Agent.of('ask-listener')
+          .listensTo([question])
           .emits([answer], { reply: true })
-          .logic(async ({ emit }) => emit(answer.make({})))
-          .produce({}),
+          .logic(async ({ emit }) => emit(answer.make({}))),
       )
         .subscribe(mainChannel)
         .publishTo(mainChannel);
       endsOn(done);
-      // Notes are only read back from the run's history.
-    }, storeReaders);
+    });
 
     const before = Date.now();
     const events = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         yield* plane.publish(main, start.makeBound(meta('run-1'), {}));
         yield* plane.awaitRunEnd('run-1');
         yield* Effect.sleep('10 millis');
@@ -110,7 +106,7 @@ describe('event meta', () => {
     const answerEvent = byName(events, 'answer');
     expect(startEvent.meta).not.toHaveProperty('causationId');
     expect(startEvent.meta.depth).toBe(0);
-    // Agent emits, tool emits and emitAndAwait requests are one hop from their trigger.
+    // Agent emits, tool emits and ask requests are one hop from their trigger.
     for (const event of events.filter((e) => ['note', 'ask', 'done'].includes(e.name))) {
       expect(event.meta).toMatchObject({ depth: 1, causationId: startEvent.meta.eventId });
     }
@@ -129,7 +125,7 @@ describe('event meta', () => {
     });
     const events = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         yield* plane.publish(
           main,
           start.makeBound({ ...meta('run-1'), eventId: 'evt-1', ts: 42, depth: 3 }, {}),
@@ -162,27 +158,25 @@ function pingPongNetwork(options: AgentNetworkSetupOptions = {}, stopAfter = Inf
     ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
       createChannel('client').proxy(proxy.sse());
       registerAgent(
-        AgentFactory.run()
+        Agent.of('start-listener')
           .listensTo([start, pong])
           .emits([ping, done])
           .logic(async ({ triggerEvent, emit }) => {
             invocations.a++;
             const n = triggerEvent.name === 'pong' ? triggerEvent.payload.n : 0;
             emit(n >= stopAfter ? done.make({}) : ping.make({ n: n + 1 }));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(mainChannel);
       registerAgent(
-        AgentFactory.run()
+        Agent.of('ping-listener')
           .listensTo([ping])
           .emits([pong])
           .logic(async ({ triggerEvent, emit }) => {
             invocations.b++;
             emit(pong.make({ n: triggerEvent.payload.n }));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(mainChannel);
@@ -238,7 +232,7 @@ describe('run limits', () => {
 
       const { outcome, events } = await Effect.runPromise(
         Effect.gen(function* () {
-          return yield* runToEnd(yield* network.run(), 'run-1');
+          return yield* runToEnd((yield* network.startScoped()).plane, 'run-1');
         }).pipe(Effect.scoped),
       );
 
@@ -265,7 +259,7 @@ describe('run limits', () => {
 
       const { events } = await Effect.runPromise(
         Effect.gen(function* () {
-          return yield* runToEnd(yield* network.run(), 'run-1');
+          return yield* runToEnd((yield* network.startScoped()).plane, 'run-1');
         }).pipe(Effect.scoped),
       );
 
@@ -279,7 +273,7 @@ describe('run limits', () => {
 
       const { outcome } = await Effect.runPromise(
         Effect.gen(function* () {
-          return yield* runToEnd(yield* network.run(), 'run-1');
+          return yield* runToEnd((yield* network.startScoped()).plane, 'run-1');
         }).pipe(Effect.scoped),
       );
 
@@ -294,25 +288,23 @@ describe('run limits', () => {
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent }) => {
           registerAgent(
-            AgentFactory.run()
+            Agent.of('start-listener')
               .listensTo([start])
               .emits([ping])
               .logic(async ({ emit, signal }) => {
                 emitterSignal = signal;
                 for (let n = 1; n <= 10; n++) emit(ping.make({ n }));
                 await new Promise((resolve) => signal.addEventListener('abort', resolve));
-              })
-              .produce({}),
+              }),
           )
             .subscribe(mainChannel)
             .publishTo(mainChannel);
           registerAgent(
-            AgentFactory.run()
+            Agent.of('ping-listener')
               .listensTo([ping])
               .logic(async ({ triggerEvent }) => {
                 notesSeen.push(triggerEvent.payload.n);
-              })
-              .produce({}),
+              }),
           ).subscribe(mainChannel);
         },
         { maxEvents: 4 },
@@ -320,7 +312,7 @@ describe('run limits', () => {
 
       const { events } = await Effect.runPromise(
         Effect.gen(function* () {
-          return yield* runToEnd(yield* network.run(), 'run-1');
+          return yield* runToEnd((yield* network.startScoped()).plane, 'run-1');
         }).pipe(Effect.scoped),
       );
 
@@ -341,27 +333,25 @@ describe('run limits', () => {
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent, endsOn }) => {
           registerAgent(
-            AgentFactory.run()
+            Agent.of('start-listener')
               .listensTo([start])
               .emits([tick, done])
               .logic(async ({ emit }) => {
                 for (let n = 0; n < 20; n++) emit(tick.make({ n }));
                 emit(done.make({}));
-              })
-              .produce({}),
+              }),
           )
             .subscribe(mainChannel)
             .publishTo(mainChannel);
           endsOn(done);
         },
-        // Ticks are read with plane.subscribe.
-        { maxEvents: 2, ...storeReaders },
+        { maxEvents: 2 },
       );
 
       const { outcome, events, ticks } = await Effect.runPromise(
         Effect.gen(function* () {
           // Room for every tick: the queue is only read once the run ended.
-          const plane = yield* network.run({ capacity: 64 });
+          const { plane } = yield* network.startScoped({ capacity: 64 });
           const tickQueue = yield* plane.subscribe(main, (e) => e.name === 'tick');
           const result = yield* runToEnd(plane, 'run-1');
           return { ...result, ticks: yield* Queue.takeAll(tickQueue) };
@@ -376,31 +366,26 @@ describe('run limits', () => {
 
     test('defaults to 1000; Infinity disables it', async () => {
       const burst = (options: AgentNetworkSetupOptions) =>
-        AgentNetwork.setup(
-          ({ mainChannel, registerAgent, endsOn }) => {
-            registerAgent(
-              AgentFactory.run()
-                .listensTo([start])
-                .emits([ping, done])
-                .logic(async ({ emit }) => {
-                  for (let n = 0; n < 1000; n++) emit(ping.make({ n }));
-                  emit(done.make({}));
-                })
-                .produce({}),
-            )
-              .subscribe(mainChannel)
-              .publishTo(mainChannel);
-            endsOn(done);
-            // Pings are only counted in the store.
-          },
-          { ...storeReaders, ...options },
-        );
+        AgentNetwork.setup(({ mainChannel, registerAgent, endsOn }) => {
+          registerAgent(
+            Agent.of('start-listener')
+              .listensTo([start])
+              .emits([ping, done])
+              .logic(async ({ emit }) => {
+                for (let n = 0; n < 1000; n++) emit(ping.make({ n }));
+                emit(done.make({}));
+              }),
+          )
+            .subscribe(mainChannel)
+            .publishTo(mainChannel);
+          endsOn(done);
+        }, options);
 
       const [capped, uncapped] = await Promise.all(
         [burst({}), burst({ maxEvents: Infinity })].map((network) =>
           Effect.runPromise(
             Effect.gen(function* () {
-              return yield* runToEnd(yield* network.run(), 'run-1');
+              return yield* runToEnd((yield* network.startScoped()).plane, 'run-1');
             }).pipe(Effect.scoped),
           ),
         ),
@@ -418,7 +403,7 @@ describe('run limits', () => {
 
       const published = await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           const first = yield* plane.publish(main, start.makeBound(meta('run-1'), {}));
           const second = yield* plane.publish(main, start.makeBound(meta('run-1'), {}));
           return [first, second];
@@ -443,9 +428,8 @@ describe('run limits', () => {
       const { network } = pingPongNetwork({}, 8);
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const app = yield* network.startScoped();
         const options: SseProxyConsumerOptions = {
-          plane,
           maxDepth: 4,
           onRequest: ({ emitStartEvent, req }) =>
             emitStartEvent({
@@ -455,12 +439,12 @@ describe('run limits', () => {
             }),
         };
         const limited = yield* Effect.promise(() =>
-          network
+          app
             .expose(registerSSEStream(options))
             .createStream({ request: post(), runId: 'limited' }, collect),
         );
         // A run started directly on the plane keeps the network's (default) limits.
-        const unlimited = yield* runToEnd(plane, 'unlimited');
+        const unlimited = yield* runToEnd(app.plane, 'unlimited');
         return { limited, unlimited };
       });
 
@@ -470,12 +454,12 @@ describe('run limits', () => {
       expect(unlimited.outcome.status).toBe('completed');
     });
 
-    test('network.run() options override the network setting for runs on that plane', async () => {
+    test('network.start() options override the network setting for runs on that plane', async () => {
       const { network } = pingPongNetwork({ maxDepth: 3 }, 4);
 
       const { outcome } = await Effect.runPromise(
         Effect.gen(function* () {
-          return yield* runToEnd(yield* network.run({ maxDepth: 10 }), 'run-1');
+          return yield* runToEnd((yield* network.startScoped({ maxDepth: 10 })).plane, 'run-1');
         }).pipe(Effect.scoped),
       );
 
@@ -519,9 +503,8 @@ describe('run limits', () => {
       }>();
       expectTypeOf<AgentNetworkSetupOptions>().toMatchTypeOf<RunLimitOptions>();
       expectTypeOf<SseProxyConsumerOptions>().toMatchTypeOf<RunLimitOptions>();
-      expectTypeOf<Parameters<AgentNetwork['run']>[0]>().toMatchTypeOf<
-        RunLimitOptions | undefined
-      >();
+      expectTypeOf<NetworkStartOptions<never>>().toMatchTypeOf<RunLimitOptions>();
+      expectTypeOf<StartRunOptions>().toMatchTypeOf<RunLimitOptions>();
     });
 
     test('the failed payload narrows to the exceeded limit on kind', () => {

@@ -1,10 +1,10 @@
 import { Effect, Fiber, Queue, Schema as S } from 'effect';
 import { describe, expect, test, vitest } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
 import { AgentNetworkEvent, type EventMeta } from './agent-network-event.js';
 import { ChannelName } from './channel.js';
-import { createEventPlane, type Envelope, run, startAgents } from './event-plane.js';
+import { createEventPlane, type Envelope, startAgents } from './event-plane.js';
 import type { EventHistory } from './history.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
@@ -393,12 +393,11 @@ describe('EventPlane', () => {
       const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
         const main = mainChannel;
         const client = createChannel('client');
-        const agent = AgentFactory.run()
+        const agent = Agent.of('agent')
           .listensTo([requestEvt])
           .emits([responseEvt])
           // biome-ignore lint/suspicious/noExplicitAny: needed for builder pattern
-          .logic(logicSpy as any)
-          .produce({});
+          .logic(logicSpy as any);
         registerAgent(agent).subscribe(main).publishTo(client);
       });
 
@@ -455,7 +454,7 @@ describe('EventPlane', () => {
         });
       });
 
-      const WeatherAgent = AgentFactory.run()
+      const WeatherAgent = Agent.of('weather-agent')
         .listensTo([weatherSet])
         .emits([weatherForecast])
         // biome-ignore lint/suspicious/noExplicitAny: needed for builder pattern
@@ -464,7 +463,7 @@ describe('EventPlane', () => {
       const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
         const main = mainChannel;
         const client = createChannel('client');
-        const agent = WeatherAgent.produce({});
+        const agent = WeatherAgent;
         registerAgent(agent).subscribe(main).publishTo(client);
         return { main, client };
       });
@@ -509,12 +508,12 @@ describe('EventPlane', () => {
 
       const filterSpy = vitest.fn().mockResolvedValue(undefined);
 
-      const WeatherAgent = AgentFactory.run().listensTo([weatherSet]).logic(filterSpy);
+      const WeatherAgent = Agent.of('weather-agent').listensTo([weatherSet]).logic(filterSpy);
 
       const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
         const main = mainChannel;
         const client = createChannel('client');
-        const agent = WeatherAgent.produce({});
+        const agent = WeatherAgent;
         registerAgent(agent).subscribe(main).publishTo(client);
       });
 
@@ -558,7 +557,7 @@ describe('EventPlane', () => {
         });
       });
 
-      const WeatherAgent = AgentFactory.run()
+      const WeatherAgent = Agent.of('weather-agent')
         .listensTo([weatherSet])
         .emits([weatherForecast])
         // biome-ignore lint/suspicious/noExplicitAny: needed for builder pattern
@@ -567,7 +566,7 @@ describe('EventPlane', () => {
       const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
         const main = mainChannel;
         const client = createChannel('client');
-        const agent = WeatherAgent.produce({});
+        const agent = WeatherAgent;
         registerAgent(agent).subscribe(main).publishTo(client);
       });
 
@@ -576,7 +575,7 @@ describe('EventPlane', () => {
         const mainCh = requireMainChannel(network);
         const clientCh = requireChannel(network, 'client');
 
-        const runFiber = yield* Effect.forkChild(run(network, plane).pipe(Effect.scoped));
+        yield* startAgents(network, plane);
 
         yield* Effect.sleep('10 millis');
 
@@ -588,8 +587,6 @@ describe('EventPlane', () => {
         });
 
         const emitted = yield* Queue.take(clientDequeue);
-
-        yield* Fiber.interrupt(runFiber);
 
         return { emitted, runLogicSpy };
       });
@@ -611,7 +608,7 @@ describe('EventPlane', () => {
       );
     });
 
-    test('agent can emitAndAwait a reply produced by another subscriber', async () => {
+    test('agent can ask for a reply produced by another subscriber', async () => {
       const Start = AgentNetworkEvent.of('start', S.Struct({ id: S.String }));
       const TaskRequested = AgentNetworkEvent.of('task-requested', S.Struct({ id: S.String }));
       const TaskResult = AgentNetworkEvent.of(
@@ -623,26 +620,23 @@ describe('EventPlane', () => {
       const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
         const worker = createChannel('worker');
         const client = createChannel('client');
-        const orchestrator = AgentFactory.run()
+        const orchestrator = Agent.of('orchestrator')
           .listensTo([Start])
           .emits([TaskRequested, Final])
-          .logic(async ({ triggerEvent, emit, emitAndAwait }) => {
-            const reply = await emitAndAwait(
+          .logic(async ({ triggerEvent, emit, ask }) => {
+            const { value } = await ask(
               TaskRequested.make({ id: triggerEvent.payload.id }),
-              (event) => event.name === 'task-result',
+              TaskResult,
               { timeout: '100 millis' },
             );
-            const payload = reply.payload as { value: string };
-            emit(Final.make({ id: triggerEvent.payload.id, value: payload.value }));
-          })
-          .produce({});
-        const workerAgent = AgentFactory.run()
+            emit(Final.make({ id: triggerEvent.payload.id, value }));
+          });
+        const workerAgent = Agent.of('worker-agent')
           .listensTo([TaskRequested])
           .emits([TaskResult])
           .logic(async ({ triggerEvent, emit }) => {
             emit(TaskResult.make({ id: triggerEvent.payload.id, value: 'done' }));
-          })
-          .produce({});
+          });
 
         registerAgent(orchestrator).subscribe(mainChannel).publishTo(worker);
         registerAgent(workerAgent).subscribe(worker).publishTo(client);
@@ -654,7 +648,7 @@ describe('EventPlane', () => {
         const mainCh = requireMainChannel(network);
         const workerCh = requireChannel(network, 'worker');
         const workerDequeue = yield* plane.subscribe(workerCh.name);
-        const runFiber = yield* Effect.forkChild(run(network, plane).pipe(Effect.scoped));
+        yield* startAgents(network, plane);
 
         yield* Effect.sleep('10 millis');
         yield* plane.publish(mainCh.name, {
@@ -665,8 +659,6 @@ describe('EventPlane', () => {
 
         const request = yield* Queue.take(workerDequeue);
         const final = yield* Queue.take(workerDequeue);
-
-        yield* Fiber.interrupt(runFiber);
 
         return { request, final };
       });
@@ -684,28 +676,29 @@ describe('EventPlane', () => {
       });
     });
 
-    test('emitAndAwait times out and unregisters its waiter when no subscriber replies', async () => {
+    test('ask times out and unregisters its waiter when no subscriber replies', async () => {
       const Start = AgentNetworkEvent.of('start', S.Struct({ id: S.String }));
       const TaskRequested = AgentNetworkEvent.of('task-requested', S.Struct({ id: S.String }));
+      const TaskResult = AgentNetworkEvent.of('task-result', S.Struct({ late: S.Boolean }));
       const Failed = AgentNetworkEvent.of('failed', S.Struct({ message: S.String }));
-      const matchSpy = vitest.fn((event: Envelope) => event.name === 'task-result');
+      const whereSpy = vitest.fn(() => true);
 
       const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
         const worker = createChannel('worker');
         createChannel('client');
-        const orchestrator = AgentFactory.run()
+        const orchestrator = Agent.of('orchestrator')
           .listensTo([Start])
           .emits([TaskRequested, Failed])
-          .logic(async ({ triggerEvent, emit, emitAndAwait }) => {
+          .logic(async ({ triggerEvent, emit, ask }) => {
             try {
-              await emitAndAwait(TaskRequested.make({ id: triggerEvent.payload.id }), matchSpy, {
+              await ask(TaskRequested.make({ id: triggerEvent.payload.id }), TaskResult, {
+                where: whereSpy,
                 timeout: '10 millis',
               });
             } catch (error) {
               emit(Failed.make({ message: (error as Error).message }));
             }
-          })
-          .produce({});
+          });
 
         registerAgent(orchestrator).subscribe(mainChannel).publishTo(worker);
         // Nobody answers on purpose; the test reads the worker channel itself.
@@ -717,7 +710,7 @@ describe('EventPlane', () => {
         const workerCh = requireChannel(network, 'worker');
         const clientCh = requireChannel(network, 'client');
         const workerDequeue = yield* plane.subscribe(workerCh.name);
-        const runFiber = yield* Effect.forkChild(run(network, plane).pipe(Effect.scoped));
+        yield* startAgents(network, plane);
 
         yield* Effect.sleep('10 millis');
         yield* plane.publish(mainCh.name, {
@@ -736,8 +729,6 @@ describe('EventPlane', () => {
         });
         yield* Effect.sleep('20 millis');
 
-        yield* Fiber.interrupt(runFiber);
-
         return { failed };
       });
 
@@ -745,9 +736,9 @@ describe('EventPlane', () => {
 
       expect(failed).toMatchObject({
         name: 'failed',
-        payload: { message: expect.stringContaining('publishAndAwait timed out') },
+        payload: { message: 'No reply to "task-requested" within 10 millis' },
       });
-      expect(matchSpy).not.toHaveBeenCalled();
+      expect(whereSpy).not.toHaveBeenCalled();
     });
   });
 
@@ -759,7 +750,7 @@ describe('EventPlane', () => {
       const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
         const main = mainChannel;
         const client = createChannel('client');
-        const agent = AgentFactory.run()
+        const agent = Agent.of('agent')
           .listensTo([requestEvt])
           .emits([responseEvt])
           .logic(async ({ triggerEvent, emit }) => {
@@ -767,8 +758,7 @@ describe('EventPlane', () => {
               name: 'response',
               payload: { echoed: triggerEvent.payload.id },
             });
-          })
-          .produce({});
+          });
         registerAgent(agent).subscribe(main).publishTo(client);
       });
 

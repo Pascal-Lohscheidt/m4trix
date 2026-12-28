@@ -1,6 +1,6 @@
 import { Effect, Schema as S } from 'effect';
 import { describe, expect, test } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import type { NetworkTracer, RunTraceScope } from '../tracing/network-tracer.js';
@@ -65,7 +65,7 @@ function echoNetwork(networkTracer: NetworkTracer) {
     ({ mainChannel, createChannel, proxy, registerAgent }) => {
       const client = createChannel('client').proxy(proxy.sse());
       registerAgent(
-        AgentFactory.run()
+        Agent.of('request-listener')
           .listensTo([requestEvent])
           .emits([responseEvent])
           .logic(async ({ triggerEvent, emit }) => {
@@ -75,8 +75,7 @@ function echoNetwork(networkTracer: NetworkTracer) {
                 response: `Echo: ${(triggerEvent.payload as { request: string }).request}`,
               },
             });
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(client);
@@ -90,11 +89,10 @@ async function ask(
   options: { requestRunId?: string; startEventRunId?: string } = {},
 ): Promise<unknown> {
   const program = Effect.gen(function* () {
-    const plane = yield* network.run();
+    const app = yield* network.startScoped();
     yield* Effect.sleep('10 millis');
-    const api = network.expose(
+    const api = app.expose(
       registerSSEStream({
-        plane,
         channel: 'client',
         triggerEvents: [requestEvent],
         // The stream is dropped after its first event: cancel the run right away.

@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, test } from 'vitest';
 import type * as Root from '../../index.js';
 import * as root from '../../index.js';
-import type { EventEnvelope } from '../agent-factory.js';
+import type { EventEnvelope } from '../agent-builder.js';
 import { AgentNetworkEvent, S } from '../agent-network/agent-network-event.js';
 import type * as Matrix from '../index.js';
 import * as matrix from '../index.js';

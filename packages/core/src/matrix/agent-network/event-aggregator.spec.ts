@@ -1,23 +1,28 @@
 import { Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vitest } from 'vitest';
+import { Agent, type AgentContext } from '../agent.js';
 import { ContextFold, ContextFoldDefinitionError } from '../context/context-fold.js';
-import type { FoldReadAccessors, FoldReader } from '../context/fold-reader.js';
+import type { FoldAccessors, FoldReader } from '../context/fold-reader.js';
+import { DependencyLayer } from '../dependency-layer.js';
+import { Tool } from '../tool.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
-import { EventAggregator, EventAggregatorInstance } from './event-aggregator.js';
+import { EventAggregator } from './event-aggregator.js';
 import { createEventHistory, type EventHistory } from './history.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 describe('EventAggregator', () => {
-  test('creates an aggregator instance with the configured listensTo set', () => {
+  test('builds an ordinary agent that listens to the given events', () => {
     const MessageEvent = AgentNetworkEvent.of('message', S.Struct({ text: S.String }));
     const SummaryEvent = AgentNetworkEvent.of('summary', S.Struct({ summary: S.String }));
 
-    const aggregator = EventAggregator.listensTo([MessageEvent])
+    const aggregator = EventAggregator.of('aggregator')
+      .listensTo([MessageEvent])
       .emits([SummaryEvent])
       .mapToEmit(({ triggerEvent, emit }) => {
         emit(SummaryEvent.make({ summary: triggerEvent.payload.text }));
       });
 
+    expect(aggregator).toBeInstanceOf(Agent);
     expect(aggregator.getListensTo()).toEqual(['message']);
   });
 
@@ -28,7 +33,8 @@ describe('EventAggregator', () => {
     const mapSpy = vitest.fn();
     const emitSpy = vitest.fn();
 
-    const aggregator = EventAggregator.listensTo([MessageEvent])
+    const aggregator = EventAggregator.of('aggregator')
+      .listensTo([MessageEvent])
       .emits([SummaryEvent])
       .emitWhen(() => false)
       .mapToEmit(({ triggerEvent, emit }) => {
@@ -62,7 +68,8 @@ describe('EventAggregator', () => {
       latest: async () => undefined,
     };
 
-    const aggregator = EventAggregator.listensTo([MessageEvent])
+    const aggregator = EventAggregator.of('aggregator')
+      .listensTo([MessageEvent])
       .emits([SummaryEvent])
       .emitWhen(async ({ triggerEvent, history }) => {
         expectTypeOf(history).toEqualTypeOf<EventHistory>();
@@ -95,9 +102,11 @@ describe('EventAggregator', () => {
   test('outside a network the history is empty', async () => {
     const MessageEvent = AgentNetworkEvent.of('message', S.Struct({ text: S.String }));
     const seen = vitest.fn();
-    const aggregator = EventAggregator.listensTo([MessageEvent]).mapToEmit(async ({ history }) => {
-      seen(await history.run(), await history.context());
-    });
+    const aggregator = EventAggregator.of('aggregator')
+      .listensTo([MessageEvent])
+      .mapToEmit(async ({ history }) => {
+        seen(await history.run(), await history.context());
+      });
 
     await aggregator.invoke({
       triggerEvent: MessageEvent.makeBound({ runId: 'r', contextId: 'c' }, { text: 'x' }),
@@ -110,7 +119,8 @@ describe('EventAggregator', () => {
     const MessageEvent = AgentNetworkEvent.of('message', S.Struct({ text: S.String }));
     const SummaryEvent = AgentNetworkEvent.of('summary', S.Struct({ summary: S.String }));
 
-    EventAggregator.listensTo([MessageEvent])
+    EventAggregator.of('aggregator')
+      .listensTo([MessageEvent])
       .emits([SummaryEvent])
       .mapToEmit(({ triggerEvent, emit }) => {
         expectTypeOf(triggerEvent.name).toEqualTypeOf<'message'>();
@@ -149,29 +159,12 @@ describe('EventAggregator', () => {
       expect(emit.mock.calls).toEqual([[{ name: 'summary', payload: { text: 'asked' } }]]);
     });
 
-    test('EventAggregator.listensTo(...) still builds unnamed ones, each with its own id', () => {
-      const builder = EventAggregator.listensTo([Asked]);
-      const [a, b] = [builder.mapToEmit(() => {}), builder.mapToEmit(() => {})];
-
-      expect(a.getId()).toMatch(/^event-aggregator-[0-9a-f-]{36}$/);
-      expect(b.getId()).not.toBe(a.getId());
-      expect(a.getName()).toBeUndefined();
-      expectTypeOf(a.getName()).toEqualTypeOf<string | undefined>();
-    });
-
     test('refuses an invalid name, naming it and the rule', () => {
       expect(() => EventAggregator.of('two words')).toThrow(
         'EventAggregator.of: name must match ^[a-zA-Z0-9_-]{1,64}$ (letters, digits, underscores and dashes), got "two words"',
       );
-      expect(
-        () =>
-          new EventAggregatorInstance({
-            name: 'a.b',
-            listensTo: [],
-            emitWhen: () => true,
-            mapToEmit: () => {},
-          }),
-      ).toThrow('EventAggregatorInstance: name must match');
+      // @ts-expect-error - the name is required
+      expect(() => EventAggregator.of()).toThrow('EventAggregator.of: name must match');
     });
 
     test('an invalid emit names the aggregator', async () => {
@@ -184,6 +177,58 @@ describe('EventAggregator', () => {
           triggerEvent: Asked.makeBound({ runId: 'r', contextId: 'c' }, { text: 'x' }),
         }),
       ).rejects.toMatchObject({ agentId: 'summarizer' });
+    });
+  });
+
+  describe("emitWhen and mapToEmit get any agent's context", () => {
+    const Asked = AgentNetworkEvent.of('asked', S.Struct({ text: S.String }));
+    const Summary = AgentNetworkEvent.of('summary', S.Struct({ text: S.String }));
+    const Model = DependencyLayer.of({ name: 'Model' }).define<{ id: string }>();
+    const shout = Tool.of({ name: 'shout', description: 'Upper case' })
+      .input(S.Struct({ text: S.String }))
+      .output(S.String)
+      .define(({ input }) => input.text.toUpperCase());
+
+    test('layers, tools, signal, principal and usage reports', async () => {
+      const reportUsage = vitest.fn();
+      const emit = vitest.fn();
+      const { signal } = new AbortController();
+      const collector = EventAggregator.of('collector')
+        .listensTo([Asked])
+        .emits([Summary])
+        .dependsOn(Model)
+        .tools(shout)
+        .emitWhen(({ layers, principal }) => layers.Model.id === 'small' && principal?.id === 'eve')
+        .mapToEmit(async ({ triggerEvent, tools, layers, emit, reportUsage, ...ctx }) => {
+          expect(ctx.signal).toBe(signal);
+          reportUsage({ model: layers.Model.id, inputTokens: 1 });
+          const text = await tools.toTools()[0]?.execute(triggerEvent.payload);
+          emit(Summary.make({ text: String(text) }));
+        });
+
+      await collector.invoke({
+        triggerEvent: Asked.makeBound({}, { text: 'hi' }),
+        layers: { Model: Model.make({ id: 'small' }) },
+        principal: { id: 'eve' },
+        signal,
+        reportUsage,
+        emit,
+      });
+
+      expect(collector.getDependencyLayers()).toEqual([Model]);
+      expect(collector.getTools()).toEqual([shout]);
+      expect(reportUsage).toHaveBeenCalledWith({ model: 'small', inputTokens: 1 });
+      expect(emit).toHaveBeenCalledWith({ name: 'summary', payload: { text: 'HI' } });
+    });
+
+    test('types: the context is the AgentContext of the declared events, layers and tools', () => {
+      EventAggregator.of('collector')
+        .listensTo([Asked])
+        .dependsOn(Model)
+        .mapToEmit((ctx) => {
+          expectTypeOf<keyof typeof ctx>().toEqualTypeOf<keyof AgentContext<unknown>>();
+          expectTypeOf(ctx.layers.Model.id).toEqualTypeOf<string>();
+        });
     });
   });
 
@@ -207,7 +252,8 @@ describe('EventAggregator', () => {
       const emit = vitest.fn();
       const seen: unknown[] = [];
 
-      const aggregator = EventAggregator.listensTo([Message])
+      const aggregator = EventAggregator.of('aggregator')
+        .listensTo([Message])
         .folds([Messages])
         .emits([Summary])
         .folds([Count])
@@ -232,7 +278,8 @@ describe('EventAggregator', () => {
 
     test('outside a network the folds read their initial state', async () => {
       const seen = vitest.fn();
-      const aggregator = EventAggregator.listensTo([Message])
+      const aggregator = EventAggregator.of('aggregator')
+        .listensTo([Message])
         .folds([Messages, Count])
         .mapToEmit(async ({ folds }) => {
           seen(await folds.messages(), await folds.count());
@@ -246,7 +293,8 @@ describe('EventAggregator', () => {
     test('a network passes its own reader', async () => {
       const foldReader = vitest.fn<FoldReader>(async () => 42);
       const seen = vitest.fn();
-      const aggregator = EventAggregator.listensTo([Message])
+      const aggregator = EventAggregator.of('aggregator')
+        .listensTo([Message])
         .folds([Count])
         .mapToEmit(async ({ folds }) => {
           seen(await folds.count());
@@ -260,9 +308,11 @@ describe('EventAggregator', () => {
 
     test('aggregators without folds get an empty ctx.folds', async () => {
       const seen = vitest.fn();
-      const aggregator = EventAggregator.listensTo([Message]).mapToEmit(({ folds }) => {
-        seen(folds);
-      });
+      const aggregator = EventAggregator.of('aggregator')
+        .listensTo([Message])
+        .mapToEmit(({ folds }) => {
+          seen(folds);
+        });
 
       await aggregator.invoke({ triggerEvent: Message.makeBound(meta, { text: 'x' }) });
 
@@ -274,36 +324,40 @@ describe('EventAggregator', () => {
       const Empty = ContextFold.of('empty').initial(() => 0);
 
       expect(() =>
-        EventAggregator.listensTo([Message])
+        EventAggregator.of('aggregator')
+          .listensTo([Message])
           .folds([Messages])
           // @ts-expect-error - "messages" was added by the previous call
           .folds([Messages]),
-      ).toThrow('EventAggregator.folds: two folds are named "messages"');
-      expect(() => EventAggregator.listensTo([Message]).folds([Empty])).toThrow(
+      ).toThrow('AgentBuilder.folds: two folds are named "messages"');
+      expect(() => EventAggregator.of('aggregator-2').listensTo([Message]).folds([Empty])).toThrow(
         ContextFoldDefinitionError,
       );
     });
 
     test('types: ctx.folds in emitWhen and mapToEmit', () => {
-      EventAggregator.listensTo([Message])
+      EventAggregator.of('aggregator')
+        .listensTo([Message])
         .emits([Summary])
         .folds([Messages, Count])
         .emitWhen(({ folds, triggerEvent }) => {
           expectTypeOf(triggerEvent.name).toEqualTypeOf<'message'>();
-          expectTypeOf(folds.messages).toEqualTypeOf<() => Promise<readonly string[]>>();
-          expectTypeOf(folds.count).toEqualTypeOf<() => Promise<number>>();
+          expectTypeOf(folds.messages).returns.resolves.toEqualTypeOf<readonly string[]>();
+          expectTypeOf(folds.count).returns.resolves.toEqualTypeOf<number>();
           // @ts-expect-error - no source is named "chat"
           folds.chat;
           return true;
         })
         .mapToEmit(({ folds, emit }) => {
-          expectTypeOf(folds).toEqualTypeOf<FoldReadAccessors<typeof Messages | typeof Count>>();
+          expectTypeOf(folds).toEqualTypeOf<FoldAccessors<typeof Messages | typeof Count>>();
           expectTypeOf(emit).parameters.toEqualTypeOf<[ReturnType<typeof Summary.make>]>();
         });
 
-      EventAggregator.listensTo([Message]).mapToEmit(({ folds }) => {
-        expectTypeOf(folds).toEqualTypeOf<Record<never, never>>();
-      });
+      EventAggregator.of('aggregator-2')
+        .listensTo([Message])
+        .mapToEmit(({ folds }) => {
+          expectTypeOf(folds).toEqualTypeOf<Record<never, never>>();
+        });
     });
   });
 });

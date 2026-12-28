@@ -1,6 +1,6 @@
 import { Effect, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import { ContextFold } from '../context/context-fold.js';
@@ -11,7 +11,7 @@ import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-net
 import type { NetworkMetric } from '../metrics.js';
 import { type NetworkTracer, noopNetworkTracer } from '../tracing/network-tracer.js';
 import { ExpressEndpoint, type ExpressRequest } from './adapters/express-endpoint.js';
-import { NextEndpoint } from './adapters/next-endpoint.js';
+import { FetchEndpoint } from './adapters/fetch-endpoint.js';
 import { ExposeRunNotFoundError, type ExposeRunNotFoundErrorBody } from './expose.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from './proxy-consumer.js';
 import type { AuthResult, ExposedStream, ExposeRequest } from './types.js';
@@ -69,7 +69,7 @@ function resumeNetwork(options: AgentNetworkSetupOptions = {}) {
       const client = createChannel('client').proxy(proxy.sse()).events([progress, delta, answer]);
       const side = createChannel('side').events([internal]);
       registerAgent(
-        AgentFactory.run()
+        Agent.of('start-listener')
           .listensTo([start])
           .emits([progress, delta, internal, answer])
           .logic(async ({ emit }) => {
@@ -81,17 +81,15 @@ function resumeNetwork(options: AgentNetworkSetupOptions = {}) {
             emit(delta.make({ text: 'b' }));
             await release.wait;
             emit(answer.make({ text: 'done' }));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(client)
         .publishTo(side);
       registerAgent(
-        AgentFactory.run()
+        Agent.of('internal-listener')
           .listensTo([internal])
-          .logic(async () => {})
-          .produce({}),
+          .logic(async () => {}),
       ).subscribe(side);
       endsOn(answer);
     },
@@ -161,11 +159,11 @@ describe('SSE resume (Last-Event-ID)', () => {
     expect(r.startId()).toMatch(/^ctx\/run-1\/[\w-]+$/);
   });
 
-  test('NextEndpoint writes the ids: the start position first, then one per durable event', async () => {
+  test('FetchEndpoint writes the ids: the start position first, then one per durable event', async () => {
     const { network, release } = resumeNetwork();
     const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
     release.open();
-    const handler = NextEndpoint.from(api, {
+    const handler = FetchEndpoint.from(api, {
       requestToContextId: () => 'ctx',
       requestToRunId: () => 'run-1',
     }).handler();
@@ -250,7 +248,7 @@ describe('SSE resume (Last-Event-ID)', () => {
       ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
         const client = createChannel('client').proxy(proxy.sse()).events([progress, answer]);
         registerAgent(
-          AgentFactory.run()
+          Agent.of('start-listener')
             .listensTo([start])
             .emits([progress, answer])
             .folds([Log])
@@ -258,8 +256,7 @@ describe('SSE resume (Last-Event-ID)', () => {
               await folds.log.compact(() => ['summary']);
               emit(progress.make({ step: 1 }));
               emit(answer.make({ text: 'done' }));
-            })
-            .produce({}),
+            }),
         )
           .subscribe(mainChannel)
           .publishTo(client);
@@ -355,10 +352,9 @@ describe('SSE resume (Last-Event-ID)', () => {
       await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
-            const plane = yield* network.run();
-            const api = network.expose(
+            const app = yield* network.startScoped();
+            const api = app.expose(
               registerSSEStream({
-                plane,
                 triggerEvents: [start],
                 reconnectWindow: '5 seconds',
                 // On a shared plane a stream starts its run through onRequest.
@@ -402,15 +398,14 @@ describe('SSE resume (Last-Event-ID)', () => {
       await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
-            const plane = yield* network.run();
-            const starts = network.expose(
+            const app = yield* network.startScoped();
+            const starts = app.expose(
               registerSSEStream({
-                plane,
                 onRequest: ({ emitStartEvent }) =>
                   emitStartEvent({ contextId: 'c', runId: 'r', event: start.make({}) }),
               }),
             );
-            const follows = network.expose(registerSSEStream({ plane }));
+            const follows = app.expose(registerSSEStream());
             const first = reader();
             const firstRun = starts.createStream({ request: post() }, first.consume);
             yield* Effect.promise(() => vi.waitFor(() => expect(first.seen).toHaveLength(4)));
@@ -479,7 +474,7 @@ describe('SSE resume (Last-Event-ID)', () => {
           ({ mainChannel, createChannel, proxy, registerAgent }) => {
             const client = createChannel('client').proxy(proxy.sse()).events([progress]);
             registerAgent(
-              AgentFactory.run()
+              Agent.of('start-listener')
                 .listensTo([start])
                 .emits([progress])
                 .logic(async ({ emit, signal }) => {
@@ -488,8 +483,7 @@ describe('SSE resume (Last-Event-ID)', () => {
                   await new Promise<void>((resolve) =>
                     signal.addEventListener('abort', () => resolve()),
                   );
-                })
-                .produce({}),
+                }),
             )
               .subscribe(mainChannel)
               .publishTo(client);
@@ -749,7 +743,7 @@ describe('SSE resume (Last-Event-ID)', () => {
         expect((error as ExposeRunNotFoundError).toJSON()).toEqual({ error: 'run_not_found' });
       }
 
-      const handler = NextEndpoint.from(api, {
+      const handler = FetchEndpoint.from(api, {
         requestToContextId: () => 'c',
         requestToRunId: () => 'r',
       }).handler();
@@ -799,13 +793,13 @@ describe('SSE resume (Last-Event-ID)', () => {
   });
 
   describe('adapters', () => {
-    test('NextEndpoint resumes from ?lastEventId= (EventSource polyfills)', async () => {
+    test('FetchEndpoint resumes from ?lastEventId= (EventSource polyfills)', async () => {
       const { network, release } = resumeNetwork();
       const api = network.expose(registerSSEStream({ triggerEvents: [start] }));
       release.open();
       const r = reader();
       await api.createStream({ request: post(), contextId: 'c', runId: 'r' }, r.consume);
-      const handler = NextEndpoint.from(api, {
+      const handler = FetchEndpoint.from(api, {
         requestToContextId: () => 'c',
         requestToRunId: () => 'r',
       }).handler();

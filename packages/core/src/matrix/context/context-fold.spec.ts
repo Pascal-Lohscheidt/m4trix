@@ -2,7 +2,7 @@ import { Option } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import type * as Root from '../../index.js';
 import * as root from '../../index.js';
-import type { EventEnvelope } from '../agent-factory.js';
+import type { EventEnvelope } from '../agent-builder.js';
 import { AgentNetworkEvent, S } from '../agent-network/agent-network-event.js';
 import type * as Matrix from '../index.js';
 import * as matrix from '../index.js';
@@ -392,7 +392,7 @@ describe('foldStoredEvents: folding events as the store keeps them', () => {
 
   test('decodes each payload with its event schema first; apply() takes decoded envelopes', () => {
     expect(foldStoredEvents(Total, 0, [stored('2'), stored('40')])).toBe(42);
-    expect(Total.applyAll(0, [Priced.makeBound(meta, { cents: '2' })])).toBe(2);
+    expect(Total.applyAll(0, [Priced.makeBound(meta, { cents: 2 })])).toBe(2);
   });
 
   test('passes events the fold does not handle by, like apply()', () => {

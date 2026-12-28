@@ -6,17 +6,19 @@
  */
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { afterEach, describe, expect, test } from 'vitest';
+
+const SRC = dirname(fileURLToPath(import.meta.url));
 
 /** `asked` with 1 is answered; with 0 the agent waits until its run ends. */
 const NETWORK = `
   import { Effect, Schema as S } from 'effect';
   import {
-    Agent, AgentNetwork, AgentNetworkEvent, ChannelName, NextEndpoint, registerSSEStream,
-  } from './matrix/index.js';
+    Agent, AgentNetwork, AgentNetworkEvent, ChannelName, FetchEndpoint, registerSSEStream,
+  } from './index.js';
 
   const Asked = AgentNetworkEvent.of('asked', S.Struct({ n: S.Number }));
   const Answered = AgentNetworkEvent.of('answered', S.Struct({ n: S.Number }));
@@ -27,14 +29,13 @@ const NETWORK = `
         .logic(async ({ triggerEvent, emit, signal }) => {
           if (triggerEvent.payload.n === 1) return emit(Answered.make({ n: 1 }));
           await new Promise((resolve) => signal.addEventListener('abort', resolve));
-        })
-        .produce({}),
+        }),
     ).subscribe(mainChannel).publishTo(client);
     endsOn(Answered);
   });
   const endpoint = (options) => {
     const api = network.expose(registerSSEStream({ triggerEvents: [Asked], ...options }));
-    const handler = NextEndpoint.from(api, {
+    const handler = FetchEndpoint.from(api, {
       heartbeat: Infinity,
       requestToContextId: () => 'c',
       requestToRunId: () => 'r',
@@ -54,14 +55,38 @@ afterEach(() => {
   for (const child of children.splice(0)) child.kill('SIGKILL');
 });
 
-/** Starts `script` (which sees the network above) in its own Node process. */
+/** The example at the top of the docs, as readers copy it (see `quick-start.spec.ts`). */
+const QUICK_START = `
+import { Agent, AgentNetwork, AgentNetworkEvent, S } from '@m4trix/core';
+
+const Question = AgentNetworkEvent.of('question', S.Struct({ text: S.String }));
+const Answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }));
+
+const answerer = Agent.of('answerer')
+  .listensTo([Question])
+  .emits([Answer])
+  .logic(async ({ triggerEvent, emit }) => {
+    emit(Answer.make({ text: \`You asked: \${triggerEvent.payload.text}\` }));
+  });
+
+const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+  registerAgent(answerer).subscribe(mainChannel).publishTo(mainChannel);
+});
+
+const app = await network.start();
+const { text } = await app.run(Question.make({ text: 'Hi' }), { until: Answer });
+await app.stop();
+`;
+
+/** Starts `script`, a module of its own, in its own Node process. */
 async function start(script: string) {
   const bundle = await build({
     stdin: {
-      contents: `${NETWORK}\n${script}`,
+      contents: script,
       loader: 'ts',
-      resolveDir: dirname(fileURLToPath(import.meta.url)),
+      resolveDir: SRC,
     },
+    alias: { '@m4trix/core': join(SRC, 'index.ts') },
     bundle: true,
     write: false,
     platform: 'node',
@@ -86,11 +111,63 @@ async function start(script: string) {
   };
 }
 
+/** `start`, for a script that uses the network above. */
+const startWithNetwork = (script: string) => start(`${NETWORK}\n${script}`);
+
 describe('the process of a network', () => {
+  test('the first example of the docs runs as a script, and exits', async () => {
+    const { exited, output } = await start(`${QUICK_START}\nconsole.log(text);`);
+
+    expect(await exited).toBe(0);
+    expect(output()).toBe('You asked: Hi\n');
+  });
+
+  test('exits by itself once an app that ran and streamed was stopped', async () => {
+    const { exited, output } = await startWithNetwork(`
+      const hour = '1 hour';
+      const app = await network.start({ idleTimeout: hour, maxDuration: hour });
+      const run = await app.start(Asked.make({ n: 1 }));
+      for await (const event of run.events()) console.log(event.name);
+      console.log((await app.run(Asked.make({ n: 1 }), { until: Answered })).n);
+
+      const api = app.expose(registerSSEStream({ triggerEvents: [Asked], reconnectWindow: hour }));
+      const url = 'http://t/?payload=' + encodeURIComponent('{"n":0}');
+      const response = await FetchEndpoint.from(api).handler()(new Request(url));
+      const streamed = response.text();
+      const left = await app.start(Asked.make({ n: 0 }));
+      left.outcome().then(({ status, payload }) => console.log(status, payload.reason));
+
+      await app.stop({ drain: '50 millis' });
+      console.log((await streamed).match(/^event: .*$/gm).join());
+    `);
+
+    expect(await exited).toBe(0);
+    expect(output().split('\n')).toEqual([
+      'asked',
+      'answered',
+      'm4trix:run.completed',
+      '1',
+      'cancelled shutdown',
+      'event: m4trix:run.cancelled',
+      '',
+    ]);
+  });
+
+  test('stays up for an app that was not stopped only while its runs go on', async () => {
+    const { exited, output } = await startWithNetwork(`
+      const app = await network.start();
+      await app.run(Asked.make({ n: 1 }), { until: Answered });
+      console.log('done');
+    `);
+
+    expect(await exited).toBe(0);
+    expect(output()).toBe('done\n');
+  });
+
   test('exits by itself once a run on a plane has ended', async () => {
-    const { exited, output } = await start(`
+    const { exited, output } = await startWithNetwork(`
       await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const meta = { runId: 'r', contextId: 'c' };
         yield* plane.publish(ChannelName('main'), Asked.makeBound(meta, { n: 1 }));
         const outcome = yield* plane.awaitRunEnd('r');
@@ -103,7 +180,7 @@ describe('the process of a network', () => {
   });
 
   test('exits by itself once an endpoint has answered, whatever its time limits', async () => {
-    const { exited, output } = await start(`
+    const { exited, output } = await startWithNetwork(`
       const hour = { maxDuration: '1 hour', idleTimeout: '1 hour', reconnectWindow: '1 hour' };
       console.log(await endpoint(hour).ask(1));
     `);
@@ -113,7 +190,7 @@ describe('the process of a network', () => {
   });
 
   test('stays up while a run without time limits is open, and exits once it is cancelled', async () => {
-    const { child, exited, output } = await start(`
+    const { child, exited, output } = await startWithNetwork(`
       const { api, ask } = endpoint({ maxDuration: Infinity, idleTimeout: Infinity });
       const answer = ask(0);
       process.on('SIGTERM', () => api.cancel('r'));

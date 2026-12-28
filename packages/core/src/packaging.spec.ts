@@ -20,6 +20,7 @@ const pkg = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) a
   peerDependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
   exports: Record<string, unknown>;
+  typesVersions?: unknown;
 };
 
 const builtins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
@@ -30,12 +31,7 @@ describe('runtime support (Node 20+, Edge)', () => {
   test('the entry points bundle for a platform without Node built-ins', async () => {
     const result = await build({
       absWorkingDir: packageDir,
-      entryPoints: [
-        'src/index.ts',
-        'src/chat/index.ts',
-        'src/matrix/index.ts',
-        'src/testing/index.ts',
-      ],
+      entryPoints: ['src/index.ts', 'src/chat/index.ts', 'src/testing/index.ts'],
       outdir: 'out',
       bundle: true,
       write: false,
@@ -101,18 +97,20 @@ describe('package.json', () => {
     expect(pkg.devDependencies).toHaveProperty('effect');
   });
 
-  test('exports every entry point with types, import, require and default, and package.json', () => {
-    for (const [subpath, dir] of [
-      ['.', 'dist'],
-      ['./chat', 'dist/chat'],
-      ['./matrix', 'dist/matrix'],
-      ['./testing', 'dist/testing'],
-    ] as const) {
-      expect(pkg.exports[subpath], subpath).toEqual({
-        import: { types: `./${dir}/index.d.ts`, default: `./${dir}/index.js` },
-        require: { types: `./${dir}/index.d.cts`, default: `./${dir}/index.cjs` },
-      });
-    }
-    expect(pkg.exports['./package.json']).toBe('./package.json');
+  test('exports the root, ./chat and ./testing with types, import, require and default, and package.json', () => {
+    const entry = (dir: string) => ({
+      import: { types: `./${dir}/index.d.ts`, default: `./${dir}/index.js` },
+      require: { types: `./${dir}/index.d.cts`, default: `./${dir}/index.cjs` },
+    });
+    expect(pkg.exports).toEqual({
+      '.': entry('dist'),
+      './chat': entry('dist/chat'),
+      './testing': entry('dist/testing'),
+      './package.json': './package.json',
+    });
+    // For TypeScript that does not read `exports` (moduleResolution "node").
+    expect(pkg.typesVersions).toEqual({
+      '*': { chat: ['./dist/chat/index.d.ts'], testing: ['./dist/testing/index.d.ts'] },
+    });
   });
 });

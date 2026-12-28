@@ -29,7 +29,6 @@ import {
   type FoldAccessors,
   type FoldCacheEntry,
   type CompactingFoldReader,
-  type FoldReadAccessors,
   foldAccessors,
 } from './fold-reader.js';
 import { SegmentedFold, type SegmentedState } from './segmented-fold.js';
@@ -315,16 +314,10 @@ describe('folds.<name>.compact(next)', () => {
     expect((await compactionError(() => compact(() => 0))).reason).toBe('unsupported');
   });
 
-  test('read accessors (aggregators) have no compact', () => {
+  test('the accessors are frozen', () => {
     const { reader } = setup();
-    const folds: FoldReadAccessors<ReturnType<typeof makeLog>> = foldAccessors(
-      [makeLog()],
-      reader(),
-      { compact: false },
-    );
 
-    expect('compact' in folds.log).toBe(false);
-    expect(Object.isFrozen(folds)).toBe(true);
+    expect(Object.isFrozen(foldAccessors([makeLog()], reader()))).toBe(true);
   });
 });
 
@@ -612,12 +605,7 @@ describe('compaction types', () => {
       folds.notes.compact(async (notes) => notes));
   });
 
-  test('read accessors are the read functions only', () => {
-    const Log = makeLog();
-
-    expectTypeOf<FoldReadAccessors<typeof Log>>().toEqualTypeOf<{
-      readonly log: () => Promise<readonly string[]>;
-    }>();
+  test('the runtime reader may compact', () => {
     expectTypeOf<CompactingFoldReader['compact']>().not.toBeUndefined();
   });
 });
@@ -634,7 +622,6 @@ describe('exports', () => {
     expectTypeOf<Matrix.FoldCompact<ReturnType<typeof makeLog>>>().toEqualTypeOf<
       FoldCompact<ReturnType<typeof makeLog>>
     >();
-    expectTypeOf<Root.FoldReadAccessors<never>>().toEqualTypeOf<FoldReadAccessors<never>>();
     // The runtime's compacting reader is internal; the public `FoldReader` only reads.
     // @ts-expect-error not exported
     expectTypeOf<Root.CompactingFoldReader>();

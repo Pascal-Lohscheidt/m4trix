@@ -1,6 +1,6 @@
 import { Effect, Queue, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vitest } from 'vitest';
-import { AgentFactory } from '../agent-factory.js';
+import { Agent } from '../agent.js';
 import { ChannelName } from '../identifiers/channel-name.js';
 import type { SseProxyConsumerOptions } from '../io/proxy-consumer.js';
 import {
@@ -158,27 +158,24 @@ describe('event plane run lifecycle', () => {
     const network = AgentNetwork.setup(
       ({ mainChannel, registerAgent }) => {
         registerAgent(
-          AgentFactory.run()
+          Agent.of('boom-listener')
             .listensTo([boom])
             .logic(async () => {
               throw new Error('x');
-            })
-            .produce({}),
+            }),
         ).subscribe(mainChannel);
         // No listensTo: the agent listens to every event on main.
         registerAgent(
-          AgentFactory.run()
-            .logic(async ({ triggerEvent }) => {
-              triggers.push((triggerEvent as { name: string }).name);
-            })
-            .produce({}),
+          Agent.of('listener').logic(async ({ triggerEvent }) => {
+            triggers.push((triggerEvent as { name: string }).name);
+          }),
         ).subscribe(mainChannel);
       },
       { onAgentError: 'continue', logger: { warn: vitest.fn(), error: vitest.fn() } },
     );
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const { plane } = yield* network.startScoped();
       const queue = yield* plane.subscribe(ChannelName('main'));
       yield* plane.publish(ChannelName('main'), boom.makeBound(meta, {}));
       // The runtime reports the failure on main; the run is still active.
@@ -197,13 +194,13 @@ describe('event plane run lifecycle', () => {
     const logic = vitest.fn(async () => {});
     const anything = AgentNetworkEvent.of('anything', S.Struct({}));
     const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
-      registerAgent(AgentFactory.run().listensTo([anything]).logic(logic).produce({})).subscribe(
+      registerAgent(Agent.of('anything-listener').listensTo([anything]).logic(logic)).subscribe(
         mainChannel,
       );
     });
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const { plane } = yield* network.startScoped();
       yield* plane.endRun(meta, { status: 'cancelled', payload: { reason: 'client-abort' } });
       yield* plane.publish(ChannelName('main'), anything.makeBound(meta, {}));
       yield* plane.publish(

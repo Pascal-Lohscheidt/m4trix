@@ -26,16 +26,6 @@
         "default": "./dist/chat/index.cjs"
       }
     },
-    "./matrix": {
-      "import": {
-        "types": "./dist/matrix/index.d.ts",
-        "default": "./dist/matrix/index.js"
-      },
-      "require": {
-        "types": "./dist/matrix/index.d.cts",
-        "default": "./dist/matrix/index.cjs"
-      }
-    },
     "./testing": {
       "import": {
         "types": "./dist/testing/index.d.ts",
@@ -52,9 +42,6 @@
     "*": {
       "chat": [
         "./dist/chat/index.d.ts"
-      ],
-      "matrix": [
-        "./dist/matrix/index.d.ts"
       ],
       "testing": [
         "./dist/testing/index.d.ts"

@@ -1,7 +1,7 @@
 import { Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vitest } from 'vitest';
 import { Agent } from './agent.js';
-import { AgentFactory } from './agent-factory.js';
+import { AgentBuilder } from './agent-builder.js';
 import { AgentNetworkEvent } from './agent-network/agent-network-event.js';
 import { ContextFold } from './context/context-fold.js';
 import { DependencyLayer } from './dependency-layer.js';
@@ -13,7 +13,7 @@ describe('Agent', () => {
 
     const paramsSchema = S.Struct({ maxLoops: S.Number });
 
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .params(paramsSchema)
       .logic(({ params }) => {
         for (let i = 0; i < params.maxLoops; i++) {
@@ -33,13 +33,13 @@ describe('Agent', () => {
 
     const TaskAdded = AgentNetworkEvent.of('task-added', S.Struct({ title: S.String }));
 
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .emits([TaskAdded])
       .logic(({ emit }) => {
         emitSpy(emit);
         return Promise.resolve();
       })
-      .produce({});
+      .produce();
 
     await agent.invoke();
 
@@ -52,13 +52,13 @@ describe('Agent', () => {
 
     const TaskRequested = AgentNetworkEvent.of('task-requested', S.Struct({ title: S.String }));
 
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([TaskRequested])
       .logic(({ triggerEvent }) => {
         triggerSpy(triggerEvent);
         return Promise.resolve();
       })
-      .produce({});
+      .produce();
 
     const event = TaskRequested.makeBound(
       { runId: 'run-1', contextId: 'ctx-1' },
@@ -74,7 +74,7 @@ describe('Agent', () => {
 
     const TaskAdded = AgentNetworkEvent.of('task-added', S.Struct({ title: S.String }));
 
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .emits([TaskAdded])
       .logic(({ emit }) => {
         emit({
@@ -83,7 +83,7 @@ describe('Agent', () => {
         });
         return Promise.resolve();
       })
-      .produce({});
+      .produce();
 
     await agent.invoke({ emit: customEmit });
 
@@ -93,61 +93,53 @@ describe('Agent', () => {
     });
   });
 
-  test('invoke accepts a custom emitAndAwait function', async () => {
+  test('invoke accepts a custom ask function', async () => {
     const TaskAdded = AgentNetworkEvent.of('task-added', S.Struct({ title: S.String }));
-    const reply = {
-      name: 'task-done',
-      meta: { runId: 'run-1', contextId: 'ctx-1', correlationId: 'corr-1' },
-      payload: { ok: true },
-    };
-    const emitAndAwait = vitest.fn(async () => reply);
+    const TaskDone = AgentNetworkEvent.of('task-done', S.Struct({ ok: S.Boolean }));
+    const ask = vitest.fn(async () => ({ ok: true }));
     const resultSpy = vitest.fn();
 
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .emits([TaskAdded])
-      .logic(async ({ emitAndAwait }) => {
-        const result = await emitAndAwait(
-          { name: 'task-added', payload: { title: 'hello' } },
-          (event) => event.name === 'task-done',
-          { timeout: '10 millis' },
-        );
+      .logic(async ({ ask }) => {
+        const result = await ask({ name: 'task-added', payload: { title: 'hello' } }, TaskDone, {
+          timeout: '10 millis',
+        });
         resultSpy(result);
       })
-      .produce({});
+      .produce();
 
-    await agent.invoke({ emitAndAwait });
+    await agent.invoke({ ask });
 
-    expect(emitAndAwait).toHaveBeenCalledWith(
+    expect(ask).toHaveBeenCalledWith(
       { name: 'task-added', payload: { title: 'hello' } },
-      expect.any(Function),
+      TaskDone,
       { timeout: '10 millis' },
     );
-    expect(resultSpy).toHaveBeenCalledWith(reply);
+    expect(resultSpy).toHaveBeenCalledWith({ ok: true });
   });
 
-  test('default emitAndAwait rejects outside a running network', async () => {
+  test('ask rejects outside a running network', async () => {
     const TaskAdded = AgentNetworkEvent.of('task-added', S.Struct({ title: S.String }));
+    const TaskDone = AgentNetworkEvent.of('task-done', S.Struct({ ok: S.Boolean }));
     const errorSpy = vitest.fn();
 
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .emits([TaskAdded])
-      .logic(async ({ emitAndAwait }) => {
+      .logic(async ({ ask }) => {
         try {
-          await emitAndAwait(
-            { name: 'task-added', payload: { title: 'hello' } },
-            (event) => event.name === 'task-done',
-          );
+          await ask({ name: 'task-added', payload: { title: 'hello' } }, TaskDone);
         } catch (error) {
           errorSpy(error);
         }
       })
-      .produce({});
+      .produce();
 
     await agent.invoke();
 
     expect(errorSpy).toHaveBeenCalledWith(expect.any(Error));
     expect(errorSpy.mock.calls[0][0]).toMatchObject({
-      message: 'emitAndAwait is only available when the agent is running in an event plane',
+      message: 'ask is only available to an agent running in a network',
     });
   });
 
@@ -168,14 +160,14 @@ describe('Agent', () => {
         return { name };
       });
 
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .tools(findUser)
       .logic(async ({ tools }) => {
         expect(tools.toToolSchemas()).toEqual([findUser.schema]);
         const [tool] = tools.toTools();
         resultSpy(await tool?.execute({ id: 'user-1' }));
       })
-      .produce({});
+      .produce();
 
     await agent.invoke({
       layers: {
@@ -210,14 +202,14 @@ describe('Agent', () => {
         return input;
       });
 
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .emits([ToolUsed])
       .tools(tool)
       .logic(async ({ tools }) => {
         const [boundTool] = tools.toTools();
         await boundTool?.execute({ text: 'hello' });
       })
-      .produce({});
+      .produce();
 
     await agent.invoke({ emit });
 
@@ -233,7 +225,7 @@ describe('Agent', () => {
 
   describe('run controls', () => {
     test('logic ctx exposes signal, complete and fail', () => {
-      AgentFactory.run().logic(async ({ signal, complete, fail }) => {
+      Agent.of('listener').logic(async ({ signal, complete, fail }) => {
         expectTypeOf(signal).toEqualTypeOf<AbortSignal>();
         expectTypeOf(complete).toEqualTypeOf<() => void>();
         expectTypeOf(fail).toEqualTypeOf<(error: unknown) => void>();
@@ -249,13 +241,13 @@ describe('Agent', () => {
           seen.push(signal);
           return {};
         });
-      const agent = AgentFactory.run()
+      const agent = Agent.of('agent')
         .tools(probe)
         .logic(async ({ signal, tools }) => {
           seen.push(signal);
           await tools.toTools()[0]?.execute({});
         })
-        .produce({});
+        .produce();
       const controller = new AbortController();
 
       await agent.invoke({ signal: controller.signal });
@@ -265,12 +257,12 @@ describe('Agent', () => {
 
     test('standalone invoke without a signal gets one that never aborts', async () => {
       let signal: AbortSignal | undefined;
-      await AgentFactory.run()
+      await Agent.of('listener')
         .logic(async (ctx) => {
           signal = ctx.signal;
           ctx.complete();
         })
-        .produce({})
+        .produce()
         .invoke();
 
       expect(signal?.aborted).toBe(false);
@@ -278,11 +270,11 @@ describe('Agent', () => {
 
     test('standalone fail() rejects the invocation with the error', async () => {
       const error = new Error('nope');
-      const agent = AgentFactory.run()
+      const agent = Agent.of('agent')
         .logic(async ({ fail }) => {
           fail(error);
         })
-        .produce({});
+        .produce();
 
       await expect(agent.invoke()).rejects.toBe(error);
     });
@@ -292,7 +284,6 @@ describe('Agent', () => {
 describe('agent names', () => {
   const Asked = AgentNetworkEvent.of('asked', S.Struct({ question: S.String }));
   const Answered = AgentNetworkEvent.of('answered', S.Struct({ answer: S.String }));
-  const UUID = /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/;
 
   test('Agent.of(name) builds an agent whose id is its name', () => {
     const agent = Agent.of('answerer')
@@ -300,21 +291,12 @@ describe('agent names', () => {
       .emits([Answered])
       .concurrency(2)
       .logic(async () => {})
-      .produce({});
+      .produce();
 
     expect(agent.getId()).toBe('answerer');
     expect(agent.getName()).toBe('answerer');
     expect(agent.getListensTo()).toEqual(['asked']);
     expect(agent.getConcurrency()).toBe(2);
-  });
-
-  test('AgentFactory.run() still builds unnamed agents, each with its own id', () => {
-    const factory = AgentFactory.run().logic(async () => {});
-    const [a, b] = [factory.produce({}), factory.produce({})];
-
-    expect(a.getId()).toMatch(new RegExp(`^agent-${UUID.source}$`));
-    expect(b.getId()).not.toBe(a.getId());
-    expect(a.getName()).toBeUndefined();
   });
 
   test('every builder step keeps the name', () => {
@@ -343,11 +325,11 @@ describe('agent names', () => {
 
   test('produce(params, { name }) names (or renames) one instance', () => {
     const named = Agent.of('worker').logic(async () => {});
-    const unnamed = AgentFactory.run().logic(async () => {});
+    const unnamed = Agent.of('unnamed').logic(async () => {});
 
     expect(named.produce({}, { name: 'worker-2' }).getId()).toBe('worker-2');
     expect(named.produce({}, {}).getId()).toBe('worker');
-    expect(named.produce({}).getId()).toBe('worker');
+    expect(named.produce().getId()).toBe('worker');
     expect(unnamed.produce({}, { name: 'late' }).getName()).toBe('late');
   });
 
@@ -361,16 +343,16 @@ describe('agent names', () => {
     const message = `name must match ^[a-zA-Z0-9_-]{1,64}$ (letters, digits, underscores and dashes), got ${JSON.stringify(name)}`;
     expect(() => Agent.of(name)).toThrow(`Agent.of: ${message}`);
     expect(() =>
-      AgentFactory.run()
+      Agent.of('listener')
         .logic(async () => {})
-        .produce({}, { name }),
+        .produce(undefined, { name }),
     ).toThrow(`Agent: ${message}`);
   });
 
   test('a missing name (untyped callers) is refused too', () => {
     // @ts-expect-error - the name is required
     expect(() => Agent.of()).toThrow('Agent.of: name must match');
-    expect(Agent.of('A_b-9'.padEnd(64, 'x'))).toBeInstanceOf(AgentFactory);
+    expect(Agent.of('A_b-9'.padEnd(64, 'x'))).toBeInstanceOf(AgentBuilder);
   });
 
   test('an invalid emit names the agent', async () => {
@@ -378,7 +360,7 @@ describe('agent names', () => {
       .logic(async ({ emit }) => {
         emit({ name: 'nope', payload: {} } as never);
       })
-      .produce({});
+      .produce();
 
     await expect(agent.invoke()).rejects.toMatchObject({
       agentId: 'answerer',
@@ -386,18 +368,18 @@ describe('agent names', () => {
     });
   });
 
-  test('types: Agent.of returns the builder AgentFactory.run() returns', () => {
+  test('types: Agent.of returns a builder; produce takes the params it declares', () => {
     expectTypeOf(Agent.of).parameters.toEqualTypeOf<[name: string]>();
-    expectTypeOf(Agent.of('a')).toEqualTypeOf(AgentFactory.run());
-    const factory = Agent.of('a').params(S.Struct({ n: S.Number }));
-    expectTypeOf(factory.produce).parameters.toEqualTypeOf<
+    expectTypeOf(Agent.of('a')).toEqualTypeOf<AgentBuilder>();
+    const builder = Agent.of('a').params(S.Struct({ n: S.Number }));
+    expectTypeOf(builder.produce).parameters.toEqualTypeOf<
       [params: { readonly n: number }, options?: { name?: string }]
     >();
     expectTypeOf(
-      factory
+      builder
         .logic(async () => {})
         .produce({ n: 1 })
         .getName(),
-    ).toEqualTypeOf<string | undefined>();
+    ).toEqualTypeOf<string>();
   });
 });

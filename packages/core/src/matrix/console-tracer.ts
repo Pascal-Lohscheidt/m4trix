@@ -75,18 +75,9 @@ function getDepth(parent: Option.Option<Tracer.AnySpan>): number {
 }
 
 /**
- * A Tracer that logs spans to console when they end. No optional dependencies
- * required. Use `consoleTracerLayer` when running your program to enable.
- *
- * @example
- * ```ts
- * import { Effect } from 'effect';
- * import { AgentNetwork } from '@m4trix/core/matrix';
- *
- * const network = AgentNetwork.setup(({ ... }) => { ... }, { consoleTracing: true });
- * const program = network.run().pipe(Effect.scoped);
- * Effect.runPromise(program);
- * ```
+ * An Effect tracer that prints each span when it ends. A network uses it with
+ * `AgentNetwork.setup(setup, { consoleTracing: true })`; an Effect program of yours with
+ * `consoleTracerLayer`.
  */
 export const consoleTracer: Tracer.Tracer = Tracer.make({
   span: (options) => new ConsoleSpan(options),

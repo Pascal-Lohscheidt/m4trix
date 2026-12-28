@@ -1,10 +1,10 @@
 import { Effect, Queue, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vitest } from 'vitest';
 import { Agent } from '../agent.js';
-import { AgentFactory } from '../agent-factory.js';
 import { DependencyLayer } from '../dependency-layer.js';
 import type { NetworkMetric } from '../metrics.js';
 import { consoleNetworkTracer, noopNetworkTracer } from '../tracing/network-tracer.js';
+import { AgentParamsError } from '../validation.js';
 import { AgentNetwork } from './agent-network.js';
 import type { EventMeta } from './agent-network-event.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
@@ -68,9 +68,9 @@ describe('AgentNetwork', () => {
 
   describe('setup - registerAgent', () => {
     test('registers a static agent with subscribe and publishTo', () => {
-      const agent = AgentFactory.run()
+      const agent = Agent.of('agent')
         .logic(() => Promise.resolve())
-        .produce({});
+        .produce();
 
       const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
         const main = mainChannel;
@@ -90,9 +90,9 @@ describe('AgentNetwork', () => {
     });
 
     test('supports subscribing to multiple channels', () => {
-      const agent = AgentFactory.run()
+      const agent = Agent.of('agent')
         .logic(() => Promise.resolve())
-        .produce({});
+        .produce();
 
       const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
         const main = mainChannel;
@@ -111,7 +111,7 @@ describe('AgentNetwork', () => {
       const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
         const main = mainChannel;
         const client = createChannel('client');
-        const agent = AgentFactory.run()
+        const agent = Agent.of('agent')
           .listensTo([evt])
           .emits([evt])
           .logic(async ({ triggerEvent, emit }) => {
@@ -120,7 +120,7 @@ describe('AgentNetwork', () => {
               payload: { n: triggerEvent.payload.n + 1 },
             });
           })
-          .produce({});
+          .produce();
         registerAgent(agent).subscribe(main).publishTo(client);
       });
 
@@ -128,8 +128,8 @@ describe('AgentNetwork', () => {
       expect(store).toBeDefined();
       expect(await store.readRun({ namespace: 'anonymous', contextId: 'ctx' }, 'run')).toEqual([]);
 
-      const program = network.run().pipe(
-        Effect.flatMap((plane) =>
+      const program = network.startScoped().pipe(
+        Effect.flatMap(({ plane }) =>
           Effect.gen(function* () {
             yield* Effect.sleep('10 millis');
             yield* plane.publish(ChannelName('main'), {
@@ -152,21 +152,22 @@ describe('AgentNetwork', () => {
     });
   });
 
-  describe('setup - registerAggregator', () => {
+  describe('setup - registerAgent with an aggregator', () => {
     test('registers an event aggregator with subscribe and publishTo', () => {
       const trigger = AgentNetworkEvent.of('trigger', S.Struct({ text: S.String }));
       const aggregated = AgentNetworkEvent.of('aggregated', S.Struct({ text: S.String }));
-      const aggregator = EventAggregator.listensTo([trigger])
+      const aggregator = EventAggregator.of('aggregator')
+        .listensTo([trigger])
         .emits([aggregated])
         .mapToEmit(({ triggerEvent, emit }) => {
           emit(aggregated.make({ text: triggerEvent.payload.text }));
         });
 
-      const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAggregator }) => {
+      const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
         const main = mainChannel;
         const client = createChannel('client');
 
-        registerAggregator(aggregator).subscribe(main).publishTo(client);
+        registerAgent(aggregator).subscribe(main).publishTo(client);
       });
 
       const registrations = network.getAgentRegistrations();
@@ -180,29 +181,97 @@ describe('AgentNetwork', () => {
     });
   });
 
+  describe('setup - registerAgent with a builder', () => {
+    const Asked = AgentNetworkEvent.of('asked', S.Struct({}));
+    const Params = S.Struct({ model: S.String });
+
+    test('takes a builder whose agent needs no params, and produces the agent', () => {
+      const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+        registerAgent(
+          Agent.of('direct')
+            .listensTo([Asked])
+            .logic(async () => {}),
+        ).subscribe(mainChannel);
+        registerAgent(
+          Agent.of('optional')
+            .params(S.UndefinedOr(Params))
+            .listensTo([Asked])
+            .logic(async ({ params }) => {
+              expectTypeOf(params).toEqualTypeOf<{ readonly model: string } | undefined>();
+            }),
+        ).subscribe(mainChannel);
+      });
+
+      expect([...network.getAgentRegistrations().keys()]).toEqual(['direct', 'optional']);
+      expect(network.getAgentRegistrations().get('direct')?.agent).toBeInstanceOf(Agent);
+    });
+
+    test('a builder with params is a type error that says what to do, and an error at runtime', () => {
+      const withParams = Agent.of('assistant')
+        .params(Params)
+        .listensTo([Asked])
+        .logic(async () => {});
+
+      AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+        registerAgent(withParams.produce({ model: 'small' })).subscribe(mainChannel);
+        type Expected = Parameters<typeof registerAgent<typeof withParams>>[0];
+        expectTypeOf<Expected>().toExtend<'This agent takes params: pass agent.produce(params) to registerAgent'>();
+      });
+      expect(() =>
+        AgentNetwork.setup(({ registerAgent }) => {
+          // @ts-expect-error - This agent takes params: pass agent.produce(params) to registerAgent
+          registerAgent(withParams);
+        }),
+      ).toThrow(AgentParamsError);
+    });
+
+    test('refuses a builder without logic, by its name', () => {
+      expect(() =>
+        AgentNetwork.setup(({ registerAgent }) => {
+          registerAgent(Agent.of('idle').listensTo([Asked]));
+        }),
+      ).toThrow('Agent "idle" has no logic');
+    });
+  });
+
   describe('agent names', () => {
     const job = AgentNetworkEvent.of('job', S.Struct({}));
     const orphan = AgentNetworkEvent.of('orphan', S.Struct({}));
     const idle = async (): Promise<void> => {};
 
     test('two agents with one name are refused, saying how to rename one', () => {
-      const worker = Agent.of('worker').logic(idle);
-
       expect(() =>
         AgentNetwork.setup(({ mainChannel, registerAgent }) => {
-          registerAgent(worker.produce({})).subscribe(mainChannel);
-          registerAgent(worker.produce({})).subscribe(mainChannel);
+          registerAgent(Agent.of('worker').logic(idle)).subscribe(mainChannel);
+          registerAgent(Agent.of('worker').logic(idle)).subscribe(mainChannel);
         }),
       ).toThrow(
-        'AgentNetwork.setup: two agents are named "worker", but names are unique in a network. Rename one: .produce(params, { name: \'worker-2\' }), or EventAggregator.of(name) for an aggregator',
+        'AgentNetwork.setup: two agents are named "worker", but names are unique in a network. ' +
+          'Give each its own: Agent.of(name), or for a second instance of one agent ' +
+          ".produce(params, { name: 'worker-2' })",
       );
+    });
+
+    test('one builder or agent registered twice is refused, saying to register it once', () => {
+      const worker = Agent.of('worker').logic(idle);
+      for (const agent of [worker, worker.produce()]) {
+        expect(() =>
+          AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+            registerAgent(agent).subscribe(mainChannel);
+            registerAgent(agent).subscribe(mainChannel);
+          }),
+        ).toThrow(
+          'AgentNetwork.setup: agent "worker" is registered twice. Register it once, with all ' +
+            'its channels: registerAgent(agent).subscribe(a).subscribe(b)',
+        );
+      }
     });
 
     test('an aggregator and an agent cannot share a name either', () => {
       expect(() =>
-        AgentNetwork.setup(({ registerAgent, registerAggregator }) => {
-          registerAgent(Agent.of('joiner').logic(idle).produce({}));
-          registerAggregator(
+        AgentNetwork.setup(({ registerAgent }) => {
+          registerAgent(Agent.of('joiner').logic(idle));
+          registerAgent(
             EventAggregator.of('joiner')
               .listensTo([job])
               .mapToEmit(() => {}),
@@ -212,7 +281,7 @@ describe('AgentNetwork', () => {
     });
 
     test('one instance registered twice is refused instead of losing its first channels', () => {
-      const agent = AgentFactory.run().logic(idle).produce({});
+      const agent = Agent.of('agent').logic(idle).produce();
 
       expect(() =>
         AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
@@ -240,7 +309,7 @@ describe('AgentNetwork', () => {
       expect([...network.getAgentRegistrations().keys()]).toEqual(['worker', 'worker-b']);
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           yield* plane.publish(
             ChannelName('main'),
             job.makeBound({ runId: 'r', contextId: 'c' }, {}),
@@ -255,15 +324,13 @@ describe('AgentNetwork', () => {
       const db = DependencyLayer.of({ name: 'Db', config: S.Struct({}) });
       expect(() =>
         AgentNetwork.setup(({ registerAgent }) => {
-          registerAgent(Agent.of('reader').dependsOn(db).logic(idle).produce({}));
+          registerAgent(Agent.of('reader').dependsOn(db).logic(idle));
         }),
       ).toThrow('Dependency mismatch for agent reader');
 
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent }) => {
-          registerAgent(Agent.of('emitter').emits([orphan]).logic(idle).produce({})).subscribe(
-            mainChannel,
-          );
+          registerAgent(Agent.of('emitter').emits([orphan]).logic(idle)).subscribe(mainChannel);
         },
         { logger: { warn: () => {} } },
       );
@@ -291,8 +358,7 @@ describe('AgentNetwork', () => {
               .logic(async ({ reportUsage }) => {
                 reportUsage({ inputTokens: 1 });
                 throw new Error('boom');
-              })
-              .produce({}),
+              }),
           ).subscribe(mainChannel);
         },
         {
@@ -313,7 +379,7 @@ describe('AgentNetwork', () => {
 
       await Effect.runPromise(
         Effect.gen(function* () {
-          const plane = yield* network.run();
+          const { plane } = yield* network.startScoped();
           const main = yield* plane.subscribe(ChannelName('main'));
           yield* plane.publish(
             ChannelName('main'),
@@ -346,14 +412,7 @@ describe('AgentNetwork', () => {
         expectTypeOf(ctx).not.toHaveProperty('spawner');
       });
 
-      expect(keys).toEqual([
-        'createChannel',
-        'endsOn',
-        'mainChannel',
-        'proxy',
-        'registerAgent',
-        'registerAggregator',
-      ]);
+      expect(keys).toEqual(['createChannel', 'endsOn', 'mainChannel', 'proxy', 'registerAgent']);
       expectTypeOf<AgentNetwork>().not.toHaveProperty('getSpawnerRegistrations');
     });
   });
@@ -366,7 +425,7 @@ describe('AgentNetwork', () => {
         S.Struct({ forecast: S.String }),
       );
 
-      const WeatherFactory = AgentFactory.run()
+      const WeatherFactory = Agent.of('weather-factory')
         .listensTo([weather_set])
         .emits([weather_forecast_created])
         .logic(() => Promise.resolve());
@@ -380,7 +439,7 @@ describe('AgentNetwork', () => {
           .proxy(proxy.sse());
 
         // 2) agents
-        const weatherAgent = WeatherFactory.produce({});
+        const weatherAgent = WeatherFactory;
         registerAgent(weatherAgent).subscribe(main).publishTo(client);
       });
 
@@ -418,7 +477,7 @@ describe('AgentNetwork', () => {
         },
       );
 
-      const WeatherAgent = AgentFactory.run()
+      const WeatherAgent = Agent.of('weather-agent')
         .listensTo([weatherSet])
         .emits([weatherForecast])
         // biome-ignore lint/suspicious/noExplicitAny: needed for builder pattern
@@ -427,14 +486,14 @@ describe('AgentNetwork', () => {
       const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
         const main = mainChannel;
         const client = createChannel('client');
-        const agent = WeatherAgent.produce({});
+        const agent = WeatherAgent.produce();
         registerAgent(agent).subscribe(main).publishTo(client);
       });
 
       const meta = { runId: 'test-run', contextId: 'test-context' } as const;
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const mainCh = network.getMainChannel()!;
         const clientCh = network.getChannels().get('client')!;
 
@@ -473,19 +532,19 @@ describe('AgentNetwork', () => {
 
       const logicSpy = vitest.fn().mockResolvedValue(undefined);
 
-      const WeatherAgent = AgentFactory.run().listensTo([weatherSet]).logic(logicSpy);
+      const WeatherAgent = Agent.of('weather-agent').listensTo([weatherSet]).logic(logicSpy);
 
       const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
         const main = mainChannel;
         const client = createChannel('client');
-        const agent = WeatherAgent.produce({});
+        const agent = WeatherAgent.produce();
         registerAgent(agent).subscribe(main).publishTo(client);
       });
 
       const meta = { runId: 'test-run', contextId: 'test-context' } as const;
 
       const program = Effect.gen(function* () {
-        const plane = yield* network.run();
+        const { plane } = yield* network.startScoped();
         const mainCh = network.getMainChannel()!;
 
         yield* Effect.sleep('10 millis');

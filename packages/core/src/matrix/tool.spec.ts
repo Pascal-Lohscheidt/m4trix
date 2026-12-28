@@ -119,52 +119,44 @@ describe('Tool', () => {
     });
   });
 
-  test('bound tool receives injected emitAndAwait', async () => {
+  test('bound tool receives injected ask', async () => {
     const ToolUsed = AgentNetworkEvent.of('tool-used', S.Struct({ text: S.String }));
-    const reply = {
-      name: 'tool-result',
-      meta: { runId: 'run-1', contextId: 'ctx-1', correlationId: 'corr-1' },
-      payload: { ok: true },
-    };
-    const emitAndAwait = vitest.fn(async () => reply);
+    const ToolResult = AgentNetworkEvent.of('tool-result', S.Struct({ ok: S.Boolean }));
+    const ask = vitest.fn(async () => ({ ok: true }));
 
     const tool = Tool.of({ name: 'echo', description: 'Echo input' })
       .emits([ToolUsed])
       .input(S.Struct({ text: S.String }))
       .output(S.Struct({ ok: S.Boolean }))
-      .define(async ({ input, emitAndAwait }) => {
-        const result = await emitAndAwait(
-          ToolUsed.make({ text: input.text }),
-          (event) => event.name === 'tool-result',
-          { timeout: '10 millis' },
-        );
-        return result.payload as { ok: boolean };
-      });
+      .define(({ input, ask }) =>
+        ask(ToolUsed.make({ text: input.text }), ToolResult, { timeout: '10 millis' }),
+      );
 
-    const bound = tool.bind({ layers: {}, emitAndAwait });
+    const bound = tool.bind({ layers: {}, ask });
 
     await expect(bound.execute({ text: 'hello' })).resolves.toEqual({ ok: true });
-    expect(emitAndAwait).toHaveBeenCalledWith(
+    expect(ask).toHaveBeenCalledWith(
       { name: 'tool-used', payload: { text: 'hello' } },
-      expect.any(Function),
+      ToolResult,
       { timeout: '10 millis' },
     );
   });
 
-  test('default tool emitAndAwait rejects when unbound', async () => {
+  test('ask rejects when the tool is unbound', async () => {
     const ToolUsed = AgentNetworkEvent.of('tool-used', S.Struct({ text: S.String }));
+    const Done = AgentNetworkEvent.of('done', S.Struct({}));
 
     const tool = Tool.of({ name: 'echo', description: 'Echo input' })
       .emits([ToolUsed])
       .input(S.Struct({ text: S.String }))
       .output(S.Struct({ ok: S.Boolean }))
-      .define(async ({ input, emitAndAwait }) => {
-        await emitAndAwait(ToolUsed.make({ text: input.text }), (event) => event.name === 'done');
+      .define(async ({ input, ask }) => {
+        await ask(ToolUsed.make({ text: input.text }), Done);
         return { ok: true };
       });
 
     await expect(tool.bind({ layers: {} }).execute({ text: 'hello' })).rejects.toThrow(
-      'emitAndAwait is only available when the tool is running in an event plane',
+      'ask is only available to a tool of an agent running in a network',
     );
   });
 
@@ -918,15 +910,12 @@ describe('Tool tracing', () => {
 
   test('tools called in agent logic are traced under the invocation scope', async () => {
     const { scope, spans } = fakeTraceScope();
-    const agent = new Agent<undefined, never, never, never, typeof divide>(
-      async ({ tools }) => {
+    const agent = Agent.of('agent')
+      .tools(divide)
+      .logic(async ({ tools }) => {
         await tools.toTools()[0]?.execute({ a: 8, b: 2 });
-      },
-      undefined,
-      [],
-      [],
-      [divide],
-    );
+      })
+      .produce();
 
     await agent.invoke({ tracing: scope });
 

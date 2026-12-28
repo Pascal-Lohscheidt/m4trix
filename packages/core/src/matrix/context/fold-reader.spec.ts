@@ -93,7 +93,11 @@ const event = (
   payload: object,
   runId = 'run-1',
   contextId = 'ctx-1',
-): StoredEvent => def.makeBound({ runId, contextId, eventId: `e${++ids}` }, payload);
+): StoredEvent => ({
+  name: def.name,
+  meta: { runId, contextId, eventId: `e${++ids}` },
+  payload,
+});
 
 const prompt = (text: string, runId?: string) => event(UserPrompt, { text }, runId);
 const reply = (text: string, runId?: string) => event(Reply, { text }, runId);
@@ -1123,7 +1127,7 @@ describe('addFolds', () => {
     const Conversation = makeConversation();
     const Replies = makeReplies();
 
-    expect(addFolds([Conversation], [Replies], 'AgentFactory.folds')).toEqual([
+    expect(addFolds([Conversation], [Replies], 'AgentBuilder.folds')).toEqual([
       Conversation,
       Replies,
     ]);
@@ -1131,8 +1135,8 @@ describe('addFolds', () => {
 
   test('rejects two folds with one name, within a call or across calls', () => {
     const Conversation = makeConversation();
-    expect(() => addFolds([], [Conversation, Conversation], 'AgentFactory.folds')).toThrow(
-      'AgentFactory.folds: two folds are named "conversation"; each needs its own name, its ' +
+    expect(() => addFolds([], [Conversation, Conversation], 'AgentBuilder.folds')).toThrow(
+      'AgentBuilder.folds: two folds are named "conversation"; each needs its own name, its ' +
         'accessor in ctx.folds',
     );
     expect(() => addFolds([Conversation], [makeConversation()], 'X.folds')).toThrow(
@@ -1145,7 +1149,7 @@ describe('addFolds', () => {
       .initial(() => 0)
       .on(Reply, (n) => n + 1);
 
-    expect(addFolds([makeReplies()], [Lookalike], 'AgentFactory.folds')).toHaveLength(2);
+    expect(addFolds([makeReplies()], [Lookalike], 'AgentBuilder.folds')).toHaveLength(2);
   });
 
   test('validates every fold: folds without events, non-folds and views are rejected', () => {
@@ -1154,15 +1158,15 @@ describe('addFolds', () => {
     const view = ContextView.of(Conversation, { measure: (lines) => lines.length });
 
     for (const notAFold of [empty, { name: 'x' }, view]) {
-      expect(() => addFolds([], [notAFold], 'AgentFactory.folds')).toThrow(
+      expect(() => addFolds([], [notAFold], 'AgentBuilder.folds')).toThrow(
         ContextFoldDefinitionError,
       );
     }
   });
 
   test('rejects a non-array', () => {
-    expect(() => addFolds([], makeConversation() as never, 'AgentFactory.folds')).toThrow(
-      'AgentFactory.folds: pass an array of folds, e.g. .folds([Conversation])',
+    expect(() => addFolds([], makeConversation() as never, 'AgentBuilder.folds')).toThrow(
+      'AgentBuilder.folds: pass an array of folds, e.g. .folds([Conversation])',
     );
   });
 });
@@ -1225,8 +1229,6 @@ describe('types', () => {
     expectTypeOf<FoldReader>().toExtend<CompactingFoldReader>();
     const folds = foldAccessors([makeReplies()], createFoldReader({ history: setup().history() }));
     expectTypeOf(folds.replies).toEqualTypeOf<FoldAccessor<ReturnType<typeof makeReplies>>>();
-    const read = foldAccessors([makeReplies()], vi.fn<FoldReader>(), { compact: false });
-    expectTypeOf(read.replies).toEqualTypeOf<() => Promise<number>>();
   });
 });
 

@@ -1,6 +1,6 @@
 import { Schema as S } from 'effect';
 import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
-import { AgentFactory } from '../../agent-factory.js';
+import { Agent } from '../../agent.js';
 import { AgentNetwork } from '../../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../../agent-network/agent-network-event.js';
 import type { Envelope } from '../../agent-network/event-plane.js';
@@ -14,7 +14,7 @@ import {
   type ExpressRequest,
   type ExpressResponse,
 } from './express-endpoint.js';
-import { NextEndpoint, type NextEndpointOptions } from './next-endpoint.js';
+import { FetchEndpoint, type FetchEndpointOptions } from './fetch-endpoint.js';
 
 const start = AgentNetworkEvent.of('start', S.Struct({}));
 const answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String }));
@@ -31,14 +31,13 @@ function slowNetwork() {
     ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
       const client = createChannel('client').proxy(proxy.sse());
       registerAgent(
-        AgentFactory.run()
+        Agent.of('start-listener')
           .listensTo([start])
           .emits([answer])
           .logic(async ({ emit }) => {
             await released;
             emit(answer.make({ text: 'done' }));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(client);
@@ -177,12 +176,12 @@ describe('SSE adapters hardening', () => {
     vi.useRealTimers();
   });
 
-  describe('NextEndpoint', () => {
+  describe('FetchEndpoint', () => {
     test('sends X-Accel-Buffering: no', async () => {
       const { api, release } = slowNetwork();
       release();
 
-      const response = await NextEndpoint.from(api, ids).handler()(post());
+      const response = await FetchEndpoint.from(api, ids).handler()(post());
       await response.text();
 
       expect(response.headers.get('X-Accel-Buffering')).toBe('no');
@@ -192,7 +191,7 @@ describe('SSE adapters hardening', () => {
     test('writes a heartbeat comment every 15 seconds by default', async () => {
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
       const { api, release } = slowNetwork();
-      const body = bodyReader(await NextEndpoint.from(api, ids).handler()(post()));
+      const body = bodyReader(await FetchEndpoint.from(api, ids).handler()(post()));
       await flush();
 
       vi.advanceTimersByTime(14_999);
@@ -212,10 +211,10 @@ describe('SSE adapters hardening', () => {
       const fast = slowNetwork();
       const off = slowNetwork();
       const fastBody = bodyReader(
-        await NextEndpoint.from(fast.api, { ...ids, heartbeat: '1 second' }).handler()(post()),
+        await FetchEndpoint.from(fast.api, { ...ids, heartbeat: '1 second' }).handler()(post()),
       );
       const offBody = bodyReader(
-        await NextEndpoint.from(off.api, { ...ids, heartbeat: Infinity }).handler()(post()),
+        await FetchEndpoint.from(off.api, { ...ids, heartbeat: Infinity }).handler()(post()),
       );
       await flush();
 
@@ -232,7 +231,7 @@ describe('SSE adapters hardening', () => {
     test('a failure after the response started ends the stream cleanly with run.failed, logged', async () => {
       const logger = recordingLogger();
 
-      const response = await NextEndpoint.from(failingApi([answerEnvelope]), {
+      const response = await FetchEndpoint.from(failingApi([answerEnvelope]), {
         ...ids,
         logger,
       }).handler()(post());
@@ -372,13 +371,13 @@ describe('SSE adapters hardening', () => {
   });
 
   test('types', () => {
-    expectTypeOf<NextEndpointOptions['heartbeat']>().toEqualTypeOf<
+    expectTypeOf<FetchEndpointOptions['heartbeat']>().toEqualTypeOf<
       import('effect/Duration').Input | undefined
     >();
     expectTypeOf<ExpressEndpointOptions['heartbeat']>().toEqualTypeOf<
       import('effect/Duration').Input | undefined
     >();
-    expectTypeOf<NextEndpointOptions['logger']>().toEqualTypeOf<NetworkLogger | undefined>();
+    expectTypeOf<FetchEndpointOptions['logger']>().toEqualTypeOf<NetworkLogger | undefined>();
     expectTypeOf<ExpressEndpointOptions['logger']>().toEqualTypeOf<NetworkLogger | undefined>();
   });
 });

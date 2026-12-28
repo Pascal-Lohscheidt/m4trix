@@ -1,6 +1,6 @@
 import { Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
-import { AgentFactory } from './agent-factory.js';
+import { Agent } from './agent.js';
 import { AgentNetworkEvent } from './agent-network/agent-network-event.js';
 import { createEventHistory, type EventHistory } from './agent-network/history.js';
 import { createInMemoryNetworkStore } from './agent-network/stores/inmemory-network-store.js';
@@ -48,17 +48,17 @@ const historyOf = async (
   return createEventHistory(store, meta);
 };
 
-describe('AgentFactory.folds', () => {
+describe('AgentBuilder.folds', () => {
   test('ctx.folds reads each fold over the invocation history', async () => {
     let seen: unknown[] = [];
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .listensTo([UserPrompt])
       .folds([Conversation, LastLine])
       .folds([Replies])
       .logic(async ({ folds }) => {
         seen = [await folds.conversation(), await folds.lastLine(), await folds.replies()];
       })
-      .produce({});
+      .produce();
     const trigger = UserPrompt.makeBound(meta, { text: 'and now?' });
     const history = await historyOf(
       UserPrompt.makeBound(meta, { text: 'hi' }),
@@ -74,12 +74,12 @@ describe('AgentFactory.folds', () => {
 
   test('without a history, every fold reads its initial state', async () => {
     let seen: unknown[] = [];
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .folds([Conversation, LastLine, Replies])
       .logic(async ({ folds }) => {
         seen = [await folds.conversation(), await folds.lastLine(), await folds.replies()];
       })
-      .produce({});
+      .produce();
 
     await agent.invoke();
 
@@ -91,14 +91,14 @@ describe('AgentFactory.folds', () => {
     const key = { namespace: 'anonymous', contextId: 'ctx-1' };
     await store.append(key, UserPrompt.makeBound(meta, { text: 'one' }));
     const reads: unknown[] = [];
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .folds([Conversation])
       .logic(async ({ folds }) => {
         reads.push(await folds.conversation());
         await store.append(key, Reply.makeBound(meta, { text: 'two' }));
         reads.push(await folds.conversation());
       })
-      .produce({});
+      .produce();
 
     await agent.invoke({ history: createEventHistory(store, meta) });
 
@@ -106,24 +106,24 @@ describe('AgentFactory.folds', () => {
   });
 
   test('the factory lists its folds', () => {
-    const factory = AgentFactory.run().folds([Conversation, LastLine]);
+    const factory = Agent.of('agent').folds([Conversation, LastLine]);
 
     expect(factory.getFolds()).toEqual([Conversation, LastLine]);
     expectTypeOf(factory.getFolds()).toEqualTypeOf<
       ReadonlyArray<typeof Conversation | typeof LastLine>
     >();
-    expect(AgentFactory.run().getFolds()).toEqual([]);
+    expect(Agent.of('listener').getFolds()).toEqual([]);
   });
 
   test('a network passes its own reader; it takes precedence over the history', async () => {
     const foldReader = vi.fn<FoldReader>(async (source) => `cached ${source.name}`);
     let seen: unknown;
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .folds([Conversation])
       .logic(async ({ folds }) => {
         seen = await folds.conversation();
       })
-      .produce({});
+      .produce();
 
     await agent.invoke({ history: await historyOf(), foldReader });
 
@@ -135,11 +135,11 @@ describe('AgentFactory.folds', () => {
 
   test('agents without folds get an empty ctx.folds', async () => {
     let seen: unknown;
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .logic(async ({ folds }) => {
         seen = folds;
       })
-      .produce({});
+      .produce();
 
     await agent.invoke();
 
@@ -154,7 +154,7 @@ describe('AgentFactory.folds', () => {
       .output(S.Struct({}))
       .define(() => ({}));
 
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .folds([Conversation])
       .params(S.Struct({}))
       .listensTo([UserPrompt])
@@ -171,17 +171,17 @@ describe('AgentFactory.folds', () => {
 
   test('a name used twice throws, within one call or across calls', () => {
     expect(() =>
-      AgentFactory.run()
+      Agent.of('listener')
         // @ts-expect-error - two sources named "conversation"
         .folds([Conversation, Conversation]),
-    ).toThrow('AgentFactory.folds: two folds are named "conversation"');
+    ).toThrow('AgentBuilder.folds: two folds are named "conversation"');
 
     expect(() =>
-      AgentFactory.run()
+      Agent.of('listener-2')
         .folds([Conversation])
         // @ts-expect-error - "conversation" was added by the previous call
         .folds([Conversation]),
-    ).toThrow('AgentFactory.folds: two folds are named "conversation"');
+    ).toThrow('AgentBuilder.folds: two folds are named "conversation"');
   });
 
   test('folds only: a view is a type error and throws, with a hint naming its fold', () => {
@@ -189,7 +189,7 @@ describe('AgentFactory.folds', () => {
     let error: unknown;
 
     try {
-      AgentFactory.run()
+      Agent.of('listener')
         // @ts-expect-error - a view is not a fold: read the fold and call the view
         .folds([Chat]);
     } catch (thrown) {
@@ -212,7 +212,7 @@ describe('AgentFactory.folds', () => {
       strategies: [(lines, { budget }) => lines.slice(-budget)],
     });
     let seen: unknown;
-    const agent = AgentFactory.run()
+    const agent = Agent.of('agent')
       .params(S.Struct({ budget: S.Number }))
       .folds([Conversation])
       .logic(async ({ folds, params }) => {
@@ -234,7 +234,7 @@ describe('AgentFactory.folds', () => {
   test('a fold without events is rejected when the agent is built', () => {
     const Empty = ContextFold.of('empty').initial(() => 0);
 
-    expect(() => AgentFactory.run().folds([Empty])).toThrow(
+    expect(() => Agent.of('listener').folds([Empty])).toThrow(
       new ContextFoldDefinitionError(
         'empty',
         'ContextFold "empty": it folds no events; add a handler (.on()).',
@@ -244,7 +244,7 @@ describe('AgentFactory.folds', () => {
 
   describe('types', () => {
     test('ctx.folds in logic: an accessor per fold name, resolving to its read-only state', () => {
-      AgentFactory.run()
+      Agent.of('user-prompt-listener')
         .listensTo([UserPrompt])
         .folds([Conversation, LastLine])
         .folds([Replies])
@@ -263,7 +263,7 @@ describe('AgentFactory.folds', () => {
     });
 
     test('ctx.folds without .folds() has no accessors', () => {
-      AgentFactory.run().logic(async ({ folds }) => {
+      Agent.of('listener').logic(async ({ folds }) => {
         expectTypeOf(folds).toEqualTypeOf<Record<never, never>>();
         // @ts-expect-error - no folds were declared
         folds.conversation;
@@ -271,10 +271,10 @@ describe('AgentFactory.folds', () => {
     });
 
     test('logic declared before .folds() still type-checks', () => {
-      const factory = AgentFactory.run()
+      const factory = Agent.of('agent')
         .logic(async () => {})
         .folds([Conversation]);
-      expectTypeOf(factory.produce({}).getFolds()).toEqualTypeOf<ReadonlyArray<AnyContextFold>>();
+      expectTypeOf(factory.produce().getFolds()).toEqualTypeOf<ReadonlyArray<AnyContextFold>>();
     });
 
     test('a fold with a mutable state type reads as DeepReadonly', () => {
@@ -283,7 +283,7 @@ describe('AgentFactory.folds', () => {
         .initial((): Log => ({ entries: [] }))
         .on(UserPrompt, (log, { payload }) => ({ entries: [...log.entries, payload.text] }));
 
-      AgentFactory.run()
+      Agent.of('listener')
         .folds([Mutable])
         .logic(async ({ folds }) => {
           const log = await folds.log();

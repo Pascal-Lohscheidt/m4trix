@@ -14,9 +14,15 @@ import { Schema as S } from 'effect';
 import { Scope } from 'effect';
 import { Tracer } from 'effect';
 
-// @public (undocumented)
-export class Agent<TParams, TTriggerEvent = never, TEmitEvent = never, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
-    constructor(logic: LogicFn<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>, params: TParams, listensTo?: readonly string[], dependencyLayers?: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>, tools?: ReadonlyArray<TTools>, runtimeOptions?: AgentRuntimeOptions);
+// @public
+export type ActingPrincipal = {
+    principal?: Principal;
+};
+
+// @public
+export class Agent<TParams = unknown, TTriggerEvent = never, TEmitEvent = never, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
+    // @internal
+    static create<TParams, TTriggerEvent, TEmitEvent, TDeps extends DependencyLayerDef<string, unknown, S.Constraint>, TTools extends AnyToolDefinition, TFolds extends AnyContextFold>(definition: AgentDefinition<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>): Agent<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>;
     getConcurrency(): number;
     // (undocumented)
     getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
@@ -26,7 +32,7 @@ export class Agent<TParams, TTriggerEvent = never, TEmitEvent = never, TDeps ext
     // (undocumented)
     getListensTo(): readonly string[];
     getListensToEvents(): ReadonlyArray<EventDef$1>;
-    getName(): string | undefined;
+    getName(): string;
     getReplyEvents(): readonly string[];
     // (undocumented)
     getTools(): ReadonlyArray<TTools>;
@@ -35,7 +41,7 @@ export class Agent<TParams, TTriggerEvent = never, TEmitEvent = never, TDeps ext
     invoke(options?: {
         triggerEvent?: TTriggerEvent;
         emit?: (event: TEmitEvent) => void;
-        emitAndAwait?: EmitAndAwaitFn<TEmitEvent>;
+        ask?: AskHandler<TEmitEvent>;
         layers?: LayersFromDeps<TDeps>;
         history?: EventHistory;
         foldReader?: FoldReader;
@@ -46,7 +52,7 @@ export class Agent<TParams, TTriggerEvent = never, TEmitEvent = never, TDeps ext
         fail?: (error: unknown) => void;
         reportUsage?: UsageReporter;
     }): Promise<void>;
-    static of(name: string): AgentFactory<unknown, never, never, never, never, never>;
+    static of(name: string): AgentBuilder;
 }
 
 // @public
@@ -63,6 +69,44 @@ export type AgentBinding = {
     subscribe(channel: ConfiguredChannel): AgentBinding;
     publishTo(channel: ConfiguredChannel): AgentBinding;
 };
+
+// @public
+export class AgentBuilder<TParams = unknown, TListensTo extends EventDef$2 = never, TEmits extends EventDef$2 = never, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
+    concurrency(limit: number): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
+    dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): AgentBuilder<TParams, TListensTo, TEmits, TDeps | D, TTools, TFolds>;
+    emits<E extends EventDef$2>(events: Array<E>, options?: EmitsOptions): AgentBuilder<TParams, TListensTo, TEmits | E, TDeps, TTools, TFolds>;
+    folds<const Folds extends ReadonlyArray<AnyContextFold>>(folds: Folds & UniqueFolds<Folds, TFolds['name']>): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds | Folds[number]>;
+    // (undocumented)
+    getDependencyLayers(): ReadonlyArray<TDeps>;
+    getEmits(): ReadonlyArray<TEmits>;
+    getFolds(): ReadonlyArray<TFolds>;
+    getListensTo(): ReadonlyArray<TListensTo>;
+    // (undocumented)
+    getLogic(): AgentLogic<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds> | undefined;
+    // (undocumented)
+    getTools(): ReadonlyArray<TTools>;
+    listensTo<E extends EventDef$2>(events: Array<E>): AgentBuilder<TParams, TListensTo | E, TEmits, TDeps, TTools, TFolds>;
+    logic(fn: AgentLogic<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
+    // @internal
+    static named(name: string, where?: string): AgentBuilder;
+    params<TSchema extends BaseSchemaDefinition>(params: TSchema): AgentBuilder<TSchema['Type'], TListensTo, TEmits, TDeps, TTools, TFolds>;
+    produce(...input: ProduceArgs<TParams>): Agent<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>;
+    tools<T extends AnyToolDefinition>(...tools: [T, ...T[]] | [ReadonlyArray<T>]): AgentBuilder<TParams, TListensTo, TEmits, TDeps | ToolDeps<T>, TTools | T, TFolds>;
+}
+
+// @public
+export type AgentContext<TParams = unknown, TTriggerEvent = never, TEmitEvent = never, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> = {
+    params: TParams;
+    triggerEvent: TTriggerEvent;
+    emit: (event: TEmitEvent) => void;
+    ask: AskFn<TEmitEvent>;
+    layers: LayersFromDeps<TDeps>;
+    tools: AgentToolCollection<TTools, TDeps, TEmitEvent>;
+    history: EventHistory;
+    folds: FoldAccessors<TFolds>;
+    principal: Principal | undefined;
+    tracing: RunTraceScope;
+} & AgentRunControls;
 
 // @public (undocumented)
 export type AgentErrorEnvelope = {
@@ -83,39 +127,6 @@ export type AgentErrorPayload = {
 
 // @public
 export type AgentErrorPolicy = 'fail' | 'continue';
-
-// @public (undocumented)
-export class AgentFactory<TParams = unknown, TListensTo extends EventDef$2 = never, TEmits extends EventDef$2 = never, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
-    concurrency(limit: number): AgentFactory<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
-    // (undocumented)
-    dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): AgentFactory<TParams, TListensTo, TEmits, TDeps | D, TTools, TFolds>;
-    emits<E extends EventDef$2>(events: Array<E>, options?: EmitsOptions): AgentFactory<TParams, TListensTo, TEmits | E, TDeps, TTools, TFolds>;
-    folds<const Folds extends ReadonlyArray<AnyContextFold>>(folds: Folds & UniqueFolds<Folds, TFolds['name']>): AgentFactory<TParams, TListensTo, TEmits, TDeps, TTools, TFolds | Folds[number]>;
-    // (undocumented)
-    getDependencyLayers(): ReadonlyArray<TDeps>;
-    getEmits(): ReadonlyArray<TEmits>;
-    getFolds(): ReadonlyArray<TFolds>;
-    getListensTo(): ReadonlyArray<TListensTo>;
-    // (undocumented)
-    getLogic(): LogicFn$1<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds> | undefined;
-    // (undocumented)
-    getTools(): ReadonlyArray<TTools>;
-    // (undocumented)
-    listensTo<E extends EventDef$2>(events: Array<E>): AgentFactory<TParams, TListensTo | E, TEmits, TDeps, TTools, TFolds>;
-    // (undocumented)
-    logic(fn: LogicFn$1<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>): AgentFactory<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
-    // @internal
-    static named(name: string): AgentFactory<unknown, never, never, never, never, never>;
-    // (undocumented)
-    params<TSchema extends BaseSchemaDefinition>(params: TSchema): AgentFactory<TSchema['Type'], TListensTo, TEmits, TDeps, TTools, TFolds>;
-    produce(params: TParams, options?: {
-        name?: string;
-    }): Agent<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>;
-    // @deprecated
-    static run(): AgentFactory<unknown, never, never, never, never, never>;
-    // (undocumented)
-    tools<T extends AnyToolDefinition>(...tools: [T, ...T[]] | [ReadonlyArray<T>]): AgentFactory<TParams, TListensTo, TEmits, TDeps | ToolDeps<T>, TTools | T, TFolds>;
-}
 
 // @public (undocumented)
 export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> {
@@ -141,14 +152,17 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     getMetricHandler(): NetworkMetricHandler | undefined;
     getNetworkTracer(): NetworkTracer;
     getRunLimits(): ResolvedRunLimits;
+    // @internal
+    getRunRegistry(): RunRegistry;
     getStore(): AgentNetworkStore;
     getTerminalEvents(): ReadonlyArray<RunTerminalEvent>;
     getTracingLayer(): Layer.Layer<never> | undefined;
     getTransport(): EventTransport | undefined;
     getWiringOptions(): NetworkWiringOptions;
-    run(options?: NetworkRunOptions<TDeps>): Effect.Effect<EventPlane, never, Scope.Scope>;
     // (undocumented)
     static setup(callback: (ctx: AgentNetworkSetupContext) => void, options?: AgentNetworkSetupOptions): AgentNetwork<never>;
+    start(...input: StartArgs<TDeps>): Promise<RunningNetwork<TDeps>>;
+    startScoped(...input: StartArgs<TDeps>): Effect.Effect<RunningNetwork<TDeps>, never, Scope.Scope>;
     validate(): NetworkValidationResult;
 }
 
@@ -168,37 +182,31 @@ export const AgentNetworkEvent: {
     of<const EventName extends string, PS extends S.Constraint>(name: EventName, payload: PS, options?: AgentNetworkEventOptions): AgentNetworkEventDef<EventName, PS>;
 };
 
-// @public (undocumented)
+// @public
 export type AgentNetworkEventDef<EventName extends string, PayloadSchema extends S.Constraint> = {
     readonly _tag: 'AgentNetworkEventDef';
     readonly name: EventName;
     readonly payload: PayloadSchema;
     readonly transient: boolean;
-    readonly decodePayload: (u: unknown) => Effect.Effect<S.Schema.Type<PayloadSchema>, S.SchemaError>;
-    readonly decode: (u: unknown) => Effect.Effect<{
-        name: EventName;
-        meta: EventMeta;
-        payload: S.Schema.Type<PayloadSchema>;
-    }, S.SchemaError>;
-    readonly make: (payload: unknown) => {
+    make(value: PayloadSchema['~type.make.in']): {
         name: EventName;
         payload: S.Schema.Type<PayloadSchema>;
     };
-    readonly makeBound: (meta: unknown, payload: unknown) => {
+    fromJson(json: unknown): {
+        name: EventName;
+        payload: S.Schema.Type<PayloadSchema>;
+    };
+    makeBound(meta: Partial<EventMeta>, value: PayloadSchema['~type.make.in']): {
         name: EventName;
         meta: EventMeta;
         payload: S.Schema.Type<PayloadSchema>;
     };
-    readonly makeEffect: (payload: unknown) => Effect.Effect<{
-        name: EventName;
-        payload: S.Schema.Type<PayloadSchema>;
-    }, S.SchemaError>;
-    readonly makeBoundEffect: (meta: unknown, payload: unknown) => Effect.Effect<{
+    decode(envelope: unknown): {
         name: EventName;
         meta: EventMeta;
         payload: S.Schema.Type<PayloadSchema>;
-    }, S.SchemaError>;
-    readonly is: (u: unknown) => u is {
+    };
+    is(u: unknown): u is {
         name: EventName;
         meta: EventMeta;
         payload: S.Schema.Type<PayloadSchema>;
@@ -215,8 +223,7 @@ export type AgentNetworkSetupContext = {
     mainChannel: ConfiguredChannel;
     createChannel: (name: string) => ConfiguredChannel;
     proxy: typeof Proxy_2;
-    registerAgent: (agent: AnyAgent) => AgentBinding;
-    registerAggregator: (aggregator: AnyAgent) => AgentBinding;
+    registerAgent: <TAgent extends RegistrableAgent>(agent: TAgent & ParamsProvided<TAgent>) => AgentBinding;
     endsOn: <E extends EventDef$4>(event: E, when?: (envelope: EventEnvelope<E>) => boolean) => void;
 };
 
@@ -270,20 +277,10 @@ export type AgentRunControls = {
     reportUsage: (usage: UsageReport) => void;
 };
 
-// @public
-export type AgentRuntimeOptions = {
-    name?: string;
-    concurrency?: number;
-    transientEvents?: readonly string[];
-    emits?: ReadonlyArray<EventDef$1>;
-    listensToEvents?: ReadonlyArray<EventDef$1>;
-    replyEvents?: readonly string[];
-    folds?: ReadonlyArray<AnyContextFold>;
-};
-
 // @public (undocumented)
 export class AgentToolCollection<TTools extends AnyToolDefinition = never, TAgentDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TAgentEmit = never> {
-    constructor(definitions: ReadonlyArray<TTools>, layers: LayersFromDeps<TAgentDeps>, emit: ToolEmitFn<TAgentEmit>, emitAndAwait?: ToolEmitAndAwaitFn<TAgentEmit>, runControls?: ToolRunControls);
+    // @internal
+    constructor(definitions: ReadonlyArray<TTools>, layers: LayersFromDeps<TAgentDeps>, emit: ToolEmitFn<TAgentEmit>, ask?: RawAsk, runControls?: ToolRunControls);
     toAiSdk<TSchema>(helpers: AiSdkHelpers<TSchema>): Record<string, AiSdkTool<TSchema>>;
     toAnthropic(): Array<AnthropicTool>;
     toJsonSchemas(): ReadonlyArray<ToolJsonSchema>;
@@ -413,6 +410,29 @@ export const ApprovalRequested: AgentNetworkEventDef<"chat.approval-requested", 
 export function approxTokenCount(value: unknown): number;
 
 // @public
+export type AskFn<TRequest = never> = <const TAwaited extends AwaitedEvents>(request: TRequest, reply: TAwaited, options?: AskOptions<TAwaited>) => Promise<AwaitedResult<TAwaited>>;
+
+// @public
+export type AskHandler<TRequest> = (request: TRequest, reply: AwaitedEvents, options?: AskOptions) => Promise<unknown>;
+
+// @public
+export type AskOptions<TAwaited extends AwaitedEvents = AwaitedEvents> = {
+    readonly where?: (event: EventEnvelope<AwaitedDef<TAwaited>>) => boolean;
+    readonly timeout?: Duration.Input;
+};
+
+// @public
+export class AskTimeoutError extends Error {
+    constructor(
+    eventName: string, timeout: Duration.Input);
+    readonly eventName: string;
+    // (undocumented)
+    readonly _tag: "AskTimeoutError";
+    // (undocumented)
+    readonly timeout: Duration.Input;
+}
+
+// @public
 export const AssistantMessage: AgentNetworkEventDef<"chat.assistant-message", S.Struct<{
     readonly messageId: S.String;
     readonly text: S.String;
@@ -477,6 +497,12 @@ export type AuthResult = {
     status?: number;
     message?: string;
 };
+
+// @public
+export type AwaitedEvents = EventDef$7 | ReadonlyArray<EventDef$7>;
+
+// @public
+export type AwaitedResult<TAwaited extends AwaitedEvents> = TAwaited extends ReadonlyArray<infer E extends EventDef$7> ? EventEnvelope<E> : TAwaited extends AgentNetworkEventDef<string, infer PS> ? S.Schema.Type<PS> : never;
 
 // @public (undocumented)
 export type BoundProxyPublisher = {
@@ -613,9 +639,9 @@ export type CompleteOptions = {
 // @public
 export class ConfiguredChannel {
     constructor(name: ChannelName);
-    events(events: ReadonlyArray<EventDef>): this;
+    events(events: ReadonlyArray<EventDef$6>): this;
     // (undocumented)
-    getEvents(): ReadonlyArray<EventDef>;
+    getEvents(): ReadonlyArray<EventDef$6>;
     // (undocumented)
     getProxies(): ReadonlyArray<ProxyDef>;
     // (undocumented)
@@ -730,6 +756,14 @@ export const Conversation: ConversationFold<'conversation'>;
 export type ConversationEntry = typeof Entry.Type;
 
 // @public
+export type ConversationHistory = Pick<EventHistory, 'context' | 'latest'>;
+
+// @public
+export type ConversationScope = ActingPrincipal & {
+    readonly contextId: string;
+};
+
+// @public
 export type ConversationState = SegmentedState<ConversationEntry, string>;
 
 // @public
@@ -808,9 +842,9 @@ export function defineProxyKind<const K extends string>(kind: K, defaults?: {
 
 // @public (undocumented)
 export const DependencyLayer: {
-    of<const N extends string, ConfigSchema extends S.Constraint>(def: {
+    of<const N extends string, ConfigSchema extends S.Constraint = S.Never>(def: {
         name: N;
-        config: ConfigSchema;
+        config?: ConfigSchema;
     }): DependencyLayerBuilder<N, ConfigSchema>;
 };
 
@@ -821,7 +855,7 @@ export type DependencyLayerDef<N extends string, DepType, ConfigSchema extends S
     readonly _name: N;
     readonly config: ConfigSchema;
     readonly decodeConfig: (u: unknown) => Effect.Effect<S.Schema.Type<ConfigSchema>, S.SchemaError>;
-    make(value: DependencyLayerMakeInput<DepType>): DependencyLayerInstance<N, DepType, ConfigSchema>;
+    make(value: DependencyLayerMakeInput<DepType, ConfigSchema>): DependencyLayerInstance<N, DepType, ConfigSchema>;
 };
 
 // @public (undocumented)
@@ -834,26 +868,10 @@ export type DependencyLayerInstance<N extends string, DepType, ConfigSchema exte
 // @public (undocumented)
 export const DependencyLayerInstanceTypeId: unique symbol;
 
-// @public (undocumented)
-export type DependencyLayerValue<DepType, ConfigSchema extends S.Constraint> = Omit<DepType, 'config'> & {
-    config: S.Schema.Type<ConfigSchema>;
-};
-
-// @public (undocumented)
-export interface Done<A> {
-    // (undocumented)
-    readonly [DoneTypeId]: DoneTypeId;
-    // (undocumented)
-    readonly done: A;
-    // (undocumented)
-    readonly _tag: 'Done';
-}
-
-// @public (undocumented)
-export const Done: {
-    of<A>(value: A): Done<A>;
-    is(u: unknown): u is Done<unknown>;
-};
+// @public
+export type DependencyLayerValue<DepType, ConfigSchema extends S.Constraint> = [
+S.Schema.Type<ConfigSchema>
+] extends [never] ? DepType : Omit<DepType, 'config'> & ConfigField<ConfigSchema, S.Schema.Type<ConfigSchema>>;
 
 // @public
 export type DropOldestOptions<T> = {
@@ -876,11 +894,6 @@ export type ElideOptions<T> = {
     readonly where?: (segment: Segment<T>, index: number) => boolean;
     readonly map: (data: T, segment: Segment<T>) => T;
 };
-
-// @public (undocumented)
-export type EmitAndAwaitFn<TEvent = never> = (event: TEvent, match: (reply: Envelope) => boolean, options?: {
-    timeout?: Duration.Input;
-}) => Promise<Envelope>;
 
 // @public
 export type EmitPayload<E extends EventDef$2> = E extends AgentNetworkEventDef<infer N, infer PS> ? {
@@ -912,7 +925,7 @@ export class EmitValidationError extends Error {
 // @public
 export type EmitViolation = 'undeclared' | 'invalid-payload' | 'channel';
 
-// @public (undocumented)
+// @public
 export type Envelope = {
     name: string;
     meta: EventMeta;
@@ -926,38 +939,16 @@ export type EnvelopeLike = {
     payload: unknown;
 };
 
-// @public (undocumented)
-export class EventAggregator<TListensTo extends EventDef_2 = never, TEmits extends EventDef_2 = never, TFolds extends AnyContextFold = never> {
-    // (undocumented)
-    emits<E extends EventDef_2>(events: Array<E>): EventAggregator<TListensTo, TEmits | E, TFolds>;
-    // (undocumented)
-    emitWhen(fn: EmitWhenFn<EventEnvelope_2<TListensTo>, TFolds>): EventAggregator<TListensTo, TEmits, TFolds>;
-    folds<const Folds extends ReadonlyArray<AnyContextFold>>(folds: Folds & UniqueFolds<Folds, TFolds['name']>): EventAggregator<TListensTo, TEmits, TFolds | Folds[number]>;
-    static listensTo<E extends EventDef_2>(events: Array<E>): EventAggregator<E, never, never>;
-    listensTo<E extends EventDef_2>(events: Array<E>): EventAggregator<TListensTo | E, TEmits, TFolds>;
-    // (undocumented)
-    mapToEmit(fn: MapToEmitFn<EventEnvelope_2<TListensTo>, EmitPayload_2<TEmits>, TFolds>): EventAggregatorInstance<EventEnvelope_2<TListensTo>, EmitPayload_2<TEmits>, TFolds>;
-    static of(name: string): EventAggregator<never, never, never>;
-}
-
-// @public (undocumented)
-export class EventAggregatorInstance<TTriggerEvent, TEmitEvent, TFolds extends AnyContextFold = never> {
-    constructor(input: EventAggregatorInstanceCtor<TTriggerEvent, TEmitEvent, TFolds>);
-    getEmits(): ReadonlyArray<EventDef_2>;
-    getFolds(): ReadonlyArray<AnyContextFold>;
-    getId(): string;
-    // (undocumented)
-    getListensTo(): readonly string[];
-    getListensToEvents(): ReadonlyArray<EventDef_2>;
-    getName(): string | undefined;
-    getTransientEvents(): readonly string[];
-    // (undocumented)
-    invoke(options?: {
-        triggerEvent?: TTriggerEvent;
-        emit?: (event: TEmitEvent) => void;
-        history?: EventHistory;
-        foldReader?: FoldReader;
-    }): Promise<void>;
+// @public
+export class EventAggregator<TListensTo extends EventDef = never, TEmits extends EventDef = never, TFolds extends AnyContextFold = never, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TTools extends AnyToolDefinition = never> {
+    dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): EventAggregator<TListensTo, TEmits, TFolds, TDeps | D, TTools>;
+    emits<E extends EventDef>(events: Array<E>, options?: EmitsOptions): EventAggregator<TListensTo, TEmits | E, TFolds, TDeps, TTools>;
+    emitWhen(fn: (ctx: AggregatorContext<TListensTo, TEmits, TDeps, TTools, TFolds>) => boolean | Promise<boolean>): EventAggregator<TListensTo, TEmits, TFolds, TDeps, TTools>;
+    folds<const Folds extends ReadonlyArray<AnyContextFold>>(folds: Folds & UniqueFolds<Folds, TFolds['name']>): EventAggregator<TListensTo, TEmits, TFolds | Folds[number], TDeps, TTools>;
+    listensTo<E extends EventDef>(events: Array<E>): EventAggregator<TListensTo | E, TEmits, TFolds, TDeps, TTools>;
+    mapToEmit(fn: (ctx: AggregatorContext<TListensTo, TEmits, TDeps, TTools, TFolds>) => void | Promise<void>): Agent<unknown, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>;
+    static of(name: string): EventAggregator;
+    tools<T extends AnyToolDefinition>(...tools: [T, ...T[]] | [ReadonlyArray<T>]): EventAggregator<TListensTo, TEmits, TFolds, TDeps | ToolDeps<T>, TTools | T>;
 }
 
 // @public
@@ -990,6 +981,7 @@ export const EventMetaSchema: S.Struct<{
     readonly ts: S.optional<S.Number>;
     readonly depth: S.optional<S.Number>;
     readonly principalId: S.optional<S.String>;
+    readonly agent: S.optional<S.String>;
 }>;
 
 // @public
@@ -1000,13 +992,13 @@ export type EventPage = {
     readonly reset?: true;
 };
 
-// @public (undocumented)
+// @public
 export type EventPlane = {
-    readonly publish: (channel: ChannelName, envelope: Envelope) => Effect.Effect<boolean, ReservedEventNameError | NonJsonPayloadError>;
-    readonly publishToChannels: (channels: readonly ConfiguredChannel[], envelope: Envelope) => Effect.Effect<boolean, ReservedEventNameError | NonJsonPayloadError>;
+    readonly publish: (channel: ChannelName, envelope: Envelope) => Effect.Effect<boolean, PublishError>;
+    readonly publishToChannels: (channels: readonly ConfiguredChannel[], envelope: Envelope) => Effect.Effect<boolean, PublishError>;
     readonly publishAndAwait: (channels: readonly ConfiguredChannel[], envelope: Envelope, match: (reply: Envelope) => boolean, options?: {
         timeout?: Duration.Input;
-    }) => Effect.Effect<Envelope, PublishAndAwaitTimeoutError | ReservedEventNameError | NonJsonPayloadError>;
+    }) => Effect.Effect<Envelope, AskTimeoutError | PublishError>;
     readonly subscribe: (channel: ChannelName, filter?: (envelope: Envelope) => boolean) => Effect.Effect<Queue.Dequeue<Envelope>, never, Scope.Scope>;
     readonly history: (scope: HistoryScope) => EventHistory;
     readonly shutdown: Effect.Effect<void>;
@@ -1137,6 +1129,27 @@ export type ExpressResponse = {
 };
 
 // @public
+export const FetchEndpoint: {
+    from(api: ExposedAPI, options?: FetchEndpointOptions): {
+        handler(): FetchHandler;
+        cancelHandler(options?: {
+            requestToRunId?: (request: Request) => string | undefined;
+        }): FetchHandler;
+    };
+};
+
+// @public
+export type FetchEndpointOptions = {
+    requestToContextId?: (request: Request) => string;
+    requestToRunId?: (request: Request) => string;
+    heartbeat?: Duration.Input;
+    logger?: NetworkLogger;
+};
+
+// @public
+export type FetchHandler = (request: Request) => Promise<Response>;
+
+// @public
 export interface FoldAccessor<F extends AnyContextFold> {
     (): Promise<FoldReadStateOf<F>>;
     readonly compact: FoldCompact<F>;
@@ -1204,11 +1217,6 @@ export class FoldCompactionError extends Error {
 export type FoldCompactionErrorReason = 'invalid-state' | 'unsupported';
 
 // @public
-export type FoldReadAccessors<TFolds extends AnyContextFold> = {
-    readonly [F in TFolds as F['name']]: () => Promise<FoldReadStateOf<F>>;
-};
-
-// @public
 export type FoldReader = (fold: AnyContextFold) => Promise<unknown>;
 
 // @public
@@ -1253,7 +1261,19 @@ export type InteractiveProxyHandle = ExposedAPI & {
     readonly plane?: EventPlane;
     publish(event: UnboundEvent | Envelope, opts?: PublishInboundOptions): Promise<boolean>;
     withMeta(meta: ProxyEventMeta, options?: ProxyPrincipalOptions): BoundProxyPublisher;
+    reply?(to: ReplyTarget, event: UnboundEvent, options?: ActingPrincipal): Promise<boolean>;
 };
+
+// @public
+export class InvalidEventError extends Error {
+    constructor(eventName: string, issues: ReadonlyArray<ValidationIssue>);
+    // (undocumented)
+    readonly eventName: string;
+    // (undocumented)
+    readonly issues: ReadonlyArray<ValidationIssue>;
+    // (undocumented)
+    readonly _tag: "InvalidEventError";
+}
 
 // @public
 export interface InvalidFoldName<Name extends string> {
@@ -1662,16 +1682,25 @@ export type NetworkMetricHandler = (metric: NetworkMetric) => void;
 // @public (undocumented)
 export type NetworkMetricName = NetworkMetric['name'];
 
-// @public (undocumented)
-export type NetworkRunOptions<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> = ([TDeps] extends [never] ? {
-    capacity?: number;
+// @public
+export type NetworkStartOptions<TDeps extends LayerDef = never> = ([TDeps] extends [never] ? {
     layers?: Record<string, never>;
 } : {
-    capacity?: number;
     layers: LayerInstancesFromDeps<TDeps>;
-}) &
-/** Limits for every run on the returned plane; they override the network's. */
-RunLimitOptions;
+}) & {
+    capacity?: number;
+} & RunTimeoutOptions & RunLimitOptions;
+
+// @public
+export class NetworkStoppedError extends Error {
+    constructor();
+    readonly status: 503;
+    // (undocumented)
+    readonly _tag: "NetworkStoppedError";
+    toJSON(): {
+        readonly error: 'network_stopped';
+    };
+}
 
 // @public
 export class NetworkStoreError extends Error {
@@ -1751,27 +1780,6 @@ export class NetworkWiringError extends Error {
 export type NetworkWiringOptions = {
     readonly ignore?: ReadonlyArray<WiringWarningCode>;
 };
-
-// @public
-export const NextEndpoint: {
-    from(api: ExposedAPI, options?: NextEndpointOptions): {
-        handler(): NextGetHandler;
-        cancelHandler(options?: {
-            requestToRunId?: (request: Request) => string | undefined;
-        }): NextGetHandler;
-    };
-};
-
-// @public
-export type NextEndpointOptions = {
-    requestToContextId?: (request: Request) => string;
-    requestToRunId?: (request: Request) => string;
-    heartbeat?: Duration.Input;
-    logger?: NetworkLogger;
-};
-
-// @public
-export type NextGetHandler = (request: Request) => Promise<Response>;
 
 // @public
 export class NonJsonPayloadError extends Error {
@@ -1917,7 +1925,7 @@ export type ProxyDef = {
 export type ProxyDirection = 'outbound' | 'inbound' | 'bidirectional';
 
 // @public
-export type ProxyEventMeta = Partial<Omit<EventMeta, 'principalId'>>;
+export type ProxyEventMeta = Partial<Omit<EventMeta, 'principalId' | 'agent'>>;
 
 // @public (undocumented)
 export type ProxyExposeContext<TDeps extends DependencyLayerDef<string, unknown, S.Constraint>, TOptions> = {
@@ -1937,14 +1945,8 @@ export type ProxyPrincipalOptions = {
     principal?: Principal;
 };
 
-// @public (undocumented)
-export class PublishAndAwaitTimeoutError extends Error {
-    constructor(timeout: Duration.Input);
-    // (undocumented)
-    readonly _tag = "PublishAndAwaitTimeoutError";
-    // (undocumented)
-    readonly timeout: Duration.Input;
-}
+// @public
+export type PublishError = InvalidEventError | NonJsonPayloadError | ReservedEventNameError;
 
 // @public (undocumented)
 export type PublishInboundOptions = {
@@ -1982,6 +1984,14 @@ export function registerCustomProxy<TDeps extends DependencyLayerDef<string, unk
 
 // @public (undocumented)
 export function registerSSEStream<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never>(options?: SseProxyConsumerOptions<TDeps>): SseProxyConsumer<TDeps>;
+
+// @public
+export type RegistrableAgent = AnyAgent | {
+    produce(...args: never): AnyAgent;
+};
+
+// @public
+export type ReplyTarget = Pick<EventMeta, 'runId'> & Partial<Pick<EventMeta, 'contextId' | 'correlationId' | 'eventId'>>;
 
 // @public
 export const RESERVED_EVENT_PREFIX = "m4trix:";
@@ -2024,7 +2034,7 @@ export class RunCancelledError extends Error {
 
 // @public (undocumented)
 export type RunCancelledPayload = {
-    reason: 'client-abort' | 'stream-closed' | 'requested';
+    reason: 'client-abort' | 'stream-closed' | 'requested' | 'shutdown';
 } & RunEndUsage;
 
 // @public (undocumented)
@@ -2042,6 +2052,18 @@ export type RunCompletedPayload = ({
     reason: 'agent';
     agentId: string;
 }) & RunEndUsage;
+
+// @public
+export class RunEndedError extends Error {
+    constructor(runId: string, outcome: RunOutcome, until: Iterable<string>);
+    readonly cause: unknown;
+    // (undocumented)
+    readonly outcome: RunOutcome;
+    // (undocumented)
+    readonly runId: string;
+    // (undocumented)
+    readonly _tag: "RunEndedError";
+}
 
 // @public
 export type RunEndEnvelope = RunCompletedEnvelope | RunFailedEnvelope | RunCancelledEnvelope;
@@ -2080,6 +2102,25 @@ export type RunGuard = {
     readonly runId: string;
     readonly epoch?: number;
 };
+
+// @public
+export type RunHandle = {
+    readonly runId: string;
+    readonly contextId: string;
+    outcome(): Promise<RunOutcome>;
+    cancel(): Promise<boolean>;
+    events(): AsyncIterable<Envelope>;
+    events<const E extends EventDef$5>(only: ReadonlyArray<E>): AsyncIterable<EventEnvelope<E>>;
+};
+
+// @public
+export class RunIdInUseError extends Error {
+    constructor(runId: string);
+    // (undocumented)
+    readonly runId: string;
+    // (undocumented)
+    readonly _tag: "RunIdInUseError";
+}
 
 // @public
 export interface RunLedger {
@@ -2176,6 +2217,25 @@ export type RunMeta = {
 export type RunMetricStatus = 'completed' | 'failed' | 'cancelled';
 
 // @public
+export type RunningNetwork<TDeps extends LayerDef = never> = {
+    start(event: UnboundEvent, options?: StartRunOptions): Promise<RunHandle>;
+    run<const TUntil extends AwaitedEvents>(event: UnboundEvent, options: RunUntilOptions<TUntil>): Promise<AwaitedResult<TUntil>>;
+    reply(to: ReplyTarget, event: UnboundEvent, options?: ActingPrincipal): Promise<boolean>;
+    cancel(runId: string, options?: ActingPrincipal): Promise<boolean>;
+    expose(consumer: SseProxyConsumer<TDeps>): SseProxyHandle;
+    expose(consumer: ProxyConsumer<TDeps>): InteractiveProxyHandle;
+    history(scope: ConversationScope & {
+        readonly runId: string;
+    }): EventHistory;
+    history(scope: ConversationScope): ConversationHistory;
+    fold<F extends AnyContextFold>(fold: F, scope: ConversationScope): Promise<FoldReadStateOf<F>>;
+    stop(options?: {
+        drain?: Duration.Input;
+    }): Promise<void>;
+    readonly plane: EventPlane;
+};
+
+// @public
 export type RunOutcome = {
     status: 'completed';
     payload: RunCompletedPayload;
@@ -2235,6 +2295,12 @@ export class RunTimeoutError extends Error {
     readonly timeoutMillis: number;
 }
 
+// @public
+export type RunTimeoutOptions = {
+    idleTimeout?: Duration.Input;
+    maxDuration?: Duration.Input;
+};
+
 // @public (undocumented)
 export type RunTraceScope = {
     runId: string;
@@ -2249,6 +2315,11 @@ export class RunUnavailableError extends Error {
     // (undocumented)
     readonly _tag = "RunUnavailableError";
 }
+
+// @public
+export type RunUntilOptions<TUntil extends AwaitedEvents> = StartRunOptions & {
+    until: TUntil;
+};
 
 // @public
 export type RunUsage = UsageTotals & {
@@ -2383,55 +2454,11 @@ export type SerializedRunError = {
     max: number;
 };
 
-// @public (undocumented)
-export class Skill<TInput = unknown, TChunk = unknown, TDone = unknown, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> {
-    // (undocumented)
-    chunk<CSchema extends S.Constraint>(schema: CSchema): Skill<TInput, S.Schema.Type<CSchema>, TDone, TDeps>;
-    // (undocumented)
-    define(fn: DefineFn<TInput, TChunk, TDone, LayersFromDeps<TDeps>>): SkillInstance<TInput, TChunk, TDone, LayersFromDeps<TDeps>>;
-    // (undocumented)
-    dependsOn<D extends DependencyLayerDef<string, unknown, S.Constraint>>(...layers: [D, ...D[]] | [ReadonlyArray<D>]): Skill<TInput, TChunk, TDone, TDeps | D>;
-    // (undocumented)
-    done<DSchema extends S.Constraint>(schema: DSchema): Skill<TInput, TChunk, S.Schema.Type<DSchema>, TDeps>;
-    // (undocumented)
-    input<ISchema extends S.Constraint>(schema: ISchema): Skill<S.Schema.Type<ISchema>, TChunk, TDone, TDeps>;
-    // (undocumented)
-    static of(_options?: SkillRuntimeOptions): Skill<unknown, unknown, unknown, never>;
-}
-
-// @public
-export type SkillDefineContext<TIn, TChunk, TLayers> = {
-    input: TIn;
-    emit: (chunk: TChunk) => void;
-    layers: TLayers;
-    signal: AbortSignal;
-};
-
 // @public
 export type SkillFiles = {
     list(): ReadonlyArray<SkillSummary> | Promise<ReadonlyArray<SkillSummary>>;
     read(skill: string, path: string): string | Promise<string>;
 };
-
-// @public
-export type SkillInstance<TInput, TChunk, TDone, TLayers> = {
-    invokeStream: (input: TInput, runtime?: SkillRuntime<TLayers>) => AsyncIterable<TChunk | Done<TDone>>;
-    invoke: (input: TInput, runtime?: SkillRuntime<TLayers>) => Promise<{
-        chunks: TChunk[];
-        done: TDone;
-    }>;
-} & {
-    readonly _input?: TInput;
-};
-
-// @public
-export type SkillRuntime<TLayers> = {
-    layers: TLayers;
-    signal?: AbortSignal;
-} & SkillRuntimeOptions;
-
-// @public
-export type SkillRuntimeOptions = Record<string, unknown>;
 
 // @public
 export function skills(files: SkillFiles): ToolSource;
@@ -2479,7 +2506,6 @@ export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unk
     channel?: ChannelName | string;
     events?: string[];
     auth?: (req: ExposeRequest) => AuthResult | Promise<AuthResult>;
-    plane?: EventPlane;
     triggerEvents?: ReadonlyArray<AgentNetworkEventDef<string, S.Constraint>>;
     onRequest?: <T = unknown>(ctx: OnRequestContext<T>) => void | Promise<void>;
     tracingLayer?: Layer.Layer<never>;
@@ -2491,7 +2517,15 @@ export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unk
 } & RunLimitOptions;
 
 // @public
-export type SseProxyHandle = InteractiveProxyHandle & Required<Pick<InteractiveProxyHandle, 'authorize' | 'cancel'>>;
+export type SseProxyHandle = InteractiveProxyHandle & Required<Pick<InteractiveProxyHandle, 'authorize' | 'cancel' | 'reply'>>;
+
+// @public
+export type StartRunOptions = {
+    contextId?: string;
+    runId?: string;
+    principal?: Principal;
+    signal?: AbortSignal;
+} & RunTimeoutOptions & RunLimitOptions;
 
 // @public
 export type StateViewOptions<State> = {
@@ -2566,7 +2600,7 @@ export class ToolApprovalError extends Error {
 export type ToolBindOptions<TLayers, TEmits extends EventDef$3 = never> = {
     readonly layers: TLayers;
     readonly emit?: ToolEmitFn<EmitPayload<TEmits>>;
-    readonly emitAndAwait?: ToolEmitAndAwaitFn<EmitPayload<TEmits>>;
+    readonly ask?: AskHandler<EmitPayload<TEmits>>;
     readonly signal?: AbortSignal;
     readonly complete?: () => void;
     readonly tracing?: RunTraceScope;
@@ -2599,11 +2633,6 @@ export class ToolDefinitionError extends Error {
 export type ToolDeps<T> = T extends ToolDefinition<S.Schema.Type<S.Constraint>, S.Schema.Type<S.Constraint>, infer D, EventDef$3> ? D : never;
 
 // @public (undocumented)
-export type ToolEmitAndAwaitFn<TEvent = never> = (event: TEvent, match: (reply: Envelope) => boolean, options?: {
-    timeout?: Duration.Input;
-}) => Promise<Envelope>;
-
-// @public (undocumented)
 export type ToolEmitFn<TEvent = never> = (event: TEvent) => void;
 
 // @public
@@ -2618,7 +2647,7 @@ export type ToolExecutionContext<TInput, TLayers, TEmits extends EventDef$3 = ne
     readonly input: TInput;
     readonly layers: TLayers;
     readonly emit: ToolEmitFn<EmitPayload<TEmits>>;
-    readonly emitAndAwait: ToolEmitAndAwaitFn<EmitPayload<TEmits>>;
+    readonly ask: AskFn<EmitPayload<TEmits>>;
     readonly toolCallId: string;
     readonly signal: AbortSignal;
     readonly complete: () => void;
@@ -2797,6 +2826,7 @@ export type TraceRunType = 'chain' | 'llm' | 'tool' | 'agent';
 export type UnboundEvent = {
     name: string;
     payload: unknown;
+    meta?: never;
 };
 
 // @public

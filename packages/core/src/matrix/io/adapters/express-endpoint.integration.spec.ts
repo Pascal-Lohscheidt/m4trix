@@ -1,6 +1,6 @@
 import { Effect, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';
-import { AgentFactory } from '../../agent-factory.js';
+import { Agent } from '../../agent.js';
 import { AgentNetwork } from '../../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../../agent-network/agent-network-event.js';
 import { registerSSEStream } from '../proxy-consumer.js';
@@ -100,7 +100,7 @@ function setupEchoNetwork() {
     const main = mainChannel;
     const client = createChannel('client').proxy(proxy.sse());
     registerAgent(
-      AgentFactory.run()
+      Agent.of('request-listener')
         .listensTo([requestEvent])
         .emits([responseEvent])
         .logic(async ({ triggerEvent, emit }) => {
@@ -109,8 +109,7 @@ function setupEchoNetwork() {
             name: 'echo-response',
             payload: { reply: `Echo: ${msg}` },
           });
-        })
-        .produce({}),
+        }),
     )
       .subscribe(main)
       .publishTo(client);
@@ -137,13 +136,12 @@ function idEchoNetwork() {
     ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
       const client = createChannel('client').proxy(proxy.sse());
       registerAgent(
-        AgentFactory.run()
+        Agent.of('request-listener')
           .listensTo([requestEvent])
           .emits([responseEvent])
           .logic(async ({ triggerEvent, emit }) => {
             emit(responseEvent.make({ ...triggerEvent.meta }));
-          })
-          .produce({}),
+          }),
       )
         .subscribe(mainChannel)
         .publishTo(client);
@@ -181,13 +179,12 @@ describe('ExpressEndpoint integration', () => {
     const { network, requestEvent } = setupEchoNetwork();
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const app = yield* network.startScoped();
       yield* Effect.sleep('10 millis');
 
-      const api = network.expose(
+      const api = app.expose(
         registerSSEStream({
           reconnectWindow: 0,
-          plane,
           channel: 'client',
           triggerEvents: [requestEvent],
           onRequest: ({ emitStartEvent, req, payload }) =>
@@ -255,13 +252,12 @@ describe('ExpressEndpoint integration', () => {
     const { network, requestEvent } = setupEchoNetwork();
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const app = yield* network.startScoped();
       yield* Effect.sleep('10 millis');
 
-      const api = network.expose(
+      const api = app.expose(
         registerSSEStream({
           reconnectWindow: 0,
-          plane,
           channel: 'client',
           triggerEvents: [requestEvent],
           auth: () => ({ allowed: true }),
@@ -303,7 +299,7 @@ describe('ExpressEndpoint integration', () => {
       const main = mainChannel;
       const client = createChannel('client').proxy(proxy.sse());
       registerAgent(
-        AgentFactory.run()
+        Agent.of('request-listener')
           .listensTo([requestEvent])
           .emits([resultEvent])
           .logic(async ({ triggerEvent, emit }) => {
@@ -312,21 +308,19 @@ describe('ExpressEndpoint integration', () => {
               name: 'task-done',
               payload: { result: `Done: ${task}` },
             });
-          })
-          .produce({}),
+          }),
       )
         .subscribe(main)
         .publishTo(client);
     });
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const app = yield* network.startScoped();
       yield* Effect.sleep('10 millis');
 
-      const api = network.expose(
+      const api = app.expose(
         registerSSEStream({
           reconnectWindow: 0,
-          plane,
           channel: 'client',
           triggerEvents: [requestEvent],
           onRequest: ({ emitStartEvent, req, payload }) => {
@@ -364,13 +358,12 @@ describe('ExpressEndpoint integration', () => {
     const { network, requestEvent } = setupEchoNetwork();
 
     const program = Effect.gen(function* () {
-      const plane = yield* network.run();
+      const app = yield* network.startScoped();
       yield* Effect.sleep('10 millis');
 
-      const api = network.expose(
+      const api = app.expose(
         registerSSEStream({
           reconnectWindow: 0,
-          plane,
           channel: 'client',
           triggerEvents: [requestEvent],
           onRequest: ({ emitStartEvent, req, payload }) =>

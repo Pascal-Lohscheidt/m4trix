@@ -1,19 +1,9 @@
 /**
- * The public API of `@m4trix/core` (also served as `@m4trix/core/matrix`). Every export is listed
- * by name: internal helpers stay out, and `api/*.api.md` records the surface (see the README).
+ * The public API of `@m4trix/core`. Every export is listed by name: internal helpers stay out, and
+ * `api/*.api.md` records the surface (see the README).
  */
-export {
-  Agent,
-  type AgentRunControls,
-  type AgentRuntimeOptions,
-  type EmitAndAwaitFn,
-} from './agent.js';
-export {
-  AgentFactory,
-  type EmitPayload,
-  type EmitsOptions,
-  type EventEnvelope,
-} from './agent-factory.js';
+export { Agent, type AgentContext, type AgentRunControls } from './agent.js';
+export type { AgentBuilder, EmitPayload, EmitsOptions, EventEnvelope } from './agent-builder.js';
 export {
   type AgentBinding,
   AgentNetwork,
@@ -21,7 +11,7 @@ export {
   type AgentNetworkSetupContext,
   type AgentNetworkSetupOptions,
   type AnyAgent,
-  type NetworkRunOptions,
+  type RegistrableAgent,
   type RunTerminalEvent,
 } from './agent-network/agent-network.js';
 export {
@@ -40,16 +30,26 @@ export {
   type ProxyDef,
   type ProxyDirection,
 } from './agent-network/channel.js';
-export { EventAggregator, EventAggregatorInstance } from './agent-network/event-aggregator.js';
-export {
-  type Envelope,
-  type EventPlane,
-  PublishAndAwaitTimeoutError,
-  type RunLimits,
-  type RunMeta,
+export { EventAggregator } from './agent-network/event-aggregator.js';
+export type {
+  Envelope,
+  EventPlane,
+  PublishError,
+  RunLimits,
+  RunMeta,
 } from './agent-network/event-plane.js';
 export { createInMemoryTransport, type EventTransport } from './agent-network/event-transport.js';
 export type { EventHistory, HistoryScope } from './agent-network/history.js';
+export {
+  type AskFn,
+  type AskHandler,
+  type AskOptions,
+  AskTimeoutError,
+  type AwaitedEvents,
+  type AwaitedResult,
+} from './agent-network/replies.js';
+export type { ActingPrincipal, ReplyTarget, UnboundEvent } from './agent-network/run-control.js';
+export { NetworkStoppedError, RunEndedError, RunIdInUseError } from './agent-network/run-errors.js';
 export {
   AgentAbortedError,
   type AgentErrorEnvelope,
@@ -89,6 +89,16 @@ export {
   RunUnavailableError,
   type SerializedRunError,
 } from './agent-network/run-lifecycle.js';
+export type {
+  ConversationHistory,
+  ConversationScope,
+  NetworkStartOptions,
+  RunHandle,
+  RunningNetwork,
+  RunTimeoutOptions,
+  RunUntilOptions,
+  StartRunOptions,
+} from './agent-network/running-network.js';
 export { NonJsonPayloadError } from './agent-network/stored-payload.js';
 export {
   type AgentNetworkStore,
@@ -210,7 +220,6 @@ export type {
 export type {
   DuplicateFoldName,
   FoldAccessors,
-  FoldReadAccessors,
   FoldReader,
   UniqueFolds,
 } from './context/fold-reader.js';
@@ -283,12 +292,12 @@ export {
   type ExpressHandler,
   type ExpressRequest,
   type ExpressResponse,
+  FetchEndpoint,
+  type FetchEndpointOptions,
+  type FetchHandler,
   type FormatSSEOptions,
   formatSSE,
   type InteractiveProxyHandle,
-  NextEndpoint,
-  type NextEndpointOptions,
-  type NextGetHandler,
   type OnRequestContext,
   ProxyConsumer,
   type ProxyEventMeta,
@@ -305,7 +314,6 @@ export {
   type StreamFactory,
   sseEventId,
   toSSEStream,
-  type UnboundEvent,
 } from './io/index.js';
 export { consoleNetworkLogger, type NetworkLogger } from './logger.js';
 export { LoopAgent } from './loop-agent/loop-agent.js';
@@ -355,14 +363,6 @@ export { isRetryableError } from './model/provider-errors.js';
 export { type ModelRetry, type RetryOptions, withFallback, withRetry } from './model/retry.js';
 export type { Principal } from './principal.js';
 export {
-  Done,
-  Skill,
-  type SkillDefineContext,
-  type SkillInstance,
-  type SkillRuntime,
-  type SkillRuntimeOptions,
-} from './skill.js';
-export {
   AgentToolCollection,
   type AnyToolDefinition,
   type BoundTool,
@@ -372,7 +372,6 @@ export {
   type ToolBindOptions,
   type ToolDefinition,
   type ToolDeps,
-  type ToolEmitAndAwaitFn,
   type ToolEmitFn,
   type ToolExecuteOptions,
   type ToolExecutionContext,
@@ -453,6 +452,7 @@ export {
   AgentParamsError,
   EmitValidationError,
   type EmitViolation,
+  InvalidEventError,
   isEmitValidationError,
   type ValidationIssue,
 } from './validation.js';

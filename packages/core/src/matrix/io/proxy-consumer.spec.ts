@@ -3,7 +3,7 @@ import { describe, expect, test } from 'vitest';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import { Proxy as ChannelProxy } from '../agent-network/channel.js';
-import { inspectRun } from '../agent-network/event-plane.js';
+import { type EventPlane, inspectRun } from '../agent-network/event-plane.js';
 import { ReservedEventNameError } from '../agent-network/run-lifecycle.js';
 import { NonJsonPayloadError } from '../agent-network/stored-payload.js';
 import { ChannelName } from '../identifiers/channel-name.js';
@@ -94,15 +94,44 @@ describe('proxy consumer', () => {
     );
   });
 
-  test('inbound publish without a shared plane throws clearly', async () => {
+  test('without an app, an inbound publish needs the run it goes into', async () => {
     const event = AgentNetworkEvent.of('human-approved', S.Struct({ approved: S.Boolean }));
     const api = AgentNetwork.setup(({ createChannel, proxy }) => {
       createChannel('client').proxy(proxy.sse());
     }).expose(registerSSEStream({ channel: 'client' }));
+    const approved = event.make({ approved: true });
 
-    await expect(api.publish(event.make({ approved: true }), { target: 'main' })).rejects.toThrow(
-      'proxy.publish requires a shared event plane',
+    await expect(api.publish(approved, { target: 'main' })).rejects.toThrow(
+      'proxy.publish: say which run the event goes into, publish(event, { meta: { runId } })',
     );
+    // Nothing starts a run here, so one that is not going on takes nothing.
+    await expect(
+      api.publish(approved, { target: 'main', meta: { runId: 'gone', contextId: 'ctx' } }),
+    ).resolves.toBe(false);
+  });
+
+  test('subscribeOutbound needs an app and a channel, and says so', async () => {
+    const queue = defineProxyKind('queue');
+    const network = AgentNetwork.setup(({ createChannel }) => {
+      createChannel('client').proxy(queue.onChannel());
+    });
+    const app = await network.start();
+    const subscribe = (channels: ChannelName[], plane?: EventPlane) =>
+      createProxyExposeContext({
+        network,
+        channels,
+        options: {},
+        plane,
+        createInteractiveStream: (options) => app.expose(registerSSEStream(options)),
+      }).subscribeOutbound(() => {});
+
+    await expect(subscribe([ChannelName('client')])).rejects.toThrow(
+      'proxy.subscribeOutbound: expose the proxy on a started app, app.expose(...)',
+    );
+    await expect(subscribe([], app.plane)).rejects.toThrow(
+      'proxy.subscribeOutbound requires a proxy channel',
+    );
+    await app.stop();
   });
 
   test('withMeta publishes inbound events with the meta it was given', async () => {
@@ -113,8 +142,9 @@ describe('proxy consumer', () => {
 
     const stored = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
-        const api = network.expose(registerSSEStream({ channel: 'client', plane }));
+        const app = yield* network.startScoped();
+        const { plane } = app;
+        const api = app.expose(registerSSEStream({ channel: 'client' }));
         yield* Effect.promise(() =>
           api
             .withMeta({ runId: 'run-1', contextId: 'ctx', eventId: 'evt-1', depth: 2, ts: 5 })
@@ -141,13 +171,14 @@ describe('proxy consumer', () => {
 
     const { errors, stored } = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
-        const api = network.expose(registerSSEStream({ channel: 'client', plane }));
-        const options = { channel: 'client', plane };
+        const app = yield* network.startScoped();
+        const { plane } = app;
+        const api = app.expose(registerSSEStream({ channel: 'client' }));
         const context = createProxyExposeContext({
           network,
           channels: [ChannelName('client')],
-          options,
+          options: { channel: 'client' },
+          plane,
           createInteractiveStream: () => {
             throw new Error('not used');
           },
@@ -189,8 +220,9 @@ describe('proxy consumer', () => {
 
     const { results, stored } = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
-        const api = network.expose(registerSSEStream({ channel: 'client', plane }));
+        const app = yield* network.startScoped();
+        const { plane } = app;
+        const api = app.expose(registerSSEStream({ channel: 'client' }));
         const results = [
           yield* Effect.promise(() => api.publish(event, { meta, principal: { id: 'alice' } })),
           yield* Effect.promise(() => api.publish(event, { meta, principal: { id: 'mallory' } })),
@@ -227,8 +259,9 @@ describe('proxy consumer', () => {
 
     const stored = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
-        const api = network.expose(registerSSEStream({ channel: 'client', plane }));
+        const app = yield* network.startScoped();
+        const { plane } = app;
+        const api = app.expose(registerSSEStream({ channel: 'client' }));
         const meta = (runId: string) => ({ runId, contextId: 'ctx' });
         yield* Effect.promise(() =>
           api.publish({ name: 'note', payload: viaProxy.payload }, { meta: meta('run-1') }),
@@ -259,12 +292,14 @@ describe('proxy consumer', () => {
 
     const { errors, stored, run } = await Effect.runPromise(
       Effect.gen(function* () {
-        const plane = yield* network.run();
-        const api = network.expose(registerSSEStream({ channel: 'client', plane }));
+        const app = yield* network.startScoped();
+        const { plane } = app;
+        const api = app.expose(registerSSEStream({ channel: 'client' }));
         const context = createProxyExposeContext({
           network,
           channels: [ChannelName('client')],
-          options: { channel: 'client', plane },
+          options: { channel: 'client' },
+          plane,
           createInteractiveStream: () => {
             throw new Error('not used');
           },

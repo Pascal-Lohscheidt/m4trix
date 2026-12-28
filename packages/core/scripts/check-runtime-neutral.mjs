@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const packageDir = join(dirname(fileURLToPath(import.meta.url)), '..');
-const entries = ['dist/index', 'dist/chat/index', 'dist/matrix/index', 'dist/testing/index'];
+const entries = ['dist/index', 'dist/chat/index', 'dist/testing/index'];
 
 const builtins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
 const isBuiltin = (specifier) =>
