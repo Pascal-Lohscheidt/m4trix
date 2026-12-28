@@ -1,5 +1,6 @@
 /** A whole chat at once is the same as one event after the other, only faster. */
 import { describe, expect, test } from 'vitest';
+import { childContextPrefix } from '../agent-network/child-context.js';
 import { applyChatEvent, type ChatEventLike } from './apply-chat-event.js';
 import { call, historyOf, inChild, inRun, says } from './chat-history.spec-helper.js';
 import type { ChatMessage } from './chat-message.js';
@@ -53,8 +54,11 @@ describe('foldChatEvents', () => {
         if (dice < 0.06) return [{ ...event, meta: { runId: meta.runId } }];
         if (dice < 0.1) return [{ ...event, meta: { ...meta, parentRunId: 'r1' } }];
         if (dice < 0.14) {
-          const contextId = `${random() < 0.5 ? 'a' : 'refund:0'}/x`;
-          return [{ ...event, meta: { ...meta, contextId, parentRunId: `r${seed % 9}` } }];
+          // Of a sub-agent, or of a run that has nothing to do with the chat.
+          const called = childContextPrefix('chat') + (random() < 0.5 ? 'a/x' : 'refund:0/x');
+          const contextId = random() < 0.8 ? called : 'other';
+          const parent = random() < 0.8 ? { parentRunId: `r${seed % 9}` } : {};
+          return [{ ...event, meta: { ...meta, contextId, ...parent } }];
         }
         return [event];
       });
@@ -140,6 +144,17 @@ describe('foldChatEvents', () => {
       expect(messages[5]).toMatchObject({
         parts: [{ messages: [{ parts: [{ text: 'Look it up' }] }] }, {}],
       });
+    });
+
+    test('a sub-agent works for a call, though its conversation was taken for the chat', () => {
+      const said = UserMessage.make({ text: 'Look it up' });
+      const [event] = historyOf(inChild('child', 'r2/c2', said)) as [ChatEventLike];
+      const { contextId } = event.meta as { contextId: string };
+      const messages = lateIn60Turns(
+        { ...said, meta: { runId: 'late', contextId, eventId: 'late' } },
+        { ...event, meta: { ...event.meta, eventId: 'l2' } },
+      );
+      expect(messages[5]).toMatchObject({ parts: [{ messages: [{}] }, {}] });
     });
   });
 

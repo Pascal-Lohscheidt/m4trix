@@ -1,3 +1,4 @@
+import { isChildContext } from '../agent-network/child-context.js';
 import { applyChatEvent, type ChatEventLike } from './apply-chat-event.js';
 import type { ChatMessage } from './chat-message.js';
 import { ChatEventName } from './event-names.js';
@@ -39,8 +40,11 @@ export function foldChatEvents(events: ReadonlyArray<ChatEventLike>): ReadonlyAr
   /** Whether `applyChatEvent` would have to look at the settled messages, too. */
   const isAboutSettled = ({ name, payload, meta }: ChatEventLike): boolean => {
     const last = recent[recent.length - 1];
-    // It may be of a sub-agent, that works for any call of the chat.
-    if (meta?.parentRunId !== undefined && last?.contextId !== meta.contextId) return true;
+    if (meta?.parentRunId !== undefined) {
+      const { contextId = '' } = meta;
+      // It may be of a sub-agent, that works for any call of the chat.
+      if (last?.contextId !== contextId || isChildContext(contextId)) return true;
+    }
     if (name === ChatEventName.userMessage) {
       const id = meta?.eventId ?? meta?.runId;
       // Without an id it gets one by its place.
