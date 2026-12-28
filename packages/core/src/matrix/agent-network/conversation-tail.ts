@@ -4,13 +4,15 @@ import {
   type ConversationLog,
   type LogPage,
   type LogPlace,
+  persistently,
   readAfter,
   readEnd,
 } from './conversation-reads.js';
+import { isText } from './given-ids.js';
 import { storeKeyOf } from './history.js';
 import { PositionNotFoundError } from './run-errors.js';
 import type { Conversation } from './run-registry.js';
-import type { AgentNetworkStore } from './stores/agent-network-store.js';
+import type { AgentNetworkStore, AgentNetworkStoreKey } from './stores/agent-network-store.js';
 
 /**
  * The end of a conversation that other processes write to, too. Nobody tells this process of what
@@ -63,16 +65,81 @@ type TailsOptions = {
   readonly logger: Pick<Required<NetworkLogger>, 'error'>;
 };
 
+/** How many conversations the store is asked about in one question. */
+const ENDS_AT_ONCE = 1_000;
+
+/** Whether a conversation has something new for who is at a place in it. */
+type IsNewSince = (place: LogPlace) => boolean;
+
+/**
+ * Asks the store where conversations end, once for all of them that ask in the same moment. Resolves
+ * with `undefined` when it does not say so. `undefined` for a store that has no answer to that (see
+ * `AgentNetworkStore.readEnds`).
+ */
+function createEnds({
+  store,
+  logger,
+}: Pick<TailsOptions, 'store' | 'logger'>):
+  | ((key: AgentNetworkStoreKey) => Promise<IsNewSince | undefined>)
+  | undefined {
+  type Question = {
+    readonly keys: AgentNetworkStoreKey[];
+    readonly ends: Promise<ReadonlyArray<LogPlace | null> | undefined>;
+  };
+  const readEnds = store.readEnds?.bind(store);
+  if (!readEnds) return undefined;
+  let next: Question | undefined;
+  let hasFailed = false;
+
+  const ask = async (keys: readonly AgentNetworkStoreKey[]) => {
+    try {
+      const ends = await persistently(() => readEnds(keys));
+      hasFailed = false;
+      return ends;
+    } catch (error) {
+      if (!hasFailed) {
+        logger.error(
+          '[m4trix] could not ask the store what is new in the conversations that are followed, ' +
+            'trying again:',
+          error,
+        );
+      }
+      hasFailed = true;
+      return undefined;
+    }
+  };
+  return async (key) => {
+    if (!next || next.keys.length === ENDS_AT_ONCE) {
+      const keys: AgentNetworkStoreKey[] = [];
+      const allHaveAsked = new Promise<void>((resolve) => setTimeout(resolve));
+      const ends = allHaveAsked.then(() => {
+        if (next?.keys === keys) next = undefined;
+        return ask(keys);
+      });
+      next = { keys, ends };
+    }
+    const { keys, ends } = next;
+    const index = keys.push(key) - 1;
+    const all = await ends;
+    // A store of somebody else may say `null` for nothing.
+    return all && ((place) => place !== (all[index] ?? undefined));
+  };
+}
+
 /** One tail, for all of its followers. */
 type SharedTail = ReturnType<typeof createSharedTail>;
 
 export function createConversationTails(options: TailsOptions): ConversationTails {
+  const askForEnd = createEnds(options);
   const tails = new Map<string, SharedTail>();
   return {
     open: (conversation, follower) => {
-      const { namespace, contextId } = storeKeyOf(conversation);
-      const id = JSON.stringify([namespace, contextId]);
-      const tail = tails.get(id) ?? createSharedTail(options, conversation);
+      const key = storeKeyOf(conversation);
+      const id = JSON.stringify([key.namespace, key.contextId]);
+      // A database refuses what is no text, and with it all that was asked in the same question.
+      const isAskable = isText(key.namespace) && isText(key.contextId);
+      const askEnd = isAskable && askForEnd ? () => askForEnd(key) : undefined;
+      const tail = tails.get(id) ?? createSharedTail({ ...options, askEnd }, conversation);
       tails.set(id, tail);
       return tail.open(follower, () => {
         if (tails.get(id) === tail) tails.delete(id);
@@ -82,16 +149,32 @@ export function createConversationTails(options: TailsOptions): ConversationTail
   };
 }
 
-function createSharedTail({ store, everyMs, logger }: TailsOptions, conversation: Conversation) {
+function createSharedTail(
+  {
+    store,
+    everyMs,
+    logger,
+    askEnd,
+  }: TailsOptions & {
+    /** Whether there is something new, asked together with what others ask at the same time. */
+    readonly askEnd: (() => Promise<IsNewSince | undefined>) | undefined;
+  },
+  conversation: Conversation,
+) {
   const log: ConversationLog = { store, conversation };
   type Following = TailFollower & { isWaiting: boolean };
   const followers = new Set<Following>();
-  /** The last read that found something. */
-  let news: { readonly from: LogPlace; readonly page: LogPage } | undefined;
+  /** The last read that found something, and when it did. */
+  let news:
+    | { readonly from: LogPlace; readonly page: LogPage; readonly foundAt: number }
+    | undefined;
   const reads = new Map<LogPlace, Promise<LogPage>>();
   const asked = new Map<string, { readonly at: number; readonly answer: Promise<unknown> }>();
+  /** All tails look at the same time when that takes one question. */
+  const nextLook = (): number =>
+    askEnd ? (Math.floor(Date.now() / everyMs) + 1) * everyMs : Date.now() + everyMs;
   // Whoever comes has just read it.
-  let nextAt = Date.now() + everyMs;
+  let nextAt = nextLook();
   let isLooking = false;
   let hasFailed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -100,12 +183,12 @@ function createSharedTail({ store, everyMs, logger }: TailsOptions, conversation
 
   const readOn = async (from: LogPlace): Promise<LogPage> => {
     const page = await readAfter(log, from);
-    if (page.events.length > 0) news = { from, page };
+    if (page.events.length > 0) news = { from, page, foundAt: Date.now() };
     return page;
   };
   const read: ConversationTail['read'] = (from) => {
     // Not for long: a conversation that was deleted may begin again.
-    if (news && news.from === from && Date.now() - news.page.at < everyMs) {
+    if (news && news.from === from && Date.now() - news.foundAt < everyMs) {
       return Promise.resolve(news.page);
     }
     const known = reads.get(from);
@@ -144,11 +227,14 @@ function createSharedTail({ store, everyMs, logger }: TailsOptions, conversation
   const look = async (): Promise<void> => {
     timer = undefined;
     isLooking = true;
-    const places = [...followers].flatMap(({ isWaiting, place }) => (isWaiting && place()) || []);
+    const waiting = [...followers].flatMap(({ isWaiting, place }) => (isWaiting && place()) || []);
+    let places = [...new Set(waiting.map(({ at }) => at))];
     const found = new Map<LogPlace, boolean>();
+    // Without an answer nobody is told of anything: it is asked again with the next look.
+    if (askEnd && places.length > 0) places = places.filter((await askEnd()) ?? (() => false));
     try {
       await Promise.all(
-        [...new Set(places.map(({ at }) => at))].map(async (at) => {
+        places.map(async (at) => {
           found.set(at, await isNewAt(at));
         }),
       );
@@ -165,7 +251,7 @@ function createSharedTail({ store, everyMs, logger }: TailsOptions, conversation
       hasFailed = true;
     }
     isLooking = false;
-    nextAt = Date.now() + everyMs;
+    nextAt = nextLook();
     for (const { isWaiting, place, onLook } of [...followers]) {
       const at = place();
       if (isWaiting) onLook(at !== undefined && found.get(at.at) === true);
@@ -182,7 +268,8 @@ function createSharedTail({ store, everyMs, logger }: TailsOptions, conversation
     stopLooking();
     const waiting = [...followers].filter(({ isWaiting }) => isWaiting);
     if (waiting.length === 0 || isLooking) return;
-    timer = setTimeout(look, Math.max(0, nextAt - Date.now()));
+    // Not later when the clock was put back.
+    timer = setTimeout(look, Math.min(everyMs, Math.max(0, nextAt - Date.now())));
     isLetGo = waiting.every(({ isStopped }) => isStopped());
     if (isLetGo) letGoOfTimer(timer);
   };

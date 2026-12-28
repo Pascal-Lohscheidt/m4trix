@@ -7,6 +7,12 @@ declare const setImmediate: (goOn: () => void) => void;
 export const FAKED = ['setTimeout', 'clearTimeout', 'Date'] as const;
 
 /**
+ * When time begins for a spec about processes that share a store. They look at each full second
+ * whether another one has added something: so from here on, all have looked once a second has passed.
+ */
+export const HALF_PAST = Date.UTC(2026, 0, 1, 12, 0, 0, 500);
+
+/**
  * Lets time pass until `done` is settled, `step` milliseconds at a time, as fast as what goes on in
  * between allows: a timeout of seconds takes a moment. Needs `vi.useFakeTimers({ toFake: [...FAKED] })`.
  */

@@ -291,6 +291,14 @@ export const createInMemoryNetworkStore = (
       return { event, cursor: `${log.generation}:${position + 1}` };
     },
 
+    readEnds: async (keys) => {
+      const now = clock.currentTimeMillisUnsafe();
+      return keys.map((key) => {
+        const log = use(key, now);
+        return log && log.events.length > 0 ? `${log.generation}:${log.events.length}` : undefined;
+      });
+    },
+
     deleteContext: async (key) => {
       const log = logs.get(keyOf(key));
       if (log) drop(log);

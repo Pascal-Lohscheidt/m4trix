@@ -53,6 +53,7 @@ export type PostgresStoreAge = number | `${number} ${AgeUnit | `${AgeUnit}s`}`;
 /** The store `createPostgresStore` returns: every optional member of a store is there. */
 export interface PostgresStore extends AgentNetworkStore {
   readLatest: NonNullable<AgentNetworkStore['readLatest']>;
+  readEnds: NonNullable<AgentNetworkStore['readEnds']>;
   deleteContext: NonNullable<AgentNetworkStore['deleteContext']>;
   readonly runs: RunLedger;
   /**
@@ -386,6 +387,18 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
       ...(newerThan !== undefined && !isCurrent && { reset: true }),
     };
   };
+
+  /** `$1`: the conversations as JSON, each `[namespace, contextId]`. */
+  const READ_ENDS = `SELECT coalesce(json_agg(a.place ORDER BY a.n), '[]')::text AS r
+    FROM (
+      SELECT k.n, (
+        SELECT c.generation || ':' || e.seq
+        FROM ${t.contexts} c JOIN ${t.events} e ON e.context = c.id
+        WHERE c.namespace = k.key ->> 0 AND c.context_id = k.key ->> 1
+        ORDER BY e.seq DESC LIMIT 1
+      ) AS place
+      FROM json_array_elements($1::text::json) WITH ORDINALITY k(key, n)
+    ) a`;
 
   /* ─── Runs ─── */
 
@@ -874,6 +887,12 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
       const { events, head } = await readContext(key, { names, limit: 1 });
       const [event] = events;
       return event && head !== undefined ? { event, cursor: head } : undefined;
+    },
+
+    readEnds: async (keys) => {
+      const asked = keys.map(({ namespace, contextId }) => [namespace, contextId]);
+      const ends = await row<ReadonlyArray<string | null>>(READ_ENDS, JSON.stringify(asked));
+      return ends.map((end) => end ?? undefined);
     },
 
     deleteContext: async ({ namespace, contextId }) => {

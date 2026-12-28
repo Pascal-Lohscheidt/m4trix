@@ -106,6 +106,10 @@ export function connectStore(port: number): SharedStore & { readonly disconnect:
     readRun: call('readRun'),
     readContext: call('readContext'),
     readLatest: call('readLatest'),
+    readEnds: async (keys) => {
+      const ends: ReadonlyArray<string | null> = await call('readEnds')(keys);
+      return ends.map((end) => end ?? undefined);
+    },
     deleteContext: call('deleteContext'),
     runs: {
       durable: true,

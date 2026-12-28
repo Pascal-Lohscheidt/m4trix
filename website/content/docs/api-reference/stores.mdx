@@ -121,6 +121,7 @@ interface AgentNetworkStore {
     key: AgentNetworkStoreKey,
     names: readonly string[],
   ): Promise<{ readonly event: StoredEvent; readonly cursor: string } | undefined>;
+  readEnds?(keys: readonly AgentNetworkStoreKey[]): Promise<ReadonlyArray<string | undefined>>;
   deleteContext?(key: AgentNetworkStoreKey): Promise<void>;
   readonly runs?: RunLedger;
 }
@@ -144,7 +145,12 @@ type AgentNetworkStoreKey = { readonly namespace: string; readonly contextId: st
 - **With `names`,** cursors still mean positions among all events.
 - **A page is full while there are more events.** When there are fewer than `limit`, the network takes it for the last one. Some databases end a page early, DynamoDB after 1 MB: read on then until you have enough.
 
-**Optional:** `readLatest`, when your database finds the newest event of a name quickly. Otherwise the network reads a page with `limit: 1`. `deleteContext`, to delete a conversation, and with it all whose `contextId` begins with `childContextPrefix(contextId)`: those of its child runs. `runs`, when several processes use the store, [see below](#a-record-of-runs). Only stores with `runs` get a `guard`.
+**Optional:**
+
+- `readLatest`, when your database finds the newest event of a name quickly. Otherwise the network reads a page with `limit: 1`.
+- `deleteContext`, to delete a conversation, and with it all whose `contextId` begins with `childContextPrefix(contextId)`: those of its child runs.
+- `runs`, when several processes use the store, [see below](#a-record-of-runs). Only stores with `runs` get a `guard`.
+- `readEnds`, for a store with `runs`. It says where each of these conversations ends, as `head` does on a page. A process asks this once a second for all chats that are open in it, up to 1,000 at a time. So answer with one query. Without it, the network reads each of these chats once a second.
 
 The network never opens or closes the connection of a store. That is yours.
 

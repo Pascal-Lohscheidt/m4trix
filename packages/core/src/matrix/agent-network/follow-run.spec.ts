@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createConversationTails } from './conversation-tail.js';
-import { FAKED } from './fake-clock.spec-helper.js';
+import { FAKED, HALF_PAST } from './fake-clock.spec-helper.js';
 import { followRun, type RunFollower } from './follow-run.js';
 import { RunLifecycleEvent, type RunOutcome } from './run-lifecycle.js';
 import { createRunRegistry, type RunningRun } from './run-registry.js';
@@ -13,7 +13,7 @@ const SECOND = 1_000;
 const done: RunOutcome = { status: 'completed', payload: { reason: 'idle' } as never };
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: [...FAKED] });
+  vi.useFakeTimers({ toFake: [...FAKED], now: HALF_PAST });
 });
 afterEach(() => {
   expect(vi.getTimerCount()).toBe(0);
@@ -134,7 +134,7 @@ describe('following a run of another process', () => {
     await pass(5 * SECOND);
     expect(seen).toEqual(['e1']);
     following.resume();
-    await pass(0);
+    await pass(1);
     expect(seen).toEqual(['e1', 'e2']);
     following.stop();
     following.resume();

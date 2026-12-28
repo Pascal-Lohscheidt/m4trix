@@ -10,7 +10,7 @@ import { type NetworkTraceEndOptions, noopNetworkTracer } from '../tracing/netwo
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
-import { FAKED, letTimePass } from './fake-clock.spec-helper.js';
+import { FAKED, HALF_PAST, letTimePass } from './fake-clock.spec-helper.js';
 import type { NetworkStartOptions, RunningNetwork } from './running-network.js';
 import { principalNamespace, type StoredEvent } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
@@ -46,7 +46,7 @@ export const stopAfterwards = (app: Pick<RunningNetwork, 'stop'>): void => {
 /** To be called once by a spec: time passes when it says so, and nothing is left of its processes. */
 export function useFakeProcesses(): void {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: [...FAKED] });
+    vi.useFakeTimers({ toFake: [...FAKED], now: HALF_PAST });
   });
   afterEach(async () => {
     for (const stop of stops.splice(0)) await soon(stop());

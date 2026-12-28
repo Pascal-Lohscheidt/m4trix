@@ -277,7 +277,7 @@ describe('a store that does not answer while somebody follows a run of another p
     expect(page.texts()).toEqual([]);
     const ofReads = other.error.mock.calls.filter(([message]) => message.includes('trying again'));
     expect(ofReads.map(([message]) => message)).toEqual([
-      expect.stringContaining('what is new in conversation "chat", trying again'),
+      expect.stringContaining('what is new in the conversations that are followed, trying again'),
       expect.stringContaining(`about run ${run.runId}, trying again`),
     ]);
     isAway = false;
@@ -357,7 +357,7 @@ describe('a run whose process is gone', () => {
 });
 
 describe('what following a run of another process costs', () => {
-  it('is one read a second and a question now and then, for one page or fifty', async () => {
+  it('is one question a second and another now and then, for one page or fifty', async () => {
     const shared = shareStore();
     const one = await startTalk(shared);
     const { store, calls } = count(shared.store);
@@ -367,8 +367,9 @@ describe('what following a run of another process costs', () => {
     const pages = [resume(other, run.lastEventId)];
     await pass(MINUTE);
     const ofOne = calls();
-    expect(ofOne.readContext).toBeGreaterThanOrEqual(55);
-    expect(ofOne.readContext).toBeLessThanOrEqual(62);
+    expect(ofOne.readEnds).toBeGreaterThanOrEqual(55);
+    expect(ofOne.readEnds).toBeLessThanOrEqual(61);
+    expect(ofOne.readContext).toBeLessThanOrEqual(2);
     expect(ofOne.get).toBeLessThanOrEqual(8);
     expect(ofOne.readRun).toBe(2);
 
@@ -377,7 +378,8 @@ describe('what following a run of another process costs', () => {
     calls();
     await pass(MINUTE);
     const ofAll = calls();
-    expect(ofAll.readContext).toBeLessThanOrEqual(62);
+    expect(ofAll.readEnds).toBeLessThanOrEqual(61);
+    expect(ofAll.readContext).toBeUndefined();
     expect(ofAll.get).toBeLessThanOrEqual(6);
     expect(ofAll.readRun).toBeUndefined();
 
@@ -402,14 +404,39 @@ describe('what following a run of another process costs', () => {
     await pass(3 * SECOND);
     calls();
     await pass(MINUTE);
-    const { readContext, get, ...rest } = calls();
-    expect(readContext).toBeLessThanOrEqual(62);
+    const { readEnds, get, ...rest } = calls();
+    expect(readEnds).toBeLessThanOrEqual(62);
     expect(get).toBeLessThanOrEqual(6);
     expect(rest).toEqual({});
     await soon(Promise.all(all.map((following) => following.stop())));
     calls();
     await pass(MINUTE);
     expect(calls()).toEqual({});
+  });
+
+  it('is one question a second for all conversations that are followed, and no read of them', async () => {
+    const shared = shareStore();
+    const one = await startTalk(shared);
+    const { store, calls } = count(shared.store);
+    const { app } = await startTalk({ store }, { start: alone });
+    const pages = Array.from({ length: 50 }, (_, index) =>
+      read(app.events({ contextId: `chat-${index}` })),
+    );
+    await pass(2 * SECOND);
+    calls();
+    await pass(MINUTE);
+    const idle = calls();
+    expect(idle.readEnds).toBeGreaterThanOrEqual(59);
+    expect(idle.readEnds).toBeLessThanOrEqual(61);
+    expect(idle).toEqual({ readEnds: idle.readEnds });
+
+    one.releaseAll();
+    await soon((await one.app.start(say('hi'), { contextId: 'chat-7' })).outcome());
+    await pass(2 * SECOND);
+    expect(pages[7]?.texts()).toEqual(['say:hi', 'said:hi', completed]);
+    // What is new is read, and nothing of the other chats.
+    expect(calls().readContext).toBeLessThanOrEqual(6);
+    await soon(Promise.all(pages.map((page) => page.stop())));
   });
 
   it('is nothing for a run of its own', async () => {

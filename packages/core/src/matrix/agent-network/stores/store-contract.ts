@@ -32,8 +32,8 @@ export type CreateStore = () => AgentNetworkStore | Promise<AgentNetworkStore>;
  * ```
  *
  * Every case uses its own namespaces and context ids, so the store may be shared between cases.
- * The cases of optional members (`readLatest`, `deleteContext`, `runs`) pass trivially for stores
- * without them. With `runs` the suite also covers the whole `RunLedger`, run ends and claims
+ * The cases of optional members (`readLatest`, `readEnds`, `deleteContext`, `runs`) pass trivially
+ * for stores without them. With `runs` the suite also covers the whole `RunLedger`, run ends and claims
  * included; the cases of a ledger that is `durable` wait for short leases to run out.
  */
 export function runStoreContract(test: StoreContractTestApi, createStore: CreateStore): void {
@@ -790,6 +790,87 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         expect(await store.readLatest(key, ['checkpoint'])).toEqual(undefined);
         await appendAll(store, key, [makeEvent(key, 'run-1', 'a')]);
         expect(await store.readLatest(key, ['checkpoint'])).toEqual(undefined);
+      });
+    });
+
+    describe('readEnds', () => {
+      /** Where the conversation ends, as a page of it says. */
+      const endOf = async (store: AgentNetworkStore, key: AgentNetworkStoreKey) =>
+        (await store.readContext(key, { limit: 1 })).head;
+
+      it('says where each conversation ends, in the order in which they were asked for', async () => {
+        const store = await createStore();
+        if (!store.readEnds) return;
+        const [one, empty, other] = [freshKey(), freshKey(), freshKey()];
+        await appendAll(store, one, [makeEvent(one, 'run-1', 'a'), makeEvent(one, 'run-2', 'b')]);
+        await appendAll(store, other, [makeEvent(other, 'run-1', 'c')]);
+
+        const ends = [await endOf(store, one), undefined, await endOf(store, other)];
+        expect(await store.readEnds([one, empty, other])).toEqual(ends);
+        expect(await store.readEnds([other, one, other])).toEqual([ends[2], ends[0], ends[2]]);
+        expect(await store.readEnds([])).toEqual([]);
+      });
+
+      it('says something else once there is more, and what that is can be read from there', async () => {
+        const store = await createStore();
+        if (!store.readEnds) return;
+        const [key, quiet] = [freshKey(), freshKey()];
+        const first = makeEvent(key, 'run-1', 'a');
+        await appendAll(store, key, [first]);
+        await appendAll(store, quiet, [makeEvent(quiet, 'run-1', 'b')]);
+        const [before, ofQuiet] = await store.readEnds([key, quiet]);
+        // The retry of a write that did arrive.
+        await store.append(key, first);
+        expect(await store.readEnds([key, quiet])).toEqual([before, ofQuiet]);
+
+        await appendAll(store, key, [makeEvent(key, 'run-2', 'c')]);
+        const [after] = await store.readEnds([key]);
+        expect(after === before).toEqual(false);
+        expect(after).toEqual(await endOf(store, key));
+        expect(names((await store.readContext(key, { after: before })).events)).toEqual(['c']);
+        expect(await store.readContext(key, { after })).toEqual({ events: [] });
+        expect(await store.readEnds([quiet])).toEqual([ofQuiet]);
+      });
+
+      it('knows the first and the last event of a run, too', async () => {
+        const store = await createStore();
+        if (!store.readEnds || !store.runs) return;
+        const key = freshKey();
+        const runId = unique('run');
+        const { run } = await store.runs.open({
+          key,
+          runId,
+          start: makeEvent(key, runId, 'a'),
+          owner: unique('process'),
+          leaseMs: 60_000,
+          group: unique('network'),
+          slot: 'shared',
+          data: null,
+        });
+        const [begun] = await store.readEnds([key]);
+        expect([begun, begun === undefined]).toEqual([await endOf(store, key), false]);
+
+        await store.runs.close(run, { event: makeEvent(key, runId, 'b') });
+        const [ended] = await store.readEnds([key]);
+        expect([ended, ended === begun]).toEqual([await endOf(store, key), false]);
+      });
+
+      it('sees only the events of the namespace, and none of a deleted conversation', async () => {
+        const store = await createStore();
+        if (!store.readEnds) return;
+        const contextId = unique('shared-ctx');
+        const alice: AgentNetworkStoreKey = { namespace: unique('principal:alice'), contextId };
+        const bob: AgentNetworkStoreKey = { namespace: unique('principal:bob'), contextId };
+        await store.append(alice, makeEvent(alice, 'run-1', 'a'));
+        expect(await store.readEnds([bob, alice])).toEqual([undefined, await endOf(store, alice)]);
+
+        if (!store.deleteContext) return;
+        const [before] = await store.readEnds([alice]);
+        await store.deleteContext(alice);
+        expect(await store.readEnds([alice])).toEqual([undefined]);
+        await store.append(alice, makeEvent(alice, 'run-2', 'b'));
+        const [after] = await store.readEnds([alice]);
+        expect([after, after === before]).toEqual([await endOf(store, alice), false]);
       });
     });
 

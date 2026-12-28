@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createConversationTails } from './conversation-tail.js';
-import { FAKED, letTimePass } from './fake-clock.spec-helper.js';
+import { FAKED, HALF_PAST, letTimePass } from './fake-clock.spec-helper.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import { watchConversation } from './taken-elsewhere.js';
@@ -9,7 +9,7 @@ const key = { namespace: 'anonymous', contextId: 'chat' };
 const EVERY = 1_000;
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: [...FAKED] });
+  vi.useFakeTimers({ toFake: [...FAKED], now: HALF_PAST });
 });
 afterEach(() => {
   expect(vi.getTimerCount()).toBe(0);

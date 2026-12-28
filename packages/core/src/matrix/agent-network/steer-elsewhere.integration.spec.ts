@@ -208,8 +208,8 @@ describe('a message that steers, sent to another process than that of the run', 
     const during = Object.entries(calls)
       .map(([call, times]) => [call, times - (before[call] ?? 0)] as const)
       .filter(([, times]) => times > 0);
-    // The first in line asks for its turn with each beat. What is new there is read once a second.
-    expect(during.map(([call]) => call).sort()).toEqual(['readContext', 'runs.open']);
+    // The first in line asks for its turn with each beat. What is new there is asked once a second.
+    expect(during.map(([call]) => call).sort()).toEqual(['readEnds', 'runs.open']);
     for (const [call, times] of during) {
       expect(times, call).toBeLessThanOrEqual(call === 'runs.open' ? MINUTE / BEAT : 62);
     }

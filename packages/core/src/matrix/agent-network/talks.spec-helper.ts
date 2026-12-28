@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, vi } from 'vitest';
 import type { AgentNetworkSetupOptions } from './agent-network.js';
-import { FAKED, letTimePass } from './fake-clock.spec-helper.js';
+import { FAKED, HALF_PAST, letTimePass } from './fake-clock.spec-helper.js';
 import type { NetworkStartOptions, RunningNetwork } from './running-network.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
@@ -19,7 +19,7 @@ const stops: Array<() => Promise<void>> = [];
 /** To be called once by a spec: time passes when it says so, and nothing is left of its processes. */
 export function useTalks(): void {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: [...FAKED] });
+    vi.useFakeTimers({ toFake: [...FAKED], now: HALF_PAST });
   });
   afterEach(async () => {
     for (const stop of stops.splice(0)) await letTimePass(stop(), 100);

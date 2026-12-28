@@ -156,6 +156,16 @@ export interface AgentNetworkStore {
     names: readonly string[],
   ): Promise<{ readonly event: StoredEvent; readonly cursor: string } | undefined>;
   /**
+   * Optional, for a store that several processes share: where each of these conversations ends, in
+   * the order in which they are asked for. That is a cursor at its newest event, in the same words as
+   * the `head` of a page that ends there; `undefined` for a conversation without events.
+   *
+   * Answer with one query to your database. A process that has open chats asks this once a second,
+   * for all of them (up to 1,000 at a time), and reads only those that have something new. Without
+   * it, it reads each of them once a second.
+   */
+  readEnds?(keys: readonly AgentNetworkStoreKey[]): Promise<ReadonlyArray<string | undefined>>;
+  /**
    * Deletes the context's events (in that namespace only), e.g. when a user clears a chat, and
    * those of the conversations that belong to it: all whose id begins with
    * `childContextPrefix(contextId)`. These are of its child runs, such as those of sub-agents. With
