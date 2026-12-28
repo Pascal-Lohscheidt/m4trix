@@ -37,12 +37,12 @@ async function serve(
   return { ...support, app, endpoint, ...asking(endpoint) };
 }
 
-type Asking = { chat?: string; run?: string; user?: string; lastEventId?: string };
+type Asking = { chat?: string; run?: string; user?: string; lastEventId?: string; tag?: string };
 
 function asking(endpoint: ChatEndpoint) {
   const ask = (
     method: string,
-    { chat = '42', run, user, lastEventId }: Asking = {},
+    { chat = '42', run, user, lastEventId, tag }: Asking = {},
     body?: unknown,
   ): Promise<Response> => {
     const url = new URL(api);
@@ -54,6 +54,7 @@ function asking(endpoint: ChatEndpoint) {
         headers: {
           ...(user && { 'x-user': user }),
           ...(lastEventId && { 'last-event-id': lastEventId }),
+          ...(tag && { 'if-none-match': tag }),
           ...(body !== undefined && { 'content-type': 'application/json' }),
         },
         ...(body !== undefined && { body: JSON.stringify(body) }),
@@ -226,6 +227,71 @@ describe('chatEndpoint', () => {
     const after = asking(chatEndpoint(app));
     const { seen } = await eventsOf(await after.send(userMessage(''), { lastEventId }));
     expect(seen).toMatchObject([{ payload: { error: { kind: 'run-unavailable' } } }]);
+  });
+
+  describe('a page that has the chat already', () => {
+    const tagOf = async (response: Promise<Response>) =>
+      (await response).headers.get('etag') as string;
+
+    test('is told that nothing has happened, and the store is asked for one event', async () => {
+      const { ask, send, store } = await serve(['Hello.', 'Bye.']);
+      await eventsOf(await send(userMessage('Hi')));
+      const tag = await tagOf(ask('GET'));
+      expect(tag).toMatch(/^"[^"]+"$/);
+
+      const whole = vi.spyOn(store, 'readContext');
+      const same = await ask('GET', { tag });
+      expect(same.status).toBe(304);
+      expect(await same.text()).toBe('');
+      expect(same.headers.get('etag')).toBe(tag);
+      expect(same.headers.get('cache-control')).toBe('no-store');
+      expect(whole).not.toHaveBeenCalled();
+
+      await eventsOf(await send(userMessage('Go')));
+      const changed = await ask('GET', { tag });
+      expect(changed.status).toBe(200);
+      expect(texts((await changed.json()) as StoredChat)).toHaveLength(4);
+      expect(changed.headers.get('etag')).not.toBe(tag);
+    });
+
+    test('may say it in every way that HTTP has', async () => {
+      const { ask, send } = await serve(['Hello.']);
+      await eventsOf(await send(userMessage('Hi')));
+      const tag = await tagOf(ask('GET'));
+      const statusOf = async (known: string) => (await ask('GET', { tag: known })).status;
+      expect(await statusOf(`W/${tag}`)).toBe(304);
+      expect(await statusOf(`"other", W/${tag}`)).toBe(304);
+      expect(await statusOf('*')).toBe(304);
+      expect(await statusOf('"other"')).toBe(200);
+      expect(await statusOf(tag.slice(1, -1))).toBe(200);
+    });
+
+    test('hears of every step of a run, of its end, and of a chat that was empty', async () => {
+      const { opened, open: goOn } = gate();
+      const { ask, send, load } = await serve([{ text: 'Hello.', waitFor: opened }]);
+      const tags = [await tagOf(ask('GET'))];
+      expect((await ask('GET', { tag: tags[0] })).status).toBe(304);
+      const answer = await send(userMessage('Hi'));
+      tags.push(await tagOf(ask('GET')));
+      expect((await load({ tag: 'none' })).lastEventId).toBeDefined();
+      goOn();
+      await eventsOf(answer);
+      tags.push(await tagOf(ask('GET')));
+      expect(new Set(tags).size).toBe(3);
+    });
+
+    test('of another user, or with other events, is not taken for it', async () => {
+      const { ask, send, app } = await serve(['Hello.', 'Hello.'], { auth });
+      await eventsOf(await send(userMessage('Hi'), { user: 'ada' }));
+      await eventsOf(await send(userMessage('Hi'), { user: 'bob' }));
+      const tag = await tagOf(ask('GET', { user: 'ada' }));
+      expect((await ask('GET', { user: 'bob', tag })).status).toBe(200);
+      const denied = await ask('GET', { tag });
+      expect(denied.status).toBe(401);
+
+      const few = asking(chatEndpoint(app, { auth, events: ['chat.user-message'] }));
+      expect((await few.ask('GET', { user: 'ada', tag })).status).toBe(200);
+    });
   });
 
   describe('what it refuses', () => {

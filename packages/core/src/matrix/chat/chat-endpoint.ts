@@ -18,10 +18,9 @@ import {
 } from '../io/expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from '../io/proxy-consumer.js';
 import { assertPrincipal, type Principal } from '../principal.js';
-import { applyChatEvent } from './apply-chat-event.js';
-import type { ChatMessage } from './chat-message.js';
 import { ChatEventName, RunEndName } from './event-names.js';
 import { ApprovalDecided, UserMessage } from './events.js';
+import { foldChatEvents } from './fold-chat-events.js';
 import { isRunEnd } from './page-events.js';
 import type { StoredChat } from './stored-chat.js';
 
@@ -59,7 +58,10 @@ export type ChatEndpointOptions = Omit<
 
 /** The routes of a chat: what a Next.js route file exports, or `fetch` for every other server. */
 export type ChatEndpoint = {
-  /** The chat, as JSON: a `StoredChat`. */
+  /**
+   * The chat, as JSON: a `StoredChat`. With an `ETag`: a page that sends it back as `If-None-Match`,
+   * as `createChat` does, gets a 304 without a body when nothing has happened since.
+   */
   readonly GET: FetchHandler;
   /**
    * Starts a run with a `UserMessage` or an `ApprovalDecided`, or with `Last-Event-ID` goes on with
@@ -182,16 +184,32 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
       }
     };
 
-  const GET = route(async ({ chat }, { running }) => {
-    const { events } = await running.history(chat).context({ names });
+  /** Which of the events are shown: an endpoint with other `events` has another chat to show. */
+  const shows = Object.values(ChatEventName).map((name) => (names.includes(name) ? '1' : '0'));
+  /** The same as long as the chat is the same: a chat only ever grows at its end. */
+  const headersWith = (
+    newest: StoredEvent | undefined,
+  ): { ETag: string; 'Cache-Control': string } => {
+    const id = encodeURIComponent(newest?.meta.eventId ?? '');
+    return { ETag: `"${shows.join('')}-${id}"`, 'Cache-Control': 'no-store' };
+  };
+
+  const GET = route(async ({ chat }, { running }, request) => {
+    const history = running.history(chat);
+    const known = request.headers.get('if-none-match');
+    if (known !== null) {
+      const headers = headersWith((await history.latest(names))?.event);
+      if (isOneOf(known, headers.ETag)) return new Response(null, { status: 304, headers });
+    }
+    const { events } = await history.context({ names });
     const last = events.filter(isOfRunItself).pop();
     const lastEventId =
       last && goingOn(events).includes(last.meta.runId) ? sseEventId(last.meta) : undefined;
     const body: StoredChat = {
-      messages: events.reduce<ReadonlyArray<ChatMessage>>(applyChatEvent, []),
+      messages: foldChatEvents(events),
       ...(lastEventId !== undefined && { lastEventId }),
     };
-    return Response.json(body, { headers: { 'Cache-Control': 'no-store' } });
+    return Response.json(body, { headers: headersWith(events[events.length - 1]) });
   });
 
   const POST = route(async ({ chat, runId }, { running, streamRun }, request) => {
@@ -230,6 +248,10 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     fetch: (request) => (routes.get(request.method) ?? refuseMethod)(request),
   };
 }
+
+/** Whether an `If-None-Match` has the tag. What compresses an answer on its way makes it weak. */
+const isOneOf = (known: string, tag: string): boolean =>
+  known.split(',').some((it) => ['*', tag].includes(it.trim().replace(/^W\//, '')));
 
 const inQuery = (request: Request, name: string): string | undefined =>
   new URL(request.url).searchParams.get(name) || undefined;

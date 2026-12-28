@@ -561,6 +561,77 @@ describe('createChat', () => {
       expect(chat.getSnapshot()).toBe(before);
     });
 
+    test('gets the chat again only when something has happened', async () => {
+      const server = await open(['Hello.', 'Bye.']);
+      const { chat, untilStatus, untilSays } = server.openPage();
+      await chat.send('Hi');
+      const before = await untilStatus('ready');
+      chat.reload();
+      await untilStatus('ready');
+      const answers: Array<{ status: number; size: number }> = [];
+      const { server: handler } = server.line;
+      server.line.server = async (request) => {
+        const response = await handler(request);
+        const { length: size } = await response.clone().text();
+        if (request.method === 'GET') answers.push({ status: response.status, size });
+        return response;
+      };
+      await looked(server.line.asked);
+      expect(chat.getSnapshot().messages).toBe(before.messages);
+      expect(answers).toEqual(answers.map(() => ({ status: 304, size: 0 })));
+
+      const other = server.openPage();
+      await other.untilStatus('ready');
+      await other.chat.send('Go');
+      await other.untilStatus('ready');
+      other.chat.close();
+      answers.length = 0;
+      focus();
+      await untilSays('Bye.');
+      expect(answers).toMatchObject([{ status: 200 }]);
+    });
+
+    test('follows the run that goes on, also when it has the chat already', async () => {
+      const { opened, open: goOn } = gate();
+      const server = await open([{ text: 'Hello.', waitFor: opened }]);
+      await server.openPage().chat.send('Hi');
+      const statuses: number[] = [];
+      const { server: handler } = server.line;
+      server.line.server = async (request) => {
+        const response = await handler(request);
+        if (request.method === 'GET') statuses.push(response.status);
+        return response;
+      };
+      const { chat, untilStatus, lines: shown } = server.openPage();
+      await untilStatus('running');
+      chat.close();
+      chat.reload();
+      await untilStatus('running');
+      expect(statuses).toEqual([200, 304]);
+      goOn();
+      await untilStatus('ready');
+      expect(shown()).toEqual(['user: Hi', 'assistant: Hello.']);
+    });
+
+    test('works with a server that has no tags', async () => {
+      const server = await open(['Hello.', 'Bye.']);
+      const { server: handler } = server.line;
+      const tags: Array<string | null> = [];
+      server.line.server = async (request) => {
+        if (request.method === 'GET') tags.push(request.headers.get('if-none-match'));
+        const response = await handler(request);
+        const headers = new Headers(response.headers);
+        headers.delete('etag');
+        return new Response(response.body, { status: response.status, headers });
+      };
+      const { chat, untilStatus } = server.openPage();
+      await chat.send('Hi');
+      const before = await untilStatus('ready');
+      await looked(server.line.asked);
+      expect(chat.getSnapshot()).toBe(before);
+      expect(new Set(tags)).toEqual(new Set([null]));
+    });
+
     test('not while it is hidden', async () => {
       const { openPage, line } = await open([]);
       await openPage().untilStatus('ready');
