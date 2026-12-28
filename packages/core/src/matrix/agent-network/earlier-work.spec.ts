@@ -51,6 +51,8 @@ describe('readEarlierWork', () => {
       event('m4trix:run.recovered', {}, { attempt: 4 }),
       event('step', { eventId: 'fourth' }),
     ];
+    // What has no id is no event that somebody handles.
+    log.push(event('nameless', { eventId: undefined }));
     const { attemptAt } = readEarlierWork({ epoch: 5, log, notes: [] });
     expect(['first', 'second', 'fourth', 'new'].map(attemptAt)).toEqual([5, 4, 2, 1]);
   });

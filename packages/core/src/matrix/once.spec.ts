@@ -55,6 +55,17 @@ describe('once', () => {
     expect(fn).not.toHaveBeenCalled();
   });
 
+  it('says who has used a key twice, also when that has no name', async () => {
+    const twice = async (own: Omit<typeof ids, 'agentId'> & { readonly agentId?: string }) => {
+      const step = createOnce({ agentId: undefined, ...own }).within({ signal });
+      await step('charge', () => 1);
+      return step('charge', () => 2);
+    };
+    await expect(twice(ids)).rejects.toThrow('agent "payer" has used this key before');
+    const { agentId: _, ...nameless } = ids;
+    await expect(twice(nameless)).rejects.toThrow('the agent has used this key before');
+  });
+
   it('gives the result of another process that was faster', async () => {
     const once = createOnce({ ...ids, keep: async () => ({ key: 'charge', value: 'theirs' }) });
     expect(await once.within({ signal })('charge', () => 'mine')).toBe('theirs');

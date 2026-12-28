@@ -99,6 +99,15 @@ describe('the end of a detached run that is still to be told', () => {
     expect(await ownership.count()).toBe(0);
   });
 
+  it('is nothing to tell when it was told before, and only that answer got lost', async () => {
+    const { ownership, reports, build, inner } = await create();
+    await reports.owe(ownership, build, result);
+    await reports.told(runId);
+    await reports.owe(ownership, build, result);
+    expect(reports.leave(runId)).toBe(false);
+    expect(await inner.get(key, owedIdOf(runId))).toMatchObject({ open: false });
+  });
+
   it('is left to the process that has the run by now', async () => {
     const { ownership, reports, build, marker, lost, takeOver } = await create();
     lost.open = 1;
@@ -141,6 +150,10 @@ describe('the end of a detached run that is still to be told', () => {
     const { ownership, reports, build } = await create();
     await reports.owe(ownership, build, result);
     expect(reports.leave(runId)).toBe(true);
+    const { ownership: another } = await create();
+    reports.release(another);
+    expect(reports.takeBack(runId)).toBe(true);
+    reports.leave(runId);
     reports.release(ownership);
     expect(reports.pickUp()).toEqual([]);
   });

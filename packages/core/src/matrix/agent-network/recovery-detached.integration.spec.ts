@@ -1,6 +1,8 @@
 import { Schema as S } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { Agent } from '../agent.js';
+import { Tool } from '../tool.js';
+import { noopNetworkTracer, type NetworkRunStart } from '../tracing/network-tracer.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { ChildRunEnded } from './child-run-ended.js';
 import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
@@ -29,12 +31,28 @@ const Build = AgentNetworkEvent.of('build', S.Struct({ fails: S.Boolean }));
 const Built = AgentNetworkEvent.of('built', S.Struct({ by: S.String }));
 const Rang = AgentNetworkEvent.of('rang', S.Struct({ what: S.String }));
 
+const hire = Tool.of({ name: 'hire', description: 'Has something built' })
+  .emits([Build])
+  .define(async ({ start }) => {
+    const build = Build.make({ fails: false });
+    await start(build, { until: Built, detached: true, contextId: 'yard' });
+    return 'hired';
+  });
+
 /** The builder needs a second. */
-const shop = (by: string, { fails = false, hasBell = true } = {}) => [
+const shop = (
+  by: string,
+  { fails = false, hasBell = true, from = 'logic' as 'logic' | 'tool' } = {},
+) => [
   Agent.of('clerk')
     .listensTo([Order])
     .emits([Build])
-    .logic(async ({ start }) => {
+    .tools([hire])
+    .logic(async ({ start, tools }) => {
+      if (from === 'tool') {
+        await tools.get(hire).execute({}, { toolCallId: 'call-1' });
+        return;
+      }
       await start(Build.make({ fails }), { until: Built, detached: true, contextId: 'yard' });
     }),
   Agent.of('builder')
@@ -72,11 +90,21 @@ const buildIn = async (servers: Deployment): Promise<string> =>
 const started = ['order', 'child.started', 'run.completed'];
 
 describe('a detached run whose process is killed', () => {
-  it('goes on elsewhere, and is told of where it was begun', async () => {
+  it.each([
+    'logic',
+    'tool',
+  ] as const)('goes on elsewhere, and is told of where it was begun (%s)', async (from) => {
     const servers = deployment();
-    const first = await order(servers);
+    const first = await order(servers, undefined, { from });
     first.kill();
-    const next = await servers.start(shop('b'));
+    const traced: NetworkRunStart[] = [];
+    const onRunStart = (meta: NetworkRunStart) => {
+      traced.push(meta);
+      return noopNetworkTracer.onRunStart(meta);
+    };
+    const next = await servers.start(shop('b', { from }), {
+      networkTracer: { ...noopNetworkTracer, onRunStart },
+    });
     await untilOver(servers, await buildIn(servers), 'yard');
     await wait(SECOND);
     expect(await servers.log('yard')).toEqual(['build', 'run.recovered', 'built', 'run.completed']);
@@ -84,6 +112,10 @@ describe('a detached run whose process is killed', () => {
     expect((await servers.events()).at(-2)?.payload).toEqual({ what: 'completed b' });
     expect(next.warn).not.toHaveBeenCalled();
     expect(next.error).not.toHaveBeenCalled();
+    expect(traced[0]?.detachedFrom).toMatchObject({
+      ...{ contextId, agentId: 'clerk' },
+      ...(from === 'tool' && { tool: { name: 'hire', toolCallId: 'call-1' } }),
+    });
   });
 
   it.each([

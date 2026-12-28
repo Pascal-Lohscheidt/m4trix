@@ -1,8 +1,10 @@
 import { Schema as S } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
+import { Tool } from '../tool.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { ChildRunEnded } from './child-run-ended.js';
+import { storeKeyOf } from './history.js';
 import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
 import {
   type DieAt,
@@ -153,13 +155,53 @@ describe('a run that was begun in one that is carried on', () => {
     ]);
   });
 
-  it('is introduced when the process was gone before it could say that it began', async () => {
+  it('is told of when its conversation is deleted by then, with no more than the name of its answer', async () => {
     const servers = deployment();
+    const a = until('hear a');
+    const first = await start(servers, team('a', a.work));
+    await soon(vi.waitFor(() => expect(a.did).toContain('hear a')));
+    await wait(SECOND);
+    first.kill();
+    await servers.store.deleteContext?.(storeKeyOf({ contextId: 'a' }));
+    const heard = vi.fn();
+    const [boss, digger] = team('b', until().work);
+    const ear = Agent.of('ear')
+      .listensTo([ChildRunEnded])
+      .logic(async ({ triggerEvent }) => heard(triggerEvent.payload));
+    await servers.start([boss, digger, ear] as unknown as ReturnType<typeof team>);
+    await untilOver(servers, 'r');
+    const result = { name: 'dug', meta: { eventId: expect.any(String) } };
+    expect(heard.mock.calls).toEqual([[expect.objectContaining({ status: 'completed', result })]]);
+  });
+
+  it.each([
+    'logic',
+    'tool',
+  ])('is introduced when the process was gone before it could say that it began (%s)', async (by) => {
+    const servers = deployment();
+    const agents = (work: Work) => {
+      const [boss, ...others] = team('x', work);
+      const hire = Tool.of({ name: 'hire', description: 'Has somebody dig' })
+        .emits([Dig])
+        .define(async ({ start }) => {
+          await start(Dig.make({ job: 'a' }), { until: Dug, contextId: 'a' });
+          return 'hired';
+        });
+      const bossWithTool = Agent.of('boss')
+        .listensTo([Go])
+        .emits([Dig])
+        .tools([hire])
+        .logic(async ({ tools }) => {
+          await tools.get(hire).execute({}, { toolCallId: 'call-1' });
+          await work('boss');
+        });
+      return [by === 'tool' ? bossWithTool : boss, ...others] as ReturnType<typeof team>;
+    };
     const dieAt: DieAt = ({ event }) => (event === 'child.started' ? 'before' : undefined);
-    const first = await start(servers, team('a', until().work), { dieAt });
+    const first = await start(servers, agents(until().work), { dieAt });
     await first.dead();
     expect(await servers.log('a')).toEqual(['dig']);
-    const second = await servers.start(team('b', until('boss').work));
+    const second = await servers.start(agents(until('boss').work));
     await wait(20 * SECOND);
     const events = await servers.events();
     expect(events.map(({ name }) => name).slice(0, 3)).toEqual([
@@ -173,6 +215,7 @@ describe('a run that was begun in one that is carried on', () => {
       meta: { runId: 'r', causationId: go?.meta.eventId, depth: 1 },
       payload: { runId: dig?.meta.runId, contextId: 'a', event: 'dig', agent: 'boss' },
     });
+    expect(started?.meta.toolCallId).toBe(by === 'tool' ? 'call-1' : undefined);
     expect(ended).toMatchObject({ meta: { causationId: started?.meta.eventId, depth: 0 } });
     expect(second.error).not.toHaveBeenCalled();
   });
@@ -208,6 +251,80 @@ describe('a run that was begun in one that is carried on', () => {
     const events = await servers.events('a');
     expect(events.map(({ name }) => name)).toEqual(['dig', 'm4trix:run.cancelled']);
     expect(events[1]?.payload).toEqual({ reason: 'parent-ended' });
+  });
+
+  it('ends with the one it was begun in when that cannot go on', async () => {
+    const servers = deployment();
+    const agents = (work: Work) => {
+      const [boss, ...others] = team('x', work);
+      return [boss?.afterCrash('fail'), ...others] as ReturnType<typeof team>;
+    };
+    const did: string[] = [];
+    const first = await start(
+      servers,
+      agents((step) => {
+        did.push(step);
+        return step.startsWith('hear') ? undefined : new Promise(() => {});
+      }),
+    );
+    await soon(vi.waitFor(() => expect(did.sort()).toEqual(['boss', 'dig a'])));
+    await wait(SECOND);
+    first.kill();
+    const b = until();
+    await servers.start(agents(b.work));
+    const record = await untilOver(servers, 'r');
+    expect(record?.result).toMatchObject({
+      status: 'failed',
+      payload: { error: { kind: 'abandoned' } },
+    });
+    const [dig] = await servers.events('a');
+    await untilOver(servers, dig?.meta.runId as string, 'a');
+    expect(b.did).toEqual([]);
+    expect(await servers.log('a')).toEqual(['dig', 'run.cancelled']);
+    expect(await servers.log()).toEqual(['go', 'child.started', 'child.ended', 'run.failed']);
+  });
+
+  it.each([
+    ['completed with an answer', 'a', { until: Dug }, 'completed', { event: 'dug' }],
+    ['settled', 'a', {}, 'completed', { reason: 'settled' }],
+    ['failed', 'bad', { until: Dug }, 'failed', { error: { message: 'hard rock' } }],
+    ['was cancelled', 'long', { until: Dug }, 'cancelled', { reason: 'requested' }],
+  ])('ends as the one it was begun in has said when the store had not taken that: it %s', async (_, job, options, status, payload) => {
+    let isSlow = true;
+    const store = connectionTo(
+      createInMemoryNetworkStore({ durable: true }),
+      (name, goOn, args) => {
+        const { runId } = storeCall(name, args);
+        return isSlow && name === 'runs.close' && runId !== 'r' ? new Promise(() => {}) : goOn();
+      },
+    );
+    const servers = deployment(store);
+    const agents = (work: Work) => {
+      const [, ...others] = team('a', work);
+      const boss = Agent.of('boss')
+        .listensTo([Go])
+        .emits([Dig])
+        .logic(async ({ start }) => {
+          const run = await start(Dig.make({ job }), { ...options, contextId: job });
+          if (job === 'long') await run.cancel();
+        });
+      return [boss, ...others] as unknown as ReturnType<typeof team>;
+    };
+    const dieAt: DieAt = ({ event }) => (event === 'child.ended' ? 'after' : undefined);
+    const work: Work = (step) => (step === 'dig long' ? new Promise(() => {}) : undefined);
+    const first = await start(servers, agents(work), { dieAt });
+    await first.dead();
+    const runId = (await servers.events(job))[0]?.meta.runId as string;
+    expect(await servers.record(runId, job)).toMatchObject({ open: true });
+
+    isSlow = false;
+    const b = until();
+    await servers.start(agents(b.work));
+    const record = await untilOver(servers, runId, job);
+    expect(record?.result).toMatchObject({ status, payload });
+    expect((await servers.log(job)).at(-1)).toBe(`run.${status}`);
+    await untilOver(servers, 'r');
+    expect(b.did).toEqual([`hear ${job}`]);
   });
 
   it('that waited in line for its conversation is begun again by the agent that wanted it', async () => {

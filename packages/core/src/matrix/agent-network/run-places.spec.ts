@@ -46,11 +46,16 @@ function gate() {
   return { opened, open };
 }
 
-function createPlaces(wrap: (ledger: RunLedger) => Partial<RunLedger> = () => ({})) {
+function createPlaces(
+  wrap: (ledger: RunLedger) => Partial<RunLedger> = () => ({}),
+  shared?: RunLedger,
+) {
   const stored: string[] = [];
-  const ledger = createProcessRunLedger({
-    append: async (_, { meta, name }) => void stored.push(`${meta.runId} ${name}`),
-  });
+  const ledger =
+    shared ??
+    createProcessRunLedger({
+      append: async (_, { meta, name }) => void stored.push(`${meta.runId} ${name}`),
+    });
   const registry = createRunRegistry();
   const places = createRunPlaces({
     ledger: { ...ledger, ...wrap(ledger) },
@@ -152,6 +157,7 @@ function createPlaces(wrap: (ledger: RunLedger) => Partial<RunLedger> = () => ({
   return { ledger, places, run, stored };
 }
 
+const sharedLedger = () => createInMemoryNetworkStore({ durable: true }).runs as RunLedger;
 const inUse = expect.any(RunIdInUseError);
 const nothingLeft = { open: 0, inLine: 0 };
 
@@ -267,19 +273,25 @@ describe('a run that is over', () => {
     expect(await places.inspect()).toEqual(nothingLeft);
   });
 
-  test('and that nobody ends here any more is closed when the ledger opens it all the same', async () => {
+  test.each([
+    ['one of this process', undefined, undefined],
+    ['that others read as well', sharedLedger(), { status: 'failed' }],
+  ])('and that nobody ends here any more is closed when the ledger opens it all the same: %s', async (_, shared, result) => {
     const asked = gate();
     const answer = gate();
-    const { places, run } = createPlaces((ledger) => ({
-      open: async (input) => {
-        const opened = await ledger.open(input);
-        if (input.runId === 'a') {
-          asked.open();
-          await answer.opened;
-        }
-        return opened;
-      },
-    }));
+    const { ledger, places, run } = createPlaces(
+      (ledger) => ({
+        open: async (input) => {
+          const opened = await ledger.open(input);
+          if (input.runId === 'a') {
+            asked.open();
+            await answer.opened;
+          }
+          return opened;
+        },
+      }),
+      shared,
+    );
     const [a, b] = [run('a'), run('b')];
     const taking = [a.take(), b.take()];
     await asked.opened;
@@ -290,6 +302,9 @@ describe('a run that is over', () => {
     a.leave();
     expect(await taking[1]).toBe(true);
     await b.close();
+    // Who reads of it elsewhere has to find an end.
+    const record = await ledger.get({ namespace: 'anonymous', contextId }, 'a');
+    expect(record).toMatchObject({ open: false, ...(result && { result }) });
     expect(await places.inspect()).toEqual(nothingLeft);
   });
 });
