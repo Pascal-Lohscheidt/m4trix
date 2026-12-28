@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'vitest';
-import { ExposeValidationError } from './expose-errors.js';
-import { extractPayload, isJsonContentType, queryParamOf } from './request-payload.js';
+import { ExposeCrossOriginError, ExposeValidationError } from './expose-errors.js';
+import {
+  assertAskedFor,
+  extractPayload,
+  isJsonContentType,
+  queryParamOf,
+} from './request-payload.js';
 
 const json = { 'content-type': 'application/json' };
 const url = 'http://test/api?payload=%7B%22n%22%3A1%7D';
@@ -83,5 +88,32 @@ describe('isJsonContentType', () => {
     ['application/json'],
   ])('%s is none', (type) => {
     expect(isJsonContentType(type)).toBe(false);
+  });
+});
+
+// What a browser sends is in `other-origins.integration.spec.ts`. This is what a server makes of it.
+describe('assertAskedFor', () => {
+  const elsewhere = { 'sec-fetch-site': 'cross-site' };
+
+  test.each([
+    ['no method', { headers: elsewhere }],
+    ['a method in small letters', { method: 'get', headers: { ...elsewhere, ...json } }],
+    ['headers that are lists', { method: 'POST', headers: { 'sec-fetch-site': ['cross-site'] } }],
+    [
+      'a list of content types',
+      {
+        method: 'POST',
+        headers: { ...elsewhere, 'content-type': ['text/plain', json['content-type']] },
+      },
+    ],
+  ])('refuses a request of another site with %s', (_what, req) => {
+    expect(() => assertAskedFor({ req })).toThrow(ExposeCrossOriginError);
+  });
+
+  test.each([
+    ['JSON of another site', { method: 'POST', headers: { ...elsewhere, ...json } }],
+    ['a request without headers', { method: 'POST' }],
+  ])('lets %s through', (_what, req) => {
+    expect(() => assertAskedFor({ req })).not.toThrow();
   });
 });
