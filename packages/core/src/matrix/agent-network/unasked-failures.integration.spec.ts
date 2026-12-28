@@ -2,9 +2,9 @@ import { Schema as S } from 'effect';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import type { NetworkLogger } from '../logger.js';
-import { Tool } from '../tool.js';
+import { type AnyToolDefinition, Tool } from '../tool.js';
 import { noopNetworkTracer } from '../tracing/network-tracer.js';
-import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
+import { AgentNetwork, type AgentNetworkSetupOptions, type AnyAgent } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { ChildRunEnded } from './child-run-ended.js';
 import type { RunHandle } from './run-options.js';
@@ -81,14 +81,19 @@ async function begin(
   lead: LeadLogic = async () => {},
   {
     told,
+    other,
     ...options
-  }: AgentNetworkSetupOptions & { readonly told?: (status: string) => void } = {},
+  }: AgentNetworkSetupOptions & {
+    readonly told?: (status: string) => void;
+    readonly other?: AnyAgent;
+  } = {},
 ): Promise<RunningNetwork> {
   app = await AgentNetwork.setup(
     ({ mainChannel, registerAgent }) => {
       registerAgent(leader.logic(lead)).subscribe(mainChannel).publishTo(mainChannel);
       registerAgent(worker).subscribe(mainChannel).publishTo(mainChannel);
       if (told) registerAgent(watcher(told)).subscribe(mainChannel);
+      if (other) registerAgent(other).subscribe(mainChannel);
     },
     {
       logger: { warn: () => {}, error },
@@ -409,6 +414,29 @@ describe('ctx.start: an agent has time to ask until it is done', () => {
     await app.stop();
     expect(told).toHaveBeenCalledExactlyOnceWith('failed');
     expect(error).not.toHaveBeenCalled();
+  });
+
+  test('logged when only an agent of a tool listens to such ends, as it is told of none here', async () => {
+    const told = vi.fn();
+    const agents = [watcher(told).produce()];
+    const other = Agent.of('other')
+      .listensTo([Tick])
+      .emits([Work])
+      .tools([{ ...delegate, agents } as unknown as AnyToolDefinition])
+      .logic(async () => {})
+      .produce();
+    await begin(
+      async ({ start }) => {
+        await start(Work.make({ gate: 'a' }), childIds);
+      },
+      { other },
+    );
+    const run = await app.start(Go.make({}), ids);
+    gate('a').open();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    await app.stop();
+    expect(told).not.toHaveBeenCalled();
+    expectLogged(childIds);
   });
 
   test('not logged when the end of its run stopped the child run', async () => {

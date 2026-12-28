@@ -36,7 +36,7 @@ export type DetachedOrigin = {
   readonly publishesTo: readonly ChannelName[];
 };
 
-const namesOf = (channels: readonly ConfiguredChannel[]): ChannelName[] =>
+export const namesOf = (channels: readonly ConfiguredChannel[] = []): ChannelName[] =>
   channels.map(({ name }) => name);
 
 /** What ties a detached run to the one it is begun in: that says so before it is over. */
@@ -55,8 +55,8 @@ export function detachedLinkOf(
     ...(tool && { tool }),
     startedId,
     depth: parentMeta.depth - 1,
-    tasks: namesOf(parent.begunAs?.tasks ?? []),
-    publishesTo: namesOf(parent.begunAs?.publishesTo ?? []),
+    tasks: namesOf(parent.begunAs?.tasks),
+    publishesTo: namesOf(parent.begunAs?.publishesTo),
   };
   const introduced = Deferred.makeUnsafe<void>();
   return {

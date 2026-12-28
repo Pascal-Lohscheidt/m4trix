@@ -1539,10 +1539,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         if (run) internals.steering.offer(run);
       },
       isListenedTo: (name, tasks) => {
-        const on = tasks && [...channelNames, ...tasks];
+        const on = [...channelNames, ...tasks];
         return [...agents].some(
           ({ listensTo, subscribedTo }) =>
-            listensTo.includes(name) && (on?.some((channel) => subscribedTo.has(channel)) ?? true),
+            listensTo.includes(name) && on.some((channel) => subscribedTo.has(channel)),
         );
       },
       isApp: options.isApp ?? false,

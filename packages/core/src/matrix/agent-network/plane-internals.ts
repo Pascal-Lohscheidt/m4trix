@@ -68,10 +68,10 @@ export type PlaneInternals = {
   /** Has the run take what waits for it, if that goes on here (see `PlaneSteering.offer`). */
   readonly offerTo: (runId: string) => void;
   /**
-   * True when an agent of the plane listens to the event `name` by its name; with `tasks`, on one of
-   * the network's channels or of those.
+   * True when an agent of the plane listens to the event `name` by its name, on one of the network's
+   * channels or of `tasks`.
    */
-  readonly isListenedTo: (name: string, tasks?: readonly ChannelName[]) => boolean;
+  readonly isListenedTo: (name: string, tasks: readonly ChannelName[]) => boolean;
   /** Its agents and runs outlive every request (see `createEventPlane`). */
   readonly isApp: boolean;
   /** True when the plane has this very agent. */

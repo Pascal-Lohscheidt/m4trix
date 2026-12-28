@@ -9,7 +9,7 @@ import type { AttachedAgent } from './attached-agent.js';
 import type { ConfiguredChannel } from './channel.js';
 import { newChildContext } from './child-context.js';
 import { endedPayload } from './child-ended.js';
-import { type DetachedOrigin, detachedLinkOf } from './detached-runs.js';
+import { type DetachedOrigin, detachedLinkOf, namesOf } from './detached-runs.js';
 import type { RunMeta } from './envelope.js';
 import type { OpenCalls } from './open-calls.js';
 import { awaitTurn, type Place, placeCallsOf } from './place.js';
@@ -98,7 +98,7 @@ export function childRunsOf(beginner: Beginner): {
   readonly run: RawRun;
   readonly start: RawStart;
 } {
-  const { internals, attached, place, parent, invocation, openCalls } = beginner;
+  const { attached, place, parent, invocation, openCalls } = beginner;
   const run: RawRun = async (event, options, within = invocation, tool) => {
     // Too late for one, whatever it is like.
     if (parent.run.outcome || within.isStopped()) return openCalls.settle(Effect.never, within);
@@ -134,16 +134,12 @@ export function childRunsOf(beginner: Beginner): {
         isDetached
           ? detachedLinkOf(beginner, checked, by, channelsOf(attached, parent.run))
           : childLinkOf(beginner, checked, { isAwaited: false, by }, claimed);
-      /** Where its end is told, which is not where agents that came with a tool listen. */
-      const told = isDetached
-        ? (parent.run.begunAs?.tasks ?? []).map(({ name }) => name)
-        : undefined;
       let isBegun = false;
       const work = Effect.gen(function* () {
         const handle = yield* beginRun(beginner, checked, link, (child) => {
           isBegun = true;
           // The agent has time to ask until it is done, unless one is told of its end anyway.
-          if (internals.isListenedTo(RunLifecycleEvent.childEnded, told)) child.askers.asked();
+          if (isTold(beginner)) child.askers.asked();
           else if (!invocation.isOver()) invocation.onStop(child.askers.hold());
           return child.follow();
         });
@@ -163,6 +159,13 @@ export const channelsOf = (
   { publishesTo }: AttachedAgent,
   run: RunInTree['run'],
 ): readonly ConfiguredChannel[] => publishesTo ?? run.begunAs?.publishesTo ?? [];
+
+/**
+ * Whether an agent is told in the run when one that was begun in it is over. Those that came with a
+ * tool hear only of the runs that go on where they are at work.
+ */
+const isTold = ({ internals, parent: { run } }: Pick<Beginner, 'internals' | 'parent'>): boolean =>
+  internals.isListenedTo(RunLifecycleEvent.childEnded, namesOf(run.begunAs?.tasks));
 
 /** What an agent gets that began a run too late. */
 const abortedBy = ({ run }: RunInTree): AgentAbortedError =>
@@ -375,7 +378,7 @@ function childLinkOf(
     isAnnouncing = true;
     const ended = endedEnvelope();
     // Who waits for the run is told by `ctx.run` itself.
-    const isForAgents = !isAwaited && internals.isListenedTo(ended.name);
+    const isForAgents = !isAwaited && isTold({ internals, parent });
     return Deferred.await(delivered).pipe(
       Effect.timeoutOption(DELIVERY_TIMEOUT),
       Effect.andThen(
