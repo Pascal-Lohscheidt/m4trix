@@ -26,7 +26,7 @@ import type {
 } from './events.js';
 import { createArtifactPath, executeRunTask, type RunTask } from './execution.js';
 import { createNameMatcher } from './name-pattern.js';
-import { createPersistenceWorker } from './persistence.js';
+import { createPersistenceWorker, flushPersistence, type PersistenceQueue } from './persistence.js';
 import { sampleCollectedTestCases } from './sample-test-cases.js';
 import { searchCollectedTestCases } from './search.js';
 
@@ -122,13 +122,7 @@ class EffectRunner implements RunnerApi {
 
   private readonly runQueue = Effect.runSync(Queue.unbounded<RunTask>());
 
-  private readonly persistenceQueue = Effect.runSync(
-    Queue.unbounded<{
-      runId: string;
-      artifactPath: string;
-      payload: unknown;
-    }>(),
-  );
+  private readonly persistenceQueue: PersistenceQueue = Effect.runSync(Queue.unbounded());
 
   private readonly snapshotsRef = Effect.runSync(Ref.make(new Map<string, RunSnapshot>()));
   private readonly listeners = new Set<{
@@ -147,6 +141,8 @@ class EffectRunner implements RunnerApi {
   private readonly persistenceFiber = Effect.runFork(
     createPersistenceWorker(this.persistenceQueue),
   );
+
+  private closing?: Promise<void>;
 
   constructor(config: RunnerConfig) {
     this.config = config;
@@ -519,8 +515,14 @@ class EffectRunner implements RunnerApi {
     return loadSnapshotsFromArtifacts(this.config);
   }
 
-  async shutdown(): Promise<void> {
+  shutdown(): Promise<void> {
+    this.closing ??= this.close();
+    return this.closing;
+  }
+
+  private async close(): Promise<void> {
     await Effect.runPromise(Fiber.interrupt(this.schedulerFiber));
+    await Effect.runPromise(flushPersistence(this.persistenceQueue));
     await Effect.runPromise(Fiber.interrupt(this.persistenceFiber));
     await Effect.runPromise(Queue.shutdown(this.runQueue));
     await Effect.runPromise(Queue.shutdown(this.persistenceQueue));

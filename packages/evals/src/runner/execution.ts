@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
-import { Effect, Queue, Ref } from 'effect';
+import { Cause, Effect, Queue, Ref } from 'effect';
 import type { Dataset } from '../evals/dataset.js';
 import type { CreateDiffLogEntryOptions, EvaluatorLogEntry } from '../evals/diff.js';
 import { createDiffLogEntry, createLogEntry } from '../evals/diff.js';
@@ -11,7 +11,7 @@ import type { MetricItem } from '../evals/metric.js';
 import type { ScoreItem } from '../evals/score.js';
 import { getTestCaseDisplayLabel, getTestCaseTagList } from '../evals/test-case.js';
 import type { CollectedTestCase, RunnerEvent, RunSnapshot } from './events.js';
-import type { PersistenceMessage } from './persistence.js';
+import { flushPersistence, type PersistenceQueue } from './persistence.js';
 import { toNumericScoreFromScores } from './score-utils.js';
 
 const evaluatorErrorLogEntryKey = '__m4trixEvaluatorLogEntry';
@@ -62,6 +62,19 @@ function readOutput(testCase: CollectedTestCase['testCase']): unknown {
     return undefined;
   }
   return candidate.getOutput();
+}
+
+function toError(thrown: unknown): Error {
+  return thrown instanceof Error ? thrown : new Error(createLogEntry(thrown).message);
+}
+
+/** The result of `work`. What it throws comes back as an error, as if it had been returned. */
+async function resultOrError(work: () => unknown): Promise<unknown> {
+  try {
+    return await work();
+  } catch (thrown) {
+    return toError(thrown);
+  }
 }
 
 export interface RunTask {
@@ -133,7 +146,7 @@ function processOneEvaluation(
   unit: EvaluationUnit,
   totalEvaluations: number,
   publishEvent: (event: RunnerEvent) => Effect.Effect<void, never, never>,
-  persistenceQueue: Queue.Queue<PersistenceMessage>,
+  persistenceQueue: PersistenceQueue,
   updateSnapshot: (
     runId: string,
     updater: (snapshot: RunSnapshot) => RunSnapshot,
@@ -168,9 +181,16 @@ function processOneEvaluation(
       logs?: ReadonlyArray<EvaluatorLogEntry>;
     }> = [];
     let testCaseError: string | undefined;
-    const output = readOutput(testCaseItem.testCase);
+    let evaluators = task.evaluators;
+    let output: unknown;
+    try {
+      output = readOutput(testCaseItem.testCase);
+    } catch (thrown) {
+      testCaseError = toError(thrown).message;
+      evaluators = [];
+    }
 
-    for (const { id: evaluatorId, evaluator } of task.evaluators) {
+    for (const { id: evaluatorId, evaluator } of evaluators) {
       const evaluateFn = evaluator.getEvaluateFn();
       if (!evaluateFn) {
         continue;
@@ -191,10 +211,10 @@ function processOneEvaluation(
       };
 
       try {
-        const ctx = yield* Effect.promise(() => Promise.resolve(evaluator.resolveContext()));
         const result = yield* Effect.promise(() =>
-          Promise.resolve().then(() =>
-            evaluateFn({
+          resultOrError(async () => {
+            const ctx = await evaluator.resolveContext();
+            return evaluateFn({
               input: testCaseItem.testCase.getInput(),
               ctx,
               output,
@@ -220,22 +240,10 @@ function processOneEvaluation(
               logDiff,
               log,
               createError,
-            }),
-          ),
+            });
+          }),
         );
-        if (result instanceof Error) {
-          const evaluatorError = result as EvaluatorCreatedError;
-          const taggedEntry = evaluatorError[evaluatorErrorLogEntryKey];
-          logs.push(taggedEntry ?? createLogEntry(result));
-          testCaseError = result.message;
-          evaluatorScores.push({
-            evaluatorId,
-            scores: [],
-            passed: false,
-            logs: logs.length > 0 ? logs : undefined,
-          });
-          continue;
-        }
+        if (result instanceof Error) throw result;
         const { scores, metrics } = normalizeResult(result);
         const passed = computeEvaluatorPassed(evaluator, result, scores);
         evaluatorScores.push({
@@ -245,22 +253,16 @@ function processOneEvaluation(
           metrics,
           logs: logs.length > 0 ? logs : undefined,
         });
-      } catch (error) {
-        if (error instanceof Error) {
-          const taggedEntry = (error as EvaluatorCreatedError)[evaluatorErrorLogEntryKey];
-          logs.push(taggedEntry ?? createLogEntry(error));
-        }
-        testCaseError = error instanceof Error ? error.message : 'Evaluator execution failed';
-        evaluatorScores.push({
-          evaluatorId,
-          scores: [],
-          passed: false,
-          logs: logs.length > 0 ? logs : undefined,
-        });
+      } catch (thrown) {
+        const error: EvaluatorCreatedError = toError(thrown);
+        logs.push(error[evaluatorErrorLogEntryKey] ?? createLogEntry(error));
+        testCaseError = error.message;
+        evaluatorScores.push({ evaluatorId, scores: [], passed: false, logs });
       }
     }
 
-    const repetitionPassedThis = evaluatorScores.every((s) => s.passed);
+    const repetitionPassedThis =
+      testCaseError === undefined && evaluatorScores.every((s) => s.passed);
     const completedEvaluations = yield* Ref.modify(completedRef, (n) => [n + 1, n + 1]);
 
     const progressEvent: RunnerEvent = {
@@ -326,10 +328,10 @@ function processOneEvaluation(
   });
 }
 
-export const executeRunTask = (
+const runTask = (
   task: RunTask,
   publishEvent: (event: RunnerEvent) => Effect.Effect<void, never, never>,
-  persistenceQueue: Queue.Queue<PersistenceMessage>,
+  persistenceQueue: PersistenceQueue,
   updateSnapshot: (
     runId: string,
     updater: (snapshot: RunSnapshot) => RunSnapshot,
@@ -417,15 +419,47 @@ export const executeRunTask = (
       finishedAt,
     }));
 
-    yield* publishEvent(completedEvent);
     yield* Queue.offer(persistenceQueue, {
       runId: task.runId,
       artifactPath: task.snapshot.artifactPath,
       payload: completedEvent,
     });
+    yield* publishEvent(completedEvent);
+    yield* flushPersistence(persistenceQueue);
     yield* publishEvent({
       type: 'ArtifactFlushed',
       runId: task.runId,
       artifactPath: task.snapshot.artifactPath,
     });
   });
+
+/** Runs the task to its end. When something breaks that is no test case, that end is `RunFailed`. */
+export const executeRunTask: typeof runTask = (
+  task,
+  publishEvent,
+  persistenceQueue,
+  updateSnapshot,
+) =>
+  Effect.catchAllCause(runTask(task, publishEvent, persistenceQueue, updateSnapshot), (cause) =>
+    Effect.gen(function* () {
+      const { runId } = task;
+      const { artifactPath } = task.snapshot;
+      const finishedAt = Date.now();
+      const errorMessage = toError(Cause.squash(cause)).message;
+      const failedEvent: RunnerEvent = {
+        type: 'RunFailed',
+        runId,
+        finishedAt,
+        errorMessage,
+        artifactPath,
+      };
+      yield* updateSnapshot(runId, (snapshot) => ({
+        ...snapshot,
+        status: 'failed',
+        finishedAt,
+        errorMessage,
+      }));
+      yield* Queue.offer(persistenceQueue, { runId, artifactPath, payload: failedEvent });
+      yield* publishEvent(failedEvent);
+    }),
+  );
