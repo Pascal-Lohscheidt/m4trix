@@ -1,4 +1,4 @@
-import { Result, type Schema as S } from 'effect';
+import type { Schema as S } from 'effect';
 import { isEventDefinition } from '../context/context-fold.js';
 import { assertPrincipal } from '../principal.js';
 import type { AgentNetwork } from './agent-network.js';
@@ -14,6 +14,7 @@ import type { ActingPrincipal } from './run-control.js';
 import type { RunEventsOptions } from './run-options.js';
 import { principalMeta } from './run-starter.js';
 import type { RunningNetwork } from './running-network.js';
+import { createStoredReader } from './stored-events.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
@@ -38,11 +39,9 @@ export function eventsOfConversations(
   network: AgentNetwork,
   plane: EventPlane,
 ): RunningNetwork['events'] {
-  const { payloads, logger } = internalsOf(plane);
   const store = network.getBoundedStore();
   const registry = network.getRunRegistry();
-  /** The names of events left out so far: there may be many of one. */
-  const leftOut = new Set<string>();
+  const readStored = createStoredReader(internalsOf(plane), 'app.events');
 
   return (
     scope: ConversationScope,
@@ -67,21 +66,9 @@ export function eventsOfConversations(
     // Who reads is told. Nobody may.
     position.catch(() => {});
 
-    const view = ({ name, meta, stored, told }: FollowedEvent): Envelope | undefined => {
+    const view = ({ name, stored, told }: FollowedEvent): Envelope | undefined => {
       if (only && !only.has(name)) return undefined;
-      if (told || !stored) return told?.envelope;
-      const payload = payloads.readStored({ name, meta, payload: stored.payload }, only?.get(name));
-      if (Result.isSuccess(payload)) return { name, meta, payload: payload.success };
-      if (!leftOut.has(name)) {
-        leftOut.add(name);
-        logger.warn(
-          `[m4trix] app.events left out ${JSON.stringify(name)} (${meta.eventId}), and will leave out ` +
-            "others like it: its stored payload does not decode with the event's schema (change " +
-            `schemas so that stored events still do): ${payload.failure}`,
-          { event: name, eventId: meta.eventId },
-        );
-      }
-      return undefined;
+      return told || !stored ? told?.envelope : readStored(stored, only?.get(name));
     };
     return {
       [Symbol.asyncIterator]: () =>

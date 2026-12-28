@@ -374,9 +374,18 @@ export function createInteractiveStream<
   const streamOf = (plane: EventPlane, run: TrackedRun, meta: EventMeta) =>
     Effect.acquireRelease(
       Effect.sync(() => {
-        const accepts = (envelope: Envelope, publishedTo: readonly string[]): boolean =>
-          isWaitOf(meta.runId, envelope) || (publishedTo.includes(channel) && isWanted(envelope));
-        const { log, recorded, stop } = recordRun(plane, run, meta, { children, accepts });
+        /** Those that came from the store. */
+        const inWireForm = new WeakSet<Envelope>();
+        const { log, recorded, stop } = recordRun(plane, run, meta, {
+          children,
+          accepts: (envelope, channels) =>
+            isWaitOf(meta.runId, envelope) || carries({ ...envelope, channels }),
+          fromStore: (event) => {
+            const envelope = toEnvelope(event);
+            inWireForm.add(envelope);
+            return envelope;
+          },
+        });
         let close: (() => void) | undefined = runStreams(plane).open(meta.runId);
         run.steerer?.onMove((taker) => (isStored) => {
           if (!isStored || !close) return;
@@ -388,15 +397,16 @@ export function createInteractiveStream<
           close?.();
           close = undefined;
         };
-        return { log, recorded, release };
+        return { log, recorded, inWireForm, release };
       }),
       ({ release }) => Effect.sync(release),
     ).pipe(
-      Effect.map(({ log, recorded }) => ({
+      Effect.map(({ log, recorded, inWireForm }) => ({
         // Without `children` it has none of theirs.
         live: log.read(undefined, { children: true }),
         // Live events leave in their wire form: what a resumed stream replays from the store.
-        toWire: (envelope: Envelope) => wireEnvelope(recorded().plane, envelope),
+        toWire: (envelope: Envelope) =>
+          inWireForm.has(envelope) ? envelope : wireEnvelope(recorded().plane, envelope),
         runId: () => recorded().meta.runId,
       })),
     );

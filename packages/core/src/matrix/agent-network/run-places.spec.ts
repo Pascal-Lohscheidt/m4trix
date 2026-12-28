@@ -12,6 +12,7 @@ import { createRunPlaces, type PlaceRequest } from './run-places.js';
 import type { RunInTree } from './run-records.js';
 import { createRunRegistry } from './run-registry.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
+import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import { createProcessRunLedger } from './stores/process-run-ledger.js';
 import type { RunLedger } from './stores/run-ledger.js';
 
@@ -51,6 +52,8 @@ function createPlaces(wrap: (ledger: RunLedger) => Partial<RunLedger> = () => ({
   const registry = createRunRegistry();
   const places = createRunPlaces({
     ledger: { ...ledger, ...wrap(ledger) },
+    store: createInMemoryNetworkStore(),
+    logger: { error: () => {} },
     registry,
     group: () => 'network',
   });
@@ -90,6 +93,7 @@ function createPlaces(wrap: (ledger: RunLedger) => Partial<RunLedger> = () => ({
     const tracked: TrackedRun = {
       outcome: () =>
         isOver ? { status: 'cancelled', payload: { reason: 'requested' } } : undefined,
+      elsewhere: () => undefined,
       accepted: Effect.void,
       neverBegan: () => false,
       steerer: undefined,

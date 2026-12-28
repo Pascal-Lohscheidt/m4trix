@@ -79,6 +79,7 @@ const expectedValues = [
   'RunEndedError',
   'RunFencedError',
   'RunIdInUseError',
+  'RunInterruptedError',
   'RunLifecycleEvent',
   'RunLimitExceededError',
   'RunTimeoutError',

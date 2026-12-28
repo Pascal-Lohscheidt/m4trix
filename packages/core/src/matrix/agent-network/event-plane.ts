@@ -117,6 +117,7 @@ import {
 import { createRunStarter, type RunStarter } from './run-starter.js';
 import { createRunStreams } from './run-streams.js';
 import { superviseRun } from './run-supervisor.js';
+import type { RunElsewhere } from './runs-elsewhere.js';
 import { createSkipReporter } from './skipped-events.js';
 import { createPlaneSteering, createSteerer, offerIn } from './steering.js';
 import type { NonJsonPayloadError } from './stored-payload.js';
@@ -126,6 +127,7 @@ import type {
   StoredEvent,
 } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
+import { isFencedError, RunFencedError } from './stores/run-ledger.js';
 
 export type { Envelope, RunMeta } from './envelope.js';
 export {
@@ -637,9 +639,12 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     const logUnstored = ({ name, meta }: Envelope, { cause }: NetworkStoreError): void =>
       logger.error(`[m4trix] could not store ${name} of run ${meta.runId}:`, cause);
 
+    /** True for a write that the store refused, as the run is not this process's any more. */
+    const isRefused = ({ cause }: NetworkStoreError): boolean => isFencedError(cause);
+
     /**
      * Has `write` tell the store of an event, and tries that again when it fails
-     * (`STORE_WRITE_ATTEMPTS`), as long as `isWanted`.
+     * (`STORE_WRITE_ATTEMPTS`), as long as `isWanted`. What the store refuses it will never take.
      */
     const persist = <A>(
       eventName: string,
@@ -657,6 +662,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             Effect.sync(() => {
               failure = error;
               failures++;
+              if (isRefused(error)) return;
               metric?.({
                 name: 'm4trix.store.append.errors',
                 kind: 'counter',
@@ -672,7 +678,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             Effect.retry({
               schedule: Schedule.exponential(STORE_RETRY_BASE),
               times: STORE_WRITE_ATTEMPTS - 1,
-              while: isWanted,
+              while: (error) => isWanted() && !isRefused(error),
             }),
             Effect.onExit((exit) =>
               metric
@@ -725,27 +731,68 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     };
 
     /**
-     * Appends a durable event to the store. A lifecycle event that cannot be stored is still
-     * delivered (logged instead). Any other event, a fold checkpoint included, fails its run. So does
-     * the report of a detached run: what waits to steer goes to the next one then.
+     * Appends a durable event to the store, which refuses it when this process does not have the run
+     * any more. A lifecycle event that cannot be stored is still delivered (logged instead). Any other
+     * event, a fold checkpoint included, fails its run. So does the report of a detached run: what
+     * waits to steer goes to the next one then.
      */
     const writeToStore = (
+      run: RunRecord,
       envelope: Envelope,
       targets: readonly ChannelName[],
     ): Effect.Effect<void, NetworkStoreError> =>
-      writeCopy(envelope, targets, (stored, key) => store.append(key, stored)).pipe(
+      writeCopy(envelope, targets, (stored, key) =>
+        store.runs && run.place
+          ? store.append(key, stored, run.place.guard())
+          : store.append(key, stored),
+      ).pipe(
         Effect.catch((error) =>
-          isRunLifecycleEnvelope(envelope) && !isReport(envelope)
+          isRunLifecycleEnvelope(envelope) && !isReport(envelope) && !isRefused(error)
             ? Effect.sync(() => leaveUnstored(envelope, error))
             : Effect.fail(error),
         ),
       );
 
+    /** Marks the runs of the tree under `root` as lost, and ends them here without a word of it. */
+    const loseTree = (root: RunInTree): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        if (root.run.isLost) return Effect.void;
+        const { runId } = root.meta;
+        logger.error(
+          `[m4trix] lost run ${runId}: another process has it, as this one was silent for longer ` +
+            'than its lease. What its agents still do here is dropped.',
+        );
+        for (const run of runs.active()) {
+          if (rootOf({ meta: root.meta, run }).run !== root.run) continue;
+          run.isCut = true;
+          run.isLost = true;
+          run.place?.lose();
+        }
+        // Agents see it like a stop.
+        return Effect.asVoid(startEnding(root.meta, root.run, cancelled('requested')));
+      });
+
+    /** To be called when the store has refused to write to the run: finds out why, and ends it. */
+    const leaveRun = (meta: RunMeta, run: RunRecord): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        if (run.isLost) return Effect.void;
+        run.isCut = true;
+        return Effect.flatMap(isDeleted(run), (isGone) =>
+          isGone
+            ? Effect.asVoid(endRun(meta, cancelled('deleted')))
+            : loseTree(rootOf({ meta, run })),
+        );
+      });
+
+    /** Whether it went with its conversation. If the store does not say, who asks later will know. */
+    const isDeleted = ({ place }: RunRecord): Effect.Effect<boolean> =>
+      Effect.promise(async () => place?.isDeleted().catch(() => false) ?? false);
+
     /**
      * Has the run-end event stored with the place of its run given back, and calls `onStored` before
      * the next one in line has its turn. When it cannot be stored the place is free all the same: a
      * run that failed because its store is down must still end, for its clients and for who comes
-     * next.
+     * next. Fails when another process has the run: then this one says nothing of an end.
      */
     const closeRun = (
       run: RunRecord,
@@ -753,7 +800,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       envelope: Envelope,
       targets: readonly ChannelName[],
       onStored: () => void,
-    ): Effect.Effect<void> =>
+    ): Effect.Effect<void, NetworkStoreError> =>
       Effect.suspend(() => {
         /** Nothing is stored of a run that never began. */
         const leaveOut = (): void => {
@@ -764,6 +811,23 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           leaveOut();
           return Effect.andThen(Effect.sync(onStored), leavePlace(place));
         }
+        /** The conversation is gone, and with it all that the store had of the run. */
+        const endDeleted = Effect.sync(() => {
+          unkept.add(envelope);
+          onStored();
+          place.lose();
+        });
+        const endRefused = (error: NetworkStoreError): Effect.Effect<void, NetworkStoreError> =>
+          Effect.flatMap(isDeleted(run), (isGone) =>
+            isGone
+              ? endDeleted
+              : Effect.andThen(loseTree(rootOf({ meta: envelope.meta, run })), Effect.fail(error)),
+          );
+        if (run.isCut) {
+          return endRefused(
+            new NetworkStoreError(envelope.name, new RunFencedError(envelope.meta.runId)),
+          );
+        }
         return Effect.matchEffect(writeCopy(envelope, targets, place.close), {
           onSuccess: () =>
             Effect.sync(() => {
@@ -773,6 +837,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               place.passOn();
             }),
           onFailure: (error) => {
+            if (isRefused(error)) return endRefused(error);
             leaveUnstored(envelope, error);
             onStored();
             return leavePlace(place);
@@ -805,7 +870,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           run.writing = envelope.meta.eventId;
           return run.place && isRunEndEnvelope(envelope)
             ? closeRun(run, run.place, envelope, targets, onStored)
-            : Effect.map(writeToStore(envelope, targets), onStored);
+            : Effect.map(writeToStore(run, envelope, targets), onStored);
         }),
       );
 
@@ -941,7 +1006,12 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       }
       const cause =
         error instanceof NetworkStoreError ? error : new NetworkStoreError(event, error);
-      return endRun({ runId, contextId }, storeErrorOutcome(cause));
+      const failed = Effect.suspend(() => endRun({ runId, contextId }, storeErrorOutcome(cause)));
+      const { parent } = run;
+      // It is the run it was to begin in that this process does not have any more.
+      return parent && isRefused(cause)
+        ? Effect.andThen(leaveRun(parent.meta, parent.run), failed)
+        : failed;
     };
 
     /**
@@ -1076,6 +1146,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       options: PublishOptions,
     ): Effect.Effect<boolean> =>
       Effect.flatMap(Clock.currentTimeMillis, (now) => {
+        // The end of a run that was deleted is still to be told.
+        if (run.isLost || (run.isCut && !isRunEndEnvelope(envelope))) return Effect.succeed(false);
         const isRuntimes = isReservedEventName(envelope.name) && !isReport(envelope);
         const { waitForRoom, onTaken, onStored, toAgents = !isRuntimes } = options;
         const { start } = run;
@@ -1178,10 +1250,12 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           Effect.matchEffect({
             onSuccess: () => deliver,
             onFailure: (error) =>
-              Effect.map(endRun(envelope.meta, storeErrorOutcome(error)), (hasFailed) => {
-                if (!hasFailed) logUnstored(envelope, error);
-                return false;
-              }),
+              isRefused(error)
+                ? Effect.as(leaveRun(envelope.meta, run), false)
+                : Effect.map(endRun(envelope.meta, storeErrorOutcome(error)), (hasFailed) => {
+                    if (!hasFailed) logUnstored(envelope, error);
+                    return false;
+                  }),
           }),
         );
         return seeThrough(publishing);
@@ -1289,12 +1363,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
 
     /** `meta` of a runtime event about the run, with the run's principal. */
     const ownedMeta = (meta: RunMeta): EventMeta => {
-      const principalId = runs.find(meta.runId)?.owner?.principalId;
-      return {
-        runId: meta.runId,
-        contextId: meta.contextId,
-        ...(principalId !== undefined && { principalId }),
-      };
+      const { runId, contextId } = meta;
+      return { runId, contextId, ...metaOfPrincipal(runs.find(runId)?.owner?.principalId) };
     };
 
     /**
@@ -1324,7 +1394,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         // The run-end event reports the usage spent until now.
         const outcome = withRunUsage(requested, run.usage && snapshotUsage(run.usage));
         run.outcome = outcome;
-        openLastWords(run);
+        // Nobody would keep them.
+        if (!run.isCut) openLastWords(run);
         run.queuedAs = undefined;
         if (run.start) {
           Deferred.doneUnsafe(run.start.accepted, Exit.void);
@@ -1332,7 +1403,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         }
         let isRecorded = false;
         const record = (): void => {
-          if (isRecorded || run.neverBegan) return;
+          if (isRecorded || run.neverBegan || run.isLost) return;
           isRecorded = true;
           recordRunMetrics(metric, run, outcome, now);
         };
@@ -1406,10 +1477,16 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       return Effect.suspend(() => endAndWait(meta, runs.record(meta.runId), outcome));
     }
 
+    const elsewhereOf = ({ runId, contextId }: RunMeta, { owner }: RunRecord): RunElsewhere =>
+      network
+        .getRunPlaces(store)
+        .elsewhere({ runId, contextId, ...metaOfPrincipal(owner?.principalId) }, () => shutDown);
+
     const trackRun = (meta: RunMeta, run: RunRecord): TrackedRun => {
       const awaitConcluded = Deferred.await(run.concluded);
       return {
         outcome: () => run.outcome,
+        elsewhere: () => (run.isLost ? elsewhereOf(meta, run) : undefined),
         accepted: run.start ? Deferred.await(run.start.accepted) : Effect.void,
         steerer: run.steerer,
         askers: run.askers,
@@ -1451,9 +1528,19 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     };
 
     const awaitRunEnd = (runId: string): Effect.Effect<RunOutcome> =>
-      Effect.flatMap(runs.whenSeen(runId), (run) => Deferred.await(run.ended));
+      Effect.gen(function* () {
+        const run = yield* runs.whenSeen(runId);
+        const outcome = yield* Deferred.await(run.ended);
+        if (!run.isLost) return outcome;
+        const meta = { runId, contextId: run.contextId as string };
+        return yield* Effect.promise(() => elsewhereOf(meta, run).outcome());
+      });
 
-    const getRunOutcome = (runId: string): RunOutcome | undefined => runs.find(runId)?.outcome;
+    /** How the run ended, as far as it did that here. */
+    const outcomeHere = (run: RunRecord | undefined): RunOutcome | undefined =>
+      run?.isLost ? undefined : run?.outcome;
+
+    const getRunOutcome = (runId: string): RunOutcome | undefined => outcomeHere(runs.find(runId));
 
     const reportAgentError = (
       trigger: Envelope,
@@ -1720,7 +1807,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             contextId: run.contextId,
             startId: run.start?.id,
             queuedAs: run.queuedAs,
-            outcome: run.outcome,
+            outcome: outcomeHere(run),
           }
         );
       },
@@ -1740,6 +1827,17 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     setPlaneInternals(plane, internals);
     return plane;
   });
+
+/** `principalId` for an event's meta: none for an anonymous run. */
+const metaOfPrincipal = (principalId: string | undefined): { readonly principalId?: string } =>
+  principalId === undefined ? {} : { principalId };
+
+/** The run at the top of the tree that a run is in. */
+const rootOf = (run: RunInTree): RunInTree => {
+  let root = run;
+  while (root.run.parent) root = root.run.parent;
+  return root;
+};
 
 const cancelled = (reason: RunCancelledPayload['reason']): RunOutcome => ({
   status: 'cancelled',

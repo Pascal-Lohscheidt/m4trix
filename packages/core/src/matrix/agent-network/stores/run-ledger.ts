@@ -343,3 +343,7 @@ export class RunFencedError extends Error {
     this.name = 'RunFencedError';
   }
 }
+
+/** @internal True for a `RunFencedError`, also for one of another copy of this package. */
+export const isFencedError = (error: unknown): error is RunFencedError =>
+  (error as { readonly _tag?: unknown } | null | undefined)?._tag === 'RunFencedError';

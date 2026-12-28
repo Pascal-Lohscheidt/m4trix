@@ -202,7 +202,8 @@ export class RunLimitExceededError extends Error {
  * (`EmitValidationError`). `run-unavailable`: only on a resumed SSE stream (never stored), for a
  * run this server neither runs nor has a run-end event of (see `RunUnavailableError`).
  * `stream-error`: only on an SSE stream (never stored) the server failed to keep writing; the
- * run itself may have gone on (see `streamFailedEnvelope`).
+ * run itself may have gone on (see `streamFailedEnvelope`). `interrupted`: the process that had the
+ * run is gone (see `RunInterruptedError`).
  */
 export type RunErrorKind =
   | 'agent-error'
@@ -212,7 +213,8 @@ export type RunErrorKind =
   | 'store-error'
   | 'invalid-emit'
   | 'run-unavailable'
-  | 'stream-error';
+  | 'stream-error'
+  | 'interrupted';
 
 /**
  * Description of an error: never carries a stack trace or the original error object. A client gets
@@ -278,7 +280,9 @@ export type RunCancelledPayload = {
    * (`app.cancel()`, the exposed handle's `cancel()`, an adapter's `cancelHandler()`).
    * `shutdown`: the app was stopped (`app.stop()`) while the run was going on. `parent-ended`: the
    * run it was begun in ended first, or the call of `ctx.run` it answers was over. `interrupted`:
-   * another run was started in its conversation, with `whenBusy: 'interrupt'`.
+   * another run was started in its conversation, with `whenBusy: 'interrupt'`. `deleted`: its
+   * conversation was deleted while it went on. The store has nothing of that run any more, its end
+   * included.
    */
   reason:
     | 'client-abort'
@@ -286,7 +290,8 @@ export type RunCancelledPayload = {
     | 'requested'
     | 'shutdown'
     | 'parent-ended'
-    | 'interrupted';
+    | 'interrupted'
+    | 'deleted';
 } & RunEndUsage;
 
 /**
@@ -470,6 +475,42 @@ export class NetworkStoreError extends Error {
   ) {
     super(`Could not write event "${eventName}" to the network store`);
     this.name = 'NetworkStoreError';
+  }
+}
+
+/**
+ * The process that had the run is gone, or was silent for longer than its `lease`: it crashed, was
+ * killed, or was paused. Another process of the network has ended the run.
+ */
+export class RunInterruptedError extends Error {
+  readonly _tag = 'RunInterruptedError';
+
+  constructor() {
+    super('The run was interrupted: the server it was on stopped, or was silent for too long');
+    this.name = 'RunInterruptedError';
+  }
+}
+
+/** @internal The outcome of a run that nobody carries on. */
+export function interruptedOutcome(): RunOutcome {
+  const error = new RunInterruptedError();
+  return {
+    status: 'failed',
+    error,
+    payload: { error: { ...serializeError(error), kind: 'interrupted' } },
+  };
+}
+
+/**
+ * @internal Another process has the run: what tracers of this one get for it. It is neither over nor
+ * cancelled, so no client and no app ever sees this.
+ */
+export class RunLostError extends Error {
+  readonly _tag = 'RunLostError';
+
+  constructor() {
+    super('The run goes on in another process, as this one was silent for longer than its lease');
+    this.name = 'RunLostError';
   }
 }
 

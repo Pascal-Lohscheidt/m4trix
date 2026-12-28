@@ -627,7 +627,13 @@ describe('cancel(runId)', () => {
       SseProxyHandle['cancel'] | undefined
     >();
     expectTypeOf<RunCancelledPayload['reason']>().toEqualTypeOf<
-      'client-abort' | 'stream-closed' | 'requested' | 'shutdown' | 'parent-ended' | 'interrupted'
+      | 'client-abort'
+      | 'stream-closed'
+      | 'requested'
+      | 'shutdown'
+      | 'parent-ended'
+      | 'interrupted'
+      | 'deleted'
     >();
   });
 });

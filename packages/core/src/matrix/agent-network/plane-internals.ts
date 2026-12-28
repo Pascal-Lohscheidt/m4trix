@@ -31,6 +31,7 @@ import type { RunTimeouts } from './run-options.js';
 import type { RunRecord, RunRefusal } from './run-records.js';
 import type { RunRegistry } from './run-registry.js';
 import type { RunStreams } from './run-streams.js';
+import type { RunElsewhere } from './runs-elsewhere.js';
 import type { PlaneSteering, Steerer } from './steering.js';
 import type { AgentNetworkStoreKey } from './stores/agent-network-store.js';
 import type { BusyPolicy, WhenBusy } from './when-busy.js';
@@ -238,8 +239,13 @@ export type RunInfo = {
  * (`ENDED_RUNS_REMEMBERED`); this one answers for as long as it is held.
  */
 export type TrackedRun = {
-  /** `undefined` while the run is going on. */
+  /** `undefined` while the run is going on. Of one that this process has lost it says nothing. */
   readonly outcome: () => RunOutcome | undefined;
+  /**
+   * The run as the store has it, once this process has lost it: it is over here, with nothing said of
+   * its end, and goes on in another one.
+   */
+  readonly elsewhere: () => RunElsewhere | undefined;
   /**
    * Succeeds once the event the run begins with is stored, or it waits for its place in the
    * conversation, or it is over. Fails when it is refused: it is no run then.

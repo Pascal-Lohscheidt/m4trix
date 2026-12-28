@@ -30,7 +30,7 @@ import {
   RunEndedError,
   RunIdInUseError,
 } from './run-errors.js';
-import { createRunHandle, outcomeOf } from './run-handle.js';
+import { createHandleReader, createRunHandle, findStoredAnswer, outcomeOf } from './run-handle.js';
 import {
   isReservedEventName,
   outcomeError,
@@ -38,6 +38,7 @@ import {
   pickRunLimits,
   ReservedEventNameError,
   type RunLimitOptions,
+  RunLostError,
   type RunOutcome,
 } from './run-lifecycle.js';
 import { recordRun } from './run-log.js';
@@ -127,6 +128,8 @@ export type ClaimedRun = {
   readonly delivered: Effect.Effect<boolean, unknown>;
   /** The event it was to run `until`, once that came. */
   readonly answer: () => Envelope | undefined;
+  /** The same of a run that has `ended` in another process, where nobody here could hear it. */
+  readonly storedAnswer: (ended: RunOutcome) => Promise<Envelope | undefined>;
   /**
    * Records its events from now on. Succeeds with its handle once it is sure that there is such a
    * run; when it steers, with that of the run that has its event. Fails when it is refused.
@@ -181,7 +184,7 @@ export const principalMeta = (principal: Principal | undefined): { principalId?:
  * that. It does not end that run, and neither does `signal`: that only ends the waiting.
  */
 export async function answerOf<TUntil extends AwaitedEvents>(
-  { meta, run, answer }: ClaimedRun,
+  { meta, run, answer, storedAnswer }: ClaimedRun,
   until: TUntil,
   caller: string,
   signal?: AbortSignal,
@@ -189,11 +192,11 @@ export async function answerOf<TUntil extends AwaitedEvents>(
   const names = awaitedNames(until, caller);
   const taken = run.steerer && awaitAnswerOfTaker(run.steerer, until, names, signal);
   await Effect.runPromise(run.accepted);
-  const { runId, answered, ended } = (await taken) ?? {
-    runId: meta.runId,
-    ended: await outcomeOf(run),
-    answered: answer(),
+  const itsOwn = async () => {
+    const ended = await outcomeOf(run);
+    return { runId: meta.runId, ended, answered: answer() ?? (await storedAnswer(ended)) };
   };
+  const { runId, answered, ended } = (await taken) ?? (await itsOwn());
   if (!answered) throw new RunEndedError(runId, ended, names);
   return awaitedResult(until, answered) as AwaitedResult<TUntil>;
 }
@@ -206,6 +209,7 @@ async function awaitAnswerOfTaker(
   signal: AbortSignal | undefined,
 ) {
   const isAnswered = Deferred.makeUnsafe<void>();
+  const startId = steerer.event.meta.eventId as string;
   let answered: Envelope | undefined;
   let stop = (): void => {};
   steerer.answeredBy = names;
@@ -218,7 +222,7 @@ async function awaitAnswerOfTaker(
         answered ??= envelope;
         Deferred.doneUnsafe(isAnswered, Exit.void);
       }
-      isOn ||= envelope.meta.eventId === steerer.event.meta.eventId;
+      isOn ||= envelope.meta.eventId === startId;
     });
     return (isStored) => {
       stop = () => {
@@ -230,13 +234,16 @@ async function awaitAnswerOfTaker(
   });
   const taker = await Effect.runPromise(steerer.taken);
   if (!taker) return undefined;
-  const { run, meta } = taker;
-  run.askers.asked();
+  const { run, meta, plane } = taker;
   try {
-    await Effect.runPromise(
-      Effect.raceFirst(Deferred.await(isAnswered), run.awaitConcluded),
+    const ended = await Effect.runPromise(
+      Effect.raceFirst(
+        Effect.as(Deferred.await(isAnswered), undefined),
+        Effect.promise(() => outcomeOf(run)),
+      ),
       signal && { signal },
     );
+    answered ??= ended && (await findStoredAnswer({ run, plane, ended, until, startId }));
   } catch (error) {
     signal?.throwIfAborted();
     throw error;
@@ -282,6 +289,7 @@ export const createRunStarter = (own: {
     const runPromise = Effect.runPromiseWith(context);
     const runFork = Effect.runForkWith(context);
     const running = yield* FiberSet.make<void, never>();
+    const readStored = createHandleReader(plane);
 
     const unheard = unheardIn.get(network) ?? new Set();
     unheardIn.set(network, unheard);
@@ -439,6 +447,8 @@ export const createRunStarter = (own: {
           if (!isStart && names.has(envelope.name) && !isLastWord(envelope)) answer ??= envelope;
         });
       }
+      const storedAnswer: ClaimedRun['storedAnswer'] = async (ended) =>
+        until && findStoredAnswer({ run, plane, ended, until, startId });
 
       const listening = stops.map(([signal, reason]) => {
         const stop = (): void => {
@@ -473,10 +483,11 @@ export const createRunStarter = (own: {
         yield* Effect.forkIn(deliver, scope);
         yield* run.awaitConcluded;
         const ended = run.outcome() as RunOutcome;
+        const isLost = run.elsewhere() !== undefined;
         for (const stopListening of listening) stopListening();
         const { origin } = begun ?? {};
-        // One that was refused is no run.
-        if (origin && Exit.isSuccess(yield* Effect.exit(run.accepted))) {
+        // One that was refused is no run, and of one that was lost the process that has it tells.
+        if (origin && !isLost && Exit.isSuccess(yield* Effect.exit(run.accepted))) {
           // On its own: what goes on there may take long.
           fork(
             reportEnd({ network, internals: internalsOf(plane), begin }, origin, {
@@ -486,13 +497,15 @@ export const createRunStarter = (own: {
         }
         if (run.neverBegan()) return;
         yield* traceStart;
-        if (ended.status === 'failed') {
+        if (ended.status === 'failed' && !isLost) {
           const { logger } = internalsOf(plane);
           if (checked.isUnattended) logFailure(logger, meta, ended);
           else run.askers.failed(() => logFailure(logger, meta, ended, { isUnasked: true }));
         }
         yield* Effect.promise(() =>
-          tracer.onRunEnd(meta, outcomeError(ended), { status: outcomeTraceStatus(ended) }),
+          isLost
+            ? tracer.onRunEnd(meta, new RunLostError(), { status: 'cancelled' })
+            : tracer.onRunEnd(meta, outcomeError(ended), { status: outcomeTraceStatus(ended) }),
         );
         // A tree of runs is flushed as one, by its outermost.
         if (!parent) yield* Effect.promise(() => tracer.flush());
@@ -503,7 +516,7 @@ export const createRunStarter = (own: {
           plane,
           run,
           { ...meta, ...principalMeta(principal), ...(parent && { parentRunId: parent.runId }) },
-          { children: true },
+          { children: true, fromStore: readStored },
         );
         return Effect.map(Effect.andThen(run.accepted, run.steerer?.taken ?? Effect.void), () =>
           createRunHandle({ ...recorded(), log, startedAs: runId, runPromise }),
@@ -519,6 +532,7 @@ export const createRunStarter = (own: {
         carriedOut: Deferred.await(carriedOut),
         delivered: Deferred.await(delivered),
         answer: () => answer,
+        storedAnswer,
         follow,
         askers: run.askers,
       };

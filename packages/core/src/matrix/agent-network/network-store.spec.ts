@@ -720,9 +720,8 @@ describe('network store', () => {
           }),
         },
       ]);
-      // The store may have taken the start although it said no: so it gets the end, too.
+      // The store says that it does not have the run, so it is not asked to keep its end.
       expect(error.mock.calls.map(([message]) => message)).toEqual([
-        '[m4trix] could not store m4trix:run.failed of run run-x:',
         expect.stringContaining('run run-x failed (store-error)'),
       ]);
     });

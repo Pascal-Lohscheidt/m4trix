@@ -576,6 +576,8 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     if (!places) {
       places = createRunPlaces({
         ledger: bounded.runs ?? createProcessRunLedger(bounded),
+        store: bounded,
+        logger: this._logger,
         registry: this._runRegistry,
         group: () => {
           // Without a name it is a network of its own, whoever else has the store.

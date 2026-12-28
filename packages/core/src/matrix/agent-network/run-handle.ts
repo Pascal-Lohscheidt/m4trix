@@ -1,18 +1,51 @@
 import { Effect, type Schema as S } from 'effect';
 import type { AgentNetworkEventDef, EventMeta } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
-import type { TrackedRun } from './plane-internals.js';
+import type { EventPlane } from './event-plane.js';
+import { internalsOf, type TrackedRun } from './plane-internals.js';
+import type { AwaitedEvents } from './replies.js';
 import { isRunEndEnvelope, type RunOutcome } from './run-lifecycle.js';
 import type { RunLog } from './run-log.js';
 import type { RunEventsOptions, RunHandle } from './run-options.js';
+import { createStoredReader } from './stored-events.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
-/** Resolves with how `run` ends, which counts as asking for it (see `Askers`). */
+/** Resolves with how `run` ends, wherever that is, which counts as asking for it (see `Askers`). */
 export async function outcomeOf(run: TrackedRun): Promise<RunOutcome> {
   run.askers.asked();
   await Effect.runPromise(run.awaitConcluded);
-  return run.outcome() as RunOutcome;
+  return run.elsewhere()?.outcome() ?? (run.outcome() as RunOutcome);
+}
+
+/** Makes events that the store has of a run what those are that its handle heard on `plane`. */
+export const createHandleReader = (plane: EventPlane): ReturnType<typeof createStoredReader> =>
+  createStoredReader(internalsOf(plane), 'the handle of a run');
+
+/**
+ * The first event `until` that the store has of `run` after the event `startId`: its answer, when it
+ * has `ended` in another process, where nobody here could hear it.
+ */
+export async function findStoredAnswer({
+  run,
+  plane,
+  ended,
+  until,
+  startId,
+}: {
+  readonly run: TrackedRun;
+  readonly plane: EventPlane;
+  readonly ended: RunOutcome;
+  readonly until: AwaitedEvents;
+  readonly startId: string;
+}): Promise<Envelope | undefined> {
+  const elsewhere = run.elsewhere();
+  // What it emitted while it was cancelled answers nobody.
+  if (!elsewhere || ended.status === 'cancelled') return undefined;
+  const defs = new Map([until].flat().map((def) => [def.name, def]));
+  const events = await elsewhere.read(new Set([startId]), { children: false, since: startId });
+  const found = events.find(({ name }) => defs.has(name));
+  return found && createHandleReader(plane)(found, defs.get(found.name));
 }
 
 /**

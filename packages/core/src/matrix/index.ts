@@ -95,6 +95,7 @@ export {
   type RunErrorKind,
   type RunFailedEnvelope,
   type RunFailedPayload,
+  RunInterruptedError,
   type RunLifecycleEnvelope,
   RunLifecycleEvent,
   type RunLifecycleEventName,

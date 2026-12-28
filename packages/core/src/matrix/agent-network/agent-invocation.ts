@@ -386,7 +386,7 @@ export function handleEntry(
       catch: (error: unknown) => error,
     });
     // The run may have been cancelled while its start was traced: that has no last words then.
-    const invoke = Effect.suspend(() => (run.lastWords ? Effect.never : begin));
+    const invoke = Effect.suspend(() => (run.lastWords || run.isCut ? Effect.never : begin));
 
     const attributes = () => ({
       agentId,

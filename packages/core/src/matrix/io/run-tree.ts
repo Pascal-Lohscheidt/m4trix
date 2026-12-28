@@ -15,6 +15,8 @@ const isChildStarted = <E extends { readonly name: string; readonly payload: unk
   event.name === RunLifecycleEvent.childStarted &&
   (event.payload as ChildStartedEnvelope['payload']).detached !== true;
 
+type ReadRun = (run: RunMeta) => Promise<ReadonlyArray<StoredEvent>>;
+
 /** What a resumed stream sends before it goes on live. */
 export type Replay = {
   readonly events: StoredEvent[];
@@ -36,7 +38,7 @@ export type Replay = {
  * going on at the position come from their beginning. Those over by then have been sent.
  */
 export async function readReplay(input: {
-  readonly readRun: (run: RunMeta) => Promise<ReadonlyArray<StoredEvent>>;
+  readonly readRun: ReadRun;
   readonly run: RunMeta;
   readonly position: string;
   readonly children: boolean;
@@ -47,33 +49,61 @@ export async function readReplay(input: {
   const position = stored[at];
   if (!position) return undefined;
 
-  const events: StoredEvent[] = [];
-  const upToPosition = stored.slice(0, at + 1);
-  const seen = new Set(upToPosition.flatMap(({ meta: { eventId } }) => eventId ?? []));
-  const replay = async (run: ReadonlyArray<StoredEvent>): Promise<void> => {
-    for (const event of run) {
-      const id = event.meta.eventId;
-      if (id !== undefined) {
-        if (seen.has(id)) continue;
-        seen.add(id);
-      }
-      events.push(event);
-      // One after the other: a run may have begun many, and the store has others to serve.
-      if (children && isChildStarted(event)) await replay(await readRun(event.payload));
-    }
-  };
-  if (children) {
-    const goingOn = new Map<string, RunMeta>();
-    for (const event of upToPosition) {
-      if (isChildStarted(event)) goingOn.set(event.payload.runId, event.payload);
-      if (event.name === RunLifecycleEvent.childEnded) {
-        goingOn.delete((event.payload as RunMeta).runId);
-      }
-    }
-    for (const child of goingOn.values()) await replay(await readRun(child));
-  }
-  await replay(stored.slice(at + 1));
+  const seen = new Set(idsOf(stored.slice(0, at + 1)));
+  const events = await takeUnseen(stored, { readRun, seen, children });
   return { events, seen, position };
+}
+
+/**
+ * Reads what a run has in the store that is not among the events `seen`, in its order. With
+ * `children` the runs begun in it come too, each after the event that says it began, but for those
+ * that were over by then. With `since` it is all from the event with that id on.
+ */
+export const readUnseen = async (input: {
+  readonly readRun: ReadRun;
+  readonly run: RunMeta;
+  readonly seen: ReadonlySet<string>;
+  readonly children: boolean;
+  readonly since?: string | undefined;
+}): Promise<StoredEvent[]> => {
+  const { readRun, run, seen, since } = input;
+  const stored = await readRun(run);
+  const at = since === undefined ? 0 : stored.findIndex((event) => event.meta.eventId === since);
+  return takeUnseen(stored.slice(Math.max(at, 0)), { ...input, seen: new Set(seen) });
+};
+
+const idsOf = (events: ReadonlyArray<StoredEvent>): string[] =>
+  events.flatMap(({ meta: { eventId } }) => eventId ?? []);
+
+/** Those of `stored`, all events of a run, that are not `seen`, which they are from then on. */
+async function takeUnseen(
+  stored: ReadonlyArray<StoredEvent>,
+  options: {
+    readonly readRun: ReadRun;
+    readonly seen: Set<string>;
+    readonly children: boolean;
+  },
+): Promise<StoredEvent[]> {
+  const { readRun, seen, children } = options;
+  const isSeen = ({ meta: { eventId } }: StoredEvent): boolean =>
+    eventId !== undefined && seen.has(eventId);
+  /** The runs that were over: all there is of them was seen. */
+  const over = new Set(
+    stored
+      .filter((event) => event.name === RunLifecycleEvent.childEnded && isSeen(event))
+      .map(({ payload }) => (payload as RunMeta).runId),
+  );
+  const unseen: StoredEvent[] = [];
+  for (const event of stored) {
+    if (!isSeen(event)) {
+      unseen.push(event);
+      if (event.meta.eventId !== undefined) seen.add(event.meta.eventId);
+    }
+    if (!children || !isChildStarted(event) || over.has(event.payload.runId)) continue;
+    // One after the other: a run may have begun many, and the store has others to serve.
+    unseen.push(...(await takeUnseen(await readRun(event.payload), options)));
+  }
+  return unseen;
 }
 
 /** True for the event that ends the run `runId` itself, not one begun in it. */

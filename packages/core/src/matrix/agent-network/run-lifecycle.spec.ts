@@ -74,6 +74,7 @@ describe('run lifecycle events', () => {
           | 'invalid-emit'
           | 'run-unavailable'
           | 'stream-error'
+          | 'interrupted'
         >();
       }
     }

@@ -32,6 +32,13 @@ export type RunRecord = {
   outcome: RunOutcome | undefined;
   /** Its run-end event is on its way to the store: nothing follows it. */
   isClosed: boolean;
+  /**
+   * The store takes nothing of it any more, as another process has the run or its conversation is
+   * gone. So nobody here is told anything of it either, but that it was deleted.
+   */
+  isCut: boolean;
+  /** Another process has it: it is over here, but how it ends is not known (see `RunElsewhere`). */
+  isLost: boolean;
   /** What its agents still have to say, from when it was cancelled until all of that is published. */
   lastWords: LastWords | undefined;
   /**
@@ -247,6 +254,8 @@ const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
   concluded: Deferred.makeUnsafe<void>(),
   outcome: undefined,
   isClosed: false,
+  isCut: false,
+  isLost: false,
   lastWords: undefined,
   invocations: new Set(),
   leftBehind: new Set(),

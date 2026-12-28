@@ -15,6 +15,7 @@ const newPlane = () => Effect.runSync(createEventPlane({ network }));
 function runOn(plane = newPlane(), runId = 'r', principalId?: string): RunningRun {
   const run: TrackedRun = {
     outcome: () => undefined,
+    elsewhere: () => undefined,
     accepted: Effect.never,
     neverBegan: () => false,
     steerer: undefined,

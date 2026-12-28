@@ -744,7 +744,7 @@ export const ChildRunEnded: AgentNetworkEventDef<"m4trix:child.ended", S.Struct<
         readonly name: S.String;
         readonly message: S.String;
     }>, S.Struct<{
-        readonly kind: S.Literals<readonly ["agent-error", "idle-timeout", "max-duration", "store-error", "run-unavailable", "stream-error"]>;
+        readonly kind: S.Literals<readonly ["agent-error", "idle-timeout", "max-duration", "store-error", "run-unavailable", "stream-error", "interrupted"]>;
         readonly name: S.String;
         readonly message: S.String;
     }>]>>;
@@ -2409,7 +2409,7 @@ export class RunCancelledError extends Error {
 
 // @public (undocumented)
 export type RunCancelledPayload = {
-    reason: 'client-abort' | 'stream-closed' | 'requested' | 'shutdown' | 'parent-ended' | 'interrupted';
+    reason: 'client-abort' | 'stream-closed' | 'requested' | 'shutdown' | 'parent-ended' | 'interrupted' | 'deleted';
 } & RunEndUsage;
 
 // @public (undocumented)
@@ -2451,7 +2451,7 @@ export type RunEndUsage = {
 };
 
 // @public
-export type RunErrorKind = 'agent-error' | 'idle-timeout' | 'max-duration' | 'limit-exceeded' | 'store-error' | 'invalid-emit' | 'run-unavailable' | 'stream-error';
+export type RunErrorKind = 'agent-error' | 'idle-timeout' | 'max-duration' | 'limit-exceeded' | 'store-error' | 'invalid-emit' | 'run-unavailable' | 'stream-error' | 'interrupted';
 
 // @public
 export type RunEventsOptions = {
@@ -2512,6 +2512,13 @@ export class RunIdInUseError extends Error {
     toJSON(): {
         readonly error: 'run_id_in_use';
     };
+}
+
+// @public
+export class RunInterruptedError extends Error {
+    constructor();
+    // (undocumented)
+    readonly _tag = "RunInterruptedError";
 }
 
 // @public

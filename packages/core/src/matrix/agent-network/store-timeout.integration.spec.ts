@@ -311,6 +311,28 @@ describe('a store that takes an event and says so too late', () => {
   });
 });
 
+test('an event that was given up does not arrive any more once its run is over', async () => {
+  const refusals: unknown[] = [];
+  const { store, names } = storeWith(
+    () => ({}),
+    async ({ name }, goOn) => {
+      if (name === 'answer') await sleep(5 * SECOND);
+      await goOn().catch((error) => {
+        refusals.push(error);
+        throw error;
+      });
+    },
+  );
+  const { outcome } = await play(await begin({ store, storeTimeout: '1 second' }));
+  expect(outcome).toMatchObject({ status: 'failed', payload: { error: { kind: 'store-error' } } });
+  expect(await names()).toEqual(['go', failed]);
+
+  await vi.advanceTimersByTimeAsync(20 * SECOND);
+  expect(refusals).toHaveLength(3);
+  expect(refusals[0]).toMatchObject({ _tag: 'RunFencedError', runId: 'r' });
+  expect(await names()).toEqual(['go', failed]);
+});
+
 describe('a store that does not answer a question', () => {
   const silent = () => ({
     readRun: vi.fn(never),
