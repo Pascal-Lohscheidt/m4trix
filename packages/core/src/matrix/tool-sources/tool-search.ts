@@ -3,7 +3,7 @@ import { ToolDefinitionError } from '../tool-errors.js';
 import type { ToolJsonSchema } from '../tool-formatters.js';
 import type { ToolSource } from '../tool-source.js';
 import { toolOverTools, toolsOf } from './inner-tools.js';
-import { cutJson, cutText } from './text.js';
+import { cutJson, cutText } from '../text.js';
 
 /** How long the list of names in the description of `search_tools` may be. */
 const MAX_NAMES_CHARS = 2_000;

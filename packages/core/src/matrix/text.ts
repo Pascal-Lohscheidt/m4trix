@@ -1,4 +1,4 @@
-import { describeCause } from '../tool-errors.js';
+import { describeCause } from './tool-errors.js';
 
 /** The most characters of a tool's output that a model gets: about 25,000 tokens. */
 const MAX_OUTPUT_CHARS = 100_000;
@@ -7,7 +7,7 @@ const MAX_OUTPUT_CHARS = 100_000;
  * `text` with a mark for each half of a surrogate pair. That is no character, and a provider that
  * finds one refuses the request, and every later one of the conversation.
  */
-const wholeCharacters = (text: string): string => text.replace(/\p{Surrogate}/gu, '�');
+export const wholeCharacters = (text: string): string => text.replace(/\p{Surrogate}/gu, '�');
 
 /** `value` as JSON with {@link wholeCharacters}. */
 export const jsonText = (value: unknown): string =>
@@ -15,6 +15,9 @@ export const jsonText = (value: unknown): string =>
   (JSON.stringify(value) ?? 'null').replace(/\\\\|\\ud[0-9a-f]{3}/g, (found) =>
     found === '\\\\' ? found : '�',
   );
+
+/** A copy of `value` as JSON carries it, with {@link wholeCharacters}. */
+export const toJson = (value: unknown): unknown => JSON.parse(jsonText(value));
 
 /** The first `max` characters of `text`, without half of the last one. */
 const startOf = (text: string, max: number): string =>

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { cutError, cutJson, cutText, oneLine } from './text.js';
+import { cutError, cutJson, cutText, oneLine, toJson } from './text.js';
 
 describe('a text for a model', () => {
   test('is cut with a note of what is missing, but not within a character', () => {
@@ -34,5 +34,13 @@ describe('a text for a model', () => {
     expect(cutJson('x'.repeat(100_001))).toMatch(/^x+\n\[cut here: 1 more characters\]$/);
     expect(cutJson(['x'.repeat(100_000)])).toMatch(/^\["x+\n\[cut here: 4 more characters\]$/);
     expect(cutJson(undefined)).toBeNull();
+  });
+
+  test('has no half of a character in it, also not as JSON', () => {
+    expect(toJson({ '\ud83d': ['a\udc00', '\\ud83d', '😀'], at: new Date(0) })).toEqual({
+      '\ufffd': ['a\ufffd', '\\ud83d', '😀'],
+      at: '1970-01-01T00:00:00.000Z',
+    });
+    expect(toJson(undefined)).toBeNull();
   });
 });

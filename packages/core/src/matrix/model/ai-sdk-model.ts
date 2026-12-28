@@ -1,5 +1,6 @@
-import type { AiSdkHelpers, ToolJsonSchema } from '../tool-formatters.js';
+import { toJson, wholeCharacters } from '../text.js';
 import { describeCause } from '../tool-errors.js';
+import type { AiSdkHelpers, ToolJsonSchema } from '../tool-formatters.js';
 import {
   type AiSdkPart,
   type AiSdkStreamResult,
@@ -127,6 +128,10 @@ export function aiSdkModel<TStreamText extends AiSdkStreamText>(
   };
 }
 
+/**
+ * A request as the SDK wants it. Texts and JSON in it are made safe on the way: a provider refuses
+ * half of a character (what `slice` leaves of an emoji), the SDK a `Date` or an `undefined`.
+ */
 function toSdkRequest(
   request: ModelRequest,
   defaults: ProviderData | undefined,
@@ -134,7 +139,7 @@ function toSdkRequest(
 ): object {
   const { system, messages, tools = [], toolChoice, maxOutputTokens, temperature } = request;
   return {
-    ...(system === undefined ? {} : { system }),
+    ...(system === undefined ? {} : { system: wholeCharacters(system) }),
     messages: messages.flatMap(toSdkMessage),
     // Providers refuse a tool choice without tools.
     ...(tools.length === 0
@@ -143,7 +148,10 @@ function toSdkRequest(
           tools: Object.fromEntries(
             tools.map(({ name, description, parameters }) => [
               name,
-              { description, inputSchema: jsonSchema(parameters) },
+              {
+                description: wholeCharacters(description),
+                inputSchema: jsonSchema(toJson(parameters) as typeof parameters),
+              },
             ]),
           ),
           ...(toolChoice === undefined
@@ -175,7 +183,9 @@ function mergePerProvider(defaults: ProviderData = {}, own: ProviderData): Provi
 function toSdkMessage(message: ModelMessage): object[] {
   const { role, content } = message;
   if (typeof content === 'string') {
-    return role === 'assistant' && content === '' ? [] : [{ role, content }];
+    return role === 'assistant' && content === ''
+      ? []
+      : [{ role, content: wholeCharacters(content) }];
   }
   if (role === 'tool') return [{ role, content: content.map(toSdkToolResult) }];
   const parts = content
@@ -192,10 +202,11 @@ function toSdkPart(part: ModelText | ModelFile | ModelReasoning | ModelToolCall)
   if (part.type === 'tool-call') {
     const { invalidInput: _, input, ...call } = part;
     // Providers want an object as input, also of a call that had none.
-    return { ...call, input: input ?? {} };
+    return { ...call, input: toJson(input ?? {}) };
   }
   if (part.type === 'file') return { ...part, data: withoutDataUrl(part.data) };
-  return part;
+  if (part.type === 'text') return { ...part, text: wholeCharacters(part.text) };
+  return part; // reasoning is signed as it is
 }
 
 function toSdkToolResult({
@@ -212,8 +223,8 @@ function toSdkToolResult({
     toolName,
     output:
       typeof output === 'string'
-        ? { type: isError ? 'error-text' : 'text', value: output }
-        : { type: isError ? 'error-json' : 'json', value: output ?? null },
+        ? { type: isError ? 'error-text' : 'text', value: wholeCharacters(output) }
+        : { type: isError ? 'error-json' : 'json', value: toJson(output) },
     ...(providerData ? { providerOptions: providerData } : {}),
   };
 }

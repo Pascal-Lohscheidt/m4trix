@@ -4,7 +4,7 @@ import type { ToolSource } from '../tool-source.js';
 import { abortable } from './abortable.js';
 import { toolOverTools, toolsOf } from './inner-tools.js';
 import { signaturesOf } from './signatures.js';
-import { cutError, cutJson, jsonText } from './text.js';
+import { cutError, cutJson, jsonText } from '../text.js';
 
 /** What the code may use from outside of its sandbox. */
 export type CodeSandboxOptions = {

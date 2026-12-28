@@ -1,5 +1,5 @@
 import { isRecord } from './json-schema-tool.js';
-import { cutJson, cutText, jsonText, oneLine } from './text.js';
+import { cutJson, cutText, jsonText, oneLine } from '../text.js';
 
 const shown = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() !== '' ? oneLine(value) : undefined;

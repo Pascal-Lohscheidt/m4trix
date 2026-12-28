@@ -6,7 +6,7 @@ import type { ToolSource } from '../tool-source.js';
 import { abortable } from './abortable.js';
 import { isRecord } from './json-schema-tool.js';
 import { outputOf } from './mcp-result.js';
-import { cutError, jsonText } from './text.js';
+import { cutError, jsonText } from '../text.js';
 import { wellFormed, withPlainRoot } from './well-formed-schema.js';
 
 /** The most pages of a tool list that are read. */

@@ -46,6 +46,18 @@ To continue a conversation, send the messages so far again:
 
 Messages are plain JSON. Some providers need more back than the text, such as the signature of a model's reasoning; it is in the `providerData` of the message's parts. Store messages whole and leave it as it is.
 
+### Keep what came before
+
+Send the start of a conversation as you sent it before: the same system prompt, the same tools, the same messages. Providers cache it from the start, and any change means paying for everything after it again.
+
+Claude goes further. Its reasoning is signed together with all that came before it, and is no longer valid once one word of that has changed: a time in the system prompt, a tool that was added, an old message that you shortened or replaced by a summary. Claude 5.6 and Fable 5.2 answer such a request with status 400. The AI SDK therefore tells them to leave the reasoning out instead. **For Claude 5.5 ask for it yourself,** as some accounts get the error there too:
+
+<Snippet file="guides/models/claude.ts" region="reasoning" title="model.ts" />
+
+The model then goes on without that reasoning, which costs quality in the middle of a task. So put what changes, such as the time, into the user's message, and shorten old messages rarely but thoroughly.
+
+### Tool calls
+
 For tools, pass `tools: tools.toJsonSchemas()` and look at `toolCalls`:
 
 - **Answer every call** with a `tool-result` in one `tool` message right after the assistant's. Providers refuse a conversation with an open call.

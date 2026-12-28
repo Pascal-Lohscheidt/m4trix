@@ -353,6 +353,79 @@ describe.each(sdks)('aiSdkModel with $name', ({ setup, finish, isNewer }) => {
       expect(results[4]?.providerOptions).toEqual({ mock: { cache: true } });
     });
 
+    test('has no half of a character in it, which providers refuse', async () => {
+      const half = 'cut \ud83d'; // as `slice` leaves it in the middle of an emoji
+      const whole = 'cut \ufffd';
+      const signed = { mock: { signature: half } };
+      const call = { toolCallId: 'c', toolName: 'search' };
+      const { prompt, tools } = await sent({
+        system: half,
+        tools: [{ ...search, description: half }],
+        messages: [
+          { role: 'user', content: half },
+          { role: 'user', content: [{ type: 'text', text: half }] },
+          {
+            role: 'assistant',
+            content: [
+              { type: 'reasoning', text: half, providerData: signed },
+              { type: 'tool-call', ...call, input: { q: half } },
+            ],
+          },
+          {
+            role: 'tool',
+            content: [
+              { type: 'tool-result', ...call, output: half },
+              { type: 'tool-result', ...call, output: [{ [half]: half, fine: '\ud83d\ude00' }] },
+            ],
+          },
+        ],
+      });
+
+      expect(tools).toMatchObject([{ description: whole }]);
+      expect(plain(prompt)).toMatchObject([
+        { role: 'system', content: whole },
+        { role: 'user', content: [{ text: whole }] },
+        { role: 'user', content: [{ text: whole }] },
+        {
+          role: 'assistant',
+          content: [
+            // Signed as it is: changed, the provider would refuse it.
+            { type: 'reasoning', text: half, providerOptions: signed },
+            { type: 'tool-call', input: { q: whole } },
+          ],
+        },
+        {
+          role: 'tool',
+          content: [
+            { output: { value: whole } },
+            { output: { value: [{ [whole]: whole, fine: '\ud83d\ude00' }] } },
+          ],
+        },
+      ]);
+    });
+
+    test('carries a tool result as its JSON, whatever the tool returned', async () => {
+      const { prompt } = await sent({
+        messages: [
+          {
+            role: 'tool',
+            content: [
+              {
+                type: 'tool-result',
+                toolCallId: 'c',
+                toolName: 'search',
+                output: { at: new Date(0), left: undefined },
+              },
+            ],
+          },
+        ],
+      });
+
+      expect(prompt[0]?.content).toMatchObject([
+        { output: { type: 'json', value: { at: '1970-01-01T00:00:00.000Z' } } },
+      ]);
+    });
+
     test('leaves out an assistant message that says nothing, which providers refuse', async () => {
       const { prompt } = await sent({
         messages: [
