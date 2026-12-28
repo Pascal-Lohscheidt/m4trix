@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   consoleNetworkTracer,
   guardNetworkTracer,
@@ -254,6 +254,124 @@ describe('guardNetworkTracer', () => {
     expect(starts[0]?.parent?.scope).toBe(own);
     expect(starts[0]?.parent?.tool?.span).toBe(ownSpan);
     expect(starts[1]).toEqual({ ...child, parent: { ...parent, tool: call } });
+  });
+
+  describe('waits for a hook, but not for long', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** A promise with its resolver. */
+    const held = <T = void>() => {
+      let letGo = (_value: T): void => {};
+      const promise = new Promise<T>((resolve) => {
+        letGo = resolve;
+      });
+      return { promise, letGo };
+    };
+    const stateOf = async (promise: Promise<unknown>): Promise<string> => {
+      let state = 'waits';
+      void promise.then(() => {
+        state = 'goes on';
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      return state;
+    };
+
+    it('goes on after five seconds, and says so once', async () => {
+      const onError = vi.fn();
+      const first = held();
+      const second = held();
+      const guarded = guardNetworkTracer(
+        {
+          ...noopNetworkTracer,
+          onRunStart: () => first.promise,
+          onRunEnd: () => second.promise,
+          flush: async () => {
+            throw new Error('cannot flush');
+          },
+        },
+        onError,
+      );
+      const starts = [guarded.onRunStart(start), guarded.onRunStart(start)];
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(await stateOf(Promise.race(starts))).toBe('waits');
+      expect(onError).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await stateOf(Promise.all(starts))).toBe('goes on');
+      expect(onError.mock.calls).toEqual([
+        [
+          new Error(
+            'It did not answer within 5 seconds. Nothing waits for the tracer until it does',
+          ),
+          'onRunStart',
+        ],
+      ]);
+
+      // As long as it does not answer, no hook is waited for. Each is called, and can fail.
+      expect(await stateOf(guarded.onRunEnd(trigger.meta))).toBe('goes on');
+      expect(await stateOf(guarded.flush())).toBe('goes on');
+      expect(onError.mock.calls.slice(1)).toEqual([[new Error('cannot flush'), 'flush']]);
+
+      first.letGo();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await stateOf(guarded.onRunEnd(trigger.meta))).toBe('waits');
+      second.letGo();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(onError).toHaveBeenCalledTimes(2);
+    });
+
+    it('ends an invocation that the tracer began too late', async () => {
+      const own = held<RunTraceScope>();
+      const onAgentInvokeEnd = vi.fn(async () => {});
+      const guarded = guardNetworkTracer(
+        { ...noopNetworkTracer, onAgentInvokeStart: () => own.promise, onAgentInvokeEnd },
+        vi.fn(),
+      );
+      const starting = guarded.onAgentInvokeStart({ agentId: 'agent-1', trigger });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const scope = await starting;
+      // The agent can use it all the same: it goes nowhere.
+      await scope.startRun('llm', 'model').end();
+      const error = new Error('agent failed');
+      await guarded.onAgentInvokeEnd(scope, error, { status: 'error' });
+      expect(onAgentInvokeEnd).not.toHaveBeenCalled();
+
+      const tracers = noopRunTraceScope(trigger.meta);
+      own.letGo(tracers);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onAgentInvokeEnd.mock.calls).toEqual([[tracers, error, { status: 'error' }]]);
+    });
+
+    it('ends nothing when the tracer fails in the end', async () => {
+      const onError = vi.fn();
+      const onAgentInvokeEnd = vi.fn(async () => {});
+      const guarded = guardNetworkTracer(
+        {
+          ...noopNetworkTracer,
+          onAgentInvokeStart: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 6_000));
+            throw new Error('cannot start');
+          },
+          onAgentInvokeEnd,
+        },
+        onError,
+      );
+      const starting = guarded.onAgentInvokeStart({ agentId: 'agent-1', trigger });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await guarded.onAgentInvokeEnd(await starting);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(onAgentInvokeEnd).not.toHaveBeenCalled();
+      expect(onError.mock.calls.map(([error]) => (error as Error).message)).toEqual([
+        expect.stringContaining('within 5 seconds'),
+        'cannot start',
+      ]);
+    });
   });
 
   it('does not wrap a tracer twice', () => {

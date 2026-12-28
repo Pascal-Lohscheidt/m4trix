@@ -1971,7 +1971,7 @@ export type NetworkTraceEndOptions = {
     status: NetworkTraceStatus;
 };
 
-// @public (undocumented)
+// @public
 export type NetworkTracer = {
     onRunStart(run: NetworkRunStart): Promise<void>;
     onRunEnd(meta: {

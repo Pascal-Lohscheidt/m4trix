@@ -74,6 +74,11 @@ export type NetworkRunStart = {
   };
 };
 
+/**
+ * Is told what happens in a network, which waits for each hook but `onUsage`. One that fails is
+ * logged and does no harm. One that takes longer than 5 seconds is logged as well, and nothing waits
+ * for a hook until it has answered.
+ */
 export type NetworkTracer = {
   onRunStart(run: NetworkRunStart): Promise<void>;
   onRunEnd(
@@ -198,8 +203,11 @@ const GUARDED = Symbol.for('m4trix/GuardedNetworkTracer');
 const originalScopes = new WeakMap<RunTraceScope, RunTraceScope>();
 /** The span each guarded span wraps. Those the tracer never made are not in here. */
 const originalSpans = new WeakMap<RunSpan, RunSpan>();
-/** Stand-in scopes handed out when `onAgentInvokeStart` failed; the tracer never saw them. */
-const fallbackScopes = new WeakSet<RunTraceScope>();
+/**
+ * Stand-in scopes handed out when `onAgentInvokeStart` failed or took too long, which the tracer
+ * never saw. For one that took too long: the scope it makes in the end.
+ */
+const fallbackScopes = new WeakMap<RunTraceScope, Promise<RunTraceScope> | undefined>();
 
 /** Receives failures of a guarded tracer's hooks. */
 export type NetworkTracerErrorHandler = (error: unknown, hook: string) => void;
@@ -215,16 +223,20 @@ export function tracerFailureLogger(
 
 const warnTracerFailure = tracerFailureLogger(consoleNetworkLogger);
 
+/** How long the network waits for a hook, in milliseconds. */
+const HOOK_TIMEOUT = 5_000;
+
 /**
- * Wraps a tracer so none of its hooks can fail the network: errors (thrown or rejected) are
- * reported to `onError` and the network carries on as if tracing were off for that call.
+ * Wraps a tracer so none of its hooks can fail the network, or hold it up: errors (thrown or
+ * rejected) are reported to `onError` and the network carries on as if tracing were off for that
+ * call. So it does when a hook does not answer in time, and waits for none until that one has.
  * Wrapping an already guarded tracer returns it unchanged.
  */
 export function guardNetworkTracer(
   tracer: NetworkTracer,
   onError: NetworkTracerErrorHandler = warnTracerFailure,
 ): NetworkTracer {
-  if ((tracer as { [GUARDED]?: true })[GUARDED]) return tracer;
+  if ((tracer as { [GUARDED]?: true })[GUARDED] || tracer === noopNetworkTracer) return tracer;
 
   const report = (error: unknown, hook: string): void => {
     try {
@@ -233,7 +245,7 @@ export function guardNetworkTracer(
       // A failing error handler must not fail the network either.
     }
   };
-  const attempt = async <T>(hook: string, call: () => Promise<T>, fallback: () => T) => {
+  const answerOf = async <T>(hook: string, call: () => Promise<T>, fallback: () => T) => {
     try {
       return await call();
     } catch (error) {
@@ -241,6 +253,27 @@ export function guardNetworkTracer(
       return fallback();
     }
   };
+  /** Hooks that took too long and have not answered yet. */
+  let late = 0;
+  /** What `answer` gives, which never rejects, or `instead` when it takes too long. */
+  const inTime = <T>(hook: string, answer: Promise<T>, instead: () => T): Promise<T> =>
+    new Promise((resolve) => {
+      if (late > 0) return resolve(instead());
+      const timer = setTimeout(() => {
+        if (late++ === 0) {
+          const wait = `It did not answer within ${HOOK_TIMEOUT / 1_000} seconds`;
+          report(new Error(`${wait}. Nothing waits for the tracer until it does`), hook);
+        }
+        void answer.then(() => late--);
+        resolve(instead());
+      }, HOOK_TIMEOUT);
+      void answer.then((value) => {
+        clearTimeout(timer);
+        resolve(value);
+      });
+    });
+  const attempt = <T>(hook: string, call: () => Promise<T>, fallback: () => T): Promise<T> =>
+    inTime(hook, answerOf(hook, call, fallback), fallback);
   const nothing = (): void => undefined;
 
   // Inherit from the tracer's scope rather than copying it, so getters and extra members keep
@@ -268,9 +301,12 @@ export function guardNetworkTracer(
     originalScopes.set(guardedScope, scope);
     return guardedScope;
   };
-  const fallbackScope = (ctx: Parameters<NetworkTracer['onAgentInvokeStart']>[0]) => {
+  const fallbackScope = (
+    ctx: Parameters<NetworkTracer['onAgentInvokeStart']>[0],
+    late?: Promise<RunTraceScope>,
+  ) => {
     const scope = noopRunTraceScope({ contextId: ctx.trigger.meta.contextId });
-    fallbackScopes.add(scope);
+    fallbackScopes.set(scope, late);
     return scope;
   };
 
@@ -306,15 +342,19 @@ export function guardNetworkTracer(
       attempt('onRunEnd', () => tracer.onRunEnd(meta, error, options), nothing),
     onEventPublish: (event) =>
       attempt('onEventPublish', () => tracer.onEventPublish(event), nothing),
-    onAgentInvokeStart: (ctx) =>
-      attempt(
-        'onAgentInvokeStart',
-        async () => guardScope(await tracer.onAgentInvokeStart(ctx)),
-        () => fallbackScope(ctx),
-      ),
+    onAgentInvokeStart: (ctx) => {
+      const hook = 'onAgentInvokeStart';
+      const start = async () => guardScope(await tracer.onAgentInvokeStart(ctx));
+      const answer = answerOf(hook, start, () => fallbackScope(ctx));
+      return inTime(hook, answer, () => fallbackScope(ctx, answer));
+    },
     onAgentInvokeEnd: async (scope, error, options) => {
-      // The tracer never started this invocation; ending it would end some other run.
-      if (fallbackScopes.has(scope)) return;
+      if (fallbackScopes.has(scope)) {
+        // One that the tracer never started is not ended: that would end some other run.
+        const begun = fallbackScopes.get(scope);
+        void begun?.then((own) => guarded.onAgentInvokeEnd(own, error, options));
+        return;
+      }
       const original = originalScopes.get(scope) ?? scope;
       await attempt(
         'onAgentInvokeEnd',

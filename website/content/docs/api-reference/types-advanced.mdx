@@ -61,6 +61,7 @@ The `networkTracer` of a network is told what happens. [`@m4trix/tracing`](../gu
 - **A scope** has `runId`, `contextId`, `startRun(type, name, input)` and `flush()`. `startRun` returns a span with a `runId` and `end(output?, error?)`. `type` is `'llm'`, `'tool'`, `'agent'` or `'chain'`. The network itself uses it for tools.
 - **`tool`**, in `parent` and in `onUsage`, is the call that began a run or reported usage: its `name`, its `toolCallId` and the `span` that `startRun` returned for it. Put what it did under that span.
 - **A hook that throws** is logged and does no harm.
+- **A hook that takes longer than 5 seconds** is logged, too. The run goes on, and nothing waits for a hook until that one has answered. So a tracing service that hangs does not stop your agents.
 
 `noopNetworkTracer` and `noopRunTraceScope(meta?)` do nothing, and are good to build on. `consoleNetworkTracer` prints every hook.
 
