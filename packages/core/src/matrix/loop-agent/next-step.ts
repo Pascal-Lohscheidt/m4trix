@@ -44,6 +44,8 @@ export type ReadTurn = Pick<Turn, 'trigger' | 'conversation' | 'others'>;
 export type Trigger = Pick<EventMeta, 'eventId' | 'runId'> & {
   /** For one that tells that a task is over: the `toolCallId` of the call that had begun it. */
   readonly task?: string;
+  /** For a decision of the user: the `toolCallId` of the call that it is about. */
+  readonly decides?: string;
 };
 
 export type PendingCall = {
@@ -108,17 +110,24 @@ function isOfTurn(data: ConversationEntry, { eventId, runId }: Trigger): boolean
 /** The index of the segment that `trigger` made or decided; -1 without one. */
 function startOf(segments: Segments, trigger: Trigger): number {
   const id = idOf(trigger);
-  const { runId, task } = trigger;
+  const { eventId, runId, task, decides } = trigger;
   const matching = [
     ({ id: own, data }: Segments[number]) =>
       data.kind === 'step' ? data.decidedBy === id : own === id,
     // The run may have given an answer before that.
     ({ data }: Segments[number]) =>
       data.kind === 'task' && data.toolCallId === task && data.runId === runId,
-    // The run has read another decision since.
-    ({ data }: Segments[number]) => data.kind === 'step' && data.decidedIn === runId,
-    // A summary has taken the start of a long turn with it.
-    ({ data }: Segments[number]) => data.runId === runId,
+    // The run has read another decision since, about the same step.
+    ({ data }: Segments[number]) =>
+      data.kind === 'step' &&
+      data.decidedIn === runId &&
+      (decides === undefined ||
+        data.approvals.some((call) => call.toolCallId === decides && call.decision)),
+    // A summary has taken the start of a long turn with it. A decision may be about nothing, too: so
+    // what the run has done for something else is no turn of it.
+    ({ data }: Segments[number]) =>
+      data.runId === runId &&
+      (decides === undefined || ('causationId' in data && data.causationId === eventId)),
   ].find((matches) => segments.some(matches));
   return matching ? segments.findIndex(matching) : -1;
 }
@@ -143,7 +152,12 @@ export type DoneBefore = {
   readonly begun: ReadonlySet<string>;
   /** The answers that the agent gave, by their `messageId`. */
   readonly answers: ReadonlySet<string>;
-  /** Whether it has asked the user about calls, for the event that it is given again. */
+  /** The calls that it has asked the user about. */
+  readonly asked: ReadonlySet<string>;
+  /**
+   * Whether it has asked the user about calls for the event that it is given again: because of that,
+   * or, when it is a decision, once it had read that as well.
+   */
   readonly hasAsked: boolean;
   /** The calls of the tasks that it has told the end of. */
   readonly told: ReadonlySet<string>;
@@ -156,8 +170,14 @@ export function doneIn(
 ): DoneBefore {
   const said = (name: string) =>
     events.filter((event) => event.name === name && event.meta.agent === agent);
-  const callsOf = (name: string) =>
-    new Set(said(name).map(({ payload }) => (payload as { toolCallId: string }).toolCallId));
+  const callOf = ({ payload }: Pick<StoredEvent, 'payload'>) =>
+    (payload as { toolCallId: string }).toolCallId;
+  const callsOf = (name: string) => new Set(said(name).map(callOf));
+  const questions = said(ChatEventName.approvalRequested);
+  const callsIn = ({ payload }: Pick<StoredEvent, 'payload'>) =>
+    (payload as { calls: ReadonlyArray<{ toolCallId: string }> }).calls.map((c) => c.toolCallId);
+  const { decides } = trigger;
+  const at = events.findIndex(({ meta }) => meta.eventId === trigger.eventId);
   return {
     begun: callsOf(ChatEventName.toolStarted),
     told: callsOf(ChatEventName.taskFinished),
@@ -166,23 +186,32 @@ export function doneIn(
         ({ payload }) => (payload as { messageId: string }).messageId,
       ),
     ),
-    hasAsked: said(ChatEventName.approvalRequested).some(
-      ({ meta }) => meta.causationId === trigger.eventId,
+    asked: new Set(questions.flatMap(callsIn)),
+    hasAsked: questions.some(
+      (question) =>
+        question.meta.causationId === trigger.eventId ||
+        (decides !== undefined &&
+          events.indexOf(question) > at &&
+          !callsIn(question).includes(decides)),
     ),
   };
 }
 
 /**
  * Whether the agent was done with `trigger` before its process was gone: it has asked the user about
- * calls, or given an answer after it. One that had not read it is in the conversation before it.
+ * calls, or given an answer after it. What it said before it had read that is in the conversation
+ * before it.
  */
 export function isOver(
   { segments }: ConversationState,
   trigger: Trigger,
-  { answers, hasAsked }: DoneBefore,
+  { answers, asked, hasAsked }: DoneBefore,
 ): boolean {
   const start = startOf(segments, trigger);
-  return hasAsked || (start >= 0 && segments.slice(start + 1).some(({ id }) => answers.has(id)));
+  const isLast = ({ id, data }: Segments[number]): boolean =>
+    answers.has(id) ||
+    (data.kind === 'step' && data.approvals.some(({ toolCallId }) => asked.has(toolCallId)));
+  return hasAsked || (start >= 0 && segments.slice(start + 1).some(isLast));
 }
 
 /**
@@ -198,7 +227,8 @@ export function isOver(
  * | …and some have a result                       | those do not run again                          |
  * | …and all have a result                        | the model is asked                              |
  * | …and all others need an approval              | hooks and tools say so again, and it is asked   |
- * | the approval that was asked for               | nothing (`isOver`): `E` is dealt with           |
+ * | the approval that was asked for               | nothing (`isOver`), also for others that the    |
+ * |                                               | model or whoever asked had read by then         |
  * | a decision, and other calls are still open    | those are asked for, once                       |
  * | a decision, and no call is open               | the approved calls run, as above                |
  * | a message that the user wrote meanwhile       | calls first, then the model reads it            |
@@ -207,6 +237,8 @@ export function isOver(
  * | the answer                                    | nothing (`isOver`), also for messages before it |
  * | the end of a task (`ChildRunEnded`)           | it is told what came of it (`TaskFinished`)     |
  * | …and that was told                            | the model is asked                              |
+ * | …and the user has a call to decide about, or  | nothing: whoever is given their decision goes   |
+ * |    has just done so                           | on, and reads what came of the task             |
  *
  * `begun`: the calls that had begun when the process was gone.
  */
@@ -221,6 +253,7 @@ export function nextStep(
   const all = said.map(({ data }) => data as Exclude<ConversationEntry, { kind: 'task' }>);
   const newest = all[all.length - 1];
   if (newest?.kind === 'answer') return { kind: 'nothing' };
+  if (isForDecision(turn)) return { kind: 'nothing' };
 
   const step = all.filter((entry): entry is ConversationStep => entry.kind === 'step').pop();
   if (step) {
@@ -251,6 +284,16 @@ export function nextStep(
   const calls = !last || last.kind === 'user' ? 0 : last.number;
   return { kind: 'call-model', callsLeft: Math.max(1, maxSteps - calls) };
 }
+
+/**
+ * Whether the user has decided about calls while the agent told what came of a task. It is given that
+ * decision next, and goes on with the calls then: so there is nothing to do for the task.
+ */
+const isForDecision = ({ trigger, conversation, start }: Turn): boolean =>
+  trigger.task !== undefined &&
+  conversation.segments
+    .slice(0, start)
+    .some(({ data }) => data.kind === 'step' && data.decidedIn === trigger.runId);
 
 /** Whether a call waits for the user to say yes or no, and they have not written since. */
 function isAsking(segments: Segments): boolean {

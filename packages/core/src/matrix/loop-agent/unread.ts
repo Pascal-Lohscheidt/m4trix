@@ -43,9 +43,12 @@ export const takeRead = ({ inbox }: Inbox): void => void inbox.take([UserMessage
 
 /**
  * Takes what has come for the turn: it is in the conversation from here on. Returns whether that is
- * news, so that `turn` has to be read again.
+ * news, so that `turn` has to be read again. A turn that tells what came of a task leaves decisions
+ * to the next one: they are about calls from before it.
  */
 export function takeNews({ inbox }: Inbox, turn: ReadTurn | undefined): boolean {
-  const taken = inbox.take([UserMessage, ApprovalDecided] as never) as LoopEvent[];
+  const isOfTask = turn?.trigger.task !== undefined;
+  const names = isOfTask ? [UserMessage] : [UserMessage, ApprovalDecided];
+  const taken = inbox.take(names as never) as LoopEvent[];
   return taken.some(({ name, meta }) => name !== UserMessage.name || !isIn(turn, idOf(meta)));
 }

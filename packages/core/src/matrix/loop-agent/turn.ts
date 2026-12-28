@@ -1,15 +1,24 @@
 import { ChildRunEnded } from '../agent-network/child-run-ended.js';
-import type { ConversationStep } from '../chat/conversation.js';
+import type { ConversationState, ConversationStep } from '../chat/conversation.js';
 import {
   ApprovalDecided,
   ApprovalRequested,
   AssistantMessage,
   ToolFinished,
+  UserMessage,
 } from '../chat/events.js';
 import type { AgentToolCollection, AnyToolDefinition } from '../tool.js';
 import { contextOf, type LoopRun } from './loop-run.js';
 import { type Asked, askedIn, takeModelStep, textOf, toolsFor } from './model-step.js';
-import { type DoneBefore, doneIn, isOver, nextStep, type Turn, turnOf } from './next-step.js';
+import {
+  type DoneBefore,
+  doneIn,
+  isOver,
+  nextStep,
+  type Trigger,
+  type Turn,
+  turnOf,
+} from './next-step.js';
 import type { LoopConfig } from './options.js';
 import { runCalls } from './run-calls.js';
 import { taskTeller, wasStopped } from './task-reports.js';
@@ -27,15 +36,16 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
   /** Asked for once, so that the requests of a turn all start alike. */
   let asked: Asked | undefined;
   const ran = new Set<string>();
-  const { name, meta } = run.triggerEvent;
+  const { name } = run.triggerEvent;
+  const event = triggerOf(run.triggerEvent);
   /** What a process that is gone has done for the same event. */
-  const before = await doneBefore(config, run);
+  const before = await doneBefore(config, run, event);
   const { tellTrigger, tellOthers } = taskTeller(config, run, before?.told);
   const isReport = name === ChildRunEnded.name;
   const ended = isReport ? await tellTrigger() : undefined;
   // Something else that the agent has begun is over.
   if (isReport && !ended) return;
-  const trigger = { ...meta, ...(ended && { task: ended.ended.toolCallId }) };
+  const trigger = { ...event, ...(ended && { task: ended.ended.toolCallId }) };
   /** What is new to the user, if anything: they know of a task that they have stopped. */
   let hasNews = !ended || !wasStopped(ended);
   /** A decision may leave nothing to do from the start; a message or a task never does. */
@@ -46,6 +56,10 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
     if (before && isOver(conversation, trigger, before)) return;
     const turn = turnOf(conversation, trigger);
     if (!turn && isExpected) throw new Error(lostTurn(config.name));
+    // It has not decided about anything. The run may be there for something else, though.
+    if (!turn && trigger.decides !== undefined) {
+      return hasMessages(run, conversation) ? undefined : run.complete();
+    }
     isExpected ||= turn !== undefined;
     const next = nextStep(turn, config.maxSteps, before?.begun);
     // Before the model is asked, or the run ends. Calls have their results first.
@@ -93,9 +107,17 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
   }
 }
 
+const triggerOf = ({ name, meta, payload }: LoopRun['triggerEvent']): Trigger => ({
+  ...meta,
+  ...(name === ApprovalDecided.name && {
+    decides: (payload as ReturnType<typeof ApprovalDecided.make>['payload']).toolCallId,
+  }),
+});
+
 const doneBefore = async (
   { name: agent }: LoopConfig,
-  { attempt, history, triggerEvent: { meta: trigger } }: LoopRun,
+  { attempt, history }: LoopRun,
+  trigger: Trigger,
 ): Promise<DoneBefore | undefined> =>
   attempt > 1 ? doneIn(await history.run(), { agent, trigger }) : undefined;
 
@@ -111,6 +133,11 @@ const answerOf = ({ messageId, step }: { messageId: string; step: ConversationSt
     ...(tokens === undefined ? {} : { tokens }),
   });
 };
+
+/** Whether the user has written in the run, so that this agent has answered, or does so next. */
+const hasMessages = ({ inbox, triggerEvent }: LoopRun, { segments }: ConversationState): boolean =>
+  inbox.peek([UserMessage]).length > 0 ||
+  segments.some(({ data }) => data.kind === 'user' && data.runId === triggerEvent.meta.runId);
 
 /** Whether the user has written since the model was asked last. */
 const hasUnread = (run: LoopRun, turn: Turn): boolean => {

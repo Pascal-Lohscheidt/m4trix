@@ -4,7 +4,8 @@
  */
 import { describe, expect, test } from 'vitest';
 import { useFakeProcesses } from '../agent-network/processes.spec-helper.js';
-import { TaskFinished, UserMessage } from '../chat/events.js';
+import type { ChatToolPart } from '../chat/chat-message.js';
+import { ApprovalDecided, TaskFinished, UserMessage } from '../chat/events.js';
 import type { ModelRequest } from '../model/chat-model.js';
 import { Tool } from '../tool.js';
 import { toolSearch } from '../tool-sources/tool-search.js';
@@ -124,6 +125,48 @@ describe('a task in the background whose process is killed at any call of the st
     ]);
   }, 60_000);
 });
+
+test('a decision that comes while a task is told of counts, whenever the process is killed', async () => {
+  await killedAtEachCall(async (open) => {
+    const main = models(({ messages }) => {
+      if (messages.length === 1) return { toolCalls: [dig('Find it'), { toolName: 'pay' }] };
+      const all = JSON.stringify(messages);
+      return `${all.includes('A note of the app')} ${all.includes('"output":"paid"')}`;
+    });
+    const small = models(() => ({ text: '42', waitFor: moment() }));
+    const chat = await open(() =>
+      agents(main, {
+        tools: [
+          subAgentTool('dig', { description: 'Digs', model: small.make(), background: true }),
+          Tool.of({ name: 'pay', description: 'Pays' })
+            .needsApproval()
+            .rerun(true)
+            .define(() => 'paid'),
+        ],
+        // The run that tells of the task is at work by the time that the user decides.
+        afterTool: async ({ toolName }) => {
+          if (toolName === 'dig') await moment();
+        },
+      }),
+    );
+    await chat.send(hi);
+    await moment();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const { toolCallId } = callsOn(await chat.page()).find(
+      ({ toolName }) => toolName === 'pay',
+    ) as ChatToolPart;
+    const run = await chat.send(ApprovalDecided.make({ toolCallId, approved: true }), 'steer');
+    expect(run?.outcome.status).toBe('completed');
+    await chat.quiet();
+
+    await expectWhole(chat, main);
+    expect(callsOn(await chat.page())).toMatchObject([
+      { background: 'done', output: '42' },
+      { state: 'done', output: 'paid' },
+    ]);
+    expect(chat.live().at(-1)?.parts.at(-1)).toMatchObject({ text: 'true true' });
+  });
+}, 60_000);
 
 test('a sub-agent that stops early says what it had, also when it was at work twice', async () => {
   const outputs = new Set<unknown>();

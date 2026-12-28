@@ -47,7 +47,10 @@ function taskOf(
 
 /** Tells what came of tasks, in one run. */
 export type TaskTeller = {
-  /** Says it of the task that the run was begun for; `undefined` when it is none of the agent's. */
+  /**
+   * Says it of the task that the run was begun for; `undefined` when it is none of the agent's, or
+   * another run has said it: one that was stopped before it was done with that.
+   */
   readonly tellTrigger: () => Promise<EndedTask | undefined>;
   /** Says it of all that are over by now. Returns those that are news. */
   readonly tellOthers: (conversation: ConversationState) => Promise<ReadonlyArray<EndedTask>>;
@@ -63,8 +66,9 @@ export function taskTeller(
   toldBefore: ReadonlySet<string> = new Set(),
 ): TaskTeller {
   const { inbox, history, triggerEvent, isForgotten } = run;
-  const isLeft = ({ ended }: EndedTask): boolean => !toldBefore.has(ended.toolCallId);
-  let missed: ReadonlyArray<EndedTask> | undefined;
+  /** The calls of the tasks that are no news any more: another run has told of them, or this one. */
+  const told = new Set<string>();
+  const isNews = ({ ended }: EndedTask): boolean => !told.has(ended.toolCallId);
 
   const waiting = (): EndedTask[] =>
     inbox.peek([ChildRunEnded]).flatMap((event) => taskOf(config, event) ?? []);
@@ -73,30 +77,29 @@ export function taskTeller(
    * Those that the conversation knows to be over, and nobody has told of: the run that was begun for
    * it was stopped before that.
    */
-  const missedBefore = async (): Promise<EndedTask[]> => {
+  const readMissed = async (): Promise<ReadonlyArray<EndedTask>> => {
     const names: string[] = [ChildRunEnded.name, TaskFinished.name];
     if (isForgotten) names.push(RunLifecycleEvent.childStarted);
     const { events } = await history.context({ names });
-    const told = new Set(
-      events.flatMap(({ name, payload }) =>
-        name === TaskFinished.name ? [(payload as Told).toolCallId] : [],
-      ),
-    );
-    const ended = events
-      .flatMap((event) => taskOf(config, event) ?? [])
-      .filter((task) => !told.has(task.ended.toolCallId) || !isLeft(task));
+    for (const { name, payload } of events) {
+      const { toolCallId } = payload as Told;
+      if (name === TaskFinished.name && !toldBefore.has(toolCallId)) told.add(toolCallId);
+    }
+    const ended = events.flatMap((event) => taskOf(config, event) ?? []).filter(isNews);
     if (!isForgotten) return ended;
     const forgotten = events
       .filter(({ name }) => name === RunLifecycleEvent.childStarted)
       .map(({ payload }) => payload as ChildStartedPayload)
       .filter(({ runId, toolCallId = '' }) => {
-        const isKnown = told.has(toolCallId) || ended.some(({ id }) => id === runId);
-        return !isKnown && isForgotten(runId);
+        const isKnown = told.has(toolCallId) || toldBefore.has(toolCallId);
+        return !isKnown && !ended.some(({ id }) => id === runId) && isForgotten(runId);
       })
       .filter((started) => taskOf(config, asEnded(started)));
     const ends = await Promise.all(forgotten.map((started) => endOf(started, history)));
     return [...ended, ...ends.flatMap((event) => taskOf(config, event) ?? [])];
   };
+  /** Once is enough: nobody else tells of a task while this run is at work. */
+  let missed: ReturnType<typeof readMissed> | undefined;
 
   /**
    * Says what came of `tasks`, all at once and as soon as that is known of all: until then a run that
@@ -108,48 +111,53 @@ export function taskTeller(
     onKnown = (): void => {},
   ): Promise<ReadonlyArray<EndedTask>> => {
     const outcomes = new Map<string, Outcome>();
+    const isLeft = ({ id, ended }: EndedTask): boolean =>
+      !outcomes.has(id) && !toldBefore.has(ended.toolCallId);
     /** More may come while a hook is at work. */
-    const next = () => tasks().filter((task) => !outcomes.has(task.id) && isLeft(task));
+    const next = () => tasks().filter(isLeft);
     for (let news = next(); news.length > 0; news = next()) {
       const known = await Promise.all(news.map((task) => outcomeOf(config, run, task, read)));
       run.signal.throwIfAborted();
       for (const [index, { id }] of news.entries()) outcomes.set(id, known[index] as Outcome);
     }
-    const told = tasks();
+    const all = tasks();
     onKnown();
-    for (const { id, tool, ended } of told) {
+    for (const { id, tool, ended } of all) {
       const outcome = outcomes.get(id);
       if (outcome) run.emit(outcome.event);
+      told.add(ended.toolCallId);
       tool.forget(ended);
     }
     const failed = [...outcomes.values()].find(({ failure }) => failure !== undefined);
     if (failed?.failure) throw failed.failure.error;
-    return told;
+    return all;
   };
 
   return {
     tellTrigger: async () => {
       const task = taskOf(config, triggerEvent);
-      if (task) await tell(() => [task], run.conversation);
-      return task;
+      if (!task) return undefined;
+      missed ??= readMissed();
+      await missed;
+      const [news] = await tell(() => [task].filter(isNews), run.conversation);
+      return news;
     },
     tellOthers: async (conversation) => {
       if (config.background.size === 0) return [];
-      // Once is enough: nobody else tells of a task while this run is at work.
-      missed ??= await missedBefore();
-      const before = missed;
+      missed ??= readMissed();
+      const before = await missed;
       const tasks = () => {
         const now = waiting();
-        return [...before.filter(({ id }) => !now.some((task) => task.id === id)), ...now];
+        return [...before.filter(({ id }) => !now.some((task) => task.id === id)), ...now].filter(
+          isNews,
+        );
       };
-      const told = await tell(
+      return tell(
         tasks,
         async () => conversation,
         // Those of others, too: this agent has nothing to do with them.
         () => void inbox.take([ChildRunEnded] as never),
       );
-      missed = [];
-      return told;
     },
   };
 }

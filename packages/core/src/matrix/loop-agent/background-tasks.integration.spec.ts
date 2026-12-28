@@ -386,6 +386,63 @@ describe('while an approval is open', () => {
     expect(await chat.page()).toHaveLength(2);
   });
 
+  test.each([
+    ['the only call', 1, [true], 2],
+    ['one of two calls', 2, [true], 1],
+    ['two calls', 2, [true, true], 2],
+    ['two calls, one of which may not run', 2, [true, false], 2],
+  ])('no decision is lost that comes while it is told of: %s', async (_, count, decided, asked) => {
+    const { done, model: child } = slow();
+    const [isTold, goOn] = [gate(), gate()];
+    const research = subAgentTool('research', { description, model: child, background: true });
+    const all: ScriptedTurn = {
+      toolCalls: [
+        { toolName: 'research', input: { task: 'Whales?' } },
+        ...Array.from({ length: count }, () => ({ toolName: 'pay', input: {} })),
+      ],
+    };
+    const { model, chat, network } = await chatOf(first(all), {
+      tools: [research, pay],
+      afterTool: async ({ toolName }) => {
+        if (toolName !== 'research') return;
+        isTold.open();
+        await goOn.opened;
+      },
+    });
+    await (await chat.send(says('Go'))).outcome();
+    done.open();
+    await isTold.opened;
+
+    // It has no time for them yet.
+    const runs = decided.map((approved, index) => {
+      const { toolCallId } = chat.calls('pay')[index] as ChatToolPart;
+      return chat.send(ApprovalDecided.make({ toolCallId, approved }));
+    });
+    await waitsFor(network, runs.length);
+    goOn.open();
+    for (const run of runs) {
+      expect(await (await run).outcome()).toMatchObject({ status: 'completed' });
+    }
+    await chat.quiet();
+
+    const isOver = asked === 2;
+    expect(chat.calls('pay').map(({ state }) => state)).toEqual(
+      Array.from({ length: count }, (_, index) =>
+        isOver
+          ? decided[index]
+            ? 'done'
+            : 'refused'
+          : index === 0
+            ? 'approved'
+            : 'awaiting-approval',
+      ),
+    );
+    expect(model.requests).toHaveLength(asked);
+    expect(model.refused).toEqual([]);
+    expect(texts(chat)).toEqual(isOver ? ['Told: Whales are mammals.'] : []);
+    await chat.page();
+  });
+
   test('a question that comes while it is told of stays a question', async () => {
     const { done, model: child } = slow();
     const research = subAgentTool('research', { description, model: child, background: true });
@@ -697,6 +754,39 @@ test('the next run tells of a task when the one that was to do so is stopped bef
     stoppedBefore += events[0]?.meta.runId === events[1]?.meta.runId ? 0 : 1;
   }
   expect(stoppedBefore).toBeGreaterThan(0);
+});
+
+test('it does not when the run that is stopped has done so, and the model reads it then', async () => {
+  let toldBefore = 0;
+  for (const ticks of [0, 30, 60, 90, 120]) {
+    const { done, model: child } = slow();
+    const research = subAgentTool('research', { description, model: child, background: true });
+    const isOver = gate();
+    const { chat, model, network } = await chatOf(first(digs('Whales?'), calls('read', {})), {
+      tools: [
+        research,
+        read(async () => {
+          done.open();
+          await waitsFor(network, 1);
+          isOver.open();
+        }),
+      ],
+    });
+    const run = await chat.send(says('Go'));
+    await isOver.opened;
+    for (let tick = 0; tick < ticks; tick++) await Promise.resolve();
+    await run.cancel();
+    expect((await run.outcome()).status).toBe('cancelled');
+    toldBefore += chat.of(TaskFinished).length;
+    await (await chat.send(says('And?'), 'queue')).outcome();
+    await chat.quiet();
+
+    expect(chat.of(TaskFinished)).toMatchObject([{ output: 'Whales are mammals.' }]);
+    expect(notesIn(lastRequest(model))).toHaveLength(1);
+    expect(model.refused).toEqual([]);
+    await chat.page();
+  }
+  expect(toldBefore).toBeGreaterThan(0);
 });
 
 test('and of another one that is over by then', async () => {

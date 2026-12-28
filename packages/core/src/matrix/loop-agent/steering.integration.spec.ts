@@ -471,6 +471,30 @@ describe('a decision that comes while the agent is at work', () => {
     expect(shownIn(chat).at(-1)).toBe('assistant: [refund done] [refund done] Both are refunded.');
   });
 
+  test('about a call that the user has left changes nothing in the run that goes on', async () => {
+    const naming = gate();
+    const { chat, model, refunded, cutOff } = await openWith(
+      [{ toolCalls: [refunds] }, 'Never mind, then.'],
+      { hasListener: true, names: () => naming.opened },
+    );
+    const first = chat.start(says('Refund'));
+    await vi.waitFor(() => expect(shownIn(chat).at(-1)).toContain('awaiting-approval'));
+    const toolCallId = chat.idOf('r');
+    const others = [chat.start(says('No, leave it'), steer)];
+    await vi.waitFor(() => expect(shownIn(chat).at(-1)).toContain('Never mind, then.'));
+    others.push(chat.start(ApprovalDecided.make({ toolCallId, approved: true }), steer));
+    await chat.inLine(0);
+    await new Promise((resolve) => setImmediate(resolve));
+    naming.open();
+    const run = await first.ended;
+
+    for (const other of others) expect(await other.ended).toBe(run);
+    expect(run.outcome).toMatchObject({ status: 'completed', payload: { reason: 'settled' } });
+    expect(refunded).not.toHaveBeenCalled();
+    expect(model.requests).toHaveLength(2);
+    expect(cutOff).toEqual([]);
+  });
+
   test('about nothing leaves the message behind it to the model', async () => {
     const { chat, model } = await openWith(['Hello!']);
     const nothing = ApprovalDecided.make({ toolCallId: 'nobody', approved: true });

@@ -74,6 +74,9 @@ const transient = [
   ConversationSummarized,
 ];
 
+const isEnd = ({ name }: { readonly name: string }): boolean =>
+  /^m4trix:run\.(completed|failed|cancelled)$/.test(name);
+
 const isHalf = (part: ChatMessage['parts'][number]): boolean => 'streaming' in part;
 
 const isThere = (value: unknown, what: string): void => {
@@ -92,8 +95,15 @@ export async function mortalChat(processOf: (n: number) => Mortal) {
   let last: StoredChatEvent | undefined;
   /** Why the page could not go on with a server that is alive. */
   const broken: unknown[] = [];
+  /** The runs that the page has seen something of that is stored. */
+  const seen = new Set<unknown>();
   const see = (event: StoredChatEvent): void => {
-    if (!isTransient(event.name) && event.meta.contextId === 'chat') last = event;
+    const { contextId, runId } = event.meta;
+    // The end of a run that never began is not stored either.
+    if (!isTransient(event.name) && contextId === 'chat' && (seen.has(runId) || !isEnd(event))) {
+      last = event;
+      seen.add(runId);
+    }
     live = applyChatEvent(live, event);
     const half = live.find(({ runId, parts }) => runId === event.meta.runId && parts.some(isHalf));
     if (event.name === RUN_RECOVERED && half) broken.push(new Error('half a text is left'));
@@ -121,6 +131,8 @@ export async function mortalChat(processOf: (n: number) => Mortal) {
         return dieAt?.(call);
       },
       lease: LEASE,
+      // Some chats lose one server after the other, on purpose.
+      start: { recovery: { maxAttempts: Number.MAX_SAFE_INTEGER } },
     });
     all.push(one);
     follow(one);
@@ -174,6 +186,18 @@ export async function mortalChat(processOf: (n: number) => Mortal) {
         if (sent || !isPatient) return sent;
       }
     },
+    /** Stops a run, on the next server when nobody knows whether the last one had heard of it. */
+    async stop(runId: string): Promise<void> {
+      while (true) {
+        const { app, isDead } = await alive();
+        let isDone = false;
+        void app.cancel(runId).then(() => {
+          isDone = true;
+        });
+        while (!isDone && !isDead()) await pause();
+        if (isDone && !isDead()) return;
+      }
+    },
     /** All that the conversation has. */
     events,
     of: async <P>({
@@ -186,8 +210,8 @@ export async function mortalChat(processOf: (n: number) => Mortal) {
     conversation,
     /** What the page shows, once that is what one shows that is loaded now. */
     async page(): Promise<ReadonlyArray<ChatMessage>> {
-      await alive();
       return until(async () => {
+        await alive();
         if (broken.length > 0) throw broken[0];
         const loaded = JSON.stringify(sorted(chatMessages(await conversation())));
         const followed = JSON.stringify(sorted(withoutSubAgents(live)));
@@ -252,18 +276,18 @@ const onceFor: Readonly<Record<string, string>> = {
 /** What a log has twice that it is to have once: what became of a call, a message, an end. */
 export function twiceIn(events: ReadonlyArray<StoredChatEvent>): string[] {
   const seen = new Set<string>();
-  return events.flatMap(({ name, payload, meta }) => {
+  return events.flatMap((event) => {
+    const { name, payload, meta } = event;
     const field = onceFor[name];
-    const isEnd = /^m4trix:run\.(completed|failed|cancelled)$/.test(name);
     const id = field
       ? (payload as Record<string, unknown>)[field]
-      : isEnd
+      : isEnd(event)
         ? meta.runId
         : name === ChatEventName.approvalRequested
           ? meta.causationId
           : undefined;
     if (id === undefined) return [];
-    const key = `${isEnd ? 'end' : name} ${String(id)}`;
+    const key = `${isEnd(event) ? 'end' : name} ${String(id)}`;
     if (seen.has(key)) return [key];
     seen.add(key);
     return [];
@@ -271,7 +295,8 @@ export function twiceIn(events: ReadonlyArray<StoredChatEvent>): string[] {
 }
 
 /** What a process asks for from time to time, whatever it is at. */
-const isRoutine = ({ name }: StoreCall): boolean => ['runs.claim', 'runs.heartbeat'].includes(name);
+export const isRoutine = ({ name }: StoreCall): boolean =>
+  ['runs.claim', 'runs.heartbeat'].includes(name);
 
 /**
  * Plays a chat once, and then again for each call of the store that its first process makes: that is

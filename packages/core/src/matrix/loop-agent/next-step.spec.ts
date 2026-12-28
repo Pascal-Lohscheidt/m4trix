@@ -51,12 +51,17 @@ const over = (toolCallId: string) =>
 const runs = (...all: Unbound[][]): StoredChatEvent[] =>
   historyOf(...all.map((events, index) => inRun(`r${index + 1}`, ...events)));
 
-/** What the run that the event `eventId` started does next. */
-const nextOf = (history: StoredChatEvent[], eventId: string, maxSteps = 50) => {
-  const trigger = history.find(({ meta }) => meta.eventId === eventId);
-  if (!trigger) throw new Error(`no event ${eventId}`);
-  return nextStep(turnOf(conversationOf(history), trigger.meta), maxSteps);
+/** The event `eventId` as what begins a turn. */
+const triggerIn = (history: StoredChatEvent[], eventId: string): Trigger => {
+  const event = history.find(({ meta }) => meta.eventId === eventId);
+  if (!event) throw new Error(`no event ${eventId}`);
+  const { toolCallId: decides } = event.payload as { toolCallId: string };
+  return { ...event.meta, ...(event.name === ApprovalDecided.name && { decides }) } as Trigger;
 };
+
+/** What the run that the event `eventId` started does next. */
+const nextOf = (history: StoredChatEvent[], eventId: string, maxSteps = 50) =>
+  nextStep(turnOf(conversationOf(history), triggerIn(history, eventId)), maxSteps);
 
 describe('nextStep', () => {
   test('calls the model for a user message, and once all results are there', () => {
@@ -136,6 +141,13 @@ describe('nextStep', () => {
       const left = runs(asked, [user('Never mind')], [decide('a', true)]);
       expect(nextOf(left, 'e6')).toEqual({ kind: 'nothing' });
       expect(nextOf(left, 'e5')).toMatchObject({ kind: 'call-model' });
+      // Also where that is one run: what it is at has nothing to do with the decision.
+      const inOne = runs([...asked, user('Never mind'), step('m2', 'd'), decide('a', true)]);
+      expect(nextOf(inOne, 'e7')).toEqual({ kind: 'nothing' });
+      const later = [...asked, user('Hm'), step('m2', 'd'), request('d')];
+      const both = runs([...later, decide('a', true), decide('d', true)]);
+      expect(nextOf(both, 'e8')).toEqual({ kind: 'nothing' });
+      expect(nextOf(both, 'e9')).toMatchObject({ kind: 'run-calls' });
     });
   });
 
@@ -248,11 +260,27 @@ describe('nextStep', () => {
       const { conversation, others } = turnOf(conversationOf(all), all[6]?.meta as never) ?? {};
       expect(conversation?.segments.map(({ data }) => data.kind)).toEqual(['user', 'step', 'task']);
       expect(others).toEqual([]);
-      // Also when that is the run that has told of it.
-      expect(nextOf(runs(asked, [...report, ...both]), 'e5')).toMatchObject({ kind: 'call-model' });
       expect(nextOf(runs(asked, [...report, user('No')]), 'e5')).toMatchObject({
         kind: 'call-model',
       });
+    });
+
+    test('leaves it to a decision that came in the same run', () => {
+      const asked = [user(), step('m1', 'a', 'b'), begun('a'), request('b')];
+      const nextIn = (history: StoredChatEvent[], runId = 'r2') =>
+        nextStep(turnOf(conversationOf(history), { eventId: 'e5', runId, task: 'a' }), 50);
+      for (const approved of [true, false]) {
+        const both = runs(asked, [...report, decide('b', approved)]);
+        expect(nextIn(both)).toEqual({ kind: 'nothing' });
+        // Also with a message after it: the calls come first.
+        expect(nextIn(runs(asked, [...report, decide('b', approved), user('And?')]))).toEqual({
+          kind: 'nothing',
+        });
+        expect(nextOf(both, 'e6')).toMatchObject({ kind: approved ? 'run-calls' : 'call-model' });
+      }
+      // The run of the decision did not get to an answer, so this one gives it.
+      const failed = runs(asked, [decide('b', false)], report);
+      expect(nextIn(failed, 'r3')).toMatchObject({ kind: 'call-model' });
     });
 
     test('is not kept waiting by a question that nobody can answer any more', () => {
@@ -310,7 +338,7 @@ describe('when the process is gone', () => {
   const started = (toolCallId: string) => ToolStarted.make({ toolCallId, toolName: 'refund' });
   /** What the run `r1` does next about the event `eventId`; `undefined` when that is dealt with. */
   const goesOn = (history: StoredChatEvent[], eventId = 'e1') => {
-    const trigger = history.find(({ meta }) => meta.eventId === eventId)?.meta as Trigger;
+    const trigger = triggerIn(history, eventId);
     const own = history.filter(({ meta }) => meta.runId === trigger.runId);
     const before = doneIn(own as never, { agent: 'support', trigger });
     const state = conversationOf(history);
@@ -368,6 +396,28 @@ describe('when the process is gone', () => {
         { call: { toolCallId: 'b' }, approved: {}, hasBegun: true },
       ],
     });
+  });
+
+  test('after the user was asked: so are the other events that the model had read by then', () => {
+    const more = inRun('r1', user('And?'));
+    const asks = said('e1', request('a'));
+    const both = historyOf(first, more, said('e1', step('m1', 'a')), asks);
+    expect(goesOn(both, 'e1')).toBeUndefined();
+    expect(goesOn(both, 'e2')).toBeUndefined();
+    // This one came later, and is there in place of a decision.
+    const later = historyOf(first, said('e1', step('m1', 'a')), more, asks);
+    expect(goesOn(later, 'e1')).toBeUndefined();
+    expect(goesOn(later, 'e3')).toMatchObject({ kind: 'call-model' });
+
+    const asked = [...first, ...said('e1', step('m1', 'a', 'b', 'c'), request('a', 'b', 'c'))];
+    const decided = [...asked, ...inRun('r1', decide('a', true), decide('b', true))];
+    const open = historyOf(decided, said('e4', request('c')));
+    expect(goesOn(open, 'e4')).toBeUndefined();
+    expect(goesOn(open, 'e5')).toBeUndefined();
+    // It was asked for once more, although somebody had decided by then.
+    const crossed = historyOf(decided, said('e4', request('b', 'c')));
+    expect(goesOn(crossed, 'e4')).toBeUndefined();
+    expect(goesOn(crossed, 'e5')).toMatchObject({ kind: 'ask', calls: [{ toolCallId: 'c' }] });
   });
 
   test('after the answer: the event is dealt with, and so are those that it was about, too', () => {
