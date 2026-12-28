@@ -115,6 +115,7 @@ const expectedValues = [
   'complete',
   'consoleNetworkLogger',
   'consoleNetworkTracer',
+  'childContextPrefix',
   'createInMemoryNetworkStore',
   'createInMemoryTransport',
   'createPostgresStore',

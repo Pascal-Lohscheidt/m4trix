@@ -151,10 +151,12 @@ export interface AgentNetworkStore {
     names: readonly string[],
   ): Promise<{ readonly event: StoredEvent; readonly cursor: string } | undefined>;
   /**
-   * Deletes the context's events (in that namespace only), e.g. when a user clears a chat. With
-   * `runs` also the records of its runs, open ones included, with their notes and messages: such a
-   * run is refused at its next write, so it cannot bring the deleted conversation back, and its
-   * idempotency keys are free again. Its child runs in other conversations stay.
+   * Deletes the context's events (in that namespace only), e.g. when a user clears a chat, and
+   * those of the conversations that belong to it: all whose id begins with
+   * `childContextPrefix(contextId)`. These are of its child runs, such as those of sub-agents. With
+   * `runs` also the records of all these runs, open ones included, with their notes and messages:
+   * such a run is refused at its next write, so it cannot bring a deleted conversation back, and
+   * its idempotency keys are free again. Child runs with a `contextId` of their own stay.
    */
   deleteContext?(key: AgentNetworkStoreKey): Promise<void>;
   /**

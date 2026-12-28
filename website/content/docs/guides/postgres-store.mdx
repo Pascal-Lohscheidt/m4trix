@@ -102,7 +102,7 @@ Delete one conversation, e.g. when a user clears a chat:
 await store.deleteContext({ namespace: principalNamespace(user.id), contextId });
 ```
 
-`principalNamespace` is exported by `@m4trix/core`. To delete everything of one user, delete the rows of the tenant; what belongs to them goes along:
+What its sub-agents and other child runs said goes with it. `principalNamespace` is exported by `@m4trix/core`. To delete everything of one user, delete the rows of the tenant; what belongs to them goes along:
 
 ```sql
 DELETE FROM m4trix.m4trix_contexts WHERE namespace = 'principal:<id>';

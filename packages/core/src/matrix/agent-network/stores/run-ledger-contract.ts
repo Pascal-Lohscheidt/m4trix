@@ -1,3 +1,4 @@
+import { childContextPrefix } from '../child-context.js';
 import type {
   AgentNetworkStore,
   AgentNetworkStoreKey,
@@ -1095,6 +1096,40 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       expect(next.epoch).toEqual(1);
       expect(await outcomeOf(store.append(key, stored, run))).toEqual('refused');
       expect(await eventsOf(store, key)).toEqual(['start']);
+    });
+
+    it('deletes the runs in the conversations that belong to it', async ({ store, runs, open }) => {
+      if (!store.deleteContext) return;
+      const parent = await open();
+      const contextId = `${childContextPrefix(parent.key.contextId)}call-1/a`;
+      const child = await open({ parent, key: { ...parent.key, contextId } });
+
+      await store.deleteContext(parent.key);
+
+      expect(await runs.get(child.key, child.runId)).toEqual(undefined);
+      expect(await runs.owned(parent.owner)).toEqual([]);
+      const late = store.append(child.key, makeEvent(child.key, child.runId, 'late'), child);
+      expect(await outcomeOf(late)).toEqual('refused');
+      expect(await eventsOf(store, child.key)).toEqual([]);
+    });
+
+    it('no run that begins meanwhile in a conversation that belongs to it stays', async ({
+      store,
+      runs,
+      open,
+      input,
+    }) => {
+      if (!store.deleteContext) return;
+      for (let round = 0; round < 5; round++) {
+        const parent = await open();
+        const contextId = `${childContextPrefix(parent.key.contextId)}call-${round}/a`;
+        const child = input({ parent, key: { ...parent.key, contextId } });
+
+        await Promise.all([outcomeOf(runs.open(child)), store.deleteContext(parent.key)]);
+
+        expect(await runs.get(child.key, child.runId)).toEqual(undefined);
+        expect(await eventsOf(store, child.key)).toEqual([]);
+      }
     });
 
     it('leaves child runs in other conversations to be ended', async ({

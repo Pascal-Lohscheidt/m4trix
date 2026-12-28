@@ -1,6 +1,7 @@
 import type { Clock } from 'effect';
 import type * as Duration from 'effect/Duration';
 import { toMillis } from '../../duration.js';
+import { childContextPrefix, isChildContext } from '../child-context.js';
 import type {
   AgentNetworkStore,
   AgentNetworkStoreKey,
@@ -24,8 +25,8 @@ export type InMemoryNetworkStoreOptions = {
   ttl?: Duration.Input;
   /**
    * Max contexts kept (the same `contextId` in two namespaces counts twice). A new context over
-   * the cap evicts the least recently used one (read or written). Default 1000; `Infinity` for
-   * no cap.
+   * the cap evicts the least recently used one (read or written), those of child runs before any
+   * other. Default 1000; `Infinity` for no cap.
    */
   maxContexts?: number;
   /**
@@ -90,14 +91,17 @@ export const createInMemoryNetworkStore = (
   assertMaxContexts(maxContexts);
   const clock = options.clock ?? systemClock;
 
-  // Both maps hold every live context: `byUse` least recently used first, `byLastEvent` oldest
-  // last event first, so eviction and expiry each look at the front only.
-  const byUse = new Map<string, ContextLog>();
+  // Every live context is in one of the first two, least recently used first, and in `byLastEvent`,
+  // oldest last event first: so eviction and expiry each look at the front only.
+  const chats = new Map<string, ContextLog>();
+  const children = new Map<string, ContextLog>();
   const byLastEvent = new Map<string, ContextLog>();
+  const byUse = ({ contextId }: AgentNetworkStoreKey): Map<string, ContextLog> =>
+    isChildContext(contextId) ? children : chats;
   let generations = 0;
 
   const drop = (log: ContextLog): void => {
-    byUse.delete(log.id);
+    byUse(log.key).delete(log.id);
     byLastEvent.delete(log.id);
     ledger.forget(log.key);
   };
@@ -108,14 +112,15 @@ export const createInMemoryNetworkStore = (
   /** The live log of `key`, marked as just used; expired logs are dropped on the way. */
   const use = (key: AgentNetworkStoreKey, now: number): ContextLog | undefined => {
     const id = keyOf(key);
-    const log = byUse.get(id);
+    const logs = byUse(key);
+    const log = logs.get(id);
     if (!log) return undefined;
     if (isExpired(log, now)) {
       drop(log);
       return undefined;
     }
-    byUse.delete(id);
-    byUse.set(id, log);
+    logs.delete(id);
+    logs.set(id, log);
     return log;
   };
 
@@ -126,12 +131,16 @@ export const createInMemoryNetworkStore = (
     }
   };
 
-  /** Drops the least recently used contexts over the cap, but not `added` or a busy one. */
+  /**
+   * Drops the least recently used contexts over the cap, but not `added` or a busy one. Those of
+   * child runs go first: their results are in the conversation that began them.
+   */
   const evict = (added: ContextLog): void => {
-    if (byUse.size <= maxContexts) return;
-    for (const log of byUse.values()) {
-      if (log !== added && !ledger.isBusy(log.key)) drop(log);
-      if (byUse.size <= maxContexts) return;
+    for (const logs of [children, chats]) {
+      for (const log of logs.values()) {
+        if (chats.size + children.size <= maxContexts) return;
+        if (log !== added && !ledger.isBusy(log.key)) drop(log);
+      }
     }
   };
 
@@ -165,7 +174,7 @@ export const createInMemoryNetworkStore = (
     );
 
   const hasEvent = (key: AgentNetworkStoreKey, eventId: string | undefined): boolean =>
-    eventId !== undefined && (byUse.get(keyOf(key))?.eventIds.has(eventId) ?? false);
+    eventId !== undefined && (byUse(key).get(keyOf(key))?.eventIds.has(eventId) ?? false);
 
   /** Appends `event` unless it is stored; without one, only restarts the context's ttl. */
   const write = (key: AgentNetworkStoreKey, event: StoredEvent | undefined): void => {
@@ -182,7 +191,7 @@ export const createInMemoryNetworkStore = (
         eventIds: new Set(),
         lastEventAt: now,
       };
-      byUse.set(log.id, log);
+      byUse(key).set(log.id, log);
       evict(log);
     }
     if (event && !hasEvent(key, event.meta.eventId)) {
@@ -254,8 +263,13 @@ export const createInMemoryNetworkStore = (
     },
 
     deleteContext: async (key) => {
-      const log = byUse.get(keyOf(key));
+      const log = byUse(key).get(keyOf(key));
       if (log) drop(log);
+      const prefix = childContextPrefix(key.contextId);
+      for (const child of [...children.values()]) {
+        const { namespace, contextId } = child.key;
+        if (namespace === key.namespace && contextId.startsWith(prefix)) drop(child);
+      }
     },
   };
 };

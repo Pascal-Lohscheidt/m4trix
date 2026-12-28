@@ -655,6 +655,9 @@ export type ChatUserMessage = {
     readonly parts: ReadonlyArray<ChatTextPart | ChatFilePart>;
 };
 
+// @public
+export const childContextPrefix: (contextId: string) => string;
+
 // @public (undocumented)
 export type ChildEndedEnvelope = {
     name: typeof RunLifecycleEvent.childEnded;

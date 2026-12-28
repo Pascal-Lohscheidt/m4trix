@@ -60,7 +60,7 @@ For a conversation as an agent needs it, a [fold](../concepts/context.md) is les
 | Option | Default | |
 |--------|---------|---|
 | `ttl` | `'30 minutes'` | How long a conversation is kept after its last event. Reading does not count |
-| `maxContexts` | `1000` | How many conversations are kept. One more pushes out the one that was not used for the longest time |
+| `maxContexts` | `1000` | How many conversations are kept. One more pushes out the one that was not used for the longest time, one of a [child run](agent.md#run) before any other |
 | `clock` | | For tests: an object with `currentTimeMillisUnsafe()` |
 | `durable` | `false` | Only for tests of [`runs`](#a-record-of-runs) |
 
@@ -71,6 +71,8 @@ For a conversation as an agent needs it, a [fold](../concepts/context.md) is les
 <Snippet file="guides/reference/stores.ts" region="delete" title="clear-chat.ts" />
 
 `principalNamespace()` is the namespace of users who are not logged in, also exported as `ANONYMOUS_NAMESPACE`. Every folded state of the conversation is made anew at its next read.
+
+What its sub-agents and other child runs said goes with it: they have conversations that belong to this one. A child run that was given a `contextId` keeps its history.
 
 ## Writing a store adapter
 
@@ -107,7 +109,7 @@ type AgentNetworkStoreKey = { readonly namespace: string; readonly contextId: st
 - **An `after` that you do not know,** or of a conversation that was deleted since, is no error. Return the conversation from its start, with `reset: true`. So a cursor has to say which history it belongs to.
 - **With `names`,** cursors still mean positions among all events.
 
-**Optional:** `readLatest`, when your database finds the newest event of a name quickly. Otherwise the network reads a page with `limit: 1`. `deleteContext`, to delete a conversation. `runs`, [see below](#a-record-of-runs). Only stores with `runs` get a `guard`.
+**Optional:** `readLatest`, when your database finds the newest event of a name quickly. Otherwise the network reads a page with `limit: 1`. `deleteContext`, to delete a conversation, and with it all whose `contextId` begins with `childContextPrefix(contextId)`: those of its child runs. `runs`, [see below](#a-record-of-runs). Only stores with `runs` get a `guard`.
 
 The network never opens or closes the connection of a store. That is yours.
 

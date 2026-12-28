@@ -1,4 +1,5 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import { childContextPrefix } from '../child-context.js';
 import {
   type AgentNetworkStore,
   type AgentNetworkStoreKey,
@@ -173,6 +174,28 @@ describe('createInMemoryNetworkStore', () => {
       expect(await contextNames(store, 'live')).toEqual(['l1']);
       expect(await contextNames(store, 'new')).toEqual(['n1']);
       expect(await contextNames(store, 'old')).toEqual([]);
+    });
+
+    it('conversations of child runs make room before a chat has to', async () => {
+      const store = createInMemoryNetworkStore({ maxContexts: 3 });
+      const child = (chat: string, name: string) => `${childContextPrefix(chat)}${name}`;
+      const add = (contextId: string) => store.append(key(contextId), event(contextId, 'e'));
+      const kept = async () => {
+        const all = ['a', child('a', '1'), child('a', '2'), child('a', '3'), 'b', 'c', 'd'];
+        const names = await Promise.all(all.map((each) => contextNames(store, each)));
+        return all.filter((_, at) => names[at]?.length);
+      };
+      await add('a');
+      // The newest one stays: its run has just begun.
+      for (const name of ['1', '2', '3']) await add(child('a', name));
+      expect(await kept()).toEqual(['a', child('a', '2'), child('a', '3')]);
+
+      await add('b');
+      expect(await kept()).toEqual(['a', child('a', '3'), 'b']);
+      await add('c');
+      expect(await kept()).toEqual(['a', 'b', 'c']);
+      await add('d');
+      expect(await kept()).toEqual(['b', 'c', 'd']);
     });
 
     it('defaults to 1000 contexts', async () => {

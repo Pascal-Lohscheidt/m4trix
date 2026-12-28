@@ -1,3 +1,4 @@
+import { childContextPrefix } from '../child-context.js';
 import type {
   AgentNetworkStore,
   AgentNetworkStoreKey,
@@ -804,6 +805,51 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
 
         expect(names((await store.readContext(key)).events)).toEqual(['new']);
         expect(await store.readRun(key, 'run-1')).toEqual([]);
+      });
+
+      it('deletes the conversations of its child runs with it, and no others', async () => {
+        const store = await createStore();
+        if (!store.deleteContext) return;
+        const namespace = unique('principal:tenant');
+        // Characters that mean something in patterns, or that sort next to a `/`.
+        const contextId = `${unique('ctx')}_%\\`;
+        const of = (id: string, tenant = namespace) => ({ namespace: tenant, contextId: id });
+        const prefix = childContextPrefix(contextId);
+        const children = [`${prefix}call-1/a`, `${prefix}call-1/b`, `${prefix}c`, `${prefix}é/d`];
+        const others = [
+          of(`${contextId}/other`),
+          of(`${contextId}0`),
+          of(`${contextId}-2`),
+          of(`${prefix.slice(0, -1)}ren/x`),
+          of(`${prefix.slice(0, -1)}0`),
+          of(`${prefix.toUpperCase()}x`),
+          of(`${contextId.replace('_', 'x')}/m4trix:child/x`),
+          of(`x${prefix}x`),
+          of(`${prefix}call-1/a`, unique('principal:other')),
+        ];
+        const keys = [of(contextId), ...children.map((id) => of(id)), ...others];
+        for (const key of keys) await store.append(key, makeEvent(key, 'run-1', 'a'));
+
+        await store.deleteContext(of(contextId));
+
+        const left = [];
+        for (const key of keys) {
+          if ((await store.readContext(key)).events.length > 0) left.push(key);
+        }
+        expect(left).toEqual(others);
+      });
+
+      it('deleting the conversation of a child run leaves the one it belongs to', async () => {
+        const store = await createStore();
+        if (!store.deleteContext) return;
+        const chat = freshKey();
+        const child = { ...chat, contextId: `${childContextPrefix(chat.contextId)}call-1/a` };
+        for (const key of [chat, child]) await store.append(key, makeEvent(key, 'run-1', 'a'));
+
+        await store.deleteContext(child);
+
+        expect((await store.readContext(child)).events).toEqual([]);
+        expect(names((await store.readContext(chat)).events)).toEqual(['a']);
       });
 
       it('deleting an unknown context succeeds', async () => {

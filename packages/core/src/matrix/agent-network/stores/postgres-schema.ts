@@ -49,10 +49,11 @@ function statements(t: PostgresTables): string[] {
 
     // One row per conversation. Whoever changes a conversation locks its row first. `seq` numbers
     // its events; `open_runs` holds its open runs: { run id: network whose place it takes | null }.
+    // Ids are ordered by their bytes, so those that begin with the same text are next to each other.
     `CREATE TABLE IF NOT EXISTS ${t.contexts} (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   namespace text NOT NULL,
-  context_id text NOT NULL,
+  context_id text COLLATE "C" NOT NULL,
   generation uuid NOT NULL DEFAULT gen_random_uuid(),
   seq bigint NOT NULL DEFAULT 0,
   open_runs jsonb NOT NULL DEFAULT '{}',

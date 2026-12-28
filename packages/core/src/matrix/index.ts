@@ -30,6 +30,7 @@ export {
   type ProxyDef,
   type ProxyDirection,
 } from './agent-network/channel.js';
+export { childContextPrefix } from './agent-network/child-context.js';
 export { ChildRunEnded } from './agent-network/child-run-ended.js';
 export { EventAggregator } from './agent-network/event-aggregator.js';
 export type {
@@ -41,10 +42,10 @@ export type {
 export { createInMemoryTransport, type EventTransport } from './agent-network/event-transport.js';
 export type { EventHistory, HistoryScope, StoredEventOf } from './agent-network/history.js';
 export {
+  AskFailedError,
   type AskFn,
   type AskHandler,
   type AskOptions,
-  AskFailedError,
   AskTimeoutError,
   type AwaitedEvents,
   type AwaitedResult,
@@ -103,12 +104,6 @@ export {
   type SerializedRunError,
 } from './agent-network/run-lifecycle.js';
 export type {
-  ConversationHistory,
-  ConversationScope,
-  NetworkStartOptions,
-  RunningNetwork,
-} from './agent-network/running-network.js';
-export type {
   ChildRunOptions,
   ChildRunUntilOptions,
   RunEventsOptions,
@@ -121,6 +116,12 @@ export type {
   StartHandler,
   StartRunOptions,
 } from './agent-network/run-options.js';
+export type {
+  ConversationHistory,
+  ConversationScope,
+  NetworkStartOptions,
+  RunningNetwork,
+} from './agent-network/running-network.js';
 export { NonJsonPayloadError } from './agent-network/stored-payload.js';
 export {
   type AgentNetworkStore,

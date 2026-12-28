@@ -1,3 +1,4 @@
+import { childContextPrefix } from '../child-context.js';
 import type {
   AgentNetworkStore,
   AgentNetworkStoreKey,
@@ -776,8 +777,14 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
 
   /* ─── Upkeep ─── */
 
-  const DELETE_CONTEXT = `DELETE FROM ${t.contexts} WHERE namespace = $1 AND context_id = $2
-    RETURNING '{}' AS r`;
+  /** Deletes the conversation `$2` and those from `$3` up to `$4`, locked in one order as above. */
+  const DELETE_CONTEXTS = `WITH doomed AS MATERIALIZED (
+    SELECT id FROM ${t.contexts}
+    WHERE namespace = $1 AND (context_id = $2 OR (context_id >= $3 AND context_id < $4))
+    ORDER BY id FOR UPDATE
+  )
+  DELETE FROM ${t.contexts} c USING doomed WHERE c.id = doomed.id
+  RETURNING '{}' AS r`;
 
   const PURGE = `WITH old AS MATERIALIZED (
     SELECT id FROM ${t.contexts}
@@ -834,7 +841,12 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     },
 
     deleteContext: async ({ namespace, contextId }) => {
-      await rows(DELETE_CONTEXT, namespace, contextId);
+      const prefix = childContextPrefix(contextId);
+      // It ends with a `/`, and a `0` comes right after that.
+      const children = [prefix, `${prefix.slice(0, -1)}0`] as const;
+      await rows(DELETE_CONTEXTS, namespace, contextId, ...children);
+      // A child run may have begun meanwhile. No more can, now that the one above it is gone.
+      await rows(DELETE_CONTEXTS, namespace, undefined, ...children);
     },
 
     setup: async () => {
