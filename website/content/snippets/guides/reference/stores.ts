@@ -59,22 +59,15 @@ const second = await other.start(Question.make({ text: 'And?' }), { contextId: '
 console.log(first, second);
 
 // #region delete
+await app.deleteConversation({ contextId, principal: user });
+
+// #endregion delete
+
+// #region delete-in-store
 import { principalNamespace } from '@m4trix/core';
 
 await network.getStore().deleteContext?.({
   namespace: principalNamespace(user.id),
   contextId,
 });
-// #endregion delete
-
-// #region stop-detached
-import { type ChildStartedPayload, RunLifecycleEvent } from '@m4trix/core';
-
-const begun = await app.history({ contextId, principal: user }).context({
-  names: [RunLifecycleEvent.childStarted],
-});
-for (const { payload } of begun.events) {
-  const { runId, detached } = payload as ChildStartedPayload;
-  if (detached) await app.cancel(runId, { principal: user }); // `false` when it was over
-}
-// #endregion stop-detached
+// #endregion delete-in-store

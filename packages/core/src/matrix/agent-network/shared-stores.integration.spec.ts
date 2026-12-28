@@ -137,15 +137,18 @@ describe.each(kinds)('processes that have one store, %s', (_, create) => {
     expect(other.heard).toEqual([]);
   });
 
-  it('end a run when its conversation is deleted', async () => {
-    const { one, contextId, log } = await open();
+  it('end what goes on in a conversation when it is deleted', async () => {
+    const { one, other, contextId, log } = await open();
     const run = await one.app.start(say('1'), { contextId });
     await vi.waitFor(() => expect(one.heard).toEqual(['1']));
-    await shared.store.deleteContext?.({ namespace: 'anonymous', contextId });
+    const next = await other.app.start(say('2'), { contextId });
+    await other.app.deleteConversation({ contextId });
     one.release('1');
-    expect(await run.outcome()).toMatchObject({
-      ...{ status: 'cancelled', payload: { reason: 'deleted' } },
-    });
+    for (const { outcome } of [run, next]) {
+      expect(await outcome()).toMatchObject({
+        ...{ status: 'cancelled', payload: { reason: 'deleted' } },
+      });
+    }
     expect(await log()).toEqual([]);
   });
 

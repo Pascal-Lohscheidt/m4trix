@@ -8,7 +8,7 @@ import type { Askers } from './askers.js';
 import { type ChannelName, type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
 import { isReport } from './child-ended.js';
 import type { BegunRun } from './child-runs.js';
-import { type DetachedOrigin, type EndedRun, reportEnd } from './detached-runs.js';
+import { type DetachedOrigin, type EndedRun, isDeleted, reportEnd } from './detached-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import { logFailure } from './failure-log.js';
@@ -422,8 +422,7 @@ export const createRunStarter = (own: {
         const { origin } = begun ?? {};
         // One that was refused is no run, and of one that was lost the process that has it tells.
         const isRun = !isLost && Exit.isSuccess(yield* Effect.exit(run.accepted));
-        const isDeleted = ended.status === 'cancelled' && ended.payload.reason === 'deleted';
-        if (origin && isRun && !isDeleted) {
+        if (origin && isRun && !isDeleted(ended)) {
           report(origin, { meta, principal, event: event.name, outcome: ended, answer });
         }
         if (run.neverBegan()) return;

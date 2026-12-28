@@ -26,6 +26,7 @@ import {
   eventsOfConversations,
   type FollowOptions,
 } from './conversation-events.js';
+import { deleteConversation } from './delete-conversation.js';
 import type { Envelope } from './envelope.js';
 import { createEventPlane, type EventPlane, startAgents } from './event-plane.js';
 import { assertContextId } from './given-ids.js';
@@ -130,6 +131,22 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    * has taken it, by the id of that run.
    */
   cancel(runId: string, options?: ActingPrincipal): Promise<boolean>;
+  /**
+   * Deletes a conversation, and those that belong to it: of its child runs, detached ones too. All
+   * that goes on in them or waits there is cancelled before (reason `deleted`), and no agent is told
+   * of that. A child run that was given a `contextId` keeps its history.
+   *
+   * ```ts
+   * await app.deleteConversation({ contextId, principal });
+   * ```
+   *
+   * What another process has at work there ends the same way with its next durable event, when the
+   * store has `runs` (see `AgentNetworkStore`). What waits there in another process begins in its turn.
+   *
+   * Rejects, stopping nothing, when the store has no `deleteContext`, and with the error of the store
+   * when that fails: call it again then.
+   */
+  deleteConversation(scope: ConversationScope): Promise<void>;
   /**
    * Streams the app's runs to clients: like `network.expose`, with the agents, layers and timeouts
    * of this app. With `triggerEvents` or `onRequest` every request starts a run; without either, a
@@ -340,6 +357,7 @@ export function startNetwork<TDeps extends LayerDef>(
       },
       reply: (to, event, replyOptions) => replyToRun(anyNetwork, to, event, replyOptions),
       cancel: (runId, cancelOptions) => cancelRunningRun(anyNetwork, runId, cancelOptions),
+      deleteConversation: (scope) => deleteConversation(anyNetwork, scope),
       expose: (consumer: ProxyConsumer<TDeps>) =>
         expose(network, consumer, { plane, starter }) as SseProxyHandle,
       history: (scope: ConversationScope & { runId?: string }) => {

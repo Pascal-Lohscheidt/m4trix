@@ -154,7 +154,7 @@ A turn waits for its sub-agents. When a task takes minutes, let it go on without
 - **It has limits of its own.** What it uses does not count for the turn. Without a `maxDuration` it may take 10 minutes.
 - **It goes on in this process only.** When the app stops, its tasks end. The agent then says nothing about them, and the page shows them as `'running'`.
 - **Without anybody to tell, the turn waits** as if there were no `background`: in a sub-agent, in [code](tool-sources.md#code-that-calls-tools), and in an agent you write yourself. That one can [begin the work itself](sub-agents.md#work-that-outlives-the-run).
-- **Before you delete a chat,** [stop its tasks](../api-reference/stores.md#delete-a-conversation).
+- **When you delete the chat** with [`app.deleteConversation`](../api-reference/stores.md#delete-a-conversation), its tasks end too.
 
 ### Show what a sub-agent does
 

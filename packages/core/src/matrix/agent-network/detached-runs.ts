@@ -144,8 +144,6 @@ export function reportEnd(
     },
     payload: endedPayload(about, outcome, answer, internals.payloads),
   };
-  /** The conversation was deleted: nothing is missing there. */
-  let isGone = false;
   const begun: BegunRun = {
     publishesTo: named(origin.publishesTo),
     tasks,
@@ -155,8 +153,8 @@ export function reportEnd(
       const { runId, contextId } = origin;
       const begunIn = { runId, contextId, principalId: principal?.id };
       // If the store does not say, it will when it is to keep the report.
-      isGone = !(await internals.isStored(begunIn).catch(() => true));
-      if (isGone) throw new ConversationDeletedError(contextId);
+      const isThere = await internals.isStored(begunIn).catch(() => true);
+      if (!isThere) throw new ConversationDeletedError(contextId);
     },
   };
   return begin(
@@ -170,12 +168,16 @@ export function reportEnd(
   ).pipe(
     Effect.orDie,
     Effect.flatMap((isTold) =>
-      isTold || isGone
+      isTold || isDeleted(internals.runInfo(report.meta.runId)?.outcome)
         ? Effect.void
         : Effect.sync(() => warnOfUntold(internals.logger, meta, outcome, origin)),
     ),
   );
 }
+
+/** For a run whose conversation was deleted: nobody misses anything there. */
+export const isDeleted = (outcome: RunOutcome | undefined): boolean =>
+  outcome?.status === 'cancelled' && outcome.payload.reason === 'deleted';
 
 /** Says that nobody will tell the end of a run where it was begun. */
 export function warnOfUntold(

@@ -93,19 +93,20 @@ If your store sometimes needs more than 10 seconds and that is fine for your use
 
 <Snippet file="guides/reference/stores.ts" region="delete" title="clear-chat.ts" />
 
-`principalNamespace()` is the namespace of users who are not logged in, also exported as `ANONYMOUS_NAMESPACE`. Every folded state of the conversation is made anew at its next read.
+First it cancels all that goes on in the conversation, with the reason `deleted`. Then it deletes everything the store has of it. It resolves when that is done, and you can use the same `contextId` again.
 
-- **Runs that go on in it end** as `cancelled`, with the reason `deleted`, as soon as they store something. This goes for a run in another process too. Nothing of them is stored any more.
-- **Runs that [wait](running-network.md#when-the-conversation-is-busy) in it** begin in their turn, in an empty conversation. Cancel them first if you do not want that.
-- **A store of your own without [`runs`](#a-record-of-runs)** cannot end them. Stop all runs in the conversation first: what they still write begins it again.
+- **Runs, and messages that [wait](running-network.md#when-the-conversation-is-busy),** end as `cancelled`.
+- **Its sub-agents and other child runs** have conversations that belong to this one, so they go with it. [Detached runs](agent.md#detached-runs) do too, such as [sub-agents in the background](../guides/loop-agent.md#sub-agents-in-the-background). No agent is told that they are over.
+- **A child run that was given a `contextId`** keeps its history. A detached one goes on as well.
+- **A run on [another server](running-network.md#with-several-servers)** ends as soon as it stores something, and nothing of it is kept. A message that waits on another server begins in its turn, in an empty conversation.
+- **Every folded state** of the conversation is made anew at its next read.
+- It rejects with the error of the store when that fails. Call it again then.
 
-What its sub-agents and other child runs said goes with it: they have conversations that belong to this one. A child run that was given a `contextId` keeps its history.
+Without a started network, for example in a script, delete the conversation in the store:
 
-[Detached runs](agent.md#detached-runs), such as [sub-agents in the background](../guides/loop-agent.md#sub-agents-in-the-background), do not stop with the run they were begun in, nor when you delete the conversation. When such a run is over, an agent is told, and the conversation begins again. So stop them before the other runs:
+<Snippet file="guides/reference/stores.ts" region="delete-in-store" title="clear-chat.ts" />
 
-<Snippet file="guides/reference/stores.ts" region="stop-detached" title="clear-chat.ts" />
-
-The end of a stopped one is told too, in a run that is over at once. Delete the conversation after that run, or the few events of it remain.
+`principalNamespace()` is the namespace of users who are not logged in, also exported as `ANONYMOUS_NAMESPACE`. Runs that go on end as above, as runs of another server do. A store of your own without [`runs`](#a-record-of-runs) cannot end them: what they still write begins the conversation again.
 
 ## Writing a store adapter
 

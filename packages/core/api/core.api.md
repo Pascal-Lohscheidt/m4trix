@@ -2629,6 +2629,7 @@ export type RunningNetwork<TDeps extends LayerDef$1 = never> = {
     run<const TUntil extends AwaitedEvents>(event: UnboundEvent, options: RunUntilOptions<TUntil>): Promise<AwaitedResult<TUntil>>;
     reply(to: ReplyTarget, event: UnboundEvent, options?: ActingPrincipal): Promise<boolean>;
     cancel(runId: string, options?: ActingPrincipal): Promise<boolean>;
+    deleteConversation(scope: ConversationScope): Promise<void>;
     expose(consumer: SseProxyConsumer<TDeps>): SseProxyHandle;
     expose(consumer: ProxyConsumer<TDeps>): InteractiveProxyHandle;
     history(scope: ConversationScope & {
