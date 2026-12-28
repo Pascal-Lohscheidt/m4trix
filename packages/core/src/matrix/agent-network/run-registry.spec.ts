@@ -21,6 +21,7 @@ function runOn(plane = newPlane(), runId = 'r', principalId?: string): RunningRu
     neverBegan: () => false,
     steerer: undefined,
     askers: createAskers(),
+    awaitTurn: Effect.void,
     awaitEnd: Effect.never,
     awaitConcluded: Effect.never,
     awaitSettled: Effect.void,
@@ -29,6 +30,7 @@ function runOn(plane = newPlane(), runId = 'r', principalId?: string): RunningRu
     writing: () => undefined,
     takeAnswer: () => false,
     hold: () => () => {},
+    endAtStart: () => {},
     awaitAnswer: () => () => {},
     supervise: () => Effect.void,
   };

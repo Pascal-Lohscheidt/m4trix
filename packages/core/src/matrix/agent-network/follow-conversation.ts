@@ -98,6 +98,7 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
   let isLast = false;
   let isAnswering = false;
   let leaveApp = (): void => {};
+  let leaveConversation = (): void => {};
 
   /* ─── The logs ─── */
 
@@ -307,6 +308,7 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
 
   const begin = (): void => {
     state = 'going';
+    leaveConversation = registry.readers.open(conversation);
     if (plane) {
       const { open: openStream, finished } = runStreams(plane);
       let close: (() => void) | undefined = openStream();
@@ -330,6 +332,7 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
     state = 'over';
     reading.abort();
     main?.close();
+    leaveConversation();
     leaveApp();
     for (const { resolve } of calls.splice(0)) resolve({ done: true, value: undefined });
   };

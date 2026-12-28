@@ -1262,6 +1262,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
                 Effect.andThen(
                   hasBegun ? start.trace : Effect.void,
                   Effect.suspend(() => {
+                    const why = hasBegun ? reasonToEnd(run) : undefined;
+                    if (why) return endAtStart(targets, envelope, trace, why);
                     Deferred.doneUnsafe(start.isStored, Exit.void);
                     // Another run has the event, and has delivered it.
                     if (!hasBegun && run.steerer?.isTaken()) return Effect.succeed(true);
@@ -1304,6 +1306,29 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         );
         return seeThrough(publishing);
       });
+
+    /** Why a run that has just got its place is to end at once (see `TrackedRun.endAtStart`). */
+    const reasonToEnd = ({ outcome, endsAtStart }: RunRecord) => {
+      if (outcome) return undefined;
+      for (const why of endsAtStart) {
+        const reason = why();
+        if (reason) return reason;
+      }
+      return undefined;
+    };
+
+    /** Ends a run whose first event, `envelope`, is stored: all but its agents are told of that. */
+    const endAtStart = (
+      targets: readonly ChannelName[],
+      envelope: Envelope,
+      trace: Effect.Effect<void>,
+      reason: RunCancelledPayload['reason'],
+    ): Effect.Effect<boolean> =>
+      trace.pipe(
+        Effect.andThen(transport.publish(targets, envelope)),
+        Effect.andThen(endRun(envelope.meta, cancelled(reason))),
+        Effect.as(false),
+      );
 
     /** From here on what waits in the conversation may steer the run: its agents have what is first. */
     const hasDelivered = (run: RunRecord, start: RunStart): void => {
@@ -1556,6 +1581,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         steerer: run.steerer,
         askers: run.askers,
         neverBegan: () => run.neverBegan,
+        awaitTurn: run.start ? Deferred.await(run.start.isStored) : Effect.void,
         awaitEnd: Deferred.await(run.ended),
         awaitConcluded,
         awaitSettled: Effect.promise(async () => place?.settled()).pipe(
@@ -1566,6 +1592,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           Effect.flatMap(startEnding(meta, run, cancelled(reason)), (ending) =>
             ending ? Effect.as(awaitConcluded, true) : Effect.succeed(false),
           ),
+        endAtStart: (why) => {
+          run.endsAtStart.push(why);
+        },
         listen: (listener, options) => {
           const told = options?.children ? run.treeListeners : run.listeners;
           told.add(listener);

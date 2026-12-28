@@ -178,22 +178,24 @@ describe.each(worlds)('%s: a request that steers', (_name, open) => {
     await talk.expectNothingLeft();
   });
 
-  test('that leaves takes back what waits, but does not stop the run that has it', async () => {
+  test('that leaves takes nothing back, and does not stop the run that has it', async () => {
     const talk = await withFirst({ reconnectWindow: 0 });
     const waiting = await talk.steer('2');
     waiting.leave();
-    await vi.waitFor(() => expect(talk.network.getRunRegistry().has('r2')).toBe(false));
     const third = await talk.steer('3');
     talk.release('1');
-    await vi.waitFor(() => expect(third.names()).toEqual([queued, 'say']));
+    talk.release('2');
+    await vi.waitFor(() => expect(third.names().at(-1)).toBe('say'));
     third.leave();
     talk.release('3');
     await talk.first.done;
     expect(story(talk.first)).toEqual([
       ...['r1 say 1', 'r1 said 1'],
+      ...['r1 say 2', 'r1 said 2'],
       ...['r1 say 3', 'r1 said 3', 'r1 completed'],
     ]);
     await talk.expectNothingLeft();
+    await talk.expectNoReaders();
   });
 
   test('is a reader of the run that has it', async () => {

@@ -150,7 +150,7 @@ describe('a run that waits, begun by a request that accepts only JSON', () => {
   });
 
   test('has a reader as long as somebody follows its conversation', async () => {
-    const { accept, follow, isGoingOn, first, releaseAll, stored } = await open({
+    const { accept, follow, isGoingOn, first, heard, runsStored } = await open({
       reconnectWindow: 30,
     });
     const [one, two] = [follow(), follow()];
@@ -163,16 +163,19 @@ describe('a run that waits, begun by a request that accepts only JSON', () => {
     expect([isGoingOn('r1'), isGoingOn('r2')]).toEqual([true, true]);
     two.leave();
     await vi.waitFor(() => expect([isGoingOn('r1'), isGoingOn('r2')]).toEqual([false, false]));
-    releaseAll();
-    // The time of both is up at once: when that of `r1` comes first, `r2` has its turn for a moment.
-    expect(names(stored)).not.toContain('said');
+    // It is in the conversation, but nobody has worked on it.
+    expect([heard, runsStored()]).toEqual([['1'], ['r1', 'r2']]);
   });
 
-  test('is cancelled after the reconnectWindow when nobody does', async () => {
-    const { accept, first, isGoingOn } = await open({ reconnectWindow: 30 });
+  test('needs one only once it has begun: then it has the reconnectWindow', async () => {
+    const { accept, first, heard, isGoingOn, release } = await open({ reconnectWindow: 30 });
     await accept('2');
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    expect([isGoingOn('r1'), isGoingOn('r2')]).toEqual([true, true]);
+    release('1');
+    await first.done;
+    await vi.waitFor(() => expect(heard).toEqual(['1', '2']));
     await vi.waitFor(() => expect(isGoingOn('r2')).toBe(false));
-    expect([isGoingOn('r1'), first.names()]).toEqual([true, ['say']]);
   });
 });
 

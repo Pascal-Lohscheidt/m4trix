@@ -12,9 +12,10 @@ export type BusyPolicy = 'queue' | 'reject' | 'interrupt' | 'steer' | 'parallel'
  * - `'reject'`: it is not started. The call rejects with `ConversationBusyError`, a request gets a
  *   409.
  * - `'interrupt'`: the runs that are going on are cancelled, with those that wait (reason
- *   `interrupted`). The new one starts when they are over. This takes as long as their agents need to
- *   stop, 5 seconds at most; what they publish until then is in the history the new one reads. A
- *   `'parallel'` one that comes later is left alone, and the new one waits for that as well.
+ *   `interrupted`). The events of those that wait are stored, so no message is lost. The new one
+ *   starts when they are over. This takes as long as their agents need to stop, 5 seconds at most;
+ *   what they publish until then is in the history the new one reads. A `'parallel'` one that comes
+ *   later is left alone, and the new one waits for that as well.
  * - `'steer'`: the event goes into the run that is going on, for a message to an agent that is at
  *   work. The agent takes it when it looks into its `ctx.inbox`, or gets it as its next event. When
  *   that run ends first, a run starts with it, in its turn. So the event is handled in any case, and

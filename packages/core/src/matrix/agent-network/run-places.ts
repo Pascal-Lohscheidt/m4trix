@@ -217,7 +217,7 @@ type Entry = {
   position: number | undefined;
   /** The ledger was asked for its place, and has not answered. */
   isAsking: boolean;
-  /** Another one has taken its turn: it leaves the line as soon as the ledger has answered. */
+  /** One that came later interrupts: it ends as soon as it has its turn, so it is not in the way. */
   isInterrupted: boolean;
   /** Has it look again whether it is its turn. */
   wake: () => void;
@@ -295,7 +295,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
   const isHere = (runId: string, place: Place): boolean =>
     holdersIn(place).some(({ meta }) => meta.runId === runId);
 
-  /** The line `entry` is in; `undefined` once it has left, or was interrupted. */
+  /** The line `entry` is in; `undefined` once it has left. */
   const lineWith = (entry: Entry): Line | undefined => {
     const line = lines.get(idOf(entry.place.key));
     return line?.entries.includes(entry) ? line : undefined;
@@ -442,13 +442,19 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       );
     }
     if (entry.place.isReport) return;
-    const waiting = ahead.filter(({ place, since }) => since !== undefined && !place.isReport);
+    const waiting = ahead.filter(
+      ({ place, since, isInterrupted }) => since !== undefined && !place.isReport && !isInterrupted,
+    );
     if ((policy === 'queue' || policy === 'steer') && waiting.length >= MAX_WAITING) {
       refuse(`${MAX_WAITING} runs wait there already`);
     }
   };
 
-  /** Cancels those that came before `entry`: in their place, in line, or just beginning. */
+  /**
+   * Cancels those that came before `entry`: in their place, in line, or just beginning. Who has no
+   * place yet has its turn all the same, and ends there: so its event is in the conversation, before
+   * that of `entry`.
+   */
   const interruptThoseBefore = (entry: Entry): void => {
     const line = lineWith(entry);
     // It is interrupted itself.
@@ -456,18 +462,20 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     const isSpared = (place: RunPlace): boolean => place.isReport && place.isPending();
     const isBefore = ({ place }: { readonly place?: RunPlace | undefined }): boolean =>
       place !== undefined && place.turn < entry.place.turn && !isSpared(place);
-    const before = othersIn(entry.place).filter(isBefore);
+    const before = othersIn(entry.place)
+      .filter(isBefore)
+      // Not told a second time, if it is still there when this one looks again.
+      .filter(({ place }) => !place || !entries.get(place)?.isInterrupted);
     for (const other of line.entries.filter(isBefore)) other.isInterrupted = true;
-    // One that asks may get its place yet: it is in the way until that is known.
-    const left = line.entries.filter((it) => it.isAsking || !it.isInterrupted);
-    // Its turn comes first all the same.
-    const spared = left
-      .slice(0, left.indexOf(entry))
-      .filter(({ place, isAsking }) => !isAsking && isSpared(place));
-    const next = left.filter((it) => !spared.includes(it));
+    // Its turn comes before theirs all the same, unless one may have its place already.
+    const spared = aheadOf(entry).filter(({ place, isAsking }) => !isAsking && isSpared(place));
+    const next = line.entries.filter((it) => !spared.includes(it));
     next.splice(next.indexOf(entry) + 1, 0, ...spared);
     line.entries.splice(0, line.entries.length, ...next);
-    for (const { run } of before) Effect.runFork(run.cancel('interrupted'));
+    for (const { run, place } of before) {
+      if (place?.isPending()) run.endAtStart(() => 'interrupted');
+      else Effect.runFork(run.cancel('interrupted'));
+    }
   };
 
   /** Asks for the place with `ask`, and again when what is in its way is nobody's run any more. */
@@ -763,9 +771,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         } finally {
           if (entry) {
             entry.isAsking = false;
-            if (entry.isInterrupted) makeWay(entry);
             // It may have its turn before this one, if that is a report that has to wait.
-            else lineWith(entry)?.entries[1]?.wake();
+            lineWith(entry)?.entries[1]?.wake();
           }
         }
       },

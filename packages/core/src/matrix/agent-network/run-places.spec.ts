@@ -104,6 +104,7 @@ function createPlaces(wrap: (ledger: RunLedger) => Partial<RunLedger> = () => ({
       neverBegan: () => false,
       steerer: undefined,
       askers: createAskers(),
+      awaitTurn: Effect.void,
       awaitEnd: Effect.never,
       awaitConcluded: Effect.never,
       awaitSettled: Effect.void,
@@ -115,6 +116,8 @@ function createPlaces(wrap: (ledger: RunLedger) => Partial<RunLedger> = () => ({
           else end();
           return true;
         }),
+      // It is over once its test closes it.
+      endAtStart: (why) => void cancelled.push(why() as string),
       listen: () => () => {},
       writing: () => undefined,
       takeAnswer: () => false,
@@ -367,9 +370,13 @@ describe('a run that interrupts, and is interrupted while its id is looked up', 
     const last = d.take();
     for (const { cancelled } of [a, b, late]) expect(cancelled).toEqual(['interrupted']);
     looked.open();
-    expect(await Promise.all([waiting, lateTaking])).toEqual([false, false]);
     expect([c.cancelled, d.cancelled]).toEqual([[], []]);
     await a.close();
+    // Those that waited have their turn, and end there.
+    expect(await waiting).toBe(true);
+    await b.close();
+    expect(await lateTaking).toBe(true);
+    await late.close();
     expect(await taking).toBe(true);
     await c.close();
     expect(await last).toBe(true);
@@ -395,9 +402,11 @@ describe('a run that interrupts, and is interrupted while its id is looked up', 
     const taking = c.take();
     c.end();
     await a.close();
-    expect(await Promise.all([waiting, taking])).toEqual([false, false]);
+    expect(await Promise.all([waiting, taking])).toEqual([true, false]);
+    await b.close();
     looked.open();
-    expect(await lateTaking).toBe(false);
+    expect(await lateTaking).toBe(true);
+    await late.close();
     expect(await places.inspect()).toEqual(nothingLeft);
   });
 });
@@ -464,7 +473,6 @@ test('one that interrupts waits for the answer that one before it still gets fro
 test('one that is interrupted before it was told that it waits is not told any more', async () => {
   const asked = gate();
   const answer = gate();
-  const cancelled = gate();
   const { places, run } = createPlaces((ledger) => ({
     open: async (input) => {
       if (input.runId === 'b') {
@@ -476,17 +484,17 @@ test('one that is interrupted before it was told that it waits is not told any m
   }));
   const a = run('a');
   await a.take();
-  const b = run('b', { untilCancelled: cancelled.opened });
+  const b = run('b');
   const waiting = b.take();
   await asked.opened;
   const c = run('c', { policy: 'interrupt' });
   const taking = c.take();
   answer.open();
   await expect.poll(() => c.positions).toEqual([1]);
-  cancelled.open();
-  expect(await waiting).toBe(false);
-  expect(b.positions).toEqual([]);
   await a.close();
+  expect(await waiting).toBe(true);
+  expect(b.positions).toEqual([]);
+  await b.close();
   expect(await taking).toBe(true);
   await c.close();
   expect(await places.inspect()).toEqual(nothingLeft);
@@ -720,8 +728,11 @@ describe('runs of one request', () => {
     // It has the turn of the first, so it came before the last one, too.
     const third = run('third', { together: [first.place, second.place] });
     const taking = [first, second, third, last].map((it) => it.take());
-    expect(await Promise.all(taking.slice(0, 3))).toEqual([false, false, false]);
     await a.close();
+    // They have their turn together, too, and end there.
+    expect(await Promise.all(taking.slice(0, 3))).toEqual([true, true, true]);
+    expect(last.place.isPending()).toBe(true);
+    for (const it of [first, second, third]) await it.close();
     expect(await taking[3]).toBe(true);
     await last.close();
     expect([first, second, third].map(({ cancelled }) => cancelled)).toEqual(

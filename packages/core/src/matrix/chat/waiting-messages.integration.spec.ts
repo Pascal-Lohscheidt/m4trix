@@ -411,7 +411,7 @@ describe('createChat, with messages that wait', () => {
     }
   });
 
-  test('says so when a message was interrupted before its turn: it is not in the chat', async () => {
+  test('a message that is interrupted before its turn stays in the chat, without an answer', async () => {
     const { one, two, answer, openPage, line } = await twoPages({
       whenBusy: ({ payload }) =>
         (payload as { text: string }).text === 'Third' ? 'interrupt' : 'queue',
@@ -426,15 +426,14 @@ describe('createChat, with messages that wait', () => {
       body: JSON.stringify(userMessage('Third')),
     });
     await third.body?.cancel();
-    const { error, messages } = await two.untilStatus('failed');
-    expect(error).toMatchObject({ kind: 'failed', message: 'The run was cancelled: interrupted' });
-    expect(inShort(messages)).toEqual([]);
     answer('Third');
-    for (const page of [one, three]) {
+    for (const page of [one, two, three]) {
       await page.untilSays('Third');
       expect(inShort((await page.untilStatus('ready')).messages)).toEqual([
         'user: First',
         'assistant: re: First (cancelled)',
+        'user: Second',
+        'assistant: (cancelled)',
         'user: Third',
         'assistant: re: Third',
       ]);

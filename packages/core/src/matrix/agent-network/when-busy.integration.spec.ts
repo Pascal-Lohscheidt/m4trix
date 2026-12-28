@@ -194,16 +194,16 @@ describe("whenBusy: 'queue'", () => {
     release('3');
     await second.outcome();
     await third.outcome();
-    // The second one never began.
-    expect(waits()).toEqual([
-      {
+    // The second one had its turn, too, if only to end.
+    expect(waits()).toEqual(
+      ['queue', 'interrupt'].map((whenBusy) => ({
         name: 'm4trix.run.wait.duration_ms',
         kind: 'histogram',
         unit: 'ms',
         value: expect.any(Number),
-        attributes: { whenBusy: 'interrupt' },
-      },
-    ]);
+        attributes: { whenBusy },
+      })),
+    );
     const running = await busyWith('4');
     const next = await app.start(say('5'), inC());
     release('4');
@@ -211,6 +211,7 @@ describe("whenBusy: 'queue'", () => {
     await running.outcome();
     await next.outcome();
     expect(waits().map(({ attributes }) => attributes)).toEqual([
+      { whenBusy: 'queue' },
       { whenBusy: 'interrupt' },
       { whenBusy: 'queue' },
     ]);
@@ -320,18 +321,43 @@ describe("whenBusy: 'interrupt'", () => {
     await talk.expectNothingLeft();
   });
 
-  test('cancels those that wait as well: they never begin', async () => {
+  test('cancels those that wait as well: their events are kept, and nobody works on them', async () => {
     const talk = await open();
     const first = await talk.busyWith('1');
     const waiting = [await talk.app.start(say('2'), inC()), await talk.app.start(say('3'), inC())];
+    const events = waiting.map((run) => collect(run.events()));
     const last = await talk.app.start(say('4'), interrupting);
     talk.release('4');
     await last.outcome();
     for (const run of waiting) {
       expect(await run.outcome()).toMatchObject(cancelled('interrupted'));
     }
-    expect(talk.runsStored()).toEqual([first.runId, last.runId]);
+    for (const seen of await Promise.all(events)) {
+      expect(names(seen).slice(-2)).toEqual(['say', 'm4trix:run.cancelled']);
+    }
+    // Each where it would have had its turn: the last run reads them in its history.
+    const all = [first, ...waiting, last].map(({ runId }) => runId);
+    expect(talk.runsStored()).toEqual(all);
+    talk.expectOneAtATime();
     expect(talk.heard).toEqual(['1', '4']);
+    expect(talk.traced).toEqual({ begun: all, ended: all });
+    await talk.expectNothingLeft();
+  });
+
+  test('one that is stopped after that is not kept', async () => {
+    const talk = await open({
+      // Its agents take a while to stop.
+      beforeAppend: ({ name }) =>
+        name === RunLifecycleEvent.cancelled ? new Promise((r) => setTimeout(r, 20)) : undefined,
+    });
+    const first = await talk.busyWith('1');
+    const second = await talk.app.start(say('2'), inC());
+    const last = await talk.app.start(say('3'), interrupting);
+    expect(await talk.app.cancel(second.runId)).toBe(true);
+    expect(await second.outcome()).toMatchObject(cancelled('requested'));
+    talk.releaseAll();
+    await last.outcome();
+    expect(talk.runsStored()).toEqual([first.runId, last.runId]);
     await talk.expectNothingLeft();
   });
 

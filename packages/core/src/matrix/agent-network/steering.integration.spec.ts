@@ -1015,7 +1015,7 @@ describe('steering and what goes wrong', () => {
     await talk.expectNothingLeft();
   });
 
-  test("with 'interrupt' it is stopped like all that wait", async () => {
+  test("with 'interrupt' it is stopped like all that wait, and its event is kept", async () => {
     const talk = await open();
     const { app, busyWith, inLine } = talk;
     const first = await busyWith('1');
@@ -1032,8 +1032,9 @@ describe('steering and what goes wrong', () => {
     expect((await fourth).runId).toBe(third.runId);
     expect(await third.outcome()).toMatchObject(settled);
     expect(talk.log().filter((entry) => entry.startsWith('say'))).toEqual([
-      ...['say 1', 'say 3', 'say 4'],
+      ...['say 1', 'say 2', 'say 3', 'say 4'],
     ]);
+    expect(talk.heard).not.toContain('2');
     await talk.expectNothingLeft();
   });
 

@@ -117,6 +117,10 @@ export type SseProxyConsumerOptions<
    * `'30 seconds'`. A client that resumes a stream in time (`Last-Event-ID`) has the run live; when
    * none does, the run is cancelled (`m4trix:run.cancelled`) and its agents abort. `0` cancels it as
    * soon as it has no reader.
+   *
+   * A run that waits for its turn (see `whenBusy`) needs no reader until then. If nobody has read the
+   * conversation for this long when its turn comes, its event is stored, and it is cancelled before an
+   * agent begins.
    */
   reconnectWindow?: Duration.Input;
   /**

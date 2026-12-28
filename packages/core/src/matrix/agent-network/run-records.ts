@@ -15,7 +15,12 @@ import type {
   EarlierRun,
   RunIdInUseError,
 } from './run-errors.js';
-import type { ResolvedRunLimits, RunOutcome, RunQueuedEnvelope } from './run-lifecycle.js';
+import type {
+  ResolvedRunLimits,
+  RunCancelledPayload,
+  RunOutcome,
+  RunQueuedEnvelope,
+} from './run-lifecycle.js';
 import type { RunPlace } from './run-places.js';
 import type { Steerer } from './steering.js';
 
@@ -24,6 +29,8 @@ import type { Steerer } from './steering.js';
  * them are still recognised (and dropped) and `getRunOutcome` still answers.
  */
 export const ENDED_RUNS_REMEMBERED = 1_000;
+
+type CancelReason = RunCancelledPayload['reason'];
 
 /** Effects a run's agents queued for publishing, run in order by one drain fiber. */
 export type Outbox = Queue.Queue<Effect.Effect<void>>;
@@ -140,6 +147,8 @@ export type RunRecord = {
   waitedUntil: number | undefined;
   /** What was said last of where it stands in line, while it has not begun. */
   queuedAs: RunQueuedEnvelope | undefined;
+  /** Whoever may want it to end as soon as it has its place (see `TrackedRun.endAtStart`). */
+  readonly endsAtStart: Array<() => CancelReason | undefined>;
   /**
    * It was cancelled before it began: to its agents, tracers and metrics it is as if nobody had
    * started it. Only its handle and its streams say how it ended.
@@ -302,6 +311,7 @@ const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
   waiting: undefined,
   waitedUntil: undefined,
   queuedAs: undefined,
+  endsAtStart: [],
   neverBegan: false,
   earlier: undefined,
   until: undefined,

@@ -290,6 +290,8 @@ export type TrackedRun = {
   readonly askers: Askers;
   /** True for a run that was cancelled before it began: it is not traced. */
   readonly neverBegan: () => boolean;
+  /** Succeeds once the run need not wait for its place any more: it has it, or is over. */
+  readonly awaitTurn: Effect.Effect<void>;
   /** Succeeds with the run's outcome once it has ended. */
   readonly awaitEnd: Effect.Effect<RunOutcome>;
   /**
@@ -308,6 +310,12 @@ export type TrackedRun = {
    * when it had already ended.
    */
   readonly cancel: (reason: RunCancelledPayload['reason']) => Effect.Effect<boolean>;
+  /**
+   * For a run that has no place yet: cancels it as soon as it has one, if `why` gives a reason then.
+   * The event it starts with is stored by that time, but no agent gets it. So what somebody has sent
+   * stays in the conversation, which `cancel` takes back.
+   */
+  readonly endAtStart: (why: () => RunCancelledPayload['reason'] | undefined) => void;
   /**
    * Tells `listener` about every event of the run from now on, on any channel, up to its run-end
    * event, with `children` also those of the runs begun in it, and in those: in the order they are

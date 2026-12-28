@@ -145,6 +145,9 @@ export function createTalk({
         expect([...network.getRunRegistry().all()].map(({ meta }) => meta.runId)).toEqual([]);
         expect(await network.getRunPlaces().inspect()).toEqual({ open: 0, inLine: 0 });
       }),
+    /** Nobody reads, or is counted as somebody who may come back. */
+    expectNoReaders: () =>
+      vi.waitFor(() => expect(network.getRunRegistry().readers.size()).toBe(0)),
   };
 }
 export type Talk = ReturnType<typeof createTalk>;

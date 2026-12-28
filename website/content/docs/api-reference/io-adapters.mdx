@@ -263,7 +263,7 @@ It gets the stored events it missed, and then the rest live. Transient events ar
 | cannot be read, because the store fails | The stream closes without an event, and the client comes back |
 | is unknown, has expired, or belongs to somebody else | 404, and `EventSource` stops trying |
 
-A run without a reader goes on for the `reconnectWindow`. The window starts again each time its last reader leaves. When it is over, the run is cancelled, with the reason `client-abort` or `stream-closed`. Only readers on the server of the run count. For more than one server see [Scaling out](../guides/deployment.md#scaling-out).
+A run without a reader goes on for the `reconnectWindow`. The window starts again each time its last reader leaves. For a run that [waits](running-network.md#when-the-conversation-is-busy) it begins when it has its turn. When it is over, the run is cancelled, with the reason `client-abort` or `stream-closed`. Only readers on the server of the run count. For more than one server see [Scaling out](../guides/deployment.md#scaling-out).
 
 ## Run lifecycle
 

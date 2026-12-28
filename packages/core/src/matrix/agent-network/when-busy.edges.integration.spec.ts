@@ -209,7 +209,7 @@ describe('when the store fails', () => {
     expect(names(talk.stored)).toEqual(['say', 'said', RunLifecycleEvent.completed]);
   });
 
-  test('a run interrupted before its start is tried again does not begin after who came later', async () => {
+  test('a run interrupted before its start is tried again ends before who came later begins', async () => {
     // The store is asked again when the test says so.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     onTestFinished(() => void vi.useRealTimers());
@@ -234,22 +234,19 @@ describe('when the store fails', () => {
       whenBusy: 'interrupt',
     });
     talk.releaseAll();
-    expect(await second.outcome()).toMatchObject({ status: 'completed' });
-    await collect(second.events());
     await vi.advanceTimersByTimeAsync(1_000);
     vi.useRealTimers();
+    expect(await second.outcome()).toMatchObject({ status: 'completed' });
 
     expect(await (await starting).outcome()).toMatchObject({
       status: 'cancelled',
       payload: { reason: 'interrupted' },
     });
     await talk.expectNothingLeft();
-    expect(talk.runsStored()).toEqual(['r2']);
+    expect(talk.runsStored()).toEqual(['r1', 'r2']);
+    talk.expectOneAtATime();
     expect(talk.heard).toEqual(['2']);
-    // As it never began, nobody is told that it did.
-    expect(talk.traced).toEqual({ begun: ['r2'], ended: ['r2'] });
-    const ends = talk.metrics.filter(({ name }) => name === 'm4trix.run.duration_ms');
-    expect(ends).toHaveLength(1);
+    expect(talk.traced).toEqual({ begun: ['r1', 'r2'], ended: ['r1', 'r2'] });
   });
 
   test('a run cancelled while its start is on its way to the store ends there', async () => {

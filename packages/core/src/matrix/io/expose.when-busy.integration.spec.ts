@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, onTestFinished, test, vi } from 'vitest';
 import { ConversationBusyError } from '../agent-network/run-errors.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { WhenBusy } from '../agent-network/when-busy.js';
@@ -152,25 +152,75 @@ describe.each(worlds)('%s: a request for a conversation that is busy', (_name, o
     await talk.expectNothingLeft();
   });
 
-  test('is cancelled when nobody reads its stream for the reconnectWindow', async () => {
-    const talk = await withFirst({ reconnectWindow: 20 });
-    const second = talk.send('2', { runId: 'r2' });
-    await vi.waitFor(() => expect(second.names()).toEqual(['m4trix:run.queued']));
-    second.leave();
-    await vi.waitFor(() => expect(talk.network.getRunRegistry().has('r2')).toBe(false));
-    talk.releaseAll();
-    await talk.first.done;
-    expect(talk.runsStored()).toEqual(['r1']);
-    await talk.expectNothingLeft();
-  });
+  describe('when its client has left', () => {
+    /** The two requests, without anybody who reads them for longer than the `reconnectWindow`. */
+    const withNobody = async (reconnectWindow: number) => {
+      const talk = await withFirst({ reconnectWindow });
+      const second = talk.send('2', { runId: 'r2' });
+      await vi.waitFor(() => expect(second.names()).toEqual(['m4trix:run.queued']));
+      second.leave();
+      const pass = (millis: number): void => {
+        const now = Date.now;
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + millis);
+        onTestFinished(() => clock.mockRestore());
+      };
+      return { ...talk, position: second.lastEventId(), pass };
+    };
 
-  test('is cancelled at once with a reconnectWindow of 0', async () => {
-    const controller = new AbortController();
-    const talk = await withFirst({ reconnectWindow: 0 });
-    const second = talk.send('2', { runId: 'r2', signal: controller.signal });
-    await vi.waitFor(() => expect(second.names()).toEqual(['m4trix:run.queued']));
-    controller.abort();
-    await vi.waitFor(() => expect(talk.network.getRunRegistry().has('r2')).toBe(false));
+    test('it keeps its turn: its event is stored then, and nobody works on it', async () => {
+      const talk = await withNobody(60);
+      talk.first.leave();
+      await vi.waitFor(() => expect(talk.network.getRunRegistry().has('r1')).toBe(false));
+      await vi.waitFor(() => expect(talk.runsStored()).toEqual(['r1', 'r2']));
+      const back = talk.comeBack(talk.position);
+      await back.done;
+      expect(back.events()).toMatchObject([
+        { name: 'say', payload: { text: '2' } },
+        { name: 'm4trix:run.cancelled', payload: { reason: 'client-abort' } },
+      ]);
+      expect(talk.heard).toEqual(['1']);
+      await talk.expectNothingLeft();
+      await talk.expectNoReaders();
+    });
+
+    test('it goes on when somebody reads the conversation meanwhile', async () => {
+      const talk = await withNobody(1_000);
+      talk.pass(5_000);
+      // The first one has a reader.
+      talk.releaseAll();
+      await talk.first.done;
+      await vi.waitFor(() => expect(talk.heard).toEqual(['1', '2']));
+      const back = talk.comeBack(talk.position);
+      await back.done;
+      expect(back.names()).toEqual(whole);
+      await talk.expectNothingLeft();
+      await talk.expectNoReaders();
+    });
+
+    test('its client may take longer than the window, and come back while it waits', async () => {
+      const talk = await withNobody(1_000);
+      talk.first.leave();
+      talk.pass(5_000);
+      const back = talk.comeBack(talk.position);
+      await vi.waitFor(() => expect(back.names()).toEqual(['m4trix:run.queued']));
+      talk.releaseAll();
+      await back.done;
+      expect(back.names()).toEqual(['m4trix:run.queued', ...whole]);
+      expect(talk.heard).toEqual(['1', '2']);
+      await talk.expectNothingLeft();
+      await talk.expectNoReaders();
+    });
+
+    test('once it has begun it has the window for itself', async () => {
+      const talk = await withNobody(40);
+      talk.release('1');
+      await talk.first.done;
+      await vi.waitFor(() => expect(talk.heard).toEqual(['1', '2']));
+      await vi.waitFor(() => expect(talk.stored.at(-1)?.name).toBe('m4trix:run.cancelled'));
+      expect(talk.stored.at(-1)).toMatchObject({ meta: { runId: 'r2' } });
+      await talk.expectNothingLeft();
+      await talk.expectNoReaders();
+    });
   });
 
   describe('when its client comes back', () => {

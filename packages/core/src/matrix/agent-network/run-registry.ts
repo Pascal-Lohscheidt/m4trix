@@ -1,4 +1,5 @@
 import { childContextPrefix } from './child-context.js';
+import { type ConversationReaders, createConversationReaders } from './conversation-readers.js';
 import type { RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import type { TrackedRun } from './plane-internals.js';
@@ -64,6 +65,8 @@ export type RunRegistry = {
     conversation: Conversation,
     onRun: (running: RunningRun) => () => void,
   ) => () => void;
+  /** Who reads what goes on in the conversations of the network, for a client. */
+  readonly readers: ConversationReaders;
   /** How many watch a conversation. */
   readonly watchers: () => number;
   /** All of them, those just ending included. */
@@ -155,6 +158,7 @@ export function createRunRegistry(): RunRegistry {
         for (const running of [...leaving.keys()]) watcher.leave(running);
       };
     },
+    readers: createConversationReaders(),
     watchers: () => [...watching.values()].reduce((sum, { size }) => sum + size, 0),
     all: () => runs.values(),
     has: (runId) => runs.has(runId),

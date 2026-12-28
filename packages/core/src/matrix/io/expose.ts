@@ -307,6 +307,7 @@ export function createInteractiveStream<
   } = options;
   const anyNetwork = network as unknown as AgentNetwork;
   const store = network.getBoundedStore();
+  const { readers } = network.getRunRegistry();
   const logger = network.getLogger();
   // Checked once, up front: what is wrong here is a setup error, not a failed request.
   const caller = 'registerSSEStream';
@@ -387,7 +388,7 @@ export function createInteractiveStream<
    * process.
    */
   const streamOfRecorded = (
-    { plane, run, meta }: Pick<FirstRun, 'plane' | 'run' | 'meta'>,
+    { plane, run, meta }: Pick<FirstRun, 'plane' | 'run'> & { readonly meta: EventMeta },
     record: (options: RecordOptions) => Recording,
   ) =>
     Effect.acquireRelease(
@@ -404,6 +405,7 @@ export function createInteractiveStream<
             return envelope;
           },
         });
+        const leave = readers.open(meta);
         let close: (() => void) | undefined = runStreams(plane).open(meta.runId);
         run?.steerer?.onMove((taker) => (isStored) => {
           if (!isStored || !close) return;
@@ -412,6 +414,7 @@ export function createInteractiveStream<
         });
         const release = (): void => {
           stop();
+          leave();
           close?.();
           close = undefined;
         };
@@ -432,12 +435,14 @@ export function createInteractiveStream<
   const streamOf = (plane: EventPlane, run: TrackedRun, meta: EventMeta) =>
     streamOfRecorded({ plane, run, meta }, (options) => recordRun(plane, run, meta, options));
   /** That of a run which an earlier request began, from its first event on. */
-  const streamOfFirst = (first: FirstRun) =>
-    Effect.map(streamOfRecorded(first, first.record), (ofRun) => ({
+  const streamOfFirst = (first: FirstRun, principal: Principal | undefined) => {
+    const meta = { ...first.meta, ...principalMeta(principal) };
+    return Effect.map(streamOfRecorded({ ...first, meta }, first.record), (ofRun) => ({
       ...ofRun,
       idOf: idOfOn(first.plane),
       startId: startIdOf(first.plane, first.meta, first.startId, ofRun.runId()),
     }));
+  };
   /**
    * The position a client has before it gets an event of the run `runId`, which has the event that
    * `asked` was to begin with.
@@ -526,6 +531,15 @@ export function createInteractiveStream<
       const starts: Start[] = [];
       let isStreaming = false;
 
+      /** Why a run ends that nobody reads any more. */
+      const reasonToEnd = () => (signal?.aborted ? 'client-abort' : 'stream-closed');
+      /** Has the run end when it has its turn, if nobody has read its conversation for a while. */
+      const endUnread = (run: TrackedRun, conversation: EventMeta): void => {
+        const watch = readers.watch(conversation);
+        run.endAtStart(() => (watch.isUnreadFor(reconnectMillis) ? reasonToEnd() : undefined));
+        Effect.runFork(Effect.map(run.awaitTurn, watch.stop));
+      };
+
       const streaming = Effect.gen(function* () {
         const scope = yield* Effect.scope;
         let ofRun: Effect.Success<ReturnType<typeof streamOf>> | undefined;
@@ -565,6 +579,7 @@ export function createInteractiveStream<
           const started = startOnce(inNetwork, { ...checked, idempotencyKey }, (run) => {
             own.run = run;
             letGo?.push(run.run.hold());
+            endUnread(run.run, { ...run.meta, ...principalMeta(principal) });
             if (isFirst) {
               ofRun = Effect.runSync(
                 Scope.provide(
@@ -614,7 +629,8 @@ export function createInteractiveStream<
         isStreaming = starts.length > 0;
         const common = { signal, errorMessage, children };
         if (first) {
-          const stream = createExposedStream({ ...common, ...(yield* streamOfFirst(first)) });
+          const ofFirst = yield* streamOfFirst(first, principal);
+          const stream = createExposedStream({ ...common, ...ofFirst });
           return yield* runOwn(() => answer(stream, first));
         }
         const own = starts[0]?.own.run;
@@ -644,17 +660,21 @@ export function createInteractiveStream<
        * Once the stream stops being read (or nothing came of it), the runs still going are
        * cancelled: at once, or when the streamed one had no other stream for `reconnectWindow`.
        * Without a stream, or with that of a run of an earlier request, none is about the others:
-       * each has that window for itself. Waits until they are over, in every respect.
+       * each has that window for itself. For one that waits it begins when it has its turn (see
+       * `endUnread`). Waits until they are over, in every respect.
        */
       const endRuns = Effect.suspend(() => {
-        const reason = signal?.aborted ? 'client-abort' : 'stream-closed';
+        const reason = reasonToEnd();
         const cancel = ({ run, carriedOut }: ClaimedRun) =>
           Effect.andThen(run.cancel(reason), carriedOut);
         /** Until the run is over or has no reader any more. */
         const whileRead = ({ run, meta }: ClaimedRun) =>
-          Effect.raceFirst(
-            run.awaitEnd,
-            runStreams(plane).awaitAbandoned(meta.runId, reconnectMillis),
+          Effect.andThen(
+            run.awaitTurn,
+            Effect.raceFirst(
+              run.awaitEnd,
+              runStreams(plane).awaitAbandoned(meta.runId, reconnectMillis),
+            ),
           );
         const each = <A>(end: (run: ClaimedRun) => Effect.Effect<A>) =>
           Effect.forEach(
@@ -811,7 +831,8 @@ export function createInteractiveStream<
         const { earlier } = waited;
         const running = registry.find(earlier.runId, principalId);
         const first = joinRun(app.plane, earlier, running, { principal });
-        const stream = createExposedStream({ ...common, ...(yield* streamOfFirst(first)) });
+        const ofFirst = yield* streamOfFirst(first, principal);
+        const stream = createExposedStream({ ...common, ...ofFirst });
         return yield* runOwn(() => consumer(stream));
       }
       // On whichever plane it goes on, also while its end is being stored.
