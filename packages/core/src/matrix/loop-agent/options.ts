@@ -1,4 +1,5 @@
 import type { Schema as S } from 'effect';
+import type { AgentNetworkEventDef } from '../agent-network/agent-network-event.js';
 import type { ConversationState } from '../chat/conversation.js';
 import type { ModelMessagesOptions } from '../chat/model-messages.js';
 import type { DependencyLayerDef, LayersFromDeps } from '../dependency-layer.js';
@@ -169,14 +170,19 @@ export type LoopAgentOptions<
 > = Settings<LayersFromDeps<LoopAgentDeps<TLayer, TTools>>, TOutput> & {
   /**
    * What the model may call: tools, `ToolSource`s, or a function that returns both. Sources and the
-   * function are asked before every model call. A tool that emits events belongs into the list
-   * itself.
+   * function are asked before every model call.
    */
   readonly tools?:
     | TTools
     | ((ctx: LoopAgentContext<LayersFromDeps<TLayer>>) => MaybePromise<LoopAgentTools>);
   /** Layers for your functions and sources. Those of the tools in `tools` are there anyway. */
   readonly dependsOn?: ReadonlyArray<TLayer>;
+  /**
+   * Events that tools of a source or of a function emit. An agent declares what it may emit, and
+   * what those tools do is not known before they are asked for. Those of the tools in `tools` are
+   * declared anyway.
+   */
+  readonly emits?: ReadonlyArray<AgentNetworkEventDef<string, S.Constraint>>;
 };
 
 /** The options as the loop works with them. */

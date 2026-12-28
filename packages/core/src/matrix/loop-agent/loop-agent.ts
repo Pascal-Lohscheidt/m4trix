@@ -70,7 +70,7 @@ export const LoopAgent = {
     name: string,
     options: LoopAgentOptions<TLayer, TTools, TOutput>,
   ): LoopAgent<LoopAgentDeps<TLayer, TTools>, S.Schema.Type<TOutput>> {
-    const { tools = [], dependsOn = [], output, ...settings } = options;
+    const { tools = [], dependsOn = [], emits = [], output, ...settings } = options;
     const listed: LoopAgentTools = typeof tools === 'function' ? [] : tools;
     const own = listed.filter(isTool);
     const config = {
@@ -96,6 +96,7 @@ export const LoopAgent = {
         ToolFinished,
         AssistantMessage,
         ApprovalRequested,
+        ...emits,
       ])
       .dependsOn(dependsOn as ReadonlyArray<AnyLayer>)
       .tools(config.answerTool ? [...own, config.answerTool] : own)

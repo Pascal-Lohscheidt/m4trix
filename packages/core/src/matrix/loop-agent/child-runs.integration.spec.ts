@@ -1,4 +1,7 @@
-/** Tools of a loop agent that begin runs: its own, those behind `toolSearch`, and those code calls. */
+/**
+ * Tools of a loop agent that begin runs: its own, those of a function, those behind `toolSearch`, and
+ * those code calls. What the ones from elsewhere emit, the agent names in `emits`.
+ */
 import { Schema as S } from 'effect';
 import { afterEach, describe, expect, test } from 'vitest';
 import type { ScriptedTurn } from '../../testing/scripted-model.js';
@@ -30,18 +33,14 @@ const delegate = Tool.of({ name: 'delegate', description: 'Has a topic researche
     return (await run(Research.make(input), { until: Report })).text;
   });
 
-/** A source's tools may only emit what the agent declares, as it does with a tool of its own. */
-const declares = Tool.of({ name: 'declares', description: 'Never called' })
-  .input(S.Struct({}))
-  .output(S.String)
-  .emits([Research])
-  .define(() => 'nothing');
-
-const chatWith = async (tools: LoopAgentTools, call: { toolName: string; input: unknown }) => {
+const chatWith = async (
+  tools: LoopAgentTools | (() => LoopAgentTools),
+  call: { toolName: string; input: unknown },
+) => {
   const turns: ScriptedTurn[] = [{ toolCalls: [{ ...call, toolCallId: 'call' }] }, 'Done.'];
   const model = strictModel(turns);
   const network = AgentNetwork.setup(({ mainChannel, registerAgent, endsOn }) => {
-    registerAgent(LoopAgent.of('support', { model, tools }))
+    registerAgent(LoopAgent.of('support', { model, tools, emits: [Research] }))
       .subscribe(mainChannel)
       .publishTo(mainChannel);
     registerAgent(
@@ -60,19 +59,19 @@ const chatWith = async (tools: LoopAgentTools, call: { toolName: string; input: 
 };
 
 describe('a tool that begins runs', () => {
-  test.each<[string, LoopAgentTools, { toolName: string; input: unknown }]>([
+  test.each<
+    [string, LoopAgentTools | (() => LoopAgentTools), { toolName: string; input: unknown }]
+  >([
     ['of the agent', [delegate], { toolName: 'delegate', input: { topic: 'cats' } }],
+    ['of a function', () => [delegate], { toolName: 'delegate', input: { topic: 'cats' } }],
     [
       'behind toolSearch',
-      [declares, toolSearch({ tools: [delegate] })],
+      [toolSearch({ tools: [delegate] })],
       { toolName: 'call_tool', input: { name: 'delegate', input: { topic: 'cats' } } },
     ],
     [
       'called from code',
-      [
-        declares,
-        codeTool({ tools: [delegate], run: (_, { call }) => call('delegate', { topic: 'cats' }) }),
-      ],
+      [codeTool({ tools: [delegate], run: (_, { call }) => call('delegate', { topic: 'cats' }) })],
       { toolName: 'run_code', input: { code: '…' } },
     ],
   ])('%s: they are runs of the turn it is called in', async (_, tools, call) => {

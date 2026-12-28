@@ -25,7 +25,7 @@ Only `model` is needed. It is a [`ChatModel`](models.md): one of the AI SDK, one
 - **`maxSteps`** (default 50) is how often the model may be called in a turn. In its last call it has to answer, and the answer has `stopped: 'max-steps'`.
 - **[Layers](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers)** that your tools use are passed when the network is started or exposed. When only your own functions among the options need one, name it in `dependsOn`.
 
-`tools` also takes [tool sources](tool-sources.md): an MCP server, skills, or your own function that returns tools, for example by `principal`. They are asked before every model call. Let them return the same tools during a chat unless you need others: see [below](#keep-the-start-of-a-request-the-same).
+`tools` also takes [tool sources](tool-sources.md): an MCP server, skills, or your own function that returns tools, for example by `principal`. They are asked before every model call. Let them return the same tools during a chat unless you need others: see [below](#keep-the-start-of-a-request-the-same). What their tools need is not known beforehand: name their layers in `dependsOn` and the events they emit in `emits`.
 
 ## Stream it to a browser
 

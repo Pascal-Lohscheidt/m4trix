@@ -2,6 +2,7 @@ import { Schema as S } from 'effect';
 import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
 import type { ScriptedTurn } from '../../testing/scripted-model.js';
 import type { AgentNetwork } from '../agent-network/agent-network.js';
+import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { applyChatEvent } from '../chat/apply-chat-event.js';
 import type { ChatMessage } from '../chat/chat-message.js';
@@ -60,6 +61,16 @@ describe('LoopAgent.of', () => {
     expect(make).toThrow(/LoopAgent "support": the name "m4trix_answer" is taken/);
   });
 
+  test('declares the events that tools from elsewhere emit, next to its own', () => {
+    const Moved = AgentNetworkEvent.of('order.moved', S.Struct({ id: S.String }));
+    const Pinged = AgentNetworkEvent.of('pinged', S.Struct({}), { transient: true });
+    const support = LoopAgent.of('support', { model, emits: [Moved, Pinged], tools: () => [] });
+
+    const names = support.getEmits?.().map(({ name }) => name) ?? [];
+    expect(names).toEqual(expect.arrayContaining(['chat.assistant-message', 'order.moved']));
+    expect(support.getTransientEvents?.()).toContain('pinged');
+  });
+
   test('takes undefined for what is not set', async () => {
     const hello = strictModel(['Hello.']);
     const support = LoopAgent.of('support', {
@@ -70,6 +81,7 @@ describe('LoopAgent.of', () => {
       retry: undefined,
       tools: undefined,
       dependsOn: undefined,
+      emits: undefined,
     });
     const chat = await open(LoopAgent.network(support));
     await chat.send(UserMessage.make({ text: 'Hi' }));

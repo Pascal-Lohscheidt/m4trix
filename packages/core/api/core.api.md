@@ -1497,6 +1497,7 @@ export type LoopAgentHooks<TLayers = Readonly<Record<string, unknown>>> = {
 export type LoopAgentOptions<TLayer extends AnyLayer$1 = never, TTools extends LoopAgentTools = [], TOutput extends S.Constraint = never> = Settings<LayersFromDeps<LoopAgentDeps<TLayer, TTools>>, TOutput> & {
     readonly tools?: TTools | ((ctx: LoopAgentContext<LayersFromDeps<TLayer>>) => MaybePromise<LoopAgentTools>);
     readonly dependsOn?: ReadonlyArray<TLayer>;
+    readonly emits?: ReadonlyArray<AgentNetworkEventDef<string, S.Constraint>>;
 };
 
 // @public
