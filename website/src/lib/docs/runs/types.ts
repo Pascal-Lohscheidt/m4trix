@@ -39,7 +39,7 @@ export interface DocsRunChannel {
 }
 
 export interface DocsRunAgent {
-  /** Export name in the snippet. */
+  /** The name it was given (`Agent.of(name)`), as in `meta.agent`, traces and metrics. */
   name: string;
   /** `null` = catch-all (no `listensTo`): every event on the channels it subscribes to. */
   listensTo: string[] | null;
@@ -66,7 +66,7 @@ export interface DocsRunEvent {
   /** 1-based line in the snippet file that creates it (the emit call or the scenario). */
   line: number | null;
   /**
-   * Set on a reply: the agent that published the request with `emitAndAwait` and receives this
+   * Set on a reply: the agent that published the request with `ask` and receives this
    * event as its answer (matched by `meta.correlationId`, not by subscription).
    */
   replyTo?: string;

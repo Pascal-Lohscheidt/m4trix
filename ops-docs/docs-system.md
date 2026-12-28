@@ -19,11 +19,11 @@ templates and components that keeps prose, code and graphics in sync with the li
 ## Where our docs are today
 
 - **Navigation mirrors files, not questions.** Titles like "Events (Type System + Schema)" and
-  "IO + Adapters (NextEndpoint, Express, etc.)" describe content instead of what a reader wants.
+  "IO + Adapters (FetchEndpoint, Express, etc.)" describe content instead of what a reader wants.
 - **One 824-line how-to page** holds 16 unrelated tasks (streaming, tools, auth, history,
   dependency layers, ending runs …). None of them can be linked, ranked in search or kept short.
 - **Concepts the code has but the docs barely explain.** Skills, tools, dependency layers, event
-  aggregators and `emitAndAwait`, the run lifecycle (`endsOn`, `complete()`, limits,
+  aggregators and `ask`, the run lifecycle (`endsOn`, `complete()`, limits,
   cancellation), history and stores, transport, principals and tenancy, and usage are spread
   across the API reference, how-to and changelog instead of having concept pages.
 - **Thin pages.** `whats-happening`, `examples/rag-tools` and `examples/multi-agent-workflow`
@@ -124,7 +124,7 @@ TSDoc: signatures, parameter tables, errors thrown. Concept pages link to it wit
 - **Start:** Introduction (why events, when not to use m4trix), Install, Quickstart, Mental
   model (one animated overview with the legend).
 - **Concepts:** Events, Channels, Agents, Networks and wiring, Runs and lifecycle, Streaming and
-  proxies, Tools, Skills, Dependency layers, Aggregators and `emitAndAwait`, History and stores,
+  proxies, Tools, Skills, Dependency layers, Aggregators and `ask`, History and stores,
   Tenancy and principals, Limits and usage.
 - **Guides:** the split how-to pages, grouped as Frontend and streaming, Tools and models,
   Multi-agent patterns, Production (auth, errors, observability, scaling, deployment), Testing.

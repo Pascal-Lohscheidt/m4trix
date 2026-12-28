@@ -555,7 +555,7 @@ export function layoutRun(run: DocsRun): RunLayout {
       const lane = lanes.find((c) => agent?.subscribes.includes(c)) ?? lanes[0];
       if (lane) takesFrom.set(name, lane);
     }
-    // A reply reaches the agent waiting in `emitAndAwait` from a lane it is wired to (it
+    // A reply reaches the agent waiting in `ask` from a lane it is wired to (it
     // published the request there), whether or not it subscribes to it.
     const receivers = [...event.deliveredTo];
     if (event.replyTo && !takesFrom.has(event.replyTo)) {

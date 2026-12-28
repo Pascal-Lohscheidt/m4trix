@@ -7,40 +7,39 @@
  *   pnpm --filter website docs:record          # (re)write the recordings
  *   pnpm --filter website docs:record:check    # exit 1 when a recording is out of date
  *
- * A snippet is recordable when it exports `network` (an `AgentNetwork`) and `scenario`
- * (`{ start: <unbound event> }`). The recorder publishes `scenario.start` on the main channel and
- * records until the run ends. Agents are named by their export names.
+ * A snippet is recordable when it exports `scenario` (`{ start: <Event>.make(...) }`) next to its
+ * `network` (an `AgentNetwork`) and its agents; other snippets are never loaded. The recorder starts
+ * the network, starts a run with `scenario.start` and records it until it ends.
  *
  * Module loading. tsx runs this file with `content/snippets/tsconfig.json`, whose `paths` map
- * `@m4trix/core/matrix` to core's source. tsx honours the mapping, but the website package is
- * CommonJS (no `"type": "module"`), so a snippet loaded with `import()` is compiled to CJS and
- * `require`s core and `effect` (its CJS build), while an `import` from this ES module would load a
- * second, ESM copy of both: two `AgentNetwork` classes and two Effect runtimes. So snippets, core
- * and `effect` are all loaded with `require` below, from one module graph, and checked to be the
- * same instances before anything runs.
+ * `@m4trix/core` to core's source. tsx honours the mapping, but the website package is CommonJS (no
+ * `"type": "module"`), so a snippet loaded with `import()` is compiled to CJS and `require`s core,
+ * while an `import` from this ES module would load a second, ESM copy: two `AgentNetwork` classes.
+ * So snippets and core are all loaded with `require` below, from one module graph, and each
+ * snippet's network is checked to be of that core before it runs.
  *
- * Attaching the tracer. The snippets call `AgentNetwork.setup(cb)` without options, `network.run()`
+ * Attaching the tracer. The snippets call `AgentNetwork.setup(cb)` without options, `network.start()`
  * takes no tracer, and the recorder must not change their code. While the snippets load, the
  * recorder wraps `AgentNetworkBuilder.prototype.setup` (which `AgentNetwork.setup` and
  * `AgentNetwork.dependsOn(...).setup` both go through) to add its own `networkTracer` and `logger`
- * setup options, exactly as if the snippet had passed them, then restores it. To tell which agent
- * published an event (the tracer only sees the envelope), it wraps the `emit` / `emitAndAwait`
- * the runtime hands each registered agent's `invoke`.
+ * setup options, exactly as if the snippet had passed them, then restores it. The tracer sees every
+ * event with its `meta.agent`, but not whether it was published with `ask`, so the recorder also
+ * wraps the `ask` the runtime hands each registered agent's `invoke`.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type * as EffectModule from '../../packages/core/node_modules/effect/dist/dts/index.js';
-import type * as CoreModule from '../../packages/core/src/matrix/index.js';
+import type * as CoreModule from '../../packages/core/src/index.js';
 import type {
   AgentNetwork,
   AnyAgent,
   Envelope,
   NetworkLogger,
   NetworkTracer,
-} from '../../packages/core/src/matrix/index.js';
+  RunOutcome,
+} from '../../packages/core/src/index.js';
 import type { DocsRun, DocsRunEvent, DocsRunTopology } from '../src/lib/docs/runs/types.js';
 
 const WEBSITE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -57,21 +56,13 @@ const RESERVED_PREFIX = 'm4trix:';
 const require = createRequire(import.meta.url);
 let coreFile: string;
 try {
-  coreFile = require.resolve('@m4trix/core/matrix');
+  coreFile = require.resolve('@m4trix/core');
 } catch {
   throw new Error(
-    'Cannot resolve @m4trix/core/matrix. Run the recorder with the snippets tsconfig: pnpm --filter website docs:record',
+    'Cannot resolve @m4trix/core. Run the recorder with the snippets tsconfig: pnpm --filter website docs:record',
   );
 }
 const core = require(coreFile) as typeof CoreModule;
-// The `effect` core's source requires, so `Effect.runPromise` runs core's effects.
-const effectFile = createRequire(coreFile).resolve('effect');
-if (!require.cache[effectFile]) {
-  throw new Error(
-    `Core did not load effect from ${effectFile}; the recorder would run a second copy.`,
-  );
-}
-const { Effect, Queue } = require(effectFile) as typeof EffectModule;
 
 /* ─── Recording hooks ────────────────────────────────────────────────── */
 
@@ -79,32 +70,26 @@ type RawEvent = {
   eventId: string;
   name: string;
   channels: string[];
-  /** Agent id; `null` for the scenario and the runtime. */
+  /** Agent name (`meta.agent`); `null` for the scenario and the runtime. */
   by: string | null;
   causationId: string | undefined;
   correlationId: string | undefined;
-  /** Published with `emitAndAwait`: its publisher waits for a reply with its correlation id. */
+  /** Published with `ask`: its publisher waits for a reply with its correlation id. */
   awaits: boolean;
   payload: unknown;
-  /** Agent id and the channel it was delivered on, in invocation order. */
-  deliveries: Array<{ agentId: string; channel: string | undefined }>;
+  /** Names of the agents invoked with it, in invocation order. */
+  deliveries: string[];
 };
 
-type PendingEmit = {
-  agentId: string;
-  cause: string | undefined;
-  name: string;
-  payload: unknown;
-  awaits: boolean;
-};
+/** An `ask` whose request is not published yet. */
+type PendingAsk = { agent: string; cause: string | undefined; name: string };
 
 type Recorder = {
   tracer: NetworkTracer;
   logger: NetworkLogger;
   messages: string[];
   events: RawEvent[];
-  pending: PendingEmit[];
-  errors: string[];
+  pending: PendingAsk[];
 };
 
 function createRecorder(): Recorder {
@@ -114,7 +99,6 @@ function createRecorder(): Recorder {
     messages: [],
     events: [],
     pending: [],
-    errors: [],
   };
   const byEventId = new Map<string, RawEvent>();
   const log = (message: string, data?: unknown) => {
@@ -135,30 +119,25 @@ function createRecorder(): Recorder {
         eventId,
         name,
         channels: [channel],
-        by: null,
+        by: meta.agent ?? null,
         causationId: meta.causationId,
         correlationId: meta.correlationId,
         awaits: false,
         payload,
         deliveries: [],
       };
-      if (!name.startsWith(RESERVED_PREFIX)) {
-        const at = recorder.pending.findIndex(
-          (p) => p.cause === meta.causationId && p.name === name && p.payload === payload,
-        );
-        if (at >= 0) {
-          event.by = recorder.pending[at]?.agentId ?? null;
-          event.awaits = recorder.pending[at]?.awaits ?? false;
-          recorder.pending.splice(at, 1);
-        } else if (meta.causationId !== undefined) {
-          recorder.errors.push(`Could not tell which agent published "${name}".`);
-        }
+      const asked = recorder.pending.findIndex(
+        (ask) => ask.agent === meta.agent && ask.cause === meta.causationId && ask.name === name,
+      );
+      if (asked >= 0) {
+        event.awaits = true;
+        recorder.pending.splice(asked, 1);
       }
       recorder.events.push(event);
       byEventId.set(eventId, event);
     },
-    onAgentInvokeStart: async ({ agentId, channel, trigger }) => {
-      byEventId.get(trigger.meta.eventId ?? '')?.deliveries.push({ agentId, channel });
+    onAgentInvokeStart: async ({ agentId, trigger }) => {
+      byEventId.get(trigger.meta.eventId ?? '')?.deliveries.push(agentId);
       return core.noopRunTraceScope(trigger.meta);
     },
     onAgentInvokeEnd: async () => {},
@@ -167,33 +146,22 @@ function createRecorder(): Recorder {
   return recorder;
 }
 
-/** Wraps the emits the runtime hands `agent`, so the recorder knows who published what. */
-function attributeEmits(agent: AnyAgent, recorder: Recorder): () => void {
+/** Wraps the `ask` the runtime hands `agent`, so the recorder knows which events wait for a reply. */
+function noteAsks(agent: AnyAgent, recorder: Recorder): () => void {
   const target = agent as Omit<AnyAgent, 'invoke'> & { invoke?: AnyAgent['invoke'] };
   const own = Object.hasOwn(target, 'invoke');
   const previous = agent.invoke;
   const invoke = previous.bind(agent);
-  const agentId = agent.getId();
   target.invoke = (options?: Record<string, unknown>) => {
-    if (!options) return invoke(options);
-    const trigger = options.triggerEvent as Envelope | undefined;
-    const wrap = (fn: unknown, awaits: boolean) =>
-      typeof fn === 'function'
-        ? (event: { name: string; payload: unknown }, ...rest: unknown[]) => {
-            recorder.pending.push({
-              agentId,
-              cause: trigger?.meta.eventId,
-              name: event.name,
-              payload: event.payload,
-              awaits,
-            });
-            return fn(event, ...rest);
-          }
-        : fn;
+    const ask = options?.ask;
+    if (typeof ask !== 'function') return invoke(options);
+    const cause = (options?.triggerEvent as Envelope | undefined)?.meta.eventId;
     return invoke({
       ...options,
-      emit: wrap(options.emit, false),
-      emitAndAwait: wrap(options.emitAndAwait, true),
+      ask: (event: { name: string }, ...rest: unknown[]) => {
+        recorder.pending.push({ agent: agent.getId(), cause, name: event.name });
+        return ask(event, ...rest);
+      },
     });
   };
   return () => {
@@ -218,9 +186,21 @@ const toPosix = (path: string) => path.split(sep).join('/');
 
 type LoadedSnippet = { file: string; rel: string; exports: Record<string, unknown> };
 
-/** Loads every snippet, giving each network it builds a recorder (see the file comment). */
-function loadSnippets(): { snippets: LoadedSnippet[]; recorders: Map<unknown, Recorder> } {
+/** True for a snippet to record. Others are not loaded: they may listen on a port, or need a key. */
+const isRecordable = (file: string) => /^export const scenario\b/m.test(readFileSync(file, 'utf8'));
+
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/** Loads the snippets `files`, giving each network they build a recorder. */
+function loadSnippets(files: string[]): {
+  snippets: LoadedSnippet[];
+  recorders: Map<unknown, Recorder>;
+  failures: string[];
+} {
   const recorders = new Map<unknown, Recorder>();
+  const snippets: LoadedSnippet[] = [];
+  const failures: string[] = [];
   const proto = core.AgentNetworkBuilder.prototype;
   const setup = proto.setup;
   proto.setup = function (this: unknown, callback, options) {
@@ -234,12 +214,15 @@ function loadSnippets(): { snippets: LoadedSnippet[]; recorders: Map<unknown, Re
     return network;
   } as typeof setup;
   try {
-    const snippets = listSnippets(SNIPPETS).map((file) => ({
-      file,
-      rel: toPosix(relative(SNIPPETS, file)),
-      exports: require(file) as Record<string, unknown>,
-    }));
-    return { snippets, recorders };
+    for (const file of files) {
+      const rel = toPosix(relative(SNIPPETS, file));
+      try {
+        snippets.push({ file, rel, exports: require(file) as Record<string, unknown> });
+      } catch (error) {
+        failures.push(`${rel}: ${messageOf(error)}`);
+      }
+    }
+    return { snippets, recorders, failures };
   } finally {
     proto.setup = setup;
   }
@@ -291,12 +274,12 @@ function lineIn(index: SourceIndex, name: string, pattern: RegExp): number | nul
   return span.from + text.slice(0, match.index).split('\n').length - 1;
 }
 
-/** The line of `emit({ name: '<event>'` (or `emit(<Def>.make(`) in the agent's code. */
+/** The line of `emit(<Def>.make(` or `ask(<Def>.make(` (or of a literal event) in the agent's code. */
 function emitLine(index: SourceIndex, agent: string, event: string): number | null {
   const defs = [...index.eventDefs].filter(([, name]) => name === event).map(([def]) => def);
   const literal = `\\{\\s*name\\s*:\\s*(['"\`])${escapeRegExp(event)}\\1`;
   const made = defs.length > 0 ? `|(?:${defs.map(escapeRegExp).join('|')})\\s*\\.\\s*make\\(` : '';
-  return lineIn(index, agent, new RegExp(`\\bemit(?:AndAwait)?\\(\\s*(?:${literal}${made})`));
+  return lineIn(index, agent, new RegExp(`\\b(?:emit|ask)\\(\\s*(?:${literal}${made})`));
 }
 
 /* ─── Recording ──────────────────────────────────────────────────────── */
@@ -318,29 +301,26 @@ async function record(snippet: LoadedSnippet, recorder: Recorder): Promise<DocsR
   }
   const index = indexSource(readFileSync(snippet.file, 'utf8'));
 
-  // Agents are named by their export names, matched by identity.
+  // Where each agent is in the source: the export that was registered.
   const registrations = [...network.getAgentRegistrations().values()];
-  const names = new Map<string, string>();
+  const exportOf = new Map<string, string>();
   for (const name of index.order) {
     const value = snippet.exports[name];
-    const reg = registrations.find((r) => r.agent === value);
-    if (reg && !names.has(reg.agent.getId())) names.set(reg.agent.getId(), name);
+    const reg = registrations.find((r) => r.source === value);
+    if (reg) exportOf.set(reg.agent.getId(), name);
   }
-  const unnamed = registrations.filter((r) => !names.has(r.agent.getId()));
-  if (unnamed.length > 0) {
+  const hidden = registrations.map((r) => r.agent.getId()).filter((name) => !exportOf.has(name));
+  if (hidden.length > 0) {
     throw new Error(
-      `${unnamed.length} registered agent(s) are not exported, so the recording cannot name them.`,
+      `Export the agents ${hidden.join(', ')}, so the recording can find their code.`,
     );
   }
-  const nameOf = (agentId: string) => names.get(agentId) ?? agentId;
-  const withNames = (text: string) =>
-    [...names].reduce((out, [id, name]) => out.split(id).join(name), text);
 
   // Wiring smells fail the recording (setup logged them to the recorder's logger too).
   const { warnings } = network.validate();
   if (warnings.length > 0) {
     throw new Error(
-      `The network's wiring has warnings:\n${warnings.map((w) => `- ${withNames(w.message)}`).join('\n')}`,
+      `The network's wiring has warnings:\n${warnings.map((w) => `- ${w.message}`).join('\n')}`,
     );
   }
   recorder.messages.length = 0;
@@ -361,7 +341,7 @@ async function record(snippet: LoadedSnippet, recorder: Recorder): Promise<DocsR
       const listensTo = reg.agent.getListensTo?.() ?? [];
       const emits = reg.agent.getEmits?.();
       return {
-        name: nameOf(reg.agent.getId()),
+        name: reg.agent.getId(),
         listensTo: listensTo.length > 0 ? [...listensTo] : null,
         emits: emits ? unique(emits.map((event) => event.name)) : null,
         subscribes: unique(reg.subscribedTo.map((channel) => channel.name)),
@@ -372,57 +352,28 @@ async function record(snippet: LoadedSnippet, recorder: Recorder): Promise<DocsR
   };
 
   // The run.
-  const restore = registrations.map((reg) => attributeEmits(reg.agent, recorder));
-  let ended: string | undefined;
+  const restore = registrations.map((reg) => noteAsks(reg.agent, recorder));
+  const app = await network.start({ maxDuration: RUN_TIMEOUT });
+  let outcome: RunOutcome;
   try {
-    const runId = 'docs-run';
-    const program = Effect.gen(function* () {
-      const plane = yield* network.run();
-      const fromMain = yield* plane.subscribe(mainChannel.name);
-      const published = yield* plane.publish(mainChannel.name, {
-        name: scenario.start.name,
-        meta: { runId, contextId: snippet.rel },
-        payload: scenario.start.payload,
-      });
-      if (!published) return 'refused' as const;
-      while (true) {
-        const envelope = yield* Queue.take(fromMain);
-        if (envelope.meta.runId === runId && core.isRunEndEnvelope(envelope)) return envelope.name;
-      }
-    });
-    const outcome = await Effect.runPromise(
-      Effect.scoped(program).pipe(
-        Effect.timeoutTo({
-          duration: RUN_TIMEOUT,
-          onSuccess: (name): string => name,
-          onTimeout: (): string => 'timeout',
-        }),
-      ),
-    );
-    if (outcome === 'refused') {
-      throw new Error(`The main channel refused the start event "${scenario.start.name}".`);
-    }
-    if (outcome === 'timeout') throw new Error(`The run did not end within ${RUN_TIMEOUT}.`);
-    ended = outcome;
+    const run = await app.start(scenario.start, { runId: 'docs-run', contextId: snippet.rel });
+    outcome = await run.outcome();
   } finally {
+    await app.stop();
     for (const undo of restore) undo();
   }
+  const ended = `${RESERVED_PREFIX}run.${outcome.status}`;
 
-  if (recorder.errors.length > 0) throw new Error(recorder.errors.join('\n'));
   if (recorder.messages.length > 0) {
-    throw new Error(
-      `The network logged:\n${recorder.messages.map((m) => `- ${withNames(m)}`).join('\n')}`,
-    );
+    throw new Error(`The network logged:\n${recorder.messages.map((m) => `- ${m}`).join('\n')}`);
   }
   if (ended !== RUN_COMPLETED) {
-    const end = recorder.events.find((event) => event.name === ended);
-    throw new Error(`The run ended with ${ended}: ${withNames(safeJson(end?.payload))}`);
+    throw new Error(`The run ended with ${ended}: ${safeJson(outcome.payload)}`);
   }
 
   // Events.
   const indexOf = new Map(recorder.events.map((event, i) => [event.eventId, i]));
   const channelOrder = topology.channels.map((channel) => channel.name);
-  const agentIds = [...names.keys()];
   /**
    * Who an event is delivered to, from the topology: the runtime enqueues it for every agent
    * subscribed to one of its channels that listens for it (once per agent), in registration
@@ -441,7 +392,7 @@ async function record(snippet: LoadedSnippet, recorder: Recorder): Promise<DocsR
           )
           .map((agent) => agent.name);
   /**
-   * The agent an event answers: the first event after an `emitAndAwait` request that carries the
+   * The agent an event answers: the first event after an `ask`'s request that carries the
    * request's correlation id and comes from another agent is the reply the requester receives.
    */
   const replyTo = new Map<number, string>();
@@ -454,20 +405,20 @@ async function record(snippet: LoadedSnippet, recorder: Recorder): Promise<DocsR
         event.by !== request.by &&
         event.correlationId === request.correlationId,
     );
-    if (reply >= 0) replyTo.set(reply, nameOf(request.by));
+    if (reply >= 0) replyTo.set(reply, request.by);
   });
   const events: DocsRunEvent[] = recorder.events.map((raw, i) => {
     let cause = raw.causationId !== undefined ? (indexOf.get(raw.causationId) ?? null) : null;
-    const payload = renameIds(jsonValue(raw.payload), names, agentIds);
+    const payload = jsonValue(raw.payload);
     // A terminal event ends the run: the run-end event is its consequence.
     const reason = payload as { reason?: unknown; event?: unknown } | null;
     if (cause === null && core.isRunEndEnvelope(raw) && reason?.reason === 'terminal-event') {
       const terminal = recorder.events.slice(0, i).findLastIndex((e) => e.name === reason.event);
       cause = terminal >= 0 ? terminal : null;
     }
-    const by = raw.by === null ? null : nameOf(raw.by);
+    const { by } = raw;
     let line: number | null = null;
-    if (by !== null) line = emitLine(index, by, raw.name);
+    if (by !== null) line = emitLine(index, exportOf.get(by) ?? by, raw.name);
     else if (i === 0)
       line = lineIn(index, 'scenario', /\bstart\s*:/) ?? index.spans.get('scenario')?.from ?? null;
     return {
@@ -479,9 +430,7 @@ async function record(snippet: LoadedSnippet, recorder: Recorder): Promise<DocsR
       payload,
       deliveredTo: (() => {
         const recipients = recipientsOf(raw.name, raw.channels);
-        const stray = raw.deliveries
-          .map((d) => nameOf(d.agentId))
-          .filter((name) => !recipients.includes(name));
+        const stray = raw.deliveries.filter((name) => !recipients.includes(name));
         if (stray.length > 0) {
           throw new Error(
             `"${raw.name}" invoked ${stray.join(', ')}, which the topology does not deliver it to.`,
@@ -572,6 +521,8 @@ function walkthrough(
     let sentence: string;
     if (event.by === null) {
       sentence = `${code(event.name)} is published on ${on} from outside the network`;
+    } else if (previous?.replyTo === event.by) {
+      sentence = `With that reply, ${code(event.by)} emits ${code(event.name)} on ${on}`;
     } else if (previous && previous.by === event.by && previous.cause === event.cause) {
       sentence = `${code(event.by)} then emits ${code(event.name)} on ${on}`;
     } else if (
@@ -596,7 +547,7 @@ function walkthrough(
 
     // A reply goes to the agent waiting for it, whoever subscribes.
     const replyClause = event.replyTo
-      ? `${code(event.replyTo)}, waiting in ${code('emitAndAwait')}, receives it as its reply (same ${code('meta.correlationId')})`
+      ? `${code(event.replyTo)}, waiting in ${code('ask')}, receives it as its reply (same ${code('meta.correlationId')})`
       : undefined;
 
     // Who receives it.
@@ -704,20 +655,6 @@ function jsonValue(value: unknown): unknown {
   return value === undefined ? null : JSON.parse(JSON.stringify(value));
 }
 
-/** Replaces agent ids (random per process) with agent names, e.g. in run-end payloads. */
-function renameIds(value: unknown, names: Map<string, string>, ids: string[]): unknown {
-  if (typeof value === 'string') {
-    return ids.reduce((out, id) => out.split(id).join(names.get(id) ?? id), value);
-  }
-  if (Array.isArray(value)) return value.map((item) => renameIds(item, names, ids));
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, renameIds(item, names, ids)]),
-    );
-  }
-  return value;
-}
-
 /**
  * `value` as 2-space JSON with a trailing newline, formatted by the repo's Biome config, so
  * `biome check --write` leaves recordings as the recorder writes them (and `--check` agrees).
@@ -746,17 +683,16 @@ function listRuns(dir: string): string[] {
 
 /* ─── Main ───────────────────────────────────────────────────────────── */
 
-const { snippets, recorders } = loadSnippets();
-const failures: string[] = [];
+const runFileOf = (file: string) => join(RUNS, relative(SNIPPETS, file).replace(/\.ts$/, '.json'));
+
+const recordable = listSnippets(SNIPPETS).filter(isRecordable);
+const { snippets, recorders, failures } = loadSnippets(recordable);
 const outdated: string[] = [];
-const written = new Set<string>();
 
 for (const snippet of snippets) {
-  const { network, scenario } = snippet.exports;
-  if (network === undefined && scenario === undefined) continue;
+  const { network } = snippet.exports;
   try {
     if (network === undefined) throw new Error('It exports `scenario` but no `network`.');
-    if (scenario === undefined) throw new Error('It exports `network` but no `scenario`.');
     if (!(network instanceof core.AgentNetwork)) {
       throw new Error(
         '`network` is not an AgentNetwork of the core the recorder loaded (a second copy of @m4trix/core?).',
@@ -766,10 +702,9 @@ for (const snippet of snippets) {
     if (!recorder) throw new Error('`network` was built before the recorder could attach to it.');
 
     const run = await record(snippet, recorder);
-    const out = join(RUNS, `${run.id}.json`);
+    const out = runFileOf(snippet.file);
     const json = formatJson(run, out);
     const shown = toPosix(relative(WEBSITE, out));
-    written.add(out);
     let current: string | undefined;
     try {
       current = readFileSync(out, 'utf8');
@@ -788,11 +723,12 @@ for (const snippet of snippets) {
       );
     }
   } catch (error) {
-    failures.push(`${snippet.rel}: ${error instanceof Error ? error.message : String(error)}`);
+    failures.push(`${snippet.rel}: ${messageOf(error)}`);
   }
 }
 
-for (const stale of listRuns(RUNS).filter((file) => !written.has(file))) {
+const expected = new Set(recordable.map(runFileOf));
+for (const stale of listRuns(RUNS).filter((file) => !expected.has(file))) {
   const shown = toPosix(relative(WEBSITE, stale));
   if (CHECK) outdated.push(`${shown} has no recordable snippet`);
   else

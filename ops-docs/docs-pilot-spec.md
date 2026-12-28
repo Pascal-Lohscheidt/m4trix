@@ -32,15 +32,15 @@ they can be built in parallel. Change it only together with every piece that dep
 
 - Real files: `website/content/snippets/**/*.ts`, typechecked by `pnpm --filter website
   docs:snippets` with `website/content/snippets/tsconfig.json`, which maps
-  `@m4trix/core/matrix` to `packages/core/src/matrix/index.ts`.
+  `@m4trix/core` to `packages/core/src/index.ts`.
 - Regions: `// #region <name>` … `// #endregion <name>`. Output strips every region marker line
   and dedents.
 - Pilot snippet: `website/content/snippets/concepts/channels.ts` (regions `events`, `agents`,
   `wiring`). It exports the events, the agents (`router`, `worker`, `auditLog`), `network` and
   `scenario`.
-- A snippet is **recordable** when it exports `network` (an `AgentNetwork`) and `scenario`
-  (`{ start: <unbound event from Event.make(...)> }`). Exported agents are named by their export
-  name.
+- A snippet is **recordable** when it exports `scenario` (`{ start: <Event>.make(...) }`) next to
+  its `network` (an `AgentNetwork`) and its agents. The recorder loads no other snippet. Agents
+  have the name they were given with `Agent.of(name)`.
 
 ### `<Snippet>` (MDX)
 
@@ -75,14 +75,14 @@ export async function readSnippet(file: string, region?: string): Promise<{
 ## Recordings
 
 - Script: `website/scripts/record-docs-runs.mts`, run with `pnpm --filter website docs:record`
-  (tsx with the snippets tsconfig, so `@m4trix/core/matrix` resolves to core's source).
+  (tsx with the snippets tsconfig, so `@m4trix/core` resolves to core's source).
 - For every recordable snippet it runs one run with the real runtime (no mocks needed for the
   pilot) and writes `website/content/runs/<snippet path without .ts>.json`, e.g.
   `content/runs/concepts/channels.json`.
 - Output must be **deterministic** (no timestamps, random ids or durations), so recordings diff
   cleanly. `--check` re-records into memory and exits 1 when any file differs.
 - Fails when the network's wiring has warnings, when the run doesn't end with
-  `m4trix:run.completed`, or when a snippet exports `network` without `scenario`.
+  `m4trix:run.completed`, or when a snippet exports `scenario` without `network`.
 - Types shared with the player live in `website/src/lib/docs/runs/types.ts`:
 
 ```ts
@@ -98,7 +98,7 @@ export interface DocsRun {
       proxies: string[]; // proxy kinds, e.g. ['sse']
     }>;
     agents: Array<{
-      name: string; // export name in the snippet
+      name: string; // Agent.of(name)
       listensTo: string[] | null; // null = catch-all
       emits: string[] | null;
       subscribes: string[]; // channel names
@@ -115,7 +115,7 @@ export interface DocsRun {
     payload: unknown;
     deliveredTo: string[]; // agents invoked with this event, in invocation order
     line: number | null; // 1-based line in the snippet file that creates it (emit call or scenario)
-    replyTo?: string; // set on an emitAndAwait reply: the waiting agent that receives it
+    replyTo?: string; // set on a reply to an `ask`: the waiting agent that receives it
   }>;
   end: { name: string }; // e.g. 'm4trix:run.completed'
   /** One Markdown sentence per event, names in backticks. Generated, not hand-written. */

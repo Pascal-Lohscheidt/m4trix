@@ -7,7 +7,7 @@ import { SNIPPETS_DIR } from './snippets';
 /**
  * Twoslash (hover types, `// ^?` queries) for snippets. Compiler options come from
  * `content/snippets/tsconfig.json`, the same config `pnpm docs:snippets` typechecks with, so
- * `@m4trix/core/matrix` resolves to core's source. Server only.
+ * `@m4trix/core` resolves to core's source. Server only.
  */
 
 function snippetCompilerOptions(): ts.CompilerOptions {
