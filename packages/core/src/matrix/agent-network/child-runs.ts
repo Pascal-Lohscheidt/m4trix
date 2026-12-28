@@ -137,9 +137,9 @@ export function childRunsOf(beginner: Beginner): {
         const how = { isAwaited: false, by: tool?.call };
         const { handle, begun } = yield* beginRun(beginner, checked, how, (child) => ({
           handle: child.follow(),
-          begun: child.begun,
+          begun: child.run.awaitBegun,
         }));
-        yield* Effect.promise(begun);
+        yield* begun;
         return handle;
       });
       return openCalls.settle(work, invocation);

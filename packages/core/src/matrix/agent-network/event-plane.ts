@@ -948,6 +948,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       const awaitConcluded = Deferred.await(run.concluded);
       return {
         outcome: () => run.outcome,
+        awaitBegun: run.start ? Deferred.await(run.start.isStored) : Effect.void,
         awaitEnd: Deferred.await(run.ended),
         awaitConcluded,
         cancel: (reason) =>

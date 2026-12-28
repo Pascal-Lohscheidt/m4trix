@@ -454,7 +454,7 @@ export function createInteractiveStream<
 
         const [run] = runs;
         // From here on the client may come back to it: its start event can be found.
-        if (run) yield* Effect.promise(run.begun);
+        if (run) yield* run.run.awaitBegun;
         isStreaming = run !== undefined;
         const stream = createExposedStream({
           // A stream without a run of its own ends with the app.

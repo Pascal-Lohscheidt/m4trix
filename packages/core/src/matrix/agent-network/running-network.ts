@@ -247,10 +247,10 @@ export function startNetwork<TDeps extends LayerDef>(
       start: async (event, startOptions) => {
         const { handle, begun } = startRun('app.start', event, startOptions, (claimed) => ({
           handle: claimed.follow(),
-          begun: claimed.begun,
+          begun: claimed.run.awaitBegun,
         }));
         // Stored, or over before it could be (its store failed, it was cancelled at once).
-        await begun();
+        await runPromise(begun);
         return handle;
       },
       run: async (event, runOptions) => {

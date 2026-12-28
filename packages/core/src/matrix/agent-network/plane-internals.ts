@@ -188,6 +188,8 @@ export type RunInfo = {
 export type TrackedRun = {
   /** `undefined` while the run is going on. */
   readonly outcome: () => RunOutcome | undefined;
+  /** Succeeds once the event the run begins with is stored, or the run ended before it could be. */
+  readonly awaitBegun: Effect.Effect<void>;
   /** Succeeds with the run's outcome once it has ended. */
   readonly awaitEnd: Effect.Effect<RunOutcome>;
   /**

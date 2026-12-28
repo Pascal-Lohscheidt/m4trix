@@ -59,8 +59,8 @@ export const superviseRun = ({ run, timeouts, awaited, end }: Supervision): Effe
       );
     }
   });
-  const endWhenTimeIsUp = Effect.andThen(
-    sleep(maxMillis),
+  // The error is made when it is needed: hardly any run takes that long, and its stack costs time.
+  const endWhenTimeIsUp = Effect.andThen(sleep(maxMillis), () =>
     end(timedOut(new RunTimeoutError('max-duration', maxMillis))),
   );
   return Effect.raceAll([Deferred.await(run.ended), endWhenQuiet, endWhenTimeIsUp]).pipe(

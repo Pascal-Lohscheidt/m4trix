@@ -98,8 +98,6 @@ export type ClaimedRun = {
   readonly carryOut: Effect.Effect<void>;
   /** Succeeds once `carryOut` has come to its end. */
   readonly carriedOut: Effect.Effect<void>;
-  /** Resolves once the start event is stored, or the run was over before it could be. */
-  readonly begun: () => Promise<unknown>;
   /**
    * Succeeds once the start event is delivered, with whether it was taken; with `false` when the run
    * was over before.
@@ -308,14 +306,12 @@ export const createRunStarter = (own: {
         until: names,
       });
       let answer: Envelope | undefined;
-      let hasBegun!: () => void;
-      const stored = new Promise<void>((resolve) => {
-        hasBegun = resolve;
-      });
-      run.listen((envelope) => {
-        if (envelope.meta.eventId === startId) hasBegun();
-        else if (names?.has(envelope.name)) answer ??= envelope;
-      });
+      if (names) {
+        run.listen((envelope) => {
+          const isStart = envelope.meta.eventId === startId;
+          if (!isStart && names.has(envelope.name)) answer ??= envelope;
+        });
+      }
       const outcome = async (): Promise<RunOutcome> => {
         await runPromise(run.awaitConcluded);
         return run.outcome() as RunOutcome;
@@ -410,7 +406,6 @@ export const createRunStarter = (own: {
         run,
         carryOut,
         carriedOut: Deferred.await(carriedOut),
-        begun: () => Promise.race([stored, outcome()]),
         delivered: Deferred.await(delivered),
         outcome,
         answer: () => answer,
