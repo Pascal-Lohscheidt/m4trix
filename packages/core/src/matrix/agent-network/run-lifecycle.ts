@@ -111,10 +111,11 @@ export type RunLimitOptions = {
   maxRuns?: number;
   /**
    * Max `totalTokens` reported with `reportUsage()` in a run and the runs begun in it. Off
-   * (`Infinity`) by default.
+   * (`Infinity`) by default. The call that goes over it is paid for: when it brought the answer the
+   * run ends with, the run is completed. Otherwise it fails, and nothing more begins in it.
    */
   maxTokens?: number;
-  /** Max `costUsd` reported likewise. Off (`Infinity`) by default. */
+  /** Max `costUsd` reported likewise; reports without one do not count. Off (`Infinity`) by default. */
   maxCostUsd?: number;
 };
 

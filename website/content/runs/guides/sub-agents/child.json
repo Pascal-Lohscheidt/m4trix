@@ -45,7 +45,7 @@
         "text": "How long is the Rhine?"
       },
       "deliveredTo": ["assistant"],
-      "line": 53
+      "line": 71
     },
     {
       "i": 1,
@@ -72,7 +72,7 @@
         "task": "How long is the Rhine?"
       },
       "deliveredTo": ["researcher"],
-      "line": 18,
+      "line": 32,
       "child": 1
     },
     {
@@ -85,7 +85,7 @@
         "text": "Forty pages about the Rhine …"
       },
       "deliveredTo": [],
-      "line": 31,
+      "line": 47,
       "child": 1
     },
     {
@@ -98,7 +98,7 @@
         "summary": "the Rhine is 1,233 km long."
       },
       "deliveredTo": [],
-      "line": 33,
+      "line": 51,
       "child": 1
     },
     {
@@ -184,7 +184,7 @@
         "text": "In short: the Rhine is 1,233 km long."
       },
       "deliveredTo": [],
-      "line": 23
+      "line": 37
     },
     {
       "i": 8,

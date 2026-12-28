@@ -38,7 +38,7 @@ In the browser, append the `answer-delta` texts, start again from an empty text 
 | `text` | All of its text |
 | `toolCalls` | The tools the model wants to run |
 | `finishReason` | `stop`, `tool-calls`, `length` (cut off at `maxOutputTokens`), `content-filter` or `other` |
-| `usage` | Tokens and the model's id, ready for `reportUsage()` |
+| `usage` | Tokens and the model's id, ready for `reportUsage()`. The [cost](#what-a-call-costs) only when you add it |
 | `leftOut` | `'reasoning'` when the provider took the request only [without earlier reasoning](#keep-what-came-before) |
 
 To continue a conversation, send the messages so far again:
@@ -94,6 +94,16 @@ For tools, pass `tools: tools.toJsonSchemas()` and look at `toolCalls`:
 A connection can fail after half of the text is on the screen. The retry starts the answer from the beginning, so whoever has the first half must drop it. That is what `onRestart` is for: the agent above counts `attempt` up, and the client starts over.
 
 **Without `onRestart` such a call fails** with the error that broke it. You never get the first half of one answer and then another one. A call without `onText` has shown nothing to anybody, and is retried either way.
+
+## What a call costs
+
+Providers report tokens, not prices, and m4trix knows none. Add the price to the `usage` of the model:
+
+<Snippet file="guides/models/price.ts" region="price" title="model.ts" />
+
+Then the limit [`maxCostUsd`](error-handling-observability.md#run-limits-usage-and-budgets) works, and the cost of a run is in the event that ends it and in its [trace](observability.md#traces). Without a price `maxCostUsd` counts nothing, and a warning says so. `maxTokens` works as it is.
+
+Some providers take more for tokens they write to their cache (`cacheWriteTokens`, a part of `inputTokens`).
 
 ## Test without a model
 

@@ -46,6 +46,15 @@ export type UsageSource = {
 /** Records a usage report; `source` attributes it to a tool. */
 export type UsageReporter = (usage: UsageReport, source?: UsageSource) => void;
 
+/** @internal What comes with a report, from a tool or from an agent of the library. */
+export type ReportDetails = UsageSource & {
+  /**
+   * Gets what fails the runs that are over their budget by this report. Without it that happens
+   * once the agent has emitted what it has to say right after the report.
+   */
+  readonly checkLater?: (check: () => void) => void;
+};
+
 const numericFields = [
   'inputTokens',
   'outputTokens',

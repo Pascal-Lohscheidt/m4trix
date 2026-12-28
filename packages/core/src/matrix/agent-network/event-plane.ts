@@ -22,7 +22,13 @@ import {
   noopNetworkTracer,
   tracerFailureLogger,
 } from '../tracing/network-tracer.js';
-import { addUsage, type RunUsage, sanitizeUsageReport, snapshotUsage } from '../usage.js';
+import {
+  addUsage,
+  type RunUsage,
+  sanitizeUsageReport,
+  snapshotUsage,
+  type UsageReport,
+} from '../usage.js';
 import type { InvalidEventError } from '../validation.js';
 import { handleEntry } from './agent-invocation.js';
 import type { AgentNetwork } from './agent-network.js';
@@ -579,6 +585,22 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       return endRun(meta, limitExceededOutcome(limit, max, agentId)).pipe(Effect.asVoid);
     };
 
+    /** A limit that cannot count would be noticed with the invoice. */
+    const warnOfUnknownCost = (
+      { model }: UsageReport,
+      { runId }: RunMeta,
+      agentId: string,
+    ): void => {
+      if (warnedOfUnknownCost.has(network)) return;
+      warnedOfUnknownCost.add(network);
+      logger.warn(
+        `[m4trix] maxCostUsd does not count ${model ? `"${model}"` : 'a model call'}: agent ` +
+          `"${agentId}" reported its usage without a costUsd. Report one (0 if it is free), or set ` +
+          'maxTokens.',
+        { agentId, runId },
+      );
+    };
+
     /** Lifecycle events that are not stored, although others like them are. */
     const unkept = new WeakSet<Envelope>();
 
@@ -1037,7 +1059,12 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               )
             : trace
         ).pipe(
-          Effect.andThen(toAgents ? deliverToAgents(targets, envelope, waitForRoom) : Effect.void),
+          // Nobody begins anything in a run that has spent its budget.
+          Effect.andThen(
+            toAgents && !exceededBudget(run)
+              ? deliverToAgents(targets, envelope, waitForRoom)
+              : Effect.void,
+          ),
           // Subscribers of the target channels, and reply waiters (also for no channel at all).
           Effect.andThen(checkpoint ? Effect.void : transport.publish(targets, envelope)),
           Effect.andThen(completeOnTerminal(envelope)),
@@ -1453,12 +1480,22 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           runUsage: snapshotUsage(run.usage as RunUsage),
           scope,
         });
-        for (const spending of tree) {
-          const exceeded = exceededBudget(spending.run);
-          if (!exceeded) continue;
-          // Queued like `fail()`, behind the invocation's earlier emits.
-          internals.enqueue(spending.run, failOnLimit(spending.meta, exceeded, agentId));
+        if (usage.costUsd === undefined && tree.some(({ run }) => hasCostLimit(run))) {
+          warnOfUnknownCost(usage, meta, agentId);
         }
+        if (!tree.some(({ run }) => exceededBudget(run))) return;
+        const check = (): void => {
+          for (const spending of tree) {
+            const exceeded = exceededBudget(spending.run);
+            if (!exceeded) continue;
+            // Queued like `fail()`, behind the invocation's earlier emits.
+            internals.enqueue(spending.run, failOnLimit(spending.meta, exceeded, agentId));
+          }
+        };
+        // What the agent emits before it waits for anything is behind it otherwise, and lost. Often
+        // that is the answer, which is paid for.
+        if (source?.checkLater) source.checkLater(check);
+        else queueMicrotask(check);
       },
       claimRun: ({ meta, event, principal, limits, maxDuration, until, child, ...claim }) => {
         const run = runs.record(meta.runId);
@@ -1551,6 +1588,11 @@ const cancelled = (reason: RunCancelledPayload['reason']): RunOutcome => ({
   status: 'cancelled',
   payload: { reason },
 });
+
+/** Networks that were warned of a cost limit without prices. */
+const warnedOfUnknownCost = new WeakSet<AgentNetwork>();
+
+const hasCostLimit = ({ limits }: RunRecord): boolean => Number.isFinite(limits.maxCostUsd);
 
 /** The usage budget a run that goes on has spent more than. */
 function exceededBudget({ usage, limits, outcome }: RunRecord): 'tokens' | 'cost' | undefined {

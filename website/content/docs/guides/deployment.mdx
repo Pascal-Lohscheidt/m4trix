@@ -13,7 +13,7 @@ A network is a part of your server, so it goes wherever your [Next.js](nextjs.md
 | A [`store`](postgres-store.md) | The default keeps conversations in memory: a restart deletes them, and every instance has its own |
 | [`auth`](auth-multitenant.md) with a principal | Without one, whoever knows the id of a conversation can read it |
 | `maxDuration` | A run fails after 10 minutes unless you say otherwise |
-| [`maxTokens` or `maxCostUsd`](error-handling-observability.md#run-limits-usage-and-budgets) | Both are off by default |
+| [`maxTokens`](error-handling-observability.md#run-limits-usage-and-budgets) | It is off by default. `maxCostUsd` too, which needs [prices](models.md#what-a-call-costs) from you |
 | [`logger` and `onMetric`](observability.md) | Warnings go to the console by default, metrics nowhere |
 
 ## Behind a proxy or load balancer

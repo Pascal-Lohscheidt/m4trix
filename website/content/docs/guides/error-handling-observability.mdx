@@ -115,19 +115,19 @@ Five more limits stop a run that got out of hand:
 | `maxEvents` | `1000` | Durable events of the run. Transient ones do not count, nor do those of the runtime (`m4trix:*`) |
 | `maxRuns` | `1000` | [Runs that its agents began](sub-agents.md#limits-and-usage), and those begun in them, all together |
 | `maxTokens` | off | Tokens that its agents and tools reported, and those of the runs begun in it |
-| `maxCostUsd` | off | Cost, counted the same way |
+| `maxCostUsd` | off | Cost, counted the same way. It needs [prices](models.md#what-a-call-costs) |
 
 The last two only know what you report, once per model call:
 
 <Snippet file="guides/errors/limits.ts" region="usage" title="assistant.ts" />
 
-[`complete()`](models.md#call-it-in-an-agent) returns a `usage` that fits, and the [loop agent](loop-agent.md) reports by itself. Neither knows prices: `maxCostUsd` needs a `costUsd` from you.
+[`complete()`](models.md#call-it-in-an-agent) returns a `usage` that fits, and the [loop agent](loop-agent.md) reports by itself. Neither knows prices, so `maxCostUsd` limits nothing until you [say what a call costs](models.md#what-a-call-costs).
 
 What is more specific wins:
 
 <Snippet file="guides/errors/limits.ts" region="limits" title="network.ts" />
 
-- **The call that goes over the limit has been made.** A budget stops the next one.
+- **The call that goes over a budget has been made,** and is paid for. If it brought the answer the run ends with, the answer counts. Otherwise the run fails: no agent begins in it any more, and a loop agent runs none of the tools that the model asked for. In an agent of your own, emit the answer right after `reportUsage`, before you wait for anything else.
 - **`usage`** is in the payload of the event that ends the run: totals, and `byModel`. Use it for billing or for a display. It includes the runs begun in this one, so leave those out when you add up several: they have a `meta.parentRunId`.
 - **A tool loop between two agents** takes two steps of depth per call, so `maxDepth: 100` is 50 calls. The loop agent has its own `maxSteps`.
 

@@ -81,7 +81,8 @@ export async function streamAnswer(
     messageId,
     message: checked({ role: 'assistant', content: soFar.content(), model: model.id }),
   }));
-  const completion = await callModel(run, model, request, {
+  const answering = { ...run, reportUsage: run.reportAnswer };
+  const completion = await callModel(answering, model, request, {
     onPart: (part: ModelPart) => {
       if (part.type !== 'finish') soFar.add(part);
       if (part.type !== 'text-delta' && part.type !== 'reasoning-delta') return;

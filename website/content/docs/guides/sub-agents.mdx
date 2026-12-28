@@ -103,7 +103,7 @@ A child run is still part of the run it was begun in:
 
 | | |
 |---|---|
-| `maxTokens`, `maxCostUsd` | What a child run uses counts for all runs above it too. One that goes over its budget fails, and its child runs are cancelled |
+| `maxTokens`, `maxCostUsd` | What a child run uses counts for all runs above it too. One that goes over its budget before it has its answer fails, and its child runs are cancelled |
 | `maxDuration` | Each run has its own clock, but a child run never outlives the run above it |
 | `maxDepth` | Counts from the outermost start, so agents that begin runs in a circle reach it. A child run can have a lower one than the run above it, not a higher one |
 | `maxEvents` | Counts the events of each run alone |
@@ -153,7 +153,8 @@ chat                      38,400 tokens, $0.04
 └─ assistant
    └─ research            the child run: it has the name of its first event
       └─ researcher
-         └─ small-model   38,400 tokens, $0.04
+         ├─ small-model   30,200 tokens, $0.03
+         └─ small-model    8,200 tokens, $0.01
 ```
 
 [Metrics](observability.md#metrics) are different: they count each run alone.
@@ -189,6 +190,6 @@ Without other work in between, you do not need it: write `await Promise.all(…)
 
 <Snippet file="guides/sub-agents/budget.ts" region="catch" title="assistant.ts" />
 
-With 38,400 tokens of research and a budget of 20,000, the answer is "That needs more reading than I may do." The tokens are spent all the same: a budget stops the next call, not the one that goes over it.
+The researcher has used 30,200 tokens after its first call. With a budget of 20,000 it does not get to its second one, and the answer is "That needs more reading than I may do." The tokens are spent all the same: a budget stops the next call, not the one that goes over it. Had that one brought the `findings`, they would count.
 
 All options and errors are in the reference: [`run`](../api-reference/agent.md#run), [`start`](../api-reference/agent.md#start), [errors](../api-reference/errors.md).

@@ -7,20 +7,31 @@ import { partsOf, textOf } from './model-step.js';
  * never come back. When the run is cancelled while the model speaks, the text so far is the answer.
  */
 export async function untilStopped(
-  run: Omit<LoopRun, 'drafts'>,
+  run: Omit<LoopRun, 'drafts' | 'reportAnswer'>,
   turn: (run: LoopRun) => Promise<void>,
 ): Promise<void> {
   const { signal } = run;
   let draftNow: (() => Draft) | undefined;
+  /** Fails the run when what the model said last has used up its budget. */
+  let checkBudget = (): void => {};
   const turnRun: LoopRun = {
     ...run,
     emit: (event) => {
       // What is not in the conversation by then stays out: the page has told the user so.
       if (signal.aborted) return;
-      if (event.name === AssistantStep.name || event.name === AssistantMessage.name) {
-        draftNow = undefined;
-      }
+      const isStep = event.name === AssistantStep.name;
+      const isAnswer = event.name === AssistantMessage.name;
+      if (isStep || isAnswer) draftNow = undefined;
+      // The calls of a step would cost more. An answer is paid for, and nothing comes after it.
+      if (isStep) checkBudget();
       run.emit(event);
+      if (isAnswer) checkBudget();
+    },
+    reportAnswer: (usage) => {
+      const checkLater = (check: () => void): void => {
+        checkBudget = check;
+      };
+      run.reportUsage(usage, { checkLater });
     },
     drafts: (draft) => {
       draftNow = draft;
@@ -29,7 +40,12 @@ export async function untilStopped(
   const stopped = new Promise<void>((resolve) => {
     signal.addEventListener('abort', () => resolve(), { once: true });
   });
-  await Promise.race([turn(turnRun), stopped]);
+  try {
+    await Promise.race([turn(turnRun), stopped]);
+  } finally {
+    // Also for what never became a step or an answer.
+    checkBudget();
+  }
   if (signal.aborted && draftNow) await sayLast(run, draftNow());
 }
 

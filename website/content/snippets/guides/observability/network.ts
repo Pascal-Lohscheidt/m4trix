@@ -90,8 +90,8 @@ export const assistant = Agent.of('assistant')
     try {
       const { text, message, usage } = await complete(model, request, { signal });
       reportUsage(usage); // before the span ends, so that the span has it
-      await span.end({ message });
       emit(Answer.make({ text }));
+      await span.end({ message });
     } catch (error) {
       await span.end(undefined, error as Error);
       throw error;

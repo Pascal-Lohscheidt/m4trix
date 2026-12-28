@@ -3,7 +3,7 @@ import { type CallScope, createCallScope } from '../call-scope.js';
 import { createFoldReader } from '../context/fold-reader.js';
 import type { Principal } from '../principal.js';
 import type { NetworkTraceStatus } from '../tracing/network-tracer.js';
-import type { UsageReport, UsageSource } from '../usage.js';
+import type { ReportDetails, UsageReport } from '../usage.js';
 import { EmitValidationError } from '../validation.js';
 import type { EventMeta } from './agent-network-event.js';
 import { askInRun } from './asks.js';
@@ -315,7 +315,7 @@ export function handleEntry(
         principal,
         tracing: scope,
         signal,
-        reportUsage: (usage: UsageReport, source?: UsageSource) =>
+        reportUsage: (usage: UsageReport, source?: ReportDetails) =>
           internals.reportUsage(run, meta, usage, {
             agentId,
             source,

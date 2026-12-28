@@ -87,6 +87,11 @@ function usageTracer() {
   return { tracer, usageEvents, scopes };
 }
 
+/** Long enough for an agent to begin meanwhile. */
+const aWhile = async (): Promise<void> => {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+};
+
 const totals = (overrides: Partial<RunUsage> = {}) => ({
   inputTokens: 0,
   outputTokens: 0,
@@ -273,7 +278,8 @@ describe('usage budgets', () => {
         emit(note.make({ n: 1 }));
         reportUsage({ inputTokens: 50, outputTokens: 10 });
         reportUsage({ inputTokens: 40, outputTokens: 10 });
-        // Already over budget: dropped with the run.
+        await Promise.resolve();
+        // Over the budget by now: dropped with the run.
         emit(note.make({ n: 2 }));
         emit(done.make({}));
       },
@@ -297,6 +303,66 @@ describe('usage budgets', () => {
     });
   });
 
+  test('what is emitted right after the report gets out: often it is the answer', async () => {
+    const over = { inputTokens: 101 };
+    const answers = usageNetwork(
+      async ({ reportUsage, emit }) => {
+        reportUsage(over);
+        emit(note.make({ n: 1 }));
+        emit(done.make({}));
+      },
+      { maxTokens: 100 },
+    );
+    const goesOn = usageNetwork(
+      async ({ reportUsage, emit, signal }) => {
+        reportUsage(over);
+        emit(note.make({ n: 1 }));
+        await new Promise((resolve) => signal.addEventListener('abort', resolve));
+      },
+      { maxTokens: 100 },
+    );
+    const runOf = async ({ network }: typeof answers) => {
+      const api = network.expose(registerSSEStream({ triggerEvents: [request] }));
+      return api.createStream({ request: post() }, collect);
+    };
+
+    const answered = await runOf(answers);
+    expect(answered.map((e) => e.name)).toEqual(['note', 'done', RunLifecycleEvent.completed]);
+    expect(answered.at(-1)?.payload).toMatchObject({ usage: { totalTokens: 101 } });
+    expect((await runOf(goesOn)).map((e) => e.name)).toEqual(['note', RunLifecycleEvent.failed]);
+  });
+
+  test.each([
+    ['before the report', 'emit first'],
+    ['right after it', 'report first'],
+  ])('no agent begins with what one over the budget emitted %s', async (_, order) => {
+    const next = vitest.fn();
+    const network = AgentNetwork.setup(
+      ({ mainChannel, registerAgent, endsOn }) => {
+        const spends = agentFactory
+          .logic(({ reportUsage, emit }) => {
+            if (order === 'emit first') emit(note.make({ n: 1 }));
+            reportUsage({ inputTokens: 101 });
+            if (order === 'report first') emit(note.make({ n: 1 }));
+          })
+          .produce();
+        registerAgent(spends).subscribe(mainChannel).publishTo(mainChannel);
+        registerAgent(Agent.of('next').listensTo([note]).logic(next)).subscribe(mainChannel);
+        endsOn(done);
+      },
+      // Whoever is told of the event first takes long, so that an agent would have the time.
+      { maxTokens: 100, networkTracer: { ...usageTracer().tracer, onEventPublish: aWhile } },
+    );
+    const app = await network.start();
+    const run = await app.start(request.make({}));
+    const seen: string[] = [];
+    for await (const { name } of run.events()) seen.push(name);
+    await app.stop();
+
+    expect(seen).toEqual(['request', 'note', RunLifecycleEvent.failed]);
+    expect(next).not.toHaveBeenCalled();
+  });
+
   test('maxCostUsd fails the run, also for usage a tool reports', async () => {
     const { network } = usageNetwork(async ({ tools, emit, signal }) => {
       const [tool] = tools.toTools();
@@ -316,6 +382,31 @@ describe('usage budgets', () => {
         usage: { costUsd: 0.06 },
       },
     });
+  });
+
+  test('maxCostUsd warns once when it cannot count, as nobody says what a call costs', async () => {
+    const warningsOf = async (report: UsageReport, options: AgentNetworkSetupOptions) => {
+      const warn = vitest.fn<(message: string) => void>();
+      const { network } = usageNetwork(
+        async ({ reportUsage, emit }) => {
+          reportUsage(report);
+          emit(done.make({}));
+        },
+        { logger: { warn, error: vitest.fn() }, ...options },
+      );
+      const api = network.expose(registerSSEStream({ triggerEvents: [request] }));
+      await api.createStream({ request: post() }, collect);
+      await api.createStream({ request: post() }, collect);
+      return warn.mock.calls.map(([message]) => message);
+    };
+    const report = { inputTokens: 10, model: 'small-model' };
+
+    const [warning, ...others] = await warningsOf(report, { maxCostUsd: 1 });
+    expect(warning).toMatch(/maxCostUsd.*small-model.*agent-factory.*costUsd.*maxTokens/);
+    expect(others).toEqual([]);
+    // Free is a price too.
+    expect(await warningsOf({ ...report, costUsd: 0 }, { maxCostUsd: 1 })).toEqual([]);
+    expect(await warningsOf(report, { maxTokens: 100 })).toEqual([]);
   });
 
   test('budgets are off by default', async () => {

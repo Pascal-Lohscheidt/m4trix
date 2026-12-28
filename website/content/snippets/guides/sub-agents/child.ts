@@ -10,6 +10,20 @@ export const PageRead = AgentNetworkEvent.of('page-read', S.Struct({ text: S.Str
 export const Findings = AgentNetworkEvent.of('findings', S.Struct({ summary: S.String }));
 // #endregion events
 
+/** Stands in for a model: it reads for 30,200 tokens, and sums up for 8,200. */
+const callModel = async (prompt: string) => {
+  const isReading = prompt.startsWith('Read');
+  return {
+    text: isReading ? 'Forty pages about the Rhine …' : 'the Rhine is 1,233 km long.',
+    usage: {
+      model: 'small-model',
+      inputTokens: isReading ? 30_000 : 8_000,
+      outputTokens: 200,
+      costUsd: isReading ? 0.03 : 0.01,
+    },
+  };
+};
+
 // #region agents
 export const assistant = Agent.of('assistant')
   .listensTo([Question])
@@ -26,11 +40,15 @@ export const assistant = Agent.of('assistant')
 export const researcher = Agent.of('researcher')
   .listensTo([Research])
   .emits([PageRead, Findings])
-  .logic(async ({ emit, reportUsage }) => {
-    // Your model works on `task` here, with as many steps and pages as it needs.
-    emit(PageRead.make({ text: 'Forty pages about the Rhine …' }));
-    reportUsage({ model: 'small-model', inputTokens: 38_000, outputTokens: 400, costUsd: 0.04 });
-    emit(Findings.make({ summary: 'the Rhine is 1,233 km long.' }));
+  .logic(async ({ triggerEvent, emit, reportUsage }) => {
+    // Your model, with as many calls as it needs. Here it takes two.
+    const pages = await callModel(`Read about this: ${triggerEvent.payload.task}`);
+    reportUsage(pages.usage);
+    emit(PageRead.make({ text: pages.text }));
+
+    const answer = await callModel(`Sum up these pages: ${pages.text}`);
+    reportUsage(answer.usage);
+    emit(Findings.make({ summary: answer.text }));
   });
 // #endregion agents
 

@@ -6,7 +6,7 @@ import type { NetworkLogger } from '../logger.js';
 import type { NetworkMetricHandler } from '../metrics.js';
 import type { Principal } from '../principal.js';
 import type { NetworkTracer, RunTraceScope } from '../tracing/network-tracer.js';
-import type { UsageReport, UsageSource } from '../usage.js';
+import type { ReportDetails, UsageReport } from '../usage.js';
 import type { AnyAgent } from './agent-network.js';
 import type { AttachedAgent } from './attached-agent.js';
 import type { ChannelName, ConfiguredChannel } from './channel.js';
@@ -78,7 +78,8 @@ export type PlaneInternals = {
   /**
    * Records a `reportUsage()` call of an invocation of `agentId` in `run`: adds it to the usage of
    * the run and of those it was begun in, passes it to `tracer.onUsage`, and fails each of these
-   * runs that goes over a usage budget.
+   * runs that goes over a usage budget, after what the agent emits in the same breath (or when
+   * `source.checkLater` says so).
    */
   readonly reportUsage: (
     run: RunRecord,
@@ -86,7 +87,7 @@ export type PlaneInternals = {
     report: UsageReport,
     reporter: {
       agentId: string;
-      source: UsageSource | undefined;
+      source: ReportDetails | undefined;
       tracer: NetworkTracer;
       scope: RunTraceScope;
     },

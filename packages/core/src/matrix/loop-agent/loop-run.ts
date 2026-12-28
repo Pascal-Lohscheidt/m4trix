@@ -4,7 +4,7 @@ import type { ModelAssistantMessage } from '../model/chat-model.js';
 import type { Principal } from '../principal.js';
 import type { AgentToolCollection } from '../tool.js';
 import type { RunTraceScope } from '../tracing/network-tracer.js';
-import type { UsageReport } from '../usage.js';
+import type { ReportDetails, UsageReport } from '../usage.js';
 import type { Trigger } from './next-step.js';
 import type { LoopAgentContext } from './options.js';
 
@@ -32,7 +32,12 @@ export type LoopRun = {
   readonly tracing: RunTraceScope;
   readonly signal: AbortSignal;
   readonly complete: () => void;
-  readonly reportUsage: (usage: UsageReport) => void;
+  readonly reportUsage: (usage: UsageReport, details?: ReportDetails) => void;
+  /**
+   * Reports what the model used for what is a step or an answer next. When that was too much, the run
+   * fails before the step gets into the conversation, but after the answer has.
+   */
+  readonly reportAnswer: (usage: UsageReport) => void;
   /**
    * Says what the model is saying, before it is a step or an answer: that is all there will be of it
    * when the run is cancelled. `draft` is called once at most.

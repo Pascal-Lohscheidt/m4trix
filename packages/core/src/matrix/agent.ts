@@ -126,6 +126,10 @@ export type AgentRunControls = {
    * Records what a model call used (tokens, cost) on the run: summed per run and model, passed
    * to the tracer's `onUsage`, included in the run-end event, and checked against the run's
    * `maxTokens` / `maxCostUsd`. A no-op outside a network.
+   *
+   * A run that is over its budget fails, and no agent begins in it any more. What you emit right
+   * after the report, before you wait for anything, still gets out: if that is the answer the run
+   * ends with, the run is completed.
    */
   reportUsage: (usage: UsageReport) => void;
 };
@@ -400,7 +404,7 @@ export class Agent<
         },
         complete,
         fail,
-        reportUsage: (usage) => reportUsage(usage),
+        reportUsage,
       });
     } catch (error) {
       throw invalidEmit ?? error;

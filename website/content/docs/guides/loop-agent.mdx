@@ -123,7 +123,7 @@ For a task of one or two calls, give the agent the tools instead.
 
 <Snippet file="guides/loop-agent/sub-agents.ts" region="output" title="compare.ts" />
 
-- **Limits:** a task has those of the turn it is called in, and what it uses counts towards that turn. Set `maxTokens`, `maxCostUsd`, `maxDuration` and the like to give a task its own. `maxSteps` is 50 here too.
+- **Limits:** a task has those of the turn it is called in, and what it uses counts towards that turn. Set `maxTokens`, `maxDuration` and the like to give a task its own (`maxCostUsd` needs [prices](models.md#what-a-call-costs)). `maxSteps` is 50 here too.
 - **When it stops early or fails,** the model reads why and what the sub-agent had said by then: `It stopped after 50 steps; this is what it had: …`. For an error of its model it only reads that there was one, because everybody in the chat can read results. The error itself is [in the log](observability.md#failures-that-are-logged).
 - **Nobody can be asked inside a sub-agent.** A tool that needs an approval does not run there. The sub-agent is told so, goes on without it, and says in its answer what is left to do. To ask about the whole task, give the sub-agent a `needsApproval` of its own, and take it off the tools inside: a yes to the task is none to them.
 - **It has [guardrails](#guardrails-and-logs) of its own.** Those of the agent that calls it see the task and the result, and nothing in between.
@@ -220,6 +220,7 @@ It is the same when the client leaves for good, and when the server stops with `
 - **A model can decline to answer:** `stopped: 'content-filter'`. The page keeps the message. The model gets a note in its place from then on, or it would decline everything that comes after.
 - **An answer that breaks off** at the limit of output tokens has `stopped: 'length'`. Tools it wanted to call are not run, because their input may not be whole, and the model is told.
 - **When the model fails for good,** the run fails with its error, and the stream ends with [`m4trix:run.failed`](../api-reference/io-adapters.md#run-lifecycle). The turn then has the `status: 'failed'`, also when the page is loaded again; one that was stopped has `'cancelled'`. The user can write again, and the chat goes on. Only a turn whose process ended with it stays `'running'`.
+- **A turn that goes over its [budget](error-handling-observability.md#run-limits-usage-and-budgets)** still gives the answer that did it. When it was a step with tools instead, they do not run, the step is not kept, and the run fails.
 - **A call that was interrupted** may have done something. The model is told so, and to check before it calls the tool again.
 - **Usage and traces:** each model call is reported with `reportUsage`, and has a span in the [trace](observability.md#traces) next to those of the tools.
 
