@@ -2,7 +2,7 @@ import { isQuestion } from '../agent-network/agent-network-event.js';
 import { idOf } from '../chat/conversation.js';
 import { ApprovalDecided, UserMessage } from '../chat/events.js';
 import type { LoopEvent, LoopRun } from './loop-run.js';
-import type { Turn } from './next-step.js';
+import type { ReadTurn } from './next-step.js';
 
 /**
  * What comes for a loop agent while it is at work. An event may be in the conversation before the
@@ -15,15 +15,15 @@ import type { Turn } from './next-step.js';
 type Inbox = Pick<LoopRun, 'inbox'>;
 
 /** Whether `turn`, as it was read, has the event. */
-const isIn = (turn: Turn | undefined, id: string): boolean =>
+const isIn = (turn: ReadTurn | undefined, id: string): boolean =>
   turn?.conversation.segments.some((segment) => segment.id === id) ?? false;
 
 /** The messages that came since `turn` was read, in their order. */
-const cameSince = ({ inbox }: Inbox, turn: Turn): LoopEvent[] =>
+const cameSince = ({ inbox }: Inbox, turn: ReadTurn): LoopEvent[] =>
   inbox.peek([UserMessage]).filter(({ meta }) => !isIn(turn, idOf(meta)));
 
 /** The id of the first message that the model has not read. What it says now belongs before that. */
-export function firstUnread(run: Inbox, turn: Turn): string | undefined {
+export function firstUnread(run: Inbox, turn: ReadTurn): string | undefined {
   const { runId } = turn.trigger;
   const waiting = turn.others.find(({ data }) => data.kind === 'user' && data.runId === runId);
   if (waiting) return waiting.id;
@@ -32,14 +32,17 @@ export function firstUnread(run: Inbox, turn: Turn): string | undefined {
 }
 
 /** Whether a message has come that `turn` goes on with. */
-export const hasNews = (run: Inbox, turn: Turn): boolean =>
+export const hasNews = (run: Inbox, turn: ReadTurn): boolean =>
   cameSince(run, turn).some(({ meta }) => !isQuestion(meta));
+
+/** Takes the messages that the model has read already: they are no events for the next turn. */
+export const takeRead = ({ inbox }: Inbox): void => void inbox.take([UserMessage] as never);
 
 /**
  * Takes what has come for the turn: it is in the conversation from here on. Returns whether that is
  * news, so that `turn` has to be read again.
  */
-export function takeNews({ inbox }: Inbox, turn: Turn | undefined): boolean {
+export function takeNews({ inbox }: Inbox, turn: ReadTurn | undefined): boolean {
   const taken = inbox.take([UserMessage, ApprovalDecided] as never) as LoopEvent[];
   return taken.some(({ name, meta }) => name !== UserMessage.name || !isIn(turn, idOf(meta)));
 }

@@ -4,7 +4,11 @@
  */
 import { Schema as S } from 'effect';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import type { ModelScript, ScriptedTurn } from '../../testing/scripted-model.js';
+import {
+  type ModelScript,
+  type ScriptedTurn,
+  scriptedModel,
+} from '../../testing/scripted-model.js';
 import { Agent } from '../agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from '../agent-network/agent-network.js';
 import { ANSWER_TOOL_NAME } from '../chat/event-names.js';
@@ -17,7 +21,7 @@ import {
   UserMessage,
 } from '../chat/events.js';
 import { gate } from '../chat/support-chat.spec-helper.js';
-import type { ModelRequest } from '../model/chat-model.js';
+import type { ChatModel, ModelRequest } from '../model/chat-model.js';
 import { Tool } from '../tool.js';
 import { LoopAgent } from './loop-agent.js';
 import { chats } from './open-chat.spec-helper.js';
@@ -63,10 +67,15 @@ type Settings = Pick<AgentNetworkSetupOptions, 'maxTokens'> & {
    * for them, so they are stored at once, whatever the loop agent is doing.
    */
   readonly hasListener?: boolean;
+  /** What that one does with a message, once it has it. */
+  readonly names?: (text: string) => Promise<unknown>;
 };
 
 /** A chat with an agent that has a tool that takes its time, and one that needs an approval. */
-async function openWith(script: ModelScript, { agent, hasListener, ...limits }: Settings = {}) {
+async function openWith(
+  script: ModelScript,
+  { agent, hasListener, names, ...limits }: Settings = {},
+) {
   const look = { ...gate(), begun: gate() };
   const refunded = vi.fn();
   const lookUp = Tool.of({ name: 'look', description: 'Looks something up' })
@@ -93,10 +102,15 @@ async function openWith(script: ModelScript, { agent, hasListener, ...limits }: 
     ...agent,
   } as LoopAgentOptions<never, [], never>);
   const heard: string[] = [];
+  /** What it was at when the run ended. */
+  const cutOff: string[] = [];
   const titles = Agent.of('titles')
     .listensTo([UserMessage])
-    .logic(async ({ triggerEvent }) => {
-      heard.push(triggerEvent.payload.text);
+    .logic(async ({ triggerEvent, signal }) => {
+      const { text } = triggerEvent.payload;
+      heard.push(text);
+      await names?.(text);
+      if (signal.aborted) cutOff.push(text);
     });
   const network = AgentNetwork.setup(({ mainChannel, registerAgent, endsOn }) => {
     registerAgent(support).subscribe(mainChannel).publishTo(mainChannel);
@@ -112,6 +126,7 @@ async function openWith(script: ModelScript, { agent, hasListener, ...limits }: 
     support,
     look,
     refunded,
+    cutOff,
     /** Writes while the agent is at work, and resolves once that is where it could read it. */
     steer: async (event: Parameters<typeof chat.start>[0]) => {
       const sent = chat.start(event, steer);
@@ -334,6 +349,43 @@ describe.each([
     expect(model.requests.map(linesOf)).toEqual([
       ['user: Hi', 'assistant: Hello from the hook.', 'user: What time is it?'],
     ]);
+  });
+
+  test('is answered once when it comes while a summary is written', async () => {
+    const writes = { ...gate(), begun: gate() };
+    const summaryModel: ChatModel = {
+      id: 'summaries',
+      async *stream(...asked) {
+        writes.begun.open();
+        await writes.opened;
+        yield* scriptedModel(['They sent x.']).stream(...asked);
+      },
+    };
+    const reads = (request: ModelRequest) => `Re ${linesOf(request).pop()?.slice(6, 40)}`;
+    const named = gate();
+    const { chat, model, steer, cutOff } = await openWith(reads, {
+      hasListener,
+      names: async (text) => text === 'Three?' && named.opened,
+      agent: { contextTokens: 1_000, summaryModel },
+    });
+    await chat.send(says('x'.repeat(5_000)));
+    const second = chat.start(says('Two?'));
+    await writes.begun.opened;
+    await steer(says('Three?'));
+    writes.open();
+    await vi.waitFor(() => expect(JSON.stringify(chat.live())).toMatch(/Re [^"]*Three/));
+    // The agent has nothing more to do, and leaves the run to the other one.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    named.open();
+    await second.ended;
+
+    // The summary was made of what is in the chat by then: another agent may have it read that.
+    const answered = hasListener
+      ? ['user: Two?', 'user: Three?', 'assistant: Re Two? | Three?']
+      : ['user: Two?', 'assistant: Re Two?', 'user: Three?', 'assistant: Re Three?'];
+    expect(shownIn(chat).slice(2)).toEqual(answered);
+    expect(model.requests).toHaveLength(hasListener ? 2 : 3);
+    expect(cutOff).toEqual([]);
   });
 
   test('is not answered when the run is stopped, and the page says so', async () => {

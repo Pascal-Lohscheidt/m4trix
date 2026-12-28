@@ -36,6 +36,9 @@ export type Turn = {
   readonly others: Segments;
 };
 
+/** What a request has of a turn. */
+export type ReadTurn = Pick<Turn, 'trigger' | 'conversation' | 'others'>;
+
 /** The event that a turn is about. */
 export type Trigger = Pick<EventMeta, 'eventId' | 'runId'> & {
   /** For one that tells that a task is over: the `toolCallId` of the call that had begun it. */

@@ -59,7 +59,7 @@ describe('fitToBudget', () => {
 
     // That run has told of it.
     expect(emitted).toEqual([]);
-    expect(fitting).toEqual({ conversation: smaller, isKept: true });
+    expect(fitting).toMatchObject({ turn: { conversation: smaller }, isKept: true });
     expect(asked).toHaveLength(0);
   });
 
@@ -70,8 +70,17 @@ describe('fitToBudget', () => {
     expect(compacted).toBe(without);
     expect(fitting).toMatchObject({
       isKept: false,
-      conversation: { segments: segments.slice(-1) },
+      turn: { conversation: { segments: segments.slice(-1) } },
     });
+  });
+
+  test('gives the turn with what came for it while a summary was written', async () => {
+    const [more] = conversationOf(historyOf(inRun('r2', user('Quickly')))).segments;
+    const since = { segments: [...segments, { ...more, id: 'e4' } as (typeof segments)[number]] };
+    const { fitting } = await shorten({ segments }, trigger, ['Half.', 'They sent x.'], since);
+
+    expect(ids(fitting.turn.conversation)).toEqual(['e3', 'e4']);
+    expect(fitting).toMatchObject({ turn: { trigger, others: [] }, isKept: true });
   });
 
   test('takes nothing away from other runs that are at work', async () => {
@@ -96,7 +105,7 @@ describe('fitToBudget', () => {
       expect(compacted?.segments).toContain(state.segments.find((segment) => segment.id === id));
     }
     // It is no business of this run either.
-    expect(ids(fitting.conversation)).toEqual(['e3', 's5']);
+    expect(ids(fitting.turn.conversation)).toEqual(['e3', 's5']);
     expect(JSON.stringify(asked)).toContain('Before');
     expect(JSON.stringify(asked)).not.toContain('Me too');
   });

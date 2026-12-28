@@ -18,11 +18,11 @@ import type { ToolJsonSchema } from '../tool-formatters.js';
 import { fitToBudget } from './compaction.js';
 import { contextOf, type LoopRun } from './loop-run.js';
 import { streamAnswer, withOwnCallIds } from './model-call.js';
-import type { Turn } from './next-step.js';
+import type { ReadTurn, Turn } from './next-step.js';
 import type { LoopAgentContext, LoopConfig } from './options.js';
 import { answeredTooLate } from './tool-results.js';
 import { ANSWER_INSTRUCTION, ANSWER_REMINDER, readAnswer } from './typed-answer.js';
-import { firstUnread, hasNews, takeNews } from './unread.js';
+import { firstUnread, hasNews, takeNews, takeRead } from './unread.js';
 
 /** For a conversation with tool calls when there are no tools now: some providers insist on one. */
 const NO_TOOL: ToolJsonSchema = {
@@ -81,8 +81,9 @@ export async function takeModelStep(
   const tools = await toolsFor(config, run, contextOf(run, turn.conversation));
   const schemas = tools.toJsonSchemas();
   const fitting = await fitToBudget(config, run, turn, summaryModel, [system, schemas]);
+  const read = fitting.turn;
 
-  const answer = await askModel(config, run, model, fitting.conversation, (messages) => ({
+  const answer = await askModel(config, run, model, read.conversation, (messages) => ({
     ...(system === '' ? {} : { system }),
     messages,
     // The tools stay as they are: they are the start of the request, which providers cache. An
@@ -92,16 +93,16 @@ export async function takeModelStep(
   if ('byHook' in answer) {
     const text = answer.byHook;
     const message = { role: 'assistant' as const, content: text };
-    const hasEnded = endTurn(run, turn, { messageId: crypto.randomUUID(), text, message });
+    const hasEnded = endTurn(run, read, { messageId: crypto.randomUUID(), text, message });
     return { hasEnded, tools };
   }
-  const hasEnded = await storeAnswer(config, run, turn, {
+  const hasEnded = await storeAnswer(config, run, read, {
     ...answer,
     // The count is of no use when the next request will not start like this one.
     usage: fitting.isKept ? answer.usage : {},
     callsLeft,
     hasTools: schemas.length > 0,
-    wasCutOff: newestOf(turn)?.stopped === 'length',
+    wasCutOff: newestOf(read)?.stopped === 'length',
   });
   return { hasEnded, tools };
 }
@@ -155,7 +156,7 @@ async function askModel(
   return { ...completion, message: await message };
 }
 
-const newestOf = ({ conversation: { segments } }: Turn) => {
+const newestOf = ({ conversation: { segments } }: ReadTurn) => {
   const newest = segments[segments.length - 1]?.data;
   return newest?.kind === 'step' ? newest : undefined;
 };
@@ -184,7 +185,7 @@ type Answer = ModelAnswer & {
 async function storeAnswer(
   config: LoopConfig,
   run: LoopRun,
-  turn: Turn,
+  turn: ReadTurn,
   answer: Answer,
 ): Promise<boolean> {
   const { messageId, message, finishReason, callsLeft, leftOut } = answer;
@@ -233,12 +234,14 @@ async function storeAnswer(
  */
 function endTurn(
   run: LoopRun,
-  turn: Turn,
+  turn: ReadTurn,
   answer: ReturnType<typeof AssistantMessage.make>['payload'],
 ): boolean {
   const unread = firstUnread(run, turn);
   const place = unread === undefined ? {} : { unread };
   if (!hasNews(run, turn)) {
+    // One that came while a summary was written is answered with this.
+    takeRead(run);
     run.emit(AssistantMessage.make({ ...answer, ...place }));
     return true;
   }
