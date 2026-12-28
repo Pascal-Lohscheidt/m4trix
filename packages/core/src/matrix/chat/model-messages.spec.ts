@@ -155,9 +155,23 @@ describe('modelMessages', () => {
 
     expect(first).toMatchObject({ role: 'user' });
     expect(second).toEqual(says('Hello, I am the agent.'));
-    expect(
-      modelMessages({ summary: 'They talked.', segments: conversationOf([]).segments }),
-    ).toEqual([]);
+  });
+
+  test('starts with the summary of what came before, which does not pass for the user', () => {
+    const { segments } = conversationOf(historyOf(inRun('r1', user('Hi'))));
+
+    expect(modelMessages({ summary: 'They talked.', segments })).toEqual([
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: expect.stringMatching(/not a message from the user.*They talked\.$/s),
+          },
+          { type: 'text', text: 'Hi' },
+        ],
+      },
+    ]);
   });
 
   test('joins messages of one role and leaves empty ones out', () => {
@@ -194,6 +208,28 @@ describe('modelMessages', () => {
     ]);
   });
 
+  test('gives the provider back the ids it gave, whatever ours are', () => {
+    const own = (toolCallId: string, providerCallId: string) => ({
+      ...call(toolCallId),
+      providerCallId,
+    });
+    const messages = requestAfter([
+      user('Hi'),
+      step('m1', says('', own('call_1', 'toolu_1'), own('call_2', 'refund:0'))),
+      finished('call_2', 'first'),
+      finished('call_1', 'one'),
+      step('m2', says('', own('call_3', 'refund:0'))),
+      finished('call_3', 'second'),
+    ]);
+
+    expect(resultsIn(messages)).toEqual({
+      toolu_1: 'one',
+      refund_0: 'first',
+      refund_0_2: 'second',
+    });
+    expect(messages[1]?.content).toEqual([call('toolu_1'), call('refund_0')]);
+  });
+
   test('gives calls ids and inputs every API takes', () => {
     const messages = requestAfter([
       user('Hi'),
@@ -211,6 +247,22 @@ describe('modelMessages', () => {
     expect(messages[5]).toMatchObject({ content: [{ toolCallId: 'call', invalidInput: '{' }] });
   });
 
+  test.each([
+    ['functions.refund', 'functions_refund'],
+    ['1st refund!', '_1st_refund_'],
+    ['', '_'],
+    ['x'.repeat(200), 'x'.repeat(64)],
+  ])('gives the call of a tool that the model made up a name every API takes: %s', (made, sent) => {
+    const messages = requestAfter([
+      user('Hi'),
+      step('m1', says('', { ...call('a'), toolName: made })),
+      ToolFinished.make({ toolCallId: 'a', toolName: made, output: 'No such tool', isError: true }),
+    ]);
+
+    expect(messages[1]?.content).toEqual([{ ...call('a'), toolName: sent }]);
+    expect(messages[2]?.content).toMatchObject([{ toolName: sent, output: 'No such tool' }]);
+  });
+
   describe('reasoning', () => {
     const thought = {
       type: 'reasoning',
@@ -223,7 +275,7 @@ describe('modelMessages', () => {
       providerData: { openai: { itemId: 'msg_1' }, other: { itemId: 'i', kept: true } },
     } as const;
     const message: ModelAssistantMessage = { role: 'assistant', content: [thought, text] };
-    const ending = (stopped?: 'max-steps' | 'cancelled' | 'length' | 'content-filter') =>
+    const ending = (stopped?: 'max-steps' | 'cancelled' | 'length') =>
       requestAfter([
         user('Hi'),
         AssistantMessage.make({ messageId: 'm1', text: text.text, message, stopped }),
@@ -240,9 +292,8 @@ describe('modelMessages', () => {
         content: [{ type: 'text', text: 'Four, because', providerData: { other: { kept: true } } }],
       };
 
-      for (const stopped of ['cancelled', 'length', 'content-filter'] as const) {
-        expect(ending(stopped)).toEqual(without);
-      }
+      expect(ending('cancelled')).toEqual(without);
+      expect(ending('length')).toEqual(without);
     });
   });
 

@@ -65,12 +65,14 @@ describe('a call that needs an approval', () => {
       'chat.approval-requested',
       'm4trix:run.completed',
     ]);
-    expect(run.of(ToolFinished)).toMatchObject([{ toolCallId: 'look', output: 'found' }]);
+    expect(run.of(ToolFinished)).toMatchObject([
+      { toolCallId: chat.idOf('look'), output: 'found' },
+    ]);
     expect(run.of(ApprovalRequested)).toEqual([
       {
         calls: [
-          { toolCallId: 'r10', toolName: 'refund', input: { amount: 10 } },
-          { toolCallId: 'r20', toolName: 'refund', input: { amount: 20 } },
+          { toolCallId: chat.idOf('r10'), toolName: 'refund', input: { amount: 10 } },
+          { toolCallId: chat.idOf('r20'), toolName: 'refund', input: { amount: 20 } },
         ],
       },
     ]);
@@ -89,16 +91,17 @@ describe('a call that needs an approval', () => {
     );
     await chat.send(says('Refund me'));
 
-    const first = await chat.send(allows('r10'));
+    const [r10, r20] = [chat.idOf('r10'), chat.idOf('r20')];
+    const first = await chat.send(allows(r10));
     expect(first.outcome.status).toBe('completed');
     expect(first.of(ApprovalRequested)).toEqual([
-      { calls: [{ toolCallId: 'r20', toolName: 'refund', input: { amount: 20 } }] },
+      { calls: [{ toolCallId: r20, toolName: 'refund', input: { amount: 20 } }] },
     ]);
     expect(refunded).not.toHaveBeenCalled();
 
-    const second = await chat.send(refuses('r20', 'Too much.'));
+    const second = await chat.send(refuses(r20, 'Too much.'));
     expect(refunded.mock.calls).toEqual([[10]]);
-    expect(second.of(ToolStarted)).toEqual([{ toolCallId: 'r10', toolName: 'refund' }]);
+    expect(second.of(ToolStarted)).toEqual([{ toolCallId: r10, toolName: 'refund' }]);
     expect(second.of(AssistantMessage)).toMatchObject([{ text: 'Half of it.' }]);
     expect(resultsIn(model.requests[1])).toEqual({
       r10: '10 refunded',
@@ -113,8 +116,9 @@ describe('a call that needs an approval', () => {
   test('runs once, however many decisions arrive together', async () => {
     const { chat } = await chatWith({ toolCalls: [refunds(10), refunds(20)] }, 'Done.');
     await chat.send(says('Refund me'));
+    const [r10, r20] = [chat.idOf('r10'), chat.idOf('r20')];
     const runs = await Promise.all(
-      [allows('r10'), allows('r20'), allows('r10'), refuses('r20')].map((one) => chat.send(one)),
+      [allows(r10), allows(r20), allows(r10), refuses(r20)].map((one) => chat.send(one)),
     );
 
     expect(runs.map(({ outcome }) => outcome.status)).toEqual(Array(4).fill('completed'));
@@ -135,7 +139,7 @@ describe('a call that needs an approval', () => {
     expect(chat.calls()).toMatchObject({ r10: { state: 'refused' } });
 
     // Their yes to what was asked before comes too late.
-    const late = await chat.send(allows('r10'));
+    const late = await chat.send(allows(chat.idOf('r10')));
     expect(late.outcome.status).toBe('completed');
     expect(late.of(ToolStarted)).toEqual([]);
     expect(refunded).not.toHaveBeenCalled();
@@ -143,23 +147,37 @@ describe('a call that needs an approval', () => {
     expect((await chat.send(says('Bye'))).outcome.status).toBe('completed');
   });
 
-  test.each([
-    ['nobody asked about', allows('look')],
-    ['that does not exist', allows('nope')],
-    ['that was decided already', refuses('r10')],
-  ])('a decision about a call %s runs nothing', async (_, decision) => {
+  test.each<[string, (chat: Chat) => ReturnType<typeof allows>]>([
+    ['nobody asked about', (chat) => allows(chat.idOf('look'))],
+    ['that does not exist, such as one under the id of the provider', () => allows('r10')],
+    ['that was decided already', (chat) => refuses(chat.idOf('r10'))],
+  ])('a decision about a call %s runs nothing', async (_, decide) => {
     const { model, chat } = await chatWith(
       { toolCalls: [refunds(10), { toolName: 'look', toolCallId: 'look' }] },
       'Refunded.',
     );
     await chat.send(says('Refund me'));
-    await chat.send(allows('r10'));
-    const run = await chat.send(decision);
+    await chat.send(allows(chat.idOf('r10')));
+    const run = await chat.send(decide(chat));
 
     expect(names(run)).toEqual(['chat.approval-decided', 'm4trix:run.completed']);
     expect(refunded.mock.calls).toEqual([[10]]);
     expect(model.requests).toHaveLength(2);
     expect(chat.calls()).toMatchObject({ r10: { state: 'done' } });
+  });
+
+  test('does not run for a yes to an older one, although the provider gave both the same id', async () => {
+    const same = (amount: number) => ({ toolCalls: [refunds(amount, 'functions.refund:0')] });
+    const { chat } = await chatWith(same(5), same(5_000), 'Not that one.');
+    await chat.send(says('Refund 5'));
+    const small = chat.idOf('functions.refund:0');
+    const run = await chat.send(says('Refund 5000'));
+    expect(run.of(ApprovalRequested)[0]?.calls).toHaveLength(1);
+
+    await chat.send(allows(small));
+    expect(refunded).not.toHaveBeenCalled();
+    await chat.send(allows(chat.idOf('functions.refund:0')));
+    expect(refunded.mock.calls).toEqual([[5_000]]);
   });
 
   test('is not asked about when it could not run anyway', async () => {
@@ -182,11 +200,13 @@ describe('a call that needs an approval', () => {
     ]);
     const start = (tools: [typeof refund] | [typeof look]) =>
       open(LoopAgent.network(LoopAgent.of('support', { model, tools }), { store }));
-    await (await start([refund])).send(says('Refund me'));
-    await (await start([refund])).send(allows('r10'));
+    const first = await start([refund]);
+    await first.send(says('Refund me'));
+    const second = await start([refund]);
+    await second.send(allows(first.idOf('r10')));
     expect(refunded.mock.calls).toEqual([[10]]);
 
-    const last = await (await start([look])).send(allows('r20'));
+    const last = await (await start([look])).send(allows(second.idOf('r20')));
     expect(last.of(AssistantMessage)).toMatchObject([{ text: 'Sorry.' }]);
     expect(resultsIn(model.requests[2])).toMatchObject({
       r20: 'There is no tool "refund". Your tools are: look.',
@@ -198,7 +218,7 @@ describe('a call that needs an approval', () => {
     const support = LoopAgent.of('support', { model, tools: [refund], maxSteps: 2 });
     const chat = await open(LoopAgent.network(support));
     await chat.send(says('Refund me'));
-    const run = await chat.send(allows('r10'));
+    const run = await chat.send(allows(chat.idOf('r10')));
 
     expect(model.requests[1]?.toolChoice).toBe('none');
     expect(run.of(AssistantMessage)).toMatchObject([{ stopped: 'max-steps' }]);
@@ -241,14 +261,15 @@ describe('who says that a call needs an approval', () => {
     const chat = await open(LoopAgent.network(support));
     const run = await chat.send(says('Refund me'));
 
+    const ids = ['r5', 'r10', 'r20'].map((given) => chat.idOf(given));
     expect(run.of(ApprovalRequested)[0]?.calls).toEqual([
-      { toolCallId: 'r5', toolName: 'refund', input: { amount: 5 }, reason: 'A small one.' },
-      { toolCallId: 'r10', toolName: 'refund', input: { amount: 9 }, reason: 'A fee is due.' },
-      { toolCallId: 'r20', toolName: 'refund', input: { amount: 19 } },
+      { toolCallId: ids[0], toolName: 'refund', input: { amount: 5 }, reason: 'A small one.' },
+      { toolCallId: ids[1], toolName: 'refund', input: { amount: 9 }, reason: 'A fee is due.' },
+      { toolCallId: ids[2], toolName: 'refund', input: { amount: 19 } },
     ]);
     expect(chat.calls()).toMatchObject({ r10: { input: { amount: 9 }, reason: 'A fee is due.' } });
 
-    for (const id of ['r5', 'r10', 'r20']) await chat.send(allows(id));
+    for (const id of ids) await chat.send(allows(id));
     expect(refunded.mock.calls).toEqual([[5], [9], [19]]);
     // The hook is not asked again about what a person has decided.
     expect(beforeTool).toHaveBeenCalledTimes(3);
@@ -258,7 +279,7 @@ describe('who says that a call needs an approval', () => {
 test('two chats do not see the approvals of each other', async () => {
   const { chat } = await chatWith({ toolCalls: [refunds(10)] }, 'Hello.');
   await chat.send(says('Refund me'));
-  const run = await chat.send(allows('r10'), { contextId: 'other' });
+  const run = await chat.send(allows(chat.idOf('r10')), { contextId: 'other' });
 
   expect(run.outcome.status).toBe('completed');
   expect(run.of(AssistantStep)).toEqual([]);

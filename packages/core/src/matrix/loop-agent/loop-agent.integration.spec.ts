@@ -14,6 +14,7 @@ import {
   ToolStarted,
   UserMessage,
 } from '../chat/events.js';
+import type { ChatModel } from '../model/chat-model.js';
 import { withFallback } from '../model/retry.js';
 import { Tool } from '../tool.js';
 import type { RunTraceScope } from '../tracing/network-tracer.js';
@@ -120,11 +121,9 @@ describe('a turn', () => {
     expect(run.of(AssistantMessage)).toMatchObject([{ text: 'Three.' }]);
     expect(run.of(AssistantMessage)[0]).not.toHaveProperty('stopped');
     expect(run.of(AssistantStep)).toHaveLength(2);
-    expect(run.of(ToolStarted).map(({ toolCallId }) => toolCallId)).toEqual([
-      'call-1',
-      'call-2',
-      'call-3',
-    ]);
+    expect(run.of(ToolStarted).map(({ toolCallId }) => toolCallId)).toEqual(
+      ['call-1', 'call-2', 'call-3'].map((given) => chat.idOf(given)),
+    );
     // Results are JSON, in the form the output schema gives them.
     expect(resultsIn(model.requests[2])).toEqual({
       'call-1': '1970-01-01T00:00:00.001Z',
@@ -137,10 +136,11 @@ describe('a turn', () => {
   });
 
   test('tells the model what went wrong with a call, and goes on', async () => {
+    const outputs = [undefined, new Map()];
     const nothing = Tool.of({ name: 'nothing', description: 'Returns nothing' })
       .input(S.Struct({}))
       .output(S.Unknown)
-      .define(({ toolCallId }) => (toolCallId === 'call-5' ? undefined : new Map()));
+      .define(() => outputs.shift());
     const model = strictModel([
       {
         toolCalls: [
@@ -259,6 +259,51 @@ describe('a turn', () => {
     expect((await chat.send(says('Go on'))).outcome.status).toBe('completed');
   });
 
+  describe('runs none of the calls of an answer that is not whole', () => {
+    const half = (finishReason: 'length' | 'content-filter') => ({
+      text: 'One moment.',
+      toolCalls: [adds(1, 1, 'half')],
+      finishReason,
+    });
+
+    test('and says so to a model that reached its limit, which may try once more', async () => {
+      const model = strictModel([half('length'), { toolCalls: [adds(1, 2)] }, 'Three.']);
+      const chat = await open(LoopAgent.network(LoopAgent.of('support', { model, tools: [add] })));
+      const run = await chat.send(says('Go'));
+
+      expect(run.of(AssistantStep)).toMatchObject([{ stopped: 'length' }, {}]);
+      expect(run.of(ToolStarted)).toEqual([{ toolCallId: chat.idOf('call-1'), toolName: 'add' }]);
+      expect(resultsIn(model.requests[1]).half).toMatch(/not run.*limit of output tokens/);
+      expect(chat.calls()).toMatchObject({ half: { state: 'failed' } });
+      expect(chat.messages()[1]).toMatchObject({ status: 'done' });
+      expect(chat.messages()[1]).not.toHaveProperty('stopped');
+    });
+
+    test('and ends the turn when that breaks off too', async () => {
+      const model = strictModel([half('length'), half('length'), 'Bye.']);
+      const chat = await open(LoopAgent.network(LoopAgent.of('support', { model, tools: [add] })));
+      const run = await chat.send(says('Go'));
+
+      expect(run.of(AssistantMessage)).toMatchObject([
+        { text: 'One moment.', stopped: 'length', message: { content: [{ type: 'text' }] } },
+      ]);
+      expect(run.of(ToolStarted)).toEqual([]);
+      expect((await chat.send(says('Bye'))).outcome.status).toBe('completed');
+    });
+
+    test('and ends the turn at once when the model declined', async () => {
+      const model = strictModel([half('content-filter'), 'Bye.']);
+      const chat = await open(LoopAgent.network(LoopAgent.of('support', { model, tools: [add] })));
+      const run = await chat.send(says('Go'));
+
+      expect(run.of(AssistantMessage)).toMatchObject([
+        { text: 'One moment.', stopped: 'content-filter' },
+      ]);
+      expect(run.of(ToolStarted)).toEqual([]);
+      expect((await chat.send(says('Bye'))).outcome.status).toBe('completed');
+    });
+  });
+
   test('gives every call an id of its own, whatever the provider counts', async () => {
     const model = strictModel([
       { toolCalls: [adds(1, 1, 'add:0'), adds(2, 2, 'add:0')] },
@@ -266,8 +311,9 @@ describe('a turn', () => {
       'Done.',
     ]);
     const chat = await open(LoopAgent.network(LoopAgent.of('support', { model, tools: [add] })));
-    await chat.send(says('Go'));
+    const run = await chat.send(says('Go'));
 
+    expect(new Set(run.of(ToolFinished).map(({ toolCallId }) => toolCallId)).size).toBe(3);
     expect(resultsIn(model.requests[2])).toEqual({
       add_0: { sum: 2 },
       add_0_2: { sum: 4 },
@@ -418,7 +464,7 @@ describe('when something fails', () => {
 
     // From here on nothing changes, and what the model thinks stays of use.
     expect((await chat.send(says('And one more?'))).outcome.status).toBe('completed');
-    expect(model.lostThoughts).toEqual([0, 0, 2, 2]);
+    expect(model.refused).toHaveLength(1);
   });
 });
 
@@ -602,6 +648,47 @@ describe('several runs', () => {
     expect((await first.ended).of(AssistantMessage)).toMatchObject([{ text: 'First.' }]);
 
     expect((await chat.send(says('Three'))).outcome.status).toBe('completed');
+  });
+
+  test('of one conversation run each call once, although the provider gives all the same id', async () => {
+    const ran: number[] = [];
+    let bothAsked = () => {};
+    const both = new Promise<void>((resolve) => {
+      bothAsked = resolve;
+    });
+    const refund = Tool.of({ name: 'refund', description: 'Gives money back' })
+      .input(S.Struct({ order: S.Number }))
+      .output(S.String)
+      .define(({ input }) => {
+        ran.push(input.order);
+        return `Refunded order ${input.order}`;
+      });
+    let asked = 0;
+    const model: ChatModel = {
+      id: 'counts-anew',
+      async *stream({ messages }) {
+        const last = JSON.stringify(messages[messages.length - 1]);
+        // Of two messages in a row, the second is the one to answer.
+        const order = Number([...last.matchAll(/Refund order (\d+)/g)].pop()?.[1]);
+        asked += 1;
+        if (asked === 2) bothAsked();
+        await both;
+        if (order) {
+          const toolCallId = 'functions.refund:0';
+          yield { type: 'tool-call', toolCallId, toolName: 'refund', input: { order } };
+        } else {
+          yield { type: 'text-delta', text: last };
+        }
+        yield { type: 'finish', finishReason: 'stop' };
+      },
+    };
+    const chat = await open(LoopAgent.network(LoopAgent.of('support', { model, tools: [refund] })));
+    const runs = await Promise.all([1, 2].map((order) => chat.send(says(`Refund order ${order}`))));
+
+    expect(ran.sort()).toEqual([1, 2]);
+    for (const [index, run] of runs.entries()) {
+      expect(run.of(AssistantMessage)[0]?.text).toContain(`Refunded order ${index + 1}`);
+    }
   });
 
   test('a decision that decides nothing ends its run at once', async () => {

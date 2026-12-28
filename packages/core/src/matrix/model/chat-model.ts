@@ -161,6 +161,12 @@ export type ModelFinish = {
   readonly type: 'finish';
   readonly finishReason: ModelFinishReason;
   readonly usage?: UsageReport;
+  /**
+   * Set by `withRetry` when the provider took the request only without the reasoning in it. It will
+   * not take it in the next request either: send what comes before this answer without it from now
+   * on.
+   */
+  readonly leftOut?: 'reasoning';
 };
 
 /**

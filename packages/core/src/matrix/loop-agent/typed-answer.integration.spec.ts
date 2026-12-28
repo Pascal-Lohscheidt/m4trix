@@ -70,7 +70,7 @@ describe('an agent with an output schema', () => {
     // And the conversation goes on.
     const next = await chat.send(says('Again'));
     expect(next.of(AssistantMessage)).toMatchObject([{ output: { total: 6 } }]);
-    expect(model.lostThoughts).toEqual([0, 0, 0]);
+    expect(model.refused).toEqual([]);
   });
 
   test('gets an answer back that does not fit, with what is wrong', async () => {
@@ -150,7 +150,7 @@ describe('an agent with an output schema', () => {
     });
     expect(model.requests[2]?.tools).toEqual(model.requests[0]?.tools);
     expect(model.requests[2]).not.toHaveProperty('toolChoice');
-    expect(model.lostThoughts).toEqual([0, 0, 0]);
+    expect(model.refused).toEqual([]);
   });
 
   test.each<[string, ScriptedTurn, string]>([
@@ -172,6 +172,24 @@ describe('an agent with an output schema', () => {
     const run = await chat.send(says('Read it'));
 
     expect(run.of(AssistantMessage)).toMatchObject([{ text: 'It is', stopped: 'length' }]);
+    expect(run.of(AssistantMessage)[0]).not.toHaveProperty('output');
+  });
+
+  test('is asked again for a value that was cut off, although it looks whole', async () => {
+    const half = { toolCalls: [gives({ ...good, total: 1 }, 'half')], finishReason: 'length' };
+    const { model, chat } = await start([half as ScriptedTurn, { toolCalls: [gives(good)] }]);
+    const run = await chat.send(says('Read it'));
+
+    expect(run.of(AssistantMessage)).toMatchObject([{ output: good }]);
+    expect(resultsIn(model.requests[1]).half).toMatch(/not run.*limit of output tokens/);
+  });
+
+  test('has no output when the model declined, whatever it had written', async () => {
+    const turn = { toolCalls: [gives(good)], finishReason: 'content-filter' };
+    const { chat } = await start([turn as ScriptedTurn]);
+    const run = await chat.send(says('Read it'));
+
+    expect(run.of(AssistantMessage)).toMatchObject([{ text: '', stopped: 'content-filter' }]);
     expect(run.of(AssistantMessage)[0]).not.toHaveProperty('output');
   });
 });

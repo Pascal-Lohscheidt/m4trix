@@ -4,7 +4,7 @@ import type { BoundTool } from '../tool.js';
 import type { LoopRun } from './loop-run.js';
 import type { PendingCall } from './next-step.js';
 import type { LoopAgentContext, LoopConfig, LoopToolResult } from './options.js';
-import { invalidJson, noSuchTool, refused } from './tool-results.js';
+import { cutOff, invalidJson, noSuchTool, refused } from './tool-results.js';
 import { type Approval, innermost, type Plan, planRun, runTool } from './tool-runs.js';
 import { readAnswer } from './typed-answer.js';
 
@@ -42,11 +42,12 @@ async function planFor(
   config: LoopConfig,
   ctx: LoopAgentContext<never>,
   tools: ReadonlyArray<BoundTool>,
-  { call, approved }: PendingCall,
+  { call, approved, isCutOff }: PendingCall,
 ): Promise<Plan> {
   const { toolCallId, toolName, input, invalidInput } = call;
   const reply = (result: LoopToolResult): Plan => ({ kind: 'reply', toolName, result });
 
+  if (isCutOff) return reply(cutOff());
   if (config.answerTool && toolName === ANSWER_TOOL_NAME) {
     const answer = await readAnswer(config.answerTool, call);
     const problem =

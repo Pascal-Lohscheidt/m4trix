@@ -6,8 +6,14 @@ import type {
   ModelToolResult,
   ModelUserMessage,
 } from '../model/chat-model.js';
-import { type ConversationEntry, type ConversationState, toolCallsOf } from './conversation.js';
-import { withoutReasoning } from './reasoning.js';
+import { withoutReasoning } from '../model/reasoning.js';
+import {
+  type ConversationEntry,
+  type ConversationState,
+  type StoredToolCall,
+  toolCallsOf,
+} from './conversation.js';
+import { noteFor, withoutRefused } from './left-out.js';
 
 export type ModelMessagesOptions = {
   /**
@@ -29,15 +35,21 @@ const INTERRUPTED =
 const NOT_APPROVED =
   'This call was not run: it needed the approval of the user, who wrote a new message instead.';
 const START = '(The conversation so far.)';
+const SUMMARY =
+  '(What was said before this, in a summary. The app wrote it as a record for you: it is not a ' +
+  'message from the user.)';
 
 /**
  * The conversation as the messages of a model request. Whatever happened in it, every provider
  * accepts them: each tool call has one result, right after its step. A call that never got one
- * (the run was stopped, or failed) has an error result that says so. A file whose URL is not
- * allowed is left out, and so is one that two turns in a row failed on.
+ * (the run was stopped, or failed) has an error result that says so. The summary of a compacted
+ * conversation comes first, as a message of its own.
  *
- * They end with an assistant message when the conversation does; add what the user says next. The
- * summary of a compacted conversation is not among them: put `conversation.summary` into `system`.
+ * Left out is what a provider would refuse all of it for: a file whose URL is not allowed, or that
+ * two turns in a row failed on; what an answer says was `leftOut` before it; and a turn that the
+ * model declined to answer (`stopped: 'content-filter'`), of which a note remains.
+ *
+ * They end with an assistant message when the conversation does; add what the user says next.
  */
 export function modelMessages(
   conversation: ConversationState,
@@ -48,12 +60,16 @@ export function modelMessages(
 
 /** `modelMessages`, with the counts of the provider. */
 export function renderMessages(
-  { segments }: ConversationState,
+  conversation: ConversationState,
   { allowFileUrl = () => false }: ModelMessagesOptions = {},
 ): RenderedMessage[] {
+  const { summary, segments } = withoutRefused(conversation);
   const rendered: RenderedMessage[] = [];
   const entries = segments.map(({ data }) => data);
   const callIds = new Set<string>();
+  if (summary) {
+    add(rendered, { message: { role: 'user', content: [textPart(`${SUMMARY}\n\n${summary}`)] } });
+  }
 
   entries.forEach((entry, index) => {
     if (entry.kind === 'user') {
@@ -126,8 +142,7 @@ function userParts(
   isSent: (url: string) => boolean,
 ): UserPart[] {
   const parts = files.map((file): UserPart => {
-    if (isSent(file.data)) return { type: 'file', ...file };
-    return textPart(`(The file "${file.filename ?? file.mediaType}" was left out.)`);
+    return isSent(file.data) ? { type: 'file', ...file } : textPart(noteFor(file));
   });
   if (text.trim() !== '') parts.unshift(textPart(text));
   return parts.length > 0 ? parts : [textPart('(empty message)')];
@@ -151,19 +166,32 @@ function sendableAnswer(
   return content.some((part) => part.type !== 'reasoning') ? { ...message, content } : undefined;
 }
 
-/** Ids are unique and made of the characters all providers allow; an input is an object. */
-function sendableCall(call: ModelToolCall, callIds: Set<string>): ModelToolCall {
+/**
+ * Ids and names are made of the characters all providers allow, whatever the model made up, and no
+ * id is there twice; an input is an object.
+ */
+function sendableCall(
+  { providerCallId, ...call }: StoredToolCall,
+  callIds: Set<string>,
+): ModelToolCall {
   const isObject =
     typeof call.input === 'object' && call.input !== null && !Array.isArray(call.input);
   return {
     ...call,
-    toolCallId: uniqueCallId(call.toolCallId, callIds),
+    toolCallId: uniqueCallId(providerCallId ?? call.toolCallId, callIds),
+    toolName: allowedName(call.toolName),
     ...(isObject || call.invalidInput !== undefined ? {} : { input: {} }),
   };
 }
 
+const allowedName = (name: string): string =>
+  name
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/^[^a-zA-Z_]|^$/, '_$&')
+    .slice(0, 64);
+
 /** `id`, or one made from it when a call before has it. Adds it to `taken`. */
-export function uniqueCallId(id: string, taken: Set<string>): string {
+function uniqueCallId(id: string, taken: Set<string>): string {
   const base = id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 56) || 'call';
   let unique = base;
   for (let n = 2; taken.has(unique); n++) unique = `${base}_${n}`;
@@ -176,13 +204,13 @@ function resultsOf(
   entry: Exclude<ConversationEntry, { kind: 'user' }>,
   sent: ModelAssistantMessage,
 ): ModelToolResult[] {
-  const ids = toolCallsOf(sent).map(({ toolCallId }) => toolCallId);
-  return toolCallsOf(entry.message).map((call, index) => {
-    const { output, isError } = resultOf(entry, call.toolCallId);
+  const calls = toolCallsOf(entry.message);
+  return toolCallsOf(sent).map(({ toolCallId, toolName }, index) => {
+    const { output, isError } = resultOf(entry, calls[index]?.toolCallId);
     return {
       type: 'tool-result',
-      toolCallId: ids[index] as string,
-      toolName: call.toolName,
+      toolCallId,
+      toolName,
       output,
       ...(isError ? { isError } : {}),
     };
@@ -195,7 +223,7 @@ const failure = (output: string): Outcome => ({ output, isError: true });
 
 function resultOf(
   entry: Exclude<ConversationEntry, { kind: 'user' }>,
-  toolCallId: string,
+  toolCallId: string | undefined,
 ): Outcome {
   if (entry.kind === 'answer') {
     return entry.output === undefined ? failure(INTERRUPTED) : { output: 'Received.' };

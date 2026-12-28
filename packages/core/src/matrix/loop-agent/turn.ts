@@ -1,4 +1,4 @@
-import { ApprovalRequested } from '../chat/events.js';
+import { ApprovalRequested, UserMessage } from '../chat/events.js';
 import type { AgentToolCollection, AnyToolDefinition } from '../tool.js';
 import { contextOf, type LoopRun } from './loop-run.js';
 import { type Asked, askedIn, takeModelStep, toolsFor } from './model-step.js';
@@ -16,10 +16,15 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
   let tools: AgentToolCollection<AnyToolDefinition> | undefined;
   /** Asked for once, so that the requests of a turn all start alike. */
   let asked: Asked | undefined;
+  const ran = new Set<string>();
+  const { name, meta: trigger } = run.triggerEvent;
+  /** A decision may leave nothing to do from the start; a message never does. */
+  let isExpected = name === UserMessage.name;
 
   while (true) {
-    const conversation = await run.folds.modelConversation();
-    const turn = turnOf(conversation, run.triggerEvent.meta);
+    const turn = turnOf(await run.folds.modelConversation(), trigger);
+    if (!turn && isExpected) throw new Error(lostTurn(config.name));
+    isExpected = true;
     const next = nextStep(turn, config.maxSteps);
     // Nobody else ends the run of an event that leaves nothing to do.
     if (!turn || next.kind === 'nothing') return run.complete();
@@ -27,6 +32,11 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
     if (next.kind === 'give-up') throw new LoopAgentOutputError(config.name, next.problem);
     if (next.kind === 'ask') return run.emit(ApprovalRequested.make({ calls: next.calls }));
     if (next.kind === 'run-calls') {
+      for (const { call } of next.calls) {
+        // Better no answer than a tool that runs over and over.
+        if (ran.has(call.toolCallId)) throw new Error(lostResult(config.name, call.toolName));
+        ran.add(call.toolCallId);
+      }
       const ctx = contextOf(run, turn.conversation);
       tools ??= await toolsFor(config, run, ctx);
       const calls = await runCalls(config, run, ctx, tools.toTools(), next.calls);
@@ -34,9 +44,15 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
     } else {
       asked ??= await askedIn(config, contextOf(run, turn.conversation));
       const { callsLeft } = next;
-      const step = await takeModelStep(config, run, conversation, turn, asked, callsLeft);
+      const step = await takeModelStep(config, run, turn, asked, callsLeft);
       if (step.hasEnded) return;
       tools = step.tools;
     }
   }
 }
+
+const lostTurn = (agent: string): string =>
+  `LoopAgent "${agent}": another run had to summarize the conversation, and this turn with it.`;
+
+const lostResult = (agent: string, tool: string): string =>
+  `LoopAgent "${agent}": the result of the tool "${tool}" did not get into the conversation.`;

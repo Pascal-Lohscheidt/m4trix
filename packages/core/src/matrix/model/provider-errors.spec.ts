@@ -2,16 +2,26 @@
 import { APICallError } from 'ai';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ModelError } from './model-error.js';
-import { isRetryableError, retryAfterMs } from './provider-errors.js';
+import {
+  isDeclinedRequest,
+  isRefusedRequest,
+  isRetryableError,
+  retryAfterMs,
+} from './provider-errors.js';
 
 const withProps = (error: Error, props: object): Error => Object.assign(error, props);
 
-/** An error of the AI SDK, as its providers throw it. */
-const aiSdkError = (statusCode?: number, responseHeaders?: Record<string, string>): Error =>
+/** An error of the AI SDK, as its providers throw it. `data` is the body of the response. */
+const aiSdkError = (
+  statusCode?: number,
+  responseHeaders?: Record<string, string>,
+  data?: unknown,
+): Error =>
   new APICallError({
     message: 'failed',
     url: 'https://api.example.com',
     requestBodyValues: {},
+    data,
     ...(statusCode === undefined ? {} : { statusCode }),
     ...(responseHeaders ? { responseHeaders } : {}),
   });
@@ -135,6 +145,70 @@ describe('isRetryableError', () => {
   test('goes by isRetryable of a ModelError', () => {
     expect(isRetryableError(new ModelError('cut off', { isRetryable: true }))).toBe(true);
     expect(isRetryableError(new ModelError('refused', { isRetryable: false }))).toBe(false);
+  });
+});
+
+describe('isRefusedRequest', () => {
+  test.each([400, 404, 413, 422])('status %i is about the request', (status) => {
+    expect(isRefusedRequest(aiSdkError(status))).toBe(true);
+    expect(isRefusedRequest(clientError(status))).toBe(true);
+    expect(isRefusedRequest(causedBy({ status }))).toBe(true);
+  });
+
+  test.each([401, 402, 403, 408, 429, 500, 529])('status %i is not', (status) => {
+    expect(isRefusedRequest(aiSdkError(status))).toBe(false);
+    expect(isRefusedRequest(clientError(status))).toBe(false);
+  });
+
+  test('knows a refusal inside a stream by its kind, and one of several models', () => {
+    const inside = { type: 'error', error: { type: 'invalid_request_error', message: 'x' } };
+    expect(isRefusedRequest(new ModelError('x', { cause: inside, isRetryable: false }))).toBe(true);
+    const several = (...errors: unknown[]) =>
+      new ModelError('No model answered.', { cause: errors[1], errors, isRetryable: true });
+    expect(isRefusedRequest(several(clientError(400), clientError(529)))).toBe(true);
+    expect(isRefusedRequest(several(clientError(401), clientError(529)))).toBe(false);
+  });
+
+  test.each([
+    new Error('400'),
+    new DOMException('aborted', 'AbortError'),
+    'bad',
+    undefined,
+  ])('nothing else is one: %o', (error) => {
+    expect(isRefusedRequest(error)).toBe(false);
+  });
+});
+
+describe('isDeclinedRequest', () => {
+  const azure = { error: { code: 'content_filter', message: 'The response was filtered …' } };
+  const openai = {
+    code: 'invalid_prompt',
+    message: 'Invalid prompt: your prompt was flagged as …',
+  };
+
+  test('knows a content filter by its code, wherever the SDK keeps it', () => {
+    expect(isDeclinedRequest(aiSdkError(400, {}, azure))).toBe(true);
+    expect(isDeclinedRequest(clientError(400, {}, azure.error))).toBe(true);
+    expect(isDeclinedRequest(aiSdkError(400, {}, { error: openai }))).toBe(true);
+  });
+
+  test('is not any refused request', () => {
+    expect(isDeclinedRequest(aiSdkError(400))).toBe(false);
+    const long = { code: 'invalid_prompt', message: 'Your input exceeds the context window' };
+    expect(isDeclinedRequest(clientError(400, {}, long))).toBe(false);
+    expect(isDeclinedRequest(withProps(new Error('none'), { errors: [] }))).toBe(false);
+  });
+
+  test('of several models all have to say so', () => {
+    const several = (...errors: unknown[]) =>
+      new ModelError('No model answered.', { cause: errors[1], errors, isRetryable: false });
+    const declined = aiSdkError(400, {}, azure);
+    expect(isDeclinedRequest(several(declined, declined))).toBe(true);
+    expect(isDeclinedRequest(several(clientError(401), declined))).toBe(false);
+  });
+
+  test('is not refused as well: nothing left out of the request would help', () => {
+    expect(isRefusedRequest(aiSdkError(400, {}, azure))).toBe(false);
   });
 });
 

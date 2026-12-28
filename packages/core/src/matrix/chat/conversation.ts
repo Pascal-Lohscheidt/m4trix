@@ -9,6 +9,7 @@ import {
   AssistantMessage,
   AssistantStep,
   ChatFile,
+  LeftOut,
   RequestedApproval,
   Stopped,
   ToolFinished,
@@ -31,6 +32,8 @@ const StepEntry = S.Struct({
   number: S.Number,
   message: AssistantContent,
   followUp: S.optional(S.String),
+  stopped: S.optional(S.Literal('length')),
+  leftOut: S.optional(LeftOut),
   tokens: S.optional(S.Number),
   /** In the order they came. */
   results: S.Array(
@@ -54,6 +57,7 @@ const AnswerEntry = S.Struct({
   text: S.String,
   output: S.optional(S.Unknown),
   stopped: S.optional(Stopped),
+  leftOut: S.optional(LeftOut),
   tokens: S.optional(S.Number),
 });
 
@@ -66,10 +70,13 @@ export type ConversationStep = typeof StepEntry.Type;
 export type ConversationState = SegmentedState<ConversationEntry, string>;
 type Segments = ReadonlyArray<Segment<ConversationEntry>>;
 
-export const toolCallsOf = (message: ModelAssistantMessage): ReadonlyArray<ModelToolCall> =>
+/** A call as it is stored: under an id of its own, next to the one of the provider. */
+export type StoredToolCall = ModelToolCall & { readonly providerCallId?: string };
+
+export const toolCallsOf = (message: ModelAssistantMessage): ReadonlyArray<StoredToolCall> =>
   typeof message.content === 'string'
     ? []
-    : message.content.filter((part): part is ModelToolCall => part.type === 'tool-call');
+    : message.content.filter((part): part is StoredToolCall => part.type === 'tool-call');
 
 /**
  * How many steps the turn that the run `runId` works on has. A run that a decision started goes on

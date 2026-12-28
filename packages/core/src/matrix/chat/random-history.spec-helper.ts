@@ -34,6 +34,7 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
   const random = generator(seed);
   const pick = <T>(items: ReadonlyArray<T>): T => items[Math.floor(random() * items.length)] as T;
   const maybe = <T>(value: T): T | undefined => (random() < 0.5 ? value : undefined);
+  const leftOut = () => pick([undefined, undefined, undefined, 'reasoning', 'files'] as const);
   let messages = 0;
   /** Of the message the model is writing now. */
   const messageId = (): string => `m${messages}`;
@@ -66,7 +67,8 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
             {
               type: 'tool-call' as const,
               toolCallId: pick(CALL_IDS),
-              toolName: pick(['refund', 'search']),
+              ...(random() < 0.3 ? { providerCallId: pick(CALL_IDS) } : {}),
+              toolName: pick(['refund', 'search', 'functions.refund']),
               ...pick([
                 { input: { n: 1 } },
                 { input: null },
@@ -104,6 +106,8 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
         messageId: `m${messages++}`,
         message: callsAndText(true),
         followUp: random() < 0.2 ? 'Use the tool.' : undefined,
+        stopped: random() < 0.1 ? 'length' : undefined,
+        leftOut: leftOut(),
       }),
     () => ToolStarted.make({ toolCallId: pick(CALL_IDS), toolName: 'refund' }),
     () =>
@@ -121,6 +125,7 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
         message: callsAndText(stopped === undefined || stopped === 'max-steps'),
         output: random() < 0.2 ? { total: 1 } : undefined,
         stopped,
+        leftOut: leftOut(),
       });
     },
     () =>

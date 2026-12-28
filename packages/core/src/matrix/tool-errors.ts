@@ -141,7 +141,11 @@ export function toToolIssues(error: S.SchemaError): ReadonlyArray<ToolIssue> {
 /** Why a tool call failed, as reported to the model. */
 export type ToolModelErrorKind = 'invalid_input' | 'execution_error' | 'timeout' | 'invalid_output';
 
-/** A tool failure shaped for the model: a message it can act on, never a stack trace. */
+/**
+ * A tool failure shaped for the model: a message it can act on, never a stack trace. What the tool
+ * threw is in it with its message, and a chat shows that to the user: throw errors that they may
+ * read.
+ */
 export type ToolModelError = {
   readonly kind: ToolModelErrorKind;
   readonly message: string;

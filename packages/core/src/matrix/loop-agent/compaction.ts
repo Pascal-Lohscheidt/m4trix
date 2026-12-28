@@ -6,9 +6,7 @@ import type { LoopRun } from './loop-run.js';
 import { callModel } from './model-call.js';
 import { type Turn, turnOf } from './next-step.js';
 import type { LoopConfig } from './options.js';
-import { summaryOf } from './summary.js';
-
-const LEFT_OUT = '(What else was said was left out.)';
+import { summaryOf, withNote } from './summary.js';
 
 export type FittingConversation = {
   readonly conversation: ConversationState;
@@ -24,7 +22,6 @@ export type FittingConversation = {
 export async function fitToBudget(
   config: LoopConfig,
   run: LoopRun,
-  whole: ConversationState,
   turn: Turn,
   summaryModel: ChatModel,
   fixed: unknown,
@@ -32,29 +29,30 @@ export async function fitToBudget(
   const { contextTokens: budget } = config;
   const trigger = run.triggerEvent.meta;
   const capped = withCappedOutputs(turn.conversation, budget);
-  const room = roomFor(budget, fixed, renderMessages(capped, config), capped.summary);
-  if (room === undefined) return { conversation: capped, isKept: true };
-  const options = { budget, room, trigger };
-  const shrunk = shrink(whole, options);
+  const messages = renderMessages(capped, config);
+  const room = roomFor(budget, fixed, messages, capped.segments[turn.asked]?.data);
+  const shrunk = room && shrink(turn, budget, room);
   if (!shrunk) return { conversation: capped, isKept: true };
 
-  const ask = async (request: ModelRequest): Promise<string> =>
-    (await callModel(run, summaryModel, request)).text;
-  let smaller: ConversationState;
-  let isKept = true;
+  const ask = (request: ModelRequest) => callModel(run, summaryModel, request);
+  let smaller: Turn | undefined;
   try {
-    smaller = await run.folds.modelConversation.compact(async (state) => {
-      const { segments, older } = shrink(state, options) ?? { segments: state.segments, older: [] };
-      const summary = await summaryOf(state.summary, older, budget, ask);
+    const compacted = await run.folds.modelConversation.compact(async (stored) => {
+      const now = turnOf(stored, trigger);
+      const less = now && shrink(now, budget, room);
+      if (!less) return stored;
+      const summary = await summaryOf(stored.summary, less.older, budget, ask);
+      const kept = new Map([...less.segments, ...now.others].map((one) => [one.id, one]));
+      const segments = stored.segments.flatMap(({ id }) => kept.get(id) ?? []);
       return { segments, ...(summary === undefined ? {} : { summary }) };
     });
+    smaller = turnOf(compacted, trigger);
   } catch {
     run.signal.throwIfAborted();
-    const summary = [whole.summary, LEFT_OUT].filter(Boolean).join('\n');
-    smaller = { summary, segments: shrunk.segments };
-    isKept = false;
   }
-  // Something of the turn always stays.
-  const { conversation } = turnOf(smaller, trigger) as Turn;
-  return { conversation: withCappedOutputs(conversation, budget), isKept };
+  const conversation = smaller?.conversation ?? {
+    summary: withNote(turn.conversation.summary),
+    segments: shrunk.segments,
+  };
+  return { conversation: withCappedOutputs(conversation, budget), isKept: smaller !== undefined };
 }

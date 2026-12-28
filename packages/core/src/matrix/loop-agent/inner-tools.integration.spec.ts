@@ -103,12 +103,13 @@ describe('a tool behind toolSearch', () => {
       },
     );
     const run = await chat.send(says('Pay'));
+    const [p200, p300] = [chat.idOf('p200'), chat.idOf('p300')];
 
     expect(run.of(ApprovalRequested)).toEqual([
       {
         calls: [
-          { toolCallId: 'p200', toolName: 'pay', input: { amount: 200 } },
-          { toolCallId: 'p300', toolName: 'pay', input: { amount: 299 }, reason: 'A discount.' },
+          { toolCallId: p200, toolName: 'pay', input: { amount: 200 } },
+          { toolCallId: p300, toolName: 'pay', input: { amount: 299 }, reason: 'A discount.' },
         ],
       },
     ]);
@@ -118,8 +119,8 @@ describe('a tool behind toolSearch', () => {
     });
     expect(paid.mock.calls).toEqual([[5]]);
 
-    await chat.send(allows('p200'));
-    const last = await chat.send(allows('p300'));
+    await chat.send(allows(p200));
+    const last = await chat.send(allows(p300));
     expect(paid.mock.calls).toEqual([[5], [200], [299]]);
     expect(last.of(AssistantMessage)).toMatchObject([{ text: 'Done.' }]);
     expect(Object.keys(resultsIn(model.requests[1]))).toEqual(['p5', 'p200', 'p300']);
@@ -137,7 +138,7 @@ describe('a tool behind toolSearch', () => {
     );
     await chat.send(says('Pay'));
     isThere = false;
-    await chat.send(allows('p200'));
+    await chat.send(allows(chat.idOf('p200')));
 
     expect(paid).not.toHaveBeenCalled();
     expect(resultsIn(model.requests[1])).toEqual({
@@ -209,11 +210,12 @@ describe('a tool that code calls', () => {
     );
     const run = await chat.send(says('Pay'));
 
+    const code = chat.idOf('code');
     expect(seen).toEqual([
-      ['code', 'run_code'],
-      ['code_1', 'pay'],
-      ['code_2', 'pay'],
-      ['code_3', 'pay'],
+      [code, 'run_code'],
+      [`${code}_1`, 'pay'],
+      [`${code}_2`, 'pay'],
+      [`${code}_3`, 'pay'],
     ]);
     expect(paid.mock.calls).toEqual([[5], [100]]);
     expect(resultsIn(model.requests[1])).toEqual({

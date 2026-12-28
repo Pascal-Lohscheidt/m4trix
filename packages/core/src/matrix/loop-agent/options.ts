@@ -28,6 +28,7 @@ export type LoopAgentContext<TLayers = Readonly<Record<string, unknown>>> = {
 
 /** A tool the model wants to call, as the hooks see it. */
 export type LoopToolCall = {
+  /** No other call has it, so it is good as an idempotency key. The tool gets the same. */
   readonly toolCallId: string;
   readonly toolName: string;
   /** What the model wrote: JSON. */
@@ -78,7 +79,8 @@ export type LoopAgentHooks<TLayers = Readonly<Record<string, unknown>>> = {
   ) => MaybePromise<ModelRequest | { readonly answer: string } | Nothing>;
   /**
    * Gets what the model answered before anything of it is stored or run. Return a changed answer to
-   * replace it. The user may have seen the text already, while it was written: it is replaced.
+   * replace it: `{ ...answer, content }`. What the model thought goes with a change, because it led
+   * to something else. The user may have seen the text already, while it was written: it is replaced.
    */
   readonly afterModel?: (
     answer: ModelAssistantMessage,
@@ -98,6 +100,9 @@ export type LoopAgentHooks<TLayers = Readonly<Record<string, unknown>>> = {
   /**
    * Gets the result of a tool before it is stored, or before code gets it that called the tool.
    * Return a changed one to replace it.
+   *
+   * Everyone who may read the chat gets the results, and the messages of the errors your tools
+   * throw. Take out here what is not for them. A trace has what the tool returned.
    */
   readonly afterTool?: (
     call: LoopFinishedToolCall,
@@ -136,11 +141,18 @@ type Settings<TLayers, TOutput extends S.Constraint> = Pick<
    * conversation, old tool outputs are shortened, then its older half is replaced by a summary; one
    * tool output never takes more than a quarter. Only the model gets less: the stored conversation
    * stays whole. `Infinity` turns it off.
+   *
+   * The message that a turn is about goes out whole, with its files, whatever that takes. For
+   * questions about documents set this higher, or a long one is gone after the first answer: a page
+   * of a PDF takes 3,000 tokens and more.
    */
   readonly contextTokens?: number;
   /** Writes the summaries. Default: `model`. A small, fast one will do. */
   readonly summaryModel?: ChatModel;
-  /** How often a failed model call is tried again (see `withRetry`); `false` for never. */
+  /**
+   * How often a failed model call is tried again (see `withRetry`). `false` for never, other than
+   * once without the reasoning when the provider refuses that.
+   */
   readonly retry?: RetryOptions | false;
   /**
    * The answer is a value of this schema (an `S.Struct`) instead of text. Read it with `outputOf`.

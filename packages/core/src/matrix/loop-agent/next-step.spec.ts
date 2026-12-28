@@ -60,6 +60,15 @@ describe('nextStep', () => {
     });
   });
 
+  test('knows the calls of an answer that broke off, which may be half of what they should be', () => {
+    const message = says('', call('a'));
+    const cutOff = AssistantStep.make({ messageId: 'm1', message, stopped: 'length' });
+    expect(nextOf(runs([user(), cutOff]), 'e1')).toEqual({
+      kind: 'run-calls',
+      calls: [{ call: call('a'), isCutOff: true }],
+    });
+  });
+
   test('does nothing once there is an answer', () => {
     expect(nextOf(runs([user(), answer('m1')]), 'e1')).toEqual({ kind: 'nothing' });
   });
@@ -122,28 +131,12 @@ describe('nextStep', () => {
       inRun('r2', user('Two'), step('m2', 'b')),
       inRun('r1', result('a')),
     );
-    const [first, second] = [1, 3].map((at) => history[at - 1] as StoredChatEvent);
 
     expect(nextOf(history, 'e1')).toMatchObject({ kind: 'call-model' });
     expect(nextOf(history, 'e3')).toMatchObject({
       kind: 'run-calls',
       calls: [{ call: call('b') }],
     });
-    const ids = (event: StoredChatEvent | undefined) =>
-      turnOf(conversationOf(history), event?.meta as never)?.conversation.segments.map(
-        ({ id }) => id,
-      );
-    expect(ids(first)).toEqual(['e1', 'm1']);
-    expect(ids(second)).toEqual(['e1', 'm1', 'e3', 'm2']);
-  });
-
-  test('goes on where a summary took the user message with it', () => {
-    const { segments } = conversationOf(runs([user(), step('m1', 'a')]));
-    const compacted: ConversationState = { summary: 'They said hi.', segments: segments.slice(1) };
-    const turn = turnOf(compacted, { eventId: 'e1', runId: 'r1' });
-
-    expect(nextStep(turn, 50)).toMatchObject({ kind: 'run-calls' });
-    expect(turnOf(compacted, { eventId: 'e9', runId: 'r9' })).toBeUndefined();
   });
 
   test('gives up after three answers that are not of the wanted type', () => {
@@ -169,5 +162,107 @@ describe('nextStep', () => {
     expect(nextOf(runs(wrote), 'e1')).toMatchObject({ problem: 'It wrote text instead.' });
     // The next turn starts from zero.
     expect(nextOf(runs(three, [user('Again')]), 'e10')).toMatchObject({ kind: 'call-model' });
+  });
+});
+
+describe('turnOf', () => {
+  const ids = (segments: ConversationState['segments'] = []) => segments.map(({ id }) => id);
+  const turnIn = (state: ConversationState, eventId: string, runId: string) => {
+    const turn = turnOf(state, { eventId, runId });
+    return {
+      ...turn,
+      ids: ids(turn?.conversation.segments),
+      others: ids(turn?.others),
+    };
+  };
+
+  test('is the conversation before a message and what came of it, without other runs since', () => {
+    const state = conversationOf(
+      historyOf(
+        inRun('r1', user('One'), step('m1', 'a')),
+        inRun('r2', user('Two'), step('m2', 'b')),
+        inRun('r1', result('a'), answer('m3')),
+      ),
+    );
+
+    expect(turnIn(state, 'e1', 'r1')).toMatchObject({
+      ids: ['e1', 'm1', 'm3'],
+      start: 0,
+      asked: 0,
+      others: ['e3', 'm2'],
+    });
+    expect(turnIn(state, 'e3', 'r2')).toMatchObject({
+      ids: ['e1', 'm1', 'e3', 'm2'],
+      start: 2,
+      asked: 2,
+      others: ['m3'],
+    });
+  });
+
+  test('goes back over an approval to the message', () => {
+    const history = historyOf(
+      inRun('r1', user('One')),
+      inRun('r2', user('Two'), answer('m2')),
+      inRun('r1', step('m1', 'a'), request('a')),
+      inRun('r3', decide('a', true), result('a'), step('m3', 'b')),
+    );
+
+    expect(turnIn(conversationOf(history), 'e6', 'r3')).toMatchObject({
+      ids: ['e1', 'm1', 'm3'],
+      start: 1,
+      asked: 0,
+      others: ['e2', 'm2'],
+    });
+  });
+
+  test('goes on where a summary took the beginning of it', () => {
+    const { segments } = conversationOf(
+      runs([user(), step('m1', 'a'), request('a')], [decide('a', true), step('m2', 'b')]),
+    );
+    const turnFrom = (first: number) =>
+      turnIn({ summary: 'They said hi.', segments: segments.slice(first) }, 'e4', 'r2');
+
+    expect(turnFrom(1)).toMatchObject({ ids: ['m1', 'm2'], start: 0, asked: -1 });
+    expect(turnFrom(2)).toMatchObject({ ids: ['m2'], start: 0, asked: -1 });
+    expect(turnOf({ segments: [] }, { eventId: 'e4', runId: 'r2' })).toBeUndefined();
+  });
+
+  test('has what other runs had to leave out, and not what it left out itself', () => {
+    const files = [{ data: 'aGk=', mediaType: 'image/png' }];
+    const look = UserMessage.make({ text: 'Look', files });
+    const thought = { type: 'reasoning', text: 'Hm.' } as const;
+    const thinks = (messageId: string, leftOut?: 'files') =>
+      AssistantStep.make({
+        messageId,
+        message: { role: 'assistant', content: [thought, call(messageId)] },
+        leftOut,
+      });
+    const own = [look, thinks('a')];
+    const others = AssistantMessage.make({
+      messageId: 'm2',
+      text: 'Done.',
+      message: says('Done.'),
+      leftOut: 'files',
+    });
+    const before = [
+      inRun('r0', look, answer('m0')),
+      inRun('r1', ...own),
+      inRun('r2', look, others),
+    ];
+    const partsOf = (...more: StoredChatEvent[]) => {
+      const { conversation } = turnIn(conversationOf(historyOf(...before, more)), 'e3', 'r1');
+      const text = JSON.stringify(conversation);
+      return {
+        files: text.split('"image/png"').length - 1,
+        thoughts: text.split('Hm.').length - 1,
+      };
+    };
+
+    expect(partsOf()).toEqual({ files: 2, thoughts: 1 });
+    // Its own picture is still what it is about, although there is a newer one.
+    expect(partsOf(...inRun('r1', result('a'), thinks('b', 'files')))).toEqual({
+      files: 1,
+      thoughts: 1,
+    });
   });
 });

@@ -187,6 +187,101 @@ describe('withRetry', () => {
     ]);
   });
 
+  describe('when the provider refuses the reasoning of earlier answers', () => {
+    const answered: ModelRequest = {
+      system: 'Be kind.',
+      messages: [
+        { role: 'user', content: 'Hi' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'reasoning', text: 'Hm.', providerData: { claude: { signature: 'x' } } },
+            { type: 'text', text: 'Hi.' },
+          ],
+        },
+        { role: 'user', content: 'And?' },
+      ],
+    };
+    const lean = {
+      ...answered,
+      messages: answered.messages.map((message) =>
+        message.role === 'assistant'
+          ? { role: 'assistant', content: [{ type: 'text', text: 'Hi.' }] }
+          : message,
+      ),
+    };
+
+    test.each([1, 3])('asks once more without it, and says so (%i attempts)', async (attempts) => {
+      const refused = httpError(400);
+      const model = scripted([refused], [text('Hi'), finish]);
+      const onRetry = vi.fn();
+
+      const completion = await complete(withRetry(model, { attempts, onRetry }), answered);
+
+      expect(completion).toMatchObject({ text: 'Hi', leftOut: 'reasoning' });
+      expect(completion.usage.model).toBe('scripted');
+      expect(model.stream.mock.calls.map(([seen]) => seen)).toEqual([answered, lean]);
+      expect(onRetry.mock.calls).toEqual([[{ error: refused, attempt: 1, delay: 0 }]]);
+    });
+
+    test('stays without it for the retries that come after', async () => {
+      const model = scripted([httpError(400)], [httpError(529)], [httpError(529)], [finish]);
+
+      const completion = complete(withRetry(model), answered);
+      await vi.runAllTimersAsync();
+
+      expect((await completion).leftOut).toBe('reasoning');
+      expect(model.stream.mock.calls.map(([seen]) => seen)).toEqual([answered, lean, lean, lean]);
+    });
+
+    test('throws the first error when it is refused too: that one is about the whole', async () => {
+      const [first, second] = [httpError(413), httpError(400)];
+      const model = scripted([first], [second], [finish]);
+
+      await expect(complete(withRetry(model), answered)).rejects.toBe(first);
+      expect(model.stream).toHaveBeenCalledTimes(2);
+    });
+
+    test('before the next model of a fallback is asked, when each has a withRetry', async () => {
+      const first = scripted([httpError(400)], [text('Hi'), finish]);
+      const second = scripted([text('Me'), finish]);
+
+      const model = withFallback(withRetry(first), withRetry(second));
+      expect(await complete(model, answered)).toMatchObject({ text: 'Hi', leftOut: 'reasoning' });
+      expect(second.stream).not.toHaveBeenCalled();
+    });
+
+    test('does so for all models of a fallback, when none of them has withRetry', async () => {
+      const first = scripted([httpError(400)], [text('Hi'), finish]);
+      const second = scripted([httpError(401)]);
+
+      const model = withRetry(withFallback(first, second), { attempts: 1 });
+      expect(await complete(model, answered)).toMatchObject({ text: 'Hi', leftOut: 'reasoning' });
+    });
+
+    test.each([
+      ['an error that is not about the request', [httpError(401)], answered],
+      ['a request that has none', [httpError(400)], request],
+      ['an answer that had begun', [text('Hel'), httpError(400)], answered],
+    ])('does not ask again for %s', async (_name, call, asked) => {
+      const model = scripted(call, [finish]);
+
+      await expect(complete(withRetry(model), asked)).rejects.toThrow('HTTP 4');
+      expect(model.stream).toHaveBeenCalledTimes(1);
+    });
+
+    test('retryable goes first', async () => {
+      const model = scripted([httpError(404)], [httpError(404)], [text('Hi'), finish]);
+      const flaky = withRetry(model, { retryable: () => true });
+
+      const completion = complete(flaky, answered);
+      await vi.runAllTimersAsync();
+
+      expect(await completion).not.toHaveProperty('leftOut');
+      for (const [seen] of model.stream.mock.calls) expect(seen).toBe(answered);
+    });
+  });
+
   test.each([
     [{ attempts: 0 }, /attempts/],
     [{ attempts: 1.5 }, /attempts/],

@@ -9,14 +9,14 @@ import {
   UserMessage,
 } from '../chat/events.js';
 import { approxTokenCount } from '../context/view.js';
-import type { ModelRequest } from '../model/chat-model.js';
+import type { ChatModel, ModelRequest } from '../model/chat-model.js';
 import { Tool } from '../tool.js';
 import { noopNetworkTracer } from '../tracing/network-tracer.js';
 import type { UsageReport } from '../usage.js';
 import { LoopAgent } from './loop-agent.js';
 import { chats } from './open-chat.spec-helper.js';
 import type { LoopAgentOptions } from './options.js';
-import { lastMessageOf, resultsIn, strictModel } from './strict-model.spec-helper.js';
+import { resultsIn, strictModel } from './strict-model.spec-helper.js';
 
 const open = chats(afterEach);
 const says = (text: string) => UserMessage.make({ text });
@@ -53,6 +53,9 @@ const start = async (
 const summaries = (...turns: ScriptedTurn[]) => scriptedModel(turns);
 const sizeOf = ({ system, tools, messages }: ModelRequest) =>
   approxTokenCount([system, tools, messages]);
+/** What the model reads first: the summary, once there is one. */
+const beginningOf = (request: ModelRequest | undefined) =>
+  JSON.stringify(request?.messages[0]?.content);
 /** How many requests did not start with the one before them: each one misses the prompt cache. */
 const restarts = (requests: ReadonlyArray<ModelRequest>) =>
   requests.filter((request, index) => {
@@ -112,12 +115,13 @@ describe('a conversation that is over budget', () => {
     expect(resultsIn(model.requests[11]).p11).toMatch(/^Page 11\. x+$/);
     expect(resultsIn(model.requests[11]).p1).toMatch(/^Page 1\. x+\n\[The first 400 of 1500/);
     expect(restarts(model.requests)).toBe(1);
-    expect(model.lostThoughts.filter((lost) => lost > 0)).toHaveLength(3);
+    // What was thought about them went with them; the model did not have to refuse it.
+    expect(model.refused).toHaveLength(1);
     // For the page nothing was lost.
     expect(chat.calls().p1).toMatchObject({ output: expect.stringMatching(/^.{1500}$/) });
   });
 
-  test('then has its older half replaced by a summary, which goes into the system prompt', async () => {
+  test('then has its older half replaced by a summary, in front of the messages that stay', async () => {
     const summaryModel = summaries('Page 1 is about whales.');
     const { model, usage, chat } = await start(
       [
@@ -137,14 +141,21 @@ describe('a conversation that is over budget', () => {
     expect(run.of(AssistantMessage)).toMatchObject([{ text: 'Read.' }]);
     expect(summaryModel.requests).toHaveLength(1);
     const [transcript] = summaryModel.requests[0]?.messages ?? [];
-    expect(transcript?.content).toContain('[User]\nI am Ann');
-    expect(transcript?.content).toContain('[Tool read({"page":1,"length":3000})]\nPage 1.');
+    expect(transcript?.content).toContain('{"user":"I am Ann"}');
+    expect(transcript?.content).toContain(
+      '{"tool":"read","input":{"page":1,"length":3000},"output":"Page 1.',
+    );
 
     const last = model.requests[5];
-    expect(last?.system).toBe(
-      'Be kind.\n\nSummary of the conversation before the messages you see:\nPage 1 is about whales.',
-    );
-    expect(last?.messages[0]).toEqual({ role: 'user', content: 'Read four pages' });
+    // Users can bring almost anything into a summary, so the system prompt is no place for it.
+    expect(last?.system).toBe('Be kind.');
+    expect(last?.messages[0]).toEqual({
+      role: 'user',
+      content: [
+        { type: 'text', text: expect.stringMatching(/summary.*\n\nPage 1 is about whales\.$/s) },
+        { type: 'text', text: 'Read four pages' },
+      ],
+    });
     expect(resultsIn(last)).not.toHaveProperty('p1');
     expect(resultsIn(last).p4).toMatch(/^Page 4\./);
     // Six answers and what the summary cost.
@@ -154,7 +165,7 @@ describe('a conversation that is over budget', () => {
     expect(Object.keys(chat.calls())).toEqual(['p1', 'p2', 'p3', 'p4']);
     await chat.send(says('Sure?'));
     expect(summaryModel.requests).toHaveLength(1);
-    expect(model.requests[6]?.system).toBe(last?.system);
+    expect(beginningOf(model.requests[6])).toBe(beginningOf(last));
   });
 
   test('goes by what the provider counted', async () => {
@@ -171,26 +182,24 @@ describe('a conversation that is over budget', () => {
 
     expect(model.requests[1]?.messages).toHaveLength(3);
     expect(summaryModel.requests).toHaveLength(1);
-    expect(model.requests[2]?.system).toContain('They said hello.');
-    expect(lastMessageOf(model.requests[2])).toEqual({ role: 'user', content: 'Bye' });
+    expect(model.requests[2]?.messages).toMatchObject([
+      {
+        role: 'user',
+        content: [{ text: expect.stringContaining('They said hello.') }, { text: 'Bye' }],
+      },
+    ]);
   });
 
   test('is summarized again and again in a very long turn, by the model itself by default', async () => {
-    const turns: ScriptedTurn[] = [];
-    for (let page = 1; page <= 60; page++) turns.push(reads(page, 1_000));
-    const requests: ModelRequest[] = [];
-    let page = 0;
-    const answers = {
+    const reading = strictModel([...pages(60, 1_000), 'All read.']);
+    const writing = strictModel(Array.from({ length: 60 }, (_, n) => `Part ${n} was read.`));
+    const model: ChatModel = {
       id: 'scripted',
-      stream: (request: ModelRequest, options?: object) => {
-        const isSummary = request.system?.startsWith('You summarize') ?? false;
-        const turn = isSummary ? `Read up to ${page}.` : (turns[page++] ?? 'All read.');
-        requests.push(request);
-        return strictModel([turn]).stream(request, options);
-      },
+      stream: (request, options) =>
+        (request.system?.startsWith('You summarize') ? writing : reading).stream(request, options),
     };
     const agent = LoopAgent.of('support', {
-      model: answers,
+      model,
       tools: [read],
       contextTokens: 3_000,
       maxSteps: 70,
@@ -200,13 +209,14 @@ describe('a conversation that is over budget', () => {
 
     expect(run.of(AssistantMessage)).toMatchObject([{ text: 'All read.' }]);
     expect(run.of(AssistantStep)).toHaveLength(60);
-    const asked = requests.filter(({ system }) => !system?.startsWith('You summarize'));
-    for (const request of requests) expect(sizeOf(request)).toBeLessThan(3_300);
-    for (const { messages } of asked) {
-      expect(messages[0]).toEqual({ role: 'user', content: 'Read it all' });
+    for (const request of [...reading.requests, ...writing.requests]) {
+      expect(sizeOf(request)).toBeLessThan(3_300);
     }
-    expect(requests.length - asked.length).toBeGreaterThan(3);
-    expect(restarts(asked)).toBeLessThan(25);
+    for (const request of reading.requests) expect(beginningOf(request)).toContain('Read it all');
+    expect(writing.requests.length).toBeGreaterThan(3);
+    // Some requests begin anew, and the model refuses at most those, once.
+    expect(restarts(reading.requests)).toBeLessThan(25);
+    expect(reading.refused.length).toBeLessThanOrEqual(restarts(reading.requests));
     expect(Object.keys(chat.calls())).toHaveLength(60);
   });
 
@@ -227,13 +237,105 @@ describe('a conversation that is over budget', () => {
     const run = await chat.send(says('Read'));
 
     expect(run.of(AssistantMessage)).toMatchObject([{ text: 'Read.' }]);
-    expect(onRetry).toHaveBeenCalledTimes(1);
-    const systems = model.requests.map(({ system }) => system);
-    const without = systems.filter((system) => system?.includes('was left out'));
-    expect(without.length).toBe(2);
-    expect(systems[systems.length - 1]).toContain('It is all about whales.');
-    expect(systems[systems.length - 1]).not.toContain('was left out');
+    const retried = onRetry.mock.calls.map(([{ error }]) => error.message);
+    expect(retried.filter((message) => message === 'down')).toHaveLength(1);
+    const beginnings = model.requests.map(beginningOf);
+    expect(beginnings.filter((beginning) => beginning.includes('was left out'))).toHaveLength(2);
+    expect(beginnings[beginnings.length - 1]).toContain('It is all about whales.');
+    expect(beginnings[beginnings.length - 1]).not.toContain('was left out');
     for (const request of model.requests) expect(sizeOf(request)).toBeLessThan(3_400);
+  });
+
+  test('keeps a document that is larger than the budget as long as the turn is about it', async () => {
+    /** Counts like a provider: far more than its bytes say. */
+    const requests: ModelRequest[] = [];
+    const answers: ScriptedTurn[] = [...pages(3, 100), 'It fits.', 'You are welcome.'];
+    const model: ChatModel = {
+      id: 'scripted',
+      stream: (request, options) => {
+        requests.push(request);
+        const hasFile = JSON.stringify(request.messages).includes('"type":"file"');
+        const inputTokens = sizeOf(request) + (hasFile ? 100_000 : 0);
+        const turn = answers[requests.length - 1] as Exclude<ScriptedTurn, string>;
+        const usage = { inputTokens, outputTokens: 20 };
+        return scriptedModel([
+          typeof turn === 'string' ? { text: turn, usage } : { ...turn, usage },
+        ]).stream(request, options);
+      },
+    };
+    const summaryModel = summaries('They sent contract.pdf: it fits order 7.');
+    const support = LoopAgent.of('support', {
+      model,
+      summaryModel,
+      tools: [read],
+      contextTokens: 50_000,
+    });
+    const chat = await open(LoopAgent.network(support));
+    const file = { data: 'aGk=', mediaType: 'application/pdf', filename: 'contract.pdf' };
+    await chat.send(UserMessage.make({ text: 'Does it fit my order?', files: [file] }));
+
+    expect(requests).toHaveLength(4);
+    for (const { messages } of requests) {
+      expect(messages[0]?.content).toContainEqual({ type: 'file', ...file });
+    }
+    expect(summaryModel.requests).toHaveLength(0);
+
+    await chat.send(says('Thank you'));
+    expect(beginningOf(requests[4])).toContain('it fits order 7');
+    expect(JSON.stringify(requests[4])).not.toContain('"type":"file"');
+  });
+
+  test('is not summarized on every message because of a system prompt that is over it', async () => {
+    const summaryModel = summaries(...Array.from({ length: 20 }, () => 'They asked much.'));
+    const { model, chat } = await start(
+      Array.from({ length: 20 }, () => 'Fine.'),
+      { system: 'Be kind. '.repeat(1_000), contextTokens: 2_000, summaryModel },
+    );
+    for (let n = 1; n <= 20; n++) {
+      const run = await chat.send(says(`Question ${n}`));
+      expect(run.of(AssistantMessage)).toMatchObject([{ text: 'Fine.' }]);
+    }
+
+    expect(summaryModel.requests.length).toBeLessThan(5);
+    expect(model.requests).toHaveLength(20);
+  });
+
+  test('fails a run at a tool when another one has to summarize its turn meanwhile', async () => {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slow = Tool.of({ name: 'slow', description: 'Waits' })
+      .input(S.Struct({}))
+      .output(S.String)
+      .define(async () => {
+        await released;
+        return 'at last';
+      });
+    const calls = [1, 2].map((page) => ({ toolName: 'read', input: { page, length: 2_000 } }));
+    const agent = LoopAgent.of('support', {
+      model: strictModel([{ toolCalls: [...calls, { toolName: 'slow' }] }, 'Second.', 'Third.']),
+      tools: [read, slow],
+      contextTokens: 2_000,
+      summaryModel: summaries('They read.'),
+    });
+    const chat = await open(LoopAgent.network(agent));
+    const first = chat.start(says('Read'));
+    await vi.waitFor(() => expect(Object.keys(chat.calls())).toHaveLength(3));
+    await vi.waitFor(() =>
+      expect(chat.messages()[1]?.parts.filter((part) => 'output' in part)).toHaveLength(2),
+    );
+    const second = await chat.send(says('x'.repeat(6_000)));
+    release();
+
+    expect(second.of(AssistantMessage)).toMatchObject([{ text: 'Second.' }]);
+    expect((await first.ended).outcome).toMatchObject({
+      status: 'failed',
+      error: { message: expect.stringContaining('had to summarize the conversation') },
+    });
+    expect((await chat.send(says('And?'))).of(AssistantMessage)).toMatchObject([
+      { text: 'Third.' },
+    ]);
   });
 
   test('is sent as it is when there is nothing to leave out', async () => {
@@ -280,7 +382,9 @@ describe('a conversation that is over budget', () => {
     });
     const chat = await open(LoopAgent.network(agent));
     await chat.send(says('Read'));
-    const run = await chat.send(ApprovalDecided.make({ toolCallId: 'ask', approved: true }));
+    const run = await chat.send(
+      ApprovalDecided.make({ toolCallId: chat.idOf('ask'), approved: true }),
+    );
 
     expect(run.of(AssistantMessage)).toMatchObject([{ text: 'Done.' }]);
     expect(chat.calls().ask).toMatchObject({ state: 'done', output: 'allowed' });

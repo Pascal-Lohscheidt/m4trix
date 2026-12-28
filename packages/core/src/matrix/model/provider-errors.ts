@@ -62,14 +62,17 @@ const NETWORK_MESSAGES = new Set([
 
 const isObject = (value: unknown): value is Fields => typeof value === 'object' && value !== null;
 
-/** `error`, and what it was caused by: its `cause`, or the `error` object of a response body. */
+/**
+ * `error`, and what it was caused by: its `cause`, or the `error` object of a response body, which
+ * the AI SDK keeps in `data`.
+ */
 function* chainOf(error: unknown): Generator<Fields> {
   const seen = new Set<unknown>();
   let current = error;
   while (isObject(current) && !seen.has(current)) {
     seen.add(current);
     yield current;
-    current = current.cause ?? current.error;
+    current = current.cause ?? current.error ?? current.data;
   }
 }
 
@@ -130,6 +133,40 @@ export function isRetryableError(error: unknown): boolean {
   for (const link of chainOf(error)) {
     const verdict = verdictOf(link);
     if (verdict !== undefined) return verdict;
+  }
+  return false;
+}
+
+/** Not 401, 402 or 403: those are about who asks, not about what is asked. */
+const REFUSED_REQUEST = new Set([400, 404, 413, 422]);
+
+/**
+ * @internal Whether the provider refused a request for what is in it: as it is, it never works.
+ * Not one that was declined, see `isDeclinedRequest`.
+ */
+export function isRefusedRequest(error: unknown): boolean {
+  if (isDeclinedRequest(error)) return false;
+  // Of `withFallback`: each model refuses for reasons of its own.
+  if (isObject(error) && Array.isArray(error.errors)) return error.errors.some(isRefusedRequest);
+  for (const link of chainOf(error)) {
+    const status = statusOf(link);
+    if (status !== undefined) return REFUSED_REQUEST.has(status);
+    if (link.type === 'invalid_request_error') return true;
+  }
+  return false;
+}
+
+/**
+ * @internal Whether a content filter stopped the request before the model got it. Azure has a code
+ * for that; OpenAI has one that it uses for other mistakes in a prompt too.
+ */
+export function isDeclinedRequest(error: unknown): boolean {
+  if (isObject(error) && Array.isArray(error.errors)) {
+    return error.errors.length > 0 && error.errors.every(isDeclinedRequest);
+  }
+  for (const { code, message } of chainOf(error)) {
+    if (code === 'content_filter') return true;
+    if (code === 'invalid_prompt' && /flagged/i.test(String(message))) return true;
   }
   return false;
 }

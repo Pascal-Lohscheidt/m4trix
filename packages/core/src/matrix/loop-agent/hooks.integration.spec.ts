@@ -59,7 +59,7 @@ describe('beforeModel', () => {
       expect(request).toMatchObject({ system: 'Be kind. It is noon.', temperature: 0.5 });
     }
     // The change was the same each time, so what the model thought is still good.
-    expect(model.lostThoughts).toEqual([0, 0, 0]);
+    expect(model.refused).toEqual([]);
   });
 
   test('may do something else on every step without breaking the conversation', async () => {
@@ -74,6 +74,8 @@ describe('beforeModel', () => {
 
     expect((await chat.send(says('Pay'))).outcome.status).toBe('completed');
     expect(model.requests.map(({ system }) => system)).toEqual(['Call 1', 'Call 2', 'Call 3']);
+    // What it had thought was good for the prompt before.
+    expect(model.refused).toHaveLength(2);
   });
 
   test('may answer without the model', async () => {
@@ -144,14 +146,13 @@ describe('afterModel', () => {
 
     expect(run.of(AssistantMessage)).toMatchObject([{ text: 'I cannot say.' }]);
     await chat.send(says('Bye'));
-    expect(model.requests[1]?.messages[1]?.content).toEqual([
-      { type: 'text', text: 'I cannot say.' },
-    ]);
+    expect(model.requests[1]?.messages[1]?.content).toBe('I cannot say.');
   });
 
   test.each([
     ['nothing', () => undefined],
     ['the answer as it was', (answer: unknown) => answer],
+    ['a copy that says the same', (answer: unknown) => structuredClone(answer)],
   ])('keeps the answer whole when it returns %s', async (_, afterModel) => {
     const model = strictModel([{ reasoning: 'Hm.', text: 'Hello.' }, 'Bye.']);
     const support = LoopAgent.of('support', { model, afterModel: afterModel as never });
@@ -183,7 +184,7 @@ describe('beforeTool', () => {
       model,
       tools: [pay, other],
       beforeTool: async (call) => {
-        seen.push([call.toolCallId, call.input]);
+        seen.push([call.toolName, call.input]);
         const input = call.inputOf(pay);
         expectTypeOf(input).toEqualTypeOf<
           { readonly amount: number; readonly on?: Date | undefined } | undefined
@@ -203,10 +204,12 @@ describe('beforeTool', () => {
       refused: 'This call was not run: more than 1000 is never paid.',
       other: 'hi',
     });
-    expect(run.of(ToolStarted).map(({ toolCallId }) => toolCallId)).not.toContain('refused');
+    const started = run.of(ToolStarted).map(({ toolCallId }) => toolCallId);
+    expect(started).toContain(chat.idOf('changed'));
+    expect(started).not.toContain(chat.idOf('refused'));
     // One that cannot run is not worth a question.
-    expect(seen).not.toContainEqual(['unknown', {}]);
-    expect(seen).toContainEqual(['invalid', { amount: 'five' }]);
+    expect(seen).not.toContainEqual(['nobody', {}]);
+    expect(seen).toContainEqual(['pay', { amount: 'five' }]);
     expect(seen).toContainEqual(['other', { text: 'hi' }]);
   });
 });
@@ -232,7 +235,7 @@ describe('afterTool', () => {
         expectTypeOf(paid).toEqualTypeOf<{ readonly paidAt: Date } | undefined>();
         if (paid) return { output: { year: paid.paidAt.getUTCFullYear(), when: paid.paidAt } };
         if (call.outputOf(other) === 'secret') return { output: 'Not for you.', isError: true };
-        if (call.toolCallId === 'none') return { output: undefined };
+        if (call.outputOf(other) === 'nothing') return { output: undefined };
         expect(result).toMatchObject({ isError: true });
         return undefined;
       },

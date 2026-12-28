@@ -17,36 +17,49 @@ type Signature = {
 };
 
 export type StrictModel = ScriptedModel & {
-  /**
-   * For each request, how many of the thoughts in it are of no use any more, because a word before
-   * them has changed since: Claude answers without those ("Prefix checks on thinking blocks" in
-   * Anthropic's documentation).
-   */
-  readonly lostThoughts: ReadonlyArray<number>;
+  /** Why it refused requests, one text for each. `requests` has only those that it took. */
+  readonly refused: ReadonlyArray<string>;
 };
 
 /**
  * `scriptedModel` that is as strict as the model APIs: it refuses a request that breaks one of the
- * rules in `brokenRules`, and it signs what it thinks, like Claude.
+ * rules in `brokenRules`, and it signs what it thinks, like Claude. What it does with that:
+ *
+ * - `checks` (Claude from Fable 5.1 and Opus 5.5 on): a thought may only come back after exactly
+ *   the prompt, the tools and the messages it was thought after ("Prefix checks on thinking blocks"
+ *   in Anthropic's documentation). Any older ones may be missing, but none in between.
+ * - `needs` (Claude with `thinking: { type: 'enabled' }`, such as Haiku 4.5): the results of tool
+ *   calls may only come after what it thought before it called them.
  */
-export function strictModel(turns: ReadonlyArray<ScriptedTurn>): StrictModel {
+export function strictModel(
+  turns: ReadonlyArray<ScriptedTurn>,
+  thoughts: 'checks' | 'needs' = 'checks',
+): StrictModel {
   const model = scriptedModel(turns);
-  const lostThoughts: number[] = [];
+  const refused: string[] = [];
   return {
     id: model.id,
     requests: model.requests,
-    lostThoughts,
+    refused,
     async *stream(request, options) {
-      const broken = brokenRules(request.messages);
+      const { messages } = request;
+      const { valid, lost } = checkThoughts(request);
+      const broken = [
+        ...brokenRules(messages),
+        ...(thoughts === 'checks' && lost > 0
+          ? [`${lost} thinking blocks are bound to a different conversation`]
+          : []),
+        ...(thoughts === 'needs' && !hasOpenThought(messages)
+          ? ['the final assistant message must start with a thinking block']
+          : []),
+      ];
       if (broken.length > 0) {
-        const message = `400 ${broken.join('; ')}\n${JSON.stringify(request.messages, null, 1)}`;
+        refused.push(broken.join('; '));
+        const message = `400 ${broken.join('; ')}\n${JSON.stringify(messages, null, 1)}`;
         throw Object.assign(new Error(message), { status: 400 });
       }
-      const { valid, lost } = checkThoughts(request);
-      lostThoughts.push(lost);
       const id = signatures.length;
-      const prefix = prefixOf(request, request.messages.length);
-      signatures.push({ id, prefix, previous: valid });
+      signatures.push({ id, prefix: prefixOf(request, messages.length), previous: valid });
       yield { type: 'reasoning-delta', text: '', providerData: { strict: { signature: id } } };
       yield* model.stream(request, options);
     },
@@ -81,6 +94,13 @@ function checkThoughts(request: ModelRequest): { valid: number | null; lost: num
     else lost += 1;
   }
   return { valid, lost };
+}
+
+/** Whether the calls that the request brings the results of, if any, have their thoughts. */
+function hasOpenThought(messages: ReadonlyArray<ModelMessage>): boolean {
+  const [step, results] = messages.slice(-2);
+  if (results?.role !== 'tool' || typeof step?.content !== 'object') return true;
+  return step.content[0]?.type === 'reasoning';
 }
 
 /** The text a request ends with: what the model is to answer. */

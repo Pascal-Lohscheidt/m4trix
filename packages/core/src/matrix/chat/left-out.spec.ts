@@ -1,0 +1,215 @@
+import { describe, expect, test } from 'vitest';
+import type { ModelAssistantMessage } from '../model/chat-model.js';
+import { call, conversationOf, historyOf, inRun, says } from './chat-history.spec-helper.js';
+import type { ConversationState } from './conversation.js';
+import {
+  ApprovalDecided,
+  ApprovalRequested,
+  AssistantMessage,
+  AssistantStep,
+  ToolFinished,
+  UserMessage,
+} from './events.js';
+import { turnUpTo, withoutOlderFiles, withoutRefused } from './left-out.js';
+
+const user = (text: string, ...filenames: string[]) =>
+  UserMessage.make({
+    text,
+    files:
+      filenames.length === 0
+        ? undefined
+        : filenames.map((filename) => ({ data: 'aGk=', mediaType: 'image/png', filename })),
+  });
+
+const thinks = (thought: string, { role, content }: ModelAssistantMessage) => ({
+  role,
+  content: [
+    { type: 'reasoning' as const, text: thought, providerData: { claude: { signature: 's' } } },
+    ...(typeof content === 'string' ? [] : content),
+  ],
+});
+
+type Ending = Partial<Pick<Parameters<typeof AssistantMessage.make>[0], 'stopped' | 'leftOut'>>;
+
+const answer = (text: string, ending: Ending = {}) =>
+  AssistantMessage.make({
+    messageId: text,
+    text,
+    message: thinks('Hm.', says(text)),
+    ...ending,
+  });
+const step = (toolCallId: string, leftOut?: 'reasoning' | 'files') =>
+  AssistantStep.make({
+    messageId: toolCallId,
+    message: thinks('Hm.', says('', call(toolCallId))),
+    leftOut,
+  });
+const finished = (toolCallId: string) =>
+  ToolFinished.make({ toolCallId, toolName: 'refund', output: 'ok' });
+const asks = (toolCallId: string) =>
+  ApprovalRequested.make({ calls: [{ toolCallId, toolName: 'refund', input: {} }] });
+const decides = (toolCallId: string) => ApprovalDecided.make({ toolCallId, approved: true });
+const declined = { stopped: 'content-filter' } as const;
+
+const conversation = (...runs: Parameters<typeof historyOf>): ConversationState =>
+  conversationOf(historyOf(...runs));
+
+/** What is in a conversation, one text for each segment. */
+const textsOf = (state: ConversationState | undefined) =>
+  state?.segments.map(({ data }) => {
+    if (data.kind === 'user') {
+      return [data.text, ...(data.files ?? []).map(({ filename }) => `<${filename}>`)].join(' ');
+    }
+    const { content } = data.message;
+    if (typeof content === 'string') return content;
+    return content
+      .map((part) => (part.type === 'tool-call' ? `[${part.toolCallId}]` : part.text))
+      .join(' ');
+  });
+
+const NOTE = expect.stringMatching(/^\(A message of the user and what came of it were left out/);
+
+describe('withoutRefused', () => {
+  test('is the same conversation when nothing in it was refused', () => {
+    const state = conversation(inRun('r1', user('Look', 'a.png'), step('a'), answer('Done.')));
+
+    expect(withoutRefused(state)).toBe(state);
+  });
+
+  test('has no thoughts before an answer that was only possible without them', () => {
+    const state = conversation(
+      inRun('r1', user('Hi', 'a.png'), step('a'), finished('a'), answer('One.')),
+      inRun('r2', user('And?'), step('b', 'reasoning'), finished('b'), answer('Two.')),
+      inRun('r3', user('So?')),
+    );
+
+    expect(textsOf(withoutRefused(state))).toEqual([
+      'Hi <a.png>',
+      '[a]',
+      'One.',
+      'And?',
+      'Hm. [b]',
+      'Hm. Two.',
+      'So?',
+    ]);
+  });
+
+  test('has no files before the message of an answer that was only possible without them', () => {
+    const state = conversation(
+      inRun('r1', user('Hi', 'a.png', 'b.png'), answer('One.')),
+      inRun('r2', user('', 'c.png'), answer('Two.', { leftOut: 'files' })),
+      inRun('r3', user('And?', 'd.png'), answer('Three.', { leftOut: 'reasoning' })),
+      inRun('r4', user('So?')),
+    );
+
+    expect(textsOf(withoutRefused(state))).toEqual([
+      'Hi\n(The file "a.png" was left out.)\n(The file "b.png" was left out.)',
+      'One.',
+      ' <c.png>',
+      'Two.',
+      'And? <d.png>',
+      'Hm. Three.',
+      'So?',
+    ]);
+  });
+
+  describe('when the model declined to answer', () => {
+    test('has a note in place of the turn, which says what tools did', () => {
+      const state = conversation(
+        inRun('r1', user('Hi'), answer('Hello.')),
+        inRun('r2', user('Bad', 'a.png'), step('a'), finished('a'), answer('No.', declined)),
+        inRun('r3', user('Sorry')),
+      );
+      const [, , note, end] = withoutRefused(state).segments;
+
+      expect(textsOf(withoutRefused(state))).toEqual(['Hi', 'Hm. Hello.', NOTE, '', 'Sorry']);
+      expect(note?.data).toMatchObject({ kind: 'user', runId: 'r2' });
+      expect(note?.data).toHaveProperty('text', expect.stringMatching(/tools were called.*refund/));
+      // The run that was declined finds its end, so it does not begin anew.
+      expect(end?.data).toMatchObject({ kind: 'answer', runId: 'r2' });
+      expect(end?.data).not.toHaveProperty('stopped');
+      expect(withoutRefused(withoutRefused(state))).toEqual(withoutRefused(state));
+    });
+
+    test('goes back to the message of the user, over an approval', () => {
+      const state = conversation(
+        inRun('r1', user('Bad'), step('a'), asks('a')),
+        inRun('r2', decides('a'), finished('a'), answer('No.', declined)),
+        inRun('r3', user('Sorry')),
+      );
+
+      expect(textsOf(withoutRefused(state))).toEqual([NOTE, '', 'Sorry']);
+    });
+
+    test('has none of the messages before it that were never answered', () => {
+      const state = conversation(
+        inRun('r1', user('Hi')),
+        inRun('r2', user('Bad, and cancelled')),
+        inRun('r1', answer('Hello.')),
+        inRun('r3', user('Still there?'), answer('', declined)),
+        inRun('r4', user('And now?')),
+      );
+
+      expect(textsOf(withoutRefused(state))).toEqual(['Hi', 'Hm. Hello.', NOTE, '', 'And now?']);
+    });
+
+    test('keeps what other runs did at the time', () => {
+      const state = conversation(
+        inRun('r1', user('Hi'), step('a')),
+        inRun('r2', user('Bad'), step('b')),
+        inRun('r1', finished('a'), answer('Done.')),
+        inRun('r2', finished('b'), answer('', declined)),
+      );
+
+      expect(textsOf(withoutRefused(state))).toEqual(['Hi', 'Hm. [a]', NOTE, 'Hm. Done.', '']);
+    });
+  });
+});
+
+describe('withoutOlderFiles', () => {
+  test('is the conversation without thoughts, and with the files of the newest message only', () => {
+    const turn = [user('And?', 'b.png'), step('a'), finished('a')];
+    const state = conversation(
+      inRun('r1', user('Hi', 'a.png'), answer('One.')),
+      inRun('r2', ...turn, step('b'), finished('b')),
+    );
+
+    expect(textsOf(withoutOlderFiles(state))).toEqual([
+      'Hi\n(The file "a.png" was left out.)',
+      'One.',
+      'And? <b.png>',
+      '[a]',
+      // The results that come next need the thought before their calls.
+      'Hm. [b]',
+    ]);
+  });
+
+  test('is nothing when there are no older files', () => {
+    expect(withoutOlderFiles(conversation(inRun('r1', user('Hi', 'a.png'))))).toBeUndefined();
+    expect(
+      withoutOlderFiles(
+        conversation(inRun('r1', user('Hi'), answer('One.'), user('And?', 'a.png'))),
+      ),
+    ).toBeUndefined();
+  });
+});
+
+describe('turnUpTo', () => {
+  const state = conversation(
+    inRun('r1', user('Hi'), step('a'), asks('a')),
+    inRun('r2', decides('a'), finished('a'), step('b'), finished('b')),
+    inRun('r3', user('Meanwhile')),
+    inRun('r2', answer('Done.')),
+  );
+
+  test('begins with the message of the user, over an approval and without other runs', () => {
+    expect(turnUpTo(state.segments, 4)).toEqual([0, 1, 2, 4]);
+    expect(turnUpTo(state.segments, 1)).toEqual([0, 1]);
+    expect(turnUpTo(state.segments, 3)).toEqual([3]);
+  });
+
+  test('begins with what is left of it when a summary took the message', () => {
+    expect(turnUpTo(state.segments.slice(2), 2)).toEqual([0, 2]);
+    expect(turnUpTo([], 0)).toEqual([]);
+  });
+});

@@ -9,7 +9,10 @@ import type { LoopAgentContext } from './options.js';
 
 /** What the runtime gives an invocation of the loop: its side of `.logic()`. */
 export type LoopRun = {
-  readonly triggerEvent: { readonly meta: Trigger & { readonly contextId: string } };
+  readonly triggerEvent: {
+    readonly name: string;
+    readonly meta: Trigger & { readonly contextId: string };
+  };
   readonly emit: (event: { readonly name: string; readonly payload: unknown }) => void;
   readonly folds: {
     readonly modelConversation: (() => Promise<ConversationState>) & {

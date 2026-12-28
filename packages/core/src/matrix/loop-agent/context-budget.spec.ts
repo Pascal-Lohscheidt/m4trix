@@ -1,19 +1,32 @@
 import { describe, expect, test } from 'vitest';
 import { call, conversationOf, historyOf, inRun, says } from '../chat/chat-history.spec-helper.js';
-import type { ConversationState } from '../chat/conversation.js';
-import { AssistantMessage, AssistantStep, ToolFinished, UserMessage } from '../chat/events.js';
+import type { ConversationEntry, ConversationState } from '../chat/conversation.js';
+import {
+  ApprovalDecided,
+  ApprovalRequested,
+  AssistantMessage,
+  AssistantStep,
+  ToolFinished,
+  UserMessage,
+} from '../chat/events.js';
 import type { RenderedMessage } from '../chat/model-messages.js';
-import { roomFor, shrink, withCappedOutputs } from './context-budget.js';
+import type { ModelAssistantMessage } from '../model/chat-model.js';
+import { type Room, roomFor, shrink, withCappedOutputs } from './context-budget.js';
+import { type Turn, turnOf } from './next-step.js';
 
 const user = (text: string) => UserMessage.make({ text });
-const step = (id: string, output: unknown, ...others: string[]) => [
-  AssistantStep.make({
-    messageId: id,
-    message: says('', ...[id, ...others].map((callId) => call(callId))),
-    tokens: 1_000,
-  }),
-  ToolFinished.make({ toolCallId: id, toolName: 'refund', output }),
-];
+const step = (id: string, output: unknown, ...others: string[]) => {
+  const { role, content } = says('', ...[id, ...others].map((callId) => call(callId)));
+  const thought = { type: 'reasoning', text: 'Hm.' } as const;
+  return [
+    AssistantStep.make({
+      messageId: id,
+      message: { role, content: [thought, ...(content as [])] },
+      tokens: 1_000,
+    }),
+    ToolFinished.make({ toolCallId: id, toolName: 'refund', output }),
+  ];
+};
 const answer = (messageId: string, text: string) =>
   AssistantMessage.make({ messageId, text, message: says(text) });
 
@@ -21,7 +34,11 @@ const outputsOf = ({ segments }: Pick<ConversationState, 'segments'>): unknown[]
   segments.flatMap(({ data }) =>
     data.kind === 'step' ? data.results.map(({ output }) => output) : [],
   );
-const ids = (segments: ConversationState['segments']) => segments.map(({ id }) => id);
+const ids = (segments: ConversationState['segments'] = []) => segments.map(({ id }) => id);
+
+/** What a conversation holds of an event. */
+const entry = (event: Parameters<typeof inRun>[1]): ConversationEntry | undefined =>
+  conversationOf(historyOf(inRun('r1', event))).segments[0]?.data;
 
 describe('roomFor', () => {
   const message = (text: string, tokens?: number): RenderedMessage => ({
@@ -34,42 +51,70 @@ describe('roomFor', () => {
     expect(roomFor(Number.POSITIVE_INFINITY, '', [message('x'.repeat(9_999))])).toBeUndefined();
   });
 
-  test('is what the fixed part leaves, but never less than a quarter', () => {
+  test('is what the fixed part leaves of the budget', () => {
     const messages = [message('x'.repeat(400))];
     // 38 characters and the quotes around them: 10 tokens.
-    expect(roomFor(100, 'x'.repeat(38), messages)).toBe(90);
-    expect(roomFor(100, 'x'.repeat(4_000), messages)).toBe(25);
+    expect(roomFor(100, 'x'.repeat(38), messages)).toMatchObject({ tokens: 90 });
+  });
+
+  test('is a quarter of the budget at least, however long the system prompt is', () => {
+    const system = 'x'.repeat(4_000);
+    expect(roomFor(100, system, [message('x'.repeat(400))])).toMatchObject({ tokens: 25 });
+    // So not every request of such an agent is over it.
+    expect(roomFor(100, system, [message('x'.repeat(40))])).toBeUndefined();
+  });
+
+  test('has a message that is larger than the budget in it, and a quarter for what follows', () => {
+    const asked = entry(user('x'.repeat(4_000)));
+    const long = message('x'.repeat(4_000));
+    expect(roomFor(1_000, '', [long, message('x'.repeat(800))], asked)).toBeUndefined();
+    const { tokens = 0 } = roomFor(1_000, '', [long, message('x'.repeat(2_000))], asked) ?? {};
+    expect(tokens).toBeGreaterThan(1_250);
+    expect(tokens).toBeLessThan(1_300);
+    // Not when the turn is about another one.
+    expect(roomFor(1_000, '', [long, message('And?')], entry(user('And?')))).toBeDefined();
   });
 
   test('believes what the provider counted, and estimates what came after it', () => {
     const counted = [message('x'.repeat(200)), message('ok', 60)];
     expect(roomFor(100, '', [...counted, message('x'.repeat(100))])).toBeUndefined();
-    expect(roomFor(80, '', [...counted, message('x'.repeat(100))])).toBeGreaterThan(0);
+    expect(roomFor(80, '', [...counted, message('x'.repeat(100))])).toBeDefined();
     // The estimate says 1,000; the provider says it was four times that, so each token counts four.
     const dense = [message('x'.repeat(4_000), 4_000), message('x'.repeat(4_000))];
-    const room = roomFor(6_000, '', dense) ?? 0;
-    expect(room).toBeGreaterThan(1_500);
-    expect(room).toBeLessThan(1_600);
+    const room = roomFor(6_000, 'x'.repeat(38), dense);
+    expect(room?.scale).toBeCloseTo(3.9, 1);
+    expect(room?.tokens).toBeCloseTo(5_960, -1);
   });
 
-  test('counts the summary too', () => {
-    const messages = [message('x'.repeat(200))];
-    expect(roomFor(100, '', messages)).toBeUndefined();
-    expect(roomFor(100, '', messages, 'x'.repeat(200))).toBeDefined();
-  });
-
-  test('counts a file by itself, not by its bytes', () => {
-    const image: RenderedMessage = {
+  describe('counts a file', () => {
+    const files = [{ data: 'x'.repeat(4_000_000), mediaType: 'application/pdf' }];
+    const withFile: RenderedMessage = {
       message: {
         role: 'user',
         content: [
           { type: 'text', text: 'What is it?' },
-          { type: 'file', data: 'x'.repeat(4_000_000), mediaType: 'image/png' },
+          ...files.map((file) => ({ type: 'file' as const, ...file })),
         ],
       },
     };
-    expect(roomFor(2_000, '', [image])).toBeUndefined();
-    expect(roomFor(1_000, '', [image])).toBeDefined();
+    const asked = entry(UserMessage.make({ text: 'What is it?', files }));
+
+    test('like a picture, not by its bytes, until the provider did', () => {
+      expect(roomFor(2_000, '', [withFile])).toBeUndefined();
+      expect(roomFor(1_000, '', [withFile])).toMatchObject({ perFile: 1_600 });
+      const room = roomFor(10_000, '', [withFile, message('A contract.', 50_010)]);
+      expect(room?.perFile).toBeCloseTo(50_000, -2);
+    });
+
+    test('however large it is while the turn is about it, but not any longer', () => {
+      const answered = [withFile, message('A contract.', 50_010)];
+      expect(roomFor(10_000, '', [...answered, message('A result.')], asked)).toBeUndefined();
+      expect(
+        roomFor(10_000, '', [...answered, message('And?')], entry(user('And?'))),
+      ).toBeDefined();
+      // Another one now, which may just as well be small.
+      expect(roomFor(10_000, '', [...answered, withFile], asked)).toBeDefined();
+    });
   });
 });
 
@@ -103,21 +148,45 @@ describe('withCappedOutputs', () => {
 });
 
 describe('shrink', () => {
-  const trigger = { eventId: 'e1', runId: 'r1' };
-  const many = (count: number, size: number) =>
-    Array.from({ length: count }, (_, n) => step(`s${n + 1}`, 'x'.repeat(size))).flat();
+  /** The turn that the event `eventId` is about. */
+  const turnIn = (state: ConversationState, eventId = 'e1', runId = 'r1'): Turn =>
+    turnOf(state, { eventId, runId }) as Turn;
+  const room = (tokens: number, more?: Partial<Room>): Room => ({
+    tokens,
+    scale: 1,
+    perFile: 1_600,
+    ...more,
+  });
+  const many = (count: number, size: number, from = 1) =>
+    Array.from({ length: count }, (_, n) => step(`s${n + from}`, 'x'.repeat(size))).flat();
+  /** Which of the steps still have what the model thought, and which what the provider counted. */
+  const stepsWith = (segments: ConversationState['segments'] = []) => {
+    const steps = segments.filter(({ data }) => data.kind === 'step');
+    const isThought = ({ content }: ModelAssistantMessage) =>
+      JSON.stringify(content).includes('Hm.');
+    return {
+      thoughts: ids(steps.filter(({ data }) => data.kind === 'step' && isThought(data.message))),
+      counts: ids(steps.filter(({ data }) => data.kind === 'step' && data.tokens !== undefined)),
+    };
+  };
 
   test('first shortens tool outputs, those of the newest segments left out', () => {
-    const state = conversationOf(historyOf(inRun('r1', user('Hi'), ...many(6, 2_000))));
-    const shrunk = shrink(state, { budget: 10_000, room: 3_400, trigger });
+    const state = conversationOf(
+      historyOf(inRun('r1', user('Hi'), ...step('s0', 'short'), ...many(6, 2_000))),
+    );
+    const shrunk = shrink(turnIn(state), 10_000, room(3_400));
 
     expect(shrunk?.older).toEqual([]);
     const lengths = (outputsOf(shrunk ?? state) as string[]).map((text) => text.length);
-    expect(lengths.slice(3)).toEqual([2_000, 2_000, 2_000]);
-    expect(Math.max(...lengths.slice(0, 3))).toBeLessThan(500);
-    // What the provider counted was the size before.
-    expect(state.segments[1]?.data).toHaveProperty('tokens');
-    expect(shrunk?.segments[1]?.data).not.toHaveProperty('tokens');
+    expect(lengths.slice(4)).toEqual([2_000, 2_000, 2_000]);
+    expect(Math.max(...lengths.slice(0, 4))).toBeLessThan(500);
+    // The provider counts anew, and Claude has new thoughts, after the first output that changed:
+    // that of `s1`. Only a step that is not over keeps what led to its calls.
+    expect(stepsWith(state.segments).thoughts).toHaveLength(7);
+    expect(stepsWith(shrunk?.segments)).toEqual({
+      thoughts: ['s0', 's1', 's6'],
+      counts: ['s0', 's1'],
+    });
   });
 
   test('then keeps the newest half, and the message of the user', () => {
@@ -127,66 +196,93 @@ describe('shrink', () => {
         inRun('r1', user('Hi'), ...many(6, 2_000)),
       ),
     );
-    const shrunk = shrink(state, {
-      budget: 10_000,
-      room: 2_600,
-      trigger: { eventId: 'e3', runId: 'r1' },
-    });
+    const shrunk = shrink(turnIn(state, 'e3'), 10_000, room(2_600));
 
-    expect(ids(shrunk?.segments ?? [])).toEqual(['e3', 's5', 's6']);
-    expect(ids(shrunk?.older ?? [])).toEqual(['e1', 'm0', 's1', 's2', 's3', 's4']);
+    expect(ids(shrunk?.segments)).toEqual(['e3', 's5', 's6']);
+    expect(ids(shrunk?.older)).toEqual(['e1', 'm0', 's1', 's2', 's3', 's4']);
     // A summary is written from more than what the model still got to see.
     expect((outputsOf({ segments: shrunk?.older ?? [] }) as string[])[0]).toHaveLength(2_000);
+    expect(stepsWith(shrunk?.segments)).toEqual({ thoughts: ['s6'], counts: [] });
   });
 
-  test('gives up a user message that takes too much, but not before there is more of its turn', () => {
+  test('goes by what the provider says a text takes', () => {
+    const turn = turnIn(conversationOf(historyOf(inRun('r1', user('Hi'), ...many(6, 1_000)))));
+
+    expect(shrink(turn, 10_000, room(4_000))?.older).toEqual([]);
+    const dense = shrink(turn, 10_000, room(4_000, { scale: 3 }));
+    expect(ids(dense?.segments)).toEqual(['e1', 's5', 's6']);
+  });
+
+  describe('the message that the turn is about', () => {
     const long = user('x'.repeat(8_000));
-    const state = conversationOf(historyOf(inRun('r1', long, ...many(3, 1_000))));
-    expect(ids(shrink(state, { budget: 10_000, room: 2_000, trigger })?.segments ?? [])).toEqual([
-      's1',
-      's2',
-      's3',
-    ]);
-    // Another run is waiting for its answer: what it needs is not for this one to take away.
-    const others = historyOf(
-      inRun('r1', long),
-      inRun('r2', user('Me too')),
-      inRun('r1', ...many(3, 1_000)),
-    );
-    const { segments = [] } =
-      shrink(conversationOf(others), { budget: 10_000, room: 600, trigger }) ?? {};
-    expect(ids(segments)).toEqual(['e2', 's3']);
 
-    const both = conversationOf(historyOf(inRun('r0', user('Before')), inRun('r1', long)));
-    const own = { eventId: 'e2', runId: 'r1' };
-    expect(ids(shrink(both, { budget: 10_000, room: 1_000, trigger: own })?.older ?? [])).toEqual([
-      'e1',
-    ]);
-    const other = conversationOf(historyOf(inRun('r1', long), inRun('r2', user('Me too'))));
-    expect(shrink(other, { budget: 10_000, room: 1_000, trigger })).toBeUndefined();
+    test('stays, whatever it takes; what is left is for the newest of the turn', () => {
+      const state = conversationOf(
+        historyOf(inRun('r0', user('Before')), inRun('r1', long, ...many(6, 1_000))),
+      );
+
+      expect(ids(shrink(turnIn(state, 'e2'), 1_000, room(2_300))?.segments)).toEqual(['e2', 's6']);
+    });
+
+    test('stays after an approval too, although another run began with it', () => {
+      const asks = ApprovalRequested.make({
+        calls: [{ toolCallId: 's2', toolName: 'refund', input: {} }],
+      });
+      const [ask, result] = step('s2', 'x'.repeat(1_000)) as [never, never];
+      const decided = ApprovalDecided.make({ toolCallId: 's2', approved: true });
+      const events = historyOf(
+        inRun('r1', user('Hi'), ...many(1, 1_000), ask, asks),
+        inRun('r2', decided, result, ...many(4, 1_000, 3)),
+      );
+      const { eventId } = events.find(({ name }) => name === decided.name)?.meta ?? {};
+      const { conversation } = turnIn(conversationOf(events), eventId, 'r2');
+      const once = shrink(turnIn(conversation, eventId, 'r2'), 1_000, room(1_000));
+
+      expect(ids(once?.segments)).toEqual(['e1', 's6']);
+      // Now the step with the approval is gone. The message is still what it is about.
+      const { segments } = conversationOf([...events, ...inRun('r2', ...many(4, 1_000, 7))]);
+      const later = segments.filter(({ id }) => id !== 's2');
+      const twice = shrink(turnIn({ segments: later }, eventId, 'r2'), 1_000, room(1_000));
+      expect(ids(twice?.segments)).toEqual(['e1', 's10']);
+    });
+
+    test('is all there is when nothing else is left to take away', () => {
+      const alone = conversationOf(historyOf(inRun('r1', long)));
+      expect(shrink(turnIn(alone), 1_000, room(500))).toBeUndefined();
+    });
   });
 
-  test('counts a file like a picture, however many bytes it has', () => {
+  test('leaves its thought to the step before the turn: another run may be in the middle of it', () => {
+    const state = conversationOf(
+      historyOf(
+        inRun('r0', user('x'.repeat(8_000)), ...many(2, 100)),
+        inRun('r1', user('Meanwhile')),
+      ),
+    );
+    const { segments } = shrink(turnIn(state, 'e6'), 10_000, room(2_000)) ?? {};
+
+    expect(ids(segments)).toEqual(['s1', 's2', 'e6']);
+    expect(stepsWith(segments).thoughts).toEqual(['s2']);
+  });
+
+  test('counts a file by itself, however many bytes it has', () => {
     const files = [{ data: 'x'.repeat(400_000), mediaType: 'image/png' }];
     const picture = UserMessage.make({ text: 'Look', files });
-    const state = conversationOf(historyOf(inRun('r1', picture, ...many(6, 2_000))));
+    const state = conversationOf(
+      historyOf(inRun('r0', picture), inRun('r1', user('And?'), ...many(6, 2_000))),
+    );
+    const turn = turnIn(state, 'e2');
 
-    const { segments = [], older } = shrink(state, { budget: 10_000, room: 6_000, trigger }) ?? {};
-    expect(older).toEqual([]);
-    expect(segments).toHaveLength(7);
-  });
-
-  test('has nothing to offer for a conversation of one segment', () => {
-    const state = conversationOf(historyOf(inRun('r1', user('x'.repeat(8_000)))));
-
-    expect(shrink(state, { budget: 1_000, room: 500, trigger })).toBeUndefined();
+    expect(shrink(turn, 10_000, room(6_000))?.older).toEqual([]);
+    const large = shrink(turn, 10_000, room(6_000, { perFile: 5_000 }));
+    expect(ids(large?.older)).toEqual(['e1']);
   });
 
   test('counts the summary there is, and shortens at least when it cannot summarize', () => {
     const { segments } = conversationOf(historyOf(inRun('r1', user('Hi'), ...many(5, 2_000))));
-    const withSummary = { summary: 'x'.repeat(8_000), segments };
+    const summary = 'x'.repeat(8_000);
 
-    expect(shrink({ segments }, { budget: 9_000, room: 3_000, trigger })?.older).toEqual([]);
-    expect(shrink(withSummary, { budget: 9_000, room: 3_000, trigger })?.older).not.toEqual([]);
+    expect(shrink(turnIn({ segments }), 9_000, room(3_000))?.older).toEqual([]);
+    expect(shrink(turnIn({ summary, segments }), 9_000, room(3_000))?.older).not.toEqual([]);
   });
 });

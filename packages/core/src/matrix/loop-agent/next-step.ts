@@ -6,14 +6,21 @@ import {
   toolCallsOf,
 } from '../chat/conversation.js';
 import { ANSWER_TOOL_NAME } from '../chat/event-names.js';
+import { turnUpTo, withoutRefused } from '../chat/left-out.js';
 import type { ModelToolCall } from '../model/chat-model.js';
+
+type Segments = ConversationState['segments'];
 
 /** The turn a run works on. */
 export type Turn = {
-  /** What it is about: the conversation up to its trigger, and what the run added since. */
+  /** What its requests are made of: the conversation before it, and what came of it so far. */
   readonly conversation: ConversationState;
-  /** The index of the segment that triggered it: a user message, or a step with approvals. */
+  /** The index of the segment that triggered the run: a user message, or a step with approvals. */
   readonly start: number;
+  /** The index of the user message that it is about; -1 when a summary took it. */
+  readonly asked: number;
+  /** What other runs added since the turn began. They are at a turn of their own. */
+  readonly others: Segments;
 };
 
 export type Trigger = Pick<EventMeta, 'eventId' | 'runId'>;
@@ -22,6 +29,8 @@ export type PendingCall = {
   readonly call: ModelToolCall;
   /** Someone allowed this tool to run, with exactly this input. */
   readonly approved?: Pick<ConversationStep['approvals'][number], 'toolName' | 'input'>;
+  /** The answer broke off, so nobody knows whether the input is whole. */
+  readonly isCutOff?: boolean;
 };
 
 /** What a turn needs next. */
@@ -39,18 +48,28 @@ const MAX_INVALID_ANSWERS = 3;
 /**
  * The turn of the run that `trigger` started; `undefined` when there is nothing to do for it, such
  * as after a decision about a call that is not open. What other runs of the same conversation do
- * at the same time is not part of it: no run touches the calls of another one.
+ * at the same time is not part of it: no run touches the calls of another one, and what a provider
+ * refused of theirs says nothing about this turn.
  */
 export function turnOf(state: ConversationState, trigger: Trigger): Turn | undefined {
   const start = startOf(state.segments, trigger);
   if (start < 0) return undefined;
-  const added = state.segments.slice(start + 1).filter(({ data }) => data.runId === trigger.runId);
-  const segments = [...state.segments.slice(0, start + 1), ...added];
-  return { conversation: { ...state, segments }, start };
+  const own = new Set(turnUpTo(state.segments, start));
+  const [first = start] = own;
+  const segments: Segments[number][] = [];
+  const others: Segments[number][] = [];
+  state.segments.forEach((segment, index) => {
+    const isOwn = index <= start ? own.has(index) : segment.data.runId === trigger.runId;
+    (index < first || isOwn ? segments : others).push(segment);
+  });
+  const conversation = withoutRefused({ ...state, segments });
+  const kinds = conversation.segments.map(({ data }) => data.kind);
+  const at = startOf(conversation.segments, trigger);
+  return { conversation, start: at, asked: kinds.lastIndexOf('user', at), others };
 }
 
 /** The index of the segment that `trigger` made or decided; -1 without one. */
-export function startOf(segments: ConversationState['segments'], trigger: Trigger): number {
+function startOf(segments: Segments, trigger: Trigger): number {
   const id = idOf(trigger);
   const start = segments.findIndex((segment) =>
     segment.data.kind === 'step' ? segment.data.decidedBy === id : segment.id === id,
@@ -87,9 +106,10 @@ export function nextStep(turn: Turn | undefined, maxSteps: number): NextStep {
 }
 
 /** The calls of a step that have no result and that nobody refused. */
-function pendingCalls({ message, results, approvals }: ConversationStep): PendingCall[] {
+function pendingCalls({ message, results, approvals, stopped }: ConversationStep): PendingCall[] {
   return toolCallsOf(message).flatMap((call) => {
     if (results.some(({ toolCallId }) => toolCallId === call.toolCallId)) return [];
+    if (stopped === 'length') return [{ call, isCutOff: true }];
     const approval = approvals.find(({ toolCallId }) => toolCallId === call.toolCallId);
     if (!approval) return [{ call }];
     const { toolName, input, decision } = approval;

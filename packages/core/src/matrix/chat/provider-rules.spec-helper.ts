@@ -13,11 +13,12 @@ import type { ModelMessage, ProviderData } from '../model/chat-model.js';
  *   up to 64 characters), "Reasoning" (an item id is known only next to its reasoning item, and a
  *   reasoning item needs the item that follows it).
  * - Google Gemini `generateContent`: "Function calling" (the first content is the user's, as many
- *   function responses as calls, in the next content), "Thought signatures" (go back unchanged).
+ *   function responses as calls, in the next content; a name begins with a letter or `_`), "Thought
+ *   signatures" (go back unchanged).
  * - Bedrock Converse and others behind the AI SDK: user and assistant take turns.
  *
- * Not here is what the `ChatModel` of a provider sees to itself: half surrogate pairs, and thinking
- * whose past has changed ("Prefix checks", see `strictModel`).
+ * Not here is what the `ChatModel` of a provider sees to itself (half surrogate pairs), and what
+ * depends on the requests before: thinking whose past has changed, see `strictModel`.
  */
 export function brokenRules(messages: ReadonlyArray<ModelMessage>): string[] {
   const broken: string[] = [];
@@ -51,6 +52,10 @@ export function brokenRules(messages: ReadonlyArray<ModelMessage>): string[] {
         if (!/^[a-zA-Z0-9_-]{1,64}$/.test(part.toolCallId)) refuse(index, 'a malformed call id');
         if (callIds.has(part.toolCallId)) refuse(index, 'a call id used twice');
         callIds.add(part.toolCallId);
+        if (!/^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$/.test(part.toolName)) {
+          refuse(index, 'a malformed tool name');
+        }
+        if ('providerCallId' in part) refuse(index, 'a field nobody knows');
         if (part.invalidInput === undefined && !isRecord(part.input)) {
           refuse(index, 'a tool input that is no object');
         }

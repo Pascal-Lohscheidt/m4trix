@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { call, conversationOf, historyOf, inRun, says } from './chat-history.spec-helper.js';
-import { Conversation, stepsSoFar } from './conversation.js';
+import { Conversation, stepsSoFar, toolCallsOf } from './conversation.js';
 import {
   ApprovalDecided,
   ApprovalRequested,
@@ -81,6 +81,25 @@ describe('Conversation', () => {
 
     expect(stepOf(conversation, 'm1').results).toMatchObject([{ output: 'first' }]);
     expect(stepOf(conversation, 'm2').results).toMatchObject([{ output: 'second' }]);
+  });
+
+  test('has the ids of the provider, and what an answer says about itself', () => {
+    const own = { ...call('a'), providerCallId: 'refund:0' };
+    const message = says('', own);
+    const conversation = conversationOf(
+      historyOf(
+        inRun(
+          'r1',
+          user('Hi'),
+          AssistantStep.make({ messageId: 'm1', message, stopped: 'length', leftOut: 'files' }),
+        ),
+      ),
+    );
+
+    expect(stepOf(conversation, 'm1')).toMatchObject({ stopped: 'length', leftOut: 'files' });
+    expect(toolCallsOf(stepOf(conversation, 'm1').message)).toMatchObject([
+      { toolCallId: 'a', providerCallId: 'refund:0' },
+    ]);
   });
 
   test('counts the steps of a turn, also when a decision continues it in another run', () => {

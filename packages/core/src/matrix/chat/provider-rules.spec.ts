@@ -52,6 +52,11 @@ describe('brokenRules', () => {
       [hi, says('', call('a')), results('a'), says('', call('a')), results('a')],
     ],
     ['a strange call id', /malformed/, [hi, says('', call('a:0')), results('a:0')]],
+    [
+      'a strange tool name',
+      /malformed tool name/,
+      [hi, says('', { ...call('a'), toolName: 'functions.refund' }), results('a')],
+    ],
     ['an input that is a list', /no object/, [hi, says('', call('a', [])), results('a')]],
     ['unsigned reasoning', /unsigned/, [hi, thinks({ type: 'text', text: 'Four.' }), hi]],
     ['reasoning alone', /what it led to/, [hi, thinks(), hi]],

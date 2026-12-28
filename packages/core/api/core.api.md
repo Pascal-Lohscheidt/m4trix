@@ -448,6 +448,7 @@ export const AssistantMessage: AgentNetworkEventDef<"chat.assistant-message", S.
         }>, S.Struct<{
             readonly type: S.Literal<"tool-call">;
             readonly toolCallId: S.String;
+            readonly providerCallId: S.optional<S.String>;
             readonly toolName: S.String;
             readonly input: S.optional<S.Unknown>;
             readonly invalidInput: S.optional<S.String>;
@@ -457,6 +458,7 @@ export const AssistantMessage: AgentNetworkEventDef<"chat.assistant-message", S.
     }>;
     readonly output: S.optional<S.Unknown>;
     readonly stopped: S.optional<S.Literals<readonly ["max-steps", "cancelled", "length", "content-filter"]>>;
+    readonly leftOut: S.optional<S.Literals<readonly ["reasoning", "files"]>>;
     readonly tokens: S.optional<S.Number>;
 }>>;
 
@@ -476,6 +478,7 @@ export const AssistantStep: AgentNetworkEventDef<"chat.assistant-step", S.Struct
         }>, S.Struct<{
             readonly type: S.Literal<"tool-call">;
             readonly toolCallId: S.String;
+            readonly providerCallId: S.optional<S.String>;
             readonly toolName: S.String;
             readonly input: S.optional<S.Unknown>;
             readonly invalidInput: S.optional<S.String>;
@@ -484,6 +487,8 @@ export const AssistantStep: AgentNetworkEventDef<"chat.assistant-step", S.Struct
         readonly model: S.optional<S.String>;
     }>;
     readonly followUp: S.optional<S.String>;
+    readonly stopped: S.optional<S.Literal<"length">>;
+    readonly leftOut: S.optional<S.Literals<readonly ["reasoning", "files"]>>;
     readonly tokens: S.optional<S.Number>;
 }>>;
 
@@ -1503,6 +1508,7 @@ export type ModelCompletion = {
     readonly toolCalls: ReadonlyArray<ModelToolCall>;
     readonly finishReason: ModelFinishReason;
     readonly usage: UsageReport;
+    readonly leftOut?: ModelFinish['leftOut'];
 };
 
 // @public
@@ -1534,6 +1540,7 @@ export type ModelFinish = {
     readonly type: 'finish';
     readonly finishReason: ModelFinishReason;
     readonly usage?: UsageReport;
+    readonly leftOut?: 'reasoning';
 };
 
 // @public

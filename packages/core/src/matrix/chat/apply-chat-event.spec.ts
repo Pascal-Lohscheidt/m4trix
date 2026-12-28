@@ -179,6 +179,18 @@ describe('chat messages', () => {
     });
   });
 
+  test('say nothing about a step that broke off: the model tries again', () => {
+    const cutOff = AssistantStep.make({
+      messageId: 'm1',
+      message: says('', call('a')),
+      stopped: 'length',
+    });
+    const [, reply] = shows([user('Hi'), cutOff, finished('a', 'x', true), answer('m2', 'Done.')]);
+
+    expect(reply).toMatchObject({ status: 'done' });
+    expect(reply).not.toHaveProperty('stopped');
+  });
+
   test('show the input a model wrote that is no JSON, and a message without parts', () => {
     const broken = {
       type: 'tool-call',
@@ -336,6 +348,16 @@ describe('applyChatEvent', () => {
     ]) {
       expect(applyChatEvent(messages, event)).toBe(messages);
     }
+  });
+
+  test('does not show an old answer again', () => {
+    const events = historyOf(
+      inRun('r1', user('Hi'), delta('m1', 'One'), answer('m1', 'One.')),
+      inRun('r2', user('And?'), answer('m2', 'Two.')),
+    );
+    const messages = follow(events);
+
+    for (const old of events.slice(1, 3)) expect(applyChatEvent(messages, old)).toBe(messages);
   });
 
   test('takes a user message without an id', () => {

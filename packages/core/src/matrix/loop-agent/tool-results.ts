@@ -22,6 +22,12 @@ export const invalidJson = (): LoopToolResult => failure(INVALID_JSON);
 export const refused = (reason: string): LoopToolResult =>
   failure(`This call was not run: ${reason}`);
 
+export const cutOff = (): LoopToolResult =>
+  refused(
+    'your answer reached the limit of output tokens, so its input may not be complete. Call the ' +
+      'tool again with less in one answer.',
+  );
+
 /** What a tool returned, as the JSON that goes into the store and to the model: without secrets. */
 export function resultOf(schema: ToolSchema, result: ToolModelResult<unknown>): LoopToolResult {
   if (!result.ok) return failure(result.error.message);

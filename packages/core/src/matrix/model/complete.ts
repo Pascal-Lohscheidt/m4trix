@@ -38,6 +38,8 @@ export type ModelCompletion = {
   readonly finishReason: ModelFinishReason;
   /** Ready for `reportUsage`; `model` is always set. */
   readonly usage: UsageReport;
+  /** The provider took the request only without the reasoning in it: see `ModelFinish`. */
+  readonly leftOut?: ModelFinish['leftOut'];
 };
 
 /**
@@ -88,13 +90,14 @@ export async function complete(
   }
 
   const content = answer.content();
-  const { finishReason, usage } = finish;
+  const { finishReason, usage, leftOut } = finish;
   return {
     message: { role: 'assistant', content, model: usage.model },
     text: content.map((part) => (part.type === 'text' ? part.text : '')).join(''),
     toolCalls: content.filter((part) => part.type === 'tool-call'),
     finishReason,
     usage,
+    ...(leftOut ? { leftOut } : {}),
   };
 }
 

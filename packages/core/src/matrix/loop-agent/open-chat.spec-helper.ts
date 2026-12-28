@@ -10,6 +10,9 @@ import {
 } from '../chat/chat-history.spec-helper.js';
 import type { ChatMessage, ChatToolPart } from '../chat/chat-message.js';
 import { chatMessages } from '../chat/chat-messages.js';
+import { type StoredToolCall, toolCallsOf } from '../chat/conversation.js';
+import { AssistantStep } from '../chat/events.js';
+import type { ModelAssistantMessage } from '../model/chat-model.js';
 import type { DependencyLayerDef, LayerInstancesFromDeps } from '../dependency-layer.js';
 
 type AnyLayer = DependencyLayerDef<string, unknown, S.Constraint>;
@@ -39,6 +42,13 @@ export async function openChat<TDeps extends AnyLayer = never>(
   let runs = 0;
 
   const eventsOf = (contextId: string) => events.filter(({ meta }) => meta.contextId === contextId);
+  /** The calls of the model in the order it made them. */
+  const madeCalls = (contextId: string): StoredToolCall[] =>
+    eventsOf(contextId).flatMap(({ name, payload }) =>
+      name === AssistantStep.name
+        ? toolCallsOf((payload as { message: ModelAssistantMessage }).message)
+        : [],
+    );
 
   /** Starts a run of its own with the event. `ended` resolves once all is over. */
   const start = (event: Unbound, options: SendOptions = {}) => {
@@ -70,11 +80,19 @@ export async function openChat<TDeps extends AnyLayer = never>(
       expect(chatMessages(conversationOf(eventsOf(contextId)))).toEqual(followed);
       return followed;
     },
-    /** The tool calls the page shows, by id. */
+    /** The tool calls the page shows, by the id that the model gave them. */
     calls(contextId = 'chat'): Record<string, ChatToolPart> {
       const parts = this.messages(contextId).flatMap(({ parts }) => [...parts]);
       const calls = parts.filter((part): part is ChatToolPart => part.type === 'tool-call');
-      return Object.fromEntries(calls.map((call) => [call.toolCallId, call]));
+      const given = new Map(madeCalls(contextId).map((c) => [c.toolCallId, c.providerCallId]));
+      return Object.fromEntries(calls.map((call) => [given.get(call.toolCallId), call]));
+    },
+    /** The id under which the newest call that the model named `given` is known in the chat. */
+    idOf(given: string, contextId = 'chat'): string {
+      const made = madeCalls(contextId).filter(({ providerCallId }) => providerCallId === given);
+      const newest = made[made.length - 1];
+      if (!newest) throw new Error(`The model made no call "${given}".`);
+      return newest.toolCallId;
     },
     close: () => app.stop(),
   };

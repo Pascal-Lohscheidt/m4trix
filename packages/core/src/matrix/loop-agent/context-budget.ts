@@ -4,13 +4,14 @@ import {
   type ConversationState,
   toolCallsOf,
 } from '../chat/conversation.js';
+import { withoutThoughts } from '../chat/left-out.js';
 import type { RenderedMessage } from '../chat/model-messages.js';
 import type { ModelMessage } from '../model/chat-model.js';
-import { startOf, type Trigger } from './next-step.js';
+import type { Turn } from './next-step.js';
 
 type Segments = ConversationState['segments'];
 
-/** What a file counts as. Providers go by the size of an image or by pages, not by bytes. */
+/** What a file counts as until the provider says how much it takes: about what a picture does. */
 const FILE_TOKENS = 1_600;
 
 /** Tool outputs of the newest segments stay whole: the model is likely still using them. */
@@ -19,43 +20,73 @@ const SHORTENED_CHARACTERS = 400;
 /** At most this long is the note that says what was cut. */
 const NOTE_CHARACTERS = 100;
 
+/** What the conversation may take in a request, and what things take, as the provider counts. */
+export type Room = {
+  readonly tokens: number;
+  /** How many tokens one by our estimate is: texts that are not English take more than we think. */
+  readonly scale: number;
+  readonly perFile: number;
+};
+
+/** A text in tokens by our estimate, and how many files come with it. */
+type Size = { readonly text: number; readonly files: number };
+
+const costOf = ({ text, files }: Size, { scale, perFile }: Omit<Room, 'tokens'>): number =>
+  scale * text + perFile * files;
+
 /**
- * How many tokens, by our estimate, the conversation may take in a request that is over `budget`;
- * `undefined` when the request fits. The conversation is `messages` and `summary`; `fixed` is the
- * rest: the system prompt and the tools.
+ * The room for the conversation in a request that is over `budget`; `undefined` when the request
+ * fits. The conversation is `messages`; `fixed` is the rest: the system prompt and the tools.
+ * `asked` is the message of the user that the turn is about. It goes out whole, with a quarter of
+ * the budget for what comes of it, so a long one makes the budget larger.
  */
 export function roomFor(
   budget: number,
   fixed: unknown,
   messages: ReadonlyArray<RenderedMessage>,
-  summary?: string,
-): number | undefined {
-  const sizeOf = (some: ReadonlyArray<RenderedMessage>): number =>
-    some.reduce((sum, { message }) => sum + messageTokens(message), 0);
-  let counted = messages.length - 1;
-  while (counted >= 0 && messages[counted]?.tokens === undefined) counted -= 1;
-
-  const fixedTokens = approxTokenCount(fixed);
-  const before = fixedTokens + approxTokenCount(summary) + sizeOf(messages.slice(0, counted + 1));
-  const { tokens = before } = messages[counted] ?? {};
-  // Texts that are not English take more tokens than we think. The provider told how many more.
-  const scale = Math.max(1, tokens / before);
-  const size = tokens + scale * sizeOf(messages.slice(counted + 1));
-  return size <= budget ? undefined : Math.max(budget / scale - fixedTokens, budget / scale / 4);
+  asked?: ConversationEntry,
+): Room | undefined {
+  let scale = 1;
+  let perFile = FILE_TOKENS;
+  /** By our estimate: all up to here, and what came since the provider counted. */
+  const all = { text: approxTokenCount(fixed), files: 0 };
+  const since = { ...all };
+  let counted = 0;
+  for (const { message, tokens } of messages) {
+    const { text, files } = messageSize(message);
+    for (const size of [all, since]) {
+      size.text += text;
+      size.files += files;
+    }
+    if (tokens === undefined) continue;
+    if (all.files === 0) scale = Math.max(1, tokens / all.text);
+    else perFile = Math.max(FILE_TOKENS, (tokens - scale * all.text) / all.files);
+    counted = tokens;
+    since.text = 0;
+    since.files = 0;
+  }
+  const uncounted = { scale, perFile: FILE_TOKENS };
+  const size = counted + costOf(since, uncounted);
+  const needed = scale * approxTokenCount(fixed);
+  // Its files are the newest ones. What older ones took says nothing about them.
+  const asCounted = since.files > 0 ? uncounted : { scale, perFile };
+  const long = asked?.kind === 'user' ? costOf(entrySize(asked), asCounted) : 0;
+  const limit = Math.max(budget, needed + long + budget / 4);
+  return size <= limit ? undefined : { tokens: limit - needed, scale, perFile };
 }
 
-function messageTokens(message: ModelMessage): number {
+function messageSize(message: ModelMessage): Size {
   if (message.role !== 'user' || typeof message.content === 'string') {
-    return approxTokenCount(message);
+    return { text: approxTokenCount(message), files: 0 };
   }
   const texts = message.content.filter((part) => part.type !== 'file');
   const files = message.content.length - texts.length;
-  return approxTokenCount({ ...message, content: texts }) + files * FILE_TOKENS;
+  return { text: approxTokenCount({ ...message, content: texts }), files };
 }
 
-function entryTokens(entry: ConversationEntry): number {
-  if (entry.kind !== 'user' || !entry.files) return approxTokenCount(entry);
-  return approxTokenCount(entry.text) + entry.files.length * FILE_TOKENS;
+function entrySize(entry: ConversationEntry): Size {
+  if (entry.kind !== 'user' || !entry.files) return { text: approxTokenCount(entry), files: 0 };
+  return { text: approxTokenCount(entry.text), files: entry.files.length };
 }
 
 /**
@@ -101,64 +132,62 @@ function cutOutput(output: unknown, limit: number): unknown {
 export type Shrunk = { readonly segments: Segments; readonly older: Segments };
 
 /**
- * How to get a conversation into `room` tokens. Old tool outputs are shortened first. When that
- * does not give enough room for some steps to come, the older half goes: better a lot at once
- * than a little on every step, because each time the prompt cache starts over. `undefined` when
- * there is nothing left to take away.
+ * How to get the conversation of a turn into `room`. Old tool outputs are shortened first. When that
+ * does not give enough room for some steps to come, the older half goes: better a lot at once than a
+ * little on every step, because each time the prompt cache starts over. `undefined` when there is
+ * nothing left to take away.
  */
 export function shrink(
-  state: ConversationState,
-  options: { readonly budget: number; readonly room: number; readonly trigger: Trigger },
+  { conversation, asked }: Pick<Turn, 'conversation' | 'asked'>,
+  budget: number,
+  room: Room,
 ): Shrunk | undefined {
-  const { budget, room, trigger } = options;
-  const whole = withCappedOutputs(state, budget).segments;
+  const whole = withCappedOutputs(conversation, budget).segments;
   const old = Math.max(0, whole.length - RECENT_SEGMENTS);
   const shortened = [
     ...cutOutputs(whole.slice(0, old), () => SHORTENED_CHARACTERS),
     ...whole.slice(old),
   ];
-  const costs = shortened.map(({ data }) => entryTokens(data));
-  const total = costs.reduce((sum, cost) => sum + cost, approxTokenCount(state.summary));
-  const isKept = total <= room * 0.75 ? () => true : newestHalf(shortened, costs, room, trigger);
-  const segments = shortened.filter((_, index) => isKept(index)).map(withoutCount);
+  const costs = shortened.map(({ data }) => costOf(entrySize(data), room));
+  const total = costs.reduce(
+    (sum, cost) => sum + cost,
+    room.scale * approxTokenCount(conversation.summary),
+  );
+  const isKept = total <= room.tokens * 0.75 ? () => true : newestHalf(costs, room.tokens, asked);
   const older = whole.filter((_, index) => !isKept(index));
-  const isShorter =
-    older.length > 0 || shortened.some((segment, index) => segment !== whole[index]);
-  return isShorter ? { segments, older } : undefined;
+  const cut = shortened.findIndex((segment, index) => segment !== whole[index]);
+  if (older.length === 0 && cut < 0) return undefined;
+
+  /** What comes after this one was thought, and counted, after something else. */
+  const same = older.length > 0 ? -1 : cut;
+  // Some models want back what they thought before they called a tool, together with its result. The
+  // step right before the turn may be one that another run is still at.
+  const open = [shortened.length - 1, asked - 1];
+  const segments = shortened.flatMap((segment, index) => {
+    if (!isKept(index)) return [];
+    if (index <= same) return [segment];
+    return [withoutCount(open.includes(index) ? segment : withoutThoughts(segment))];
+  });
+  return { segments, older };
 }
 
 /**
- * Which segments stay when the older ones are summarized: the newest one of this turn, what the user
- * asked for in it, and as many as fit into half of `room`. Only a message that takes more than that
- * goes too, once the turn has got further. What another run added since then stays: that run is
- * still at it.
+ * Which segments stay when the older ones are summarized: the message that the turn is about,
+ * whatever it takes, the newest segment, and as many as fit into half of the room that is left.
  */
 function newestHalf(
-  segments: Segments,
   costs: ReadonlyArray<number>,
   room: number,
-  trigger: Trigger,
+  asked: number,
 ): (index: number) => boolean {
-  const cost = (index: number): number => costs[index] as number;
-  const start = startOf(segments, trigger);
-  const kept = new Set<number>();
-  let newest = start;
-  for (let index = start + 1; index < segments.length; index++) {
-    if (segments[index]?.data.runId === trigger.runId) newest = index;
-    else kept.add(index);
+  const cost = (index: number): number => (index === asked ? 0 : (costs[index] ?? 0));
+  let oldest = costs.length - 1;
+  let left = (room - (costs[asked] ?? 0)) / 2 - cost(oldest);
+  while (oldest > 0 && cost(oldest - 1) <= left) {
+    oldest -= 1;
+    left -= cost(oldest);
   }
-  kept.add(newest);
-  if (cost(start) <= room / 2) kept.add(start);
-
-  let left = room / 2;
-  for (const index of kept) left -= cost(index);
-  for (let index = segments.length - 1; index >= 0; index--) {
-    if (kept.has(index)) continue;
-    left -= cost(index);
-    if (left < 0) break;
-    kept.add(index);
-  }
-  return (index) => kept.has(index);
+  return (index) => index === asked || index >= oldest;
 }
 
 /** What the provider counted was a request that nobody sends any more. */

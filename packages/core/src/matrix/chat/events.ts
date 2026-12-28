@@ -17,6 +17,11 @@ const Reasoning = S.Struct({ type: S.Literal('reasoning'), text: S.String, provi
 const ToolCall = S.Struct({
   type: S.Literal('tool-call'),
   toolCallId: S.String,
+  /**
+   * What the provider called it, if that is something else: providers may start their count anew in
+   * every answer. `modelMessages` gives it back to them.
+   */
+  providerCallId: S.optional(S.String),
   toolName: S.String,
   input: S.optional(S.Unknown),
   invalidInput: S.optional(S.String),
@@ -41,6 +46,12 @@ export const Stopped = S.Literals(['max-steps', 'cancelled', 'length', 'content-
 
 /** What the request and the answer took, by the provider's count. `contextTokens` goes by it. */
 const tokens = S.optional(S.Number);
+
+/**
+ * What the provider refused to take any more of the conversation before this answer: what the model
+ * had thought, or also the files of earlier messages. `modelMessages` leaves it out from then on.
+ */
+export const LeftOut = S.Literals(['reasoning', 'files']);
 
 export const RequestedApproval = S.Struct({
   toolCallId: S.String,
@@ -89,6 +100,9 @@ export const AssistantStep = AgentNetworkEvent.of(
     message: AssistantContent,
     /** What the model was told after it, next to the results of its calls. Not for the user. */
     followUp: S.optional(S.String),
+    /** It broke off at the limit of output tokens. Its calls may not be whole, so none was run. */
+    stopped: S.optional(S.Literal('length')),
+    leftOut: S.optional(LeftOut),
     tokens,
   }),
 );
@@ -125,6 +139,7 @@ export const AssistantMessage = AgentNetworkEvent.of(
     message: AssistantContent,
     output: S.optional(S.Unknown),
     stopped: S.optional(Stopped),
+    leftOut: S.optional(LeftOut),
     tokens,
   }),
 );

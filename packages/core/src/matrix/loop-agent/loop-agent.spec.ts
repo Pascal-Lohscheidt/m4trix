@@ -196,10 +196,12 @@ test('a page follows the chat over HTTP, approvals included', async () => {
     { role: 'user', parts: [{ text: 'Give me 5 back' }] },
     {
       role: 'assistant',
-      parts: [{ text: 'One moment.' }, { toolCallId: 'r5', state: 'awaiting-approval' }],
+      parts: [{ text: 'One moment.' }, { toolName: 'refund', state: 'awaiting-approval' }],
     },
   ]);
-  await follow(ApprovalDecided.make({ toolCallId: 'r5', approved: true }));
+  const [, call] = messages[1]?.parts ?? [];
+  if (call?.type !== 'tool-call') throw new Error('There is nothing to decide.');
+  await follow(ApprovalDecided.make({ toolCallId: call.toolCallId, approved: true }));
   expect(messages[1]).toMatchObject({
     status: 'done',
     parts: [

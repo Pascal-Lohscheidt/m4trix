@@ -33,9 +33,10 @@ type Answer = {
  * the stored conversation (or `[]`), and apply each event of the stream. The result is what
  * loading the page again would show, plus the text that is being written (`streaming`).
  *
- * Pure. Events that are not of a chat, or that it has applied already, change nothing. The end of
- * a run takes back what never got into the conversation, such as half an answer. Importing it
- * brings none of the runtime into your bundle.
+ * Pure. Events that are not of a chat change nothing, and neither do those of the last turn that it
+ * has applied already, so a stream may start with them. The end of a run takes back what never got
+ * into the conversation, such as half an answer. Importing it brings none of the runtime into your
+ * bundle.
  *
  * ```ts
  * for await (const event of events) setMessages((all) => applyChatEvent(all, event));
@@ -95,9 +96,8 @@ function userWrote(
 
 function streamed(messages: Messages, type: 'text' | 'reasoning', delta: Delta): Messages {
   const { messageId, text } = delta;
+  if (text === '' || isShown(messages, messageId)) return messages;
   const reply = replyIn(messages);
-  const isWhole = reply.parts.some((part) => part.messageId === messageId && !isStreaming(part));
-  if (text === '' || isWhole) return messages;
   const last = reply.parts[reply.parts.length - 1];
   const goesOn = last?.type === type && last.messageId === messageId;
   const part: ChatTextPart | ChatReasoningPart = {
@@ -113,9 +113,9 @@ function streamed(messages: Messages, type: 'text' | 'reasoning', delta: Delta):
 /** A whole answer of the model, in place of what was streamed of it. */
 function answered(messages: Messages, answer: Answer, isEnd: boolean): Messages {
   const { messageId, message, output, stopped } = answer;
+  if (isShown(messages, messageId)) return messages;
   const settled = withoutStreamed(messages);
   const reply = replyIn(settled);
-  if (reply.parts.some((part) => part.messageId === messageId)) return messages;
   const said = shownParts(messageId, message, isEnd);
   // A step nobody sees anything of does not begin an entry.
   if (!isEnd && said.length === 0 && !settled.includes(reply)) return settled;
@@ -123,7 +123,8 @@ function answered(messages: Messages, answer: Answer, isEnd: boolean): Messages 
     id: reply.id,
     role: 'assistant',
     status: isEnd ? 'done' : 'running',
-    ...(stopped === undefined ? {} : { stopped }),
+    // A step that broke off is followed by another try.
+    ...(isEnd && stopped !== undefined ? { stopped } : {}),
     ...(output === undefined ? {} : { output }),
     parts: [...closed(reply.parts), ...said],
   });
@@ -240,6 +241,14 @@ const isAwaiting = (part: Part): boolean =>
   part.type === 'tool-call' && part.state === 'awaiting-approval';
 
 const isStreaming = (part: Part): boolean => part.type !== 'tool-call' && part.streaming === true;
+
+/** Whether a message of the model is there already, as a whole. */
+const isShown = (messages: Messages, messageId: string): boolean =>
+  messages.some(
+    ({ role, parts }) =>
+      role === 'assistant' &&
+      parts.some((part) => part.messageId === messageId && !isStreaming(part as Part)),
+  );
 
 /** The parts once the conversation went on: calls without a result will not get one. */
 function closed(parts: ReadonlyArray<Part>): ReadonlyArray<Part> {
