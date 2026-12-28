@@ -30,6 +30,32 @@ function gate(): { readonly wait: Promise<void>; readonly open: () => void } {
   return { wait, open };
 }
 
+const CLOCK: NonNullable<Parameters<typeof vi.useFakeTimers>[0]>['toFake'] = [
+  'setTimeout',
+  'clearTimeout',
+  'setInterval',
+  'clearInterval',
+  'setImmediate',
+  'performance',
+];
+/** Lets the faked clock go on for a moment, in which `promise` has to settle. */
+const soon = async <A>(promise: Promise<A>): Promise<A> => {
+  await vi.advanceTimersByTimeAsync(50);
+  return promise;
+};
+
+/** What `use` comes to on a faked clock: the same however busy the machine is. */
+const onFakedClock = async <A>(use: () => Promise<A>): Promise<A> => {
+  vi.useFakeTimers({ toFake: CLOCK });
+  try {
+    const result = use();
+    await vi.advanceTimersByTimeAsync(5_000);
+    return await result;
+  } finally {
+    vi.useRealTimers();
+  }
+};
+
 const untilAborted = (signal: AbortSignal) =>
   new Promise<void>((resolve) => {
     if (signal.aborted) resolve();
@@ -136,14 +162,18 @@ describe('a tool that has work done, of an agent with .concurrency(1)', () => {
       }),
       worker,
     ]);
-    const first = ask(app, 0);
-    const second = ask(app, 1);
-    await hasPlace.wait;
-    // Longer than the timeout, with the answer there all the while.
-    await sleep(120);
-    letGo.open();
+    vi.useFakeTimers({ toFake: CLOCK });
+    try {
+      const both = Promise.all([ask(app, 0), ask(app, 1)]);
+      await soon(hasPlace.wait);
+      // Much longer than the timeout, with the answer there all the while.
+      await vi.advanceTimersByTimeAsync(10_000);
+      letGo.open();
 
-    expect(await Promise.all([first, second])).toEqual(['an answer', 'let go']);
+      expect(await soon(both)).toEqual(['an answer', 'let go']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test('its own work still counts, before the run and after it', async () => {
@@ -254,9 +284,9 @@ describe('a tool that has work done, of an agent with .concurrency(1)', () => {
       worker,
     ]);
     // Of one invocation, `summarize` and the shorter `work` go on side by side.
-    await several(app, 1);
+    await onFakedClock(() => several(app, 1));
     const alone = model.peak;
-    await several(app, 4);
+    await onFakedClock(() => several(app, 4));
 
     expect(alone).toBe(2);
     expect(model.peak).toBe(alone);
@@ -338,7 +368,7 @@ describe('a tool that has work done, of an agent with .concurrency(1)', () => {
         }),
       worker,
     ]);
-    await several(app, 4);
+    await onFakedClock(() => several(app, 4));
 
     expect(model.peak).toBe(1);
   });
@@ -362,12 +392,12 @@ describe('an agent with .concurrency(1) that waits for a run', () => {
         }),
       worker,
     ]);
-    await Promise.all(
-      Array.from({ length: 30 }, async (_, n) => {
-        await ask(app, n);
-        begunAtAnswer.push(begun);
-      }),
-    );
+    const thirty = Array.from({ length: 30 }, (_, n) => n);
+    const answerOf = async (n: number) => {
+      await ask(app, n);
+      begunAtAnswer.push(begun);
+    };
+    await onFakedClock(() => Promise.all(thirty.map(answerOf)));
 
     // It is not the last one begun that keeps the first one waiting.
     expect(begunAtAnswer[0]).toBeLessThan(10);
@@ -439,13 +469,6 @@ test('ToolTimeoutError is what a call gets that timed out in the queue for nothi
 describe('an invocation that waits for a place held in the runs above its own', () => {
   const Ask = AgentNetworkEvent.of('ask', S.Struct({}));
   const Answer = AgentNetworkEvent.of('answer', S.Struct({}));
-  const CLOCK: NonNullable<Parameters<typeof vi.useFakeTimers>[0]>['toFake'] = [
-    'setTimeout',
-    'clearTimeout',
-    'setInterval',
-    'clearInterval',
-    'setImmediate',
-  ];
   const TEN_SECONDS = 10_000;
 
   /**
@@ -478,12 +501,6 @@ describe('an invocation that waits for a place held in the runs above its own', 
     warn.mockClear();
     return { app, warn };
   };
-  /** Lets the faked clock go on until `promise` is settled for sure. */
-  const soon = async <A>(promise: Promise<A>): Promise<A> => {
-    await vi.advanceTimersByTimeAsync(100);
-    return promise;
-  };
-
   test('is worth one warning after ten seconds: who, on what, and what helps', async () => {
     const { app, warn } = await startWarned(1);
     vi.useFakeTimers({ toFake: CLOCK });

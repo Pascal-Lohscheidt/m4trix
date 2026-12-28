@@ -179,12 +179,14 @@ describe('a run begun in another', () => {
     };
     const much = networkFor('much', {});
     const long = networkFor('long', {});
-    for (const network of [much, long]) apps.push(await network.start({ maxDuration: 25 }));
+    const busy = await much.start();
+    const hasty = await long.start({ maxDuration: 25 });
+    apps.push(busy, hasty);
 
-    for (const exposed of [much, ...apps.slice(0, 1)]) {
+    for (const exposed of [much, busy]) {
       expect(await endOn(exposed, { maxEvents: 9 })).toEqual({ end: 'events 9' });
     }
-    for (const exposed of [long, ...apps.slice(1)]) {
+    for (const exposed of [long, hasty]) {
       expect(await endOn(exposed, { maxDuration: '10 seconds' })).toEqual({ end: 'answered' });
     }
   });

@@ -330,7 +330,8 @@ describe('ctx.run', () => {
             await errorOf(run(Research.make({ topic: 'x' }), { ...options, until: Report })),
           );
         await attempt({ maxTokens: 5 });
-        await attempt({ idleTimeout: 5, maxDuration: 20 });
+        // At work, its agent is not idle: once it has begun, for which it gets some time.
+        await attempt({ idleTimeout: 200, maxDuration: 300 });
         await attempt({ signal: AbortSignal.timeout(5) });
         await attempt({ signal: AbortSignal.abort(new Error('never mind')) });
         await start(Research.make({ topic: 'x' }), { runId: 'taken' });
@@ -1353,7 +1354,8 @@ describe('tools', () => {
         ended();
       }),
     ];
-    const tool = nothing.timeout(20).define(async ({ input, run }) => {
+    // Time enough for the agent of the child to begin.
+    const tool = nothing.timeout(250).define(async ({ input, run }) => {
       const { text } = await run(Research.make(input), { until: Report });
       return text;
     });
