@@ -11,7 +11,14 @@ import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { onEachWrite } from '../agent-network/stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
-import { AssistantMessage, AssistantStep, ToolFinished, UserMessage } from '../chat/events.js';
+import {
+  ApprovalDecided,
+  ApprovalRequested,
+  AssistantMessage,
+  AssistantStep,
+  ToolFinished,
+  UserMessage,
+} from '../chat/events.js';
 import { gate } from '../chat/support-chat.spec-helper.js';
 import type { ModelRequest } from '../model/chat-model.js';
 import { Tool } from '../tool.js';
@@ -299,5 +306,59 @@ describe('two loop agents that are asked at once', () => {
 
     expect((await run.ended).outcome).toMatchObject({ status: 'completed' });
     expect(textsOf(chat)).toEqual(['user: a?', said, 'user: b?', said]);
+  });
+});
+
+describe('a question that needs an approval', () => {
+  test('has the request for it as its answer, for an agent that waits for either', async () => {
+    const refunded = vi.fn(() => 'refunded');
+    const refund = Tool.of({ name: 'refund', description: 'Gives money back' })
+      .input(S.Struct({}))
+      .output(S.String)
+      .needsApproval()
+      .define(refunded);
+    const model = strictModel((request) => {
+      const isAsked = linesOf(request).pop() === 'user: Two?';
+      return isAsked
+        ? { reasoning: 'Hm.', toolCalls: [{ toolName: 'refund' }] }
+        : answerTo(request);
+    });
+    const support = LoopAgent.of('support', { model, tools: [refund] });
+    const replies: Record<string, string> = {};
+    const heard: string[] = [];
+    const router = Agent.of('router')
+      .listensTo([Go])
+      .emits([UserMessage])
+      .logic(async ({ triggerEvent, ask }) => {
+        const asked = triggerEvent.payload.questions.map(async (text) => {
+          const reply = await ask(says(text), [AssistantMessage, ApprovalRequested], {
+            timeout: 5_000,
+          });
+          replies[text] =
+            reply.name === ApprovalRequested.name
+              ? `May I ${reply.payload.calls.map(({ toolName }) => toolName)}?`
+              : reply.payload.text;
+        });
+        await Promise.all(asked);
+      });
+    // Whoever goes on with the answer hears it in the run of the decision.
+    const clerk = Agent.of('clerk')
+      .listensTo([AssistantMessage])
+      .logic(async ({ triggerEvent }) => void heard.push(triggerEvent.payload.text));
+    const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+      registerAgent(support).subscribe(mainChannel).publishTo(mainChannel);
+      registerAgent(router).subscribe(mainChannel).publishTo(mainChannel);
+      registerAgent(clerk).subscribe(mainChannel);
+    });
+    const chat = await open(network);
+    const run = await chat.send(go('One?', 'Two?'));
+    expect(run.outcome.status).toBe('completed');
+    expect(replies).toEqual({ 'One?': 'Re One?', 'Two?': 'May I refund?' });
+    expect(heard).toEqual(['Re One?']);
+
+    const [asked] = run.of(ApprovalRequested).flatMap(({ calls }) => calls);
+    await chat.send(ApprovalDecided.make({ toolCallId: asked?.toolCallId ?? '', approved: true }));
+    expect(refunded).toHaveBeenCalledTimes(1);
+    expect(heard).toHaveLength(2);
   });
 });

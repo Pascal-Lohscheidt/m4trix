@@ -12,7 +12,9 @@ A `LoopAgent` is a model that calls your tools until it has an answer. It keeps 
 
 Only `model` is needed. It is a [`ChatModel`](models.md): one of the AI SDK, one with a fallback, or a script in a test.
 
-`LoopAgent.network` puts the agent into a network of its own. To use it next to other agents, register it like any agent in `AgentNetwork.setup`, and call `endsOn` for `AssistantMessage` and for `ApprovalRequested`. Set `maxEvents: Infinity` there as well: a long turn stores more than the 1,000 events a run may have by default, and `maxSteps` limits it already. The other agents can [`ask`](../api-reference/agent.md#ask) it a `UserMessage`: each of them gets an answer to its own question, one after the other.
+`LoopAgent.network` puts the agent into a network of its own. To use it next to other agents, register it like any agent in `AgentNetwork.setup`, and call `endsOn` for `AssistantMessage` and for `ApprovalRequested`. Set `maxEvents: Infinity` there as well: a long turn stores more than the 1,000 events a run may have by default, and `maxSteps` limits it already.
+
+The other agents can [`ask`](../api-reference/agent.md#ask) it a `UserMessage`: each of them gets an answer to its own question, one after the other. In such a network, call `endsOn` for what the asking agent emits at the end, and not for these two events, or the run ends before that agent has used the answer. When a tool may [need an approval](#ask-before-a-tool-runs), wait for either: `ask(UserMessage.make({ text }), [AssistantMessage, ApprovalRequested])`. After an `ApprovalRequested` the answer comes in the run of the decision, to the agents that listen to `AssistantMessage`.
 
 **A run is a turn.** A `UserMessage` starts it, and an `AssistantMessage` with the answer ends it. All turns with the same `contextId` are one chat. A chat has one turn at a time: [A message during a turn](#a-message-during-a-turn).
 

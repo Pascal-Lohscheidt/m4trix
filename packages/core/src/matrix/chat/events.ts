@@ -207,6 +207,10 @@ export const AssistantMessage = AgentNetworkEvent.of(
 /**
  * Tool calls that run only when someone says yes; ends the turn. `calls` are all that are open.
  * Show each with its `input`: that is what runs. Answer each with an `ApprovalDecided`.
+ *
+ * The answer to the user comes in the run of the decision. So whoever waits for it in this one waits
+ * for either: `ask(UserMessage.make({ text }), [AssistantMessage, ApprovalRequested])`, and the same
+ * with `until` of `app.run`.
  */
 export const ApprovalRequested = AgentNetworkEvent.of(
   ChatEventName.approvalRequested,
