@@ -8,6 +8,7 @@ import {
   AssistantMessage,
   AssistantStep,
   MessageDiscarded,
+  ModelRetried,
   ReasoningDelta,
   TextDelta,
   ToolFinished,
@@ -357,6 +358,34 @@ describe('when something fails', () => {
     expect(whole).toEqual({ messageId: answer?.messageId, text: 'Four.' });
     expect(begun?.messageId).not.toBe(answer?.messageId);
     expect(chat.messages()[1]?.parts).toMatchObject([{ text: 'Four.' }]);
+  });
+
+  test('everyone hears that a model is asked again, but only onRetry gets the error', async () => {
+    const error = Object.assign(new Error('Overloaded: org-123'), { status: 529 });
+    const onRetry = vi.fn();
+    const model = strictModel([{ text: 'Fi', error }, { error }, 'Four.']);
+    const support = LoopAgent.of('support', { model, retry: { delay: 3, onRetry } });
+    const chat = await open(LoopAgent.network(support));
+    const run = await chat.send(says('2 + 2?'));
+
+    expect(run.events.map(({ name }) => name).slice(1, -1)).toEqual([
+      'chat.text-delta',
+      'chat.message-discarded',
+      'chat.model-retried',
+      'chat.message-discarded',
+      'chat.model-retried',
+      'chat.text-delta',
+      'chat.assistant-message',
+    ]);
+    const told = onRetry.mock.calls.map(([retry]) => retry);
+    expect(told).toMatchObject([
+      { attempt: 1, error },
+      { attempt: 2, error },
+    ]);
+    expect(run.of(ModelRetried)).toEqual(
+      told.map(({ attempt, delay }) => ({ attempt, delay: Math.round(delay) })),
+    );
+    expect(JSON.stringify(run.events)).not.toContain('org-123');
   });
 
   test('a model that fails for good fails the run, and the next turn goes on', async () => {

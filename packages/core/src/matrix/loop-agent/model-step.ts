@@ -1,6 +1,6 @@
 import { type ConversationState, toolCallsOf } from '../chat/conversation.js';
 import { ANSWER_TOOL_NAME } from '../chat/event-names.js';
-import { AssistantMessage, AssistantStep } from '../chat/events.js';
+import { AssistantMessage, AssistantStep, ModelRetried } from '../chat/events.js';
 import { withoutOlderFiles } from '../chat/left-out.js';
 import { modelMessages } from '../chat/model-messages.js';
 import type {
@@ -12,7 +12,7 @@ import type {
 import type { ModelCompletion } from '../model/complete.js';
 import { isRefusedRequest } from '../model/provider-errors.js';
 import { withoutReasoning } from '../model/reasoning.js';
-import { withRetry } from '../model/retry.js';
+import { type ModelRetry, withRetry } from '../model/retry.js';
 import type { AgentToolCollection, AnyToolDefinition } from '../tool.js';
 import type { ToolJsonSchema } from '../tool-formatters.js';
 import { fitToBudget } from './compaction.js';
@@ -46,11 +46,21 @@ export type Asked = {
   readonly system: string;
 };
 
-export async function askedIn(config: LoopConfig, ctx: LoopAgentContext<never>): Promise<Asked> {
-  const { model, summaryModel, system, retry, answerTool } = config;
+export async function askedIn(
+  config: LoopConfig,
+  run: LoopRun,
+  ctx: LoopAgentContext<never>,
+): Promise<Asked> {
+  const { model, summaryModel, system, answerTool } = config;
+  const retry = config.retry === false ? { attempts: 1 } : config.retry;
+  const onRetry = (failed: ModelRetry): void => {
+    const { attempt, delay } = failed;
+    run.emit(ModelRetried.make({ attempt, delay: Math.round(delay) }));
+    retry.onRetry?.(failed);
+  };
   const answering = typeof model === 'function' ? await model(ctx) : model;
   const prompt = typeof system === 'function' ? await system(ctx) : system;
-  const retrying = (one: ChatModel) => withRetry(one, retry === false ? { attempts: 1 } : retry);
+  const retrying = (one: ChatModel) => withRetry(one, { ...retry, onRetry });
   return {
     model: retrying(answering),
     summaryModel: retrying(summaryModel ?? answering),

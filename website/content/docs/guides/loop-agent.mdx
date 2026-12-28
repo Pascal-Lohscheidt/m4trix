@@ -77,6 +77,7 @@ A request may take `contextTokens` (default 100,000). When a chat gets longer, o
 - **One tool output** never takes more than a quarter of it. The model is told what is missing.
 - **The message a turn is about** goes out whole, with its files, whatever that takes. A page of a PDF takes 3,000 tokens and more: for questions about documents set `contextTokens` higher, or a long one is gone after the first answer.
 - **`summaryModel`** writes the summaries. By default the model does it itself; a small one is faster.
+- **`ConversationSummarized`** is the event that tells the page of a new summary.
 - **When no summary can be written,** the old part is left out of the request, and the next step tries again.
 - **`contextTokens: Infinity`** turns all of this off.
 
@@ -113,8 +114,8 @@ An answer that does not fit goes back to the model with what is wrong. After thr
 
 ## When something fails
 
-- **A model call** is tried three times, see [Retry and fallback](models.md#retry-and-fallback). Change that with `retry`, or turn it off with `retry: false`. When the model starts its answer over, the page drops the first half.
-- **For a fallback,** pass `withFallback(withRetry(a), withRetry(b))` as the `model`, and `retry: false`. Then each model is tried again before the next one gets its turn.
+- **A model call** is tried three times, see [Retry and fallback](models.md#retry-and-fallback). Change that with `retry`, or turn it off with `retry: false`. When the model starts its answer over, the page drops the first half. A `ModelRetried` tells the page of every retry, without the error: that goes to `retry.onRetry`.
+- **For a fallback,** pass `withFallback(withRetry(a), withRetry(b))` as the `model`, and `retry: false`. Then each model is tried again before the next one gets its turn. No `ModelRetried` is emitted for these.
 - **A provider can refuse a chat that it took before:** Claude when something before its thoughts has changed, OpenAI when an id is too old, another model when there are files it does not take. The agent then asks without what the model thought so far, and if need be without the files of earlier messages. The answer says so in `leftOut` (`'reasoning'` or `'files'`), and the next requests leave out the same.
 - **A model can decline to answer:** `stopped: 'content-filter'`. The page keeps the message. The model gets a note in its place from then on, or it would decline everything that comes after.
 - **An answer that breaks off** at the limit of output tokens has `stopped: 'length'`. Tools it wanted to call are not run, because their input may not be whole, and the model is told.
@@ -131,6 +132,8 @@ The events work without `LoopAgent`. Emit them from an agent you write yourself,
 | `UserMessage` | The user wrote; starts a turn |
 | `TextDelta`, `ReasoningDelta` | A piece of what the model writes or thinks (not stored) |
 | `MessageDiscarded` | The model starts over: drop the pieces with this `messageId` (not stored) |
+| `ModelRetried` | A model call failed and is made again after `delay` ms (not stored) |
+| `ConversationSummarized` | A summary has replaced the older part of a [long chat](#long-chats), for the model (not stored) |
 | `AssistantStep` | What the model said and which tools it called; the turn goes on |
 | `ToolStarted`, `ToolFinished` | A tool runs; its result |
 | `ApprovalRequested` | Calls wait for a yes; ends the turn |

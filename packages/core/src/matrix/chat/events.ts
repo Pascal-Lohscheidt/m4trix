@@ -92,6 +92,27 @@ export const MessageDiscarded = AgentNetworkEvent.of(
   { transient: true },
 );
 
+/**
+ * A model call failed and will be made again after `delay` milliseconds; `attempt` is the one that
+ * failed, from 1. For a page that says why nothing happens. It has no word of the error, because
+ * everyone in the chat gets it: that is in `retry.onRetry`. Transient.
+ */
+export const ModelRetried = AgentNetworkEvent.of(
+  ChatEventName.modelRetried,
+  S.Struct({ attempt: S.Number, delay: S.Number }),
+  { transient: true },
+);
+
+/**
+ * The chat got too long for the model, which now reads a summary in place of its older part. What
+ * is stored, and what the page shows, is still all of it. Transient.
+ */
+export const ConversationSummarized = AgentNetworkEvent.of(
+  ChatEventName.conversationSummarized,
+  S.Struct({}),
+  { transient: true },
+);
+
 /** What the model said and which tools it called. The turn goes on. */
 export const AssistantStep = AgentNetworkEvent.of(
   ChatEventName.assistantStep,

@@ -42,7 +42,7 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
       const calls = await runCalls(config, run, ctx, tools.toTools(), next.calls);
       if (calls.length > 0) return run.emit(ApprovalRequested.make({ calls }));
     } else {
-      asked ??= await askedIn(config, contextOf(run, turn.conversation));
+      asked ??= await askedIn(config, run, contextOf(run, turn.conversation));
       const { callsLeft } = next;
       const step = await takeModelStep(config, run, turn, asked, callsLeft);
       if (step.hasEnded) return;

@@ -5,7 +5,9 @@ import {
   ApprovalRequested,
   AssistantMessage,
   AssistantStep,
+  ConversationSummarized,
   MessageDiscarded,
+  ModelRetried,
   ReasoningDelta,
   TextDelta,
   ToolFinished,
@@ -37,6 +39,8 @@ describe('chat events', () => {
       AssistantMessage,
       ApprovalRequested,
       ApprovalDecided,
+      ConversationSummarized,
+      ModelRetried,
     ];
 
     expect(events.map(({ name, transient }) => [name, transient])).toEqual([
@@ -50,6 +54,8 @@ describe('chat events', () => {
       ['chat.assistant-message', false],
       ['chat.approval-requested', false],
       ['chat.approval-decided', false],
+      ['chat.conversation-summarized', true],
+      ['chat.model-retried', true],
     ]);
   });
 

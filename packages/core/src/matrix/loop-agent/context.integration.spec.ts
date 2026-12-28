@@ -5,6 +5,8 @@ import {
   ApprovalDecided,
   AssistantMessage,
   AssistantStep,
+  ConversationSummarized,
+  ModelRetried,
   ToolFinished,
   UserMessage,
 } from '../chat/events.js';
@@ -110,6 +112,8 @@ describe('a conversation that is over budget', () => {
     const run = await chat.send(says('Read'));
 
     expect(run.outcome.status).toBe('completed');
+    // Nothing was summarized.
+    expect(run.of(ConversationSummarized)).toEqual([]);
     for (const request of model.requests) expect(sizeOf(request)).toBeLessThanOrEqual(4_000);
     // The newest outputs are whole, and not every request starts anew.
     expect(resultsIn(model.requests[11]).p11).toMatch(/^Page 11\. x+$/);
@@ -140,6 +144,7 @@ describe('a conversation that is over budget', () => {
 
     expect(run.of(AssistantMessage)).toMatchObject([{ text: 'Read.' }]);
     expect(summaryModel.requests).toHaveLength(1);
+    expect(run.of(ConversationSummarized)).toEqual([{}]);
     const [transcript] = summaryModel.requests[0]?.messages ?? [];
     expect(transcript?.content).toContain('{"user":"I am Ann"}');
     expect(transcript?.content).toContain(
@@ -239,6 +244,10 @@ describe('a conversation that is over budget', () => {
     expect(run.of(AssistantMessage)).toMatchObject([{ text: 'Read.' }]);
     const retried = onRetry.mock.calls.map(([{ error }]) => error.message);
     expect(retried.filter((message) => message === 'down')).toHaveLength(1);
+    // The model that writes the summaries counts too.
+    expect(run.of(ModelRetried)).toHaveLength(retried.length);
+    // Two tries came to nothing. The third took two requests, because there was much to read.
+    expect(run.of(ConversationSummarized)).toEqual([{}]);
     const beginnings = model.requests.map(beginningOf);
     expect(beginnings.filter((beginning) => beginning.includes('was left out'))).toHaveLength(2);
     expect(beginnings[beginnings.length - 1]).toContain('It is all about whales.');

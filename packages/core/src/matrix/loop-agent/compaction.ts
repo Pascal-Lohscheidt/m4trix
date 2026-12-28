@@ -1,4 +1,5 @@
 import type { ConversationState } from '../chat/conversation.js';
+import { ConversationSummarized } from '../chat/events.js';
 import { renderMessages } from '../chat/model-messages.js';
 import type { ChatModel, ModelRequest } from '../model/chat-model.js';
 import { roomFor, shrink, withCappedOutputs } from './context-budget.js';
@@ -36,16 +37,21 @@ export async function fitToBudget(
 
   const ask = (request: ModelRequest) => callModel(run, summaryModel, request);
   let smaller: Turn | undefined;
+  let hasNewSummary = false;
   try {
     const compacted = await run.folds.modelConversation.compact(async (stored) => {
+      // It is called again when another run was faster.
+      hasNewSummary = false;
       const now = turnOf(stored, trigger);
       const less = now && shrink(now, budget, room);
       if (!less) return stored;
       const summary = await summaryOf(stored.summary, less.older, budget, ask);
+      hasNewSummary = summary !== stored.summary;
       const kept = new Map([...less.segments, ...now.others].map((one) => [one.id, one]));
       const segments = stored.segments.flatMap(({ id }) => kept.get(id) ?? []);
       return { segments, ...(summary === undefined ? {} : { summary }) };
     });
+    if (hasNewSummary) run.emit(ConversationSummarized.make({}));
     smaller = turnOf(compacted, trigger);
   } catch {
     run.signal.throwIfAborted();

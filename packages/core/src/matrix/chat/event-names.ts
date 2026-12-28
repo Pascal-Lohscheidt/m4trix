@@ -15,6 +15,8 @@ export const ChatEventName = {
   assistantMessage: 'chat.assistant-message',
   approvalRequested: 'chat.approval-requested',
   approvalDecided: 'chat.approval-decided',
+  conversationSummarized: 'chat.conversation-summarized',
+  modelRetried: 'chat.model-retried',
 } as const;
 
 /** The events that end a run, whatever ended it. */

@@ -876,6 +876,9 @@ export type ConversationScope = ActingPrincipal & {
 export type ConversationState = SegmentedState<ConversationEntry, string>;
 
 // @public
+export const ConversationSummarized: AgentNetworkEventDef<"chat.conversation-summarized", S.Struct<{}>>;
+
+// @public
 export type CountUnitOf<State> = [State] extends [AnySegmentedState] ? SegmentOf<State> : State;
 
 // @public
@@ -1703,6 +1706,12 @@ export type ModelRequest = {
     readonly temperature?: number;
     readonly providerOptions?: ProviderData;
 };
+
+// @public
+export const ModelRetried: AgentNetworkEventDef<"chat.model-retried", S.Struct<{
+    readonly attempt: S.Number;
+    readonly delay: S.Number;
+}>>;
 
 // @public (undocumented)
 export type ModelRetry = {
