@@ -1,4 +1,4 @@
-import type { Envelope } from '../agent-network/event-plane.js';
+import type { Envelope, RunMeta } from '../agent-network/event-plane.js';
 import {
   type RunErrorKind,
   type RunLifecycleEnvelope,
@@ -46,10 +46,20 @@ export function safeErrorMessage(
   };
 }
 
-/** @internal `envelope` as a client gets it: with what `errorMessage` says of the failure in it. */
+/** @internal What a client is told is up to its endpoint. */
+export type ClientView = {
+  readonly errorMessage?: (failure: ClientFailure) => string;
+  /** Whether it gets the events of child runs. */
+  readonly children?: boolean;
+};
+
+/**
+ * @internal `envelope` as a client gets it: with what `errorMessage` says of the failure in it, and
+ * with the conversation of a child run only when it gets the events of that one too.
+ */
 export function tellClient(
   envelope: Envelope,
-  errorMessage: (failure: ClientFailure) => string = messageByDefault,
+  { errorMessage = messageByDefault, children = false }: ClientView = {},
 ): Envelope {
   const told = <E extends Omit<SerializedRunError, 'kind'>>(
     error: E,
@@ -73,12 +83,23 @@ export function tellClient(
         payload: { ...event.payload, error: told(error, 'agent-error', agentId) },
       };
     }
+    case RunLifecycleEvent.childStarted:
+      return { ...event, payload: withoutContext(event.payload, children) };
     case RunLifecycleEvent.childEnded: {
       const { error } = event.payload;
-      if (!error) return event;
-      return { ...event, payload: { ...event.payload, error: told(error, error.kind) } };
+      const payload = withoutContext(event.payload, children);
+      return {
+        ...event,
+        payload: { ...payload, ...(error && { error: told(error, error.kind) }) },
+      };
     }
     default:
       return envelope;
   }
+}
+
+function withoutContext<T extends RunMeta>(payload: T, isShown: boolean): T | Omit<T, 'contextId'> {
+  if (isShown) return payload;
+  const { contextId: _hidden, ...rest } = payload;
+  return rest;
 }

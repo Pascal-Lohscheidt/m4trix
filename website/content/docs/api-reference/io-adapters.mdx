@@ -95,7 +95,7 @@ The payload is the [JSON form](#wire-format) of the event. Fields the schema doe
 | Status | Body | When |
 |--------|------|------|
 | 204 | none | [`onRequest`](#onrequest) began no run |
-| 400 | `{ "error": "invalid_request", "issues": [{ "path": "text", "message": "Missing key" }] }` | The payload does not match, or is not JSON |
+| 400 | `{ "error": "invalid_request", "issues": [{ "path": "text", "message": "Missing key" }] }` | The payload does not match, or is not JSON. Or the `contextId` is that of a [child run](#child-runs) |
 | 401, or what `auth` says | the `message`, as text | `auth` refused |
 | 404 | `{ "error": "run_not_found" }` | Nothing to [resume](#resuming-a-stream-last-event-id) or to [stop](#cancelhandler) |
 | 409 | `{ "error": "run_id_in_use" }` | A run with this `runId` goes on or has ended, whoever it belongs to |
@@ -168,7 +168,7 @@ Three more do not end the run:
 | Event | Payload | When |
 |-------|---------|------|
 | `m4trix:agent.error` | `{ agentId, trigger, error: { name, message } }` | An agent threw, and the network has [`onAgentError: 'continue'`](agent-network.md#setup-options), or the agent was at work on an [`ask`](agent.md#ask) |
-| `m4trix:child.started` | `{ runId, contextId, event, agent }` | `agent` began a child run with `event`. The ids are those of the child run |
+| `m4trix:child.started` | `{ runId, contextId, event, agent }` | `agent` began a child run with `event`. The ids are those of the child run, and the `contextId` is only there with `children: true` |
 | `m4trix:child.ended` | The same, and `status`, `result?`, `error?`, `usage?` | The child run is over. `result` says which event it ended with, of those it was to run [`until`](agent.md#run): `{ name, meta: { eventId } }`, without the payload |
 
 The `kind` of the error in `m4trix:run.failed` says why the run failed:
@@ -202,6 +202,8 @@ With `children: true` it gets the events of the child run too, and those of runs
 - **Only what is published to this channel** is sent, as for the run itself.
 - **`meta.parentRunId`** is in all events of a child run. The `m4trix:run.completed` of one comes over the stream as well, and does not end it.
 - **After a reconnect** the stored events of a child run that is still going on are sent again from its beginning. Drop those you have, by `meta.eventId`.
+
+**Clients watch child runs, no more.** A request that wants to begin a run in the conversation of one gets a 400, and one that wants to [resume](#resuming-a-stream-last-event-id) a child run by itself a 404. A `contextId` that your agent has given it is a conversation like any other: a request can begin a run in it.
 
 [Several agents on one job](../guides/sub-agents.md#in-a-browser) has a route and a client for it.
 
@@ -264,7 +266,7 @@ The function gets:
 |--------|---|
 | `options` | What you passed to `register`. `channel` can be left out when only one channel has the mark |
 | `subscribeOutbound(handler, signal?)` | Calls `handler` with each event of the channel, in its [JSON form](#wire-format) and one at a time. Ends when the app stops or `signal` aborts, and rejects when `handler` throws. Errors have their full message here, as this is code of yours. It holds up no run: when 1000 events wait for it, it gets those and then rejects with a `SlowReaderError`. Only on `app.expose` |
-| `publishInbound(event, target?, { principal })` | Publishes an event that came in over your wire, as JSON: `{ name, meta: { runId, contextId }, payload }`. It rejects with an `InvalidEventError` when any of it does not fit. Of `meta`, only these two, `correlationId` and `causationId` are up to the client, the rest is dropped. `target` is `'main'` or the name of a channel |
+| `publishInbound(event, target?, { principal })` | Publishes an event that came in over your wire, as JSON: `{ name, meta: { runId, contextId }, payload }`. It rejects with an `InvalidEventError` when any of it does not fit, or when it would begin a run in the conversation of a [child run](#child-runs). Of `meta`, only these two, `correlationId` and `causationId` are up to the client, the rest is dropped. `target` is `'main'` or the name of a channel |
 | `publish`, `withMeta` | As [above](#the-handle), for events you made in code |
 | `createInteractiveStream(options)` | A whole handle, with the options of [`registerSSEStream`](#registerssestream-options). Return it, or spread it into your own |
 | `network`, `channels`, `plane` | |

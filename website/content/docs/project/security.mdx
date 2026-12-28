@@ -32,7 +32,7 @@ See [Auth + multi-tenant](../guides/auth-multitenant.md).
 
 - **The message of an error stays on the server.** When an agent throws and the run fails, the client gets the name of that error and a general message. If you let messages through with [`errorMessage`](../guides/error-handling-observability.md#what-the-client-sees), choose which: one can hold the address of your database.
 - **Everything on a channel with `proxy.sse()`** goes to the client, with the `meta` of the event: names of agents and the id of the principal, among others.
-- **The client also learns of [runs that agents begin](../guides/sub-agents.md#a-run-of-its-own):** which agent began one, with which event, how it ended, and what it used. What is in its result stays where it was published. To send nothing of that, name the `events` the client may get in `registerSSEStream`, see [Child runs](../api-reference/io-adapters.md#child-runs).
+- **The client also learns of [runs that agents begin](../guides/sub-agents.md#a-run-of-its-own):** which agent began one, with which event, how it ended, and what it used. What is in its result stays where it was published, and no request can go on with its conversation. To send nothing of that, name the `events` the client may get in `registerSSEStream`, see [Child runs](../api-reference/io-adapters.md#child-runs).
 - **Secrets do not belong into events.** They are stored and sent. A schema with `S.Redacted` in an event that is stored makes `AgentNetwork.setup` throw.
 
 ## What a model may do

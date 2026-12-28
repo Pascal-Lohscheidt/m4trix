@@ -1,4 +1,5 @@
 import type { Schema as S } from 'effect';
+import { isChildContext } from '../agent-network/child-context.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
 import type { DependencyLayerDef } from '../dependency-layer.js';
@@ -157,7 +158,8 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
       principal = result.principal;
     }
     const contextId = chatId(request);
-    if (!contextId) {
+    // What a sub-agent does is not a chat, though it has a conversation.
+    if (!contextId || isChildContext(contextId)) {
       throw new ExposeValidationError([{ path: 'chat', message: 'Expected the id of a chat' }]);
     }
     const about = { chat: { contextId, principal }, runId: inQuery(request, 'run') };

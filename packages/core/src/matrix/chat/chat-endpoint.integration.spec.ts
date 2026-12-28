@@ -2,10 +2,14 @@
 import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
 import type { ScriptedTurn } from '../../testing/scripted-model.js';
 import { scriptedModel } from '../../testing/scripted-model.js';
+import type { EventMeta } from '../agent-network/agent-network-event.js';
+import { storeKeyOf } from '../agent-network/history.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import { DependencyLayer } from '../dependency-layer.js';
 import type { FetchHandler } from '../io/adapters/fetch-endpoint.js';
+import { sseEventId } from '../io/expose.js';
 import { LoopAgent } from '../loop-agent/loop-agent.js';
+import { type SubAgentTool, subAgentTool } from '../loop-agent/sub-agent-tool.js';
 import type { Principal } from '../principal.js';
 import { type ChatEndpoint, type ChatEndpointOptions, chatEndpoint } from './chat-endpoint.js';
 import type { ChatToolPart } from './chat-message.js';
@@ -21,8 +25,12 @@ afterEach(async () => {
 });
 
 /** An endpoint for the script, and a page that asks it as `user`. */
-async function serve(turns: ScriptedTurn[], options: ChatEndpointOptions = {}) {
-  const support = supportChat(turns);
+async function serve(
+  turns: ScriptedTurn[],
+  options: ChatEndpointOptions = {},
+  subAgents: ReadonlyArray<SubAgentTool> = [],
+) {
+  const support = supportChat(turns, undefined, subAgents);
   const app = await support.network.start();
   running.push(app);
   const endpoint = chatEndpoint(app, options);
@@ -64,7 +72,7 @@ const auth: ChatEndpointOptions['auth'] = (request) => {
   return user ? { allowed: true, principal: { id: user } } : { allowed: false };
 };
 
-type Seen = { name: string; payload: Record<string, unknown>; meta: { runId: string } };
+type Seen = { name: string; payload: Record<string, unknown>; meta: EventMeta };
 
 /** The events of a stream, up to its end or the first `until`. */
 async function eventsOf(response: Response, until?: string) {
@@ -247,6 +255,38 @@ describe('chatEndpoint', () => {
       expect(response.status).toBe(400);
       expect(await response.json()).toMatchObject({ issues: [{ path }] });
       expect(await load()).toEqual({ messages: [] });
+    });
+
+    test('the conversation of a sub-agent, which is no chat', async () => {
+      const research = subAgentTool('research', {
+        description: 'Looks into it',
+        model: scriptedModel(['Private words.']),
+      });
+      const call = { toolName: 'research', input: { task: 'Look into it' } };
+      const { ask, send, store } = await serve(
+        [{ toolCalls: [call] }, 'Done.', 'Still done.'],
+        { children: true },
+        [research],
+      );
+      const { seen } = await eventsOf(await send(userMessage('Hi')));
+      const { meta } = seen.find(({ meta }) => meta.parentRunId !== undefined) as Seen;
+      const { contextId: chat } = meta;
+      expect(chat).not.toBe('42');
+      const { events } = await store.readContext(storeKeyOf({ contextId: chat }));
+
+      const lastEventId = sseEventId(meta);
+      for (const response of [
+        await ask('GET', { chat }),
+        await send(userMessage('What did the tool say?'), { chat }),
+        await send(userMessage('Hi'), { chat, lastEventId }),
+        await ask('DELETE', { chat }),
+      ]) {
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ issues: [{ path: 'chat' }] });
+      }
+      // Nor by way of the chat it works for.
+      expect((await send(userMessage('Hi'), { lastEventId })).status).toBe(404);
+      expect(await store.readContext(storeKeyOf({ contextId: chat }))).toMatchObject({ events });
     });
 
     test('a method it does not have', async () => {

@@ -11,6 +11,7 @@ import {
   channelHasProxy,
   type ProxyDirection,
 } from '../agent-network/channel.js';
+import { isChildContext } from '../agent-network/child-context.js';
 import {
   acceptPublish,
   acceptWire,
@@ -37,6 +38,7 @@ import type { NetworkTracer } from '../tracing/network-tracer.js';
 import { acceptJson, InvalidEventError } from '../validation.js';
 import type { ClientFailure } from './client-errors.js';
 import { openChannel } from './read-channel.js';
+import { ofChildRun } from './request-payload.js';
 import type {
   AuthResult,
   ExposedAPI,
@@ -394,7 +396,7 @@ export function createProxyExposeContext<
         event,
         meta: event.meta,
         principal: options?.principal,
-        accept: acceptWire,
+        isFromOutside: true,
       });
     },
     subscribeOutbound: (handler, signal) =>
@@ -442,10 +444,10 @@ function resolvePublishTarget(
 /**
  * Publishes `event` with `meta` for `principal` (anonymously without one): a `principalId` in
  * `meta` is dropped, never trusted. It goes into the run `meta.runId` where that one is going on,
- * else to `plane`, where it begins one, with `settings`. `accept` says what form the payload has: a
- * value (`acceptPublish`) or JSON (`acceptWire`). Rejects, publishing nothing, with
- * `ReservedEventNameError` for a reserved `m4trix:` name (an inbound event could forge the
- * runtime's own), and with `InvalidEventError` or `NonJsonPayloadError` for its payload.
+ * else to `plane`, where it begins one, with `settings`. When it `isFromOutside`, its payload is
+ * JSON, not a value, and it begins none in the conversation of a child run. Rejects, publishing
+ * nothing, with `ReservedEventNameError` for a reserved `m4trix:` name (an inbound event could
+ * forge the runtime's own), and with `InvalidEventError` or `NonJsonPayloadError` for its payload.
  */
 async function publishAsPrincipal(input: {
   readonly network: AgentNetwork;
@@ -455,9 +457,10 @@ async function publishAsPrincipal(input: {
   readonly meta: Partial<EventMeta>;
   readonly principal: Principal | undefined;
   readonly settings?: RunSettings;
-  readonly accept?: typeof acceptPublish;
+  readonly isFromOutside?: boolean;
 }): Promise<boolean> {
-  const { network, plane, channel, event, principal, accept = acceptPublish } = input;
+  const { network, plane, channel, event, principal, isFromOutside = false } = input;
+  const accept = isFromOutside ? acceptWire : acceptPublish;
   if (principal !== undefined) assertPrincipal(principal, 'proxy.publish');
   if (isReservedEventName(event.name)) throw new ReservedEventNameError(event.name);
   const { principalId: _untrusted, runId, contextId, ...meta } = input.meta;
@@ -472,6 +475,9 @@ async function publishAsPrincipal(input: {
     if (running) return publishIntoRun(running, channel, event, meta, { accept });
   }
   if (!plane) return false;
+  if (isFromOutside && isChildContext(contextId ?? '')) {
+    throw new InvalidEventError(event.name, [ofChildRun('meta.contextId')]);
+  }
 
   const accepted = accept(plane, {
     name: event.name,

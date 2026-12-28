@@ -2,6 +2,7 @@ import { Effect, Exit, Result, type Schema as S, Scope } from 'effect';
 import type { AgentNetwork } from '../agent-network/agent-network.js';
 import type { AgentNetworkEventDef, EventMeta } from '../agent-network/agent-network-event.js';
 import { type ConfiguredChannel, channelAcceptsEvent } from '../agent-network/channel.js';
+import { isChildContext } from '../agent-network/child-context.js';
 import type { Envelope, EventPlane } from '../agent-network/event-plane.js';
 import {
   createEventPlane,
@@ -61,7 +62,7 @@ import {
   type SseProxyHandle,
 } from './proxy-consumer.js';
 import { openChannel } from './read-channel.js';
-import { assertReadAsJson, extractPayload } from './request-payload.js';
+import { assertReadAsJson, extractPayload, ofChildRun } from './request-payload.js';
 import { isEndOf, readReplay } from './run-tree.js';
 import type { ExposedStream, ExposeRequest, OnRequestContext, StreamFactory } from './types.js';
 
@@ -227,9 +228,12 @@ function createExposedStream(input: {
   idOf: (envelope: Envelope) => string | undefined;
   startId?: string;
   errorMessage: (failure: ClientFailure) => string;
+  /** Whether the client gets the events of child runs. */
+  children: boolean;
 }): ExposedStream {
   const { live, toWire = (envelope) => envelope, signal, runId, replay = [], seen } = input;
-  const { startId, errorMessage } = input;
+  const { startId, errorMessage, children } = input;
+  const told = (envelope: Envelope): Envelope => tellClient(envelope, { errorMessage, children });
 
   return {
     // A position is one in the run itself (see `sseEventId`).
@@ -240,7 +244,7 @@ function createExposedStream(input: {
     async *[Symbol.asyncIterator](): AsyncIterableIterator<Envelope> {
       for (const envelope of replay) {
         if (signal?.aborted) return;
-        yield tellClient(envelope, errorMessage);
+        yield told(envelope);
         if (runId !== undefined && isEndOf(runId, envelope)) return;
       }
       if (!live || signal?.aborted) return;
@@ -255,7 +259,7 @@ function createExposedStream(input: {
           if (next.done || signal?.aborted) return;
           const { eventId } = next.value.meta;
           if (eventId !== undefined && seen?.has(eventId)) continue;
-          yield tellClient(toWire(next.value), errorMessage);
+          yield told(toWire(next.value));
         }
       } catch (error) {
         // Too slow a reader has got what it gets; the plane has reported it.
@@ -466,6 +470,7 @@ export function createInteractiveStream<
           runId: run?.meta.runId,
           idOf: idOfOn(plane),
           errorMessage,
+          children,
           startId: run && sseEventId(run.event.meta),
         });
         return yield* consume(stream);
@@ -509,6 +514,7 @@ export function createInteractiveStream<
     at: string,
   ) => {
     const { limits, timeouts, tracer } = settings;
+    if (isChildContext(meta.contextId)) throw new ExposeValidationError([ofChildRun('contextId')]);
     try {
       return starter.check({
         caller: 'expose',
@@ -526,7 +532,8 @@ export function createInteractiveStream<
    * A reconnected stream (`Last-Event-ID` = `position`): replays the run's durable events of this
    * stream's channel after `position` from the store, in the namespace of the request's principal,
    * then streams the run live while it goes on here, else ends with its run-end event. Starts and
-   * publishes nothing. `ExposeRunNotFoundError` when the principal has no such run or position.
+   * publishes nothing. `ExposeRunNotFoundError` when the principal has no such run or position, or
+   * it is one in a child run, which no stream is about.
    */
   const resumeStream = async (
     position: string,
@@ -571,7 +578,9 @@ export function createInteractiveStream<
           children,
         }),
       );
-      if (!stored) throw new ExposeRunNotFoundError();
+      if (!stored || stored.position.meta.parentRunId !== undefined) {
+        throw new ExposeRunNotFoundError();
+      }
 
       const replay = stored.events.filter(onStream).map(toEnvelope);
       // A stream of an ended run always ends with its run-end event, even resumed right at it.
@@ -592,6 +601,7 @@ export function createInteractiveStream<
         runId,
         idOf: idOfOn(running?.plane ?? app?.plane),
         errorMessage,
+        children,
       });
       return consumer ? yield* Effect.tryPromise(() => consumer(stream)) : stream;
     });

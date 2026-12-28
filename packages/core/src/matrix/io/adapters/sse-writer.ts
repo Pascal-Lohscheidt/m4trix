@@ -77,7 +77,8 @@ export async function pipeSSE(
     if (signal?.aborted) return;
     logger.error('[m4trix] SSE stream failed after the response started:', error);
     if (!ended) {
-      const failed = tellClient(streamFailedEnvelope(meta), stream.errorMessage);
+      const { errorMessage } = stream;
+      const failed = tellClient(streamFailedEnvelope(meta), { errorMessage });
       await send(formatSSE(failed, { logger })).catch(() => {});
     }
   } finally {

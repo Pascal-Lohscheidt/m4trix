@@ -3,7 +3,8 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
-import type { Envelope } from '../agent-network/event-plane.js';
+import type { Envelope, RunMeta } from '../agent-network/event-plane.js';
+import { storeKeyOf } from '../agent-network/history.js';
 import { RunEndedError } from '../agent-network/run-errors.js';
 import {
   isRunEndEnvelope,
@@ -14,8 +15,10 @@ import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { pipeSSE } from './adapters/sse-writer.js';
+import { sseEventId } from './expose.js';
+import { ExposeRunNotFoundError, ExposeValidationError } from './expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from './proxy-consumer.js';
-import type { ExposedStream, ExposeRequest } from './types.js';
+import type { ExposedStream, ExposeRequest, OnRequestContext } from './types.js';
 
 const Go = AgentNetworkEvent.of('go', S.Struct({ topic: S.String }));
 const Research = AgentNetworkEvent.of('research', S.Struct({ topic: S.String }));
@@ -36,8 +39,11 @@ function gate(): { wait: Promise<void>; open: () => void } {
   return { wait, open };
 }
 
-/** go -> lead, who runs research (researcher, who runs check) and reports what came of it. */
-function createNetwork() {
+/**
+ * go -> lead, who runs research (researcher, who runs check) and reports what came of it. Research
+ * goes on with the conversation `contextId`, if there is one.
+ */
+function createNetwork({ contextId }: { contextId?: string } = {}) {
   const store = createInMemoryNetworkStore();
   /** Until it opens, the researcher does not report. */
   const report = gate();
@@ -51,7 +57,8 @@ function createNetwork() {
           .logic(async ({ triggerEvent, run, emit }) => {
             const { topic } = triggerEvent.payload;
             emit(Noted.make({ step: 1 }));
-            const { text } = await run(Research.make({ topic }), { until: Report });
+            const options = { until: Report, ...(contextId && { contextId }) };
+            const { text } = await run(Research.make({ topic }), options);
             emit(Noted.make({ step: 2 }));
             emit(Done.make({ text }));
           }),
@@ -360,6 +367,113 @@ describe('a resumed stream with children', () => {
     await api.createStream(resume(seen[0]?.id), reading(after));
 
     expect(idsOf(after)).toEqual(idsOf(seen).slice(1));
+  });
+});
+
+describe('the conversation of a run that was begun in another one', () => {
+  const isAboutChild = ({ event }: Seen): boolean =>
+    event.name === childStarted || event.name === childEnded;
+
+  test.each(HOSTS)('is named only to a client that gets its events (%s)', async (host) => {
+    const { network, report } = createNetwork();
+    report.open();
+    const seenBy = async (children: boolean): Promise<Seen[]> => {
+      const api = await exposeOn(host, network, { children });
+      const seen: Seen[] = [];
+      await api.createStream(post('cats', `r-${children}`), reading(seen));
+      await api.createStream(resume(seen[0]?.id), reading(seen));
+      return seen;
+    };
+
+    const told = (await seenBy(false)).filter(isAboutChild);
+    expect(told.map(({ event }) => event.payload)).toMatchObject(
+      [{}, { status: 'completed' }, {}, { status: 'completed' }].map((ended) => ({
+        runId: expect.any(String),
+        event: 'research',
+        agent: 'lead',
+        ...ended,
+      })),
+    );
+    for (const { event } of told) expect(event.payload).not.toHaveProperty('contextId');
+
+    const all = await seenBy(true);
+    const contextOf = new Map(all.map(({ event: { meta } }) => [meta.runId, meta.contextId]));
+    const named = all.filter(isAboutChild).map(({ event }) => event.payload as RunMeta);
+    expect(named).toHaveLength(8);
+    for (const { runId, contextId } of named) expect(contextId).toBe(contextOf.get(runId));
+  });
+
+  test.each([
+    ['its request', (contextId: string) => ({ request: { contextId } })],
+    [
+      'setContextId',
+      (contextId: string) => ({
+        onRequest: ({ setContextId, emitStartEvent }: OnRequestContext) => {
+          setContextId(contextId);
+          emitStartEvent({ event: Go.make({ topic: 'dogs' }) });
+        },
+      }),
+    ],
+    [
+      'emitStartEvent',
+      (contextId: string) => ({
+        onRequest: ({ emitStartEvent }: OnRequestContext) =>
+          emitStartEvent({ contextId, event: Go.make({ topic: 'dogs' }) }),
+      }),
+    ],
+  ])('takes no run of a client, named by %s', async (_by, naming) => {
+    const { network, store, report } = createNetwork();
+    report.open();
+    const seen: Seen[] = [];
+    await (await exposeOn('an app', network, { children: true })).createStream(
+      post('cats', 'r'),
+      reading(seen),
+    );
+    const { contextId } = seen.find(isAboutChild)?.event.payload as RunMeta;
+    const { events } = await store.readContext(storeKeyOf({ contextId }));
+    expect(events.length).toBeGreaterThan(0);
+
+    const { request, ...options } = { request: {}, ...naming(contextId) };
+    for (const host of HOSTS) {
+      const api = await exposeOn(host, network, options);
+      const refused = await api
+        .createStream({ ...post('dogs', 'another'), ...request }, async () => {})
+        .catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(ExposeValidationError);
+      expect(refused).toMatchObject({
+        issues: [{ path: 'contextId', message: expect.stringContaining('child run') }],
+      });
+    }
+    expect(await store.readContext(storeKeyOf({ contextId }))).toMatchObject({ events });
+  });
+
+  test.each(
+    HOSTS.flatMap((host) => [
+      { host, contextId: undefined },
+      { host, contextId: 'one of its own' },
+    ]),
+  )('has no position to go on from ($host, $contextId)', async ({ host, contextId }) => {
+    const { network, store, report } = createNetwork({ contextId });
+    const api = await exposeOn(host, network, { children: true });
+    const seen: Seen[] = [];
+    const stream = api.createStream(post('cats', 'r'), reading(seen));
+    await vi.waitFor(() => expect(labelsOf(seen)).toContain('research: token'));
+
+    const child = seen.find(isAboutChild)?.event.payload as RunMeta;
+    if (contextId) expect(child.contextId).toBe(contextId);
+    const expectNone = async (): Promise<number> => {
+      const events = await store.readRun(storeKeyOf(child), child.runId);
+      for (const { meta } of events) {
+        const resumed = api.createStream(resume(sseEventId(meta)), async () => {});
+        await expect(resumed).rejects.toThrow(ExposeRunNotFoundError);
+      }
+      return events.length;
+    };
+    const whileItGoesOn = await expectNone();
+    expect(whileItGoesOn).toBeGreaterThan(0);
+    report.open();
+    await stream;
+    expect(await expectNone()).toBeGreaterThan(whileItGoesOn);
   });
 });
 

@@ -12,6 +12,12 @@ const NOT_DECLARED: ValidationIssue = {
   message: 'The request body was not read: send it with content-type: application/json',
 };
 
+/** @internal Why no run begins from outside: the conversation at `path` is that of a child run. */
+export const ofChildRun = (path: string): ValidationIssue => ({
+  path,
+  message: 'This is the conversation of a child run: only agents go on with it',
+});
+
 /** @internal */
 export const isJsonContentType = (value: unknown): boolean =>
   typeof value === 'string' && value.toLowerCase().includes('json');

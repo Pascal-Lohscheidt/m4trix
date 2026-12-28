@@ -20,6 +20,7 @@ import {
 
 /** What becomes of an event that reaches a network from outside: who takes it, and as what. */
 
+const Hand = AgentNetworkEvent.of('hand', S.Struct({ item: S.String }));
 const Go = AgentNetworkEvent.of('go', S.Struct({ item: S.String }));
 const Request = AgentNetworkEvent.of('request', S.Struct({ item: S.String }));
 const Approved = AgentNetworkEvent.of('approved', S.Struct({ item: S.String, yes: S.Boolean }));
@@ -48,6 +49,12 @@ beforeEach(async () => {
     ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {
       const client = createChannel('client').proxy(proxy.sse());
       const agents = [
+        Agent.of('hander')
+          .listensTo([Hand])
+          .emits([Go])
+          .logic(async ({ triggerEvent, start }) => {
+            await (await start(Go.make(triggerEvent.payload))).outcome();
+          }),
         Agent.of('asker')
           .listensTo([Go])
           .emits([Request, Done])
@@ -93,11 +100,16 @@ afterEach(() => app.stop());
 const stored = async ({ runId, contextId }: Pick<EventMeta, 'runId' | 'contextId'>, name: string) =>
   (await app.history({ runId, contextId }).run()).filter((event) => event.name === name);
 
+/** What the agent of `run`, or of one begun in it, asked for an approval with. */
+async function requestIn(run: RunHandle): Promise<EventMeta> {
+  for await (const event of run.events([Request], { children: true })) return event.meta;
+  throw new Error('nobody asked');
+}
+
 /** Starts a run whose agent asks for the approval of `item`; what it asked with. */
 async function asking(item = 'x'): Promise<{ run: RunHandle; meta: EventMeta }> {
   const run = await app.start(Go.make({ item }));
-  for await (const event of run.events([Request])) return { run, meta: event.meta };
-  throw new Error('nobody asked');
+  return { run, meta: await requestIn(run) };
 }
 
 describe.each([
@@ -257,13 +269,31 @@ describe("a proxy's publishInbound", () => {
     expect(await inbound({ ...event, meta: { ...meta, depth: 'deep', ts: null } })).toBe(true);
   });
 
-  test('takes one that answers an ask', async () => {
-    const { meta } = await asking();
-    const { runId, contextId, correlationId } = meta;
+  test.each([
+    ['a run', () => app.start(Go.make({ item: 'x' }))],
+    ['one that was begun in another', () => app.start(Hand.make({ item: 'x' }))],
+  ])('takes one that answers an ask in %s', async (_what, start) => {
+    const { runId, contextId, correlationId } = await requestIn(await start());
     const yes = { item: 'x', yes: true };
     const answer = { name: 'approved', meta: { runId, contextId, correlationId }, payload: yes };
     expect(await inbound(answer)).toBe(true);
     await vi.waitFor(() => expect(answers).toEqual([yes]));
+  });
+
+  test('begins no run in the conversation of one that was begun in another', async () => {
+    const run = await app.start(Hand.make({ item: 'x' }));
+    const { contextId } = await requestIn(run);
+    expect(contextId).not.toBe(run.contextId);
+    const before = await app.history({ contextId }).context();
+
+    const error = await inbound({ name: 'go', meta: { runId: 'r', contextId }, payload }).catch(
+      (error: unknown) => error,
+    );
+    expect(error).toBeInstanceOf(InvalidEventError);
+    expect((error as InvalidEventError).issues).toEqual([
+      { path: 'meta.contextId', message: expect.stringContaining('child run') },
+    ]);
+    expect(await app.history({ contextId }).context()).toEqual(before);
   });
 });
 

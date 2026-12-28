@@ -285,8 +285,9 @@ export type AgentErrorPayload = {
 
 /** A run began in this one, with `ctx.run` or `ctx.start`. */
 export type ChildStartedPayload = {
-  /** The new run, and its conversation. */
+  /** The new run. */
   runId: string;
+  /** Its conversation. Clients only get it together with its events (`children: true`). */
   contextId: string;
   /** Name of the event it was begun with. */
   event: string;

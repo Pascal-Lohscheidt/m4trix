@@ -23,10 +23,11 @@ export type ExposeValidationErrorBody = {
 
 /**
  * Thrown (by `createStream`) when a request's payload is malformed JSON, is not declared as JSON or
- * does not match the trigger event's schema; when `Event.fromJson` throws in `onRequest`; or when
+ * does not match the trigger event's schema; when `Event.fromJson` throws in `onRequest`; when
  * `emitStartEvent` is given an event its schema rejects or a reserved `m4trix:` name (issue path
- * `name`). Nothing ran: no run, no agent, no trace. `FetchEndpoint` and `ExpressEndpoint` answer it
- * with a 400 and `toJSON()` as the body; custom proxies can do the same.
+ * `name`); or when the run would go on with the conversation of a child run (path `contextId`).
+ * Nothing ran: no run, no agent, no trace. `FetchEndpoint` and `ExpressEndpoint` answer it with a
+ * 400 and `toJSON()` as the body; custom proxies can do the same.
  */
 export class ExposeValidationError extends Error {
   readonly _tag = 'ExposeValidationError' as const;
@@ -51,7 +52,7 @@ export type ExposeRunNotFoundErrorBody = { readonly error: 'run_not_found' };
 /**
  * Thrown (by `createStream`) for a reconnect (`Last-Event-ID`) whose run or position the request's
  * principal does not have: an unknown or expired run, another principal's run (never told apart,
- * so run ids leak nothing), or an id not made by `sseEventId`. `FetchEndpoint` and
+ * so run ids leak nothing), a child run, or an id not made by `sseEventId`. `FetchEndpoint` and
  * `ExpressEndpoint` answer it with a 404, which makes `EventSource` stop reconnecting.
  */
 export class ExposeRunNotFoundError extends Error {
