@@ -55,7 +55,7 @@ export const layers = {
 // The agents run as long as this scope is open: here, as long as the server process.
 const scope = Effect.runSync(Scope.make());
 
-export const plane = Effect.runSync(network.run({ layers }).pipe(Scope.extend(scope)));
+export const plane = Effect.runSync(network.run({ layers }).pipe(Scope.provide(scope)));
 
 /** Stops the agents, e.g. on SIGTERM. */
 export const stop = () => Effect.runPromise(Scope.close(scope, Exit.void));
