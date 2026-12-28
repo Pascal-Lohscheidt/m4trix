@@ -812,9 +812,10 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
             () => {},
           );
           const { run } = answer;
-          // The answer to an earlier call came too late, and it was closed then.
+          // Not whether it was opened now: the answer to an earlier call may have come too late, and
+          // it was closed then, or that call was for another run, which has the event.
           const isStored = takerIdOf(run.data) === runId && saysWhoTook(from as Place, run);
-          if (answer.status !== 'opened' && !isStored) throw refusalOf(from as Place, run);
+          if (!isStored) throw refusalOf(from as Place, run);
           if (run.open) await closeTaken(ownership, run);
         } catch (error) {
           /** The store may have done it all the same, now or later. */

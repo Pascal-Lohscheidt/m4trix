@@ -4,6 +4,7 @@ import { Agent } from '../agent.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import {
   contextId,
+  createDoor,
   key,
   listen,
   sharedStore,
@@ -327,6 +328,45 @@ describe('what the store has of a message that steered', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(await logOf(shared)).toEqual(['say 1', 'said 1', 'say 2', 'run.failed']);
     expect(await network.getRunPlaces().inspect()).toEqual({ open: 0, inLine: 0 });
+  });
+
+  it('is in no second run, which it was to steer before the store has said that it is in one', async () => {
+    const shared = sharedStore();
+    const beats = vi.spyOn(shared.runs, 'heartbeat');
+    let isSilent = true;
+    const asked = createDoor();
+    const store = connectionTo(shared.store, async (call, goOn, [run]) => {
+      const isOfIt = (run as { readonly runId?: string }).runId === 'r2';
+      if (!isOfIt || !isSilent || call === 'runs.find') return goOn();
+      if (call === 'runs.open') await goOn();
+      asked.open();
+      throw new Error('the connection broke');
+    });
+    const { app, network, release, heard } = await startTalk({ ...shared, store });
+    const run = await app.start(say('1'), { contextId });
+    const steering = app.start(say('2'), { ...once, runId: 'r2' });
+    await vi.waitFor(() => expect(network.getRunPlaces().areSteered()).toBe(true));
+    release('1');
+    await asked.opened;
+    const other = app.start(say('3'), { contextId, whenBusy: 'parallel' });
+    expect((await soon(run.outcome())).status).toBe('failed');
+    await soon(other);
+    expect(await shared.runs.get(key, 'r2')).toMatchObject({ open: true });
+
+    isSilent = false;
+    release('3');
+    const handle = await soon(steering);
+    expect((await soon(handle.outcome())).status).toBe('failed');
+    expect(handle).toMatchObject({ runId: run.runId, duplicate: true });
+    expect(heard).toEqual(['1', '3']);
+    expect(await logOf(shared)).toEqual([
+      ...['say 1', 'said 1', 'say 2', 'say 3', 'run.failed'],
+      ...['said 3', 'run.completed'],
+    ]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    beats.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(beats).not.toHaveBeenCalled();
   });
 
   it.each([
