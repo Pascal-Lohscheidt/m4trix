@@ -12,6 +12,7 @@ import {
   startAgents,
   wireEnvelope,
 } from '../agent-network/event-plane.js';
+import { parseSseEventId, sseEventId } from '../agent-network/event-position.js';
 import { storeKeyOf } from '../agent-network/history.js';
 import { assertOpen, internalsOf, type TrackedRun } from '../agent-network/plane-internals.js';
 import { cancelRunningRun, replyToRun, type UnboundEvent } from '../agent-network/run-control.js';
@@ -195,33 +196,7 @@ function invalidStart(error: unknown, at: string): unknown {
 
 /* ─── SSE ids (resume positions) ─── */
 
-/**
- * The SSE id of a durable event: its position in its run, `<contextId>/<runId>/<eventId>` (each
- * URI-encoded). A reconnect sends it back as `Last-Event-ID`; it identifies the run by itself, so
- * resuming works whatever `requestToRunId` returns. Ids are never trusted beyond that: a resume
- * reads the store in the namespace of the request's own principal.
- */
-export function sseEventId(
-  meta: Pick<EventMeta, 'contextId' | 'runId' | 'eventId'>,
-): string | undefined {
-  if (meta.eventId === undefined) return undefined;
-  return [meta.contextId, meta.runId, meta.eventId].map(encodeURIComponent).join('/');
-}
-
-type ResumePosition = { contextId: string; runId: string; eventId: string };
-
-/** The position an SSE id names; `undefined` for anything `sseEventId` did not produce. */
-function parseSseEventId(id: string): ResumePosition | undefined {
-  const parts = id.split('/');
-  if (parts.length !== 3) return undefined;
-  try {
-    const [contextId, runId, eventId] = parts.map(decodeURIComponent) as [string, string, string];
-    if (!contextId || !runId || !eventId) return undefined;
-    return { contextId, runId, eventId };
-  } catch {
-    return undefined;
-  }
-}
+export { sseEventId };
 
 /**
  * @internal The resume position a reconnect carries: the `Last-Event-ID` header (`EventSource`

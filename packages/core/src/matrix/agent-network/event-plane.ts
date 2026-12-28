@@ -294,6 +294,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         principalId: owner.principalId,
         run: trackRun(meta, run),
         isChild: run.parent !== undefined,
+        parent: run.parent?.meta,
       });
     };
 
@@ -544,6 +545,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       return endRun(meta, limitExceededOutcome(limit, max, agentId)).pipe(Effect.asVoid);
     };
 
+    /** Lifecycle events that could not be stored. */
+    const unkept = new WeakSet<Envelope>();
+
     /**
      * Appends a durable event's stored copy (`storedCopyOf`) to the store, retrying a failed write
      * (`STORE_WRITE_ATTEMPTS`). A lifecycle event that cannot be stored is still delivered (logged
@@ -616,6 +620,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
                   `[m4trix] could not store ${envelope.name} of run ${envelope.meta.runId}:`,
                   error.cause,
                 );
+                unkept.add(envelope);
               })
             : Effect.fail(error),
         ),
@@ -633,7 +638,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       onStored: () => void,
     ): Effect.Effect<void, NetworkStoreError> => {
       const written = run.writes.then(async () => {
+        run.writing = envelope.meta.eventId;
         const exit = await Effect.runPromiseExit(writeToStore(envelope, targets));
+        run.writing = undefined;
         if (Exit.isSuccess(exit)) onStored();
         return exit;
       });
@@ -1008,6 +1015,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           told.add(listener);
           return () => told.delete(listener);
         },
+        writing: () => run.writing,
         takeAnswer: (event) => takeAnswer(run.asks, event),
         hold: () => {
           beginWork(run);
@@ -1174,6 +1182,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       logger,
       metric,
       isTransient: (name) => transientEvents.has(name),
+      isKept: (envelope) => !unkept.has(envelope),
       releaseRuns,
       closeToNewRuns: () => {
         closedToNewRuns = true;

@@ -110,6 +110,8 @@ export type PlaneInternals = {
   readonly metric: NetworkMetricHandler | undefined;
   /** True for events of agents' transient event definitions (never stored). */
   readonly isTransient: (name: string) => boolean;
+  /** False for a durable event that was published although the store did not take it. */
+  readonly isKept: (envelope: Envelope) => boolean;
   /** See `inspectRun`. */
   readonly runInfo: (runId: string) => RunInfo | undefined;
   /**
@@ -213,6 +215,11 @@ export type TrackedRun = {
    * returns to stop that before the run ends.
    */
   readonly listen: (listener: RunListener, options?: { readonly children: boolean }) => () => void;
+  /**
+   * The `eventId` of the event that is being written, if one is: the store may have it already, and
+   * the listeners are told next.
+   */
+  readonly writing: () => string | undefined;
   /**
    * Whether an `ask` of the run still waits for `event`, which has that as its answer from then on:
    * publish it, and no other one for it.

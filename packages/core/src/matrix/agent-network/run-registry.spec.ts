@@ -18,6 +18,7 @@ function runOn(plane = newPlane(), runId = 'r', principalId?: string): RunningRu
     awaitConcluded: Effect.never,
     cancel: () => Effect.succeed(false),
     listen: () => () => {},
+    writing: () => undefined,
     takeAnswer: () => false,
     hold: () => () => {},
     supervise: () => Effect.void,
@@ -60,6 +61,57 @@ describe('the registry of running runs', () => {
     registry.add(runOn(plane, 'one-more'))();
     expect(registry.isUsed('r')).toBe(false);
     expect(registry.isUsed('one-more')).toBe(true);
+  });
+
+  test('tells who watches a conversation of the runs in it, those going on first, and when each is over', () => {
+    const registry = createRunRegistry();
+    const seen: string[] = [];
+    const inIt = { ...runOn(undefined, 'going-on', 'eve') };
+    const leave = registry.add(inIt);
+    registry.add(runOn(undefined, 'of-somebody-else', 'mallory'));
+    registry.add({ ...runOn(undefined, 'elsewhere', 'eve'), meta: { runId: 'e', contextId: 'd' } });
+
+    const watch = () =>
+      registry.watch({ contextId: 'c', principalId: 'eve' }, ({ meta: { runId } }) => {
+        seen.push(`+${runId}`);
+        return () => seen.push(`-${runId}`);
+      });
+    const stop = watch();
+    expect(registry.watchers()).toBe(1);
+    expect(seen).toEqual(['+going-on']);
+    const leaveNext = registry.add(runOn(undefined, 'next', 'eve'));
+    registry.add(runOn(undefined, 'anonymous'));
+    leave();
+    expect(seen).toEqual(['+going-on', '+next', '-going-on']);
+
+    const stopOther = watch();
+    seen.length = 0;
+    stop();
+    expect(seen).toEqual(['-next']);
+    leaveNext();
+    expect(seen).toEqual(['-next', '-next']);
+    stopOther();
+    expect(seen).toHaveLength(2);
+    expect(registry.watchers()).toBe(0);
+  });
+
+  test('knows the runs begun in a run, or in any of a conversation', () => {
+    const registry = createRunRegistry();
+    const child = (runId: string, parentRunId: string, contextId = 'c', principalId?: string) => {
+      const running = {
+        ...runOn(undefined, runId, principalId),
+        parent: { runId: parentRunId, contextId },
+      };
+      registry.add(running);
+      return running;
+    };
+    registry.add(runOn(undefined, 'a'));
+    const [first, second] = [child('a1', 'a'), child('b1', 'b')];
+    child('e1', 'e', 'elsewhere');
+    child('x1', 'a', 'c', 'eve');
+    expect(registry.begunIn({ contextId: 'c' })).toEqual([first, second]);
+    expect(registry.begunIn({ contextId: 'c', runId: 'b' })).toEqual([second]);
+    expect(registry.begunIn({ contextId: 'c', runId: 'c' })).toEqual([]);
   });
 
   test('a run that is over leaves a later one of its id alone', () => {

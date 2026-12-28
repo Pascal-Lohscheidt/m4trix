@@ -522,10 +522,10 @@ export type AuthResult = {
 };
 
 // @public
-export type AwaitedEvents = EventDef$6 | ReadonlyArray<EventDef$6>;
+export type AwaitedEvents = EventDef$7 | ReadonlyArray<EventDef$7>;
 
 // @public
-export type AwaitedResult<TAwaited extends AwaitedEvents> = TAwaited extends ReadonlyArray<infer E extends EventDef$6> ? EventEnvelope<E> : TAwaited extends AgentNetworkEventDef<string, infer PS> ? S.Schema.Type<PS> : never;
+export type AwaitedResult<TAwaited extends AwaitedEvents> = TAwaited extends ReadonlyArray<infer E extends EventDef$7> ? EventEnvelope<E> : TAwaited extends AgentNetworkEventDef<string, infer PS> ? S.Schema.Type<PS> : never;
 
 // @public (undocumented)
 export type BoundProxyPublisher = {
@@ -816,9 +816,9 @@ export type CompleteOptions = {
 // @public
 export class ConfiguredChannel {
     constructor(name: ChannelName);
-    events(events: ReadonlyArray<EventDef$7>): this;
+    events(events: ReadonlyArray<EventDef$8>): this;
     // (undocumented)
-    getEvents(): ReadonlyArray<EventDef$7>;
+    getEvents(): ReadonlyArray<EventDef$8>;
     // (undocumented)
     getProxies(): ReadonlyArray<ProxyDef>;
     // (undocumented)
@@ -1147,9 +1147,9 @@ export type EventEnvelope<E extends EventDef$2> = E extends AgentNetworkEventDef
 // @public
 export type EventHistory = {
     run(): Promise<readonly StoredEvent[]>;
-    context<E extends EventDef$8>(options: ReadEventsOptions<E>): Promise<EventPage<StoredEventOf<E>>>;
+    context<E extends EventDef$9>(options: ReadEventsOptions<E>): Promise<EventPage<StoredEventOf<E>>>;
     context(options?: ReadContextOptions): Promise<EventPage>;
-    latest<E extends EventDef$8>(events: E | ReadonlyArray<E>): Promise<{
+    latest<E extends EventDef$9>(events: E | ReadonlyArray<E>): Promise<{
         readonly event: StoredEventOf<E>;
         readonly cursor: string;
     } | undefined>;
@@ -1447,6 +1447,11 @@ export type FoldScope = 'context' | 'run';
 export type FoldStateOf<F> = F extends {
     initialState(): infer State;
 } ? State : never;
+
+// @public
+export type FollowOptions = RunEventsOptions & {
+    readonly after?: Pick<EventMeta, 'contextId' | 'runId' | 'eventId'> | string;
+};
 
 // @public
 export function formatSSE(envelope: Envelope, options?: FormatSSEOptions): string;
@@ -2113,6 +2118,19 @@ export function outputOf<TOutput>(tool: {
 }, part: Pick<ChatToolPart, 'toolName' | 'state' | 'output'>): TOutput | undefined;
 
 // @public
+export class PositionNotFoundError extends Error {
+    constructor(contextId: string);
+    // (undocumented)
+    readonly contextId: string;
+    readonly status: 404;
+    // (undocumented)
+    readonly _tag: "PositionNotFoundError";
+    toJSON(): {
+        readonly error: 'position_not_found';
+    };
+}
+
+// @public
 export type PostgresQuery = (text: string, params: Array<string | null>) => Promise<{
     readonly rows: ReadonlyArray<unknown>;
 }>;
@@ -2379,7 +2397,7 @@ export type RunHandle = {
     outcome(): Promise<RunOutcome>;
     cancel(): Promise<boolean>;
     events(options?: RunEventsOptions): AsyncIterable<Envelope>;
-    events<const E extends EventDef$5>(only: ReadonlyArray<E>, options?: RunEventsOptions): AsyncIterable<EventEnvelope<E>>;
+    events<const E extends EventDef$6>(only: ReadonlyArray<E>, options?: RunEventsOptions): AsyncIterable<EventEnvelope<E>>;
 };
 
 // @public
@@ -2501,6 +2519,10 @@ export type RunningNetwork<TDeps extends LayerDef$1 = never> = {
         readonly runId: string;
     }): EventHistory;
     history(scope: ConversationScope): ConversationHistory;
+    events<const E extends EventDef$5>(scope: ConversationScope, options: FollowOptions & {
+        readonly events: ReadonlyArray<E>;
+    }): AsyncIterable<EventEnvelope<E>>;
+    events(scope: ConversationScope, options?: FollowOptions): AsyncIterable<Envelope>;
     fold<F extends AnyContextFold>(fold: F, scope: ConversationScope): Promise<FoldReadStateOf<F>>;
     stop(options?: {
         drain?: Duration.Input;
@@ -2847,7 +2869,7 @@ export type StoredEvent<Name extends string = string, Payload = unknown> = {
 };
 
 // @public
-export type StoredEventOf<E extends EventDef$8> = E extends AgentNetworkEventDef<infer Name, infer Payload> ? StoredEvent<Name, JsonOf<Payload['Encoded']>> : never;
+export type StoredEventOf<E extends EventDef$9> = E extends AgentNetworkEventDef<infer Name, infer Payload> ? StoredEvent<Name, JsonOf<Payload['Encoded']>> : never;
 
 // @public
 export class StoreTimeoutError extends Error {

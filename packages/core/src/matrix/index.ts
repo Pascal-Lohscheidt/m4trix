@@ -32,6 +32,7 @@ export {
 } from './agent-network/channel.js';
 export { childContextPrefix } from './agent-network/child-context.js';
 export { ChildRunEnded } from './agent-network/child-run-ended.js';
+export type { ConversationScope, FollowOptions } from './agent-network/conversation-events.js';
 export { EventAggregator } from './agent-network/event-aggregator.js';
 export type {
   Envelope,
@@ -55,6 +56,7 @@ export {
   NetworkStoppedError,
   NoListenerError,
   RunEndedError,
+  PositionNotFoundError,
   RunIdInUseError,
   SlowReaderError,
 } from './agent-network/run-errors.js';
@@ -118,7 +120,6 @@ export type {
 } from './agent-network/run-options.js';
 export type {
   ConversationHistory,
-  ConversationScope,
   NetworkStartOptions,
   RunningNetwork,
 } from './agent-network/running-network.js';

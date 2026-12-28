@@ -51,6 +51,30 @@ export class NoListenerError extends Error {
 }
 
 /**
+ * A conversation was to be followed from an event on that it does not have (any more): it was
+ * deleted or it expired, also while it was followed, or the event is not one of it. Whoever follows
+ * it has to load it again.
+ */
+export class PositionNotFoundError extends Error {
+  readonly _tag = 'PositionNotFoundError' as const;
+  /** What `FetchEndpoint` and `ExpressEndpoint` answer a request with that comes back with it. */
+  readonly status = 404 as const;
+
+  constructor(readonly contextId: string) {
+    super(
+      `The conversation ${JSON.stringify(contextId)} does not have the event to go on after (any ` +
+        'more): load it again',
+    );
+    this.name = 'PositionNotFoundError';
+  }
+
+  /** The response body: `{ error: 'position_not_found' }`. */
+  toJSON(): { readonly error: 'position_not_found' } {
+    return { error: 'position_not_found' };
+  }
+}
+
+/**
  * Who reads a channel (`plane.subscribe`, a proxy's `subscribeOutbound`, a stream that started no
  * run) did not keep up: so many events waited for it that it was ended. It got everything up to
  * there. Nobody else was held up.

@@ -1,4 +1,5 @@
 import { Result, type Schema as S } from 'effect';
+import { decodeJson } from '../json-codec.js';
 import {
   acceptJson,
   acceptValue,
@@ -67,6 +68,11 @@ export type EventPayloads = {
   ) => Result.Result<StoredEvent, NotJsonCompatibleError>;
   /** See `wireEnvelope`. */
   readonly wire: (envelope: Envelope) => Envelope;
+  /**
+   * The payload of a stored event as agents get it: decoded with the event's schema, or with that of
+   * `def` when the network knows none.
+   */
+  readonly readStored: (event: Envelope, def?: EventDef) => Result.Result<unknown, S.SchemaError>;
 };
 
 /** An event from outside as it is published, or why it is refused (see `acceptPublish`). */
@@ -198,6 +204,11 @@ export function createEventPayloads(
       // A transient event may hold a secret (S.Redacted): it is sent as "<redacted>".
       const payload = wirePayloadOf(schema, envelope.payload);
       return payload === envelope.payload ? envelope : { ...envelope, payload };
+    },
+
+    readStored: ({ name, payload }, def) => {
+      const schema = schemaOf(name) ?? def?.payload;
+      return schema ? decodeJson(schema, payload) : Result.succeed(payload);
     },
   };
 }

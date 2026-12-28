@@ -1,6 +1,7 @@
 import { Context, Deferred, Effect, Exit, Layer, type Schema as S } from 'effect';
 import * as Duration from 'effect/Duration';
 import * as Scope from 'effect/Scope';
+import type { EventEnvelope } from '../agent-builder.js';
 import type { AnyContextFold, FoldReadStateOf } from '../context/context-fold.js';
 import { createFoldReader } from '../context/fold-reader.js';
 import {
@@ -19,6 +20,13 @@ import type {
 import { assertPrincipal } from '../principal.js';
 import { guardNetworkTracer, tracerFailureLogger } from '../tracing/network-tracer.js';
 import type { AgentNetwork } from './agent-network.js';
+import type { AgentNetworkEventDef } from './agent-network-event.js';
+import {
+  type ConversationScope,
+  eventsOfConversations,
+  type FollowOptions,
+} from './conversation-events.js';
+import type { Envelope } from './envelope.js';
 import { createEventPlane, type EventPlane, startAgents } from './event-plane.js';
 import { type EventHistory, storeKeyOf } from './history.js';
 import { assertOpen, closeToNewRuns, internalsOf, runStreams } from './plane-internals.js';
@@ -36,6 +44,7 @@ import type { RunHandle, RunTimeouts, RunUntilOptions, StartRunOptions } from '.
 import { answerOf, type ClaimedRun, pickTimeouts, principalMeta } from './run-starter.js';
 
 type LayerDef = DependencyLayerDef<string, unknown, S.Constraint>;
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
 /** Options of `network.start()`. The limits and timeouts hold for the app's runs. */
 export type NetworkStartOptions<TDeps extends LayerDef = never> = ([TDeps] extends [never]
@@ -52,9 +61,6 @@ export type NetworkStartOptions<TDeps extends LayerDef = never> = ([TDeps] exten
   capacity?: number;
 } & RunTimeouts &
   RunLimitOptions;
-
-/** Which conversation to read, and whose: without a `principal`, an anonymous one. */
-export type ConversationScope = ActingPrincipal & { readonly contextId: string };
 
 /** The history of a conversation read from outside its runs (`app.history`). */
 export type ConversationHistory = Pick<EventHistory, 'context' | 'latest'>;
@@ -128,6 +134,35 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    */
   history(scope: ConversationScope & { readonly runId: string }): EventHistory;
   history(scope: ConversationScope): ConversationHistory;
+  /**
+   * The events of a conversation as they come, across all its runs, whoever starts them: every
+   * durable one after `after` once, in the order of the store, and transient ones while you read. It
+   * goes on until you stop reading or the app stops. Payloads are values, as agents get them.
+   *
+   * ```ts
+   * for await (const { payload } of app.events({ contextId, principal }, { events: [Answer] })) {
+   *   await notify(payload.text);
+   * }
+   * ```
+   *
+   * To miss nothing between two readers, go on after the last event you had: `{ after: event.meta }`.
+   * Reading rejects with `PositionNotFoundError` when the conversation does not have that event, or
+   * does not have it any more: it was deleted or it expired, also while you read. It rejects with the
+   * error of the store when that fails several times in a row.
+   *
+   * Whoever does not read, or reads slowly, holds back nobody: later it gets what the store has, and
+   * of the transient events the newest 1000. While it is read, the runs in the conversation have a
+   * reader, so none is cancelled for want of one (see `reconnectWindow` of `registerSSEStream`). It
+   * sees the runs of this process. Those of another one show up with the next event of this one.
+   */
+  events<const E extends EventDef>(
+    scope: ConversationScope,
+    options: FollowOptions & {
+      /** Only the events of these definitions, typed. */
+      readonly events: ReadonlyArray<E>;
+    },
+  ): AsyncIterable<EventEnvelope<E>>;
+  events(scope: ConversationScope, options?: FollowOptions): AsyncIterable<Envelope>;
   /**
    * Reads a conversation through a fold, as an agent does with `folds.<name>()`: its state now,
    * read-only. Rejects for a run-scoped fold.
@@ -270,6 +305,7 @@ export function startNetwork<TDeps extends LayerDef>(
           scope.runId === undefined ? { context: readContext, latest } : history
         ) as EventHistory;
       },
+      events: eventsOfConversations(anyNetwork, plane),
       fold: async (fold, scope) => {
         const history = historyOf(scope, 'app.fold');
         if (fold.scope === 'run') {

@@ -1,0 +1,301 @@
+import { isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
+import type { EventMeta } from './agent-network-event.js';
+import type { ChannelName } from './channel.js';
+import type { LogRead } from './conversation-reads.js';
+import type { Envelope } from './envelope.js';
+import type { EventPlane } from './event-plane.js';
+import { internalsOf, isTransientEvent } from './plane-internals.js';
+import type { RunningRun } from './run-registry.js';
+import type { StoredEvent } from './stores/agent-network-store.js';
+
+/**
+ * How many events that were told are held for a reader that has not taken them yet, over all the logs
+ * it follows. Of older ones the durable are read from the store, and the transient are gone.
+ */
+export const EVENTS_HELD = 1_000;
+
+/** An event as it was told, and the plane it was published on. */
+type ToldEvent = {
+  readonly envelope: Envelope;
+  readonly channels: readonly ChannelName[];
+  readonly plane: EventPlane;
+  readonly isTransient: boolean;
+  /** Its place among all that the reader was told. */
+  readonly number: number;
+};
+
+/** What a reader was told, of all the logs it follows, and has not taken yet. */
+export type Held = {
+  /** How many events it was told so far. */
+  told: number;
+  /** How many of them are held. */
+  count: number;
+  readonly logs: Set<{
+    /** The place of the oldest one it holds. */
+    readonly oldest: () => number | undefined;
+    readonly dropOldest: () => void;
+  }>;
+};
+export const nothingHeld = (): Held => ({ told: 0, count: 0, logs: new Set() });
+
+/** Lets go of the oldest event of all logs once there are too many. */
+function dropOne({ count, logs }: Held): void {
+  if (count <= EVENTS_HELD) return;
+  let first: { readonly number: number; readonly drop: () => void } | undefined;
+  for (const { oldest, dropOldest } of logs) {
+    const number = oldest();
+    if (number === undefined || (first && first.number < number)) continue;
+    first = { number, drop: dropOldest };
+  }
+  first?.drop();
+}
+
+/** An event of a followed log. It has at least one of `stored` and `told`. */
+export type FollowedEvent = {
+  readonly name: string;
+  readonly meta: EventMeta;
+  readonly channels: readonly string[] | undefined;
+  /** As the store has it. Not for a transient one, nor for one that was told and could not be stored. */
+  readonly stored: StoredEvent | undefined;
+  /** As agents got it. Not for one that was stored before it was followed. */
+  readonly told: ToldEvent | undefined;
+  /** Its place among those told; 0 for one that was stored before. */
+  readonly number: number;
+};
+
+/**
+ * One log that is followed: that of a conversation, or that of one run which has another conversation
+ * than the one it was begun in. What the store has is given once, in its order. That is why it comes
+ * from there: runs may overlap, and are told of their events in another order than the store has
+ * them. What is told of a run says when to read, and has the transient events, which come where they
+ * were told: after the durable events of their run before them, and before those after them.
+ */
+export type FollowedLog = {
+  /** Listens to a run whose events are in the log, until what it returns is called. */
+  readonly hear: (running: RunningRun) => () => void;
+  /**
+   * Its next event, if it has one yet: the same one until `take`. Reads on when it has to, then
+   * `onChange` is called.
+   */
+  readonly peek: () => FollowedEvent | undefined;
+  readonly take: () => void;
+  /** All that was stored when it was last read, and all that was told since, was taken. */
+  readonly isDrained: () => boolean;
+  /** Not everything of before is read yet. */
+  readonly isBehind: () => boolean;
+  /** Whatever `fromNow` said: what the store has when the log is first read is given, too. */
+  readonly fromBeginning: () => void;
+  /** It holds nothing that only it has. */
+  readonly holdsNothing: () => boolean;
+  readonly close: () => void;
+};
+
+/** What is known of a run that is listened to. */
+type HeardRun = {
+  readonly writing: () => string | undefined;
+  /** The event the store had before it was told: when it is, it is not a new one. */
+  early: string | undefined;
+};
+
+export function followLog(input: {
+  /**
+   * Reads what the store has after the last event it gave. `last` is the last durable one taken.
+   * Is called again when it is done.
+   */
+  readonly readOn: (last: string | undefined) => Promise<LogRead>;
+  /** Its events are of one run, so they are told in the order of the store: no need to read them. */
+  readonly isOfOneRun: boolean;
+  /** Leaves out what the store has when the log is first read, but for what is told since. */
+  readonly fromNow: boolean;
+  readonly held: Held;
+  /** Called for each event told, before anything is made of it. */
+  readonly onTold: (envelope: Envelope) => void;
+  readonly onChange: () => void;
+  readonly onFailure: (error: unknown) => void;
+}): FollowedLog {
+  const { readOn, isOfOneRun, held, onTold, onChange, onFailure } = input;
+  /** Those told and not taken, oldest first. */
+  const waiting: ToldEvent[] = [];
+  const heard = new Map<string, HeardRun>();
+  /** Read, and not taken yet. */
+  let page: readonly StoredEvent[] = [];
+  let index = 0;
+  let isReading = false;
+  let isNew = input.fromNow;
+  let last: string | undefined;
+  /** What was told until then is in what was read; -1: there is more to read. */
+  let readUntil = -1;
+  /** The last durable event told that is not in `waiting` any more: only the store has it. */
+  let droppedAt = 0;
+  /**
+   * Events that the store did not take, given as they were told, and their numbers. It may turn out
+   * that it has them.
+   */
+  const given = new Map<string | undefined, number>();
+  let ready: FollowedEvent | undefined;
+
+  const inHeld = {
+    oldest: () => waiting[0]?.number,
+    dropOldest: () => {
+      const [dropped] = letGo(0);
+      if (dropped && !dropped.isTransient) droppedAt = dropped.number;
+    },
+  };
+  held.logs.add(inHeld);
+  /** Takes the event at `place` out of `waiting`. */
+  const letGo = (place: number): ToldEvent[] => {
+    const gone = waiting.splice(place, 1);
+    held.count -= gone.length;
+    return gone;
+  };
+
+  const isBehind = (): boolean => index < page.length || readUntil < droppedAt;
+
+  const hear: FollowedLog['hear'] = (running) => {
+    const { plane, run, meta } = running;
+    const known: HeardRun = { writing: run.writing, early: undefined };
+    heard.set(meta.runId, known);
+    const stopListening = run.listen((envelope, channels) => {
+      onTold(envelope);
+      const { eventId } = envelope.meta;
+      if (eventId !== undefined && eventId === known.early) {
+        known.early = undefined;
+        return;
+      }
+      const number = ++held.told;
+      const isTransient = isTransientEvent(plane, envelope.name);
+      waiting.push({ envelope, channels, plane, isTransient, number });
+      held.count++;
+      dropOne(held);
+      onChange();
+    });
+    return () => {
+      stopListening();
+      heard.delete(meta.runId);
+    };
+  };
+
+  const read = (): void => {
+    if (isReading) return;
+    isReading = true;
+    // It would have been in what was read since.
+    for (const [eventId, number] of given) if (number <= readUntil) given.delete(eventId);
+    const startedAt = held.told;
+    readOn(last).then(({ events, isAll }) => {
+      isReading = false;
+      page = events;
+      index = 0;
+      readUntil = isAll ? startedAt : -1;
+      if (isNew) {
+        isNew = false;
+        const first = events.findIndex(
+          ({ meta: { runId, eventId } }) => placeOf(eventId) >= 0 || isBeingWritten(runId, eventId),
+        );
+        index = first < 0 ? events.length : first;
+        last = events[index - 1]?.meta.eventId;
+      }
+      onChange();
+    }, onFailure);
+  };
+
+  const isBeingWritten = (runId: string, eventId: string | undefined): boolean =>
+    eventId !== undefined && heard.get(runId)?.writing() === eventId;
+
+  /** Where the durable event is in `waiting`. */
+  const placeOf = (eventId: string | undefined): number =>
+    waiting.findIndex(({ envelope }) => envelope.meta.eventId === eventId);
+
+  /** `told` as it is given; it leaves `waiting`. */
+  const giveTold = (place: number): FollowedEvent => {
+    const [told] = letGo(place) as [ToldEvent];
+    const { envelope, channels, number } = told;
+    const { name, meta } = envelope;
+    return { name, meta, channels, stored: undefined, told, number };
+  };
+
+  /** The next event of `page`, or a transient one that was told before it. */
+  const giveStored = (stored: StoredEvent): FollowedEvent | undefined => {
+    const { name, meta, channels } = stored;
+    const { runId, eventId } = meta;
+    if (isFoldCheckpointEvent(stored)) {
+      index++;
+      last = eventId;
+      return undefined;
+    }
+    const place = placeOf(eventId);
+    const run = heard.get(runId);
+    const isEarly = place < 0 && isBeingWritten(runId, eventId);
+    const end = isEarly ? waiting.length : place;
+    const before = waiting.findIndex(
+      ({ envelope, isTransient }, at) => at < end && isTransient && envelope.meta.runId === runId,
+    );
+    if (before >= 0) return giveTold(before);
+    index++;
+    last = eventId;
+    if (isEarly && run) run.early = eventId;
+    if (given.delete(eventId)) return undefined;
+    const [told] = place < 0 ? [] : letGo(place);
+    const number = told?.number ?? (isEarly ? held.told : 0);
+    return { name, meta, channels, stored, told, number };
+  };
+
+  const next = (): FollowedEvent | undefined => {
+    for (;;) {
+      const stored = page[index];
+      if (stored) {
+        const event = giveStored(stored);
+        if (event) return event;
+        continue;
+      }
+      if (page.length > 0) {
+        page = [];
+        index = 0;
+      }
+      if (isBehind()) {
+        read();
+        return undefined;
+      }
+      const [first] = waiting;
+      if (!first) return undefined;
+      if (first.isTransient) return giveTold(0);
+      const { envelope, plane } = first;
+      const { eventId } = envelope.meta;
+      if (!internalsOf(plane).isKept(envelope)) {
+        given.set(eventId, first.number);
+        return giveTold(0);
+      }
+      if (isOfOneRun) {
+        last = eventId;
+        return giveTold(0);
+      }
+      if (first.number > readUntil) {
+        read();
+        return undefined;
+      }
+      // The store had it before the position (or it was deleted since): it is told late.
+      letGo(0);
+    }
+  };
+
+  return {
+    hear,
+    peek: () => {
+      ready ??= next();
+      return ready;
+    },
+    take: () => {
+      ready = undefined;
+    },
+    isDrained: () => ready === undefined && !isBehind() && waiting.length === 0,
+    isBehind,
+    fromBeginning: () => {
+      isNew = false;
+    },
+    holdsNothing: () => ready === undefined && waiting.length === 0,
+    close: () => {
+      held.logs.delete(inHeld);
+      held.count -= waiting.length;
+      waiting.length = 0;
+    },
+  };
+}

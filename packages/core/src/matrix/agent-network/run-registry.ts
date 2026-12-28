@@ -12,7 +12,12 @@ export type RunningRun = {
   readonly run: TrackedRun;
   /** True for a run begun in another one, which ends it. */
   readonly isChild: boolean;
+  /** The run that such a one was begun in. */
+  readonly parent?: RunMeta;
 };
+
+/** A conversation of a principal; without one, of anonymous runs. */
+export type Conversation = { readonly contextId: string; readonly principalId?: string };
 
 /**
  * The runs of one network going on in this process, on whichever of its planes (an app's, an
@@ -30,6 +35,21 @@ export type RunRegistry = {
   readonly find: (runId: string, principalId: string | undefined) => RunningRun | undefined;
   /** The runs on `plane`, those just ending included. */
   readonly on: (plane: EventPlane) => readonly RunningRun[];
+  /** The runs begun in `parent` that go on; for a conversation, in any of its runs. */
+  readonly begunIn: (
+    parent: Conversation & { readonly runId?: string },
+  ) => ReadonlyArray<RunningRun & { readonly parent: RunMeta }>;
+  /**
+   * Calls `onRun` with each run of the conversation that goes on, and with each that begins, before
+   * anything of it is published. What `onRun` returns is called when that run is over. Call what
+   * `watch` returns, once, to stop: it calls the ones left.
+   */
+  readonly watch: (
+    conversation: Conversation,
+    onRun: (running: RunningRun) => () => void,
+  ) => () => void;
+  /** How many watch a conversation. */
+  readonly watchers: () => number;
   /**
    * True for the id of a run that goes on, or of one of those that ended last, whoever it belongs
    * to: no other run gets it.
@@ -39,16 +59,31 @@ export type RunRegistry = {
   readonly size: () => number;
 };
 
+/** Who watches a conversation, and what to call when a run it was told of is over. */
+type Watcher = {
+  readonly join: (running: RunningRun) => void;
+  readonly leave: (running: RunningRun) => void;
+};
+
+const keyOf = ({ contextId, principalId }: Conversation): string =>
+  JSON.stringify([contextId, principalId]);
+
 export function createRunRegistry(): RunRegistry {
   const runs = new Map<string, RunningRun>();
   const ended = new Set<string>();
+  const watching = new Map<string, Set<Watcher>>();
+  const watchersOf = ({ meta: { contextId }, principalId }: RunningRun): Iterable<Watcher> => [
+    ...(watching.get(keyOf({ contextId, principalId })) ?? []),
+  ];
   return {
     add: (running) => {
       const { runId } = running.meta;
       runs.set(runId, running);
+      for (const { join } of watchersOf(running)) join(running);
       return () => {
         if (runs.get(runId) !== running) return;
         runs.delete(runId);
+        for (const { leave } of watchersOf(running)) leave(running);
         ended.add(runId);
         if (ended.size > ENDED_RUNS_REMEMBERED) {
           for (const oldest of ended) {
@@ -63,6 +98,37 @@ export function createRunRegistry(): RunRegistry {
       return running?.principalId === principalId ? running : undefined;
     },
     on: (plane) => [...runs.values()].filter((run) => run.plane === plane),
+    begunIn: ({ contextId, principalId, runId }) =>
+      [...runs.values()].filter(
+        (running): running is RunningRun & { readonly parent: RunMeta } =>
+          running.parent?.contextId === contextId &&
+          running.principalId === principalId &&
+          (runId === undefined || running.parent.runId === runId),
+      ),
+    watch: (conversation, onRun) => {
+      const key = keyOf(conversation);
+      const leaving = new Map<RunningRun, () => void>();
+      const watcher: Watcher = {
+        join: (running) => leaving.set(running, onRun(running)),
+        leave: (running) => {
+          leaving.get(running)?.();
+          leaving.delete(running);
+        },
+      };
+      const watchers = watching.get(key) ?? new Set();
+      watching.set(key, watchers.add(watcher));
+      const { contextId, principalId } = conversation;
+      for (const running of [...runs.values()]) {
+        const isInIt = running.meta.contextId === contextId && running.principalId === principalId;
+        if (isInIt) watcher.join(running);
+      }
+      return () => {
+        watchers.delete(watcher);
+        if (watchers.size === 0 && watching.get(key) === watchers) watching.delete(key);
+        for (const running of [...leaving.keys()]) watcher.leave(running);
+      };
+    },
+    watchers: () => [...watching.values()].reduce((sum, { size }) => sum + size, 0),
     isUsed: (runId) => runs.has(runId) || ended.has(runId),
     size: () => runs.size,
   };

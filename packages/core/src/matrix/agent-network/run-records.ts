@@ -78,6 +78,8 @@ export type RunRecord = {
    * a run's events reach the store in publish order whatever the store's latency.
    */
   writes: Promise<void>;
+  /** The `eventId` of the event being written: the store may have it before anybody is told. */
+  writing: string | undefined;
   /**
    * Effects the run's agents queued for publishing (emits, `complete()`, failures), run in order
    * by one drain fiber, so an invocation's emits stay in order and ahead of the run end it causes.
@@ -216,6 +218,7 @@ const newRunRecord = (limits: ResolvedRunLimits): RunRecord => ({
   contextId: undefined,
   owner: undefined,
   writes: Promise.resolve(),
+  writing: undefined,
   unstored: new Set(),
   listeners: new Set(),
   treeListeners: new Set(),
