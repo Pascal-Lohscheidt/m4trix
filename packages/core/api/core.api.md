@@ -570,6 +570,7 @@ export type BoundTool<TInput = unknown, TOutput = unknown> = {
     readonly schema: ToolSchema<TInput, TOutput>;
     toJsonSchema(): ToolJsonSchema;
     needsApproval(input: unknown, options?: ToolExecuteOptions): Promise<boolean>;
+    readonly rerun?: boolean;
     execute(input: unknown, options?: ToolExecuteOptions): Promise<TOutput>;
     executeForModel(input: unknown, options?: ToolExecuteOptions): Promise<ToolModelResult<TOutput>>;
 };
@@ -1649,6 +1650,7 @@ export type JsonSchemaToolOptions<TOutput = unknown> = {
     readonly parameters: Readonly<Record<string, unknown>>;
     readonly execute: (ctx: ToolExecutionContext<Record<string, unknown>, object>) => TOutput | Promise<TOutput>;
     readonly needsApproval?: (input: Record<string, unknown>, ctx: ToolApprovalContext<object>) => boolean | Promise<boolean>;
+    readonly rerun?: boolean;
 };
 
 // @public
@@ -1811,6 +1813,7 @@ export function mcpTools(client: McpClient, options?: McpToolsOptions): McpToolS
 export type McpToolsOptions = {
     readonly prefix?: string;
     readonly include?: ReadonlyArray<string>;
+    readonly rerun?: (name: string) => boolean;
 };
 
 // @public
@@ -3119,6 +3122,7 @@ export class Tool<TInput = unknown, TOutput = unknown, TDeps extends DependencyL
         description: string;
     }): Tool<typeof NoInput.Type, unknown, never, never>;
     output<OSchema extends S.Constraint>(schema: OSchema): Tool<TInput, S.Schema.Type<OSchema>, TDeps, TEmits>;
+    rerun(again: boolean): Tool<TInput, TOutput, TDeps, TEmits>;
     retry(options: ToolRetryOptions): Tool<TInput, TOutput, TDeps, TEmits>;
     timeout(duration: Duration.Input): Tool<TInput, TOutput, TDeps, TEmits>;
 }
@@ -3161,6 +3165,7 @@ export type ToolDefinition<TInput = unknown, TOutput = unknown, TDeps extends De
     readonly emitEvents: ReadonlyArray<TEmits>;
     readonly replyEvents?: ReadonlyArray<string>;
     readonly agents?: ReadonlyArray<AnyAgent>;
+    readonly rerun?: boolean;
     toJsonSchema(): ToolJsonSchema;
     bind(options: ToolBindOptions<LayersFromDeps<TDeps>, TEmits>): BoundTool<TInput, TOutput>;
 };
