@@ -355,7 +355,11 @@ export function recordRun(
   });
   return {
     log,
-    recorded,
+    recorded: () => {
+      const now = recorded();
+      // As soon as that is known, not only once it goes on with what the store has.
+      return { ...now, meta: { ...now.meta, ...run.elsewhere()?.meta } };
+    },
     stop: () => {
       for (const stop of stops) stop();
       stops.clear();

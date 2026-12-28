@@ -1837,6 +1837,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         }
       },
       reportSkip: createSkipReporter(logger, metric),
+      hasLedger: store.runs !== undefined,
       elsewhere: elsewhereOf,
       findStarted: (...start) => network.getRunPlaces(store).findStarted(...start),
       forgetUnbegun: (runId) => {

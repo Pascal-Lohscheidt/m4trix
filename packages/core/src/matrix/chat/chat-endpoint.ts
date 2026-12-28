@@ -3,7 +3,7 @@ import { isReport } from '../agent-network/child-ended.js';
 import type { Envelope } from '../agent-network/envelope.js';
 import { idBefore, sseEventId } from '../agent-network/event-position.js';
 import { storeKeyOf } from '../agent-network/history.js';
-import { waitingIn, whereTo } from '../agent-network/plane-internals.js';
+import { isRunKnown, waitingIn, whereTo } from '../agent-network/plane-internals.js';
 import { type ChildStartedPayload, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
@@ -48,7 +48,7 @@ export type ChatAuthResult =
  * `FetchEndpoint`), and who may do what in which chat.
  */
 export type ChatEndpointOptions = Omit<
-  SseProxyConsumerOptions,
+  SseProxyConsumerOptions<never, [typeof UserMessage, typeof ApprovalDecided]>,
   // What starts a run is the chat's business, and layers are the app's.
   'auth' | 'triggerEvents' | 'onRequest' | 'layers'
 > &
@@ -262,7 +262,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
       if (!position.startsWith(`${encodeURIComponent(chat.contextId)}/`)) {
         throw new ExposeRunNotFoundError();
       }
-    } else if (runId !== undefined) {
+    } else if (runId !== undefined && !isRunKnown(running.plane, runId)) {
       const events = await running.history({ ...chat, runId }).run();
       if (events.length > 0) return Response.json({ error: 'run_id_in_use' }, { status: 409 });
     }

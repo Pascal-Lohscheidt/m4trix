@@ -13,10 +13,14 @@ export type FetchHandler = (request: Request) => Promise<Response>;
 
 /** Options of `FetchEndpoint.from()`. */
 export type FetchEndpointOptions = {
-  /** The run's conversation id for a request. Default: a fresh id per request. */
-  requestToContextId?: (request: Request) => string;
-  /** The run id for a request. Default: a fresh id per request. */
-  requestToRunId?: (request: Request) => string;
+  /**
+   * The run's conversation id for a request. Without it, or for a request that has none
+   * (`undefined`, `null`), the run gets a conversation of its own. Do not make an id up: a request
+   * that is sent again (`Idempotency-Key`) would be one about another conversation.
+   */
+  requestToContextId?: (request: Request) => string | null | undefined;
+  /** The run id for a request. Without it, or for a request that has none, the run gets a new one. */
+  requestToRunId?: (request: Request) => string | null | undefined;
   /**
    * Interval of the heartbeat comment (`: ping`) that keeps idle streams open through proxies and
    * load balancers. Default `'8 seconds'`; `Infinity` disables it.
@@ -73,7 +77,7 @@ const unlessAborted = (writing: Promise<void>, signal: AbortSignal): Promise<voi
  * @example
  * const api = network.expose(registerSSEStream({ channel: 'client', auth, triggerEvents: [Ask] }));
  * const handler = FetchEndpoint.from(api, {
- *   requestToContextId: (req) => req.headers.get('x-conversation-id') ?? crypto.randomUUID(),
+ *   requestToContextId: (req) => req.headers.get('x-conversation-id'),
  * }).handler();
  * export const GET = handler;
  * export const POST = handler;
@@ -90,8 +94,9 @@ export const FetchEndpoint = {
     options: FetchEndpointOptions = {},
   ): {
     /**
-     * Streams a run as SSE: a new one, or the one a reconnecting client resumes. A 204 when
-     * `onRequest` began none.
+     * Streams a run as SSE: a new one, the one a reconnecting client resumes, or that of an earlier
+     * request with the same `Idempotency-Key` (see `idempotencyKey` of `registerSSEStream`). A 204
+     * when `onRequest` began none.
      *
      * A request that begins a run and accepts JSON but no event stream (`Accept: application/json`)
      * is answered as soon as the run has begun: a 202 with an `AcceptedRun`, `{ runId, contextId,
@@ -126,11 +131,7 @@ export const FetchEndpoint = {
       requestToRunId?: (request: Request) => string | undefined;
     }): FetchHandler;
   } {
-    const {
-      requestToContextId = (): string => crypto.randomUUID(),
-      requestToRunId = (): string => crypto.randomUUID(),
-      waitUntil,
-    } = options;
+    const { requestToContextId, requestToRunId, waitUntil } = options;
     const heartbeatMs = heartbeatMillis(options.heartbeat);
     const handle = handleOf(source, 'FetchEndpoint', options.logger);
 
@@ -213,13 +214,13 @@ export const FetchEndpoint = {
         streamRoute(
           (api) => api,
           (request) => ({
-            contextId: requestToContextId(request),
-            runId: requestToRunId(request),
+            contextId: requestToContextId?.(request) ?? undefined,
+            runId: requestToRunId?.(request) ?? undefined,
           }),
         ),
 
       conversationHandler() {
-        const contextIdOf = followedBy(options.requestToContextId, 'FetchEndpoint');
+        const contextIdOf = followedBy(requestToContextId, 'FetchEndpoint');
         return streamRoute(
           (api) => conversationsOf(api, 'FetchEndpoint'),
           (request) => ({ contextId: contextIdOf(request) }),
@@ -232,7 +233,7 @@ export const FetchEndpoint = {
           try {
             await cancelRequestedRun(
               await cancellable(),
-              { request, contextId: options.requestToContextId?.(request) },
+              { request, contextId: requestToContextId?.(request) ?? undefined },
               runIdOf && (() => runIdOf(request)),
             );
             return Response.json(CANCELLED_BODY);

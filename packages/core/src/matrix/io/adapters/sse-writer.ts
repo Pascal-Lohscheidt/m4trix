@@ -1,5 +1,6 @@
 import type * as Duration from 'effect/Duration';
 import type { Envelope, RunMeta } from '../../agent-network/event-plane.js';
+import { parseSseEventId } from '../../agent-network/event-position.js';
 import { isRunEndEnvelope, streamFailedEnvelope } from '../../agent-network/run-lifecycle.js';
 import { toMillis } from '../../duration.js';
 import type { NetworkLogger } from '../../logger.js';
@@ -56,12 +57,15 @@ export async function pipeSSE(
     readonly heartbeatMs: number | undefined;
     readonly logger: Required<Pick<NetworkLogger, 'warn' | 'error'>>;
     readonly signal?: AbortSignal;
-    /** The run the stream is about, until an event says otherwise (for the failure event). */
+    /**
+     * The run the stream is about, for the failure event: until its `startId` or an event says which
+     * that is.
+     */
     readonly meta: { readonly runId?: string; readonly contextId?: string };
   },
 ): Promise<void> {
   const { heartbeatMs, logger, signal } = options;
-  const { runId = '', contextId = '' } = options.meta;
+  const { runId = '', contextId = '' } = parseSseEventId(stream.startId ?? '') ?? options.meta;
   let meta: RunMeta = { runId, contextId };
   let ended = false;
   let pending = 0;

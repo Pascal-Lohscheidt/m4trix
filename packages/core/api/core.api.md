@@ -614,7 +614,7 @@ export type ChatEndpoint = {
 export function chatEndpoint<TDeps extends LayerDef = never>(app: RunningNetwork<TDeps> | (() => RunningNetwork<TDeps> | Promise<RunningNetwork<TDeps>>), options?: ChatEndpointOptions): ChatEndpoint;
 
 // @public
-export type ChatEndpointOptions = Omit<SseProxyConsumerOptions, 'auth' | 'triggerEvents' | 'onRequest' | 'layers'> & Omit<FetchEndpointOptions, 'requestToContextId' | 'requestToRunId'> & {
+export type ChatEndpointOptions = Omit<SseProxyConsumerOptions<never, [typeof UserMessage, typeof ApprovalDecided]>, 'auth' | 'triggerEvents' | 'onRequest' | 'layers'> & Omit<FetchEndpointOptions, 'requestToContextId' | 'requestToRunId'> & {
     auth?: (request: Request, context: AuthContext<SentEvent<[typeof UserMessage, typeof ApprovalDecided]>>) => ChatAuthResult | Promise<ChatAuthResult>;
     chatId?: (request: Request) => string | null | undefined;
 };
@@ -1399,8 +1399,8 @@ export const ExpressEndpoint: {
 
 // @public
 export type ExpressEndpointOptions = {
-    requestToContextId?: (req: ExpressRequest) => string;
-    requestToRunId?: (req: ExpressRequest) => string;
+    requestToContextId?: (req: ExpressRequest) => string | null | undefined;
+    requestToRunId?: (req: ExpressRequest) => string | null | undefined;
     heartbeat?: Duration.Input;
     logger?: NetworkLogger;
 };
@@ -1445,8 +1445,8 @@ export const FetchEndpoint: {
 
 // @public
 export type FetchEndpointOptions = {
-    requestToContextId?: (request: Request) => string;
-    requestToRunId?: (request: Request) => string;
+    requestToContextId?: (request: Request) => string | null | undefined;
+    requestToRunId?: (request: Request) => string | null | undefined;
     heartbeat?: Duration.Input;
     logger?: NetworkLogger;
     waitUntil?: (work: Promise<unknown>) => void;
@@ -2956,6 +2956,7 @@ export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unk
     layers?: [TDeps] extends [never] ? Record<string, never> : LayerInstancesFromDeps<TDeps>;
     reconnectWindow?: Duration.Input;
     whenBusy?: WhenBusy;
+    idempotencyKey?: (event: SentEvent<TEvents>) => string | undefined;
     errorMessage?: (failure: ClientFailure) => string;
 } & RunTimeouts & RunLimitOptions;
 

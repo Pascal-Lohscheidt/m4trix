@@ -18,14 +18,14 @@ export function conversationsOf(api: ExposedAPI, adapter: string): StreamSource 
 
 /** @internal `requestToContextId`, which says what a `conversationHandler()` is to follow. */
 export function followedBy<TRequest>(
-  requestToContextId: ((request: TRequest) => string) | undefined,
+  requestToContextId: ((request: TRequest) => string | null | undefined) | undefined,
   adapter: string,
-): (request: TRequest) => string {
+): (request: TRequest) => string | undefined {
   if (!requestToContextId) {
     throw new Error(
       `${adapter}.conversationHandler: ${adapter}.from() needs requestToContextId, which says ` +
         'which conversation a request follows',
     );
   }
-  return requestToContextId;
+  return (request) => requestToContextId(request) ?? undefined;
 }

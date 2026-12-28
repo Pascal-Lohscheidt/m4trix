@@ -31,7 +31,7 @@ export type ExposeValidationErrorBody = {
  * does not match the trigger event's schema; when `Event.fromJson` throws in `onRequest`; when
  * `emitStartEvent` is given an event its schema rejects or a reserved `m4trix:` name (issue path
  * `name`); or when an id does not have 1 to 255 characters, or is that of the conversation of a child
- * run (paths `runId`, `contextId`). Nothing ran: no run, no agent, no trace. `FetchEndpoint` and
+ * run (paths `runId`, `contextId`, `idempotencyKey`). Nothing ran: no run, no agent, no trace. `FetchEndpoint` and
  * `ExpressEndpoint` answer it with a 400 and `toJSON()` as the body; custom proxies can do the same.
  */
 export class ExposeValidationError extends Error {

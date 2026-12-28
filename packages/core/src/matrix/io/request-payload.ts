@@ -107,6 +107,16 @@ function headerOf(req: ExposeRequest, name: string): string | undefined {
   return (Array.isArray(value) ? value[0] : value) ?? undefined;
 }
 
+/**
+ * @internal The key with which a client may send a request again (`Idempotency-Key`), with or without
+ * the quotes that a string has in a header.
+ */
+export function idempotencyKeyOf(req: ExposeRequest): string | undefined {
+  const value = headerOf(req, 'idempotency-key')?.trim();
+  const quoted = value?.match(/^"(.*)"$/s)?.[1];
+  return quoted === undefined ? value : quoted.replace(/\\(["\\])/g, '$1');
+}
+
 /** The media types that a request accepts, in lower case. One with `q=0` is not. */
 const acceptedBy = (req: ExposeRequest): string[] =>
   (headerOf(req, 'accept') ?? '').split(',').flatMap((range) => {

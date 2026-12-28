@@ -132,6 +132,11 @@ export type PlaneInternals = {
   readonly isKept: (envelope: Envelope) => boolean;
   /** See `inspectRun`. */
   readonly runInfo: (runId: string) => RunInfo | undefined;
+  /**
+   * Whether the store has a ledger of its own (`runs`). Without one nobody knows the runs that began
+   * before this process did.
+   */
+  readonly hasLedger: boolean;
   /** A run that is not in this process, as the store has it. */
   readonly elsewhere: (run: RunMeta & Conversation) => RunElsewhere;
   /** See `RunPlaces`. */
@@ -397,6 +402,13 @@ export const acceptWire = (plane: EventPlane, envelope: Envelope): AcceptedPubli
  */
 export const inspectRun = (plane: EventPlane, runId: string): RunInfo | undefined =>
   internalsOf(plane).runInfo(runId);
+
+/**
+ * @internal Whether the runtime finds out by itself, when a run is begun on `plane`, that the id is
+ * that of the run `runId`. If not, only the events in the store tell.
+ */
+export const isRunKnown = (plane: EventPlane, runId: string): boolean =>
+  internalsOf(plane).hasLedger || inspectRun(plane, runId) !== undefined;
 
 /**
  * @internal The events with which the runs would begin that wait in a conversation of the network, in

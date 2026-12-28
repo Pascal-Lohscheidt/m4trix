@@ -143,12 +143,15 @@ export function listen(events: AsyncIterable<Envelope>) {
   return { heard, names: () => names(heard), done };
 }
 
-/** The stream of a client that begins a run with `go`. */
-export function open(app: RunningNetwork) {
+/** The stream of a client that begins a run with `go`, or what `headers` say in place of that. */
+export function open(app: RunningNetwork, headers: Record<string, string> = {}, run?: string) {
   const api = app.expose(registerSSEStream({ triggerEvents: [Go] }));
-  const post = FetchEndpoint.from(api, { requestToContextId: () => contextId }).handler();
-  const headers = { 'content-type': 'application/json' };
-  return openPage(post, new Request('http://test/', { method: 'POST', headers, body: '{}' }));
+  const post = FetchEndpoint.from(api, {
+    requestToContextId: () => contextId,
+    requestToRunId: () => run,
+  }).handler();
+  const all = { 'content-type': 'application/json', ...headers };
+  return openPage(post, new Request('http://test/', { method: 'POST', headers: all, body: '{}' }));
 }
 
 /** A worker that emits, waits until the test lets it go on, and emits more, whatever is said. */

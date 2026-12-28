@@ -3,7 +3,7 @@ import type { AgentNetwork } from '../agent-network/agent-network.js';
 import type { AgentNetworkEventDef, EventMeta } from '../agent-network/agent-network-event.js';
 import { type ConfiguredChannel, channelAcceptsEvent } from '../agent-network/channel.js';
 import { isChildContext } from '../agent-network/child-context.js';
-import type { Envelope, EventPlane } from '../agent-network/event-plane.js';
+import type { Envelope, EventPlane, RunMeta } from '../agent-network/event-plane.js';
 import {
   createEventPlane,
   inspectRun,
@@ -29,13 +29,20 @@ import {
   runEndEnvelope,
   runUnavailableEnvelope,
 } from '../agent-network/run-lifecycle.js';
-import { recordRun } from '../agent-network/run-log.js';
+import { type Recording, type RecordOptions, recordRun } from '../agent-network/run-log.js';
 import {
   type ClaimedRun,
   pickTimeouts,
   principalMeta,
   type RunStarter,
 } from '../agent-network/run-starter.js';
+import {
+  type FirstRun,
+  joinRun,
+  ledgerKeyOf,
+  type Started,
+  startOnce,
+} from '../agent-network/start-once.js';
 import { NonJsonPayloadError } from '../agent-network/stored-payload.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
 import { pickWhenBusy, type WhenBusy } from '../agent-network/when-busy.js';
@@ -73,6 +80,7 @@ import {
   assertAskedFor,
   assertReadAsJson,
   extractPayload,
+  idempotencyKeyOf,
   idIssues,
   positionOf,
   signalOf,
@@ -84,6 +92,7 @@ import type {
   ExposedStream,
   ExposeRequest,
   OnRequestContext,
+  SentEvent,
   StreamFactory,
   TriggerEvents,
 } from './types.js';
@@ -216,7 +225,10 @@ function createExposedStream(input: {
   /** Makes the wire form of a live event, when the client takes it. */
   toWire?: (envelope: Envelope) => Envelope;
   signal?: AbortSignal;
-  /** The run it is about now: when another one takes the event that it was to begin with, that. */
+  /**
+   * The run it is about now: another one when that takes the event it was to begin with, or has begun
+   * with the same key before (`TrackedRun.isDuplicate`).
+   */
   runId?: () => string;
   replay?: readonly Envelope[];
   seen?: ReadonlySet<string>;
@@ -230,14 +242,7 @@ function createExposedStream(input: {
   const { startId, errorMessage, children } = input;
   const told = (envelope: Envelope): Envelope => tellClient(envelope, { errorMessage, children });
 
-  return {
-    // A position is one in the run itself (see `sseEventId`): what reads a channel has none.
-    ...(runId && {
-      get runId() {
-        return runId();
-      },
-      idOf: (e: Envelope) => (e.meta.runId === runId() ? input.idOf(e) : undefined),
-    }),
+  const stream: ExposedStream = {
     ...(startId !== undefined && { startId }),
     errorMessage,
     async *[Symbol.asyncIterator](): AsyncIterableIterator<Envelope> {
@@ -268,6 +273,15 @@ function createExposedStream(input: {
         giveUp();
       }
     },
+  };
+  // A position is one in the run itself (see `sseEventId`): what reads a channel has none.
+  if (!runId) return stream;
+  return {
+    ...stream,
+    get runId() {
+      return runId();
+    },
+    idOf: (e) => (e.meta.runId === runId() ? input.idOf(e) : undefined),
   };
 }
 
@@ -368,15 +382,19 @@ export function createInteractiveStream<
     return onChannel && isWanted(event);
   };
   /**
-   * What a stream of `run` sends. It counts as one of the run's until the scope closes, and as one
-   * of the run that takes the event it was to begin with.
+   * What a stream of the run `meta` sends, which `record` records. It counts as one of the run's until
+   * the scope closes, and as one of the run that takes the event it was to begin with. `run`: in this
+   * process.
    */
-  const streamOf = (plane: EventPlane, run: TrackedRun, meta: EventMeta) =>
+  const streamOfRecorded = (
+    { plane, run, meta }: Pick<FirstRun, 'plane' | 'run' | 'meta'>,
+    record: (options: RecordOptions) => Recording,
+  ) =>
     Effect.acquireRelease(
       Effect.sync(() => {
         /** Those that came from the store. */
         const inWireForm = new WeakSet<Envelope>();
-        const { log, recorded, stop } = recordRun(plane, run, meta, {
+        const { log, recorded, stop } = record({
           children,
           accepts: (envelope, channels) =>
             isWaitOf(meta.runId, envelope) || carries({ ...envelope, channels }),
@@ -387,7 +405,7 @@ export function createInteractiveStream<
           },
         });
         let close: (() => void) | undefined = runStreams(plane).open(meta.runId);
-        run.steerer?.onMove((taker) => (isStored) => {
+        run?.steerer?.onMove((taker) => (isStored) => {
           if (!isStored || !close) return;
           close();
           close = runStreams(taker.plane).open(taker.meta.runId);
@@ -410,16 +428,25 @@ export function createInteractiveStream<
         runId: () => recorded().meta.runId,
       })),
     );
-  /** The position a client has before it gets an event of the run `runId`, which has `event`. */
-  const startIdOf = (
-    plane: EventPlane,
-    { meta, event }: ClaimedRun,
-    runId: string,
-  ): string | undefined =>
-    inspectRun(plane, meta.runId)?.queuedAs
+  /** That of `run`, from now on. */
+  const streamOf = (plane: EventPlane, run: TrackedRun, meta: EventMeta) =>
+    streamOfRecorded({ plane, run, meta }, (options) => recordRun(plane, run, meta, options));
+  /** That of a run which an earlier request began, from its first event on. */
+  const streamOfFirst = (first: FirstRun) =>
+    Effect.map(streamOfRecorded(first, first.record), (ofRun) => ({
+      ...ofRun,
+      idOf: idOfOn(first.plane),
+      startId: startIdOf(first.plane, first.meta, first.startId, ofRun.runId()),
+    }));
+  /**
+   * The position a client has before it gets an event of the run `runId`, which has the event that
+   * `asked` was to begin with.
+   */
+  const startIdOf = (plane: EventPlane, asked: RunMeta, eventId: string, runId: string): string =>
+    inspectRun(plane, asked.runId)?.queuedAs
       ? // Its event is not stored yet.
-        idBefore({ ...meta, eventId: event.meta.eventId as string })
-      : sseEventId({ ...event.meta, runId });
+        idBefore({ ...asked, eventId })
+      : (sseEventId({ ...asked, runId, eventId }) as string);
   const idOfOn =
     (plane: EventPlane | undefined) =>
     (envelope: Envelope): string | undefined => {
@@ -431,16 +458,44 @@ export function createInteractiveStream<
       return eventId === undefined ? undefined : idBefore({ ...meta, eventId });
     };
 
+  /** What a request may have to say of the run it is answered with. */
+  type Answered = {
+    readonly meta: RunMeta;
+    /** Its run, when it has begun that itself. */
+    readonly own?: ClaimedRun;
+  };
+  /** A run that a request asks for. */
+  type Start = {
+    readonly meta: RunMeta;
+    /** The key of the request that it counts for, if that is the client's (see `nth`). */
+    readonly isKeySent: boolean;
+    /** The run, while it is the request's own: it ends with that. */
+    readonly own: { run?: ClaimedRun | undefined };
+    readonly started: Promise<Started<ClaimedRun>>;
+  };
+
   /**
    * Answers a request with `answer`, which gets the stream of the run it has begun, or goes on with,
    * and the first one if it has begun some. `isAlone`: the run is to go on without the request.
    */
   const answerRequest = async (
-    req: ExposeRequest,
+    sent: ExposeRequest,
     { isAlone }: { readonly isAlone: boolean },
-    answer: (stream: ExposedStream, run?: ClaimedRun) => Promise<unknown>,
+    answer: (stream: ExposedStream, run?: Answered) => Promise<unknown>,
   ): Promise<unknown> => {
-    const position = isAlone ? undefined : positionOf(req);
+    const position = isAlone ? undefined : positionOf(sent);
+    /** Of a run whose start event names none. */
+    const ids = {
+      runId: sent.runId ?? crypto.randomUUID(),
+      contextId: sent.contextId ?? crypto.randomUUID(),
+    };
+    /** Those that nobody has chosen. */
+    const made = new Set([
+      ...(sent.runId === undefined ? [ids.runId] : []),
+      ...(sent.contextId === undefined ? [ids.contextId] : []),
+    ]);
+    // What is asked about it knows which run that would be.
+    const req: ExposeRequest = position ? sent : { ...sent, ...ids };
     const readStart = once(async () => {
       if (onRequest) {
         throw new Error(
@@ -464,58 +519,65 @@ export function createInteractiveStream<
     // What the start event was made of has been read.
     const payload = startEvent ? {} : await extractPayload(req);
     const signal = signalOf(req);
-    /** Of a run whose start event names none. */
-    const ids = {
-      runId: req.runId ?? crypto.randomUUID(),
-      contextId: req.contextId ?? crypto.randomUUID(),
-    };
-    /** Those that nobody has chosen. */
-    const made = new Set([
-      ...(req.runId === undefined ? [ids.runId] : []),
-      ...(req.contextId === undefined ? [ids.contextId] : []),
-    ]);
 
     const program = Effect.gen(function* () {
       const { plane, starter } = app ?? (yield* ownPlane);
-      /** The runs the request began. Its stream is about the first. */
-      const runs: ClaimedRun[] = [];
+      /** The runs the request asks for. Its stream is about the first. */
+      const starts: Start[] = [];
       let isStreaming = false;
 
       const streaming = Effect.gen(function* () {
         const scope = yield* Effect.scope;
         let ofRun: Effect.Success<ReturnType<typeof streamOf>> | undefined;
         /** The runs go on for as long as `onRequest` does: it may have more for them. */
-        const letGo: Array<() => void> = [];
+        let letGo: Array<() => void> | undefined = [];
         /** Begins a run, or throws; `at`: the place of the event's payload in the request. */
         const start = (event: UnboundEvent, meta: typeof ids, at: string): void => {
-          if (runs.some((run) => run.meta.runId === meta.runId)) {
+          if (starts.some((other) => other.meta.runId === meta.runId)) {
             throw new Error(
               `emitStartEvent: this request has begun run "${meta.runId}" already, and a run begins ` +
                 'with one event. Give the second a runId of its own, or publish it into the run, with ' +
                 'publish(event, { meta: { runId, contextId } }) of what expose() returned',
             );
           }
-          const others = runs.filter((other) => other.meta.contextId === meta.contextId);
+          const others = starts.filter((other) => other.meta.contextId === meta.contextId);
           const isMade = made.has(meta.contextId);
-          const run = starter.claim(
-            checkStart(starter, event, principal, at, {
-              ids: meta,
-              made: { runId: made.has(meta.runId), contextId: isMade && others.length === 0 },
-              // Of one that was made for the request, nobody has to be asked.
-              whenBusy: isMade ? 'queue' : settings.whenBusy,
-              // On a stream they end with the first one: if they waited for it, none would begin.
-              together: others.map((other) => other.meta.runId),
-            }),
-          );
-          runs.push(run);
-          letGo.push(run.run.hold());
-          ofRun ??= Effect.runSync(
-            Scope.provide(
-              streamOf(plane, run.run, { ...run.meta, ...principalMeta(principal) }),
-              scope,
-            ),
-          );
-          starter.fork(run.carryOut);
+          const checked = checkStart(starter, event, principal, at, {
+            ids: meta,
+            made: { runId: made.has(meta.runId), contextId: isMade && others.length === 0 },
+            // Of one that was made for the request, nobody has to be asked.
+            whenBusy: isMade ? 'queue' : settings.whenBusy,
+            // On a stream they end with the first one: if they waited for it, none would begin.
+            together: others.map((other) => other.meta.runId),
+          });
+          const { key, isSent: isKeySent } = keyOf(req, checked.event);
+          const idempotencyKey =
+            key &&
+            ledgerKeyOf(
+              key,
+              isMade ? undefined : meta.contextId,
+              // The key that a client sends is that of the request, whose runs come in this order.
+              isKeySent ? starts.filter((other) => other.isKeySent).length : 0,
+            );
+          const isFirst = starts.length === 0;
+          const own: Start['own'] = {};
+          const inNetwork = { network: anyNetwork, plane, starter };
+          const started = startOnce(inNetwork, { ...checked, idempotencyKey }, (run) => {
+            own.run = run;
+            letGo?.push(run.run.hold());
+            if (isFirst) {
+              ofRun = Effect.runSync(
+                Scope.provide(
+                  streamOf(plane, run.run, { ...run.meta, ...principalMeta(principal) }),
+                  scope,
+                ),
+              );
+            }
+            return run;
+          });
+          // Whether it was refused is asked below, when `onRequest` has returned.
+          started.catch(() => {});
+          starts.push({ meta, isKeySent, own, started });
         };
         if (startEvent) start(startEvent, ids, startEvent.at);
         if (onRequest) {
@@ -534,16 +596,30 @@ export function createInteractiveStream<
               payload,
             }),
           );
-          if (runs.length === 0) return yield* runOwn(() => answer(NOTHING));
+          if (starts.length === 0) return yield* runOwn(() => answer(NOTHING));
         }
         for (const release of letGo) release();
+        letGo = undefined;
 
         // From here on the client may come back to the first: that has begun, or waits. When one of
         // them is refused, so is the request.
-        for (const { run } of runs) yield* run.accepted;
-        const [run] = runs;
-        isStreaming = run !== undefined;
+        const firsts: Array<FirstRun | undefined> = [];
+        for (const { own, started } of starts) {
+          const result = yield* runOwn(() => started);
+          const first = 'first' in result ? result.first : undefined;
+          if (first) own.run = undefined;
+          firsts.push(first);
+        }
+        const [first] = firsts;
+        isStreaming = starts.length > 0;
+        const common = { signal, errorMessage, children };
+        if (first) {
+          const stream = createExposedStream({ ...common, ...(yield* streamOfFirst(first)) });
+          return yield* runOwn(() => answer(stream, first));
+        }
+        const own = starts[0]?.own.run;
         const stream = createExposedStream({
+          ...common,
           // A stream without a run of its own ends with the app.
           ...(ofRun ?? {
             live: yield* openChannel(plane, channel, {
@@ -555,24 +631,22 @@ export function createInteractiveStream<
               signal,
             }),
           }),
-          signal,
           idOf: idOfOn(plane),
-          errorMessage,
-          children,
-          startId: run && ofRun && startIdOf(plane, run, ofRun.runId()),
+          startId:
+            own &&
+            ofRun &&
+            startIdOf(plane, own.meta, own.event.meta.eventId as string, ofRun.runId()),
         });
-        return yield* runOwn(() => answer(stream, run));
+        return yield* runOwn(() => answer(stream, own && { meta: own.meta, own }));
       });
 
       /**
        * Once the stream stops being read (or nothing came of it), the runs still going are
        * cancelled: at once, or when the streamed one had no other stream for `reconnectWindow`.
-       * Without a stream none is about the others: each has that window for itself.
-       * Waits until they are over, in every respect.
+       * Without a stream, or with that of a run of an earlier request, none is about the others:
+       * each has that window for itself. Waits until they are over, in every respect.
        */
       const endRuns = Effect.suspend(() => {
-        const [streamed] = runs;
-        if (!streamed) return Effect.void;
         const reason = signal?.aborted ? 'client-abort' : 'stream-closed';
         const cancel = ({ run, carriedOut }: ClaimedRun) =>
           Effect.andThen(run.cancel(reason), carriedOut);
@@ -582,21 +656,32 @@ export function createInteractiveStream<
             run.awaitEnd,
             runStreams(plane).awaitAbandoned(meta.runId, reconnectMillis),
           );
-        const atOnce = { concurrency: 'unbounded', discard: true } as const;
-        if (isAlone && isStreaming) {
-          return Effect.forEach(runs, (run) => Effect.andThen(whileRead(run), cancel(run)), atOnce);
+        const each = <A>(end: (run: ClaimedRun) => Effect.Effect<A>) =>
+          Effect.forEach(
+            starts,
+            ({ own, started }) =>
+              Effect.gen(function* () {
+                if (own.run) yield* end(own.run);
+                // One that had to look for an earlier one may have begun since.
+                yield* Effect.promise(() => Promise.allSettled([started]));
+                if (own.run) yield* end(own.run);
+              }),
+            { concurrency: 'unbounded', discard: true },
+          );
+        if (!isStreaming) return each(cancel);
+        const streamed = starts[0]?.own.run;
+        if (isAlone || !streamed) {
+          return each((run) => Effect.andThen(whileRead(run), cancel(run)));
         }
-        return Effect.andThen(
-          isStreaming ? whileRead(streamed) : Effect.void,
-          Effect.forEach(runs, cancel, atOnce),
-        );
+        return Effect.andThen(whileRead(streamed), each(cancel));
       });
       /** What the store has to know of them is the work of this request, if that is all there is. */
       const settleRuns = Effect.suspend(() =>
-        Effect.forEach(req.waitUntil ? runs : [], ({ run }) => run.awaitSettled, {
-          concurrency: 'unbounded',
-          discard: true,
-        }),
+        Effect.forEach(
+          req.waitUntil ? starts : [],
+          ({ own }) => own.run?.run.awaitSettled ?? Effect.void,
+          { concurrency: 'unbounded', discard: true },
+        ),
       );
       return yield* Effect.scoped(streaming).pipe(
         Effect.ensuring(endRuns),
@@ -616,9 +701,8 @@ export function createInteractiveStream<
 
   const startRun = (req: ExposeRequest): Promise<AcceptedRun | undefined> =>
     new Promise((resolve, reject) => {
-      answerRequest(req, { isAlone: true }, async (stream, run) => {
-        const { runId, startId } = stream;
-        if (run) await assertBegun(run);
+      answerRequest(req, { isAlone: true }, async ({ runId, startId }, run) => {
+        if (run?.own) await assertBegun(run.own);
         resolve(run && { ...run.meta, ...(runId && { runId }), lastEventId: startId as string });
       }).catch(reject);
     });
@@ -671,6 +755,18 @@ export function createInteractiveStream<
     }
   };
 
+  /** The key with which a request begins a run with `event`, and whether that is the client's. */
+  const keyOf = (
+    req: ExposeRequest,
+    { name, payload }: Envelope,
+  ): { readonly key: string | undefined; readonly isSent: boolean } => {
+    const own = options.idempotencyKey?.({ name, payload } as SentEvent);
+    const key = own ?? idempotencyKeyOf(req);
+    const issues = idIssues({ idempotencyKey: key });
+    if (issues.length > 0) throw new ExposeValidationError(issues);
+    return { key, isSent: own === undefined && key !== undefined };
+  };
+
   /**
    * A reconnected stream (`Last-Event-ID` = `position`): replays the run's durable events of this
    * stream's channel after `position` from the store, in the namespace of the request's principal,
@@ -679,7 +775,8 @@ export function createInteractiveStream<
    * it is one in a child run, which no stream is about.
    *
    * Of a run that waits for its turn nothing is stored: its position is known here only, and so is
-   * its end when it never began.
+   * its end when it never began. When another process began the same one meanwhile (see
+   * `idempotencyKey`), it goes on with that, from its first event on.
    */
   const resumeStream = async (
     position: string,
@@ -699,9 +796,24 @@ export function createInteractiveStream<
     const onStream = (event: StoredEvent): boolean => isEndOf(runId, event) || carries(event);
     const meta: EventMeta = { runId, contextId, ...principalMeta(principal) };
 
+    const common = { signal: signalOf(req), errorMessage, children };
+
     const program = Effect.gen(function* () {
+      const registry = network.getRunRegistry();
+      const waited = app && inspectRun(app.plane, runId);
+      const isAtItsStart =
+        waited?.startId === target.eventId &&
+        waited.principalId === principalId &&
+        waited.contextId === contextId;
+      if (app && isAtItsStart && waited.earlier) {
+        const { earlier } = waited;
+        const running = registry.find(earlier.runId, principalId);
+        const first = joinRun(app.plane, earlier, running, { principal });
+        const stream = createExposedStream({ ...common, ...(yield* streamOfFirst(first)) });
+        return yield* runOwn(() => consumer(stream));
+      }
       // On whichever plane it goes on, also while its end is being stored.
-      const found = network.getRunRegistry().find(runId, principalId);
+      const found = registry.find(runId, principalId);
       const running = found?.meta.contextId === contextId ? found : undefined;
       // Recorded before reading the store, so nothing published in between is missed.
       const ofRun = running && (yield* streamOf(running.plane, running.run, meta));
@@ -724,8 +836,8 @@ export function createInteractiveStream<
         logger.error(`[m4trix] Could not read run ${which} for who came back to it:`, read.failure);
         // A stream that is over, so an `EventSource` comes back once more. An error for an answer
         // would keep it away for good.
-        const over = { runId: () => runId, idOf: () => undefined, errorMessage, children };
-        return yield* runOwn(() => consumer(createExposedStream(over)));
+        const over = createExposedStream({ ...common, runId: () => runId, idOf: () => undefined });
+        return yield* runOwn(() => consumer(over));
       }
       const stored = read.success;
       const plane = running?.plane ?? app?.plane;
@@ -752,16 +864,14 @@ export function createInteractiveStream<
       }
 
       const stream = createExposedStream({
-        replay,
+        ...common,
         runId: () => runId,
+        replay,
         // The run goes on here: its live events follow, in their wire form like the replay.
         ...ofRun,
         // As far as the store was read, and what was said last of its turn.
         seen: new Set([...seen, queuedAs?.meta.eventId ?? '']),
-        signal: signalOf(req),
         idOf: idOfOn(plane),
-        errorMessage,
-        children,
       });
       return yield* runOwn(() => consumer(stream));
     });

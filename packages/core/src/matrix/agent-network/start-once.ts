@@ -8,7 +8,7 @@ import { inspectRun, internalsOf, type TrackedRun } from './plane-internals.js';
 import { awaitedNames } from './replies.js';
 import { DuplicateRunError, type EarlierRun, RunIdInUseError } from './run-errors.js';
 import { createHandleReader, createRunHandle, findStoredAnswer, handledRun } from './run-handle.js';
-import { recordElsewhere, recordRun } from './run-log.js';
+import { type Recording, type RecordOptions, recordElsewhere, recordRun } from './run-log.js';
 import type { RunningRun } from './run-registry.js';
 import type { CheckedRun, ClaimedRun, RunStarter } from './run-starter.js';
 
@@ -17,21 +17,34 @@ export type FirstRun = Pick<ClaimedRun, 'answer' | 'storedAnswer' | 'outcome' | 
   readonly meta: RunMeta;
   /** `undefined` when it is not in this process. */
   readonly run: TrackedRun | undefined;
+  /** The `eventId` of the event it began with, or is to begin with. */
+  readonly startId: string;
+  /** The one it goes on on, if it does so in this process. */
+  readonly plane: EventPlane;
+  /** Records its events from the first one on (see `recordRun`, `recordElsewhere`). */
+  readonly record: (options: RecordOptions) => Recording;
 };
 
 /**
  * What the ledger knows of an `idempotencyKey`: a start that names a conversation and one that names
- * none never have the same, nor do those that name others.
+ * none never have the same, nor do those that name others. `nth`: how many runs the request with that
+ * key has begun before this one.
  */
-export const ledgerKeyOf = (idempotencyKey: string, contextId: string | undefined): string =>
-  `${contextId?.length ?? ''}:${contextId ?? ''}${idempotencyKey}`;
+export const ledgerKeyOf = (
+  idempotencyKey: string,
+  contextId: string | undefined,
+  nth = 0,
+): string => {
+  const place = nth > 0 ? `+${nth}` : '';
+  return `${contextId?.length ?? ''}${place}:${contextId ?? ''}${idempotencyKey}`;
+};
 
 /** `earlier`, which `running` is when it goes on in this process, for the start `again`. */
-function joinRun(
+export function joinRun(
   plane: EventPlane,
   { runId, contextId, startId }: EarlierRun,
   running: RunningRun | undefined,
-  { principal, until, stops }: CheckedRun,
+  { principal, until, stops = [] }: Pick<CheckedRun, 'principal'> & Partial<CheckedRun>,
 ): FirstRun {
   const meta = { runId, contextId };
   const owned = { ...meta, ...(principal && { principalId: principal.id }) };
@@ -65,21 +78,25 @@ function joinRun(
         cancel: async () => false,
         askers: createAskers(),
       };
+  const record = (options: RecordOptions): Recording =>
+    run
+      ? recordRun(home, run, owned, {
+          ...options,
+          before: { stored, queuedAs: inspectRun(home, runId)?.queuedAs },
+        })
+      : recordElsewhere(plane, stored, owned, options);
   return {
     meta,
     run,
+    startId,
+    plane: home,
+    record,
     outcome: handled.outcome,
     answer: () => answer,
     storedAnswer: async (ended) =>
       until && findStoredAnswer(run?.elsewhere() ?? stored, { plane: home, ended, until, startId }),
     follow: () => {
-      const options = { children: true, fromStore: createHandleReader(home) };
-      const { log } = run
-        ? recordRun(home, run, owned, {
-            ...options,
-            before: { stored, queuedAs: inspectRun(home, runId)?.queuedAs },
-          })
-        : recordElsewhere(plane, stored, owned, options);
+      const { log } = record({ children: true, fromStore: createHandleReader(home) });
       const { taken } = run?.steerer ?? { taken: Effect.undefined };
       return Effect.map(taken, (taker) =>
         createRunHandle(
@@ -94,56 +111,62 @@ function joinRun(
   };
 }
 
+/** What came of a start: a run of its own, or the one of an earlier start with the same key. */
+export type Started<A> = { readonly started: A } | { readonly first: FirstRun };
+
 /**
  * Starts the run `checked`, or finds the one that a start with its `idempotencyKey` began before.
- * `use` gets the claimed run before anything happened in it. Rejects when the run is refused.
+ * `use` gets the claimed run before anything happened in it: at once, unless another one has to be
+ * waited for or looked up first. Rejects when the run is refused. Without a key it throws at once
+ * what `RunStarter.claim` throws.
  */
-export async function startOnce<A>(
+export function startOnce<A>(
   { network, plane, starter }: { network: AgentNetwork; plane: EventPlane; starter: RunStarter },
   checked: CheckedRun,
   use: (claimed: ClaimedRun) => A,
-): Promise<{ readonly started: A } | { readonly first: FirstRun }> {
+): Promise<Started<A>> {
   const registry = network.getRunRegistry();
   const principalId = checked.principal?.id;
   const { idempotencyKey } = checked;
   const { runId } = checked.meta;
 
-  const start = async (): Promise<{ readonly started: A }> => {
+  const start = (): Promise<Started<A>> => {
     const claimed = starter.claim(checked);
     const started = use(claimed);
     starter.fork(claimed.carryOut);
     // Stored, waiting, or over before (its store failed, it was cancelled at once).
-    await Effect.runPromise(claimed.run.accepted);
-    return { started };
+    return Effect.runPromise(claimed.run.accepted).then(() => ({ started }));
   };
-  const join = (earlier: EarlierRun): { readonly first: FirstRun } => {
+  const join = (earlier: EarlierRun): Started<A> => {
     const running = registry.find(earlier.runId, principalId);
     return { first: joinRun(plane, earlier, running, checked) };
   };
 
-  if (idempotencyKey === undefined) return start();
-  for (;;) {
-    const here = registry.startedWith(idempotencyKey, principalId);
-    if (here) {
-      const isRun = Exit.isSuccess(await Effect.runPromiseExit(here.run.accepted));
-      // Refused, or over before it began: then this start is as good as the first.
-      if (!isRun || registry.startedWith(idempotencyKey, principalId) !== here) continue;
-      const startId = inspectRun(here.plane, here.meta.runId)?.startId as string;
-      return join({ ...here.meta, startId });
+  const startOrJoin = async (key: string): Promise<Started<A>> => {
+    for (;;) {
+      const here = registry.startedWith(key, principalId);
+      if (here) {
+        const isRun = Exit.isSuccess(await Effect.runPromiseExit(here.run.accepted));
+        // Refused, or over before it began: then this start is as good as the first.
+        if (!isRun || registry.startedWith(key, principalId) !== here) continue;
+        const startId = inspectRun(here.plane, here.meta.runId)?.startId as string;
+        return join({ ...here.meta, startId });
+      }
+      if (checked.isIdGiven && isTaken()) {
+        if (await freeId()) continue;
+        const earlier = await internalsOf(plane).findStarted(key, principalId);
+        if (!earlier) throw new RunIdInUseError(runId);
+        return join(earlier);
+      }
+      try {
+        return await start();
+      } catch (error) {
+        if (error instanceof DuplicateRunError) return join(error.earlier);
+        throw error;
+      }
     }
-    if (checked.isIdGiven && isTaken()) {
-      if (await freeId()) continue;
-      const earlier = await internalsOf(plane).findStarted(idempotencyKey, principalId);
-      if (!earlier) throw new RunIdInUseError(runId);
-      return join(earlier);
-    }
-    try {
-      return await start();
-    } catch (error) {
-      if (error instanceof DuplicateRunError) return join(error.earlier);
-      throw error;
-    }
-  }
+  };
+  return idempotencyKey === undefined ? start() : startOrJoin(idempotencyKey);
 
   /** Whether this process knows a run with its id: claiming it would throw. */
   function isTaken(): boolean {

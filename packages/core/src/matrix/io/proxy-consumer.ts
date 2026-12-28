@@ -130,6 +130,19 @@ export type SseProxyConsumerOptions<
    */
   whenBusy?: WhenBusy;
   /**
+   * What makes two requests the same one: a request with a key that an earlier one had begins no
+   * run. It gets the stream of the run the earlier one began, from its first event on, whether that
+   * waits, goes on or is over, in whichever process. The payload of the earlier one counts, but that
+   * of the later one is checked as well.
+   *
+   * The key comes from the event that begins the run, e.g. the number of an order. Without this
+   * function, or when it returns `undefined`, it is that of the header `Idempotency-Key`, which
+   * `createChat` and `followRun` send by themselves. It has 1 to 255 characters (else a 400), and
+   * counts among the requests of one principal in one conversation. Requests that name no
+   * conversation share their keys with each other: without `auth`, only use keys that nobody guesses.
+   */
+  idempotencyKey?: (event: SentEvent<TEvents>) => string | undefined;
+  /**
    * The message a client gets for a failure (in `m4trix:run.failed`, `m4trix:agent.error` and
    * `m4trix:child.ended`), live and when it resumes a stream. By default that is a general sentence
    * for the errors of agents, of the store and of the stream, whose messages may say anything, and

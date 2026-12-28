@@ -18,10 +18,11 @@ export type ExposeRequest = {
   res?: unknown;
   /**
    * Set by adapters via requestToContextId. Correlation ID between runs. Client-supplied: history
-   * is looked up under it only within the request's principal namespace (see `AuthResult`).
+   * is looked up under it only within the request's principal namespace (see `AuthResult`). For a
+   * request that begins a run and has none, `auth` and `onRequest` get the id that its run will have.
    */
   contextId?: string;
-  /** Set by adapters via requestToRunId. Unique per run. */
+  /** Set by adapters via requestToRunId. Unique per run. The same goes for a request without one. */
   runId?: string;
   /**
    * Aborted once the client is gone, which ends its stream. Adapters set it; without it that of
@@ -94,8 +95,10 @@ export type OnRequestContext<T = unknown> = {
    * `RunIdInUseError` (a 409). The stream is about the first run a request begins; any other one it
    * begins, with a `runId` of its own, ends with it. Those in the same conversation have one turn:
    * they wait for it together, then go on side by side, whatever `whenBusy` says. For a request
-   * without a stream (a 202) each ends by itself. Throws once `onRequest` has returned (or its
-   * promise is settled): a request that has begun no run until then is answered with a 204.
+   * without a stream (a 202) each ends by itself. A request that is sent again (see `idempotencyKey`
+   * of `registerSSEStream`) begins none of them: it gets those of the first one, by their order.
+   * Throws once `onRequest` has returned (or its promise is settled): a request that has begun no
+   * run until then is answered with a 204.
    */
   emitStartEvent: (opts: { contextId?: string; runId?: string; event: UnboundEvent }) => void;
   /** The raw request context */

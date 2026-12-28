@@ -453,6 +453,10 @@ describe.each([
     const issues = { error: 'invalid_request', issues: [{ path, message }] };
     expect(await follow('')).toEqual([400, issues]);
     expect(await follow('x'.repeat(256))).toEqual([400, issues]);
+    const handler = FetchEndpoint.from(api, {
+      requestToContextId: () => null,
+    }).conversationHandler();
+    expect(await (await handler(new Request('http://test/'))).json()).toEqual(issues);
     // Whether there is one or not.
     expect(await follow(`${childContextPrefix('chat')}call/1`)).toEqual([
       404,

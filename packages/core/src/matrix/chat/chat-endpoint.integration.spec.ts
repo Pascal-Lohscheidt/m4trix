@@ -5,6 +5,7 @@ import { scriptedModel } from '../../testing/scripted-model.js';
 import type { EventMeta } from '../agent-network/agent-network-event.js';
 import { storeKeyOf } from '../agent-network/history.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
+import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { DependencyLayer } from '../dependency-layer.js';
 import type { FetchHandler } from '../io/adapters/fetch-endpoint.js';
 import { sseEventId } from '../io/expose.js';
@@ -37,12 +38,19 @@ async function serve(
   return { ...support, app, endpoint, ...asking(endpoint) };
 }
 
-type Asking = { chat?: string; run?: string; user?: string; lastEventId?: string; tag?: string };
+type Asking = {
+  chat?: string;
+  run?: string;
+  user?: string;
+  lastEventId?: string;
+  tag?: string;
+  key?: string;
+};
 
 function asking(endpoint: ChatEndpoint) {
   const ask = (
     method: string,
-    { chat = '42', run, user, lastEventId, tag }: Asking = {},
+    { chat = '42', run, user, lastEventId, tag, key }: Asking = {},
     body?: unknown,
   ): Promise<Response> => {
     const url = new URL(api);
@@ -55,6 +63,7 @@ function asking(endpoint: ChatEndpoint) {
           ...(user && { 'x-user': user }),
           ...(lastEventId && { 'last-event-id': lastEventId }),
           ...(tag && { 'if-none-match': tag }),
+          ...(key && { 'idempotency-key': key }),
           ...(body !== undefined && { 'content-type': 'application/json' }),
         },
         ...(body !== undefined && { body: JSON.stringify(body) }),
@@ -67,6 +76,8 @@ function asking(endpoint: ChatEndpoint) {
     send: (event: ChatStartEvent, about?: Asking) => ask('POST', about, event),
   };
 }
+
+type Asked = ReturnType<typeof asking>;
 
 const auth: ChatEndpointOptions['auth'] = (request) => {
   const user = request.headers.get('x-user');
@@ -217,6 +228,61 @@ describe('chatEndpoint', () => {
       expect(await response.json()).toEqual({ error: 'run_id_in_use' });
     }
     expect((await first.load()).messages).toHaveLength(2);
+  });
+
+  test('a message that is sent again with its key gets the answer of the first one', async () => {
+    const { opened, open } = gate();
+    const { send, load } = await serve([{ text: 'Hello.', waitFor: opened }]);
+    const about = { run: 'run-1', key: 'key-1' };
+    const first = eventsOf(await send(userMessage('Hi'), about));
+    const second = eventsOf(await send(userMessage('Hi'), about));
+    expect((await send(userMessage('Hi'), { ...about, key: 'key-2' })).status).toBe(409);
+    open();
+    const { names, seen } = await first;
+    const again = [await second, await eventsOf(await send(userMessage('Hi'), about))];
+    // What was written before the second one came is not kept word by word.
+    const kept = names.filter((name) => name !== 'chat.text-delta');
+    for (const other of again) {
+      expect(other.names.filter((name) => name !== 'chat.text-delta')).toEqual(kept);
+      expect(other.seen.at(-1)).toEqual(seen.at(-1));
+    }
+    expect((await load()).messages).toHaveLength(2);
+  });
+
+  test('the server may make the key of what is sent', async () => {
+    const { send, load } = await serve(['Hello.', 'Bye.'], {
+      idempotencyKey: (event) => {
+        expectTypeOf(event.name).toEqualTypeOf<'chat.user-message' | 'chat.approval-decided'>();
+        return event.name === 'chat.user-message' ? event.payload.text : undefined;
+      },
+    });
+    for (const text of ['Hi', 'Hi', 'Bye']) await eventsOf(await send(userMessage(text)));
+    expect(texts(await load())).toEqual([
+      ['user', 'Hi'],
+      ['assistant', 'Hello.'],
+      ['user', 'Bye'],
+      ['assistant', 'Bye.'],
+    ]);
+  });
+
+  test('a store without runs does not know a run of before the restart: its id is in use', async () => {
+    const { runs: _, ...store } = createInMemoryNetworkStore();
+    const about = { run: 'run-1', key: 'key-1' };
+    const chats = [];
+    for (const turns of [['Hello.'], ['Again.']]) {
+      const app = await supportChat(turns, store).network.start();
+      running.push(app);
+      chats.push(asking(chatEndpoint(app)));
+    }
+    const [before, after] = chats as [Asked, Asked];
+    const { names } = await eventsOf(await before.send(userMessage('Hi'), about));
+    expect((await eventsOf(await before.send(userMessage('Hi'), about))).names).toEqual(
+      names.filter((name) => name !== 'chat.text-delta'),
+    );
+    const response = await after.send(userMessage('Hi'), about);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'run_id_in_use' });
+    expect((await after.load()).messages).toHaveLength(2);
   });
 
   test('a server that began the run before it was restarted says that it cannot go on', async () => {
