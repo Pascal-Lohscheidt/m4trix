@@ -28,7 +28,7 @@ All are optional, except `layers` for a network that has some.
 | `layers` | | What the [layers](agent.md#dependency-layers) of the network are: `{ Db: Db.make(…) }` |
 | `idleTimeout` | `'60 seconds'` | Fails a run in which nothing happens for so long |
 | `maxDuration` | `'10 minutes'` | Fails a run that takes longer |
-| `maxDepth`, `maxEvents`, `maxTokens`, `maxCostUsd` | those of the network | [Limits of a run](../guides/error-handling-observability.md#run-limits-usage-and-budgets) |
+| `maxDepth`, `maxEvents`, `maxRuns`, `maxTokens`, `maxCostUsd` | those of the network | [Limits of a run](../guides/error-handling-observability.md#run-limits-usage-and-budgets) |
 | `capacity` | `16` | How many events may wait for an agent in one run before events from outside have to wait, see [Concurrency model](agent-network.md#concurrency-model) |
 
 `start` rejects when a layer is missing or an option is invalid. Call [`app.stop()`](#stop) when you are done, also in a script: it waits until the traces are written.

@@ -103,12 +103,13 @@ Set both for an app, for a route or for one run, as in the example below. `Infin
 
 ## Run limits, usage and budgets
 
-Four more limits stop a run that got out of hand:
+Five more limits stop a run that got out of hand:
 
 | Option | Default | Limits |
 |--------|---------|--------|
 | `maxDepth` | `100` | How many steps an event may be away from the start. Two agents that call each other in a circle reach it, also when they begin [runs of their own](sub-agents.md#limits-and-usage) |
 | `maxEvents` | `1000` | Durable events of the run. Transient ones do not count, nor do those of the runtime (`m4trix:*`) |
+| `maxRuns` | `1000` | [Runs that its agents began](sub-agents.md#limits-and-usage), and those begun in them, all together |
 | `maxTokens` | off | Tokens that its agents and tools reported, and those of the runs begun in it |
 | `maxCostUsd` | off | Cost, counted the same way |
 

@@ -46,7 +46,7 @@ Two more you only see in a [tracer](types-advanced.md#networktracer) or a stream
 
 | Error | When | Fields |
 |-------|------|--------|
-| `AskFailedError` | [`ask`](agent.md#ask): an agent failed while it worked on the request | `eventName` of the request, `agent`, and as `cause` what it threw |
+| `AskFailedError` | [`ask`](agent.md#ask): an agent failed while it worked on the request | `eventName` of the request, `agent`, `trigger`: the event it was handling, and as `cause` what it threw |
 | `AskTimeoutError` | [`ask`](agent.md#ask) got no answer within its `timeout` | `eventName`, `timeout` |
 | `AgentAbortedError` | The run ended while the agent waited in `ask` or `run` | `runStatus`: how it ended |
 | `AgentParamsError` | [`.produce(params)`](agent.md#produceparams-options) got params that do not fit | `issues` |

@@ -30,7 +30,7 @@ All are optional.
 | `events` | all | Names of events to send, when it should not be all of the channel. How the run ended is always sent |
 | `children` | `false` | Also the events of the [runs that agents begin](#child-runs) in the run, as far as they are published to this channel |
 | `reconnectWindow` | `'30 seconds'` | How long a run goes on without a reader, see [Resuming](#resuming-a-stream-last-event-id). `0` ends it with its stream |
-| `idleTimeout`, `maxDuration`, `maxDepth`, `maxEvents`, `maxTokens`, `maxCostUsd` | those of the app or the network | [Limits](../guides/error-handling-observability.md#run-limits-usage-and-budgets) for the runs of this endpoint |
+| `idleTimeout`, `maxDuration`, `maxDepth`, `maxEvents`, `maxRuns`, `maxTokens`, `maxCostUsd` | those of the app or the network | [Limits](../guides/error-handling-observability.md#run-limits-usage-and-budgets) for the runs of this endpoint |
 | `layers` | | Only for `network.expose` |
 | `networkTracer`, `tracingLayer` | those of the network | [Traces](../guides/observability.md#traces), for `network.expose`. With an app, set them on the network |
 
@@ -173,7 +173,7 @@ The `kind` of the error in `m4trix:run.failed` says why the run failed:
 | `agent-error` | An agent threw, or called `fail()` |
 | `invalid-emit` | An agent emitted what it may not. `error.event` is the name |
 | `idle-timeout`, `max-duration` | It took too long |
-| `limit-exceeded` | `error.limit` is `depth`, `events`, `tokens` or `cost`, and `error.max` the limit |
+| `limit-exceeded` | `error.limit` is `depth`, `events`, `runs`, `tokens` or `cost`, and `error.max` the limit |
 | `store-error` | An event could not be stored |
 | `run-unavailable`, `stream-error` | Only this stream ended: there is nothing to [resume](#resuming-a-stream-last-event-id) here, or the server could not go on writing it |
 
