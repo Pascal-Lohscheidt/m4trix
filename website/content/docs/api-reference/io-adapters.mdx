@@ -12,7 +12,7 @@ sidebarTitle: "Expose over HTTP"
 
 For a first one, take a guide: [Next.js](../guides/nextjs.md) or [Express](../guides/express.md). How a browser reads the stream is in [Streaming](../guides/streaming.md).
 
-| | |
+| On | |
 |---|---|
 | `app.expose(…)` | On a [started network](running-network.md). All requests share it, so `app.reply`, `app.cancel` and `app.stop` reach their runs. The usual way |
 | `network.expose(…)` | Without `start()`. Every request gets agents of its own, which end with its run. Give the [layers](agent.md#dependency-layers) as `layers` |
@@ -79,7 +79,7 @@ The response has the headers `Content-Type: text/event-stream`, `Cache-Control: 
 
 A request is checked before anything runs.
 
-| | |
+| Request | Payload |
 |---|---|
 | `POST` | The payload is the JSON body, if the content type is JSON. **Without `content-type: application/json` it is `{}`**, and the answer is a 400 about missing fields |
 | `GET` | It is in the address: `?payload=<JSON, URL-encoded>` |
@@ -231,7 +231,7 @@ A proxy carries the events of a channel somewhere else, for example to a webhook
 
 The function gets:
 
-| | |
+| Field | |
 |--------|---|
 | `options` | What you passed to `register`. `channel` can be left out when only one channel has the mark |
 | `subscribeOutbound(handler, signal?)` | Calls `handler` with each event of the channel, in its [JSON form](#wire-format) and one at a time. Ends when the app stops or `signal` aborts, and rejects when `handler` throws. Only on `app.expose` |
