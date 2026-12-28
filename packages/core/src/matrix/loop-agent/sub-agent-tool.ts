@@ -73,10 +73,10 @@ export const HAS_BEGUN =
 
 const LATER = 'It may take a while: then it goes on in the background, and its answer comes later.';
 
-/** For an app that has ended before it could tell of the answer. */
-const LOST_ANSWER = 'It is done, but its answer got lost: the app ended before it was read.';
+/** For one whose conversation was deleted. */
+const LOST_ANSWER = 'It is done, but its answer is not there any more.';
 
-/** So many are remembered. Of one before that, only the answer is known, not what it had said. */
+/** So many are remembered. The store has those before that, and those of other processes. */
 const MOST_TASKS = 1_000;
 
 /**
@@ -152,10 +152,17 @@ export function subAgentTool<
     task,
     onEmit: ({ name: event, payload, meta }) => {
       const own = tasks.get(meta.runId);
-      if (event === AssistantStep.name) own?.steps.push(textOf((payload as Answer).message));
-      if (event === AssistantMessage.name && own) own.answer = payload as Answer;
+      if (own) hear(own, { name: event, payload });
     },
   });
+  /** A task as its own conversation has it. */
+  const taskIn = (events: ReadonlyArray<Said>): TaskSoFar => {
+    const start = events.find(({ name }) => name === task.name);
+    const input = start && { task: (start.payload as { readonly text: string }).text };
+    const own: TaskSoFar = { input, steps: [] };
+    for (const event of events) hear(own, event);
+    return own;
+  };
   const until = AssistantMessage;
   const begun = (input: TaskInput) => {
     const runId = crypto.randomUUID();
@@ -216,8 +223,8 @@ export function subAgentTool<
   });
   return inBackground(withAgent(waits), withAgent(begins), {
     begunWith: task.name,
-    resultOf: (ended): FinishedTask => {
-      const own = tasks.get(ended.runId) ?? { input: undefined, steps: [] };
+    resultOf: async (ended, events): Promise<FinishedTask> => {
+      const own = tasks.get(ended.runId) ?? taskIn(await events());
       const failed = (message: string): FinishedTask => ({
         input: own.input,
         result: { ok: false, error: { kind: 'execution_error', message } },
@@ -246,6 +253,14 @@ type TaskSoFar = {
   readonly steps: string[];
   answer?: Answer;
 };
+
+type Said = { readonly name: string; readonly payload: unknown };
+
+/** Keeps what the event says of the task. */
+function hear(own: TaskSoFar, { name, payload }: Said): void {
+  if (name === AssistantStep.name) own.steps.push(textOf((payload as Answer).message));
+  if (name === AssistantMessage.name) own.answer = payload as Answer;
+}
 
 /** What the model is told when a sub-agent did not get to a proper answer. */
 function endedEarly(reason: string | undefined, texts: ReadonlyArray<string>): string {

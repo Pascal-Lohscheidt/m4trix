@@ -1,5 +1,6 @@
 import { isChildContext } from '../agent-network/child-context.js';
 import type { ChildEndedPayload } from '../agent-network/run-lifecycle.js';
+import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
 import type { AnyToolDefinition, BoundTool, ToolBindOptions, ToolSchema } from '../tool.js';
 import type { ToolModelResult } from '../tool-errors.js';
 import { listedTools } from '../tool-sources/inner-tools.js';
@@ -16,8 +17,14 @@ export type BackgroundTool = {
   readonly schema: ToolSchema;
   /** The name of the event that begins a task. */
   readonly begunWith: string;
-  /** What came of a task that is over. The same however often it is asked. */
-  readonly resultOf: (ended: ChildEndedPayload) => FinishedTask;
+  /**
+   * What came of a task that is over. The same however often it is asked, and in whichever process:
+   * `events` reads what the store has of its run. Rejects when that is needed and fails.
+   */
+  readonly resultOf: (
+    ended: ChildEndedPayload,
+    events: () => Promise<ReadonlyArray<Pick<StoredEvent, 'name' | 'payload'>>>,
+  ) => Promise<FinishedTask>;
   /** The task was told of, so nobody will ask about it again. */
   readonly forget: (ended: ChildEndedPayload) => void;
 };

@@ -180,6 +180,18 @@ function assertReadContextOptions(options: ReadContextOptions | undefined): void
   if (options?.names !== undefined) assertNames(options.names, 'history.context');
 }
 
+type ReadRun = (run: Omit<HistoryScope, 'principalId'>) => Promise<readonly StoredEvent[]>;
+const readers = new WeakMap<object, ReadRun>();
+
+/**
+ * @internal The durable events of a run in any conversation of the principal whose `history` it is:
+ * for one that was begun in this one. None outside a network.
+ */
+export const readRunBeside = async (
+  history: object,
+  run: Parameters<ReadRun>[0],
+): Promise<readonly StoredEvent[]> => readers.get(history)?.(run) ?? [];
+
 /** @internal The history of `scope`, read from `store`. Each read waits for `beforeRead` first. */
 export function createEventHistory(
   store: AgentNetworkStore,
@@ -187,7 +199,7 @@ export function createEventHistory(
   beforeRead?: () => Promise<unknown>,
 ): EventHistory {
   const key = storeKeyOf(scope);
-  return {
+  const history: EventHistory = {
     run: async () => {
       await beforeRead?.();
       return store.readRun(key, scope.runId);
@@ -213,6 +225,8 @@ export function createEventHistory(
       return { event, cursor: head };
     },
   };
+  readers.set(history, ({ contextId, runId }) => store.readRun({ ...key, contextId }, runId));
+  return history;
 }
 
 /** @internal History of an invocation outside a network: always empty. */

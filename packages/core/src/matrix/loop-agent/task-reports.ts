@@ -1,5 +1,6 @@
 import { isReport } from '../agent-network/child-ended.js';
 import { ChildRunEnded } from '../agent-network/child-run-ended.js';
+import { readRunBeside } from '../agent-network/history.js';
 import type { ChildEndedPayload } from '../agent-network/run-lifecycle.js';
 import type { ConversationState } from '../chat/conversation.js';
 import { TaskFinished } from '../chat/events.js';
@@ -144,8 +145,9 @@ async function outcomeOf(
   const { toolCallId } = ended;
   const finished = (result: { readonly output: unknown; readonly isError?: boolean }) =>
     TaskFinished.make({ toolCallId, toolName: schema.name, ...result });
+  // When the store fails, so does this run, and the next one tells what came of the task.
+  const { input, result } = await resultOf(ended, () => readRunBeside(run.history, ended));
   try {
-    const { input, result } = resultOf(ended);
     const ctx = contextOf(run, config.afterTool ? await read() : UNREAD);
     const call = { toolCallId, tool: { schema }, input };
     return { event: finished(await finishedCall(config, ctx, call, result)) };
