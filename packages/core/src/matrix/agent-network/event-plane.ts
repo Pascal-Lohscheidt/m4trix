@@ -46,7 +46,7 @@ import {
 } from './channel.js';
 import { isReport } from './child-ended.js';
 import { endChildren } from './child-runs.js';
-import { warnOfUntold } from './detached-runs.js';
+import { isIntroduced, warnOfUntold } from './detached-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { createEventPayloads, payloadForSpan } from './event-payloads.js';
 import { createInMemoryTransport, type EventTransport } from './event-transport.js';
@@ -1876,7 +1876,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           trace: claim.trace,
         };
         run.start = start;
-        run.isForReports = isReport(event);
+        run.isForReports = resumed ? resumed.work.isForReports : isReport(event);
         run.until = until;
         if (resumed) {
           const { work, usage, begunRuns } = resumed;
@@ -1993,6 +1993,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         if (store.runs) return (await store.runs.get(key, runId)) !== undefined;
         return (await store.readRun(key, runId)).length > 0;
       },
+      isIntroduced: (...origin) => isIntroduced(store, ...origin),
       elsewhere: elsewhereOf,
       findStarted: (...start) => network.getRunPlaces(store).findStarted(...start),
       forgetUnbegun: (runId) => {

@@ -101,6 +101,26 @@ describe('a run that was begun in one that is carried on', () => {
     expect(await heardIn(servers)).toEqual(['completed a b']);
   });
 
+  it('is told of before the run is over, however long the store takes to keep that', async () => {
+    const store = connectionTo(
+      createInMemoryNetworkStore({ durable: true }),
+      async (name, goOn, args) => {
+        const isTold = storeCall(name, args).event === 'child.ended';
+        if (isTold) await new Promise((resolve) => setTimeout(resolve, 8 * SECOND));
+        return goOn();
+      },
+    );
+    const servers = deployment(store);
+    const a = until('dig a');
+    const first = await start(servers, team('a', a.work));
+    await soon(vi.waitFor(() => expect(a.did).toEqual(['boss', 'dig a'])));
+    await wait(SECOND);
+    first.kill();
+    await servers.start(team('b', until().work));
+    await untilOver(servers, 'r');
+    expect((await servers.log()).slice(-3)).toEqual(['child.ended', 'heard', 'run.completed']);
+  });
+
   it('is told of when it ended in the process that is gone, with its answer from its log', async () => {
     const servers = deployment();
     const [a, b] = [until('hear a'), until()];

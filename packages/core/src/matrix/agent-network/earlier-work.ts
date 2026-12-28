@@ -1,4 +1,5 @@
 import { mergeUsage, type RunUsage } from '../usage.js';
+import { isReport } from './child-ended.js';
 import {
   isReservedEventName,
   type RunRecoveredPayload,
@@ -28,7 +29,13 @@ export type EarlierWork = {
   readonly usage: RunUsage | undefined;
   /** How many events count against `maxEvents`. */
   readonly durableEvents: number;
+  /** See `RunRecord.isForReports`. */
+  readonly isForReports: boolean;
 };
+
+/** Whether it came from outside of the run: neither an agent nor the runtime said it there. */
+const isFromOutside = (event: StoredEvent): boolean =>
+  isReport(event) || (event.meta.agent === undefined && !isReservedEventName(event.name));
 
 const idOf = (agentId: string, eventId: string): string => JSON.stringify([agentId, eventId]);
 
@@ -70,5 +77,7 @@ export function readEarlierWork(run: {
     agentIds,
     usage,
     durableEvents,
+    isForReports:
+      log[0] !== undefined && isReport(log[0]) && log.filter(isFromOutside).every(isReport),
   };
 }

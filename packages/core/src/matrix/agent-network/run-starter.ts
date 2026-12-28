@@ -224,6 +224,12 @@ const isFolded = (network: AgentNetwork, event: string): boolean =>
     agent.getFolds?.().some(({ eventNames }) => eventNames.includes(event)),
   );
 
+/**
+ * How often the end of a detached run waits for the run that it goes to to say that there is such a
+ * one. That is about a minute.
+ */
+const MOST_WAITS = 6;
+
 /** What each network has logged that no agent listens to: `expose()` starts a plane per request. */
 const unheardIn = new WeakMap<AgentNetwork, Set<string>>();
 
@@ -472,6 +478,7 @@ export const createRunStarter = (own: {
             event: event.name,
             outcome: ended,
             answer: answerNow(),
+            isTakenOver: resumed !== undefined,
           });
         }
         if (run.neverBegan()) return;
@@ -572,24 +579,29 @@ export const createRunStarter = (own: {
     };
 
     /** On its own: what goes on there may take long. */
-    const report = (origin: DetachedOrigin, ended: EndedRun): void => {
-      const { meta, outcome } = ended;
+    const report = (origin: DetachedOrigin, ended: EndedRun, waits = 0): void => {
+      const { meta, outcome, principal, isTakenOver } = ended;
       const internals = internalsOf(plane);
       const { reports } = internals;
-      const told = Effect.flatMap(
-        reportEnd({ network, internals, begin }, origin, ended),
-        (isTold) => {
-          if (isTold) {
-            later.reset();
-            return Effect.promise(() => reports.told(meta.runId));
-          }
-          if (tellLater(meta.runId, () => report(origin, ended))) return Effect.void;
-          return Effect.sync(() => warnOfUntold(internals.logger, meta, outcome, origin));
-        },
-      );
+      const tell = Effect.gen(function* () {
+        if (isTakenOver && waits < MOST_WAITS) {
+          // When the store does not say, it will when it is to keep the report.
+          const isKnown = yield* Effect.promise(() =>
+            internals.isIntroduced(origin, principal?.id).catch(() => true),
+          );
+          if (!isKnown && tellLater(meta.runId, () => report(origin, ended, waits + 1))) return;
+        }
+        if (yield* reportEnd({ network, internals, begin }, origin, ended)) {
+          later.reset();
+          yield* Effect.promise(() => reports.told(meta.runId));
+          return;
+        }
+        if (tellLater(meta.runId, () => report(origin, ended, waits))) return;
+        warnOfUntold(internals.logger, meta, outcome, origin);
+      });
       fork(
         Effect.ensuring(
-          told,
+          tell,
           Effect.sync(() => reports.leave(meta.runId)),
         ),
       );
@@ -616,6 +628,7 @@ export const createRunStarter = (own: {
           principal: principalId === undefined ? undefined : { id: principalId },
           outcome,
           answer,
+          isTakenOver: true,
         });
       readAnswer().then(tell, () => {
         // Without it is better than not at all.

@@ -8,11 +8,13 @@ import { endedPayload } from './child-ended.js';
 import type { Beginner, BegunRun, Link } from './child-runs.js';
 import type { Step } from './earlier-steps.js';
 import type { Envelope, RunMeta } from './envelope.js';
+import { storeKeyOf } from './history.js';
 import type { BeginRun, PlaneInternals } from './plane-internals.js';
 import { ConversationDeletedError } from './run-errors.js';
 import { type ChildStartedPayload, RunLifecycleEvent, type RunOutcome } from './run-lifecycle.js';
 import type { CheckedRun } from './run-starter.js';
 import { createNames } from './step-names.js';
+import type { AgentNetworkStore } from './stores/agent-network-store.js';
 
 /**
  * Detached runs (`ctx.start(event, { detached: true })`): each is a run of its own, that nobody waits
@@ -121,6 +123,22 @@ const describe = (
   ...(tool && { toolCallId: tool.toolCallId }),
 });
 
+/**
+ * Whether the run that a detached one was begun in has said so, or is over and never will. Always,
+ * but for a process that has died right in between: the detached run may be over before the agent
+ * that began it has come to that again.
+ */
+export async function isIntroduced(
+  store: Pick<AgentNetworkStore, 'readRun' | 'runs'>,
+  { runId, contextId, startedId }: DetachedOrigin,
+  principalId: string | undefined,
+): Promise<boolean> {
+  const key = storeKeyOf({ contextId, ...(principalId !== undefined && { principalId }) });
+  const events = await store.readRun(key, runId);
+  if (events.some(({ meta }) => meta.eventId === startedId)) return true;
+  return (await store.runs?.get(key, runId))?.open !== true;
+}
+
 /** A detached run that is over. */
 export type EndedRun = {
   readonly meta: RunMeta;
@@ -129,6 +147,8 @@ export type EndedRun = {
   readonly principal: Principal | undefined;
   readonly outcome: RunOutcome;
   readonly answer: Envelope | undefined;
+  /** Another process has begun it, which is gone: see `isIntroduced`. */
+  readonly isTakenOver: boolean;
 };
 
 /**

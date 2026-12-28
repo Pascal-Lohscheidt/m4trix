@@ -13,6 +13,7 @@ import {
   startWith,
   untilOver,
   wait,
+  waitUntil,
 } from './recovery.spec-helper.js';
 import { connectionTo } from './stores/connection.spec-helper.js';
 
@@ -234,8 +235,10 @@ describe('a detached run whose process is killed', () => {
     }
     const [isTold, isCutOff] = ['rang,run.completed', 'run.failed'];
     expect(fates).toEqual([
-      // The answer of the run, its record, and that of the run that begins with the report.
-      ...[`readRun: ${isTold}`, `runs.get: ${isTold}`, `runs.open: ${isTold}`],
+      // The answer of the run, whether it was introduced, its record, and that of the run that begins
+      // with the report.
+      ...[`readRun: ${isTold}`, `readRun: ${isTold}`],
+      ...[`runs.get: ${isTold}`, `runs.open: ${isTold}`],
       // What says that it is told is written while the bell begins to ring.
       ...[`runs.close: ${isCutOff}`, `append: ${isCutOff}`],
       `runs.close: ${isTold}`,
@@ -263,5 +266,47 @@ describe('a detached run whose process is killed', () => {
     await wait(SECOND);
     const rang = (await servers.events()).find(({ name }) => name === 'rang');
     expect((rang?.payload as { what: string }).what).toContain('1 processes in a row');
+  });
+
+  it.each([
+    ['is over as soon as nothing is left to do in it', false, ['run.completed']],
+    ['is like any other once something else has come into it', true, ['run.failed']],
+  ])('the run that its report begins %s', async (_, hasVisitor, end) => {
+    const clerk = Agent.of('clerk')
+      .listensTo([Order])
+      .emits([Build])
+      .logic(async ({ start, triggerEvent, complete }) => {
+        if (triggerEvent.meta.runId !== 'first') return;
+        await start(Build.make({ fails: false }), { detached: true, contextId: 'yard' });
+        complete();
+      });
+    /** Is at work for a second: that is when the process dies. */
+    const listener = Agent.of('listener')
+      .listensTo([Rang, Order])
+      .logic(() => new Promise((resolve) => setTimeout(resolve, SECOND)));
+    const agents = [clerk, listener, ...shop('a').slice(1)];
+    const options = { endsOn: Built, start: { idleTimeout: 10 * SECOND } };
+    const servers = deployment();
+    const first = await servers.start(agents, options);
+    await first.app.start(Order.make({}), { contextId, runId: 'first' });
+    const until = (name: string) =>
+      waitUntil(async () => expect((await servers.log()).at(-1)).toBe(name));
+    await until('rang');
+    if (hasVisitor) {
+      const visit = first.app.start(Order.make({}), { contextId, whenBusy: 'steer' });
+      await until('order');
+      await visit;
+    }
+    first.kill();
+    await servers.start(agents, options);
+    await until('run.recovered');
+    const recoveredAt = Date.now();
+    await until(end[0] as string);
+    // Nobody has to wait for longer than its agents need.
+    expect(Date.now() - recoveredAt < 5 * SECOND).toBe(!hasVisitor);
+    expect(await servers.log()).toEqual([
+      ...[...started, 'child.ended', 'rang'],
+      ...[...(hasVisitor ? ['order'] : []), 'run.recovered', ...end],
+    ]);
   });
 });

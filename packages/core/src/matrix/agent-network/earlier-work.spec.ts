@@ -83,4 +83,20 @@ describe('readEarlierWork', () => {
     costUsd: 0,
     byModel: {},
   });
+
+  const report = event('m4trix:child.ended', {}, { detached: true });
+  it.each<[boolean, string, readonly StoredEvent[]]>([
+    [true, 'its report, and what comes of that', [report, event('rang', { agent: 'bell' })]],
+    [
+      true,
+      'two reports, and what the runtime says',
+      [report, event('m4trix:run.recovered'), report],
+    ],
+    [false, 'a report, and an event from outside', [report, event('go')]],
+    [false, 'an event from outside, and a report', [event('go'), report]],
+    [false, 'what an agent began it with, and a report', [event('go', { agent: 'boss' }), report]],
+    [false, 'nothing in it', []],
+  ])('says whether a run is only for reports (%s): one with %s', (isForReports, _, log) => {
+    expect(readEarlierWork({ epoch: 2, log, notes: [] }).isForReports).toBe(isForReports);
+  });
 });

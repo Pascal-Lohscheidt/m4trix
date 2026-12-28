@@ -13,6 +13,7 @@ import type { Askers } from './askers.js';
 import type { AttachedAgent } from './attached-agent.js';
 import type { ChannelName, ConfiguredChannel } from './channel.js';
 import type { BegunRun } from './child-runs.js';
+import type { DetachedOrigin } from './detached-runs.js';
 import type { EarlierChild } from './earlier-invocation.js';
 import type { EarlierWork } from './earlier-work.js';
 import type { Envelope, RunMeta } from './envelope.js';
@@ -185,6 +186,11 @@ export type PlaneInternals = {
   readonly hasLedger: boolean;
   /** Whether the store still has the run, which it had. */
   readonly isStored: (run: RunMeta & Conversation) => Promise<boolean>;
+  /** See `isIntroduced`. */
+  readonly isIntroduced: (
+    origin: DetachedOrigin,
+    principalId: string | undefined,
+  ) => Promise<boolean>;
   /** A run that is not in this process, as the store has it. */
   readonly elsewhere: (
     run: RunMeta & Conversation & { readonly takenId?: string | undefined },

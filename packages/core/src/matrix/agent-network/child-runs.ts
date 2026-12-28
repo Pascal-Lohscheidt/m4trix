@@ -573,7 +573,8 @@ export function linkChild(
 
   /**
    * Settles once the run is over: soon after, however long its tracer or the store may take. A
-   * parent that goes on is still told then, if later.
+   * parent that ends meanwhile does not wait for longer. One that goes on is still told then, and
+   * does not come to its end before that: an agent may listen to it.
    */
   const settle = Effect.gen(function* () {
     const { run } = claimed();
@@ -585,9 +586,10 @@ export function linkChild(
         Effect.timeoutOption(SETTLE_TIMEOUT),
       );
     }
-    yield* finishWork(parent.run);
     parent.run.children.delete(child);
     done(settled)();
+    if (isRun) yield* Deferred.await(announced);
+    yield* finishWork(parent.run);
   });
 
   return {
