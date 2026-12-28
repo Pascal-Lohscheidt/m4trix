@@ -1,4 +1,4 @@
-import type { ChatMessage } from '@m4trix/core/chat';
+import type { ChatAssistantMessage, ChatMessage } from '@m4trix/core/chat';
 import { useEffect, useRef } from 'react';
 import { ToolCall } from './tool-call';
 import type { AgentChat } from './types';
@@ -14,7 +14,7 @@ export function ChatMessages({ messages, status, decide }: ChatMessagesProps) {
   return (
     <div className="flex-1 overflow-y-auto px-4 py-6">
       <div className="mx-auto max-w-2xl">
-        {messages.length === 0 && status === 'idle' ? (
+        {messages.length === 0 && status === 'ready' ? (
           <div className="flex h-full items-center justify-center pt-40">
             <p className="text-center text-zinc-500 dark:text-zinc-400">
               Ask about the orders 1001 and 1002, or for a refund.
@@ -28,6 +28,7 @@ export function ChatMessages({ messages, status, decide }: ChatMessagesProps) {
                 className={`flex flex-col gap-3 ${message.role === 'user' ? 'items-end' : 'items-start'}`}
               >
                 <Parts message={message} status={status} decide={decide} />
+                {message.role === 'assistant' && <CutOff status={message.status} />}
               </div>
             ))}
           </div>
@@ -35,6 +36,16 @@ export function ChatMessages({ messages, status, decide }: ChatMessagesProps) {
         <div ref={endRef} />
       </div>
     </div>
+  );
+}
+
+/** Says that an answer is missing, or its end. */
+function CutOff({ status }: Pick<ChatAssistantMessage, 'status'>) {
+  if (status !== 'cancelled' && status !== 'failed') return null;
+  return (
+    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+      {status === 'cancelled' ? 'Stopped.' : 'Something went wrong here.'}
+    </p>
   );
 }
 
@@ -59,7 +70,7 @@ function Parts({ message, status, decide }: PartsProps) {
       >
         <pre className="whitespace-pre-wrap font-sans text-sm">
           {part.text}
-          {part.streaming && status === 'running' && (
+          {part.streaming && (
             <span className="ml-0.5 inline-block h-4 w-0.5 animate-pulse bg-current" />
           )}
         </pre>

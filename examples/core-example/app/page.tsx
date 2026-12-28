@@ -19,7 +19,7 @@ export default function Home() {
       <div className="mx-auto max-w-3xl">
         <h1 className="text-3xl font-semibold text-zinc-900 dark:text-zinc-100">Core Examples</h1>
         <p className="mt-3 text-zinc-600 dark:text-zinc-400">
-          Pick a transport. The chat components are shared: each route brings its own hook.
+          Pick a transport. The chat components are shared: each route brings its own chat.
         </p>
 
         <div className="mt-8 grid gap-4 sm:grid-cols-2">

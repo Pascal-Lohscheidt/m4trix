@@ -1,26 +1,36 @@
+import type { ChatError } from '@m4trix/core/chat';
 import Link from 'next/link';
 import { useState } from 'react';
 import type { AgentChat } from './types';
 
-type ChatComposerProps = Pick<AgentChat, 'status' | 'notice' | 'send' | 'stop'> & {
+type ChatComposerProps = Pick<AgentChat, 'status' | 'error' | 'send' | 'stop' | 'reload'> & {
   newChatHref: string;
 };
 
-export function ChatComposer({ status, notice, send, stop, newChatHref }: ChatComposerProps) {
+export function ChatComposer(props: ChatComposerProps) {
+  const { status, error, send, stop, reload, newChatHref } = props;
   const [input, setInput] = useState('');
   const isRunning = status === 'running';
 
   function submit() {
     const text = input.trim();
-    if (!text || status !== 'idle') return;
+    if (!text || isRunning || status === 'loading') return;
     setInput('');
-    send(text);
+    // It did not get to the server, and is no longer among the messages: the user may try again.
+    send(text).catch(() => setInput((written) => written || text));
   }
 
   return (
     <div className="border-t border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
       <div className="mx-auto mb-2 flex max-w-2xl justify-between gap-3 text-xs text-zinc-500 dark:text-zinc-400">
-        <output>{notice}</output>
+        <output title={error?.message}>
+          {error && noticeOf(error)}
+          {error && !isRunning && (
+            <button type="button" onClick={reload} className="ml-2 underline">
+              Reload
+            </button>
+          )}
+        </output>
         <Link href={newChatHref} prefetch={false} className="shrink-0 hover:underline">
           New chat
         </Link>
@@ -68,4 +78,11 @@ export function ChatComposer({ status, notice, send, stop, newChatHref }: ChatCo
       </div>
     </div>
   );
+}
+
+/** What the user should know. What it says itself is for developers: hover over the notice. */
+function noticeOf({ kind, status }: ChatError): string {
+  if (kind === 'disconnected') return 'The server cannot be reached.';
+  if (kind === 'failed') return 'The agent could not finish its answer.';
+  return status === 401 ? 'Please sign in again.' : 'The server did not take that.';
 }

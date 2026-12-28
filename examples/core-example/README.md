@@ -36,32 +36,27 @@ or remove the line `reasoningSummary` in `model.ts`. The sidebar then stays empt
 
 The server is in `app/sse/api`:
 
-| File            | What is in it                                                                   |
-| --------------- | ------------------------------------------------------------------------------- |
-| `assistant.ts`  | **Start here.** The agent: its model, its prompt and its two tools              |
-| `model.ts`      | The language model, through the AI SDK                                          |
-| `demo-model.ts` | The script that is used without a key                                           |
-| `store.ts`      | Where the chats are kept: in memory or in Postgres                              |
-| `chat.ts`       | Starts the agent once per process and turns it into an HTTP endpoint            |
-| `route.ts`      | The route `/sse/api`: `GET` loads a chat, `POST` runs a turn, `DELETE` stops it |
+| File            | What is in it                                                                         |
+| --------------- | ------------------------------------------------------------------------------------- |
+| `assistant.ts`  | **Start here.** The agent: its model, its prompt and its two tools                    |
+| `model.ts`      | The language model, through the AI SDK                                                |
+| `demo-model.ts` | The script that is used without a key                                                 |
+| `store.ts`      | Where the chats are kept: in memory or in Postgres                                    |
+| `route.ts`      | The route `/sse/api`: starts the agent once, and serves its chats with `chatEndpoint` |
 
-The page gets every turn as a stream of events (server-sent events):
+On the page, `app/sse/sse-chat.tsx` makes a chat with `createChat` and hands it to
+`components/chat`, which shows it. `createChat` loads the messages, sends, follows the answer as a
+stream of events (server-sent events), connects again after a lost connection, and goes on in the
+middle of an answer after a reload.
 
-| File                               | What is in it                                                |
-| ---------------------------------- | ------------------------------------------------------------ |
-| `app/_lib/follow-run.ts`           | Reads the stream, and connects again after a lost connection |
-| `app/_hooks/use-sse-agent-chat.ts` | Turns the events into messages with `applyChatEvent`         |
-| `components/chat`                  | Shows the messages. Knows nothing about how they got here    |
+A turn that needs an approval ends; your decision starts the next one. That is why an approval can
+wait as long as it has to, even through a restart of the server when the chats are in Postgres. You
+can also open the chat in two tabs, and approve in one what you asked for in the other.
 
-One turn is one run of the agent. The page chooses the id of the run, so it can stop the run or go
-on following it after a reload. A turn that needs an approval ends; your decision starts the next
-one. That is why an approval can wait as long as it has to, even through a restart of the server
-when the chats are in Postgres.
-
-There is no login. Whoever knows the id of a chat can read it: see the comment in `chat.ts` for
+There is no login. Whoever knows the id of a chat can read it: see the comment in `route.ts` for
 where to add one.
 
 ## The tRPC page
 
-`/trpc` and `/trpc/api` are placeholders. A tRPC version would reuse `components/chat` and bring its
-own hook that returns an `AgentChat` (`components/chat/types.ts`).
+`/trpc` and `/trpc/api` are placeholders. A tRPC version would reuse `components/chat` and bring an
+`AgentChat` of its own (`components/chat/types.ts`).
