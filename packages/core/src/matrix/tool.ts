@@ -17,6 +17,7 @@ import {
   layersIn,
 } from './dependency-layer.js';
 import { LONGEST_TIMER, toMillis } from './duration.js';
+import { linkOf } from './invocation-link.js';
 import type { ItemArgs, ItemsIn } from './item-args.js';
 import { decodeWire, jsonCodecOf } from './json-codec.js';
 import type { ModelMessage } from './model/chat-model.js';
@@ -223,7 +224,7 @@ type BindableTool = {
 
 /** Per-call options for a bound tool, e.g. from a provider's tool call. */
 export type ToolExecuteOptions = {
-  /** The provider's tool call id; a random id is generated when omitted. */
+  /** The provider's tool call id; the call gets one of its own when omitted. */
   readonly toolCallId?: string;
   /** Aborts this call only, in addition to the signal the tool was bound with. */
   readonly signal?: AbortSignal;
@@ -1023,17 +1024,12 @@ export class Tool<
           source: { toolName: state.name, agentId: options.agentId },
           onInvalidEmit: options.onInvalidEmit,
         };
-        const emit = guardEmit(
+        const rawEmit =
           options.emit ??
-            ((_event: EmitPayload<TEmits>): void => {
-              // no-op – tools can run outside an agent invoke
-            }),
-          guard,
-        );
-        const ask = guardAsk<EmitPayload<TEmits>>(
-          (options.ask as RawAsk | undefined) ?? outsideNetwork('ask'),
-          guard,
-        );
+          ((_event: EmitPayload<TEmits>): void => {
+            // no-op – tools can run outside an agent invoke
+          });
+        const rawAsk = (options.ask as RawAsk | undefined) ?? outsideNetwork('ask');
         const rawRun = (options.run as RawRun | undefined) ?? outsideNetwork('run');
         const rawStart = (options.start as RawStart | undefined) ?? outsideNetwork('start');
         const signal = options.signal ?? new AbortController().signal;
@@ -1062,7 +1058,10 @@ export class Tool<
           placed: PlacedCall | undefined,
           span: RunSpan | undefined,
         ): Promise<TOutput> => {
-          const toolCallId = callOptions?.toolCallId ?? crypto.randomUUID();
+          const toolCallId =
+            callOptions?.toolCallId ??
+            linkOf(options.emit)?.callIdOf(state.name) ??
+            crypto.randomUUID();
           const traced = { name: state.name, toolCallId, ...(span && { span }) };
           const linked = linkAbortSignals([signal, callOptions?.signal]);
           let output: TOutput;
@@ -1083,6 +1082,8 @@ export class Tool<
               if (isRefused) throw new ToolApprovalError(state.name);
             }
             const calling = { call: traced, agents: this.agents };
+            const emit = guardEmit(rawEmit, guard, traced);
+            const ask = guardAsk<EmitPayload<TEmits>>(rawAsk, guard, traced);
             const runOnce = async (attemptSignal: AbortSignal) => {
               const attempt = createCallScope(attemptSignal, placed, signal);
               try {

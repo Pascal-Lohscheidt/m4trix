@@ -37,6 +37,7 @@ export const superviseRun = (supervision: Supervision): Effect.Effect<void> => {
   const idleMillis = Duration.toMillis(
     timeouts.idleTimeout ?? (isAwaiting ? DEFAULT_RUN_IDLE_TIMEOUT : 0),
   );
+  run.endsWhenQuiet = idleMillis === 0;
   const maxMillis = Duration.toMillis(timeouts.maxDuration ?? DEFAULT_RUN_MAX_DURATION);
 
   const endWhenQuiet = Effect.gen(function* () {

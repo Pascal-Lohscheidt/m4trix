@@ -268,7 +268,7 @@ describe('what the store has of a message that steered', () => {
       return goOn();
     });
     expect((await soon(steering)).runId).toBe(run.runId);
-    await soon(vi.waitFor(() => expect(heard).toEqual(['1', '2'])));
+    await vi.waitFor(() => expect(heard).toEqual(['1', '2']));
     expect(await shared.runs.get(key, 'r2')).toMatchObject({ open: true });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(await shared.runs.get(key, 'r2')).toMatchObject({ open: false });

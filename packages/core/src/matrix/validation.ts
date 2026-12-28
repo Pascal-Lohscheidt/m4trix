@@ -12,6 +12,7 @@ import type {
   StartHandler,
 } from './agent-network/run-options.js';
 import type { CallScope } from './call-scope.js';
+import { linkOf } from './invocation-link.js';
 import { decodeWire, jsonCodecOf } from './json-codec.js';
 import type { TracedToolCall } from './tracing/network-tracer.js';
 import { formatIssueList, toValidationIssues, type ValidationIssue } from './validation-issue.js';
@@ -296,14 +297,18 @@ function reported(error: unknown, options: EmitGuardOptions): unknown {
   return attributed;
 }
 
-/** @internal `emit`, publishing only valid events and throwing on the rest. */
+/** @internal `emit`, publishing only valid events and throwing on the rest; `tool` calls it, if any. */
 export function guardEmit<E>(
-  emit: (event: E) => void,
+  emit: (event: E, tool?: TracedToolCall) => void,
   options: EmitGuardOptions,
+  tool?: TracedToolCall,
 ): (event: E) => void {
+  const isTold = tool !== undefined && linkOf(emit) !== undefined;
   return (event) => {
     try {
-      emit(validateEmit(options.emits, event, options.source) as E);
+      const valid = validateEmit(options.emits, event, options.source) as E;
+      if (isTold) emit(valid, tool);
+      else emit(valid);
     } catch (error) {
       throw reported(error, options);
     }
@@ -314,7 +319,9 @@ export function guardEmit<E>(
  * @internal `ask` as the runtime passes it to agents and tools, before it is checked and typed
  * (see `guardAsk`).
  */
-export type RawAsk = AskHandler<{ name: string; payload: unknown }>;
+export type RawAsk = (
+  ...args: [...Parameters<AskHandler<{ name: string; payload: unknown }>>, tool?: TracedToolCall]
+) => Promise<unknown>;
 
 /**
  * @internal `promise`, whose rejection goes unnoticed when nobody waits for it: the end of one run
@@ -343,10 +350,21 @@ const sendingValid = <T>(
     })(),
   );
 
-/** @internal The `ask` of an agent or tool: rejects with `EmitValidationError` for invalid requests. */
-export const guardAsk = <TRequest>(ask: RawAsk, options: EmitGuardOptions): AskFn<TRequest> =>
-  ((request: TRequest, reply: AwaitedEvents, askOptions?: AskOptions) =>
-    sendingValid(request, options, (event) => ask(event, reply, askOptions))) as AskFn<TRequest>;
+/**
+ * @internal The `ask` of an agent or of a `tool`: rejects with `EmitValidationError` for invalid
+ * requests.
+ */
+export function guardAsk<TRequest>(
+  ask: RawAsk,
+  options: EmitGuardOptions,
+  tool?: TracedToolCall,
+): AskFn<TRequest> {
+  const isTold = tool !== undefined && linkOf(ask) !== undefined;
+  return ((request: TRequest, reply: AwaitedEvents, askOptions?: AskOptions) =>
+    sendingValid(request, options, (event) =>
+      isTold ? ask(event, reply, askOptions, tool) : ask(event, reply, askOptions),
+    )) as AskFn<TRequest>;
+}
 
 /** @internal The tool call that a run is begun in. */
 export type CallingTool = {

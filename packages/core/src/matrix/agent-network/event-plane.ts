@@ -36,7 +36,7 @@ import { handleEntry } from './agent-invocation.js';
 import type { AgentNetwork } from './agent-network.js';
 import type { AgentNetworkEventDef, EventMeta } from './agent-network-event.js';
 import { permitsOf } from './agent-permits.js';
-import { failAsk, takeAnswer } from './asks.js';
+import { askBehind, failAsk, takeAnswer } from './asks.js';
 import { type AttachedAgent, hears } from './attached-agent.js';
 import {
   type ChannelName,
@@ -104,6 +104,7 @@ import {
   withRunUsage,
 } from './run-lifecycle.js';
 import { recordRunMetrics } from './run-metrics.js';
+import { createRunNotes } from './run-notes.js';
 import type { RunTimeouts } from './run-options.js';
 import type { PlaceAnswer, RunPlace } from './run-places.js';
 import {
@@ -380,6 +381,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         run.listeners.clear();
         run.treeListeners.clear();
         run.asks.clear();
+        run.putOff.length = 0;
         // What is left of them took too long: the run is over without.
         run.children.clear();
         run.begunAs = undefined;
@@ -1645,12 +1647,17 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       trigger: Envelope,
       agentId: string,
       error: unknown,
+      noted?: Effect.Effect<void>,
     ): Effect.Effect<void> =>
       Effect.suspend(() => {
         const meta = { runId: trigger.meta.runId, contextId: trigger.meta.contextId };
         const run = runs.record(meta.runId);
         if (run.outcome) return Effect.void;
-        // First of all, so that a slow store or stream does not hold up who asked.
+        // Whoever carries the run on has to know of it before anybody here goes on with that.
+        if (noted && (agentErrorPolicy === 'continue' || askBehind(run.asks, trigger))) {
+          return Effect.andThen(noted, reportAgentError(trigger, agentId, error));
+        }
+        // First of all, so that a slow stream does not hold up who asked.
         const asker = failAsk(run.asks, trigger, agentId, error);
         const failure = agentFailureOutcome(agentId, error);
         if (asker || agentErrorPolicy === 'continue') {
@@ -1701,7 +1708,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       endRun: (meta, outcome) => endRun(meta, outcome),
       awaitRunEnd,
       getRunOutcome,
-      reportAgentError,
+      reportAgentError: (trigger, agentId, error) => reportAgentError(trigger, agentId, error),
     };
 
     const internals: PlaneInternals = {
@@ -1773,6 +1780,14 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           })
           .map(({ tasks }) => tasks),
       failOnLimit,
+      reportAgentError,
+      notes: createRunNotes({
+        ledger: store.runs,
+        attempts: STORE_WRITE_ATTEMPTS,
+        firstWait: STORE_RETRY_BASE,
+        leaveRun,
+        logger,
+      }),
       reportUsage: (run, meta, report, { agentId, source, tracer, scope }) => {
         const usage = sanitizeUsageReport(report, logger);
         run.ownUsage = addUsage(run.ownUsage, usage);
@@ -1792,7 +1807,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         if (usage.costUsd === undefined && tree.some(({ run }) => hasCostLimit(run))) {
           warnOfUnknownCost(usage, meta, agentId);
         }
-        if (!tree.some(({ run }) => exceededBudget(run))) return;
+        if (!tree.some(({ run }) => exceededBudget(run))) return usage;
         const check = (): void => {
           for (const spending of tree) {
             const exceeded = exceededBudget(spending.run);
@@ -1805,6 +1820,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         // that is the answer, which is paid for.
         if (source?.checkLater) source.checkLater(check);
         else queueMicrotask(check);
+        return usage;
       },
       claimRun: ({ meta, principal, limits, timeouts, until, begun, ...claim }) => {
         const run = runs.record(meta.runId);

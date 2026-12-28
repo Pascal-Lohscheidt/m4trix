@@ -71,7 +71,7 @@ export function detachedLinkOf(
     },
     started: {
       name: RunLifecycleEvent.childStarted,
-      meta: { ...parentMeta, eventId: startedId },
+      meta: { ...parentMeta, ...(tool && { toolCallId: tool.toolCallId }), eventId: startedId },
       payload: describe(meta, event.name, origin),
     },
     // As it does for an invocation, its end waits for that, if not for ever.

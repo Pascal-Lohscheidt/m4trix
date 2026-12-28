@@ -110,6 +110,44 @@ describe('a run with three events asks its store four times', () => {
   });
 });
 
+/** Three events, and an agent for each of them. */
+async function callsOfThreeAgents(inner: AgentNetworkStore): Promise<string[]> {
+  const { store, calls } = counted(inner);
+  const network = AgentNetwork.setup(
+    ({ mainChannel, registerAgent }) => {
+      const agents = [
+        Agent.of('a')
+          .listensTo([Go])
+          .emits([Step])
+          .logic(async ({ emit }) => emit(Step.make({}))),
+        Agent.of('b')
+          .listensTo([Step])
+          .emits([Done])
+          .logic(async ({ emit }) => emit(Done.make({}))),
+        Agent.of('c')
+          .listensTo([Done])
+          .logic(async () => {}),
+      ];
+      for (const agent of agents) {
+        registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+      }
+    },
+    { store, name: 'counted' },
+  );
+  const app = await network.start();
+  const run = await app.start(Go.make({}), { contextId: unique('chat') });
+  expect((await run.outcome()).status).toBe('completed');
+  await app.stop();
+  return calls;
+}
+
+test('that an agent is done is a call, but for the last one of a run', async () => {
+  const events = ['runs.open', 'append', 'append', 'runs.close'];
+  expect(await callsOfThreeAgents(createInMemoryNetworkStore())).toEqual(events);
+  const shared = await callsOfThreeAgents(createInMemoryNetworkStore({ durable: true }));
+  expect(shared.sort()).toEqual([...events, 'runs.note', 'runs.note'].sort());
+});
+
 test('a run that waits for another one of its process asks the store only when its turn comes', async () => {
   const { store, calls } = counted(createInMemoryNetworkStore({ durable: true }));
   let letGo = (): void => {};
@@ -160,8 +198,9 @@ test.each([
   expect((await steered).runId).toBe(run.runId);
   await run.outcome();
   await app.stop();
-  // What both of them answer, and the end.
-  expect(counting.calls.sort()).toEqual([...calls, 'append', 'append', 'runs.close'].sort());
+  // What both of them answer, that the first one is done, and the end.
+  const own = ['append', 'runs.note', 'append', 'runs.close'];
+  expect(counting.calls.sort()).toEqual([...calls, ...own].sort());
 });
 
 test('who tells of the end of a detached run looks first whether its conversation is still there', async () => {

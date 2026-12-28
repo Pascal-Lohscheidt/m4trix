@@ -2,10 +2,11 @@ import { Cause, Clock, Deferred, Effect, Exit } from 'effect';
 import { type CallScope, createCallScope } from '../call-scope.js';
 import { createFoldReader } from '../context/fold-reader.js';
 import { type OpenInbox, takesOnly, type Wants, wantsOnly } from '../inbox.js';
+import { linkedTo } from '../invocation-link.js';
 import type { Principal } from '../principal.js';
 import { inSpan } from '../spans.js';
-import type { NetworkTraceStatus } from '../tracing/network-tracer.js';
-import type { ReportDetails, UsageReport } from '../usage.js';
+import type { NetworkTraceStatus, TracedToolCall } from '../tracing/network-tracer.js';
+import { addUsage, type ReportDetails, type RunUsage, type UsageReport } from '../usage.js';
 import { EmitValidationError } from '../validation.js';
 import type { EventMeta } from './agent-network-event.js';
 import { askInRun } from './asks.js';
@@ -203,6 +204,23 @@ export function handleEntry(
     ...(meta.eventId !== undefined && { causationId: meta.eventId }),
     depth: (meta.depth ?? 0) + 1,
   };
+  /** What it emits for the call of a tool says so. */
+  const metaFor = (tool: TracedToolCall | undefined): typeof emitMeta =>
+    tool ? { ...emitMeta, toolCallId: tool.toolCallId } : emitMeta;
+  /** What the ledger is told of it when it is over; nobody is given a transient event again. */
+  const isNoted = !entry.transient && internals.notes.areKept(run);
+  const handling = { agentId, trigger: envelope };
+  const took: string[] = [];
+  let usage: RunUsage | undefined;
+  /** How often each tool was called without an id. */
+  const unnamedCalls = new Map<string, number>();
+  const link = {
+    callIdOf: (toolName: string): string => {
+      const n = (unnamedCalls.get(toolName) ?? 0) + 1;
+      unnamedCalls.set(toolName, n);
+      return `${meta.eventId}:${agentId}:${toolName}:${n}`;
+    },
+  };
   // The run's principal as it was claimed (e.g. from `auth`), else just its id.
   const principal: Principal | undefined =
     run.owner?.principal ?? (meta.principalId !== undefined ? { id: meta.principalId } : undefined);
@@ -251,6 +269,10 @@ export function handleEntry(
             taken.push(envelope);
           } else drop();
         }
+        if (isNoted) {
+          const durable = taken.filter(({ name }) => !internals.isTransient(name));
+          took.push(...durable.map((event) => event.meta.eventId as string));
+        }
         return taken.map(triggerOf);
       },
     };
@@ -283,54 +305,59 @@ export function handleEntry(
     ): Promise<void> =>
       agent.invoke({
         triggerEvent: triggerOf(envelope),
-        emit: (userEvent: { name: string; payload: unknown }) => {
+        emit: linkedTo((userEvent: { name: string; payload: unknown }, tool?: TracedToolCall) => {
           if (run.outcome && !takesLastWord(userEvent.name, invocation)) {
             return reportLateEmit(userEvent.name, run.outcome);
           }
           const targets = targetsFor(userEvent.name);
           const published: Envelope = {
             name: userEvent.name,
-            meta: emitMeta,
+            meta: metaFor(tool),
             payload: userEvent.payload,
           };
           // Captured now: changing the payload after the emit changes nothing stored.
           internals.payloads.prepareEmit(published, attached);
           enqueueEmit(userEvent.name, (settle) => publishForRun(targets, published, settle));
-        },
-        ask: async (
-          userEvent: { name: string; payload: unknown },
-          awaited: AwaitedEvents,
-          options: AskOptions = {},
-        ): Promise<unknown> => {
-          const targets = targetsFor(userEvent.name);
-          // Too late: nobody would answer.
-          if (run.outcome) return openCalls.settle(Effect.never, invocation);
-          internals.expectEvents(awaited);
-          const correlationId = crypto.randomUUID();
-          const request: Envelope = {
-            name: userEvent.name,
-            // An `eventId` up front: the transport tells the request from its replies by it. The same
-            // for both, so that it is known to be a question wherever it is read (`isQuestion`).
-            meta: { ...emitMeta, correlationId, eventId: correlationId },
-            payload: userEvent.payload,
-          };
-          internals.payloads.prepareEmit(request, attached);
-          const answer = askInRun({
-            asks: run.asks,
-            request,
-            correlationId,
-            within: meta.correlationId,
-            awaited,
-            options,
-            transport: internals.transport,
-            enqueue: (around) => {
-              enqueueEmit(userEvent.name, (settle) =>
-                around(publishForRun(targets, request, settle, { isRequest: true })),
-              );
-            },
-          });
-          return awaitedResult(awaited, await openCalls.settle(answer, invocation));
-        },
+        }, link),
+        ask: linkedTo(
+          async (
+            userEvent: { name: string; payload: unknown },
+            awaited: AwaitedEvents,
+            options: AskOptions = {},
+            tool?: TracedToolCall,
+          ): Promise<unknown> => {
+            const targets = targetsFor(userEvent.name);
+            // Too late: nobody would answer.
+            if (run.outcome) return openCalls.settle(Effect.never, invocation);
+            internals.expectEvents(awaited);
+            const correlationId = crypto.randomUUID();
+            const request: Envelope = {
+              name: userEvent.name,
+              // An `eventId` up front: the transport tells the request from its replies by it. The
+              // same for both, so that it is known to be a question wherever it is read
+              // (`isQuestion`).
+              meta: { ...metaFor(tool), correlationId, eventId: correlationId },
+              payload: userEvent.payload,
+            };
+            internals.payloads.prepareEmit(request, attached);
+            const answer = askInRun({
+              asks: run.asks,
+              request,
+              correlationId,
+              within: meta.correlationId,
+              awaited,
+              options,
+              transport: internals.transport,
+              enqueue: (around) => {
+                enqueueEmit(userEvent.name, (settle) =>
+                  around(publishForRun(targets, request, settle, { isRequest: true })),
+                );
+              },
+            });
+            return awaitedResult(awaited, await openCalls.settle(answer, invocation));
+          },
+          link,
+        ),
         ...childRunsOf({
           internals,
           attached,
@@ -350,13 +377,15 @@ export function handleEntry(
         principal,
         tracing: scope,
         signal,
-        reportUsage: (usage: UsageReport, source?: ReportDetails) =>
-          internals.reportUsage(run, meta, usage, {
+        reportUsage: (report: UsageReport, source?: ReportDetails) => {
+          const added = internals.reportUsage(run, meta, report, {
             agentId,
             source,
             tracer: networkTracer,
             scope,
-          }),
+          });
+          if (isNoted) usage = addUsage(usage, added);
+        },
         complete: () =>
           enqueue(
             plane
@@ -426,12 +455,32 @@ export function handleEntry(
         yield* Effect.promise(() =>
           networkTracer.onAgentInvokeEnd(scope, undefined, { status: 'ok' }),
         );
+        // Behind what it emitted: once that is stored, and not when it has ended the run.
+        if (isNoted) {
+          enqueue(Effect.sync(() => internals.notes.handledSoon(run, handling, { usage, took })));
+        }
         return;
       case 'threw':
         yield* Effect.promise(() =>
           networkTracer.onAgentInvokeEnd(scope, result.error as Error, { status: 'error' }),
         );
-        enqueueFailure(result.error, plane.reportAgentError(envelope, agentId, result.error));
+        enqueueFailure(
+          result.error,
+          Effect.suspend(() => {
+            const { error } = result;
+            const noted = internals.notes.handled(run, handling, {
+              usage,
+              took,
+              failure: { error },
+            });
+            return internals.reportAgentError(
+              envelope,
+              agentId,
+              error,
+              isNoted ? noted : undefined,
+            );
+          }),
+        );
         return;
       case 'aborted':
         // Cut short by a completed run is a normal shutdown; otherwise the span records why.

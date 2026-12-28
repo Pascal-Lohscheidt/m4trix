@@ -47,6 +47,11 @@ export const EventMetaSchema = S.Struct({
    */
   agent: S.optional(S.String),
   /**
+   * The call of a tool that emitted the event, or began the run that an `m4trix:child.started` tells
+   * of; absent when the agent did so itself. The runtime sets it, as it does `agent`.
+   */
+  toolCallId: S.optional(S.String),
+  /**
    * `runId` of the run this one was begun in (`ctx.run`, `ctx.start`); absent on events of any other
    * run, also of a detached one. The runtime sets it, as it does `agent`.
    */

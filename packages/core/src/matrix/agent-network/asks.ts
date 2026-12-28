@@ -46,21 +46,27 @@ export type RunAsks = Map<string, Ask>;
  */
 export function failAsk(
   asks: RunAsks,
-  { name, meta: { correlationId } }: Envelope,
+  trigger: Envelope,
   agentId: string,
   cause: unknown,
 ): 'told' | 'too-late' | undefined {
-  let ask = correlationId === undefined ? undefined : asks.get(correlationId);
-  while (ask?.state === 'answered')
-    ask = ask.within === undefined ? undefined : asks.get(ask.within);
+  const ask = askBehind(asks, trigger);
   if (!ask) return undefined;
   if (ask.state === 'given-up') return 'too-late';
   ask.state = 'given-up';
   Deferred.doneUnsafe(
     ask.failure,
-    Exit.fail(new AskFailedError(ask.eventName, agentId, cause, name)),
+    Exit.fail(new AskFailedError(ask.eventName, agentId, cause, trigger.name)),
   );
   return 'told';
+}
+
+/** The innermost ask that caused `event` and has no answer: a failure on `event` is one for it. */
+export function askBehind(asks: RunAsks, { meta: { correlationId } }: Envelope): Ask | undefined {
+  let ask = correlationId === undefined ? undefined : asks.get(correlationId);
+  while (ask?.state === 'answered')
+    ask = ask.within === undefined ? undefined : asks.get(ask.within);
+  return ask;
 }
 
 /** The ask of `agentId` that `event` came of, if that one is still open. */

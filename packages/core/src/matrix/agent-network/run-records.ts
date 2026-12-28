@@ -72,6 +72,10 @@ export type RunRecord = {
   quiet: Deferred.Deferred<void> | undefined;
   /** Done when something begins in the quiet run (see `superviseRun`, which waits for it). */
   stirred: Deferred.Deferred<void> | undefined;
+  /** It is over as soon as nothing is left to do in it, and waits for nobody (see `superviseRun`). */
+  endsWhenQuiet: boolean;
+  /** What is only to be done when something else happens in the quiet run (see `RunNotes`). */
+  readonly putOff: Array<() => void>;
   /** Mailboxes by agent id; only agents with pending events have one. */
   readonly mailboxes: Map<string, Mailbox>;
   /** The run's limits: the plane's, plus any set for this run (`setRunLimits`). */
@@ -286,6 +290,8 @@ const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
   pending: 0,
   quiet: undefined,
   stirred: undefined,
+  endsWhenQuiet: false,
+  putOff: [],
   mailboxes: new Map(),
   limits,
   maxDuration: undefined,
@@ -350,6 +356,7 @@ export function beginWork(run: RunRecord): void {
   const { stirred } = run;
   run.stirred = undefined;
   if (stirred) Deferred.doneUnsafe(stirred, Exit.void);
+  for (const act of run.putOff.splice(0)) act();
 }
 
 /** Counts it as done. */

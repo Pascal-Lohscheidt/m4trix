@@ -28,6 +28,7 @@ import type {
   RunOutcome,
   RunQueuedEnvelope,
 } from './run-lifecycle.js';
+import type { RunNotes } from './run-notes.js';
 import type { RunTimeouts } from './run-options.js';
 import type { RunRecord, RunRefusal } from './run-records.js';
 import type { Conversation, RunRegistry } from './run-registry.js';
@@ -94,7 +95,7 @@ export type PlaneInternals = {
    * Records a `reportUsage()` call of an invocation of `agentId` in `run`: adds it to the usage of
    * the run and of those it was begun in, passes it to `tracer.onUsage`, and fails each of these
    * runs that goes over a usage budget, after what the agent emits in the same breath (or when
-   * `source.checkLater` says so).
+   * `source.checkLater` says so). Returns what was added.
    */
   readonly reportUsage: (
     run: RunRecord,
@@ -106,7 +107,19 @@ export type PlaneInternals = {
       tracer: NetworkTracer;
       scope: RunTraceScope;
     },
-  ) => void;
+  ) => UsageReport;
+  /**
+   * `EventPlane.reportAgentError`. When the run goes on, what the ledger is to know of the failure is
+   * `noted` first.
+   */
+  readonly reportAgentError: (
+    trigger: Envelope,
+    agentId: string,
+    error: unknown,
+    noted?: Effect.Effect<void>,
+  ) => Effect.Effect<void>;
+  /** What the ledger keeps for the process that carries on a run of this one. */
+  readonly notes: RunNotes;
   /** See `claimRun`. */
   readonly claimRun: (claim: RunClaim) => TrackedRun;
   /** See `publishOutside`. */

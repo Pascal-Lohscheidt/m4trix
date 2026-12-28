@@ -348,7 +348,11 @@ function childLinkOf(
   const about: ChildStartedPayload = { ...meta, event: event.name, agent: agentId };
   const started: ChildStartedEnvelope = {
     name: RunLifecycleEvent.childStarted,
-    meta: { ...parentMeta, eventId: crypto.randomUUID() },
+    meta: {
+      ...parentMeta,
+      ...(by && { toolCallId: by.toolCallId }),
+      eventId: crypto.randomUUID(),
+    },
     payload: about,
   };
   const introduced = Deferred.makeUnsafe<void>();
