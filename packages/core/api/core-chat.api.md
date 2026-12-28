@@ -11,6 +11,19 @@ export function applyChatEvent(messages: Messages, event: ChatEventLike): Messag
 export function approvalDecided(toolCallId: string, approved: boolean, reason?: string): ChatStartEvent;
 
 // @public
+export type Chat = {
+    readonly getSnapshot: () => ChatSnapshot;
+    readonly subscribe: (listener: () => void) => () => void;
+    readonly send: (text: string, options?: {
+        readonly files?: ArrayLike<Blob | ChatFile> | null;
+    }) => Promise<void>;
+    readonly decide: (toolCallId: string, approved: boolean, reason?: string) => Promise<void>;
+    readonly stop: () => Promise<void>;
+    readonly reload: () => void;
+    readonly close: () => void;
+};
+
+// @public
 export type ChatAssistantMessage = {
     readonly id: string;
     readonly role: 'assistant';
@@ -79,10 +92,20 @@ export type ChatRequestOptions = {
 };
 
 // @public
+export type ChatSnapshot = {
+    readonly messages: ReadonlyArray<ChatMessage>;
+    readonly status: ChatStatus;
+    readonly error?: ChatError;
+};
+
+// @public
 export type ChatStartEvent = {
     readonly name: string;
     readonly payload: unknown;
 };
+
+// @public
+export type ChatStatus = 'loading' | 'ready' | 'running' | 'awaiting-approval' | 'failed';
 
 // @public (undocumented)
 export type ChatTextPart = {
@@ -113,6 +136,14 @@ export type ChatUserMessage = {
     readonly runId?: string;
     readonly contextId?: string;
     readonly parts: ReadonlyArray<ChatTextPart | ChatFilePart>;
+};
+
+// @public
+export function createChat(input: CreateChatOptions): Chat;
+
+// @public (undocumented)
+export type CreateChatOptions = ChatRequestOptions & {
+    readonly url: string;
 };
 
 // @public
@@ -152,6 +183,12 @@ export type RunEndEvent = Omit<ChatEventLike, 'name' | 'payload'> & ({
     readonly name: 'm4trix:run.cancelled';
     readonly payload: RunCancelledPayload;
 });
+
+// @public
+export type StoredChat = {
+    readonly messages: ReadonlyArray<ChatMessage>;
+    readonly lastEventId?: string;
+};
 
 // @public
 export function userMessage(text: string, input?: {

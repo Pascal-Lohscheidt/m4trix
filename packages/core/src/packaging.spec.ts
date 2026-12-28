@@ -78,6 +78,7 @@ describe('runtime support (Node 20+, Edge)', () => {
       'src/matrix/chat/apply-chat-event.ts',
       'src/matrix/chat/chat-error.ts',
       'src/matrix/chat/chat-request.ts',
+      'src/matrix/chat/create-chat.ts',
       'src/matrix/chat/event-names.ts',
       'src/matrix/chat/follow-run.ts',
       'src/matrix/chat/page-events.ts',
@@ -88,14 +89,16 @@ describe('runtime support (Node 20+, Edge)', () => {
       'ChatError',
       'applyChatEvent',
       'approvalDecided',
+      'createChat',
       'followRun',
       'isRunEnd',
       'userMessage',
     ]);
-    // Think twice before you raise it: every page with a chat loads this.
+    // What a page loads for a chat: 15.5 kB, 6.3 kB of them on the wire. Think twice before you
+    // raise it.
     const code = outputFiles[0]?.contents ?? new Uint8Array();
-    expect(code.length).toBeLessThan(12_000);
-    expect(gzipSync(code).length).toBeLessThan(5_000);
+    expect(code.length).toBeLessThan(17_000);
+    expect(gzipSync(code).length).toBeLessThan(7_000);
   });
 
   test('./chat costs a page that only applies events no more than that function', async () => {

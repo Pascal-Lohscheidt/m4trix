@@ -15,6 +15,13 @@ export type {
 } from '../matrix/chat/chat-message.js';
 export type { ChatRequestOptions } from '../matrix/chat/chat-request.js';
 export {
+  type Chat,
+  type ChatSnapshot,
+  type ChatStatus,
+  type CreateChatOptions,
+  createChat,
+} from '../matrix/chat/create-chat.js';
+export {
   type FollowedEvent,
   type FollowRunOptions,
   followRun,
@@ -27,3 +34,4 @@ export {
   type RunEndEvent,
   userMessage,
 } from '../matrix/chat/page-events.js';
+export type { StoredChat } from '../matrix/chat/stored-chat.js';

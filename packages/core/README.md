@@ -88,7 +88,7 @@ A route handler from `Request` to `Response`, as in Next.js, Hono, Bun, Deno and
 
 ```ts
 import { anthropic } from '@ai-sdk/anthropic';
-import { aiSdkModel, FetchEndpoint, LoopAgent, registerSSEStream, UserMessage } from '@m4trix/core';
+import { aiSdkModel, chatEndpoint, LoopAgent } from '@m4trix/core';
 import { jsonSchema, streamText } from 'ai';
 
 const support = LoopAgent.of('support', {
@@ -96,12 +96,10 @@ const support = LoopAgent.of('support', {
   system: 'You are the support agent of a book shop.',
 });
 
-const api = LoopAgent.network(support).expose(registerSSEStream({ triggerEvents: [UserMessage] }));
-
-export const POST = FetchEndpoint.from(api).handler();
+export const { GET, POST, DELETE } = chatEndpoint(() => LoopAgent.network(support).start());
 ```
 
-The response is a stream of server-sent events. Add `auth` before anyone else can reach it: [Auth](https://m4trix.dev/docs/guides/auth-multitenant).
+That is the server of a whole chat: it loads, streams, goes on after a lost connection, and stops. On the page, `createChat` is the other side of it. Add `auth` before anyone else can reach it: [Stream it to a browser](https://m4trix.dev/docs/guides/loop-agent#stream-it-to-a-browser).
 
 ## What is in it
 
@@ -122,7 +120,7 @@ The response is a stream of server-sent events. Add `auth` before anyone else ca
 | Import | What |
 | --- | --- |
 | `@m4trix/core` | Everything you build with |
-| `@m4trix/core/chat` | What a page needs to show a chat, without server code |
+| `@m4trix/core/chat` | What a page needs to show a chat (`createChat`) or follow a run (`followRun`), without server code |
 | `@m4trix/core/testing` | `scriptedModel`, and checks for your own store or transport (`runStoreContract`, `runTransportContract`) |
 
 ## Documentation
