@@ -90,7 +90,7 @@ export type AgentContext<
   tracing: RunTraceScope;
 } & AgentRunControls;
 
-/** @internal An agent's `.logic(...)`. */
+/** @internal An agent's `.logic(...)`: what it returns is not looked at, so it may return nothing. */
 export type AgentLogic<
   TParams,
   TTriggerEvent,
@@ -98,7 +98,9 @@ export type AgentLogic<
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
   TTools extends AnyToolDefinition,
   TFolds extends AnyContextFold,
-> = (ctx: AgentContext<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>) => Promise<void>;
+> = (
+  ctx: AgentContext<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>,
+) => void | Promise<void>;
 
 /** Run lifecycle controls every agent invocation receives. */
 export type AgentRunControls = {
@@ -172,7 +174,7 @@ export class Agent<
    *   });
    * ```
    */
-  static of(name: string): AgentBuilder {
+  static of(name: string): AgentBuilder<unknown, never> {
     return AgentBuilder.named(name);
   }
 

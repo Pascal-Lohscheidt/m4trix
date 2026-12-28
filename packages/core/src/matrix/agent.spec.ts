@@ -370,7 +370,7 @@ describe('agent names', () => {
 
   test('types: Agent.of returns a builder; produce takes the params it declares', () => {
     expectTypeOf(Agent.of).parameters.toEqualTypeOf<[name: string]>();
-    expectTypeOf(Agent.of('a')).toEqualTypeOf<AgentBuilder>();
+    expectTypeOf(Agent.of('a')).toEqualTypeOf<AgentBuilder<unknown, never>>();
     const builder = Agent.of('a').params(S.Struct({ n: S.Number }));
     expectTypeOf(builder.produce).parameters.toEqualTypeOf<
       [params: { readonly n: number }, options?: { name?: string }]

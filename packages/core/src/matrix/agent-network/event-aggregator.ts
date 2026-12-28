@@ -4,7 +4,7 @@ import {
   AgentBuilder,
   type EmitPayload,
   type EmitsOptions,
-  type EventEnvelope,
+  type TriggerEventOf,
 } from '../agent-builder.js';
 import type { AnyContextFold } from '../context/context-fold.js';
 import type { UniqueFolds } from '../context/fold-reader.js';
@@ -20,7 +20,7 @@ type AggregatorContext<
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
   TTools extends AnyToolDefinition,
   TFolds extends AnyContextFold,
-> = AgentContext<unknown, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>;
+> = AgentContext<unknown, TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>;
 
 /** `.emitWhen(...)`, whatever the context had when it was called. */
 // biome-ignore lint/suspicious/noExplicitAny: each `emitWhen` has a context type of its own
@@ -122,7 +122,7 @@ export class EventAggregator<
   /** What to do once `emitWhen` said yes, usually to emit one event. Returns the finished agent. */
   mapToEmit(
     fn: (ctx: AggregatorContext<TListensTo, TEmits, TDeps, TTools, TFolds>) => void | Promise<void>,
-  ): Agent<unknown, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds> {
+  ): Agent<unknown, TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds> {
     return this.#agent
       .logic(async (ctx) => {
         if (await this.#emitWhen(ctx)) await fn(ctx);

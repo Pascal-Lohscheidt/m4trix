@@ -25,7 +25,7 @@ It gets:
 
 `registerAgent(agent).subscribe(channel).publishTo(channel)`. Call both as often as there are channels. An event that arrives over two channels is handled once.
 
-It takes what `.logic()` returned, or what [`.produce()`](agent.md#produceparams-options) did for an agent with params. It throws when an agent of that name is registered already, and when the agent needs a layer that the network does not have.
+It takes what `.logic()` returned, or what [`.produce()`](agent.md#produceparams-options) did for an agent with params. `RegistrableAgent` is the type of all of these, whatever they listen to and emit: write it down for a list of agents, or for a function that returns one. `registerAgent` throws when an agent of that name is registered already, and when the agent needs a layer that the network does not have.
 
 ### `endsOn`
 

@@ -2,8 +2,8 @@ import {
   Agent,
   AgentNetwork,
   AgentNetworkEvent,
-  type AnyAgent,
   InvalidEventError,
+  type RegistrableAgent,
   RunEndedError,
   S,
 } from '@m4trix/core';
@@ -130,17 +130,17 @@ const importer = Agent.of('importer')
 // #endregion progress
 
 /** Every agent on the main channel. The answer ends the run. */
-const network = (...agents: AnyAgent[]) =>
+const network = (...agents: RegistrableAgent[]) =>
   AgentNetwork.setup(({ mainChannel, registerAgent, endsOn }) => {
     for (const agent of agents) registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
     endsOn(Answer);
   });
 
 const networks = {
-  router: network(router.produce(), billing.produce(), technical.produce()),
-  parallel: network(editor.produce(), lawyer.produce(), stylist.produce()),
-  critic: network(writer.produce(), critic.produce()),
-  progress: network(importer.produce()),
+  router: network(router, billing, technical),
+  parallel: network(editor, lawyer, stylist),
+  critic: network(writer, critic),
+  progress: network(importer),
 };
 
 const support = networks.router;

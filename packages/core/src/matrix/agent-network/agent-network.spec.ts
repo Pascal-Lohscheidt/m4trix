@@ -5,7 +5,7 @@ import { DependencyLayer } from '../dependency-layer.js';
 import type { NetworkMetric } from '../metrics.js';
 import { consoleNetworkTracer, noopNetworkTracer } from '../tracing/network-tracer.js';
 import { AgentParamsError } from '../validation.js';
-import { AgentNetwork } from './agent-network.js';
+import { AgentNetwork, type RegistrableAgent } from './agent-network.js';
 import type { EventMeta } from './agent-network-event.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { ChannelName } from './channel.js';
@@ -223,6 +223,77 @@ describe('AgentNetwork', () => {
           registerAgent(withParams);
         }),
       ).toThrow(AgentParamsError);
+    });
+
+    test('RegistrableAgent is the type to write down for an agent, whatever it is', async () => {
+      const Said = AgentNetworkEvent.of('said', S.Struct({ by: S.String }));
+      const greeter: RegistrableAgent = Agent.of('greeter')
+        .listensTo([Asked])
+        .emits([Said])
+        .logic(({ emit }) => emit(Said.make({ by: 'greeter' })));
+      const make = (name: string): RegistrableAgent =>
+        Agent.of(name)
+          .params(Params)
+          .listensTo([Asked])
+          .emits([Said])
+          .logic(({ emit, params }) => emit(Said.make({ by: params.model })))
+          .produce({ model: name });
+      const agents: RegistrableAgent[] = [
+        greeter,
+        make('small'),
+        EventAggregator.of('counter')
+          .listensTo([Said])
+          .mapToEmit(() => {}),
+      ];
+      const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+        registerAgent(make('large')).subscribe(mainChannel).publishTo(mainChannel);
+        for (const agent of agents) {
+          registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+        }
+      });
+      const app = await network.start();
+      const run = await app.start(Asked.make({}));
+      const said = [];
+      for await (const { payload } of run.events([Said])) {
+        said.push(payload.by);
+        if (said.length === 3) break;
+      }
+      await app.stop();
+
+      expect(said.sort()).toEqual(['greeter', 'large', 'small']);
+    });
+
+    test('a list of different agents can be registered without a type for it', () => {
+      const typed = Agent.of('typed')
+        .listensTo([Asked])
+        .logic(({ triggerEvent }) => {
+          expectTypeOf(triggerEvent.name).toEqualTypeOf<'asked'>();
+        });
+      const withParams = Agent.of('assistant')
+        .params(Params)
+        .logic(() => {});
+      const network = AgentNetwork.setup(({ registerAgent }) => {
+        for (const agent of [
+          typed,
+          Agent.of('any').logic(() => {}),
+          withParams.produce({ model: 'x' }),
+        ]) {
+          registerAgent(agent);
+        }
+      });
+      expect([...network.getAgentRegistrations().keys()]).toEqual(['typed', 'any', 'assistant']);
+
+      expect(() =>
+        AgentNetwork.setup(({ registerAgent }) => {
+          // @ts-expect-error - one of them takes params
+          for (const agent of [typed, withParams]) registerAgent(agent);
+        }),
+      ).toThrow(AgentParamsError);
+      // @ts-expect-error - it cannot be registered as it is
+      const annotated: RegistrableAgent = withParams;
+      // @ts-expect-error - not an agent at all
+      const nothing: RegistrableAgent = { name: 'agent' };
+      expect([annotated, nothing]).toHaveLength(2);
     });
 
     test('refuses a builder without logic, by its name', () => {

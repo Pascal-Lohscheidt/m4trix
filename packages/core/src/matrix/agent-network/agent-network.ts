@@ -157,17 +157,33 @@ type StartArgs<TDeps extends DependencyLayerDef<string, unknown, S.Constraint>> 
   : [options: NetworkStartOptions<TDeps>];
 
 /**
- * What `registerAgent` takes: a produced agent, or a builder (`Agent.of(name)…logic(…)`) whose
- * agent needs no params.
+ * Any agent `registerAgent` takes, whatever it listens to, emits and depends on: the type to write
+ * down for one, or for a list of them. An agent with params is one once it is produced.
+ *
+ * ```ts
+ * const agents: RegistrableAgent[] = [
+ *   Agent.of('clock').listensTo([Tick]).logic(({ triggerEvent }) => { … }),
+ *   assistant.produce({ model: 'small' }),
+ * ];
+ * for (const agent of agents) registerAgent(agent).subscribe(mainChannel);
+ * ```
  */
-export type RegistrableAgent = AnyAgent | { produce(...args: never): AnyAgent };
+export type RegistrableAgent = AnyAgent | { produce(): AnyAgent };
+
+/** `RegistrableAgent`, or a builder that `registerAgent` refuses in words. */
+type AgentOrBuilder = AnyAgent | { produce(...args: never): AnyAgent };
+
+/** Those of `TAgent` that cannot be produced without params; none (`never`) for all others. */
+type WithParams<TAgent> = TAgent extends { produce(...args: never): AnyAgent }
+  ? TAgent extends { produce(): AnyAgent }
+    ? never
+    : TAgent
+  : never;
 
 /** `unknown` for what `registerAgent` takes as it is; else what to do instead, as a type error. */
-type ParamsProvided<TAgent> = TAgent extends { produce(...args: infer TArgs): AnyAgent }
-  ? [] extends TArgs
-    ? unknown
-    : 'This agent takes params: pass agent.produce(params) to registerAgent'
-  : unknown;
+type ParamsProvided<TAgent> = [WithParams<TAgent>] extends [never]
+  ? unknown
+  : 'This agent takes params: pass agent.produce(params) to registerAgent';
 
 function resolveSetupTracing(options?: AgentNetworkSetupOptions): {
   networkTracer: NetworkTracer;
@@ -192,7 +208,7 @@ export type AgentNetworkSetupContext = {
    * agent with `.params(schema)` is registered as `agent.produce(params)`. Throws for a name the
    * network already has, and for the same agent registered twice.
    */
-  registerAgent: <TAgent extends RegistrableAgent>(
+  registerAgent: <TAgent extends AgentOrBuilder>(
     agent: TAgent & ParamsProvided<TAgent>,
   ) => AgentBinding;
   /**
@@ -354,7 +370,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
   }
 
   private registerAgentInternal(source: RegistrableAgent): AgentBinding {
-    const agent = 'produce' in source ? (source.produce as () => AnyAgent)() : source;
+    const agent = 'produce' in source ? source.produce() : source;
     const id = agent.getId();
     const registered = this.agentRegistrations.get(id);
     if (registered) {

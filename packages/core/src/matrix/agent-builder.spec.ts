@@ -1,8 +1,10 @@
 import { Schema as S } from 'effect';
-import { describe, expect, expectTypeOf, test } from 'vitest';
+import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { Agent } from './agent.js';
 import { AgentBuilder } from './agent-builder.js';
+import { AgentNetwork } from './agent-network/agent-network.js';
 import { AgentNetworkEvent } from './agent-network/agent-network-event.js';
+import type { Envelope } from './agent-network/envelope.js';
 import { EventAggregator } from './agent-network/event-aggregator.js';
 import { DependencyLayer } from './dependency-layer.js';
 import { Tool } from './tool.js';
@@ -301,6 +303,93 @@ describe('AgentBuilder', () => {
 
     const agent = factory.produce({ tenantId: 'tenant-1' });
     expect(agent.getListensTo()).toEqual(['task-requested']);
+  });
+});
+
+describe('AgentBuilder.logic', () => {
+  const Asked = AgentNetworkEvent.of('asked', S.Struct({ text: S.String }));
+  const Answered = AgentNetworkEvent.of('answered', S.Struct({ text: S.String }));
+
+  test('takes a function that returns nothing', async () => {
+    const emit = vi.fn();
+    const base = Agent.of('agent').listensTo([Asked]).emits([Answered]);
+    const agents = [
+      base.logic(({ triggerEvent, emit }) => emit(Answered.make(triggerEvent.payload))),
+      base.logic(({ triggerEvent, emit }) => {
+        expectTypeOf(triggerEvent.payload).toEqualTypeOf<{ readonly text: string }>();
+        emit(Answered.make(triggerEvent.payload));
+      }),
+      base.logic(async ({ triggerEvent, emit }) => emit(Answered.make(triggerEvent.payload))),
+    ];
+
+    for (const agent of agents) {
+      await agent.produce().invoke({ triggerEvent: Asked.makeBound({}, { text: 'hi' }), emit });
+    }
+    expect(emit.mock.calls).toEqual(Array(3).fill([Answered.make({ text: 'hi' })]));
+
+    const broken = base.logic(() => {
+      throw new Error('broken');
+    });
+    await expect(broken.produce().invoke()).rejects.toThrow('broken');
+  });
+
+  test('refuses one that returns something: nobody would get it', () => {
+    // @ts-expect-error - the answer is returned, not emitted
+    Agent.of('agent').logic(() => 'answer');
+    // @ts-expect-error - the same, async
+    Agent.of('agent').logic(async () => ({ text: 'answer' }));
+  });
+
+  test('an agent without .listensTo() gets any event, as an envelope', async () => {
+    const seen: string[] = [];
+    const audit = Agent.of('audit').logic(({ triggerEvent }) => {
+      expectTypeOf(triggerEvent).toEqualTypeOf<Envelope>();
+      seen.push(`${triggerEvent.name} ${JSON.stringify(triggerEvent.payload)}`);
+    });
+    const answerer = Agent.of('answerer')
+      .listensTo([Asked])
+      .emits([Answered])
+      .logic(({ emit }) => emit(Answered.make({ text: 'yes' })));
+    const app = await AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+      registerAgent(answerer).subscribe(mainChannel).publishTo(mainChannel);
+      registerAgent(audit).subscribe(mainChannel);
+    }).start();
+    await app.start(Asked.make({ text: 'sure?' }));
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    await app.stop();
+
+    expect(seen).toEqual(['asked {"text":"sure?"}', 'answered {"text":"yes"}']);
+
+    const aggregator = EventAggregator.of('any')
+      .emitWhen(({ triggerEvent }) => {
+        expectTypeOf(triggerEvent).toEqualTypeOf<Envelope>();
+        return true;
+      })
+      .mapToEmit(({ triggerEvent }) => {
+        expectTypeOf(triggerEvent).toEqualTypeOf<Envelope>();
+      });
+    await aggregator.invoke({ triggerEvent: Asked.makeBound({}, { text: 'any' }) });
+  });
+});
+
+describe('AgentBuilder as a type', () => {
+  const Asked = AgentNetworkEvent.of('asked', S.Struct({ text: S.String }));
+  const Answered = AgentNetworkEvent.of('answered', S.Struct({ text: S.String }));
+
+  test('is written with what the agent listens to and emits, and keeps all types', () => {
+    const answerer = (name: string): AgentBuilder<unknown, typeof Asked, typeof Answered> =>
+      Agent.of(name).listensTo([Asked]).emits([Answered]);
+
+    answerer('a').logic(({ triggerEvent, emit }) => {
+      expectTypeOf(triggerEvent.payload).toEqualTypeOf<{ readonly text: string }>();
+      expectTypeOf(emit).parameters.toEqualTypeOf<[ReturnType<typeof Answered.make>]>();
+    });
+  });
+
+  test('needs those: without them it would fit no agent', () => {
+    // @ts-expect-error - Generic type 'AgentBuilder' requires between 2 and 6 type arguments
+    const builder: AgentBuilder = Agent.of('a').listensTo([Asked]);
+    expect(builder).toBeInstanceOf(AgentBuilder);
   });
 });
 

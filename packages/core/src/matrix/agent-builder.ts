@@ -2,6 +2,7 @@ import { Result, type Schema as S } from 'effect';
 import { Agent, type AgentLogic } from './agent.js';
 import { assertAgentName } from './agent-name.js';
 import type { AgentNetworkEventDef, EventMeta } from './agent-network/agent-network-event.js';
+import type { Envelope } from './agent-network/envelope.js';
 import type { AnyContextFold } from './context/context-fold.js';
 import { addFolds, type UniqueFolds } from './context/fold-reader.js';
 import {
@@ -24,6 +25,11 @@ export type EventEnvelope<E extends EventDef> =
   E extends AgentNetworkEventDef<infer N, infer PS>
     ? { name: N; meta: EventMeta; payload: S.Schema.Type<PS> }
     : never;
+
+/** The event an agent handles: one it listens to, or any event if it does not say which. */
+export type TriggerEventOf<TListensTo extends EventDef> = [TListensTo] extends [never]
+  ? Envelope
+  : EventEnvelope<TListensTo>;
 
 /** What the user passes to emit() – no meta required */
 export type EmitPayload<E extends EventDef> =
@@ -59,7 +65,7 @@ type BuilderState<
   readonly name: string;
   readonly logic?: AgentLogic<
     TParams,
-    EventEnvelope<TListensTo>,
+    TriggerEventOf<TListensTo>,
     EmitPayload<TEmits>,
     TDeps,
     TTools,
@@ -80,10 +86,14 @@ type BuilderState<
 /**
  * What `Agent.of(name)` returns: each call returns a new builder and leaves this one as it is.
  * Register it (`registerAgent(builder)`), or `.produce(params)` an agent when it takes params.
+ *
+ * To write down the type of a finished agent, use `RegistrableAgent`. A builder that still gets its
+ * `.logic(...)` is typed by its params (`unknown` for none), the events it listens to and those it
+ * emits: `AgentBuilder<unknown, typeof Question, typeof Answer>`.
  */
 export class AgentBuilder<
-  TParams = unknown,
-  TListensTo extends EventDef = never,
+  TParams,
+  TListensTo extends EventDef,
   TEmits extends EventDef = never,
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
   TTools extends AnyToolDefinition = never,
@@ -96,7 +106,7 @@ export class AgentBuilder<
   }
 
   /** @internal The builder behind `Agent.of(name)` and `EventAggregator.of(name)` (`where`). */
-  static named(name: string, where = 'Agent.of'): AgentBuilder {
+  static named(name: string, where = 'Agent.of'): AgentBuilder<unknown, never> {
     assertAgentName(name, where);
     return new AgentBuilder({
       name,
@@ -146,7 +156,7 @@ export class AgentBuilder<
   }
 
   getLogic():
-    | AgentLogic<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>
+    | AgentLogic<TParams, TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>
     | undefined {
     return this.#state.logic;
   }
@@ -275,7 +285,7 @@ export class AgentBuilder<
 
   /** What the agent does with each event it listens to (see `AgentContext` for what it gets). */
   logic(
-    fn: AgentLogic<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>,
+    fn: AgentLogic<TParams, TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>,
   ): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds> {
     return this.#with({ logic: fn });
   }
@@ -296,7 +306,7 @@ export class AgentBuilder<
    */
   produce(
     ...[params, options]: ProduceArgs<TParams>
-  ): Agent<TParams, EventEnvelope<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds> {
+  ): Agent<TParams, TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds> {
     const { logic, paramsSchema: _paramsSchema, ...state } = this.#state;
     if (!logic) {
       throw new Error(`Agent "${state.name}" has no logic: call .logic(...) before it is used`);

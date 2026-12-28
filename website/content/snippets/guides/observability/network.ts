@@ -95,11 +95,9 @@ export const assistant = Agent.of('assistant')
 // #endregion span
 
 // #region log-agent
-import type { Envelope } from '@m4trix/core';
-
 /** Without `listensTo` an agent gets every event of its channels, whichever type it has. */
-export const auditLog = Agent.of('audit-log').logic(async ({ triggerEvent }) => {
-  const { name, meta } = triggerEvent as Envelope;
+export const auditLog = Agent.of('audit-log').logic(({ triggerEvent }) => {
+  const { name, meta } = triggerEvent;
   console.log(name, { run: meta.runId, by: meta.agent ?? 'outside', depth: meta.depth });
 });
 // #endregion log-agent

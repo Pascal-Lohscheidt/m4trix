@@ -13,11 +13,9 @@ export const echo = Agent.of('echo')
 // #endregion basic
 
 // #region logger
-import type { Envelope } from '@m4trix/core';
-
-export const logger = Agent.of('logger').logic(async ({ triggerEvent }) => {
-  const event: Envelope = triggerEvent; // any event: TypeScript cannot know which
-  console.log(event.name, event.payload);
+export const logger = Agent.of('logger').logic(({ triggerEvent }) => {
+  const { name, payload } = triggerEvent; // any event, so the payload is `unknown`
+  console.log(name, payload);
 });
 // #endregion logger
 

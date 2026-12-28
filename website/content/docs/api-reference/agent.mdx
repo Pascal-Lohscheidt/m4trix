@@ -38,7 +38,7 @@ All but `.logic()` are optional.
 
 An array of [event definitions](agent-network-event.md). The agent gets an event when it listens to it **and** [subscribes](channel-api.md) to a channel that the event is published to.
 
-**Without `.listensTo` it gets every event** of its channels. `triggerEvent` then has no type: cast it to `Envelope`, as in the [audit log](../guides/observability.md#follow-one-event).
+**Without `.listensTo` it gets every event** of its channels. `triggerEvent` is then an `Envelope`, whose `payload` is `unknown`, as in the [audit log](../guides/observability.md#follow-one-event).
 
 ### `.emits(events)`
 
@@ -48,7 +48,7 @@ An array of event definitions, the only ones it may emit. **An agent without `.e
 
 ### `.logic(fn)`
 
-An async function that is called once for each event. It gets one object:
+A function, usually async, that is called once for each event. It returns nothing: what it has to say, it [emits](#emit). It gets one object:
 
 | Field | |
 |-------|---|
