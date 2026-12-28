@@ -269,6 +269,27 @@ describe('the stream of a chat', () => {
     await vi.waitFor(async () => expect(await load()).not.toHaveProperty('lastEventId'));
   });
 
+  test('says nothing when its page leaves before the store has failed', async () => {
+    const memory = createInMemoryNetworkStore();
+    const asked = gate();
+    const failed = gate();
+    const readContext: typeof memory.readContext = async () => {
+      asked.open();
+      await failed.opened;
+      throw new Error('The store is down');
+    };
+    const logger = { error: vi.fn(), warn: vi.fn() };
+    const { fetch } = await serve([], { store: { ...memory, readContext }, logger });
+    const page = new AbortController();
+    const headers = { accept: 'text/event-stream' };
+    const answer = fetch(new Request(`${api}?chat=42`, { headers, signal: page.signal }));
+    await asked.opened;
+    page.abort();
+    failed.open();
+    expect(await (await answer).text()).not.toContain('data:');
+    expect([logger.error.mock.calls, logger.warn.mock.calls]).toEqual([[], []]);
+  });
+
   describe('of a run that its server has left behind', () => {
     /** The run `r1` goes on by what the store has, but nobody works on it. */
     const withLost = async () => {

@@ -72,12 +72,8 @@ export function chatStreams(
   const { app, chatOf, shows } = options;
 
   /** The run that `position` is in, when it has not ended, and is not among those `here`. */
-  const lostAt = async (
-    chat: ChatScope,
-    position: string | undefined,
-    here: ReturnType<typeof goingOnIn>,
-  ) => {
-    const { runId } = parseSseEventId(position ?? '') ?? {};
+  const lostAt = async (chat: ChatScope, position: string, here: ReturnType<typeof goingOnIn>) => {
+    const { runId } = parseSseEventId(position) ?? {};
     if (runId === undefined || here.some((it) => it.runId === runId)) return undefined;
     const events = await app.history({ ...chat, runId }).run();
     return goingOn(events).includes(runId) ? (events[0] as StoredEvent).meta : undefined;
@@ -91,7 +87,8 @@ export function chatStreams(
       waiting: lineOf(app, chat).map(({ meta }) => meta.runId),
     };
     yield { name: CHAT_RUNS, meta: { contextId: chat.contextId, runId: '' }, payload: runs };
-    const lost = await lostAt(chat, stream.startId, here);
+    // It has none only when its page has left before, and then nobody reads this.
+    const lost = await lostAt(chat, stream.startId as string, here);
     if (lost) yield runUnavailableEnvelope(lost);
 
     const told = new Set<string>();
