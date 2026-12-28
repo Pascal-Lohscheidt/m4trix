@@ -85,7 +85,7 @@ That is all: there is nothing to register. Use one when
 
 For a task of one or two calls, give the agent the tools instead.
 
-- **It knows its task and nothing else.** Every call begins a conversation of its own, so the task has to say it all. The model is told that.
+- **It knows its task and nothing else.** Every call is a [run with a conversation of its own](sub-agents.md#a-run-of-its-own), so the task has to say it all. The model is told that.
 - **It takes the options of `LoopAgent.of`.** It may have sub-agents too. With `output`, the result is a value instead of text:
 
 <Snippet file="guides/loop-agent/sub-agents.ts" region="output" title="compare.ts" />

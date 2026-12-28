@@ -12,6 +12,7 @@ An agent can hand out work to other agents. There are a few ways to do that. The
 | The same step for many things | [A pool](#a-pool-and-a-join) | `.parallel(5)` |
 | Parts for others to do, and one result made of all of them | [A join](#a-pool-and-a-join) | `ask`, `Promise.allSettled` |
 | A long task of which you only need the result | [A child run](#a-run-of-its-own) | `run` |
+| Tasks that a model hands out as it sees fit | [A sub-agent as a tool](#as-a-tool-of-a-model) | `subAgentTool` |
 | A long task, and something else to do meanwhile | [A run in the background](#work-in-the-background) | `start`, `ChildRunEnded` |
 
 Fixed steps in a row, or several agents that react to the same event, need none of this. You only [wire them](patterns.md).
@@ -63,7 +64,13 @@ An assistant gets a question that takes forty pages to answer. It gives it to a 
 - **It can go on later.** Pass a `contextId`, and pass the same one next time: the researcher then finds in its `history` what it did before.
 - **Tools can do it too.** `run` and `start` are in [what a tool gets](../api-reference/tools.md).
 
-{/* Room for a section here: a child run as a tool that a model calls. */}
+### As a tool of a model
+
+In a [loop agent](loop-agent.md) the model decides what to hand out, and when. `subAgentTool` gives it another loop agent as a tool:
+
+<Snippet file="guides/loop-agent/sub-agents.ts" region="sub-agent" title="support.ts" />
+
+Each call is a child run like the one above, and its result is what the sub-agent answers. When that run fails, the model reads that it did, and goes on. The options are in the guide to the [loop agent](loop-agent.md#sub-agents).
 
 ### `ask` or `run`
 
