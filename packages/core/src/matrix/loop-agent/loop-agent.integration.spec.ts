@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { scriptedModel } from '../../testing/scripted-model.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
+import { chatMessages } from '../chat/chat-messages.js';
 import {
   ApprovalDecided,
   AssistantMessage,
@@ -402,12 +403,16 @@ describe('when something fails', () => {
       status: 'failed',
       payload: { agentId: 'support', error: { message: 'bad request' } },
     });
-    expect(chat.messages()[1]).toMatchObject({ parts: [{ type: 'tool-call', state: 'done' }] });
+    expect(chat.messages()[1]).toMatchObject({
+      status: 'failed',
+      parts: [{ type: 'tool-call', state: 'done' }],
+    });
+    expect(chatMessages(await chat.stored())).toEqual(chat.messages());
 
     expect((await chat.send(says('Again?'))).of(AssistantMessage)).toMatchObject([
       { text: 'Two.' },
     ]);
-    expect(chat.messages()[1]).toMatchObject({ status: 'interrupted' });
+    expect(chat.messages()[1]).toMatchObject({ status: 'failed' });
   });
 
   test('retry: false calls a model once; a fallback is a model like any other', async () => {
@@ -468,6 +473,14 @@ describe('when something fails', () => {
       'call-2': expect.stringMatching(/interrupted.*may have taken effect/),
     });
     expect(chat.calls()['call-2']).toMatchObject({ state: 'interrupted' });
+    // The second had not said a word yet.
+    expect(chat.messages().map((message) => 'status' in message && message.status)).toEqual([
+      false,
+      'cancelled',
+      false,
+      'cancelled',
+    ]);
+    expect(chatMessages(await chat.stored())).toEqual(chat.messages());
 
     expect((await chat.send(says('Hello?'))).of(AssistantMessage)).toMatchObject([
       { text: 'Fine.' },

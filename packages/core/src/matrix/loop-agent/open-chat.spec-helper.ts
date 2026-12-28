@@ -10,7 +10,12 @@ import {
 } from '../chat/chat-history.spec-helper.js';
 import type { ChatMessage, ChatToolPart } from '../chat/chat-message.js';
 import { chatMessages } from '../chat/chat-messages.js';
-import { type StoredToolCall, toolCallsOf } from '../chat/conversation.js';
+import {
+  Conversation,
+  type ConversationState,
+  type StoredToolCall,
+  toolCallsOf,
+} from '../chat/conversation.js';
 import { AssistantStep } from '../chat/events.js';
 import type { ModelAssistantMessage } from '../model/chat-model.js';
 import type { DependencyLayerDef, LayerInstancesFromDeps } from '../dependency-layer.js';
@@ -94,6 +99,9 @@ export async function openChat<TDeps extends AnyLayer = never>(
       if (!newest) throw new Error(`The model made no call "${given}".`);
       return newest.toolCallId;
     },
+    /** The conversation as the store has it. */
+    stored: (contextId = 'chat'): Promise<ConversationState> =>
+      app.fold(Conversation, { contextId }) as Promise<ConversationState>,
     close: () => app.stop(),
   };
 }

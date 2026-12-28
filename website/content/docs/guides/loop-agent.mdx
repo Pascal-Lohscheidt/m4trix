@@ -37,7 +37,7 @@ In the browser, `applyChatEvent` turns the events into messages to show. It is a
 
 <Snippet file="guides/loop-agent/client.ts" region="client" title="chat.ts" />
 
-With React, `update` is the setter of a `useState<ReadonlyArray<ChatMessage>>([])`. Each message has `parts`: texts, reasoning and tool calls with their `state`.
+With React, `update` is the setter of a `useState<ReadonlyArray<ChatMessage>>([])`. Each message has `parts`: texts, reasoning and tool calls with their `state`. Those of the agent have a `status`, and the `runId` of the run that works on them.
 
 When the page loads, get the chat from the store. The same function makes the same messages of it:
 
@@ -119,7 +119,7 @@ An answer that does not fit goes back to the model with what is wrong. After thr
 - **A provider can refuse a chat that it took before:** Claude when something before its thoughts has changed, OpenAI when an id is too old, another model when there are files it does not take. The agent then asks without what the model thought so far, and if need be without the files of earlier messages. The answer says so in `leftOut` (`'reasoning'` or `'files'`), and the next requests leave out the same.
 - **A model can decline to answer:** `stopped: 'content-filter'`. The page keeps the message. The model gets a note in its place from then on, or it would decline everything that comes after.
 - **An answer that breaks off** at the limit of output tokens has `stopped: 'length'`. Tools it wanted to call are not run, because their input may not be whole, and the model is told.
-- **When the model fails for good,** the run fails with its error, and the stream ends with [`m4trix:run.failed`](../api-reference/io-adapters.md#run-lifecycle). Show the user something then. They can write again, and the chat goes on. When the page is loaded in between, the turn still has the `status: 'running'`.
+- **When the model fails for good,** the run fails with its error, and the stream ends with [`m4trix:run.failed`](../api-reference/io-adapters.md#run-lifecycle). The turn then has the `status: 'failed'`, also when the page is loaded again; one that was stopped has `'cancelled'`. The user can write again, and the chat goes on. Only a turn whose process ended with it stays `'running'`.
 - **A call that was interrupted** may have done something. The model is told so, and to check before it calls the tool again.
 - **Usage and traces:** each model call is reported with `reportUsage`, and has a span in the [trace](observability.md#traces) next to those of the tools.
 

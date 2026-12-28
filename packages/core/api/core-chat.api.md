@@ -11,8 +11,10 @@ export function applyChatEvent(messages: Messages, event: ChatEventLike): Messag
 export type ChatAssistantMessage = {
     readonly id: string;
     readonly role: 'assistant';
+    readonly runId?: string;
+    readonly contextId?: string;
     readonly parts: ReadonlyArray<ChatTextPart | ChatReasoningPart | ChatToolPart>;
-    readonly status: 'running' | 'awaiting-approval' | 'done' | 'interrupted';
+    readonly status: 'running' | 'awaiting-approval' | 'done' | 'failed' | 'cancelled' | 'interrupted';
     readonly stopped?: 'max-steps' | 'cancelled' | 'length' | 'content-filter';
     readonly output?: unknown;
 };
@@ -24,6 +26,7 @@ export type ChatEventLike = {
     readonly meta?: {
         readonly eventId?: string;
         readonly runId?: string;
+        readonly contextId?: string;
     };
 };
 
@@ -71,6 +74,8 @@ export type ChatToolPart = {
 export type ChatUserMessage = {
     readonly id: string;
     readonly role: 'user';
+    readonly runId?: string;
+    readonly contextId?: string;
     readonly parts: ReadonlyArray<ChatTextPart | ChatFilePart>;
 };
 

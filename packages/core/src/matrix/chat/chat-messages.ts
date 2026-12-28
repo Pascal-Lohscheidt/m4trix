@@ -1,7 +1,7 @@
 import { applyChatEvent, type ChatEventLike } from './apply-chat-event.js';
 import type { ChatMessage } from './chat-message.js';
 import type { ConversationEntry, ConversationState } from './conversation.js';
-import { ChatEventName } from './event-names.js';
+import { ChatEventName, RunEndName } from './event-names.js';
 
 /**
  * The conversation as a page shows it: one entry per user message, one for what the agent said and
@@ -15,21 +15,31 @@ export function chatMessages({ segments }: ConversationState): ReadonlyArray<Cha
 
 /** The events an entry was folded from: so there is one place that says how a chat looks. */
 function eventsOf(id: string, entry: ConversationEntry): ChatEventLike[] {
+  const { runId, contextId } = entry;
+  const meta = { eventId: id, runId, contextId };
   switch (entry.kind) {
     case 'user':
-      return [{ name: ChatEventName.userMessage, payload: entry, meta: { eventId: id } }];
+      return [{ name: ChatEventName.userMessage, payload: entry, meta }, ...cutOffOf(entry)];
     case 'answer':
-      return [{ name: ChatEventName.assistantMessage, payload: { ...entry, messageId: id } }];
-    case 'step':
+      return [{ name: ChatEventName.assistantMessage, payload: { ...entry, messageId: id }, meta }];
+    case 'step': {
+      const decidedIn = { runId: entry.decidedIn ?? runId, contextId };
       return [
-        { name: ChatEventName.assistantStep, payload: { ...entry, messageId: id } },
+        { name: ChatEventName.assistantStep, payload: { ...entry, messageId: id }, meta },
         { name: ChatEventName.approvalRequested, payload: { calls: entry.approvals } },
-        ...entry.approvals.flatMap(({ toolCallId, decision }) =>
-          decision
-            ? [{ name: ChatEventName.approvalDecided, payload: { toolCallId, ...decision } }]
-            : [],
-        ),
+        ...entry.approvals.flatMap(({ toolCallId, decision }) => {
+          const payload = { toolCallId, ...decision };
+          return decision
+            ? [{ name: ChatEventName.approvalDecided, payload, meta: decidedIn }]
+            : [];
+        }),
         ...entry.results.map((payload) => ({ name: ChatEventName.toolFinished, payload })),
+        ...cutOffOf(entry),
       ];
+    }
   }
 }
+
+/** The end of the run that did not get further than this entry. */
+const cutOffOf = ({ cutOff }: Exclude<ConversationEntry, { kind: 'answer' }>): ChatEventLike[] =>
+  cutOff ? [{ name: RunEndName[cutOff.status], meta: { runId: cutOff.runId } }] : [];

@@ -7,7 +7,7 @@ import type {
   ChatTextPart,
   ChatToolPart,
 } from './chat-message.js';
-import { ANSWER_TOOL_NAME, CALL_TOOL_NAME, ChatEventName, RUN_END_NAMES } from './event-names.js';
+import { ANSWER_TOOL_NAME, CALL_TOOL_NAME, ChatEventName, RunEndName } from './event-names.js';
 
 // This file goes into browser bundles: it imports types and names, nothing that runs a network.
 
@@ -15,9 +15,14 @@ import { ANSWER_TOOL_NAME, CALL_TOOL_NAME, ChatEventName, RUN_END_NAMES } from '
 export type ChatEventLike = {
   readonly name: string;
   readonly payload?: unknown;
-  readonly meta?: { readonly eventId?: string; readonly runId?: string };
+  readonly meta?: {
+    readonly eventId?: string;
+    readonly runId?: string;
+    readonly contextId?: string;
+  };
 };
 
+type Meta = ChatEventLike['meta'];
 type Messages = ReadonlyArray<ChatMessage>;
 type Part = ChatAssistantMessage['parts'][number];
 type Delta = { readonly messageId: string; readonly text: string };
@@ -35,8 +40,8 @@ type Answer = {
  *
  * Pure. Events that are not of a chat change nothing, and neither do those of the last turn that it
  * has applied already, so a stream may start with them. The end of a run takes back what never got
- * into the conversation, such as half an answer. Importing it brings none of the runtime into your
- * bundle.
+ * into the conversation, such as half an answer, and leaves its turn `failed` or `cancelled` if it
+ * did not get to the end. Importing it brings none of the runtime into your bundle.
  *
  * A stream with `children: true` carries several conversations: that of the run, and one for each
  * run begun in it. Keep the messages of each apart, by `event.meta.runId`.
@@ -51,32 +56,44 @@ export function applyChatEvent(messages: Messages, event: ChatEventLike): Messag
     case ChatEventName.userMessage:
       return userWrote(messages, payload, event.meta);
     case ChatEventName.textDelta:
-      return streamed(messages, 'text', payload);
+      return streamed(messages, 'text', payload, event.meta);
     case ChatEventName.reasoningDelta:
-      return streamed(messages, 'reasoning', payload);
+      return streamed(messages, 'reasoning', payload, event.meta);
     case ChatEventName.messageDiscarded: {
       const { messageId } = payload as Delta;
       return withoutStreamed(messages, (part) => part.messageId === messageId);
     }
     case ChatEventName.assistantStep:
-      return answered(messages, payload, false);
+      return answered(messages, payload, event.meta, false);
     case ChatEventName.assistantMessage:
-      return answered(messages, payload, true);
+      return answered(messages, payload, event.meta, true);
     case ChatEventName.toolFinished:
       return toolFinished(messages, payload);
     case ChatEventName.approvalRequested:
       return approvalRequested(messages, payload);
     case ChatEventName.approvalDecided:
-      return approvalDecided(messages, payload);
+      return approvalDecided(messages, payload, event.meta);
+    case RunEndName.completed:
+      return withoutStreamed(messages);
+    case RunEndName.failed:
+      return cutOff(messages, 'failed', event.meta);
+    case RunEndName.cancelled:
+      return cutOff(messages, 'cancelled', event.meta);
     default:
-      return RUN_END_NAMES.includes(event.name) ? withoutStreamed(messages) : messages;
+      return messages;
   }
 }
+
+/** Where an entry belongs, as far as the event or the entry before it knows. */
+const placeOf = (known: Meta): Pick<ChatMessage, 'runId' | 'contextId'> => ({
+  ...(known?.runId === undefined ? {} : { runId: known.runId }),
+  ...(known?.contextId === undefined ? {} : { contextId: known.contextId }),
+});
 
 function userWrote(
   messages: Messages,
   { text, files = [] }: { text: string; files?: ReadonlyArray<Omit<ChatFilePart, 'type'>> },
-  meta: ChatEventLike['meta'],
+  meta: Meta,
 ): Messages {
   const id = meta?.eventId ?? meta?.runId ?? `message-${messages.length + 1}`;
   if (messages.some((message) => message.id === id)) return messages;
@@ -87,20 +104,24 @@ function userWrote(
       ? replaceLast(settled, {
           ...last,
           parts: closed(last.parts),
-          status: last.status === 'done' ? 'done' : 'interrupted',
+          status: isOver(last.status) ? last.status : 'interrupted',
         })
       : settled;
   const parts = [
     ...(text === '' ? [] : [{ type: 'text' as const, text }]),
     ...files.map((file) => ({ type: 'file' as const, ...file })),
   ];
-  return [...before, { id, role: 'user', parts }];
+  return [...before, { id, role: 'user', ...placeOf(meta), parts }];
 }
 
-function streamed(messages: Messages, type: 'text' | 'reasoning', delta: Delta): Messages {
-  const { messageId, text } = delta;
+function streamed(
+  messages: Messages,
+  type: 'text' | 'reasoning',
+  { messageId, text }: Delta,
+  meta: Meta,
+): Messages {
   if (text === '' || isShown(messages, messageId)) return messages;
-  const reply = replyIn(messages);
+  const reply = replyIn(messages, meta);
   const last = reply.parts[reply.parts.length - 1];
   const goesOn = last?.type === type && last.messageId === messageId;
   const part: ChatTextPart | ChatReasoningPart = {
@@ -114,17 +135,21 @@ function streamed(messages: Messages, type: 'text' | 'reasoning', delta: Delta):
 }
 
 /** A whole answer of the model, in place of what was streamed of it. */
-function answered(messages: Messages, answer: Answer, isEnd: boolean): Messages {
+function answered(messages: Messages, answer: Answer, meta: Meta, isEnd: boolean): Messages {
   const { messageId, message, output, stopped } = answer;
   if (isShown(messages, messageId)) return messages;
   const settled = withoutStreamed(messages);
-  const reply = replyIn(settled);
+  const reply = replyIn(settled, meta);
   const said = shownParts(messageId, message, isEnd);
-  // A step nobody sees anything of does not begin an entry.
-  if (!isEnd && said.length === 0 && !settled.includes(reply)) return settled;
+  // While a turn goes on there is no entry without anything in it.
+  if (!isEnd && said.length === 0 && reply.parts.length === 0) {
+    return settled.filter((message) => message !== reply);
+  }
   return withReply(settled, {
     id: reply.id,
     role: 'assistant',
+    // Where no user has written, whoever speaks begins a turn.
+    ...placeOf(settled[0] === reply ? { ...reply, ...meta } : reply),
     status: isEnd ? 'done' : 'running',
     // A step that broke off is followed by another try.
     ...(isEnd && stopped !== undefined ? { stopped } : {}),
@@ -192,8 +217,9 @@ function approvalRequested(
 function approvalDecided(
   messages: Messages,
   { toolCallId, approved, reason }: { toolCallId: string; approved: boolean; reason?: string },
+  meta: Meta,
 ): Messages {
-  return changeCall(messages, toolCallId, (call) => {
+  const decided = (call: ChatToolPart): ChatToolPart => {
     if (call.state !== 'awaiting-approval') return call;
     const { reason: _, ...asked } = call;
     return {
@@ -202,14 +228,33 @@ function approvalDecided(
       approved,
       ...(approved || reason === undefined ? {} : { reason }),
     };
-  });
+  };
+  // The turn goes on in the run of the decision.
+  return changeCall(messages, toolCallId, decided, placeOf(meta));
 }
 
-/** `messages` with `change` applied to the newest call with this id; as they were without one. */
+/**
+ * What a run leaves behind that did not get to the end of its turn. Any other run may end like this
+ * without a word about the turn: one that was over, or one that waits for the user.
+ */
+function cutOff(messages: Messages, status: 'failed' | 'cancelled', meta: Meta): Messages {
+  const settled = withoutStreamed(messages);
+  const last = settled[settled.length - 1];
+  if (!last || last.runId !== meta?.runId) return settled;
+  const reply = replyIn(settled, meta);
+  if (reply.status !== 'running') return settled;
+  return withReply(settled, { ...reply, parts: closed(reply.parts), status });
+}
+
+/**
+ * `messages` with `change` applied to the newest call with this id, and `place` to the entry it is
+ * in; as they were without one.
+ */
 function changeCall(
   messages: Messages,
   toolCallId: string,
   change: (call: ChatToolPart) => ChatToolPart,
+  place: ReturnType<typeof placeOf> = {},
 ): Messages {
   for (let at = messages.length - 1; at >= 0; at--) {
     const message = messages[at] as ChatMessage;
@@ -222,7 +267,7 @@ function changeCall(
       const all = message.parts.map((other) => (other === part ? changed : other));
       const parts = withWaiting(all, part.messageId);
       const next = [...messages];
-      next[at] = { ...message, parts, status: statusOf(message.status, parts) };
+      next[at] = { ...message, ...place, parts, status: statusOf(message.status, parts) };
       return next;
     }
   }
@@ -242,11 +287,15 @@ function withWaiting(parts: ReadonlyArray<Part>, messageId: string): ReadonlyArr
   );
 }
 
+/** Nobody works on the turn any more. */
+const isOver = (status: ChatAssistantMessage['status']): boolean =>
+  status !== 'running' && status !== 'awaiting-approval';
+
 function statusOf(
   before: ChatAssistantMessage['status'],
   parts: ReadonlyArray<Part>,
 ): ChatAssistantMessage['status'] {
-  if (before === 'done' || before === 'interrupted') return before;
+  if (isOver(before)) return before;
   return parts.some(isAwaiting) ? 'awaiting-approval' : 'running';
 }
 
@@ -280,12 +329,13 @@ function closed(parts: ReadonlyArray<Part>): ReadonlyArray<Part> {
 }
 
 /** The entry of the agent at the end of `messages`, or the one that begins now. */
-function replyIn(messages: Messages): ChatAssistantMessage {
+function replyIn(messages: Messages, meta: Meta): ChatAssistantMessage {
   const last = messages[messages.length - 1];
   if (last?.role === 'assistant') return last;
   return {
     id: last ? `${last.id}:reply` : 'reply',
     role: 'assistant',
+    ...placeOf(last ?? meta),
     parts: [],
     status: 'running',
   };

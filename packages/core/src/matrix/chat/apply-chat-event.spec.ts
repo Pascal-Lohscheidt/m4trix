@@ -46,6 +46,9 @@ const asks = (...ids: string[]) =>
 const decides = (toolCallId: string, approved: boolean, reason?: string) =>
   ApprovalDecided.make({ toolCallId, approved, reason });
 
+const failed = { name: 'm4trix:run.failed', payload: {} };
+const cancelled = { name: 'm4trix:run.cancelled', payload: {} };
+
 const follow = (events: ReadonlyArray<StoredChatEvent>, from: ReadonlyArray<ChatMessage> = []) =>
   events.reduce<ReadonlyArray<ChatMessage>>(applyChatEvent, from);
 
@@ -97,6 +100,8 @@ describe('chat messages', () => {
       {
         id: 'e1',
         role: 'user',
+        runId: 'r1',
+        contextId: 'chat',
         parts: [
           { type: 'text', text: 'Refund these' },
           { type: 'file', data: 'iVBORw0=', mediaType: 'image/png', filename: 'a.png' },
@@ -105,6 +110,8 @@ describe('chat messages', () => {
       {
         id: 'e1:reply',
         role: 'assistant',
+        runId: 'r1',
+        contextId: 'chat',
         status: 'done',
         parts: [
           { type: 'reasoning', messageId: 'm1', text: 'They want both.' },
@@ -149,6 +156,65 @@ describe('chat messages', () => {
     expect(callsIn(late).b).toMatchObject({ state: 'done', output: 2 });
   });
 
+  describe.each([
+    ['failed', failed],
+    ['cancelled', cancelled],
+  ] as const)('of a run that %s', (status, end) => {
+    test('say so, with nothing left running, also when the user goes on', () => {
+      const turn = [user('Hi'), step('m1', says('', call('a'), call('b'))), finished('a', 1), end];
+      const messages = shows(turn);
+
+      expect(messages[1]).toMatchObject({ status, runId: 'r1' });
+      expect(callsIn(messages)).toMatchObject({
+        a: { state: 'done' },
+        b: { state: 'interrupted' },
+      });
+      expect(shows(turn, [user('Again?')])[1]).toEqual(messages[1]);
+      // A result may be on its way still.
+      const late = shows([...turn, finished('b', 2)]);
+      expect(late[1]).toMatchObject({ status });
+      expect(callsIn(late).b).toMatchObject({ state: 'done', output: 2 });
+    });
+
+    test('say so when the model never got to say anything', () => {
+      expect(shows([user('Hi'), end])).toMatchObject([
+        { role: 'user' },
+        { id: 'e1:reply', role: 'assistant', status, parts: [] },
+      ]);
+      // An agent of your own may try again in the same turn.
+      expect(shows([user('Hi'), end], [answer('m1', 'Hello.')])[1]).toMatchObject({
+        id: 'e1:reply',
+        status: 'done',
+      });
+    });
+
+    test('say nothing of it when the turn was over, waits for the user, or is of another run', () => {
+      const asked = [user('Hi'), step('m1', says('', call('a'))), asks('a')];
+
+      expect(shows([user('Hi'), answer('m1', 'Hello.'), end])[1]).toMatchObject({ status: 'done' });
+      expect(shows([...asked, end])[1]).toMatchObject({ status: 'awaiting-approval' });
+      expect(shows([user('Hi')], [end])).toHaveLength(1);
+      expect(shows([user('Hi'), step('m1', says('Hm.'))], [end])[1]).toMatchObject({
+        status: 'running',
+      });
+    });
+
+    test('mean the run of the decision once there was one', () => {
+      const asked = [user('Hi'), step('m1', says('', call('a'))), asks('a')];
+      const decided = shows(asked, [decides('a', true)]);
+
+      expect(decided[1]).toMatchObject({ status: 'running', runId: 'r2' });
+      expect(shows(asked, [decides('a', true), end])[1]).toMatchObject({ status, runId: 'r2' });
+      expect(callsIn(shows(asked, [decides('a', true), end])).a?.state).toBe('interrupted');
+    });
+
+    test('mean the newest run where no user has written', () => {
+      expect(shows([step('m1', says('One.'))], [step('m2', says('Two.')), end])).toMatchObject([
+        { id: 'reply', runId: 'r2', status },
+      ]);
+    });
+  });
+
   test('tell why an answer is not whole, and hold its typed value', () => {
     const typed: ModelAssistantMessage = {
       role: 'assistant',
@@ -172,6 +238,8 @@ describe('chat messages', () => {
     expect(reply).toEqual({
       id: 'e1:reply',
       role: 'assistant',
+      runId: 'r1',
+      contextId: 'chat',
       status: 'done',
       stopped: 'max-steps',
       output: { total: 3 },
@@ -189,6 +257,17 @@ describe('chat messages', () => {
 
     expect(reply).toMatchObject({ status: 'done' });
     expect(reply).not.toHaveProperty('stopped');
+  });
+
+  test('have no entry for a turn that goes on with nothing to see', () => {
+    const silent = step('m2', says(' '));
+
+    expect(shows([user('Hi'), silent])).toHaveLength(1);
+    expect(shows([user('Hi'), answer('m1', ''), silent])).toHaveLength(1);
+    const writing = [user('Hi'), answer('m1', ''), silent, delta('m3', 'Hel')];
+    expect(follow(historyOf(inRun('r1', ...writing, cancelled)))).toEqual(
+      shows([user('Hi'), answer('m1', ''), silent, cancelled]),
+    );
   });
 
   test('show the input a model wrote that is no JSON, and a message without parts', () => {
@@ -339,13 +418,13 @@ describe('applyChatEvent', () => {
   });
 
   test.each([
-    'm4trix:run.completed',
-    'm4trix:run.failed',
-    'm4trix:run.cancelled',
-  ])('takes back what is not in the conversation at %s', (name) => {
+    ['m4trix:run.completed', undefined],
+    ['m4trix:run.failed', []],
+    ['m4trix:run.cancelled', []],
+  ])('takes back what is not in the conversation at %s', (name, nothing) => {
     const end = { name, payload: {} };
 
-    expect(partsAfter(delta('m1', 'Fo'), end)).toBeUndefined();
+    expect(partsAfter(delta('m1', 'Fo'), end)).toEqual(nothing);
     expect(partsAfter(step('m1', says('One.')), delta('m2', 'Tw'), end)).toEqual([
       { type: 'text', messageId: 'm1', text: 'One.' },
     ]);

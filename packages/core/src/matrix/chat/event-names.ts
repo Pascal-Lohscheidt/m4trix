@@ -19,12 +19,12 @@ export const ChatEventName = {
   modelRetried: 'chat.model-retried',
 } as const;
 
-/** The events that end a run, whatever ended it. */
-export const RUN_END_NAMES: ReadonlyArray<string> = [
-  'm4trix:run.completed',
-  'm4trix:run.failed',
-  'm4trix:run.cancelled',
-] satisfies RunLifecycleEventName[];
+/** The events that end a run, and how that leaves its turn. */
+export const RunEndName = {
+  completed: 'm4trix:run.completed',
+  failed: 'm4trix:run.failed',
+  cancelled: 'm4trix:run.cancelled',
+} as const satisfies Record<string, RunLifecycleEventName>;
 
 /** The tool a model gives a typed answer with. How the answer is asked for, so nobody is shown it. */
 export const ANSWER_TOOL_NAME = 'm4trix_answer';

@@ -28,7 +28,7 @@ const CALL_IDS = ['a', 'b', 'c', 'refund:0'];
 /**
  * `length` chat events in no sensible order, over a few runs and few call ids: results before
  * their calls, calls without results, decisions nobody asked for, steps after answers, empty
- * texts. Message ids are not used twice, other than by the deltas of a message.
+ * texts, runs that go on after their end. Message ids are not used twice, other than by the deltas of a message.
  */
 export function randomHistory(seed: number, length: number): StoredChatEvent[] {
   const random = generator(seed);
@@ -143,6 +143,7 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
         approved: random() < 0.5,
         reason: maybe('too much'),
       }),
+    () => ({ name: pick(['m4trix:run.failed', 'm4trix:run.cancelled']), payload: {} }),
   ];
 
   let run = 1;

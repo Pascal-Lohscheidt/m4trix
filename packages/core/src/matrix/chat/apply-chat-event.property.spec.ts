@@ -24,7 +24,7 @@ describe('chatMessages and applyChatEvent', () => {
       // The end of the run takes back what was being written: a stored conversation has none of it.
       const events = historyOf(
         randomHistory(seed, 25),
-        inRun('end', { name: 'm4trix:run.failed', payload: {} }),
+        inRun('end', { name: 'm4trix:run.completed', payload: {} }),
       );
       const reloaded = chatMessages(conversationOf(events));
       for (let cut = 0; cut <= events.length; cut++) {

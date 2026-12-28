@@ -1,7 +1,9 @@
 import { Schema as S } from 'effect';
-import type { EventMeta } from '../agent-network/agent-network-event.js';
+import { defineEvent, type EventMeta } from '../agent-network/agent-network-event.js';
 import { type Segment, SegmentedFold, type SegmentedState } from '../context/segmented-fold.js';
 import type { ModelAssistantMessage, ModelToolCall } from '../model/chat-model.js';
+import { chatMessages } from './chat-messages.js';
+import { RunEndName } from './event-names.js';
 import {
   ApprovalDecided,
   ApprovalRequested,
@@ -18,16 +20,24 @@ import {
 
 const Decision = S.Struct({ approved: S.Boolean, reason: S.optional(S.String) });
 
+/** The run that worked on the turn ended after this entry, without an answer. */
+const cutOff = S.optional(
+  S.Struct({ status: S.Literals(['failed', 'cancelled']), runId: S.String }),
+);
+
 const UserEntry = S.Struct({
   kind: S.Literal('user'),
   runId: S.String,
+  contextId: S.String,
   text: S.String,
   files: S.optional(S.Array(ChatFile)),
+  cutOff,
 });
 
 const StepEntry = S.Struct({
   kind: S.Literal('step'),
   runId: S.String,
+  contextId: S.String,
   /** Which step of its turn it is, from 1. A summary may have replaced those before it. */
   number: S.Number,
   message: AssistantContent,
@@ -48,11 +58,15 @@ const StepEntry = S.Struct({
   approvals: S.Array(S.Struct({ ...RequestedApproval.fields, decision: S.optional(Decision) })),
   /** The event of the newest decision: of several at once, its run is the one that goes on. */
   decidedBy: S.optional(S.String),
+  /** The run of that decision. */
+  decidedIn: S.optional(S.String),
+  cutOff,
 });
 
 const AnswerEntry = S.Struct({
   kind: S.Literal('answer'),
   runId: S.String,
+  contextId: S.String,
   message: AssistantContent,
   text: S.String,
   output: S.optional(S.Unknown),
@@ -121,11 +135,34 @@ function changeStepOf(
 export const idOf = ({ eventId, runId }: Pick<EventMeta, 'eventId' | 'runId'>): string =>
   eventId ?? runId;
 
+/**
+ * `state` with a note at its last entry that the run did not get further, if that run was the one
+ * at work. What the page says about it decides, so that a chat looks the same when it is loaded.
+ */
+function cutOffBy(
+  state: ConversationState,
+  runId: string,
+  status: 'failed' | 'cancelled',
+): ConversationState {
+  const { segments } = state;
+  const last = segments[segments.length - 1];
+  if (!last || last.data.kind === 'answer' || last.data.cutOff) return state;
+  let start = segments.length - 1;
+  while (start > 0 && segments[start]?.data.kind !== 'user') start -= 1;
+  const cut = { ...last, data: { ...last.data, cutOff: { status, runId } } };
+  const turn = chatMessages({ segments: [...segments.slice(start, -1), cut] });
+  const shown = turn[turn.length - 1];
+  return shown?.role === 'assistant' && shown.status === status
+    ? { ...state, segments: [...segments.slice(0, -1), cut] }
+    : state;
+}
+
 /** Nothing is left to decide about a call that has a result, or once the conversation went on. */
 const isClosed = ({ segments }: ConversationState, index: number, toolCallId: string): boolean => {
   const step = segments[index]?.data;
   return (
     index < segments.length - 1 ||
+    (step?.kind === 'step' && step.cutOff !== undefined) ||
     (step?.kind === 'step' && step.results.some((result) => result.toolCallId === toolCallId))
   );
 };
@@ -145,9 +182,15 @@ type ConversationFold<Name extends string> = SegmentedFold<
   | typeof ToolFinished.name
   | typeof AssistantMessage.name
   | typeof ApprovalRequested.name
-  | typeof ApprovalDecided.name,
+  | typeof ApprovalDecided.name
+  | typeof RunFailed.name
+  | typeof RunCancelled.name,
   ConversationState
 >;
+
+/** The runtime's events. All that counts here is that they came, and from which run. */
+const RunFailed = defineEvent(RunEndName.failed, S.Unknown);
+const RunCancelled = defineEvent(RunEndName.cancelled, S.Unknown);
 
 const defineConversation = <const Name extends 'conversation' | 'modelConversation'>(
   name: Name,
@@ -159,25 +202,29 @@ const defineConversation = <const Name extends 'conversation' | 'modelConversati
   })
     .open(UserMessage, ({ meta, payload }) => ({
       id: idOf(meta),
-      data: { kind: 'user', runId: meta.runId, ...payload },
+      data: { kind: 'user', runId: meta.runId, contextId: meta.contextId, ...payload },
     }))
-    .on(AssistantStep, (state, { meta: { runId }, payload: { messageId, ...step } }) => ({
-      ...state,
-      segments: [
-        ...state.segments,
-        {
-          id: messageId,
-          data: {
-            kind: 'step',
-            runId,
-            number: stepsSoFar(state.segments, runId) + 1,
-            ...step,
-            results: [],
-            approvals: [],
+    .on(
+      AssistantStep,
+      (state, { meta: { runId, contextId }, payload: { messageId, ...step } }) => ({
+        ...state,
+        segments: [
+          ...state.segments,
+          {
+            id: messageId,
+            data: {
+              kind: 'step',
+              runId,
+              contextId,
+              number: stepsSoFar(state.segments, runId) + 1,
+              ...step,
+              results: [],
+              approvals: [],
+            },
           },
-        },
-      ],
-    }))
+        ],
+      }),
+    )
     .on(ToolFinished, (state, { payload }) =>
       changeStepOf(state, payload.toolCallId, (step, index) =>
         step.results.some(({ toolCallId }) => toolCallId === payload.toolCallId) ||
@@ -208,13 +255,16 @@ const defineConversation = <const Name extends 'conversation' | 'modelConversati
                 approval.toolCallId === toolCallId ? { ...approval, decision } : approval,
               ),
               decidedBy: idOf(meta),
+              decidedIn: meta.runId,
             },
       ),
     )
     .open(AssistantMessage, ({ meta, payload: { messageId, ...answer } }) => ({
       id: messageId,
-      data: { kind: 'answer', runId: meta.runId, ...answer },
-    }));
+      data: { kind: 'answer', runId: meta.runId, contextId: meta.contextId, ...answer },
+    }))
+    .on(RunFailed, (state, { meta }) => cutOffBy(state, meta.runId, 'failed'))
+    .on(RunCancelled, (state, { meta }) => cutOffBy(state, meta.runId, 'cancelled'));
 
 /**
  * The conversation of a chat, folded from its events: what the user wrote, each step of the model

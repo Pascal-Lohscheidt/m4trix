@@ -5,6 +5,10 @@ export type ChatUserMessage = {
   /** The id of its event, so it is the same after a reload: use it as a key. */
   readonly id: string;
   readonly role: 'user';
+  /** The run that it started. */
+  readonly runId?: string;
+  /** The id of the chat. */
+  readonly contextId?: string;
   readonly parts: ReadonlyArray<ChatTextPart | ChatFilePart>;
 };
 
@@ -12,16 +16,31 @@ export type ChatUserMessage = {
 export type ChatAssistantMessage = {
   readonly id: string;
   readonly role: 'assistant';
+  /**
+   * The run that works on the turn, or did last. With it, a page that was loaded in the middle of
+   * a turn can follow the turn to its end, or stop it.
+   */
+  readonly runId?: string;
+  /** The id of the chat. */
+  readonly contextId?: string;
   /** In the order they happened. */
   readonly parts: ReadonlyArray<ChatTextPart | ChatReasoningPart | ChatToolPart>;
   /**
-   * - `running`: the turn has not ended. Whether someone still works on it, only the run knows: a
-   *   run that failed leaves its turn like this.
+   * - `running`: the turn has not ended. After a reload this can also be a turn that nobody works
+   *   on any more, because the process ended with it.
    * - `awaiting-approval`: it goes on when the calls in this state are decided.
    * - `done`: the answer is there. `stopped` says why, if it is not whole.
+   * - `failed`: its run failed. Why is in the run's `m4trix:run.failed`, for those who follow it.
+   * - `cancelled`: its run was cancelled, e.g. with a stop button.
    * - `interrupted`: the user wrote before it had ended.
    */
-  readonly status: 'running' | 'awaiting-approval' | 'done' | 'interrupted';
+  readonly status:
+    | 'running'
+    | 'awaiting-approval'
+    | 'done'
+    | 'failed'
+    | 'cancelled'
+    | 'interrupted';
   /** Why the turn ended before the model was done. */
   readonly stopped?: 'max-steps' | 'cancelled' | 'length' | 'content-filter';
   /** The answer of an agent with an `output` schema, in its JSON form. */

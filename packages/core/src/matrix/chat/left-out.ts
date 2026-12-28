@@ -93,11 +93,12 @@ function withoutTurnOf(segments: Segments, answer: ConversationEntry): Segments 
     '(A message of the user and what came of it were left out here: the model declined to answer.' +
     `${tools.length > 0 ? ` These tools were called for it: ${tools.join(', ')}.` : ''})`;
   return segments.flatMap(({ id, data }, index): Segments => {
+    const { runId, contextId } = data;
     if (index === end) {
       const message = { role: 'assistant' as const, content: '' };
-      return [{ id, data: { kind: 'answer', runId: data.runId, message, text: '' } }];
+      return [{ id, data: { kind: 'answer', runId, contextId, message, text: '' } }];
     }
-    if (index === start) return [{ id, data: { kind: 'user', runId: data.runId, text } }];
+    if (index === start) return [{ id, data: { kind: 'user', runId, contextId, text } }];
     return gone.has(index) ? [] : [{ id, data }];
   });
 }
