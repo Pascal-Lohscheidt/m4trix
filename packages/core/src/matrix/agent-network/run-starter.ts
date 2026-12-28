@@ -175,6 +175,9 @@ const isFolded = (network: AgentNetwork, event: string): boolean =>
     agent.getFolds?.().some(({ eventNames }) => eventNames.includes(event)),
   );
 
+/** What each network has logged that no agent listens to: `expose()` starts a plane per request. */
+const unheardIn = new WeakMap<AgentNetwork, Set<string>>();
+
 /** The starter of `plane`, for as long as the current scope lives. */
 export const createRunStarter = (own: {
   readonly network: AgentNetwork;
@@ -192,7 +195,8 @@ export const createRunStarter = (own: {
     const runFork = Effect.runForkWith(context);
     const running = yield* FiberSet.make<void, never>();
 
-    const unheard = new Set<string>();
+    const unheard = unheardIn.get(network) ?? new Set();
+    unheardIn.set(network, unheard);
     /**
      * A request may send an event that is only to be kept. More often an agent does not listen as it
      * should, and all there is to see is a run that is over at once: says so, once per event.

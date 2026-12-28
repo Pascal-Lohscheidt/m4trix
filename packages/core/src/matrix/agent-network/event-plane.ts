@@ -361,6 +361,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     const offer = createMailboxes({
       capacity,
       handle: (agent, run, entry, turn) => handleEntry(plane, internals, agent, run, entry, turn),
+      isEmitted: (eventName) => [...agents].some(({ emitDefs }) => emitDefs.has(eventName)),
       logger,
       metric,
     });

@@ -18,6 +18,8 @@ const Research = AgentNetworkEvent.of('research', S.Struct({}));
 const Finding = AgentNetworkEvent.of('finding', S.Struct({}));
 const Text = AgentNetworkEvent.of('text', S.Struct({}));
 const Done = AgentNetworkEvent.of('done', S.Struct({}));
+const MayI = AgentNetworkEvent.of('may-i', S.Struct({}));
+const YouMay = AgentNetworkEvent.of('you-may', S.Struct({}));
 
 const TEN_SECONDS = 10_000;
 /** Lets the faked clock go on for a moment, in which `promise` has to settle. */
@@ -73,6 +75,23 @@ const slowWriter = Agent.of('writer')
     emit(Clarify.make({}));
     await new Promise((resolve) => setTimeout(resolve, 6 * TEN_SECONDS));
     emit(Text.make({}));
+  });
+
+/** Asks a person whether a text may be written, and tells the lead of that. */
+const politeWriter = Agent.of('writer')
+  .listensTo([Draft])
+  .emits([Clarify, MayI, Text])
+  .logic(async ({ ask, emit }) => {
+    emit(Clarify.make({}));
+    await ask(MayI.make({}), YouMay, { where: () => true });
+    emit(Text.make({}));
+  });
+/** Asks one as well, whatever the others do. */
+const guard = Agent.of('guard')
+  .listensTo([Draft])
+  .emits([MayI])
+  .logic(async ({ ask }) => {
+    await ask(MayI.make({}), YouMay, { where: () => true });
   });
 
 describe('an agent that is asked back while it waits for the answer', () => {
@@ -134,5 +153,25 @@ describe('an agent that is asked back while it waits for the answer', () => {
     await vi.advanceTimersByTimeAsync(7 * TEN_SECONDS);
     expect(await run.outcome()).toMatchObject({ status: 'completed' });
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  test('says nothing while a person is asked: the run goes on with the answer', async () => {
+    const run = await start([lead(1).produce(), politeWriter.produce()]);
+    await vi.advanceTimersByTimeAsync(3 * TEN_SECONDS);
+    expect(warn).not.toHaveBeenCalled();
+
+    expect(await soon((app as RunningNetwork).reply(ids, YouMay.make({})))).toBe(true);
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+  });
+
+  test('is told of once that answer has not helped', async () => {
+    const run = await start([lead(1).produce(), askingWriter.produce(), guard.produce()]);
+    await vi.advanceTimersByTimeAsync(3 * TEN_SECONDS);
+    expect(warn).not.toHaveBeenCalled();
+
+    await soon((app as RunningNetwork).reply(ids, YouMay.make({})));
+    await vi.advanceTimersByTimeAsync(TEN_SECONDS);
+    expect(warn).toHaveBeenCalledTimes(1);
+    await soon(run.cancel());
   });
 });

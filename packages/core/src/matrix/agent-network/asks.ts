@@ -15,6 +15,8 @@ import {
 export type Ask = {
   /** Name of its request. */
   readonly eventName: string;
+  /** Names of the events that may answer it. */
+  readonly answers: ReadonlySet<string>;
   /** The agent that asked, and the id of the event it was handling. */
   readonly agentId: string | undefined;
   readonly trigger: string | undefined;
@@ -70,11 +72,14 @@ export function openAskBehind(asks: RunAsks, { meta }: Envelope, agentId: string
   return ask;
 }
 
-/** How many invocations wait for the answer to one of `asks`. */
-export function countAskers(asks: RunAsks): number {
+/**
+ * How many invocations wait for the answer to one of `asks` that only an agent gives: every event it
+ * may be `isEmitted`. Any other comes from outside, at any time, such as that of a person.
+ */
+export function countAskers(asks: RunAsks, isEmitted: (eventName: string) => boolean): number {
   const askers = new Set<string>();
-  for (const { state, agentId, trigger } of asks.values()) {
-    if (state === 'open') askers.add(`${trigger} ${agentId}`);
+  for (const { state, answers, agentId, trigger } of asks.values()) {
+    if (state === 'open' && [...answers].every(isEmitted)) askers.add(`${trigger} ${agentId}`);
   }
   return askers.size;
 }
@@ -130,6 +135,7 @@ export function askInRun({
   const { runId, principalId, agent, causationId } = request.meta;
   const ask: Ask = {
     eventName: request.name,
+    answers: names,
     agentId: agent,
     trigger: causationId,
     within,

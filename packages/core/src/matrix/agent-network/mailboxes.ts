@@ -48,6 +48,8 @@ type MailboxesOptions = {
     /** With several workers only: one worker is always in order. */
     turn: Turn | undefined,
   ) => Effect.Effect<void>;
+  /** Whether one of the agents emits events of this name. */
+  readonly isEmitted: (eventName: string) => boolean;
   readonly logger: Required<NetworkLogger>;
   readonly metric: NetworkMetricHandler | undefined;
 };
@@ -73,7 +75,7 @@ export type OfferToMailbox = (
 
 /** The mailboxes of a plane's agents, one per (agent, run): returns the way into them. */
 export function createMailboxes(options: MailboxesOptions): OfferToMailbox {
-  const { capacity, handle, logger, metric } = options;
+  const { capacity, handle, isEmitted, logger, metric } = options;
 
   /**
    * One worker: runs the agent on the mailbox's events one by one, and stops once it is empty. The
@@ -124,12 +126,13 @@ export function createMailboxes(options: MailboxesOptions): OfferToMailbox {
     { entries }: Mailbox,
     { envelope }: MailboxEntry,
   ): void =>
-    watchForAskedBack(
+    watchForAskedBack({
       run,
       agentId,
-      envelope,
-      () => entries.map((entry) => entry.envelope),
-      ({ request, event }) =>
+      event: envelope,
+      waiting: () => entries.map((entry) => entry.envelope),
+      isEmitted,
+      onStuck: ({ request, event }) =>
         logger.warn(
           `[m4trix] agent "${agentId}" may be waiting for itself: it asked with "${request}", and ` +
             `"${event}", which came of that, has waited ${LONG_WAIT / 1_000} seconds for it. With ` +
@@ -137,7 +140,7 @@ export function createMailboxes(options: MailboxesOptions): OfferToMailbox {
             `allow more, or let another agent handle "${event}"`,
           { agentId, event, runId: envelope.meta.runId },
         ),
-    );
+    });
 
   const offer: OfferToMailbox = (agent, run, entry, waitForRoom) =>
     Effect.uninterruptibleMask((restore) =>

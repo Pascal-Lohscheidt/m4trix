@@ -43,15 +43,24 @@ export type AskedBack = {
  * Looks after an agent for which `event` waits, as it handles no more events of `run` at once. When
  * that came of an `ask` of this very agent, the answer may depend on it, and then nobody ever goes
  * on. `onStuck` is told so, once per ask, when one of the events `waiting` for the agent is still
- * such a one after a long while, in which nobody in the run does anything but wait for answers.
+ * such a one after a long while, in which nobody in the run does anything but wait for answers of
+ * agents, which are events that `isEmitted`.
  */
-export function watchForAskedBack(
-  run: RunRecord,
-  agentId: string,
-  event: Envelope,
-  waiting: () => ReadonlyArray<Envelope>,
-  onStuck: (askedBack: AskedBack) => void,
-): void {
+export function watchForAskedBack({
+  run,
+  agentId,
+  event,
+  waiting,
+  isEmitted,
+  onStuck,
+}: {
+  readonly run: RunRecord;
+  readonly agentId: string;
+  readonly event: Envelope;
+  readonly waiting: () => ReadonlyArray<Envelope>;
+  readonly isEmitted: (eventName: string) => boolean;
+  readonly onStuck: (askedBack: AskedBack) => void;
+}): void {
   const ask = openAskBehind(run.asks, event, agentId);
   if (!ask || ask.isWatched) return;
   ask.isWatched = true;
@@ -59,7 +68,7 @@ export function watchForAskedBack(
     const stuck = waiting().find((next) => openAskBehind(run.asks, next, agentId) === ask);
     if (!stuck) {
       ask.isWatched = false;
-    } else if (countAskers(run.asks) >= run.invocations.size) {
+    } else if (countAskers(run.asks, isEmitted) >= run.invocations.size) {
       onStuck({ request: ask.eventName, event: stuck.name });
     } else {
       return;

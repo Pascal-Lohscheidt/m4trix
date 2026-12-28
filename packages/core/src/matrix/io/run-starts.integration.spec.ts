@@ -391,9 +391,12 @@ describe('the id of a run', () => {
 describe('a request with an event that no agent listens to', () => {
   const Note = AgentNetworkEvent.of('note', S.Struct({ text: S.String }));
   /** What is logged when two requests send a note to a network whose agent listens to `go`. */
-  const warnedOf = async (folds: Parameters<ReturnType<typeof Agent.of>['folds']>[0]) => {
+  const warnedOf = async (
+    folds: Parameters<ReturnType<typeof Agent.of>['folds']>[0],
+    { isStarted = true } = {},
+  ) => {
     const warn = vi.fn();
-    const app = await AgentNetwork.setup(
+    const notes = AgentNetwork.setup(
       ({ mainChannel, proxy, registerAgent }) => {
         mainChannel.proxy(proxy.sse());
         registerAgent(
@@ -404,9 +407,10 @@ describe('a request with an event that no agent listens to', () => {
         ).subscribe(mainChannel);
       },
       { logger: { warn } },
-    ).start();
-    apps.push(app);
-    const api = app.expose(registerSSEStream({ triggerEvents: [Note, Go] }));
+    );
+    const app = isStarted ? await notes.start() : undefined;
+    if (app) apps.push(app);
+    const api = (app ?? notes).expose(registerSSEStream({ triggerEvents: [Note, Go] }));
     for (const runId of ['r1', 'r2']) {
       const names: string[] = [];
       const request = post({ name: 'note', payload: { text: 'hi' } });
@@ -418,8 +422,11 @@ describe('a request with an event that no agent listens to', () => {
     return warn.mock.calls;
   };
 
-  test('begins a run in which nothing happens: the log says why, once', async () => {
-    expect(await warnedOf([])).toEqual([
+  test.each([
+    true,
+    false,
+  ])('begins a run in which nothing happens: the log says why, once (app started: %s)', async (isStarted) => {
+    expect(await warnedOf([], { isStarted })).toEqual([
       [
         '[m4trix] a request began a run with "note", but no agent listens to that on the main ' +
           'channel, so nothing happens in it (.listensTo([...]) of an agent that is subscribed to it)',
@@ -429,10 +436,10 @@ describe('a request with an event that no agent listens to', () => {
   });
 
   test('is fine when an agent folds it: it has it in the next run', async () => {
-    const notes = ContextFold.of('notes')
+    const texts = ContextFold.of('texts')
       .initial((): readonly string[] => [])
       .on(Note, (all, { payload }) => [...all, payload.text]);
-    expect(await warnedOf([notes])).toEqual([]);
+    expect(await warnedOf([texts])).toEqual([]);
   });
 });
 
