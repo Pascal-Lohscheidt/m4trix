@@ -3,6 +3,7 @@
  * its own, so that nothing of the runtime (nor `effect`) gets into your browser bundle.
  */
 export { applyChatEvent, type ChatEventLike } from '../matrix/chat/apply-chat-event.js';
+export { ChatError, type ChatErrorKind } from '../matrix/chat/chat-error.js';
 export type {
   ChatAssistantMessage,
   ChatFilePart,
@@ -12,3 +13,17 @@ export type {
   ChatToolPart,
   ChatUserMessage,
 } from '../matrix/chat/chat-message.js';
+export type { ChatRequestOptions } from '../matrix/chat/chat-request.js';
+export {
+  type FollowedEvent,
+  type FollowRunOptions,
+  followRun,
+} from '../matrix/chat/follow-run.js';
+export {
+  approvalDecided,
+  type ChatFile,
+  type ChatStartEvent,
+  isRunEnd,
+  type RunEndEvent,
+  userMessage,
+} from '../matrix/chat/page-events.js';

@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { build } from 'esbuild';
 import { describe, expect, test } from 'vitest';
 
@@ -58,25 +59,60 @@ describe('runtime support (Node 20+, Edge)', () => {
   });
 
   // A page imports it: neither the runtime nor effect may come along.
-  test('./chat brings nothing but the function a page follows a chat with', async () => {
-    const { metafile } = await build({
+  test('./chat brings nothing but what a page shows and follows a chat with, and is small', async () => {
+    const { metafile, outputFiles } = await build({
       absWorkingDir: packageDir,
       entryPoints: ['src/chat/index.ts'],
       bundle: true,
+      minify: true,
       write: false,
       metafile: true,
       platform: 'browser',
       format: 'esm',
+      target: 'es2022',
     });
 
     const [output] = Object.values(metafile.outputs);
     expect(Object.keys(output?.inputs ?? {}).sort()).toEqual([
       'src/chat/index.ts',
       'src/matrix/chat/apply-chat-event.ts',
+      'src/matrix/chat/chat-error.ts',
+      'src/matrix/chat/chat-request.ts',
       'src/matrix/chat/event-names.ts',
+      'src/matrix/chat/follow-run.ts',
+      'src/matrix/chat/page-events.ts',
+      'src/matrix/chat/sse-parser.ts',
     ]);
     expect(output?.imports).toEqual([]);
-    expect(output?.exports).toEqual(['applyChatEvent']);
+    expect([...(output?.exports ?? [])].sort()).toEqual([
+      'ChatError',
+      'applyChatEvent',
+      'approvalDecided',
+      'followRun',
+      'isRunEnd',
+      'userMessage',
+    ]);
+    // Think twice before you raise it: every page with a chat loads this.
+    const code = outputFiles[0]?.contents ?? new Uint8Array();
+    expect(code.length).toBeLessThan(12_000);
+    expect(gzipSync(code).length).toBeLessThan(5_000);
+  });
+
+  test('./chat costs a page that only applies events no more than that function', async () => {
+    const { outputFiles } = await build({
+      absWorkingDir: packageDir,
+      stdin: {
+        contents: `export { applyChatEvent } from './src/chat/index.ts'`,
+        resolveDir: packageDir,
+      },
+      bundle: true,
+      minify: true,
+      write: false,
+      platform: 'browser',
+      format: 'esm',
+    });
+    expect(outputFiles[0]?.text).not.toContain('Last-Event-ID');
+    expect(outputFiles[0]?.contents.length).toBeLessThan(7_500);
   });
 });
 

@@ -8,6 +8,9 @@
 export function applyChatEvent(messages: Messages, event: ChatEventLike): Messages;
 
 // @public
+export function approvalDecided(toolCallId: string, approved: boolean, reason?: string): ChatStartEvent;
+
+// @public
 export type ChatAssistantMessage = {
     readonly id: string;
     readonly role: 'assistant';
@@ -20,6 +23,22 @@ export type ChatAssistantMessage = {
 };
 
 // @public
+export class ChatError extends Error {
+    constructor(kind: ChatErrorKind, message: string, details?: Partial<Pick<ChatError, 'status' | 'code' | 'failure' | 'cause'>>);
+    readonly cause?: unknown;
+    readonly code?: string;
+    readonly failure?: SerializedRunError;
+    // (undocumented)
+    readonly kind: ChatErrorKind;
+    // (undocumented)
+    readonly name = "ChatError";
+    readonly status?: number;
+}
+
+// @public
+export type ChatErrorKind = 'refused' | 'disconnected' | 'failed' | 'busy';
+
+// @public
 export type ChatEventLike = {
     readonly name: string;
     readonly payload?: unknown;
@@ -30,6 +49,9 @@ export type ChatEventLike = {
         readonly parentRunId?: string;
     };
 };
+
+// @public
+export type ChatFile = Omit<ChatFilePart, 'type'>;
 
 // @public (undocumented)
 export type ChatFilePart = {
@@ -48,6 +70,18 @@ export type ChatReasoningPart = {
     readonly text: string;
     readonly messageId: string;
     readonly streaming?: true;
+};
+
+// @public
+export type ChatRequestOptions = {
+    readonly headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
+    readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
+};
+
+// @public
+export type ChatStartEvent = {
+    readonly name: string;
+    readonly payload: unknown;
 };
 
 // @public (undocumented)
@@ -80,6 +114,49 @@ export type ChatUserMessage = {
     readonly contextId?: string;
     readonly parts: ReadonlyArray<ChatTextPart | ChatFilePart>;
 };
+
+// @public
+export type FollowedEvent = {
+    readonly name: string;
+    readonly payload: unknown;
+    readonly meta: {
+        readonly runId: string;
+        readonly contextId: string;
+        readonly eventId?: string;
+        readonly parentRunId?: string;
+    };
+    readonly lastEventId?: string;
+};
+
+// @public
+export function followRun(url: string, options?: FollowRunOptions): AsyncGenerator<FollowedEvent, void, void>;
+
+// @public (undocumented)
+export type FollowRunOptions = ChatRequestOptions & {
+    readonly start?: unknown;
+    readonly lastEventId?: string;
+    readonly signal?: AbortSignal;
+};
+
+// @public
+export const isRunEnd: <E extends ChatEventLike>(event: E) => event is E & RunEndEvent;
+
+// @public
+export type RunEndEvent = Omit<ChatEventLike, 'name' | 'payload'> & ({
+    readonly name: 'm4trix:run.completed';
+    readonly payload: RunCompletedPayload;
+} | {
+    readonly name: 'm4trix:run.failed';
+    readonly payload: RunFailedPayload;
+} | {
+    readonly name: 'm4trix:run.cancelled';
+    readonly payload: RunCancelledPayload;
+});
+
+// @public
+export function userMessage(text: string, input?: {
+    readonly files?: ReadonlyArray<ChatFile>;
+}): ChatStartEvent;
 
 // (No @packageDocumentation comment for this package)
 
