@@ -99,6 +99,28 @@ describe('the end of a detached run that is still to be told', () => {
     expect(await ownership.count()).toBe(0);
   });
 
+  it('leaves nothing open when it was told before the store took it', async () => {
+    const { ownership, reports, build, marker, lost } = await create();
+    lost.open = 1;
+    await expect(reports.owe(ownership, build, result)).rejects.toThrow('the answer got lost');
+    // This process knows of it, and tries again when nobody could be told.
+    expect(reports.has(runId)).toBe(true);
+    await reports.told(runId);
+    expect(reports.has(runId)).toBe(false);
+    // Nobody else has to tell it.
+    const next = vi.fn();
+    reports.tellWith(next);
+    expect(reports.leave(runId)).toBe(true);
+    expect(next).not.toHaveBeenCalled();
+    expect(await marker()).toMatchObject({ open: true });
+
+    await reports.owe(ownership, build, result);
+    expect(await marker()).toMatchObject({ open: false });
+    await ownership.close(build);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(reports.leave(runId)).toBe(false);
+  });
+
   it('is nothing to tell when it was told before, and only that answer got lost', async () => {
     const { ownership, reports, build, inner } = await create();
     await reports.owe(ownership, build, result);

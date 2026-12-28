@@ -1,5 +1,5 @@
 import type { NewRun, OwnedRun, Ownership } from './ownership.js';
-import { type OwedReport, type RunData, type RunResult, reportIn } from './run-data.js';
+import type { OwedReport, RunData, RunResult } from './run-data.js';
 import { RunLifecycleEvent } from './run-lifecycle.js';
 import { isFencedError, type RunRecord } from './stores/run-ledger.js';
 
@@ -19,7 +19,10 @@ export const owedIdOf = (runId: string): string => `${PREFIX}${runId}`;
  *   already, and there is only one with its id.
  */
 export type OwedReports = {
-  /** Has the ledger know that the end of `run` is to be told, before that is closed. */
+  /**
+   * Has the ledger know that the end of `run` is to be told, before that is closed. To be called
+   * again when it rejects: until then this process knows of it alone.
+   */
   readonly owe: (
     ownership: Ownership,
     run: OwnedRun & { readonly data: RunData },
@@ -47,10 +50,19 @@ export type OwedReports = {
 
 type Entry = {
   readonly ownership: Ownership;
-  readonly record: RunRecord;
+  readonly report: OwedReport;
+  /** What the ledger has of it, once it has taken that. */
+  record: RunRecord | undefined;
+  /** It was told before the ledger knew of it. */
+  isTold: boolean;
   /** No plane is there to tell it. */
   isLeft: boolean;
 };
+
+const newEntry = (ownership: Ownership, report: OwedReport, record?: RunRecord): Entry => ({
+  ...{ ownership, report, record },
+  ...{ isTold: false, isLeft: false },
+});
 
 export function createOwedReports(): OwedReports {
   const owed = new Map<string, Entry>();
@@ -59,11 +71,15 @@ export function createOwedReports(): OwedReports {
   const lost = (runId: string) => (): void => {
     owed.delete(runId);
   };
+  const close = async (runId: string, ownership: Ownership, record: RunRecord): Promise<void> => {
+    owed.delete(runId);
+    await ownership.settle(record, () => ownership.close(record));
+  };
   return {
     owe: async (ownership, { key, runId, epoch, data }, result) => {
       // Who closes the run may have to do that twice, as an answer got lost: it may be closed by now,
       // and takes no child any more.
-      if (owed.has(runId)) return;
+      if (owed.get(runId)?.record) return;
       const report: OwedReport = { run: { runId, contextId: key.contextId }, result, data };
       const { version, start } = data;
       const marker: NewRun = {
@@ -77,40 +93,49 @@ export function createOwedReports(): OwedReports {
           report,
         },
       };
+      const entry = owed.get(runId) ?? newEntry(ownership, report);
+      owed.set(runId, entry);
       try {
         const { run } = await ownership.open(marker, lost(runId));
-        if (run.open) owed.set(runId, { ownership, record: run, isLeft: false });
+        entry.record = run;
+        if (!run.open) owed.delete(runId);
+        else if (entry.isTold) await close(runId, ownership, run);
       } catch (error) {
         // Another process has the run, and tells its end.
-        if (isFencedError(error)) ownership.forget(marker);
+        if (isFencedError(error)) {
+          owed.delete(runId);
+          ownership.forget(marker);
+        }
         throw error;
       }
     },
-    takeOver: (ownership, record, { run: { runId } }) => {
+    takeOver: (ownership, record, report) => {
+      const { runId } = report.run;
       ownership.hold(record, lost(runId));
-      owed.set(runId, { ownership, record, isLeft: false });
+      owed.set(runId, newEntry(ownership, report, record));
     },
-    has: (runId) => owed.has(runId),
+    has: (runId) => owed.get(runId)?.isTold === false,
     told: async (runId) => {
-      const { ownership, record } = owed.get(runId) ?? {};
-      if (!ownership || !record) return;
-      owed.delete(runId);
-      await ownership.settle(record, () => ownership.close(record));
+      const entry = owed.get(runId);
+      if (!entry) return;
+      entry.isTold = true;
+      if (entry.record) await close(runId, entry.ownership, entry.record);
     },
     tellWith: (tellEnd) => {
       planes.add(tellEnd);
       for (const entry of [...owed.values()].filter(({ isLeft }) => isLeft)) {
         entry.isLeft = false;
-        tellEnd(reportIn(entry.record.data) as OwedReport);
+        tellEnd(entry.report);
       }
       return () => void planes.delete(tellEnd);
     },
     leave: (runId) => {
       const entry = owed.get(runId);
       if (!entry) return false;
+      if (entry.isTold) return true;
       const [tellEnd] = planes;
       entry.isLeft = tellEnd === undefined;
-      tellEnd?.(reportIn(entry.record.data) as OwedReport);
+      tellEnd?.(entry.report);
       return true;
     },
     release: (of) => {
