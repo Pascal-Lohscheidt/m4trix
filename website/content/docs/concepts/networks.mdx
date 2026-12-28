@@ -122,6 +122,7 @@ registerAgent(metrics).subscribe(mainChannel);
 
 - **An agent does not wait for its own work.** Its logic returns while a call without `await` still goes on. Nothing seems left to do, so the run is complete, and what is emitted later is dropped, with a warning. Wait for everything: `await Promise.all([…])`.
 - **The event of `endsOn` never comes.** The response stays open for 60 seconds and then ends with `m4trix:run.failed`, `idle-timeout`. The message names the events that the run waited for.
+- **An agent listens to the event of `endsOn`.** It never begins, because the run is over: `terminal-event-listener` in the log. Let it work before that event, or end the run with a later one.
 - **Side by side with one `endsOn`.** The first answer ends the run, and the slower agents are aborted. Collect the answers with an [aggregator](../guides/patterns.md#join-multiple-inputs), and end on its event.
 - **`app.run` rejects with a `RunEndedError`.** The run ended without the event you wait for. The message says how it ended, and `error.cause` is what the agent threw.
 - **An `app` for each request.** Start one for the whole process. `network.expose()` is there when you do not want to keep one.

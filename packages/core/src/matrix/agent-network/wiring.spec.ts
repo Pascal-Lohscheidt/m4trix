@@ -1,7 +1,7 @@
 import { Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
-import type { EmitsOptions } from '../agent-builder.js';
 import { Agent } from '../agent.js';
+import type { EmitsOptions } from '../agent-builder.js';
 import { type AnyContextFold, ContextFold } from '../context/context-fold.js';
 import { Tool } from '../tool.js';
 import {
@@ -176,6 +176,44 @@ describe('network wiring check', () => {
     );
 
     expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  test('an agent that waits for an event that ends the run is reported, as it never begins', () => {
+    const answerer = agent({ name: 'answerer', emits: [answer, note, done] });
+    const saver = Agent.of('saver')
+      .listensTo([answer, note, done, ChildRunEnded])
+      .logic(async () => {});
+    const observer = Agent.of('observer').logic(async () => {});
+
+    const network = AgentNetwork.setup(
+      ({ mainChannel, registerAgent, endsOn }) => {
+        registerAgent(answerer).subscribe(mainChannel).publishTo(mainChannel);
+        registerAgent(saver).subscribe(mainChannel);
+        // It listens to everything, and to this among it.
+        registerAgent(observer).subscribe(mainChannel);
+        endsOn(answer);
+        // Not every one of these ends it, and an event of the runtime never does.
+        endsOn(done, () => false);
+        endsOn(ChildRunEnded);
+      },
+      { logger: recordingLogger(), wiring: { ignore: ['terminal-event-not-emitted'] } },
+    );
+
+    expect(network.validate()).toEqual({
+      errors: [],
+      warnings: [
+        {
+          code: 'terminal-event-listener',
+          message:
+            'agent "saver" (listens to "answer", "note", "done", "m4trix:child.ended"; emits ' +
+            'nothing) listens to "answer", but that event ends the run (endsOn), so the agent ' +
+            'never begins with it: do its work before "answer" is emitted, or end the run with ' +
+            'an event that comes after it',
+          agentId: 'saver',
+          event: 'answer',
+        },
+      ],
+    });
   });
 
   describe('reply events', () => {
@@ -1148,6 +1186,7 @@ describe('network wiring check', () => {
       | 'agent-not-subscribed'
       | 'agent-unreachable'
       | 'terminal-event-not-emitted'
+      | 'terminal-event-listener'
       | 'fold-event-unpublished'
       | 'fold-name-shared'
       | 'event-schema-mismatch'

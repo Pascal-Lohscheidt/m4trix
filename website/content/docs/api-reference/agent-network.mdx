@@ -33,6 +33,8 @@ It takes what `.logic()` returned, or what [`.produce()`](agent.md#produceparams
 
 When `event` is published and `when` says yes, the run is completed: agents that are still at work are aborted, and streams close. Call it once for each such event. `when` gets the event and must be quick; if it throws, the event does not end the run, and the `logger` warns.
 
+**No agent begins with this event,** as the run is over by then. Do what comes after an answer, such as saving it, before you emit the answer. Or let the agent that saves it emit the event that ends the run.
+
 An agent can also end its run with `complete()`. A run that waits for an event of `endsOn` which never comes [fails after a while](../guides/error-handling-observability.md#timeouts). Without any `endsOn` it is complete as soon as [nothing is left to do](../concepts/networks.md#how-a-run-ends).
 
 ## Setup options
@@ -77,6 +79,7 @@ When the setup function returns, the network checks whether every event gets som
 | `agent-not-subscribed` | An agent subscribes to nothing, so it is never called |
 | `agent-unreachable` | What an agent listens to is never published on its channels |
 | `terminal-event-not-emitted` | No agent emits the event of an `endsOn` |
+| `terminal-event-listener` | An agent listens to the event of an [`endsOn`](#endson) without a condition. It never begins with it, because the run is over |
 | `fold-event-unpublished` | A fold reads an event that nobody publishes |
 | `fold-name-shared` | Different folds have the same name. They do not get in each other's way, but look like one in metrics |
 | `event-schema-mismatch` | There are two definitions of one event, with different schemas. Define it once and import it |

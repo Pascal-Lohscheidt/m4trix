@@ -23,6 +23,7 @@ export type WiringWarningCode =
   | 'agent-not-subscribed'
   | 'agent-unreachable'
   | 'terminal-event-not-emitted'
+  | 'terminal-event-listener'
   | 'fold-event-unpublished'
   | 'fold-name-shared'
   | 'event-schema-mismatch'
@@ -491,6 +492,25 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
       warnings.push({
         code: 'terminal-event-not-emitted',
         message: `endsOn("${event}"): no agent emits "${event}", so runs only end on it when it is published from outside`,
+        event,
+      });
+    }
+  }
+
+  // The run is over before its last event gets to an agent. The runtime's own events end none.
+  const last = new Set(
+    network
+      .getTerminalEvents()
+      .filter(({ name, when }) => when === undefined && !isReservedEventName(name))
+      .map(({ name }) => name),
+  );
+  for (const { agent } of all) {
+    for (const event of agent.getListensTo?.() ?? []) {
+      if (!last.has(event)) continue;
+      warnings.push({
+        code: 'terminal-event-listener',
+        message: `${describeAgent(agent)} listens to "${event}", but that event ends the run (endsOn), so the agent never begins with it: do its work before "${event}" is emitted, or end the run with an event that comes after it`,
+        agentId: agent.getId(),
         event,
       });
     }

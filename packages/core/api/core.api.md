@@ -3352,7 +3352,7 @@ export type WiringIssue<TCode extends WiringErrorCode | WiringWarningCode = Wiri
 };
 
 // @public
-export type WiringWarningCode = 'unconsumed-event' | 'agent-publishes-nowhere' | 'agent-not-subscribed' | 'agent-unreachable' | 'terminal-event-not-emitted' | 'fold-event-unpublished' | 'fold-name-shared' | 'event-schema-mismatch' | 'event-not-storable';
+export type WiringWarningCode = 'unconsumed-event' | 'agent-publishes-nowhere' | 'agent-not-subscribed' | 'agent-unreachable' | 'terminal-event-not-emitted' | 'terminal-event-listener' | 'fold-event-unpublished' | 'fold-name-shared' | 'event-schema-mismatch' | 'event-not-storable';
 
 // @public
 export function withFallback(model: ChatModel, ...others: ReadonlyArray<ChatModel>): ChatModel;
