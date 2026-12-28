@@ -9,7 +9,7 @@ import { runCalls } from './run-calls.js';
 import { taskTeller, wasStopped } from './task-reports.js';
 import { neverAsked } from './tool-results.js';
 import { LoopAgentOutputError } from './typed-answer.js';
-import { firstUnread, takeNews } from './unread.js';
+import { firstUnread, takeNews, takeRead } from './unread.js';
 
 /**
  * Does what the conversation says comes next, until the turn has ended. It remembers nothing
@@ -65,7 +65,10 @@ export async function runTurn(config: LoopConfig, run: LoopRun): Promise<void> {
       tools ??= await toolsFor(config, run, ctx);
       const calls = await runCalls(config, run, ctx, tools.toTools(), next.calls);
       if (calls.length === 0) continue;
-      if (!hasUnread(run, turn)) return run.emit(ApprovalRequested.make({ calls }));
+      if (!hasUnread(run, turn)) {
+        takeRead(run);
+        return run.emit(ApprovalRequested.make({ calls }));
+      }
       for (const { toolCallId, toolName } of calls) {
         run.emit(ToolFinished.make({ toolCallId, toolName, ...neverAsked() }));
       }

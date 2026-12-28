@@ -35,7 +35,10 @@ export function firstUnread(run: Inbox, turn: ReadTurn): string | undefined {
 export const hasNews = (run: Inbox, turn: ReadTurn): boolean =>
   cameSince(run, turn).some(({ meta }) => !isQuestion(meta));
 
-/** Takes the messages that the model has read already: they are no events for the next turn. */
+/**
+ * Takes the messages that came while a summary was written, once the model has read them all: they
+ * are no events for the next turn.
+ */
 export const takeRead = ({ inbox }: Inbox): void => void inbox.take([UserMessage] as never);
 
 /**

@@ -139,6 +139,20 @@ async function openWith(
   };
 }
 
+/** A model that writes summaries, each once `writes` is open. */
+const slowSummaries = () => {
+  const writes = { ...gate(), begun: gate() };
+  const summaryModel: ChatModel = {
+    id: 'summaries',
+    async *stream(...asked) {
+      writes.begun.open();
+      await writes.opened;
+      yield* scriptedModel(['They sent x.']).stream(...asked);
+    },
+  };
+  return { summaryModel, writes };
+};
+
 const looks = { toolName: 'look', toolCallId: 'l' };
 const refunds = { toolName: 'refund', toolCallId: 'r' };
 
@@ -352,15 +366,7 @@ describe.each([
   });
 
   test('is answered once when it comes while a summary is written', async () => {
-    const writes = { ...gate(), begun: gate() };
-    const summaryModel: ChatModel = {
-      id: 'summaries',
-      async *stream(...asked) {
-        writes.begun.open();
-        await writes.opened;
-        yield* scriptedModel(['They sent x.']).stream(...asked);
-      },
-    };
+    const { summaryModel, writes } = slowSummaries();
     const reads = (request: ModelRequest) => `Re ${linesOf(request).pop()?.slice(6, 40)}`;
     const named = gate();
     const { chat, model, steer, cutOff } = await openWith(reads, {
@@ -386,6 +392,32 @@ describe.each([
     expect(shownIn(chat).slice(2)).toEqual(answered);
     expect(model.requests).toHaveLength(hasListener ? 2 : 3);
     expect(cutOff).toEqual([]);
+  });
+
+  test('is not answered while the user is asked about what the model wants to do for it', async () => {
+    const { summaryModel, writes } = slowSummaries();
+    const wants = (request: ModelRequest): ScriptedTurn => {
+      const last = linesOf(request).pop() ?? '';
+      if (last.startsWith('tool: [r: "refunded"')) return 'Done.';
+      return last.includes('Three?') ? { toolCalls: [refunds] } : 'Fine.';
+    };
+    const { chat, model, steer } = await openWith(wants, {
+      hasListener,
+      agent: { contextTokens: 1_000, summaryModel },
+    });
+    await chat.send(says('x'.repeat(5_000)));
+    const second = chat.start(says('Two?'));
+    await writes.begun.opened;
+    await steer(says('Three?'));
+    writes.open();
+    const run = await second.ended;
+
+    expect(run.of(ApprovalRequested)).toHaveLength(1);
+    expect(shownIn(chat).at(-1)).toContain('[refund awaiting-approval]');
+    const asked = model.requests.length;
+    const yes = ApprovalDecided.make({ toolCallId: chat.idOf('r'), approved: true });
+    expect((await chat.send(yes)).of(AssistantMessage)).toMatchObject([{ text: 'Done.' }]);
+    expect(model.requests).toHaveLength(asked + 1);
   });
 
   test('is not answered when the run is stopped, and the page says so', async () => {

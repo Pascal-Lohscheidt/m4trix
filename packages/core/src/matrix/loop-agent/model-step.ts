@@ -240,7 +240,6 @@ function endTurn(
   const unread = firstUnread(run, turn);
   const place = unread === undefined ? {} : { unread };
   if (!hasNews(run, turn)) {
-    // One that came while a summary was written is answered with this.
     takeRead(run);
     run.emit(AssistantMessage.make({ ...answer, ...place }));
     return true;
