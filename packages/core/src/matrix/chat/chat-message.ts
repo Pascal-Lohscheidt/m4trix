@@ -48,8 +48,8 @@ export type ChatAssistantMessage = {
    * - `cancelled`: its run was cancelled, e.g. with a stop button. What the model had said by then
    *   is there; if it was in the middle of an answer, `stopped` is `cancelled` too.
    * - `interrupted`: the user wrote again before it had ended, and another run has read that: instead
-   *   of deciding a call, or after the process had ended with it. One that a message stops (`whenBusy: 'interrupt'`) is
-   *   `cancelled`.
+   *   of deciding a call, or after the process had ended with it. One that a message stops
+   *   (`whenBusy: 'interrupt'`) is `cancelled`.
    */
   readonly status:
     | 'running'
@@ -122,7 +122,8 @@ export type ChatToolPart = {
    * - `running`: there is no `output` yet. After a reload this can also be a task that nobody works
    *   on any more, because the process ended with it.
    * - `done`: `output` is the result.
-   * - `failed`: `output` says why, as the model is told. Also when it was stopped.
+   * - `failed`: `output` says why, as the model is told. Also when it was stopped: right after
+   *   `chat.stop({ toolCallId })` there is no `output` yet.
    */
   readonly background?: 'running' | 'done' | 'failed';
   /** What the user decided. It stays once the call has run. */
