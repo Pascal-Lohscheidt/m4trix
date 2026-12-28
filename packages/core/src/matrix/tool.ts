@@ -234,7 +234,10 @@ type BindableTool = {
 
 /** Per-call options for a bound tool, e.g. from a provider's tool call. */
 export type ToolExecuteOptions = {
-  /** The provider's tool call id; the call gets one of its own when omitted. */
+  /**
+   * The provider's tool call id. When omitted, the call gets one of its own: after a crash, the call
+   * with the same input has the same one.
+   */
   readonly toolCallId?: string;
   /** Aborts this call only, in addition to the signal the tool was bound with. */
   readonly signal?: AbortSignal;
@@ -1070,7 +1073,7 @@ export class Tool<
           span: RunSpan | undefined,
         ): Promise<TOutput> => {
           const toolCallId =
-            callOptions?.toolCallId ?? link?.callIdOf(state.name) ?? crypto.randomUUID();
+            callOptions?.toolCallId ?? link?.callIdOf(state.name, input) ?? crypto.randomUUID();
           const traced = { name: state.name, toolCallId, ...(span && { span }) };
           const once = link?.once ?? createOnce({ ...noRun(), agentId: options.agentId });
           const linked = linkAbortSignals([signal, callOptions?.signal]);

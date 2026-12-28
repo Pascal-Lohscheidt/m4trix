@@ -6,8 +6,11 @@ import type { Once } from './once.js';
  * made those, there is none of it.
  */
 export type InvocationLink = {
-  /** The id of a tool call that was given none: the same one whenever the invocation is run again. */
-  readonly callIdOf: (toolName: string) => string;
+  /**
+   * The id of a tool call that was given none. When the invocation is run again, a call with the same
+   * input gets the same one.
+   */
+  readonly callIdOf: (toolName: string, input: unknown) => string;
   /** The steps of `ctx.once`, for the agent and its tools. */
   readonly once: Once;
 };

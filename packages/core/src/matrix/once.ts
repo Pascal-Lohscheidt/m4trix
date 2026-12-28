@@ -30,7 +30,8 @@ export type OnceControls = {
  *
  * - `key` names the step. Each step of the logic needs one of its own, for this one event: in a loop,
  *   take the id of the item into it. Rejects when the key was used before. A tool call has keys of its
- *   own, and a step that worked is not taken again when the tool is tried again (`.retry`).
+ *   own, and a step that worked is not taken again when the tool is tried again (`.retry`). After a
+ *   crash the call is known by its `toolCallId`, or by its input when you gave it none.
  * - What `fn` returns has to be plain data that JSON can hold. Rejects when it is not, and names where:
  *   turn a `Date` into text, and return the fields that you need instead of an instance of a class.
  *   Nothing (`undefined`) is fine.

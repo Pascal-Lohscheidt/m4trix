@@ -100,8 +100,8 @@ export function pickRecovery(
   return { principal, pollMs, maxAttempts };
 }
 
-/** A run that was begun in one of `Found`, and is over. */
-type EndedChild = { readonly record: RunRecord; readonly log: readonly StoredEvent[] };
+/** A run that was begun in one of `Found`, and is not carried on with it. */
+type StoredRun = { readonly record: RunRecord; readonly log: readonly StoredEvent[] };
 
 /** An open run of a process that is gone, with all that the store has of it. */
 type Found = {
@@ -110,9 +110,10 @@ type Found = {
   readonly meta: RunMeta;
   readonly work: EarlierWork;
   readonly principal: Principal | undefined;
-  readonly ended: ReadonlyMap<string, EndedChild>;
+  /** The runs that were begun in it and are over. */
+  readonly ended: ReadonlyMap<string, StoredRun>;
   /** The detached runs that were begun in it by agents who are not done yet, as far as there are any. */
-  readonly detached: ReadonlyMap<string, RunRecord>;
+  readonly detached: ReadonlyMap<string, StoredRun>;
   /** How many runs were begun in those that are over. */
   readonly begunInEnded: number;
 };
@@ -196,8 +197,8 @@ export function createRecovery(own: {
     log: readonly StoredEvent[],
     principalId: string | undefined,
     open: ReadonlySet<string>,
-  ): Promise<{ ended: Map<string, EndedChild>; begun: number }> => {
-    const ended = new Map<string, EndedChild>();
+  ): Promise<{ ended: Map<string, StoredRun>; begun: number }> => {
+    const ended = new Map<string, StoredRun>();
     let begun = 0;
     await Promise.all(
       childrenIn(log).map(async ({ payload: { runId, contextId } }) => {
@@ -217,8 +218,8 @@ export function createRecovery(own: {
   const readDetached = async (
     work: EarlierWork,
     principalId: string | undefined,
-  ): Promise<Map<string, RunRecord>> => {
-    const records = new Map<string, RunRecord>();
+  ): Promise<Map<string, StoredRun>> => {
+    const detached = new Map<string, StoredRun>();
     const wanted = startedIn(work.log).filter(
       ({ meta, payload }) =>
         payload.detached === true && !work.isHandled(payload.agent, meta.causationId as string),
@@ -227,10 +228,10 @@ export function createRecovery(own: {
       wanted.map(async ({ payload: { runId, contextId } }) => {
         const key = storeKeyOf({ contextId, ...(principalId !== undefined && { principalId }) });
         const record = await ledger.get(key, runId);
-        if (record) records.set(runId, record);
+        if (record) detached.set(runId, { record, log: await store.readRun(key, runId) });
       }),
     );
-    return records;
+    return detached;
   };
 
   /* ─── Carrying on ─── */
@@ -407,14 +408,10 @@ export function createRecovery(own: {
         child.record.parentRunId === meta.runId ? [[child.meta.runId, child] as const] : [],
       ),
     );
-    const childOf = (
-      started: ChildStartedEnvelope,
-      record: RunRecord,
-      log?: EarlierWork['log'],
-    ) => {
+    const childOf = (started: ChildStartedEnvelope, record: RunRecord, log: EarlierWork['log']) => {
       const { start, begunBy } = record.data as RunData;
       const { eventId } = start;
-      const stored = log?.find((event) => event.meta.eventId === eventId);
+      const stored = log.find((event) => event.meta.eventId === eventId);
       return {
         started,
         start: { eventId, ...(stored && { payload: stored.payload }) },
@@ -426,10 +423,8 @@ export function createRecovery(own: {
       const child = open.get(runId);
       open.delete(runId);
       if (child) return [childOf(started, child.record, child.work.log)];
-      const over = ended.get(runId);
-      if (over) return [childOf(started, over.record, over.log)];
-      const record = detached.get(runId);
-      if (record) return [childOf(started, record)];
+      const other = ended.get(runId) ?? detached.get(runId);
+      if (other) return [childOf(started, other.record, other.log)];
       // It never began. One that is a part of the run is said to be over, and begun as another one.
       return isDetached ? [{ started, start: undefined, isAwaited: false }] : [];
     });

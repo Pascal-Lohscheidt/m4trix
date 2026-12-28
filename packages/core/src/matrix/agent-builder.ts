@@ -288,10 +288,10 @@ export class AgentBuilder<
    * `network.start`).
    *
    * - `'rerun'` (default): its logic runs again, from its top, for the same event. What it had
-   *   emitted, asked and begun is not done twice: the first `emit` of an event is the first one that
-   *   is stored already, the second one the second, and so on. `ask`, `run` and `start` give what came
-   *   of the first time. The logic only has to take the same steps again. Put what may come out
-   *   differently or must not happen twice, such as a model call or a payment, in `ctx.once`.
+   *   emitted, asked and begun is not done twice: the runtime finds the same event with the same
+   *   payload in the store. `ask`, `run` and `start` give what came of the first time. The logic only
+   *   has to take the same steps again, in any order. Put what may come out differently or must not
+   *   happen twice, such as a model call or a payment, in `ctx.once`.
    * - `'continue'`: its logic runs again as well, but all that it emits, asks and begins is new. For
    *   logic that reads in a fold how far it had come, and goes on from there. What its tools do is
    *   found again by their `toolCallId`.

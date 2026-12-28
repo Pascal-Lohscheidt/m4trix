@@ -10,7 +10,8 @@ import type { ConfiguredChannel } from './channel.js';
 import { newChildContext } from './child-context.js';
 import { endedPayload } from './child-ended.js';
 import { type DetachedOrigin, detachedLinkOf, namesOf } from './detached-runs.js';
-import type { EarlierChild, EarlierInvocation } from './earlier-invocation.js';
+import type { Difference, EarlierChild, EarlierInvocation, RunKind } from './earlier-invocation.js';
+import type { Step } from './earlier-steps.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { OpenCalls } from './open-calls.js';
 import { awaitTurn, type Place, placeCallsOf } from './place.js';
@@ -109,10 +110,12 @@ export type Beginner = {
   readonly openCalls: OpenCalls;
   /** What it has begun already, in a process that is gone; `undefined` when this is the first one. */
   readonly earlier: Pick<EarlierInvocation, 'begun'> | undefined;
-  /** See `createComparison`. */
-  readonly compare: (did: string, stored: { readonly payload?: unknown }, now: Envelope) => void;
+  /** What it does with `event`: itself, or in the call of `tool`. */
+  readonly stepOf: (event: Envelope, tool: TracedToolCall | undefined) => Step;
+  /** See `createDifferenceLog`. */
+  readonly tellDifference: (difference: Difference) => void;
   /** See `createDetachedKeys`; `undefined` where nobody would look for it. */
-  readonly keyOf: (event: string, toolCallId: string | undefined) => string | undefined;
+  readonly keyOf: (step: Step) => string | undefined;
   /** Told of every run that it begins. */
   readonly onBegun: (run: ClaimedRun) => void;
 };
@@ -130,7 +133,7 @@ export function childRunsOf(beginner: Beginner): {
     // Ends the run with what it is made in.
     const cut = new AbortController();
     const checked = check(beginner, 'ctx.run', event, options, tool, cut.signal);
-    const stored = begunBefore(beginner, checked, tool, false);
+    const stored = begunBefore(beginner, checked, tool?.call, 'run');
     // An answer that is never stored may have come and gone: the work is done once more.
     const isLost = [options.until].flat().some(({ name }) => beginner.internals.isTransient(name));
     const work = Effect.gen(function* () {
@@ -160,12 +163,14 @@ export function childRunsOf(beginner: Beginner): {
       if (parent.run.outcome) return openCalls.settle(Effect.never, invocation);
       const isDetached = options?.detached === true;
       const by = tool?.call;
-      const stored = beginner.earlier?.begun(event.name, by?.toolCallId, { isDetached });
+      let checked = check(beginner, 'ctx.start', event, options, tool);
+      const stored = begunBefore(beginner, checked, by, isDetached ? 'detached' : 'start');
       // It was in line for its conversation, and never began: now it is to be the run it was said to be.
       const said = stored && !stored.start ? stored.started.payload : undefined;
-      const checked = check(beginner, 'ctx.start', event, options, tool, undefined, said);
-      if (stored?.start) beginner.compare(BEGAN, stored.start, checked.event);
-      const idempotencyKey = isDetached ? beginner.keyOf(event.name, by?.toolCallId) : undefined;
+      if (said) checked = check(beginner, 'ctx.start', event, options, tool, undefined, said);
+      const idempotencyKey = isDetached
+        ? beginner.keyOf(beginner.stepOf(checked.event, by))
+        : undefined;
       const publishesTo = channelsOf(attached, parent.run);
       const link: LinkTo = (claimed) =>
         isDetached
@@ -239,18 +244,16 @@ export const isTold = ({
 }: Pick<Beginner, 'internals' | 'parent'>): boolean =>
   internals.isListenedTo(RunLifecycleEvent.childEnded, namesOf(run.begunAs?.tasks));
 
-const BEGAN = 'began a run with';
-
-/** The run that is next among those which the invocation had begun before its process was gone. */
+/** The run that the invocation had begun with that event before its process was gone. */
 function begunBefore(
-  { earlier, compare }: Beginner,
+  { earlier, stepOf, tellDifference }: Beginner,
   { event }: CheckedRun,
-  tool: CallingTool | undefined,
-  isDetached: boolean,
+  tool: TracedToolCall | undefined,
+  kind: RunKind,
 ): EarlierChild | undefined {
-  const child = earlier?.begun(event.name, tool?.call.toolCallId, { isDetached });
-  if (child?.start) compare(BEGAN, child.start, event);
-  return child;
+  const found = earlier?.begun(stepOf(event, tool), kind);
+  if (found?.isOther) tellDifference({ did: 'began a run with', name: event.name, isNew: false });
+  return found?.it;
 }
 
 const earlierRunOf = (

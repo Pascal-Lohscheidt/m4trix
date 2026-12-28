@@ -6,11 +6,13 @@ import type { AgentNetwork } from './agent-network.js';
 import { type ChannelName, ConfiguredChannel } from './channel.js';
 import { endedPayload } from './child-ended.js';
 import type { Beginner, BegunRun, Link } from './child-runs.js';
+import type { Step } from './earlier-steps.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { BeginRun, PlaneInternals } from './plane-internals.js';
 import { ConversationDeletedError } from './run-errors.js';
 import { type ChildStartedPayload, RunLifecycleEvent, type RunOutcome } from './run-lifecycle.js';
 import type { CheckedRun } from './run-starter.js';
+import { createNames } from './step-names.js';
 
 /**
  * Detached runs (`ctx.start(event, { detached: true })`): each is a run of its own, that nobody waits
@@ -90,20 +92,19 @@ const LONGEST_KEY = 600;
 
 /**
  * Names the detached runs that an agent begins while it handles the event `eventId`: the same ones
- * whenever it does that again. No other run is a part of the run it was begun in, so the ledger only
- * finds it by its key when its process was gone before that run could say that there is one. There is
- * none for a tool call with a very long id: a run like that may be begun twice then.
+ * whenever it does that again, in whatever order. No other run is a part of the run it was begun in,
+ * so the ledger only finds it by its key when its process was gone before that run could say that
+ * there is one. There is none for a tool call with a very long id: a run like that may be begun twice
+ * then. So may one whose event has another payload each time.
  */
 export function createDetachedKeys(
   agentId: string,
   eventId: string,
-): (event: string, toolCallId: string | undefined) => string | undefined {
-  const counts = new Map<string, number>();
-  return (event, toolCallId) => {
-    const line = JSON.stringify([eventId, agentId, toolCallId ?? null, event]);
-    const n = (counts.get(line) ?? 0) + 1;
-    counts.set(line, n);
-    return line.length > LONGEST_KEY ? undefined : `child:${n}:${line}`;
+): (step: Step) => string | undefined {
+  const nameOf = createNames();
+  return ({ name, toolCallId, payload }) => {
+    const line = JSON.stringify([eventId, agentId, toolCallId ?? null, name]);
+    return line.length > LONGEST_KEY ? undefined : nameOf(`child:${line}`, payload);
   };
 }
 

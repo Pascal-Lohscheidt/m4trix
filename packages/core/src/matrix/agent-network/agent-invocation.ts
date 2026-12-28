@@ -1,4 +1,4 @@
-import { Cause, Clock, Deferred, Effect, Exit } from 'effect';
+import { Cause, Clock, Deferred, Effect, Exit, Result } from 'effect';
 import { type CallScope, createCallScope } from '../call-scope.js';
 import { createFoldReader } from '../context/fold-reader.js';
 import { type OpenInbox, takesOnly, type Wants, wantsOnly } from '../inbox.js';
@@ -17,7 +17,8 @@ import { triggerOf } from './child-ended.js';
 import { channelsOf, childRunsOf, PARENT_ENDED } from './child-runs.js';
 import { createDetachedKeys } from './detached-runs.js';
 import { answersIn } from './earlier-asks.js';
-import { createComparison, createEarlierInvocation } from './earlier-invocation.js';
+import { createDifferenceLog, createEarlierInvocation } from './earlier-invocation.js';
+import type { Step } from './earlier-steps.js';
 import type { Envelope } from './envelope.js';
 import { payloadForSpan } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
@@ -37,6 +38,7 @@ import {
 } from './run-lifecycle.js';
 import { foldReadReporter } from './run-metrics.js';
 import type { RunRecord } from './run-records.js';
+import { createNames } from './step-names.js';
 import { LONG_WAIT } from './stuck-wait.js';
 
 type InvocationResult =
@@ -231,15 +233,17 @@ export function handleEntry(
           afterCrash: attached.afterCrash,
         })
       : undefined;
-  const compare = createComparison({
-    agentId,
-    runId: meta.runId,
-    payloads: internals.payloads,
-    logger: internals.logger,
-  });
+  const { logger, payloads } = internals;
+  const tellDifference = createDifferenceLog({ agentId, runId: meta.runId, logger });
+  const stepOf = (event: Envelope, tool: TracedToolCall | undefined): Step => {
+    const copy = payloads.storedCopyOf(event, []);
+    const payload = Result.isSuccess(copy) ? copy.success.payload : undefined;
+    return { name: event.name, toolCallId: tool?.toolCallId, payload };
+  };
   for (const id of earlier?.asks ?? []) asked.add(id);
   /** It is over: nobody waits any more for what it began in an earlier process and has not come to. */
   const leaveEarlier = (): void => {
+    for (const difference of earlier?.differences() ?? []) tellDifference(difference);
     for (const id of earlier?.asks ?? []) {
       const ask = run.asks.get(id);
       if (ask?.state === 'open') ask.state = 'given-up';
@@ -258,13 +262,9 @@ export function handleEntry(
   /** What waits until the store has the runs that it has begun: before that nobody else finds them. */
   const opening: Array<Effect.Effect<void>> = [];
   let usage: RunUsage | undefined;
-  /** How often each tool was called without an id. */
-  const unnamedCalls = new Map<string, number>();
-  const callIdOf = (toolName: string): string => {
-    const n = (unnamedCalls.get(toolName) ?? 0) + 1;
-    unnamedCalls.set(toolName, n);
-    return `${meta.eventId}:${agentId}:${toolName}:${n}`;
-  };
+  const nameOf = createNames();
+  const callIdOf = (toolName: string, input: unknown): string =>
+    nameOf(`${meta.eventId}:${agentId}:${toolName}`, input);
   /** The steps of `ctx.once`. `tooLate`: what a call comes to when the run is over. */
   const onceOf = (tooLate: () => Promise<never>): Once => {
     const steps = createOnce({
@@ -393,9 +393,11 @@ export function handleEntry(
           };
           // Captured now: changing the payload after the emit changes nothing stored.
           internals.payloads.prepareEmit(published, attached);
-          const stored = earlier?.emitted(userEvent.name, tool?.toolCallId);
-          if (stored) return compare('emitted', stored, published);
-          enqueueEmit(userEvent.name, (settle) => publishForRun(targets, published, settle));
+          const publish = (): void => {
+            enqueueEmit(userEvent.name, (settle) => publishForRun(targets, published, settle));
+          };
+          if (earlier) earlier.emit(stepOf(published, tool), publish);
+          else publish();
         }, link),
         ask: linkedTo(
           async (
@@ -408,28 +410,25 @@ export function handleEntry(
             // Too late: nobody would answer.
             if (run.outcome) return openCalls.settle(Effect.never, invocation);
             internals.expectEvents(awaited);
-            const earlierRequest = earlier?.asked(userEvent.name, tool?.toolCallId);
-            // An answer that is never stored may have come and gone: it is asked for once more.
-            const stored = [awaited].flat().some(({ name }) => internals.isTransient(name))
-              ? undefined
-              : earlierRequest;
-            // One id for both: so whoever reads the event later knows that it asks for something.
-            const correlationId = stored?.meta.eventId ?? crypto.randomUUID();
-            asked.add(correlationId);
-            const request: Envelope = {
+            // One id for both: so it is known to be a question wherever it is read (`isQuestion`).
+            const id = crypto.randomUUID();
+            const asks: Envelope = {
               name: userEvent.name,
-              // An `eventId` up front: the transport tells the request from its replies by it. The
-              // same for both, so that it is known to be a question wherever it is read
-              // (`isQuestion`).
-              meta: stored?.meta ?? {
-                ...metaFor(tool),
-                correlationId,
-                eventId: correlationId,
-              },
+              // An `eventId` up front: the transport tells the request from its replies by it.
+              meta: { ...metaFor(tool), correlationId: id, eventId: id },
               payload: userEvent.payload,
             };
-            internals.payloads.prepareEmit(request, attached);
-            if (stored) compare('asked', stored, request);
+            payloads.prepareEmit(asks, attached);
+            const found = earlier?.asked(stepOf(asks, tool));
+            // An answer that is never stored may have come and gone: it is asked for once more.
+            const isLost = [awaited].flat().some(({ name }) => internals.isTransient(name));
+            const stored = isLost ? undefined : found?.it;
+            if (stored && found?.isOther) {
+              tellDifference({ did: 'asked', name: userEvent.name, isNew: false });
+            }
+            const request = stored ? { ...asks, meta: stored.meta } : asks;
+            const correlationId = stored?.meta.eventId ?? id;
+            asked.add(correlationId);
             const answer = askInRun({
               asks: run.asks,
               request,
@@ -472,7 +471,8 @@ export function handleEntry(
           invocation,
           openCalls,
           earlier,
-          compare,
+          stepOf,
+          tellDifference,
           keyOf: internals.notes.areKept(run) ? detachedKeys : () => undefined,
           onBegun: ({ run }) => {
             if (isNoted) opening.push(run.awaitStored);

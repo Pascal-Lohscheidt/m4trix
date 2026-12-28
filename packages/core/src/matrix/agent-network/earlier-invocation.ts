@@ -1,11 +1,20 @@
-import { Result } from 'effect';
 import type { AfterCrash } from '../after-crash.js';
 import type { NetworkLogger } from '../logger.js';
+import {
+  createEarlierEmits,
+  createEarlierSteps,
+  type EarlierStep,
+  type EarlierSteps,
+  type FoundStep,
+  type Step,
+} from './earlier-steps.js';
 import type { EarlierWork } from './earlier-work.js';
-import type { Envelope } from './envelope.js';
-import type { EventPayloads } from './event-payloads.js';
-import { type ChildStartedEnvelope, isReservedEventName } from './run-lifecycle.js';
-import { isSameJson } from './same-json.js';
+import type { RunMeta } from './envelope.js';
+import {
+  type ChildStartedEnvelope,
+  isReservedEventName,
+  RunLifecycleEvent,
+} from './run-lifecycle.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
 
 /** A run that an agent began in a process that is gone. */
@@ -21,46 +30,37 @@ export type EarlierChild = {
   readonly isAwaited: boolean;
 };
 
+/** That an agent did something else with an event than an earlier process has stored of it. */
+export type Difference = {
+  readonly did: 'emitted' | 'asked' | 'began a run with';
+  /** The event. */
+  readonly name: string;
+  /** It counts beside what is stored. Otherwise the stored one counts in its place. */
+  readonly isNew: boolean;
+};
+
+/** How a run was begun: awaited (`ctx.run`), or not (`ctx.start`), or on its own (`detached`). */
+export type RunKind = 'run' | 'start' | 'detached';
+
 /**
  * What an agent has done with an event in the processes before this one, while it handles that once
- * more. Its logic takes the same steps again: so the n-th emit of an event is the n-th one that the
- * log has of it, and is not published another time. What a tool does is counted for each of its calls,
- * as those go on side by side.
- *
- * Each of the methods answers with what is next: call it once for every step.
+ * more. Its logic takes the same steps again, and here is which ones the log has already (see
+ * `EarlierSteps`): those are not taken another time.
  */
 export type EarlierInvocation = {
-  /** The event that the log has for an emit of `name`; `undefined` for one that is new. */
-  readonly emitted: (name: string, toolCallId: string | undefined) => StoredEvent | undefined;
-  /** The same for the request of an `ask`. */
-  readonly asked: (name: string, toolCallId: string | undefined) => StoredEvent | undefined;
-  /** The run that was begun with the event `name`. */
-  readonly begun: (
-    name: string,
-    toolCallId: string | undefined,
-    how: { readonly isDetached: boolean },
-  ) => EarlierChild | undefined;
+  /** Calls `publish` for an emit that is new. */
+  readonly emit: (now: Step, publish: () => void) => void;
+  /** The request that is stored of an `ask`; `undefined` for one that is new. */
+  readonly asked: (now: Step) => FoundStep<StoredEvent> | undefined;
+  /** The same for the run that was begun with an event. */
+  readonly begun: (now: Step, kind: RunKind) => FoundStep<EarlierChild> | undefined;
+  /** What it has done with other payloads than before, as far as `asked` and `begun` do not say so. */
+  readonly differences: () => readonly Difference[];
   /** The correlations of all that it has asked. */
   readonly asks: readonly string[];
   /** The runs it waited for, and has not come to again. */
   readonly unclaimed: () => readonly EarlierChild[];
 };
-
-/** Hands out `items` in their order, each once: those of one name and tool call are a line. */
-function linesOf<T>(items: ReadonlyArray<readonly [name: string, call: string | undefined, T]>) {
-  const lines = new Map<string, T[]>();
-  const keyOf = (name: string, call: string | undefined): string => JSON.stringify([name, call]);
-  for (const [name, call, item] of items) {
-    const line = lines.get(keyOf(name, call));
-    if (line) line.push(item);
-    else lines.set(keyOf(name, call), [item]);
-  }
-  return {
-    next: (name: string, call: string | undefined): T | undefined =>
-      lines.get(keyOf(name, call))?.shift(),
-    left: (): T[] => [...lines.values()].flat(),
-  };
-}
 
 export function createEarlierInvocation(of: {
   readonly agentId: string;
@@ -73,50 +73,106 @@ export function createEarlierInvocation(of: {
   readonly afterCrash: AfterCrash;
 }): EarlierInvocation {
   const { agentId, eventId, work, children, afterCrash } = of;
-  const isFound = (call: string | undefined): boolean =>
-    afterCrash !== 'continue' || call !== undefined;
+  const { log } = work;
+  const isFound = ({ toolCallId }: Step): boolean =>
+    afterCrash !== 'continue' || toolCallId !== undefined;
 
-  const emits: Array<readonly [string, string | undefined, StoredEvent]> = [];
-  const requests: typeof emits = [];
+  const emits: Step[] = [];
+  const requests: Array<EarlierStep<StoredEvent>> = [];
   const asks: string[] = [];
-  for (const event of work.log) {
-    const { name, meta } = event;
+  for (const event of log) {
+    const { name, meta, payload } = event;
     if (meta.agent !== agentId || meta.causationId !== eventId || isReservedEventName(name)) {
       continue;
     }
-    const line = isAsk(event) ? requests : emits;
+    const step = { name, toolCallId: meta.toolCallId, payload };
     if (isAsk(event)) asks.push(event.meta.eventId);
-    if (isFound(meta.toolCallId)) line.push([name, meta.toolCallId, event]);
+    if (!isFound(step)) continue;
+    if (isAsk(event)) requests.push({ ...step, it: event });
+    else emits.push(step);
   }
-  const emitted = linesOf(emits);
-  const asked = linesOf(requests);
+  const { emit, others } = createEarlierEmits(emits);
+  const asked = createEarlierSteps(requests, (line) =>
+    areSideBySide(line, (request) => {
+      const { eventId: id } = request.meta;
+      return [
+        log.indexOf(request),
+        log.findIndex(({ meta }) => meta.correlationId === id && meta.eventId !== id),
+      ];
+    }),
+  );
 
   const own = children.filter(
     ({ started: { meta, payload } }) => meta.causationId === eventId && payload.agent === agentId,
   );
-  const runsOf = (isDetached: boolean) =>
-    linesOf(
-      own.flatMap((child) => {
+  const begunBy = (kind: RunKind): Array<EarlierStep<EarlierChild>> =>
+    own
+      .filter((child) => kindOf(child) === kind)
+      .map((child) => {
         const { meta, payload } = child.started;
-        const isOne = (payload.detached === true) === isDetached && isFound(meta.toolCallId);
-        return isOne ? [[payload.event, meta.toolCallId, child] as const] : [];
-      }),
+        return {
+          name: payload.event,
+          toolCallId: meta.toolCallId,
+          payload: child.start?.payload,
+          it: child,
+        };
+      })
+      .filter(isFound);
+  const placeOf = (name: string, { started }: EarlierChild): number =>
+    log.findIndex(
+      (event) => event.name === name && (event.payload as RunMeta).runId === started.payload.runId,
     );
-  const begun = runsOf(false);
-  const detached = runsOf(true);
+  const begun: Record<RunKind, EarlierSteps<EarlierChild>> = {
+    run: createEarlierSteps(begunBy('run'), (line) =>
+      areSideBySide(line, (child) => [
+        placeOf(RunLifecycleEvent.childStarted, child),
+        placeOf(RunLifecycleEvent.childEnded, child),
+      ]),
+    ),
+    start: createEarlierSteps(begunBy('start')),
+    detached: createEarlierSteps(begunBy('detached')),
+  };
   const isClaimed = new Set<EarlierChild>();
+  const differences = (): Difference[] => [
+    ...others().map((name) => ({ did: 'emitted', name, isNew: false }) as const),
+    ...asked.doubtful().map((name) => ({ did: 'asked', name, isNew: true }) as const),
+    ...Object.values(begun)
+      .flatMap((steps) => steps.doubtful())
+      .map((name) => ({ did: 'began a run with', name, isNew: true }) as const),
+  ];
 
   return {
-    emitted: emitted.next,
-    asked: asked.next,
-    begun: (name, call, { isDetached }) => {
-      const child = (isDetached ? detached : begun).next(name, call);
-      if (child) isClaimed.add(child);
-      return child;
+    emit,
+    differences,
+    asked: asked.find,
+    begun: (now, kind) => {
+      const found = begun[kind].find(now);
+      if (found) isClaimed.add(found.it);
+      return found;
     },
     asks,
     unclaimed: () => own.filter((child) => child.isAwaited && !isClaimed.has(child)),
   };
+}
+
+const kindOf = ({ started, isAwaited }: EarlierChild): RunKind =>
+  started.payload.detached === true ? 'detached' : isAwaited ? 'run' : 'start';
+
+/**
+ * Whether one of `steps` began before the one ahead of it was over. `placesOf`: where the log says that
+ * it began, and that it was over; -1 for what it does not say.
+ */
+function areSideBySide<T>(
+  steps: readonly T[],
+  placesOf: (step: T) => readonly [begin: number, end: number],
+): boolean {
+  let isOverAt = -1;
+  return steps.some((step) => {
+    const [begin, end] = placesOf(step);
+    const isBeside = begin >= 0 && begin < isOverAt;
+    isOverAt = end < 0 ? Number.POSITIVE_INFINITY : end;
+    return isBeside;
+  });
 }
 
 /** Whether the event is the request of an `ask`: that has a correlation of its own, which is its id. */
@@ -127,28 +183,22 @@ export const isAsk = (
   event.meta.eventId !== undefined &&
   event.meta.correlationId === event.meta.eventId;
 
-/**
- * Says that an agent did something else this time than what is stored of it, which counts: once for each
- * event. `did`: what the agent has done, for the message.
- */
-export function createComparison(own: {
+/** Logs each `Difference` of an invocation, once for each event. */
+export function createDifferenceLog(own: {
   readonly agentId: string;
   readonly runId: string;
-  readonly payloads: Pick<EventPayloads, 'storedCopyOf'>;
   readonly logger: Pick<Required<NetworkLogger>, 'warn'>;
-}): (did: string, stored: { readonly payload?: unknown }, now: Envelope) => void {
-  const { agentId, runId, payloads, logger } = own;
+}): (difference: Difference) => void {
+  const { agentId, runId, logger } = own;
   const told = new Set<string>();
-  return (did, stored, now) => {
-    const { name } = now;
+  return ({ did, name, isNew }) => {
     if (told.has(name)) return;
-    const copy = payloads.storedCopyOf(now, []);
-    if (Result.isFailure(copy) || isSameJson(stored.payload, copy.success.payload)) return;
     told.add(name);
     logger.warn(
       `[m4trix] agent "${agentId}" ${did} "${name}" once more after a crash, with another payload ` +
-        'than before. The one that is stored counts. Put what comes out differently each time, such ' +
-        'as a model call, the time or a random id, in ctx.once(key, fn): then it is the same',
+        `than before. ${isNew ? 'It is new, beside the one that is stored' : 'The stored one counts'}. ` +
+        'Put what comes out differently each time, such as a model call, the time or a random id, in ' +
+        'ctx.once(key, fn): then it is the same',
       { event: name, agentId, runId },
     );
   };

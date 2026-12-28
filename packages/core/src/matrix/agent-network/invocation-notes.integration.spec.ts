@@ -420,7 +420,10 @@ describe('an event of a tool call', () => {
     const goId = events[0]?.meta.eventId;
 
     const calls = events.filter(({ name }) => name === 'draft').map(({ meta }) => meta.toolCallId);
-    expect(calls).toEqual([`${goId}:asker:lookup:1`, `${goId}:asker:lookup:2`]);
+    const [first] = calls;
+    // Known by what it was called with, and how often.
+    expect(first).toMatch(new RegExp(`^${goId}:asker:lookup:[a-z0-9]+:1$`));
+    expect(calls).toEqual([first, first?.replace(/1$/, '2')]);
   });
 
   test('cannot say so from outside', async () => {
