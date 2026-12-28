@@ -1,9 +1,10 @@
-import { type Context, Effect, type Schema as S, type Scope, type Semaphore } from 'effect';
+import { type Context, Effect, type Schema as S, type Scope } from 'effect';
 import type { NetworkTracer } from '../tracing/network-tracer.js';
 import type { AnyAgent } from './agent-network.js';
 import type { AgentNetworkEventDef } from './agent-network-event.js';
 import type { ChannelName, ConfiguredChannel } from './channel.js';
 import type { Envelope } from './envelope.js';
+import type { Places } from './place.js';
 import type { RunStarter } from './run-starter.js';
 
 /** An agent started on a plane by `startAgents`. */
@@ -14,7 +15,7 @@ export type AttachedAgent = {
   readonly subscribedTo: ReadonlySet<ChannelName>;
   readonly publishesTo: readonly ConfiguredChannel[];
   /** Caps the agent's invocations across the network's planes (`permitsOf`); absent when uncapped. */
-  readonly permits: Semaphore.Semaphore | undefined;
+  readonly permits: Places | undefined;
   /** How many events of one run the agent handles at once (`AgentBuilder.parallel`). */
   readonly parallel: number;
   readonly tracer: NetworkTracer;

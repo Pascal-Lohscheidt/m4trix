@@ -114,7 +114,9 @@ export type ChildRunUntilOptions<TUntil extends AwaitedEvents = AwaitedEvents> =
  * - It ends with the call it was made in: when the invocation (or tool call) returns without
  *   waiting for it, fails, times out or is aborted, it is cancelled (reason `parent-ended`).
  * - What it uses (`reportUsage`) counts towards the run it is called in as well, budgets included.
- * - While an agent with `.concurrency(n)` waits for it, another invocation gets its place.
+ * - While an agent with `.concurrency(n)` waits for it, another invocation gets its place, and it
+ *   resolves once there is a place again. In a `Promise.race` with a timer the agent would go on
+ *   without one: to wait no longer than that, give the run a `maxDuration`.
  *
  * Rejects with `RunEndedError` when the run ends without an answer, with `NoListenerError`,
  * `RunIdInUseError` or `EmitValidationError` when it cannot start, and with `AgentAbortedError` when

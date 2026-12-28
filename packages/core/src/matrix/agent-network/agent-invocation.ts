@@ -1,4 +1,5 @@
 import { Cause, Clock, Deferred, Effect, Exit } from 'effect';
+import { type CallScope, createCallScope } from '../call-scope.js';
 import { createFoldReader } from '../context/fold-reader.js';
 import type { Principal } from '../principal.js';
 import type { NetworkTraceStatus } from '../tracing/network-tracer.js';
@@ -14,6 +15,7 @@ import { payloadForSpan } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
 import { storeKeyOf } from './history.js';
 import type { MailboxEntry, Turn } from './mailboxes.js';
+import { createOpenCalls, type OpenCalls } from './open-calls.js';
 import { type Place, withPlace } from './place.js';
 import type { PlaneInternals } from './plane-internals.js';
 import { type AskOptions, type AwaitedEvents, awaitedResult } from './replies.js';
@@ -184,7 +186,11 @@ export function handleEntry(
           )
         : Effect.void;
 
-    const invokeAgent = (signal: AbortSignal): Promise<void> =>
+    const invokeAgent = (
+      signal: AbortSignal,
+      invocation: CallScope,
+      openCalls: OpenCalls,
+    ): Promise<void> =>
       agent.invoke({
         triggerEvent: envelope,
         emit: (userEvent: { name: string; payload: unknown }) => {
@@ -239,6 +245,8 @@ export function handleEntry(
           principal,
           scope,
           place,
+          invocation,
+          openCalls,
         }),
         layers,
         history,
@@ -262,9 +270,13 @@ export function handleEntry(
         fail: (error: unknown) =>
           enqueue(plane.endRun(meta, agentFailureOutcome(agentId, error)).pipe(Effect.asVoid)),
       });
+    let openCalls: OpenCalls | undefined;
     const invoke = Effect.tryPromise({
       try: (signal) => {
-        const invocation = invokeAgent(signal);
+        if (place) signal.addEventListener('abort', place.stop, { once: true });
+        const scope = createCallScope(signal);
+        openCalls = createOpenCalls(run, signal);
+        const invocation = invokeAgent(signal, scope, openCalls).finally(scope.end);
         // Its logic has run up to its first wait.
         turn?.begun();
         return invocation;
@@ -333,6 +345,7 @@ export function handleEntry(
             { status: outcomeTraceStatus(result.outcome) },
           ),
         );
+        if (openCalls) yield* openCalls.told;
         return;
     }
   });
@@ -356,7 +369,9 @@ export function handleEntry(
   const guarded = (place?: Place) =>
     Effect.suspend(() => (runEnded() ? Effect.void : tracked(place)));
 
-  return (attached.permits ? withPlace(attached.permits, guarded) : guarded()).pipe(
+  return (
+    attached.permits ? withPlace(attached.permits, Deferred.await(run.ended), guarded) : guarded()
+  ).pipe(
     // Agent failures are handled above; anything reaching here is a runtime defect.
     Effect.catchCause((cause: Cause.Cause<unknown>) =>
       Cause.hasInterruptsOnly(cause)

@@ -1,79 +1,287 @@
-import { Deferred, Effect, Exit, Scope, type Semaphore } from 'effect';
+import { Effect } from 'effect';
+import type { PausableTimer } from '../pausable-timer.js';
 
 /**
- * The place an invocation has among the `concurrency(n)` of its agent. While the invocation waits
- * for a run it began, another one may have the place: else an agent that begins runs in which it is
- * at work itself would wait for itself.
+ * The places of an agent with `concurrency(n)`, across all runs. One that gets free belongs to the
+ * next in the queue from that very moment on: so none is lost, or given twice, to somebody whose run
+ * ends just then.
  */
-export type Place = {
-  /** Gives the place up. Call what it returns, once, when the wait is over. */
-  readonly leave: () => Return;
+export type Places = {
+  /**
+   * Gives `seeker` a place: at once when one is free, else when it is its turn. Who comes `back`
+   * from a wait goes before those that have not begun yet, or its work would lie there half done.
+   */
+  readonly seek: (seeker: Seeker, isBack: boolean) => void;
+  /** Frees the place of `seeker`, or takes it out of the queue. */
+  readonly leave: (seeker: Seeker) => void;
 };
 
-/** Succeeds once the invocation may go on. */
-type Return = Effect.Effect<void>;
+type Seeker = {
+  /** Called when it gets its place. */
+  readonly onPlace: () => void;
+};
 
-/** Runs `use` once a place is free, and frees it (wherever it is by then) at its end. */
-export function withPlace<A, E>(
-  permits: Semaphore.Semaphore,
-  use: (place: Place) => Effect.Effect<A, E>,
-): Effect.Effect<A, E> {
-  return Effect.suspend(() => {
-    /** What gives the place back; `undefined` while the invocation has none. */
-    let held: Scope.Closeable | undefined;
-    /** Set while the invocation is in the queue for one: whoever goes on meanwhile waits for it too. */
-    let coming: Deferred.Deferred<void> | undefined;
-    /** The waits going on: the invocation may wait for several runs at once. */
-    let waits = 0;
-    let isOver = false;
+export function createPlaces(limit: number): Places {
+  const holders = new Set<Seeker>();
+  // Each in the order they came.
+  const back = new Set<Seeker>();
+  const fresh = new Set<Seeker>();
+  let isGiving = false;
+  const give = (): void => {
+    // Who gets a place may leave it at once: the loop below goes on from there.
+    if (isGiving) return;
+    isGiving = true;
+    while (holders.size < limit) {
+      const queue = back.size > 0 ? back : fresh;
+      const [next] = queue;
+      if (!next) break;
+      queue.delete(next);
+      holders.add(next);
+      next.onPlace();
+    }
+    isGiving = false;
+  };
+  return {
+    seek: (seeker, isBack) => {
+      (isBack ? back : fresh).add(seeker);
+      give();
+    },
+    leave: (seeker) => {
+      back.delete(seeker);
+      fresh.delete(seeker);
+      if (holders.delete(seeker)) give();
+    },
+  };
+}
 
-    const giveBack = Effect.suspend(() => {
-      const place = held;
-      held = undefined;
-      return place ? Scope.close(place, Exit.void) : Effect.void;
-    });
+/** Resolves once somebody may go on; `undefined` when that is now. */
+type Turn = Promise<void> | undefined;
 
-    /**
-     * Takes a place, unless the invocation has one. It keeps the place once nothing is waited for
-     * any more: held on to in a wait, it might be the very one that is waited for. So who goes on
-     * during another wait (`Promise.race`) has waited for its turn, but takes nobody's place.
-     */
-    const take: Effect.Effect<void> = Effect.suspend(() => {
-      if (held || isOver) return Effect.void;
-      if (coming) return Effect.andThen(Deferred.await(coming), take);
-      const place = Scope.makeUnsafe();
-      const taken = Deferred.makeUnsafe<void>();
-      coming = taken;
-      return permits.takeScoped(1).pipe(
-        Scope.provide(place),
-        Effect.onExit((exit) => {
-          coming = undefined;
-          const isKept = Exit.isSuccess(exit) && waits === 0 && !isOver;
-          if (isKept) held = place;
-          // Who waited for it too goes on in this very moment.
-          Deferred.doneUnsafe(taken, Exit.void);
-          return isKept ? Effect.void : Scope.close(place, Exit.void);
-        }),
-      );
-    });
+/** What goes on in an invocation: the logic of its agent, or a call of a tool. */
+type Worker = {
+  /**
+   * Begins to wait for a run: the invocation may lose its place. What it returns ends the wait, and
+   * gives the turn to go on.
+   */
+  readonly wait: () => () => Turn;
+};
 
-    const place: Place = {
-      leave: () => {
-        waits++;
-        Effect.runSync(giveBack);
-        return Effect.suspend(() => {
-          waits--;
-          return take;
-        });
-      },
-    };
-    return Effect.andThen(take, use(place)).pipe(
-      Effect.ensuring(
-        Effect.suspend(() => {
-          isOver = true;
-          return giveBack;
-        }),
-      ),
-    );
+/** A call of a tool, for as long as it goes on. */
+export type PlacedCall = Worker & {
+  /** The turn of the call to begin, or to begin once more. */
+  readonly turn: () => Turn;
+  /** Ends its waits: it no longer waits for what the runs come to. */
+  readonly stopWaiting: () => void;
+  /** Lets `timer` stand still while the call neither waits for a run nor has a place to work in. */
+  readonly keepTime: (timer: PausableTimer) => void;
+  /** Ends the call, in its turn. */
+  readonly end: () => Turn;
+};
+
+/**
+ * The place an invocation has among the `concurrency(n)` of its agent. While all it does is wait for
+ * runs that it began, another invocation may have the place: else an agent that begins runs in which
+ * it is at work itself would wait for itself. It is not free before the calls of tools are over that
+ * the logic did not wait for.
+ */
+export type Place = Worker & {
+  /** Begins a call of a tool. */
+  readonly beginCall: () => PlacedCall;
+  /**
+   * Begins a call of a tool that does nothing but call other tools, which begin calls of their own:
+   * at work is only who does the work.
+   */
+  readonly beginOuterCall: () => PlacedCall;
+  /** Says that the run is over: nobody waits for a turn any more. */
+  readonly stop: () => void;
+};
+
+function createPlace(places: Places, runEnded: Effect.Effect<unknown>) {
+  /** The runs waited for by the agent's logic, and by each call of a tool. */
+  const own = new Set<symbol>();
+  const calls = new Map<Set<symbol>, PausableTimer | undefined>();
+  /** Who waits for its turn, with what it waits for besides. */
+  const waiting = new Map<() => void, Set<symbol>>();
+  let state: 'away' | 'queued' | 'placed' = 'away';
+  let hasBegun = false;
+  /** The logic has returned or failed; tools of it may still go on. */
+  let isOver = false;
+  let isStopped = false;
+
+  /** Whether it does anything but wait. During a call of a tool the logic waits for that. */
+  const isAtWork = (): boolean =>
+    calls.size === 0
+      ? !isOver && own.size === 0
+      : [...calls.keys()].some((runs) => runs.size === 0);
+
+  /**
+   * Whether who waited for one of `runs` may go on. With others of them open it goes on without a
+   * place (`Promise.race`): held on to in a wait, the place might be the very one that is waited for.
+   */
+  const isTurnOf = (runs: Set<symbol>): boolean =>
+    state === 'placed' || isStopped || runs.size > 0 || !isAtWork();
+
+  /** To be called after every change. */
+  const update = (): void => {
+    if (!isStopped && isAtWork() !== (state !== 'away')) {
+      if (state === 'away') {
+        state = 'queued';
+        places.seek(seeker, hasBegun);
+      } else {
+        state = 'away';
+        places.leave(seeker);
+      }
+    }
+    for (const [runs, timer] of calls) {
+      timer?.run(state === 'placed' || isStopped || runs.size > 0);
+    }
+    for (const [goOn, runs] of waiting) {
+      if (!isTurnOf(runs)) continue;
+      waiting.delete(goOn);
+      goOn();
+    }
+  };
+  const seeker: Seeker = {
+    onPlace: () => {
+      state = 'placed';
+      hasBegun = true;
+      update();
+    },
+  };
+
+  const turnOf = (runs: Set<symbol>): Turn =>
+    isTurnOf(runs) ? undefined : new Promise((goOn) => waiting.set(goOn, runs));
+
+  const workerOf = (runs: Set<symbol>): Worker => ({
+    wait: () => {
+      const wait = Symbol();
+      runs.add(wait);
+      update();
+      return () => {
+        // Ended already by `stopWaiting`.
+        if (!runs.delete(wait)) return undefined;
+        update();
+        return turnOf(runs);
+      };
+    },
   });
+
+  const callOf = (runs: Set<symbol>): PlacedCall => ({
+    ...workerOf(runs),
+    turn: () => turnOf(runs),
+    stopWaiting: () => {
+      if (runs.size === 0) return;
+      runs.clear();
+      update();
+    },
+    keepTime: (timer) => {
+      if (calls.has(runs)) calls.set(runs, timer);
+      else timer.run(true);
+      update();
+    },
+    end: () => {
+      const end = (): void => {
+        if (calls.delete(runs)) update();
+      };
+      const turn = turnOf(runs);
+      if (turn) return turn.then(end);
+      end();
+      return undefined;
+    },
+  });
+
+  const stop = (): void => {
+    if (isStopped) return;
+    isStopped = true;
+    // It keeps the place it has until the logic is over.
+    if (state === 'queued' || isOver) places.leave(seeker);
+    update();
+  };
+  let isWatched = false;
+  /** A tool that goes on after the logic is not told to stop: the end of the run frees its place. */
+  const watchRun = (): void => {
+    if (isWatched || isStopped) return;
+    isWatched = true;
+    Effect.runFork(Effect.andThen(runEnded, Effect.sync(stop)));
+  };
+
+  const place: Place = {
+    ...workerOf(own),
+    beginCall: () => {
+      const runs = new Set<symbol>();
+      calls.set(runs, undefined);
+      if (isOver) watchRun();
+      update();
+      return callOf(runs);
+    },
+    beginOuterCall: () => callOf(new Set()),
+    stop,
+  };
+  return {
+    place,
+    /** Its turn to begin. */
+    begin: (): Turn => {
+      update();
+      return turnOf(own);
+    },
+    /** The logic is over. */
+    end: (): void => {
+      isOver = true;
+      if (calls.size > 0) watchRun();
+      if (isStopped) places.leave(seeker);
+      update();
+    },
+  };
+}
+
+/** Succeeds once the turn has come that `take` gives. */
+export const awaitTurn = (take: () => Turn): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    const turn = take();
+    return turn ? Effect.promise(() => turn) : Effect.void;
+  });
+
+/**
+ * Runs `use`, an invocation in a run that is over with `runEnded`, once a place is free, and frees
+ * it (wherever it is by then) at its end.
+ */
+export const withPlace = <A, E>(
+  places: Places,
+  runEnded: Effect.Effect<unknown>,
+  use: (place: Place) => Effect.Effect<A, E>,
+): Effect.Effect<A, E> =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => createPlace(places, runEnded)),
+    ({ place, begin }) => Effect.flatMap(awaitTurn(begin), () => use(place)),
+    ({ end }) => Effect.sync(end),
+  );
+
+/** Begins the calls of the tools that are bound with this `run` of an invocation. */
+type CallsOf = Pick<Place, 'beginCall' | 'beginOuterCall'>;
+
+/**
+ * The way from the `run` that tools are bound with to the place of the invocation they work for:
+ * a tool knows nothing else of it.
+ */
+const callsByRun = new WeakMap<object, CallsOf>();
+
+/** Makes the calls of tools bound with `run` part of what goes on in `place`. */
+export const placeCallsOf = (run: object, place: CallsOf): void => {
+  callsByRun.set(run, place);
+};
+
+/** Begins a call of a tool bound with `run`; `undefined` when nothing limits its agent. */
+export const beginCallWith = (run: object | undefined): PlacedCall | undefined =>
+  run && callsByRun.get(run)?.beginCall();
+
+/**
+ * `run` for a tool that does nothing but call others, which are bound with `run` itself (see
+ * `Place.beginOuterCall`).
+ */
+export function outerRunOf<R extends (...args: never[]) => unknown>(run: R): R {
+  const calls = callsByRun.get(run);
+  if (!calls) return run;
+  const outer = ((...args) => run(...args)) as R;
+  callsByRun.set(outer, { ...calls, beginCall: calls.beginOuterCall });
+  return outer;
 }

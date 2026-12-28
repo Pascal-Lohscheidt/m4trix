@@ -1,34 +1,54 @@
-/** What was begun in a call and must not outlive it (`run` of an agent or tool). */
-export type CallScope = {
-  /** Aborted once the call is over. */
-  readonly signal: () => AbortSignal;
-  /** Says that it is over: it returned or failed. */
-  readonly end: () => void;
-};
+import type { PlacedCall } from './agent-network/place.js';
 
 /**
- * @internal The scope of one call, named `what` in the reason its signal aborts with. Most calls
- * need none, so there is a signal only once somebody asks for it. The call is also over once
- * `outer` aborts: a tool that timed out may go on for long.
+ * An invocation of an agent, or one attempt of a tool call, as what is begun in it sees it (`run`):
+ * told to stop, or over, it waits for nothing any more.
  */
-export function createCallScope(what: string, outer?: AbortSignal): CallScope {
-  let controller: AbortController | undefined;
+export type CallScope = {
+  /** Whether it was told to stop, or is over. */
+  readonly isStopped: () => boolean;
+  /** Calls `listener` when that happens; the function it returns takes it back. */
+  readonly onStop: (listener: () => void) => () => void;
+  /** Why it was told to stop. */
+  readonly reason: () => unknown;
+  /** Whether it is over: it returned or failed. Told to stop, it may still go on for long. */
+  readonly isOver: () => boolean;
+  /** Says that it is over. */
+  readonly end: () => void;
+  /** For a tool call: what it does to the place of the agent it works for. */
+  readonly placed: PlacedCall | undefined;
+};
+
+/** @internal The scope of one call, which is told to stop by `signal`. */
+export function createCallScope(signal: AbortSignal, placed?: PlacedCall): CallScope {
+  // One listener on the signal, however many there are here: Node.js warns of more than ten.
+  const listeners = new Set<() => void>();
   let isOver = false;
-  const end = (): void => {
-    isOver = true;
-    if (!controller) return;
-    outer?.removeEventListener('abort', end);
-    controller.abort(new Error(`The ${what} that began this run is over`));
+  const stop = (): void => {
+    signal.removeEventListener('abort', stop);
+    placed?.stopWaiting();
+    for (const listener of listeners) {
+      listeners.delete(listener);
+      listener();
+    }
   };
   return {
-    signal: () => {
-      if (!controller) {
-        controller = new AbortController();
-        if (isOver || outer?.aborted) end();
-        else outer?.addEventListener('abort', end, { once: true });
-      }
-      return controller.signal;
+    isStopped: () => isOver || signal.aborted,
+    onStop: (listener) => {
+      if (listeners.size === 0) signal.addEventListener('abort', stop);
+      listeners.add(listener);
+      return () => {
+        if (listeners.delete(listener) && listeners.size === 0) {
+          signal.removeEventListener('abort', stop);
+        }
+      };
     },
-    end,
+    reason: () => signal.reason,
+    isOver: () => isOver,
+    end: () => {
+      isOver = true;
+      if (listeners.size > 0) stop();
+    },
+    placed,
   };
 }

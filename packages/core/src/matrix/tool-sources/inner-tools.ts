@@ -1,4 +1,5 @@
 import { Result } from 'effect';
+import { outerRunOf } from '../agent-network/place.js';
 import { wireCodecOf } from '../json-codec.js';
 import {
   type AnyToolDefinition,
@@ -174,7 +175,9 @@ export function toolOverTools(options: {
       };
       const runWith = (run: RunInnerTool): BoundTool => {
         const inner: Inner = { call: callerOf(bound, run), passedOn };
-        return definition.bind({ ...bindOptions, layers: inner as never });
+        // What the others do counts, not that this one waits for them.
+        const runOfItsOwn = bindOptions.run && outerRunOf(bindOptions.run);
+        return definition.bind({ ...bindOptions, run: runOfItsOwn, layers: inner as never });
       };
       const tool = runWith(runInnerTool);
       innerCalls.set(tool, { passedOn, runWith });

@@ -10,6 +10,7 @@ import type {
   StartHandler,
 } from './agent-network/run-options.js';
 import { isReservedEventName } from './agent-network/reserved-events.js';
+import type { CallScope } from './call-scope.js';
 import { decodeWire, jsonCodecOf } from './json-codec.js';
 import { formatIssueList, toValidationIssues, type ValidationIssue } from './validation-issue.js';
 
@@ -305,11 +306,11 @@ export const guardAsk = <TRequest>(ask: RawAsk, options: EmitGuardOptions): AskF
     sendingValid(request, options, (event) => ask(event, reply, askOptions))) as AskFn<TRequest>;
 
 /**
- * @internal `run` as the runtime passes it to agents and tools. The run ends (`parent-ended`) once
- * `within` aborts: the invocation or tool call it was begun in is over.
+ * @internal `run` as the runtime passes it to agents and tools. The run ends (`parent-ended`) with
+ * `within`, the invocation or tool call it is begun in.
  */
 export type RawRun = (
-  ...args: [...Parameters<RunHandler<ValidEvent>>, within?: AbortSignal]
+  ...args: [...Parameters<RunHandler<ValidEvent>>, within?: CallScope]
 ) => Promise<unknown>;
 
 /** @internal `start` as the runtime passes it to agents and tools. */
@@ -319,10 +320,10 @@ export type RawStart = StartHandler<ValidEvent>;
 export const guardRun = <TEvent>(
   run: RawRun,
   options: EmitGuardOptions,
-  within: () => AbortSignal,
+  within: CallScope,
 ): RunFn<TEvent> =>
   ((event: TEvent, runOptions: ChildRunUntilOptions) =>
-    sendingValid(event, options, (valid) => run(valid, runOptions, within()))) as RunFn<TEvent>;
+    sendingValid(event, options, (valid) => run(valid, runOptions, within))) as RunFn<TEvent>;
 
 /** @internal The `start` of an agent or tool. */
 export const guardStart =

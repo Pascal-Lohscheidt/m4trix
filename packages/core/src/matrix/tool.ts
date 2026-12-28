@@ -3,6 +3,7 @@ import * as Duration from 'effect/Duration';
 import type { EmitPayload, EmitsOptions } from './agent-builder.js';
 import type { AnyAgent } from './agent-network/agent-network.js';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
+import { beginCallWith, type PlacedCall } from './agent-network/place.js';
 import type { AskFn, AskHandler } from './agent-network/replies.js';
 import type { RunFn, RunHandler, StartFn, StartHandler } from './agent-network/run-options.js';
 import { storedJsonOf } from './agent-network/stored-payload.js';
@@ -18,6 +19,7 @@ import {
 import type { ItemArgs, ItemsIn } from './item-args.js';
 import { decodeWire, jsonCodecOf } from './json-codec.js';
 import type { ModelMessage } from './model/chat-model.js';
+import { createPausableTimer } from './pausable-timer.js';
 import type { Principal } from './principal.js';
 import {
   describeCause,
@@ -421,9 +423,29 @@ function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
+ * Settles `call` only once the agent it works for has its place again (`.concurrency(n)`), however
+ * it ends: what the agent does next is not to come on top of what others do.
+ */
+async function settleInPlace<T>(
+  placed: PlacedCall,
+  call: Promise<T>,
+  signals: ReadonlyArray<AbortSignal | undefined>,
+): Promise<T> {
+  try {
+    return await call;
+  } finally {
+    const turn = placed.end();
+    if (turn) {
+      await turn;
+      for (const signal of signals) signal?.throwIfAborted();
+    }
+  }
+}
+
+/**
  * Runs one attempt of a tool. Rejects with the run's abort reason when cancelled, with
  * `ToolTimeoutError` when `timeoutMs` elapses (aborting the attempt's own signal), and with
- * `ToolExecutionError` when the tool throws.
+ * `ToolExecutionError` when the tool throws. No time passes while `placed` waits for a place.
  */
 async function runAttempt<TOutput>(
   toolName: string,
@@ -431,6 +453,7 @@ async function runAttempt<TOutput>(
   outer: AbortSignal,
   timeoutMs: number | undefined,
   attemptNumber: number,
+  placed: PlacedCall | undefined,
 ): Promise<TOutput> {
   if (timeoutMs === undefined) {
     try {
@@ -445,16 +468,19 @@ async function runAttempt<TOutput>(
   }
   // The attempt gets its own signal so a timeout aborts the tool without aborting the run.
   const attempt = followSignals([outer]);
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onTimeout = (_error: ToolTimeoutError): void => {};
   let timedOut: ToolTimeoutError | undefined;
+  const timer = createPausableTimer(timeoutMs, () => {
+    timedOut = new ToolTimeoutError(toolName, timeoutMs);
+    attempt.controller.abort(timedOut);
+    onTimeout(timedOut);
+  });
   try {
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        timedOut = new ToolTimeoutError(toolName, timeoutMs);
-        attempt.controller.abort(timedOut);
-        reject(timedOut);
-      }, timeoutMs);
+      onTimeout = reject;
     });
+    if (placed) placed.keepTime(timer);
+    else timer.run(true);
     return await Promise.race([
       Promise.resolve().then(() => run(attempt.controller.signal)),
       timeout,
@@ -465,7 +491,7 @@ async function runAttempt<TOutput>(
     if (isEmitValidationError(cause)) throw cause;
     throw new ToolExecutionError(toolName, cause, attemptNumber);
   } finally {
-    clearTimeout(timer);
+    timer.stop();
     attempt.dispose();
   }
 }
@@ -875,7 +901,9 @@ export class Tool<
   /**
    * Fails a call with `ToolTimeoutError` when it runs longer than `duration` (per attempt with
    * `.retry()`). The tool's `signal` is aborted with that error so well-behaved tools stop;
-   * the calling run's signal is left alone.
+   * the calling run's signal is left alone. A run that the tool waits for (`run`) is cancelled. The
+   * time an agent with `.concurrency(n)` waits to get its place back after such a run is not the
+   * tool's.
    */
   timeout(duration: Duration.Input): Tool<TInput, TOutput, TDeps, TEmits> {
     const ms = toMillis(duration);
@@ -1017,7 +1045,8 @@ export class Tool<
         };
         const executeUntraced = async (
           input: unknown,
-          callOptions?: ToolExecuteOptions,
+          callOptions: ToolExecuteOptions | undefined,
+          placed: PlacedCall | undefined,
         ): Promise<TOutput> => {
           const toolCallId = callOptions?.toolCallId ?? crypto.randomUUID();
           const linked = linkAbortSignals([signal, callOptions?.signal]);
@@ -1039,14 +1068,14 @@ export class Tool<
               if (isRefused) throw new ToolApprovalError(state.name);
             }
             const runOnce = async (attemptSignal: AbortSignal) => {
-              const attempt = createCallScope('tool call', attemptSignal);
+              const attempt = createCallScope(attemptSignal, placed);
               try {
                 return await fn({
                   input: decodedInput.success,
                   layers: options.layers,
                   emit,
                   ask,
-                  run: guardRun(rawRun, guard, attempt.signal),
+                  run: guardRun(rawRun, guard, attempt),
                   start,
                   toolCallId,
                   signal: attemptSignal,
@@ -1061,7 +1090,19 @@ export class Tool<
             };
             for (let attempt = 1; ; attempt++) {
               try {
-                output = await runAttempt(state.name, runOnce, linked.signal, timeoutMs, attempt);
+                const turn = placed?.turn();
+                if (turn) {
+                  await turn;
+                  linked.signal.throwIfAborted();
+                }
+                output = await runAttempt(
+                  state.name,
+                  runOnce,
+                  linked.signal,
+                  timeoutMs,
+                  attempt,
+                  placed,
+                );
                 break;
               } catch (error) {
                 // Only the tool throwing is worth another try; cancellation already rethrew.
@@ -1089,7 +1130,11 @@ export class Tool<
         ): Promise<TOutput> => {
           const span = startToolSpan(options.tracing, state.name, input);
           try {
-            const output = await executeUntraced(input, callOptions);
+            const placed = beginCallWith(options.run);
+            const call = executeUntraced(input, callOptions, placed);
+            const output = await (placed
+              ? settleInPlace(placed, call, [signal, callOptions?.signal])
+              : call);
             await endToolSpan(span, output);
             return output;
           } catch (error) {

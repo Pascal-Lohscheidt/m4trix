@@ -347,14 +347,14 @@ export class Agent<
 
     const { runId = crypto.randomUUID(), contextId = crypto.randomUUID() } = triggerMeta ?? {};
     const tracingScope = tracing ?? noopRunTraceScope({ runId, contextId });
-    const invocation = createCallScope('invocation');
+    const invocation = createCallScope(signal);
     try {
       await logic({
         params,
         triggerEvent: triggerEvent ?? (undefined as TTriggerEvent),
         emit: guardEmit(rawEmit, guard),
         ask: guardAsk<TEmitEvent>(rawAsk, guard),
-        run: guardRun<TEmitEvent>(rawRun, guard, invocation.signal),
+        run: guardRun<TEmitEvent>(rawRun, guard, invocation),
         start: guardStart<TEmitEvent>(rawStart, guard),
         layers: layersObj,
         // Tools check emits against their own declared events.

@@ -244,10 +244,20 @@ export class AgentBuilder<
    * within a provider's rate limit: every started app and every exposed request of the network
    * share the cap. It holds per network object in one process, so several processes (or networks)
    * multiply it. Invocations over the cap wait their turn; the wait counts toward the run's
-   * `maxDuration`, not its `idleTimeout`. An invocation keeps its place until it returns, but for
-   * the time it waits for a run it began with `ctx.run`: so an agent may run itself. How many
-   * events of one run are handled at once is another matter: see `.parallel(n)`. Default:
-   * unbounded. `limit` must be a positive integer or `Infinity`.
+   * `maxDuration`, not its `idleTimeout`. How many events of one run are handled at once is another
+   * matter: see `.parallel(n)`. Default: unbounded. `limit` must be a positive integer or
+   * `Infinity`.
+   *
+   * An invocation keeps its place until it has returned and the calls of its tools are over, but for
+   * the time it waits for a run it began with `run`, itself or in a tool: so an agent may run itself.
+   * It goes on once it has a place again, before invocations that have not begun.
+   *
+   * - With a `run` still open, the invocation counts as one that waits. What it does all the same, it
+   *   does without a place: a model call next to it, or what comes after
+   *   `Promise.race([run(…), sleep(…)])`. Limit the run itself with its `maxDuration` instead.
+   * - `ask` keeps the place. An agent `a` that asks `b`, which in turn runs an event that `a` handles,
+   *   waits for itself when all places are taken like this: raise the cap, or use `run` instead of
+   *   `ask`.
    */
   concurrency(limit: number): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds> {
     assertLimit(limit, 'concurrency');

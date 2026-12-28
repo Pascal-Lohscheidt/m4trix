@@ -1,0 +1,437 @@
+import { Schema as S } from 'effect';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { Agent } from '../agent.js';
+import { type AnyToolDefinition, type BoundTool, Tool } from '../tool.js';
+import { ToolTimeoutError } from '../tool-errors.js';
+import { codeTool } from '../tool-sources/code-tool.js';
+import { type NetworkTracer, noopNetworkTracer } from '../tracing/network-tracer.js';
+import { AgentNetwork, type AgentNetworkSetupOptions, type AnyAgent } from './agent-network.js';
+import { AgentNetworkEvent } from './agent-network-event.js';
+import { inspectEventPlane } from './event-plane.js';
+import type { RunningNetwork } from './running-network.js';
+
+/**
+ * `.concurrency(n)` as its agents see it: how many of them are in a model call at once, whatever
+ * their tools and the runs they begin do.
+ */
+
+const Go = AgentNetworkEvent.of('go', S.Struct({ n: S.Number }));
+const Done = AgentNetworkEvent.of('done', S.Struct({ result: S.String }));
+const Work = AgentNetworkEvent.of('work', S.Struct({ millis: S.Number }));
+const Worked = AgentNetworkEvent.of('worked', S.Struct({}));
+
+const sleep = (millis: number) => new Promise<void>((resolve) => setTimeout(resolve, millis));
+
+function gate(): { readonly wait: Promise<void>; readonly open: () => void } {
+  let open = (): void => {};
+  const wait = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { wait, open };
+}
+
+const untilAborted = (signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal.aborted) resolve();
+    signal.addEventListener('abort', () => resolve());
+  });
+
+/** A model that says how many calls it had at once. */
+function modelOf() {
+  let now = 0;
+  const model = {
+    peak: 0,
+    isIdle: () => now === 0,
+    call: async (millis = 3) => {
+      model.peak = Math.max(model.peak, ++now);
+      await sleep(millis);
+      now--;
+    },
+  };
+  return model;
+}
+
+type AnyBuilder = AnyAgent | { produce: () => AnyAgent };
+const apps: RunningNetwork[] = [];
+const start = async (agents: AnyBuilder[], options?: AgentNetworkSetupOptions) => {
+  const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+    for (const agent of agents) registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+  }, options);
+  const app = await network.start();
+  apps.push(app);
+  return app;
+};
+const unhandled: unknown[] = [];
+const onUnhandled = (reason: unknown): void => {
+  unhandled.push(reason);
+};
+beforeEach(() => {
+  unhandled.length = 0;
+  process.on('unhandledRejection', onUnhandled);
+});
+afterEach(async () => {
+  for (const app of apps.splice(0)) {
+    await app.stop();
+    expect(inspectEventPlane(app.plane)).toMatchObject({ activeRuns: 0, childRuns: 0 });
+  }
+  await sleep(0);
+  process.off('unhandledRejection', onUnhandled);
+  expect(unhandled).toEqual([]);
+});
+
+/** Works for as long as it is told, or until its run ends. */
+const worker = Agent.of('worker')
+  .listensTo([Work])
+  .emits([Worked])
+  .logic(async ({ triggerEvent, emit, signal }) => {
+    const { millis } = triggerEvent.payload;
+    if (Number.isFinite(millis)) await sleep(millis);
+    else await untilAborted(signal);
+    emit(Worked.make({}));
+  });
+const FOR_EVER = Number.POSITIVE_INFINITY;
+
+const working = Tool.of({ name: 'work', description: 'Has work done in a run of its own' })
+  .input(S.Struct({ millis: S.Number }))
+  .output(S.String)
+  .emits([Work]);
+
+/** `go` runs `logic` with its tools by name; the agent is capped at one. */
+const capped = (
+  tools: ReadonlyArray<AnyToolDefinition>,
+  logic: (ctx: {
+    n: number;
+    tools: Record<string, BoundTool>;
+    signal: AbortSignal;
+  }) => Promise<unknown>,
+) =>
+  Agent.of('capped')
+    .listensTo([Go])
+    .emits([Done, Work])
+    .tools(...tools)
+    .concurrency(1)
+    .logic(async ({ triggerEvent, tools, emit, signal }) => {
+      const byName = Object.fromEntries(tools.toTools().map((tool) => [tool.schema.name, tool]));
+      const result = await logic({ n: triggerEvent.payload.n, tools: byName, signal });
+      emit(Done.make({ result: String(result) }));
+    });
+const ask = async (app: RunningNetwork, n: number) =>
+  (await app.run(Go.make({ n }), { until: Done })).result;
+const several = (app: RunningNetwork, count: number) =>
+  Promise.all(Array.from({ length: count }, (_, n) => ask(app, n)));
+
+describe('a tool that has work done, of an agent with .concurrency(1)', () => {
+  test('its timeout does not count the wait for the place, so an answer is never lost to it', async () => {
+    const [hasPlace, letGo] = [gate(), gate()];
+    const tool = working.timeout(60).define(async ({ run }) => {
+      await run(Work.make({ millis: 1 }), { until: Worked });
+      return 'an answer';
+    });
+    const app = await start([
+      capped([tool], async ({ n, tools }) => {
+        if (n === 0) return tools.work?.execute({ millis: 1 });
+        hasPlace.open();
+        await letGo.wait;
+        return 'let go';
+      }),
+      worker,
+    ]);
+    const first = ask(app, 0);
+    const second = ask(app, 1);
+    await hasPlace.wait;
+    // Longer than the timeout, with the answer there all the while.
+    await sleep(120);
+    letGo.open();
+
+    expect(await Promise.all([first, second])).toEqual(['an answer', 'let go']);
+  });
+
+  test('its own work still counts, before the run and after it', async () => {
+    const tool = working.timeout(40).define(async ({ input, run, signal }) => {
+      await run(Work.make({ millis: 1 }), { until: Worked });
+      await untilAborted(signal);
+      return `${input.millis}`;
+    });
+    const app = await start([
+      capped([tool], async ({ tools }) => tools.work?.execute({ millis: 1 }).catch(String)),
+      worker,
+    ]);
+
+    expect(await ask(app, 0)).toContain('timed out after 40ms');
+  });
+
+  test.each([
+    ['times out', working.timeout(5), FOR_EVER],
+    ['fails, and is tried again', working.timeout(200).retry({ times: 2 }), 2],
+    ['fails, and is tried again later', working.retry({ times: 1, backoff: { base: 3 } }), 1],
+  ])('one model call at a time when it %s', async (_, builder, millis) => {
+    const model = modelOf();
+    const tool = builder.define(async ({ input, run }) => {
+      const child = run(Work.make(input), { until: Worked });
+      if (input.millis !== FOR_EVER) {
+        // Fails with its run still going on.
+        await sleep(1);
+        void child;
+        throw new Error('not now');
+      }
+      await child;
+      return '';
+    });
+    const app = await start([
+      capped([tool], async ({ tools }) => {
+        await model.call(1);
+        await tools.work?.execute({ millis }).catch(() => {});
+        await model.call(5);
+      }),
+      worker,
+    ]);
+    await several(app, 6);
+
+    expect(model.peak).toBe(1);
+  });
+
+  test('one at a time when the call is aborted, and it does not wait for its run to be over', async () => {
+    const model = modelOf();
+    const letGo = gate();
+    // The runs that are cut short are over only at the end of the test.
+    const networkTracer: NetworkTracer = {
+      ...noopNetworkTracer,
+      onAgentInvokeEnd: async (_scope, error) => {
+        if (error) await letGo.wait;
+      },
+    };
+    const tool = working.define(async ({ input, run }) => {
+      await run(Work.make(input), { until: Worked });
+      return '';
+    });
+    const reasons: unknown[] = [];
+    const app = await start(
+      [
+        capped([tool], async ({ tools }) => {
+          await model.call(1);
+          const cut = new AbortController();
+          setTimeout(() => cut.abort(new Error('cut')), 5);
+          await tools.work
+            ?.execute({ millis: FOR_EVER }, { signal: cut.signal })
+            .catch((error: unknown) => reasons.push(error));
+          await model.call(5);
+        }),
+        worker,
+      ],
+      { networkTracer },
+    );
+    const all = several(app, 3);
+    await vi.waitFor(() => expect(reasons).toHaveLength(3));
+    letGo.open();
+    await all;
+
+    expect(reasons).toEqual([new Error('cut'), new Error('cut'), new Error('cut')]);
+    expect(model.peak).toBe(1);
+  });
+
+  test('a tool at work next to one that waits keeps the place', async () => {
+    const model = modelOf();
+    const waiting = working.define(async ({ input, run }) => {
+      await run(Work.make(input), { until: Worked });
+      await model.call();
+      return '';
+    });
+    const summarize = Tool.of({ name: 'summarize', description: 'Calls a model itself' })
+      .input(S.Struct({}))
+      .output(S.String)
+      .define(async () => {
+        await model.call(20);
+        return '';
+      });
+    const app = await start([
+      capped([waiting, summarize], async ({ tools }) => {
+        await Promise.all([
+          tools.work?.execute({ millis: 40 }),
+          tools.summarize?.execute({}),
+          tools.work?.execute({ millis: 1 }),
+        ]);
+      }),
+      worker,
+    ]);
+    // Of one invocation, `summarize` and the shorter `work` go on side by side.
+    await several(app, 1);
+    const alone = model.peak;
+    await several(app, 4);
+
+    expect(alone).toBe(2);
+    expect(model.peak).toBe(alone);
+  });
+
+  test('a tool that goes on when its agent has failed keeps the place', async () => {
+    const model = modelOf();
+    const summarize = Tool.of({ name: 'summarize', description: 'Calls a model itself' }).define(
+      async () => model.call(20),
+    );
+    const failing = Tool.of({ name: 'fail', description: 'Fails at once' }).define(async () => {
+      throw new Error('out of order');
+    });
+    const app = await start([
+      // The run goes on: it is told of the failure, and asks again.
+      Agent.of('lead')
+        .listensTo([Go])
+        .emits([Work, Done])
+        .logic(async ({ ask, emit }) => {
+          for (const _ of [1, 2, 3]) {
+            await expect(ask(Work.make({ millis: 0 }), Worked)).rejects.toThrow('out of order');
+          }
+          await vi.waitFor(() => expect(model.isIdle()).toBe(true));
+          emit(Done.make({ result: '' }));
+        }),
+      Agent.of('capped')
+        .listensTo([Work])
+        .emits([Worked])
+        .tools(summarize, failing)
+        .concurrency(1)
+        .logic(async ({ tools }) => {
+          await model.call(1);
+          await Promise.all([tools.get(summarize).execute(), tools.get(failing).execute()]);
+        }),
+    ]);
+    await several(app, 2);
+
+    expect(model.peak).toBe(1);
+  });
+
+  test('tools that run tools: code that waits gives the place up, code at work has it', async () => {
+    const model = modelOf();
+    const nested = working
+      .emits([Go])
+      .timeout(500)
+      .define(async ({ input, run }) => {
+        await run(Work.make(input), { until: Worked });
+        if (input.millis > 0) {
+          await model.call(1);
+          // The agent runs itself: at one place, only if this call gives it up.
+          await run(Go.make({ n: -1 }), { until: Done });
+        }
+        return '';
+      });
+    const app = await start([
+      Agent.of('coder')
+        .listensTo([Go])
+        .emits([Done, Work, Go])
+        .concurrency(1)
+        .logic(async ({ triggerEvent, tools, emit }) => {
+          await model.call(1);
+          if (triggerEvent.payload.n >= 0) {
+            const [code] = (
+              await tools.with([
+                codeTool({
+                  tools: [nested],
+                  run: async (_code, { call }) => {
+                    await call('work', { millis: 1 });
+                    await Promise.all([call('work', { millis: 0 }), call('work', { millis: 1 })]);
+                    return 'ran';
+                  },
+                }),
+              ])
+            ).toTools();
+            expect(await code?.execute({ code: '' })).toBe('ran');
+            await model.call(1);
+          }
+          emit(Done.make({ result: '' }));
+        }),
+      worker,
+    ]);
+    await several(app, 4);
+
+    expect(model.peak).toBe(1);
+  });
+});
+
+describe('an agent with .concurrency(1) that waits for a run', () => {
+  test('goes on before others that have not begun', async () => {
+    let begun = 0;
+    const begunAtAnswer: number[] = [];
+    const app = await start([
+      Agent.of('capped')
+        .listensTo([Go])
+        .emits([Done, Work])
+        .concurrency(1)
+        .logic(async ({ run, emit }) => {
+          begun++;
+          await sleep(2);
+          await run(Work.make({ millis: 1 }), { until: Worked });
+          await sleep(1);
+          emit(Done.make({ result: '' }));
+        }),
+      worker,
+    ]);
+    await Promise.all(
+      Array.from({ length: 30 }, async (_, n) => {
+        await ask(app, n);
+        begunAtAnswer.push(begun);
+      }),
+    );
+
+    // It is not the last one begun that keeps the first one waiting.
+    expect(begunAtAnswer[0]).toBeLessThan(10);
+  });
+
+  test('has it while a tool of its works, and not when that is done first', async () => {
+    const model = modelOf();
+    const summarize = Tool.of({ name: 'summarize', description: 'Calls a model itself' })
+      .input(S.Struct({}))
+      .output(S.String)
+      .define(async () => {
+        await model.call(5);
+        return '';
+      });
+    const app = await start([
+      Agent.of('capped')
+        .listensTo([Go])
+        .emits([Done, Work, Go])
+        .tools(summarize)
+        .concurrency(1)
+        .logic(async ({ triggerEvent, run, tools, emit }) => {
+          await model.call(1);
+          if (triggerEvent.payload.n >= 0) {
+            await Promise.all([
+              // Itself: it takes the place, once the tool is done.
+              run(Go.make({ n: -1 }), { until: Done }),
+              tools.get(summarize).execute({}),
+            ]);
+            await model.call(1);
+          }
+          emit(Done.make({ result: '' }));
+        }),
+    ]);
+    await several(app, 4);
+
+    expect(model.peak).toBe(1);
+  });
+});
+
+test('ToolTimeoutError is what a call gets that timed out in the queue for nothing', async () => {
+  // A call whose run never answers times out, however long the place is taken meanwhile.
+  const [hasPlace, letGo] = [gate(), gate()];
+  const errors: unknown[] = [];
+  const tool = working.timeout(20).define(async ({ input, run }) => {
+    await run(Work.make(input), { until: Worked });
+    return '';
+  });
+  const app = await start([
+    capped([tool], async ({ n, tools }) => {
+      if (n === 0) {
+        await tools.work?.execute({ millis: FOR_EVER }).catch((error) => errors.push(error));
+        return;
+      }
+      hasPlace.open();
+      await letGo.wait;
+    }),
+    worker,
+  ]);
+  const both = Promise.all([ask(app, 0), ask(app, 1)]);
+  await hasPlace.wait;
+  await sleep(60);
+  // It timed out long ago, and waits for its place to say so.
+  expect(errors).toEqual([]);
+  letGo.open();
+  await both;
+  expect(errors).toEqual([expect.any(ToolTimeoutError)]);
+});

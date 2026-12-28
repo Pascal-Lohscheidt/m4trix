@@ -1,6 +1,8 @@
 import { Schema as S } from 'effect';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { Agent } from '../agent.js';
+import { Tool } from '../tool.js';
+import { ToolTimeoutError } from '../tool-errors.js';
 import { AgentNetwork } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { ChildRunEnded } from './child-run-ended.js';
@@ -20,15 +22,26 @@ import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 /**
  * Runs that begin runs, three levels deep, with everything that may end one at any time: an answer,
  * an agent that fails, one that waits for ever, `complete()`, a budget, a cancel from outside of any
- * run of the tree, a stop. Whatever happens, each run ends exactly once, after those begun in it and
- * before the one it was begun in, and nothing of the tree is left behind.
+ * run of the tree, a stop. Some are begun by tools that time out, fail and are tried again, or are
+ * cut short by who called them. Whatever happens, each run ends exactly once, after those begun in it
+ * and before the one it was begun in, nothing of the tree is left behind, and at no moment do more
+ * invocations go on than `.concurrency(n)` allows.
  */
 
 /** What an agent does in a run, and what those do that it begins. */
 type Plan = {
   readonly pause: number;
   readonly tokens: number;
-  readonly children: ReadonlyArray<Plan & { readonly how: 'run' | 'start' | 'abandon' }>;
+  readonly children: ReadonlyArray<
+    Plan & {
+      /** `quick` and `patient` are tools: one with a timeout that is often too short. */
+      readonly how: 'run' | 'start' | 'abandon' | 'quick' | 'patient';
+      /** How many attempts of the tool fail once they have their answer. */
+      readonly failures: number;
+      /** When who called the tool aborts the call. */
+      readonly cutAfter: number | undefined;
+    }
+  >;
   /** Begins its children all at once. */
   readonly isParallel: boolean;
   readonly end: 'answer' | 'throw' | 'complete' | 'wait';
@@ -47,13 +60,18 @@ const drawPlan = (random: Random, level = 0): Plan => ({
       ? []
       : Array.from({ length: random.upTo(3) }, () => ({
           ...drawPlan(random, level + 1),
-          how: random.oneOf(['run', 'run', 'start', 'abandon']),
+          how: random.oneOf(['run', 'run', 'start', 'abandon', 'quick', 'quick', 'patient']),
+          failures: random.oneOf([0, 0, 1, 2]),
+          cutAfter: random.chance(0.2) ? random.upTo(6) : undefined,
         })),
   isParallel: random.chance(0.5),
   end: random.oneOf(['answer', 'answer', 'answer', 'throw', 'complete', 'wait']),
 });
 
 const CAP = 3;
+
+/** Works for some time, or until `stopped` aborts. */
+type AtWork = (millis: number, stopped?: AbortSignal) => Promise<void>;
 
 /** A network whose store answers when it likes, and notes what it stored of all runs, in order. */
 function createNetwork(random: Random) {
@@ -67,41 +85,94 @@ function createNetwork(random: Random) {
       stored.push(event);
     },
   };
-  /** Agents at work: neither those that wait for a run, nor those told to stop. */
+  /**
+   * Invocations that do anything but wait for runs, as they see it themselves. Each counts once,
+   * however many of its tools are at work, and not at all once its run is over.
+   */
   const work = { now: 0, peak: 0 };
+  /** How the calls of tools work for their invocation, by the id of the call. */
+  const desks = new Map<string, { readonly atWork: AtWork; failures: number }>();
+  const growing = (name: 'quick' | 'patient') =>
+    Tool.of({ name, description: 'Grows a tree in a run of its own' })
+      .input(S.Struct({ plan: S.Unknown }))
+      .output(S.String)
+      .emits([Grow])
+      .retry({ times: 1 });
+  const grow: Parameters<ReturnType<typeof growing>['define']>[0] = async (call) => {
+    const desk = desks.get(call.toolCallId);
+    if (!desk) throw new Error('an attempt after the end of the call');
+    await desk.atWork(1, call.signal);
+    const plan = call.input.plan as Plan;
+    // Now and then it waits for two at once.
+    const runs = Array.from({ length: plan.isParallel ? 2 : 1 }, () =>
+      call.run(Grow.make({ plan }), { until: Grown }),
+    );
+    await Promise.all(runs);
+    await desk.atWork(1, call.signal);
+    if (desk.failures-- > 0) throw new Error('not yet');
+    return 'grown';
+  };
+  const quick = growing('quick').timeout(6).define(grow);
+  const patient = growing('patient').timeout(2_000).define(grow);
   /** Called with the run of an agent that waits for ever: only an end from outside helps. */
   let onStuck = (_runId: string): void => {};
   const node = Agent.of('node')
     .listensTo([Grow])
     .emits([Grow, Grown])
+    .tools(quick, patient)
     .concurrency(CAP)
-    .logic(async ({ triggerEvent, run, start, emit, complete, reportUsage, signal }) => {
+    .logic(async ({ triggerEvent, run, start, tools, emit, complete, reportUsage, signal }) => {
       const plan = triggerEvent.payload.plan as Plan;
       const aborted = new Promise<void>((resolve) => {
         if (signal.aborted) resolve();
         else signal.addEventListener('abort', () => resolve());
       });
-      const atWork = async (millis: number): Promise<void> => {
-        if (signal.aborted) return;
+      let busy = 0;
+      const atWork: AtWork = async (millis, stopped = signal) => {
+        if (stopped.aborted) return;
         let isAtWork = true;
+        if (busy++ === 0) work.peak = Math.max(work.peak, ++work.now);
         const stop = (): void => {
-          if (isAtWork) work.now--;
+          if (isAtWork && --busy === 0) work.now--;
           isAtWork = false;
         };
-        work.peak = Math.max(work.peak, ++work.now);
-        signal.addEventListener('abort', stop);
+        stopped.addEventListener('abort', stop);
         await sleep(millis);
         stop();
       };
       await atWork(plan.pause);
       reportUsage({ inputTokens: plan.tokens });
-      const begin = async ({ how, ...child }: Plan['children'][number]): Promise<void> => {
+      const cuts = new Set<AbortController>();
+      const begin = async (child: Plan['children'][number]): Promise<void> => {
         const event = Grow.make({ plan: child });
-        if (how === 'start') await start(event, { until: Grown });
-        else if (how === 'abandon') void run(event, { until: Grown });
-        else await run(event, { until: Grown });
+        if (child.how === 'start') await start(event, { until: Grown });
+        else if (child.how === 'abandon') void run(event, { until: Grown });
+        else if (child.how === 'run') await run(event, { until: Grown });
+        else {
+          const toolCallId = crypto.randomUUID();
+          desks.set(toolCallId, { atWork, failures: child.failures });
+          const cut = new AbortController();
+          cuts.add(cut);
+          if (child.cutAfter !== undefined) setTimeout(() => cut.abort(), child.cutAfter);
+          await tools
+            .get(child.how === 'quick' ? quick : patient)
+            .execute({ plan: child }, { toolCallId, signal: cut.signal })
+            .catch((error) => {
+              if (error instanceof ToolTimeoutError) timeouts++;
+            });
+          desks.delete(toolCallId);
+          // It has its place again, also after a failure; unless a run is waited for besides.
+          if (!plan.isParallel && plan.children.every(({ how }) => how !== 'abandon')) {
+            await atWork(1);
+          }
+        }
       };
-      if (plan.isParallel) await Promise.all(plan.children.map(begin));
+      // An agent that fails takes the calls with it that it made at once.
+      const cutAll = (error: unknown): never => {
+        for (const cut of cuts) cut.abort();
+        throw error;
+      };
+      if (plan.isParallel) await Promise.all(plan.children.map(begin)).catch(cutAll);
       else for (const child of plan.children) await begin(child);
       // Its place is its own again only once it waits for none of them.
       if (plan.children.every(({ how }) => how !== 'abandon')) await atWork(1);
@@ -178,6 +249,9 @@ function expectTrees(events: readonly Envelope[]): { readonly childRuns: number 
   return { childRuns };
 }
 
+/** Tool calls that timed out, in all networks. */
+let timeouts = 0;
+
 const SEEDS = [1, 2, 3, 5, 8, 13, 21, 34];
 const TREES = 30;
 
@@ -192,6 +266,10 @@ describe('random trees of runs', () => {
   });
   afterEach(() => {
     process.off('unhandledRejection', onUnhandled);
+  });
+  afterAll(() => {
+    // Else the tools had it too easy.
+    expect(timeouts).toBeGreaterThan(SEEDS.length);
   });
 
   test.each(SEEDS)('end from the bottom up, stopped in the middle (seed %i)', async (seed) => {
@@ -219,7 +297,8 @@ describe('random trees of runs', () => {
         events.push(event);
         if (events.length === cancelAt) void app.cancel(runIdOf(own.oneOf([event, event])));
       }
-      if (++ended === TREES / 2) halfway();
+      const begun = stored.filter(({ name }) => name === RunLifecycleEvent.childStarted);
+      if (++ended === TREES || (ended >= TREES / 2 && begun.length > TREES)) halfway();
       // Read as one stream, it is a tree too.
       expect(events.at(-1)?.meta.runId).toBe(runId);
       expect(isRunEndEnvelope(events.at(-1) as Envelope)).toBe(true);
@@ -246,7 +325,7 @@ describe('random trees of runs', () => {
     const { childRuns } = expectTrees(stored);
     expect(childRuns).toBeGreaterThan(TREES / 2);
     expect(work.now).toBe(0);
-    expect(work.peak).toBeLessThanOrEqual(CAP);
+    expect(work.peak).toBe(CAP);
     expect(network.getRunRegistry().size()).toBe(0);
     expect(inspectEventPlane(app.plane)).toMatchObject({
       activeRuns: 0,

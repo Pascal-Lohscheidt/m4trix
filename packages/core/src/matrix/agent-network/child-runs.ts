@@ -1,12 +1,14 @@
 import { Deferred, Effect, Exit } from 'effect';
 import * as Duration from 'effect/Duration';
+import type { CallScope } from '../call-scope.js';
 import type { Principal } from '../principal.js';
 import type { RunTraceScope } from '../tracing/network-tracer.js';
 import type { RawRun, RawStart } from '../validation.js';
 import type { EventMeta } from './agent-network-event.js';
 import type { AttachedAgent } from './attached-agent.js';
 import type { RunMeta } from './envelope.js';
-import type { Place } from './place.js';
+import type { OpenCalls } from './open-calls.js';
+import { awaitTurn, type Place, placeCallsOf } from './place.js';
 import type { PlaneInternals } from './plane-internals.js';
 import type { UnboundEvent } from './run-control.js';
 import {
@@ -68,6 +70,9 @@ type Beginner = {
   readonly scope: RunTraceScope;
   /** Its place among the agent's `concurrency(n)`, when that is limited. */
   readonly place: Place | undefined;
+  /** What it is made in, and what it waits for there. */
+  readonly invocation: CallScope;
+  readonly openCalls: OpenCalls;
 };
 
 /** `ctx.run` and `ctx.start` of an invocation, before they are checked and typed. */
@@ -75,47 +80,45 @@ export function childRunsOf(beginner: Beginner): {
   readonly run: RawRun;
   readonly start: RawStart;
 } {
-  const { place, parent } = beginner;
-  /** Carries out `effect` unless the run ends first. */
-  const inRun = <A>(effect: Effect.Effect<A, unknown>): Promise<A> =>
-    Effect.runPromise(
-      Effect.raceFirst(
-        effect,
-        Effect.flatMap(Deferred.await(parent.run.ended), () => Effect.fail(abortedBy(parent))),
-      ),
-    );
+  const { place, parent, invocation, openCalls } = beginner;
+  const run: RawRun = async (event, options, within = invocation) => {
+    // Too late for one, whatever it is like.
+    if (parent.run.outcome || within.isStopped()) return openCalls.settle(Effect.never, within);
+    // Ends the run with what it is made in.
+    const cut = new AbortController();
+    const checked = check(beginner, 'ctx.run', event, options, cut.signal);
+    const work = Effect.gen(function* () {
+      const child = yield* beginRun(beginner, checked, { isAwaited: true }, (begun) => begun);
+      const endWait = (within.placed ?? place)?.wait();
+      const answer = yield* Effect.exit(
+        Effect.tryPromise({
+          try: () => answerOf(child, options.until, 'ctx.run'),
+          catch: (error) => error,
+        }),
+      );
+      if (endWait) yield* awaitTurn(endWait);
+      return yield* answer;
+    });
+    const stopListening = within.onStop(() => cut.abort());
+    return openCalls.settle(Effect.ensuring(work, Effect.sync(stopListening)), within);
+  };
+  if (place) placeCallsOf(run, place);
   return {
-    run: async (event, options, within) => {
-      const checked = check(beginner, 'ctx.run', event, options, within);
-      return inRun(
-        Effect.gen(function* () {
-          const child = yield* beginRun(beginner, checked, { isAwaited: true }, (begun) => begun);
-          const comeBack = place?.leave() ?? Effect.void;
-          const answer = yield* Effect.exit(
-            Effect.tryPromise({
-              try: () => answerOf(child, options.until, 'ctx.run'),
-              catch: (error) => error,
-            }),
-          );
-          yield* comeBack;
-          return yield* answer;
-        }),
-      );
-    },
+    run,
     start: async (event, options) => {
+      if (parent.run.outcome) return openCalls.settle(Effect.never, invocation);
       const checked = check(beginner, 'ctx.start', event, options);
-      return inRun(
-        Effect.gen(function* () {
-          const { handle, begun } = yield* beginRun(
-            beginner,
-            checked,
-            { isAwaited: false },
-            (child) => ({ handle: child.follow(), begun: child.begun }),
-          );
-          yield* Effect.promise(begun);
-          return handle;
-        }),
-      );
+      const work = Effect.gen(function* () {
+        const { handle, begun } = yield* beginRun(
+          beginner,
+          checked,
+          { isAwaited: false },
+          (child) => ({ handle: child.follow(), begun: child.begun }),
+        );
+        yield* Effect.promise(begun);
+        return handle;
+      });
+      return openCalls.settle(work, invocation);
     },
   };
 }
@@ -126,13 +129,12 @@ const abortedBy = ({ run }: RunInTree): AgentAbortedError =>
 
 /** Throws for what cannot be begun. Called at once, so the event is taken as it is now. */
 function check(
-  { internals, attached, parent, emitMeta, principal }: Beginner,
+  { internals, attached, emitMeta, principal }: Beginner,
   caller: string,
   event: UnboundEvent,
   options: ChildRunOptions | undefined,
   within?: AbortSignal,
 ): CheckedRun {
-  if (parent.run.outcome) throw abortedBy(parent);
   const { agent, depth, causationId } = emitMeta;
   return attached.starter.check({
     caller,
