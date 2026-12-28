@@ -18,7 +18,12 @@ export type Chat = {
         readonly files?: ArrayLike<Blob | ChatFile> | null;
     }) => Promise<void>;
     readonly decide: (toolCallId: string, approved: boolean, reason?: string) => Promise<void>;
-    readonly stop: () => Promise<void>;
+    readonly stop: {
+        (): Promise<void>;
+        (task: {
+            readonly toolCallId: string;
+        }): Promise<void>;
+    };
     readonly reload: () => void;
     readonly close: () => void;
 };

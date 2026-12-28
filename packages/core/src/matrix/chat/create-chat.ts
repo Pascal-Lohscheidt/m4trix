@@ -1,7 +1,7 @@
-import { applyChatEvent } from './apply-chat-event.js';
+import { applyChatEvent, type ChatEventLike } from './apply-chat-event.js';
 import { ChatError } from './chat-error.js';
 import { readFiles } from './chat-files.js';
-import type { ChatMessage } from './chat-message.js';
+import type { ChatMessage, ChatToolPart } from './chat-message.js';
 import {
   ANSWER_LIMIT,
   type ChatRequestOptions,
@@ -98,8 +98,14 @@ export type Chat = {
    * Resolves once the server has stopped the run, or it was over. Rejects with the `ChatError` that
    * the snapshot has as well when that did not work, e.g. because the server cannot be reached for a
    * minute: the run may go on then. Leaving the page right after it is fine.
+   *
+   * What works in the background goes on (`ChatToolPart.background`). With the `toolCallId` of such a
+   * call, it stops that task and nothing else. Does nothing when none is at work (any more).
    */
-  readonly stop: () => Promise<void>;
+  readonly stop: {
+    (): Promise<void>;
+    (task: { readonly toolCallId: string }): Promise<void>;
+  };
   /** Loads the chat again, e.g. after it `failed`. Does nothing while the page follows a run. */
   readonly reload: () => void;
   /**
@@ -127,7 +133,7 @@ type Sending = {
   /** Aborted to hang up: on the request, and on the stream that answers it. */
   readonly line: AbortController;
   /** How stopping it goes, once the user has asked for that: from then on it is not sent (again). */
-  stopped?: Promise<void>;
+  stopped?: Promise<unknown>;
   /** Ends its state when that lasts too long. */
   timer?: ReturnType<typeof setTimeout>;
   readonly resolve: () => void;
@@ -180,7 +186,9 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
   /** The runs that have ended for this page: it does not follow one again by itself. */
   const over = new Set<string>();
   /** The runs that the user has stopped, with how that goes. */
-  const stops = new Map<string, Promise<void>>();
+  const stops = new Map<string, Promise<unknown>>();
+  /** That the tasks are over which the user has stopped: the chat only says so once its agent does. */
+  let stoppedTasks: ReadonlyArray<ChatEventLike> = [];
 
   let error: ChatError | undefined;
   /** The page may have missed something of the chat: a look at the server solves that. */
@@ -201,7 +209,7 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
   const listeners = new Set<() => void>();
   let snapshot: ChatSnapshot = { messages, status: 'loading' };
   /** What the messages of the snapshot were made of. */
-  let shownFrom: readonly [typeof messages, typeof sendings] = [messages, sendings];
+  let shownFrom = [messages, sendings, stoppedTasks] as const;
 
   const ring = (): void => {
     bell.abort();
@@ -223,13 +231,15 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
 
   const update = (): void => {
     const { messages: before } = snapshot;
-    const [messagesBefore, sendingsBefore] = shownFrom;
+    const [, sendingsBefore] = shownFrom;
     let shown = before;
-    if (messages !== messagesBefore || sendings !== sendingsBefore) {
-      shown = sendings.reduce((all, { event }) => applyChatEvent(all, event), messages);
+    const from = [messages, sendings, stoppedTasks] as const;
+    if (from.some((it, index) => it !== shownFrom[index])) {
+      const own = [...sendings.map(({ event }) => event), ...stoppedTasks];
+      shown = own.reduce(applyChatEvent, messages);
       // With something of the user on top, not all that happens below it can be seen.
       if ((sendingsBefore[0] ?? sendings[0]) && isEqual(shown, before)) shown = before;
-      shownFrom = [messages, sendings];
+      shownFrom = from;
     }
     const status = statusWith(shown);
     if (shown === before && status === snapshot.status && error === snapshot.error) return;
@@ -288,7 +298,7 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
   ): Promise<void> => {
     let end: RunEndEvent | undefined;
     let current = runId;
-    const target = sending ? withRun(url, runId) : url;
+    const target = sending ? withId(url, 'run', runId) : url;
     for await (const { events, lastEventId } of follow(target, { ...options, ...how }, true)) {
       if (sending?.state === 'posted') {
         const [contextId, , eventId] = lastEventId ? partsOf(lastEventId) : [];
@@ -546,28 +556,68 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
     return toldBySnapshot(arrived);
   };
 
-  /** Stops a run that is going on, or that may be. */
-  const stopRun = async (runId: string): Promise<void> => {
+  /**
+   * Asks the server to stop something, until it has, or `isOver`. Returns `false` when the server
+   * knows nothing of it, unless it `mayCome` yet.
+   */
+  const cancel = async (
+    target: string,
+    isOver: () => boolean,
+    mayCome = (): boolean => false,
+  ): Promise<boolean> => {
     const patient = patience();
-    while (!over.has(runId)) {
+    while (!isOver()) {
       // By now. The answer may come from before it has arrived, or after its end.
-      const isKnown =
-        followed !== runId &&
-        !sendings.some((sending) => sending.runId === runId && sending.state === 'posted');
+      const isKnown = !mayCome();
       try {
-        await request(withRun(url, runId), { method: 'DELETE', keepalive: true }, options);
-        return;
+        await request(target, { method: 'DELETE', keepalive: true }, options);
+        return true;
       } catch (reason) {
         const lost = asChatError(reason);
         const isNotFound = lost.status === 404;
-        if (isNotFound && isKnown) return;
+        if (isNotFound && isKnown) return false;
         if (!isNotFound && lost.kind !== 'disconnected') throw lost;
         if (!(await patient.wait(lost, bell.signal))) throw lost;
       }
     }
+    return true;
   };
 
-  const stopOnce = (runId: string): Promise<void> => {
+  /** Stops a run that is going on, or that may be. */
+  const stopRun = (runId: string): Promise<unknown> =>
+    cancel(
+      withId(url, 'run', runId),
+      () => over.has(runId),
+      () =>
+        followed === runId ||
+        sendings.some((sending) => sending.runId === runId && sending.state === 'posted'),
+    );
+
+  /** Stops what a call has begun in the background, if the page shows that it is at work. */
+  const stopTask = async (toolCallId: string): Promise<void> => {
+    const isOver = (): boolean =>
+      !hasCall(snapshot.messages, toolCallId, ({ background }) => background === 'running');
+    if (isOver()) return;
+    error = undefined;
+    update();
+    try {
+      if (await cancel(withId(url, 'call', toolCallId), isOver)) {
+        const payload = { toolCallId, isError: true };
+        stoppedTasks = [...stoppedTasks, { name: ChatEventName.taskFinished, payload }];
+      } else {
+        // It is over, or its server is gone: the chat says what came of it.
+        isBehind = true;
+      }
+    } catch (reason) {
+      error = asChatError(reason);
+      throw error;
+    } finally {
+      update();
+    }
+    if (isBehind) look();
+  };
+
+  const stopOnce = (runId: string): Promise<unknown> => {
     const known = stops.get(runId);
     if (known) return known;
     const stopped = stopRun(runId).catch((reason: unknown) => {
@@ -614,8 +664,10 @@ export function createChat({ url, ...options }: CreateChatOptions): Chat {
       open();
       return start(approvalDecided(toolCallId, approved, reason));
     },
-    stop: () => {
-      const all: Array<Promise<void>> = [];
+    // It may be the handler of a click, and get the event of that.
+    stop: ({ toolCallId }: { readonly toolCallId?: string } = {}) => {
+      if (toolCallId !== undefined) return toldBySnapshot(stopTask(toolCallId));
+      const all: Array<Promise<unknown>> = [];
       if (isRunning()) error = undefined;
       if (followed !== undefined) all.push(stopOnce(followed));
       for (const sending of pending()) {
@@ -669,15 +721,17 @@ const decidedBy = ({ event }: Sending): string | undefined =>
     ? (event.payload as { toolCallId: string }).toolCallId
     : undefined;
 
-const awaits = (messages: ReadonlyArray<ChatMessage>, toolCallId: string): boolean =>
+const hasCall = (
+  messages: ReadonlyArray<ChatMessage>,
+  toolCallId: string,
+  is: (call: ChatToolPart) => boolean,
+): boolean =>
   messages.some(({ parts }) =>
-    parts.some(
-      (part) =>
-        part.type === 'tool-call' &&
-        part.toolCallId === toolCallId &&
-        part.state === 'awaiting-approval',
-    ),
+    parts.some((part) => part.type === 'tool-call' && part.toolCallId === toolCallId && is(part)),
   );
+
+const awaits = (messages: ReadonlyArray<ChatMessage>, toolCallId: string): boolean =>
+  hasCall(messages, toolCallId, ({ state }) => state === 'awaiting-approval');
 
 /** Whether the messages have it. A decision about a call that awaits none (any more) is nothing. */
 function isIn(messages: ReadonlyArray<ChatMessage>, sending: Sending): boolean {
@@ -692,8 +746,8 @@ const newId = (): string =>
     byte.toString(16).padStart(2, '0'),
   ).join('');
 
-const withRun = (url: string, runId: string): string =>
-  `${url}${url.includes('?') ? '&' : '?'}run=${encodeURIComponent(runId)}`;
+const withId = (url: string, name: 'run' | 'call', id: string): string =>
+  `${url}${url.includes('?') ? '&' : '?'}${name}=${encodeURIComponent(id)}`;
 
 /**
  * What a position says: `<contextId>/<runId>/<eventId>`. With a `~` before the last one it is the

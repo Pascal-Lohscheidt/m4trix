@@ -96,14 +96,14 @@ describe('runtime support (Node 20+, Edge)', () => {
       'isRunEnd',
       'userMessage',
     ]);
-    // What a page loads for a chat: 22.5 kB, 8.9 kB of them on the wire. 2 kB are for messages that
+    // What a page loads for a chat: 23 kB, 9 kB of them on the wire. 2 kB are for messages that
     // wait for their turn (`isWaiting`), interrupt or steer: one that steers may be answered in a
     // run that the page did not start. 1 kB is for runs that read several messages, and for those
-    // that no message began, such as reports. 0.3 kB are for tasks in the background. Think twice
-    // before you raise it.
+    // that no message began, such as reports. Less than that is for tasks in the background, which
+    // can be stopped one by one. Think twice before you raise it.
     const code = outputFiles[0]?.contents ?? new Uint8Array();
-    expect(code.length).toBeLessThan(22_600);
-    expect(gzipSync(code).length).toBeLessThan(8_950);
+    expect(code.length).toBeLessThan(23_000);
+    expect(gzipSync(code).length).toBeLessThan(9_100);
   });
 
   test('./chat costs a page that only applies events no more than that function', async () => {

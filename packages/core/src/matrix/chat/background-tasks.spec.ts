@@ -137,6 +137,16 @@ describe('a task in the background, on the page', () => {
     expect(part).not.toHaveProperty('background');
   });
 
+  test('is over in a history made by hand, too, whose events have no ids', () => {
+    const events = historyOf(turn, inRun('report', over('a')));
+    const byHand = events.map(({ meta: { eventId: _, ...meta }, ...event }) => ({
+      ...event,
+      meta,
+    }));
+    const messages = chatMessages(conversationOf(byHand));
+    expect(callIn(messages)).toMatchObject({ background: 'done', output: 'Found.' });
+  });
+
   test('does not take a message that the page has shown before the server had it', () => {
     const messages = [user('And now?'), ...inRun('report', over('a'))].reduce(
       applyChatEvent,

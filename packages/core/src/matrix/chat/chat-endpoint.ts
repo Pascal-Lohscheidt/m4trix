@@ -1,8 +1,10 @@
 import type { Schema as S } from 'effect';
+import { isReport } from '../agent-network/child-ended.js';
 import type { Envelope } from '../agent-network/envelope.js';
 import { idBefore, sseEventId } from '../agent-network/event-position.js';
 import { storeKeyOf } from '../agent-network/history.js';
 import { waitingIn, whereTo } from '../agent-network/plane-internals.js';
+import { type ChildStartedPayload, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
 import type { DependencyLayerDef } from '../dependency-layer.js';
@@ -87,7 +89,11 @@ export type ChatEndpoint = {
    * one, and streams it as SSE.
    */
   readonly POST: FetchHandler;
-  /** Stops the runs of the chat that are going on or wait, or the one `run` names in the query. */
+  /**
+   * Stops the runs of the chat that are going on or wait, or the one `run` names in the query. What
+   * works in the background goes on (`subAgentTool` with `background`, `StartFn` with `detached`).
+   * With `call` in the query, it stops what this call of a tool has begun there, and nothing else.
+   */
   readonly DELETE: FetchHandler;
   /** All three, by the method of the request. */
   readonly fetch: FetchHandler;
@@ -263,20 +269,31 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     return streamRun(request);
   }, sentWithPost);
 
-  const DELETE = route(async ({ chat, runId }, { running }) => {
-    // A page that sent one that steers may not know yet that a run has it.
-    const { runId: wanted = runId } = (runId && whereTo(running.plane, runId)) || {};
-    const waiting = lineOf(running, chat).map(({ meta }) => meta.runId);
-    const { events } = await running.history(chat).context({ names });
-    // Those that wait first, or they would begin when the run before them is over.
-    const stopped = await Promise.all(
-      [...new Set([...waiting, ...goingOn(events)])]
-        .filter((id) => wanted === undefined || wanted === id)
-        .map((id) => running.cancel(id, chat)),
-    );
+  const DELETE = route(async ({ chat, runId }, { running }, request) => {
+    const toolCallId = inQuery(request, 'call');
+    const runs = toolCallId
+      ? await tasksOf(running, chat, toolCallId)
+      : await turnsOf(running, chat, runId);
+    const stopped = await Promise.all(runs.map((id) => running.cancel(id, chat)));
     if (!stopped.includes(true)) throw new ExposeRunNotFoundError();
     return Response.json(CANCELLED_BODY);
   });
+
+  /** The runs that wait in the chat or go on, or only the one that `runId` stands for. */
+  const turnsOf = async (
+    running: RunningNetwork<TDeps>,
+    chat: ChatRequest['chat'],
+    runId: string | undefined,
+  ): Promise<string[]> => {
+    // A page that sent one that steers may not know yet that a run has it.
+    const { runId: wanted = runId } = (runId && whereTo(running.plane, runId)) || {};
+    // The agent has yet to hear of a task that is over: nobody else would say so in the chat.
+    const waiting = lineOf(running, chat).filter((event) => !isReport(event));
+    const { events } = await running.history(chat).context({ names });
+    // Those that wait first, or they would begin when the run before them is over.
+    const all = [...waiting.map(({ meta }) => meta.runId), ...goingOn(events)];
+    return [...new Set(all)].filter((id) => wanted === undefined || wanted === id);
+  };
 
   const routes = new Map(Object.entries({ GET, POST, DELETE }));
   const refuseMethod: FetchHandler = async () =>
@@ -304,6 +321,21 @@ const lineOf = (
   { plane }: Pick<RunningNetwork, 'plane'>,
   { contextId, principal }: ChatRequest['chat'],
 ): readonly Envelope[] => waitingIn(plane, storeKeyOf({ contextId, principalId: principal?.id }));
+
+/** The runs that the call of a tool has begun in the background. */
+async function tasksOf(
+  running: Pick<RunningNetwork, 'history'>,
+  chat: ChatRequest['chat'],
+  toolCallId: string,
+): Promise<string[]> {
+  const { events } = await running
+    .history(chat)
+    .context({ names: [RunLifecycleEvent.childStarted] });
+  return events
+    .map(({ payload }) => payload as ChildStartedPayload)
+    .filter((begun) => begun.detached && begun.toolCallId === toolCallId)
+    .map(({ runId }) => runId);
+}
 
 const asWaiting = (event: Envelope): ChatEventLike[] => [
   event,
