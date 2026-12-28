@@ -112,7 +112,7 @@ The core handler. Receives:
 
 ### `.concurrency(limit)`
 
-Caps how many invocations of the agent run at once across all runs of a network, e.g. to stay within an LLM provider's rate limit. `limit` is a positive integer or `Infinity`; the default is unbounded.
+Caps how many invocations of the agent run at once across all runs of a network, e.g. to stay within an LLM provider's rate limit. `limit` is a positive integer or `Infinity`; the default is unbounded. The cap holds per network object in one process, for exposed requests and `network.run()` together. Several processes multiply it, and two networks never share it.
 
 ```ts
 const writer = Agent.of('writer')
@@ -122,7 +122,9 @@ const writer = Agent.of('writer')
   .logic(async ({ triggerEvent, emit }) => { /* ... */ });
 ```
 
-Within one run an agent always handles its events one at a time, in the order they were published, even when it subscribes to several channels (an event published to two of them arrives once). Different runs never wait on each other, apart from this cap. Invocations waiting for the cap count as pending work for the run, so they don't trip its `idleTimeout`.
+Within one run an agent always handles its events one at a time, in the order they were published, even when it subscribes to several channels (an event published to two of them arrives once). Different runs never wait on each other, apart from this cap. Invocations waiting for the cap count as pending work for the run, so they don't trip its `idleTimeout`, but they count toward its `maxDuration`. When the run ends while its agent waits for its turn, the agent is not invoked.
+
+An invocation keeps its place until it returns. So a capped agent must not wait for another run of its own network, e.g. one it starts through the same `api`: once every place is held by an invocation that waits like that, none of them gets on, and the runs end at their `maxDuration`.
 
 ### `.produce(params, options?)`
 

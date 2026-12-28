@@ -51,6 +51,7 @@ What breaks across instances, and what each part needs:
 | A reconnect landing on another instance | Replays the stored events, then ends with `m4trix:run.failed` `kind: 'run-unavailable'` | A distributed `transport`, so the instance serving the reconnect receives the run's live events |
 | `emitAndAwait` replies and inbound events (`proxy.publish`) from another instance | Only reach the instance's own planes | A distributed `transport`; replies carry the request's `correlationId` for routing |
 | A run's agents, limits, owner and run end | On the instance that started the run | Still there: route each run's inbound events (approvals, control events) to the instance that runs it |
+| [`.concurrency(n)`](../api-reference/agent-factory.md#concurrencylimit) | Caps the agent across all runs of the network | Counted per instance: three instances run up to three times `n`. Divide your provider's limit by the number of instances |
 
 The `transport` setup option is the seam for this: an [`EventTransport`](../api-reference/agent-network.md#event-transport) carries channel events to subscribers and replies to waiters, while every per-run concern stays in the plane. Core ships the in-memory transport only. **Redis Streams and NATS transports are planned after 1.0**, as separate packages; any implementation can be checked with `runTransportContract` from `@m4trix/core/testing`.
 

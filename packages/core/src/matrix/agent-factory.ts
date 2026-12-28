@@ -311,7 +311,12 @@ export class AgentFactory<
 
   /**
    * Caps how many invocations of the produced agent run at once across all runs of a network,
-   * e.g. to stay within a provider's rate limit. Within one run an agent always handles its
+   * e.g. to stay within a provider's rate limit: every `network.run()` and every exposed request
+   * of the network share the cap. It holds per network object in one process, so several
+   * processes (or networks) multiply it. Invocations over the cap wait their turn; the wait counts
+   * toward the run's `maxDuration`, not its `idleTimeout`. An invocation keeps its place until it
+   * returns: a capped agent that starts another run of its network and waits for its result can
+   * wait for itself, once all places are held that way. Within one run an agent always handles its
    * events one at a time, in order. Default: unbounded. `limit` must be a positive integer or
    * `Infinity`.
    */

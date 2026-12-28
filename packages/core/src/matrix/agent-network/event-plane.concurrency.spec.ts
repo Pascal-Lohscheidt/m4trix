@@ -2,6 +2,8 @@ import { Effect, Fiber, Layer, Queue, Schema as S, Tracer } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';
 import { AgentFactory } from '../agent-factory.js';
 import { ChannelName } from '../identifiers/channel-name.js';
+import { registerSSEStream } from '../io/proxy-consumer.js';
+import type { ExposedStream } from '../io/types.js';
 import type { NetworkTracer } from '../tracing/network-tracer.js';
 import { noopRunTraceScope } from '../tracing/network-tracer.js';
 import { AgentNetwork } from './agent-network.js';
@@ -537,6 +539,152 @@ describe('event plane concurrency', () => {
     expect(after.rememberedRuns).toBe(10);
     // Recently ended runs are still known, so late events for them are dropped.
     expect(outcome?.status).toBe('completed');
+  });
+});
+
+describe('.concurrency(n) across the planes of a network', () => {
+  /** An agent capped at `limit` that holds each job for `ms` (or until its signal aborts). */
+  function cappedAgent(limit: number, ms: number) {
+    const tracker = inFlightTracker();
+    const started: string[] = [];
+    const agent = AgentFactory.run()
+      .listensTo([job])
+      .emits([done])
+      .concurrency(limit)
+      .logic(async ({ triggerEvent, emit, signal }) => {
+        const { runId } = triggerEvent.meta;
+        started.push(runId);
+        tracker.enter(runId);
+        await Promise.race([
+          sleep(ms),
+          new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve())),
+        ]);
+        tracker.leave(runId);
+        emit(done.make({ n: triggerEvent.payload.n }));
+      })
+      .produce({});
+    return { agent, tracker, started };
+  }
+
+  const networkOf = (agent: ReturnType<typeof cappedAgent>['agent']) =>
+    AgentNetwork.setup(({ mainChannel, createChannel, registerAgent, endsOn }) => {
+      registerAgent(agent).subscribe(mainChannel).publishTo(createChannel('client'));
+      endsOn(done);
+    });
+
+  const request = (runId: string, n: number, signal?: AbortSignal) => ({
+    runId,
+    request: new Request('http://test/api', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ n }),
+      signal,
+    }),
+  });
+
+  const lastName = async (stream: ExposedStream): Promise<string | undefined> => {
+    let last: string | undefined;
+    for await (const envelope of stream) last = envelope.name;
+    return last;
+  };
+
+  test('requests on a default expose() (a plane each) share the cap', async () => {
+    const { agent, tracker, started } = cappedAgent(2, 15);
+    const api = networkOf(agent).expose(registerSSEStream({ triggerEvents: [job] }));
+
+    const ends = await Promise.all(
+      Array.from({ length: 10 }, (_, n) => api.createStream(request(`run-${n}`, n), lastName)),
+    );
+
+    expect(ends).toEqual(Array(10).fill('m4trix:run.completed'));
+    expect(started).toHaveLength(10);
+    expect(tracker.max).toBe(2);
+  });
+
+  test('run() planes and exposed requests share it too', async () => {
+    const { agent, tracker, started } = cappedAgent(2, 15);
+    const network = networkOf(agent);
+    const api = network.expose(registerSSEStream({ triggerEvents: [job] }));
+
+    const program = Effect.gen(function* () {
+      const planes = [yield* network.run(), yield* network.run()];
+      const streams = Array.from({ length: 4 }, (_, n) =>
+        api.createStream(request(`exposed-${n}`, n), lastName),
+      );
+      for (const [p, plane] of planes.entries()) {
+        for (let n = 0; n < 3; n++) {
+          yield* plane.publish(main, job.makeBound(meta(`plane-${p}-${n}`), { n }));
+        }
+      }
+      yield* Effect.promise(() => Promise.all(streams));
+      yield* Effect.promise(() => until(() => started.length >= 10));
+    });
+    await Effect.runPromise(program.pipe(Effect.scoped));
+
+    expect(tracker.max).toBe(2);
+  });
+
+  test('two networks never share permits, not even for the same agent', async () => {
+    const { agent, tracker } = cappedAgent(1, 60);
+    const apis = [networkOf(agent), networkOf(agent)].map((network) =>
+      network.expose(registerSSEStream({ triggerEvents: [job] })),
+    );
+
+    await Promise.all(
+      apis.flatMap((api, a) =>
+        [0, 1].map((n) => api.createStream(request(`run-${a}-${n}`, n), lastName)),
+      ),
+    );
+
+    // One at a time in each network, both networks at once.
+    expect(tracker.max).toBe(2);
+  });
+
+  test('a run that ended while waiting for a permit never invokes the agent and gives it back', async () => {
+    const { agent, started } = cappedAgent(1, 60);
+    const network = networkOf(agent);
+
+    const program = Effect.gen(function* () {
+      const plane = yield* network.run();
+      yield* plane.publish(main, job.makeBound(meta('holds'), { n: 0 }));
+      yield* Effect.promise(() => until(() => started.length === 1));
+      yield* plane.publish(main, job.makeBound(meta('waits'), { n: 1 }));
+      yield* plane.endRun(meta('waits'), {
+        status: 'cancelled',
+        payload: { reason: 'client-abort' },
+      });
+      yield* plane.publish(main, job.makeBound(meta('next'), { n: 2 }));
+      yield* plane.awaitRunEnd('next');
+    });
+    await Effect.runPromise(program.pipe(Effect.scoped));
+
+    expect(started).toEqual(['holds', 'next']);
+  });
+
+  test('a plane closed while its invocations wait (or run) leaves no waiter and no permit behind', async () => {
+    const { agent, tracker, started } = cappedAgent(1, 5_000);
+    const network = networkOf(agent);
+    const api = network.expose(registerSSEStream({ triggerEvents: [job], reconnectWindow: 0 }));
+    const holds = new AbortController();
+    const waits = new AbortController();
+
+    const holding = api.createStream(request('holds', 0, holds.signal), lastName);
+    await until(() => started.length === 1);
+    const waiting = api.createStream(request('waits', 1, waits.signal), lastName);
+    await sleep(20);
+    waits.abort();
+    await waiting;
+    holds.abort();
+    await holding;
+    // The only permit is free again, and nobody is in line before the next request.
+    const last = new AbortController();
+    const next = api.createStream(request('next', 2, last.signal), lastName);
+    await until(() => started.length === 2);
+    last.abort();
+    await next;
+
+    expect(started).toEqual(['holds', 'next']);
+    expect(tracker.max).toBe(1);
   });
 });
 

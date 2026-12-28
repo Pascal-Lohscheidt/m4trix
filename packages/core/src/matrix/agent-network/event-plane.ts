@@ -295,7 +295,7 @@ type AttachedAgent = {
   readonly listensTo: readonly string[];
   readonly subscribedTo: ReadonlySet<ChannelName>;
   readonly publishesTo: readonly ConfiguredChannel[];
-  /** Caps the agent's invocations across runs; absent when uncapped. */
+  /** Caps the agent's invocations across the network's planes (`permitsOf`); absent when uncapped. */
   readonly permits: Effect.Semaphore | undefined;
   readonly tracer: NetworkTracer;
   readonly layers: Record<string, unknown> | undefined;
@@ -2018,6 +2018,29 @@ function handleEntry(
 
 /* ─── Run Network ─── */
 
+/** An agent as one network registered it (`network.getAgentRegistrations()`). */
+type Registration = NonNullable<
+  ReturnType<ReturnType<AgentNetwork['getAgentRegistrations']>['get']>
+>;
+
+/** The permits of each capped agent, by its registration: a network's own, shared by its planes. */
+const permitsByRegistration = new WeakMap<Registration, Effect.Semaphore>();
+
+/**
+ * What caps the agent's invocations (`AgentFactory.concurrency`), made on first use; `undefined`
+ * when uncapped. `expose()` starts a plane per request, so a cap per plane would cap nothing.
+ */
+function permitsOf(registration: Registration): Effect.Semaphore | undefined {
+  const limit = registration.agent.getConcurrency?.() ?? Number.POSITIVE_INFINITY;
+  if (!Number.isFinite(limit)) return undefined;
+  let permits = permitsByRegistration.get(registration);
+  if (!permits) {
+    permits = Effect.unsafeMakeSemaphore(limit);
+    permitsByRegistration.set(registration, permits);
+  }
+  return permits;
+}
+
 export type RunOptions = {
   networkTracer?: NetworkTracer;
   /** Injected dependency layer values for agent invocations */
@@ -2030,7 +2053,7 @@ export type RunOptions = {
  *
  * Each agent gets one mailbox per run, merged across the channels it subscribes to, and handles
  * a run's events one at a time, in order; different runs proceed in parallel, up to the agent's
- * `concurrency` cap. Everything an agent invocation emits is published in order by its run's
+ * `concurrency` cap, which every plane of the network shares. Everything an agent invocation emits is published in order by its run's
  * outbox fiber, inside this scope.
  */
 export const startAgents = (
@@ -2048,16 +2071,13 @@ export const startAgents = (
     const fiberRefs = yield* Effect.getFiberRefs;
 
     for (const reg of network.getAgentRegistrations().values()) {
-      const concurrency = reg.agent.getConcurrency?.() ?? Number.POSITIVE_INFINITY;
       const attached: AttachedAgent = {
         agent: reg.agent,
         agentId: reg.agent.getId(),
         listensTo: reg.agent.getListensTo?.() ?? [],
         subscribedTo: new Set(reg.subscribedTo.map((channel) => channel.name)),
         publishesTo: reg.publishesTo,
-        permits: Number.isFinite(concurrency)
-          ? yield* Effect.makeSemaphore(concurrency)
-          : undefined,
+        permits: permitsOf(reg),
         tracer,
         layers: options?.layers,
         scope,

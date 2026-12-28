@@ -191,7 +191,7 @@ await Effect.runPromise(
 
 ### Concurrency model
 
-- **Serial per run, parallel across runs.** Each agent has one mailbox per run, merged across all channels it subscribes to. It handles a run's events one at a time, in publish order; a slow invocation for one run never delays another run. Cap an agent's invocations across runs with [`.concurrency(n)`](agent-factory.md#concurrencylimit).
+- **Serial per run, parallel across runs.** Each agent has one mailbox per run, merged across all channels it subscribes to. It handles a run's events one at a time, in publish order; a slow invocation for one run never delays another run. Cap an agent's invocations across all runs of the network with [`.concurrency(n)`](agent-factory.md#concurrencylimit); the cap holds per process.
 - **Back-pressure per run.** Mailboxes hold `capacity` events (`network.run({ capacity })`, default 16). When one is full, outside publishers of that run (`plane.publish`, inbound proxy events) wait; other runs are unaffected. Events the run's own agents emit are queued past the bound instead, so one busy agent cannot hold back the rest of the run, e.g. the reply it is waiting for with `emitAndAwait`; the run's `maxEvents` limit bounds that growth. [Transient](agent-network-event.md#transient-events) events replace the oldest buffered transient event instead of waiting.
 - **No self-replies.** Since an agent handles a run's events one at a time, it cannot `emitAndAwait` a reply that it would produce itself (in a later invocation of the same run); that wait only ends at its timeout. Replies from other agents are fine.
 - **Ordered emits.** Everything an invocation emits (including `emitAndAwait` requests and `complete()`) is published in call order, inside the network's scope.

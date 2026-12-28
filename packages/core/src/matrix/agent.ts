@@ -97,7 +97,10 @@ export type AgentRunControls = {
 export type AgentRuntimeOptions = {
   /** The agent's name, which is then its id (see `Agent.of`). Default: unnamed, a random id. */
   name?: string;
-  /** Max concurrent invocations across runs (see `AgentFactory.concurrency`). Default unbounded. */
+  /**
+   * Max concurrent invocations across the runs of a network (see `AgentFactory.concurrency`).
+   * Default unbounded.
+   */
   concurrency?: number;
   /** Names of the transient events this agent listens to or emits. */
   transientEvents?: readonly string[];
