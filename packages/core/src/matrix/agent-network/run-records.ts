@@ -2,7 +2,8 @@ import { Clock, Deferred, Effect, Exit, Queue } from 'effect';
 import type { Principal } from '../principal.js';
 import type { RunUsage } from '../usage.js';
 import type { RunAsks } from './asks.js';
-import type { Envelope } from './envelope.js';
+import type { ChildRun } from './child-runs.js';
+import type { Envelope, RunMeta } from './envelope.js';
 import type { Mailbox } from './mailboxes.js';
 import type { ResolvedRunLimits, RunOutcome } from './run-lifecycle.js';
 
@@ -25,7 +26,10 @@ export type RunRecord = {
   lastActivity: number;
   /** Invocations `endRun` waits for (each settles once its tracing is done). */
   readonly invocations: Set<Deferred.Deferred<void>>;
-  /** Events accepted into the run's mailboxes and not yet handled (queued or in flight). */
+  /**
+   * Events accepted into the run's mailboxes and not yet handled (queued or in flight), and runs
+   * begun in it that go on.
+   */
   pending: number;
   /** Resolves when `pending` drops back to zero. */
   quiet: Deferred.Deferred<void> | undefined;
@@ -39,8 +43,13 @@ export type RunRecord = {
   transientEvents: number;
   /** Clock time of the run's first event; unset until then. */
   startedAt: number | undefined;
-  /** What the run's agents and tools reported with `reportUsage()`; unset until they do. */
+  /**
+   * What the agents and tools of the run, and of the runs begun in it, reported with
+   * `reportUsage()`; unset until they do.
+   */
   usage: RunUsage | undefined;
+  /** Of that, what its own agents and tools reported. */
+  ownUsage: RunUsage | undefined;
   /** The conversation the run is in, as its first event says; `undefined` until then. */
   contextId: string | undefined;
   /**
@@ -66,13 +75,24 @@ export type RunRecord = {
   readonly unstored: Set<(stored: boolean) => void>;
   /** Told about every event of the run, in order: a durable one once it is stored (`listen`). */
   readonly listeners: Set<(envelope: Envelope) => void>;
+  /** Told about those of the runs begun in it as well, and in those. */
+  readonly treeListeners: Set<(envelope: Envelope) => void>;
   /** The events that complete the run, on top of the network's `endsOn` (see `completeOn`). */
   until: RunUntil | undefined;
   /** The asks its agents and tools made (see `failAsk`). */
   readonly asks: RunAsks;
   /** Takes the run out of the network's registry; unset while it is not in it. */
   unregister: (() => void) | undefined;
+  /** The run it was begun in (`ctx.run`, `ctx.start`); `undefined` for any other. */
+  parent: RunInTree | undefined;
+  /** Such a run as its parent holds on to it, until that was told of its end. */
+  asChild: ChildRun | undefined;
+  /** The runs begun in it that are not over yet. */
+  readonly children: Set<ChildRun>;
 };
+
+/** A run in which others were begun. */
+export type RunInTree = { readonly meta: RunMeta; readonly run: RunRecord };
 
 /** Which events complete a run: any of `names`, except the start event itself. */
 export type RunUntil = { readonly names: ReadonlySet<string>; readonly startId: string };
@@ -147,15 +167,20 @@ const newRunRecord = (limits: ResolvedRunLimits): RunRecord => ({
   transientEvents: 0,
   startedAt: undefined,
   usage: undefined,
+  ownUsage: undefined,
   outbox: undefined,
   contextId: undefined,
   owner: undefined,
   writes: Promise.resolve(),
   unstored: new Set(),
   listeners: new Set(),
+  treeListeners: new Set(),
   until: undefined,
   asks: new Map(),
   unregister: undefined,
+  parent: undefined,
+  asChild: undefined,
+  children: new Set(),
 });
 
 /** Settles the run's emits that were neither stored nor dropped yet: they never will be. */

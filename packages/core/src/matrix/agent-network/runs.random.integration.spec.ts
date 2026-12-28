@@ -6,9 +6,11 @@ import type { ExposedStream } from '../io/types.js';
 import { AgentNetwork } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { inspectEventPlane } from './plane-internals.js';
+import { type Random, randomFrom } from './random.spec-helper.js';
 import { NetworkStoppedError, RunEndedError } from './run-errors.js';
 import { isRunEndEnvelope, type RunOutcome } from './run-lifecycle.js';
-import type { RunHandle, RunningNetwork } from './running-network.js';
+import type { RunHandle } from './run-options.js';
+import type { RunningNetwork } from './running-network.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
@@ -17,23 +19,6 @@ import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
  * What happens to a run is drawn from a fixed seed; how it interleaves is up to the timers. Whatever
  * it is, each run that started ends exactly once, and nothing of it is left behind.
  */
-
-/** Numbers in [0, 1), the same ones for the same seed (mulberry32). */
-function randomFrom(seed: number) {
-  let state = seed;
-  const next = (): number => {
-    state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
-  };
-  return {
-    chance: (probability: number) => next() < probability,
-    upTo: (max: number) => Math.floor(next() * (max + 1)),
-    oneOf: <T>(values: readonly [T, ...T[]]): T => values[Math.floor(next() * values.length)] as T,
-  };
-}
-type Random = ReturnType<typeof randomFrom>;
 
 const Task = S.Literals(['answer', 'throw', 'complete', 'wait', 'approve']);
 const Asked = AgentNetworkEvent.of(

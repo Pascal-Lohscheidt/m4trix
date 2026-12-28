@@ -17,13 +17,29 @@ export class NetworkStoppedError extends Error {
   }
 }
 
-/** `app.start` (or `app.run`) was given the `runId` of a run that goes on, or that just ended. */
+/** A run was to start with the `runId` of one that goes on, or that just ended. */
 export class RunIdInUseError extends Error {
   readonly _tag = 'RunIdInUseError' as const;
 
   constructor(readonly runId: string) {
     super(`The run id ${JSON.stringify(runId)} is in use: every run needs its own`);
     this.name = 'RunIdInUseError';
+  }
+}
+
+/**
+ * A run was to start with an event no agent of the network listens to on its main channel: nothing
+ * would happen in it until it times out. Nothing was started.
+ */
+export class NoListenerError extends Error {
+  readonly _tag = 'NoListenerError' as const;
+
+  constructor(readonly eventName: string) {
+    super(
+      `No agent listens to ${JSON.stringify(eventName)} on the main channel: a run started with ` +
+        'it would do nothing (.listensTo([...]) of an agent that is subscribed to it)',
+    );
+    this.name = 'NoListenerError';
   }
 }
 
@@ -45,10 +61,10 @@ function describeEnd(outcome: RunOutcome): string {
 }
 
 /**
- * A run of `app.run(event, { until })` ended without one of its `until` events: an agent failed or
- * completed it, it went over a limit or a timeout, or it was cancelled. The message says which,
- * `outcome` holds the details, and `cause` the original error of a failed run (what the agent
- * threw).
+ * A run of `app.run(event, { until })` or `ctx.run(event, { until })` ended without one of its
+ * `until` events: an agent failed or completed it, it went over a limit or a timeout, or it was
+ * cancelled. The message says which, `outcome` holds the details, and `cause` the original error of
+ * a failed run (what the agent threw).
  */
 export class RunEndedError extends Error {
   readonly _tag = 'RunEndedError' as const;

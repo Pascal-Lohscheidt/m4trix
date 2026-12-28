@@ -21,7 +21,7 @@ import {
   noopNetworkTracer,
   tracerFailureLogger,
 } from '../tracing/network-tracer.js';
-import { addUsage, sanitizeUsageReport, snapshotUsage } from '../usage.js';
+import { addUsage, type RunUsage, sanitizeUsageReport, snapshotUsage } from '../usage.js';
 import type { InvalidEventError } from '../validation.js';
 import { handleEntry } from './agent-invocation.js';
 import type { AgentNetwork } from './agent-network.js';
@@ -30,6 +30,7 @@ import { permitsOf } from './agent-permits.js';
 import { failAsk } from './asks.js';
 import type { AttachedAgent } from './attached-agent.js';
 import { type ChannelName, type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
+import { endChildren } from './child-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { createEventPayloads, payloadForSpan } from './event-payloads.js';
 import { createInMemoryTransport, type EventTransport } from './event-transport.js';
@@ -45,6 +46,8 @@ import { type AskTimeoutError, awaitReplyWithin } from './replies.js';
 import {
   type AgentErrorEnvelope,
   agentFailureOutcome,
+  DEFAULT_RUN_IDLE_TIMEOUT,
+  DEFAULT_RUN_MAX_DURATION,
   isReservedEventName,
   isRunLifecycleEnvelope,
   limitExceededOutcome,
@@ -62,7 +65,14 @@ import {
   withRunUsage,
 } from './run-lifecycle.js';
 import { recordRunMetrics } from './run-metrics.js';
-import { closeOutbox, createRunRecords, dropUnstored, type RunRecord } from './run-records.js';
+import {
+  closeOutbox,
+  createRunRecords,
+  dropUnstored,
+  type RunInTree,
+  type RunRecord,
+} from './run-records.js';
+import { createRunStarter, type RunStarter } from './run-starter.js';
 import { createRunStreams } from './run-streams.js';
 import { createSkipReporter } from './skipped-events.js';
 import type { NonJsonPayloadError } from './stored-payload.js';
@@ -80,6 +90,7 @@ export {
   inspectEventPlane,
   inspectRun,
   isTransientEvent,
+  type ListenOptions,
   listenToRun,
   type RunInfo,
   runStreams,
@@ -268,9 +279,13 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       const { owner, contextId } = run;
       if (run.unregister || run.outcome || shutDown || !owner || contextId === undefined) return;
       const meta = { runId, contextId };
-      run.unregister = network
-        .getRunRegistry()
-        .add({ plane, meta, principalId: owner.principalId, run: trackRun(meta) });
+      run.unregister = network.getRunRegistry().add({
+        plane,
+        meta,
+        principalId: owner.principalId,
+        run: trackRun(meta),
+        isChild: run.parent !== undefined,
+      });
     };
 
     const unregister = (run: RunRecord): void => {
@@ -294,7 +309,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         // Run-scoped folded state is of no use once the run is over.
         foldCache.dropRun(runId);
         run.listeners.clear();
+        run.treeListeners.clear();
         run.asks.clear();
+        // What is left of them took too long: the run is over without.
+        run.children.clear();
+        run.asChild = undefined;
         unregister(run);
         runs.remember(runId, run);
         return closeOutbox(run);
@@ -306,19 +325,28 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
 
     /**
      * The envelope with `eventId`, `ts` and `depth` filled in where the publisher left them out. A
-     * non-finite `ts` or `depth` (`NaN`, which JSON cannot hold) counts as left out.
+     * non-finite `ts` or `depth` (`NaN`, which JSON cannot hold) counts as left out. Which run its
+     * run was begun in is what the plane knows, whatever the publisher says.
      */
     const stampEnvelope = (envelope: Envelope, now: number): Envelope => {
       const { meta } = envelope;
-      if (meta.eventId !== undefined && Number.isFinite(meta.ts) && Number.isFinite(meta.depth)) {
+      const parentRunId = runs.find(meta.runId)?.parent?.meta.runId;
+      if (
+        meta.eventId !== undefined &&
+        Number.isFinite(meta.ts) &&
+        Number.isFinite(meta.depth) &&
+        meta.parentRunId === parentRunId
+      ) {
         return envelope;
       }
       let stamped = stampedEnvelopes.get(envelope);
       if (!stamped) {
+        const { parentRunId: _claimed, ...rest } = meta;
         stamped = {
           ...envelope,
           meta: {
-            ...meta,
+            ...rest,
+            ...(parentRunId !== undefined && { parentRunId }),
             eventId: meta.eventId ?? crypto.randomUUID(),
             ts: Number.isFinite(meta.ts) ? meta.ts : now,
             depth: Number.isFinite(meta.depth) ? meta.depth : 0,
@@ -344,21 +372,26 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       metric,
     });
 
-    /** Hands the envelope to every attached agent that listens to it on one of `targets`. */
+    /**
+     * Hands the envelope to every attached agent that listens to it on one of `targets`; one of the
+     * runtime's own only to those that listen to it by name.
+     */
     const deliverToAgents = (
       targets: readonly ChannelName[],
       envelope: Envelope,
       waitForRoom: boolean,
     ): Effect.Effect<void> =>
       Effect.suspend(() => {
-        // Runtime lifecycle events never trigger agents; an ended run starts no invocations.
-        if (agents.size === 0 || isReservedEventName(envelope.name)) return Effect.void;
+        if (agents.size === 0) return Effect.void;
         const run = runs.record(envelope.meta.runId);
+        // An ended run starts no invocations.
         if (run.outcome) return Effect.void;
         const transient = transientEvents.has(envelope.name);
+        const listensToAll = (agent: AttachedAgent): boolean =>
+          agent.listensTo.length === 0 && !isReservedEventName(envelope.name);
         const deliveries: Array<[AttachedAgent, MailboxEntry]> = [];
         for (const agent of agents) {
-          if (agent.listensTo.length > 0 && !agent.listensTo.includes(envelope.name)) continue;
+          if (!agent.listensTo.includes(envelope.name) && !listensToAll(agent)) continue;
           const channel = targets.find((target) => agent.subscribedTo.has(target));
           if (channel === undefined || agent.delivered.has(envelope)) continue;
           agent.delivered.add(envelope);
@@ -473,9 +506,13 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       return run.owner.principalId === envelope.meta.principalId;
     };
 
-    /** Tells who listens to the run about its event (see `listenToRun`). */
+    /** Tells who listens to the run, or to one it was begun in, about its event (`listenToRun`). */
     const tellListeners = (envelope: Envelope): void => {
-      for (const listener of runs.find(envelope.meta.runId)?.listeners ?? []) listener(envelope);
+      const own = runs.find(envelope.meta.runId);
+      for (const listener of own?.listeners ?? []) listener(envelope);
+      for (let run = own; run; run = run.parent?.run) {
+        for (const listener of run.treeListeners) listener(envelope);
+      }
     };
 
     /** Fails the run of `meta` for going over `limit`. */
@@ -606,12 +643,19 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         return false;
       });
 
-    /** Publishes `published`; `onStored` runs once a durable event is stored (not when it isn't). */
+    type PublishOptions = {
+      /** See `OfferToMailbox`. */
+      readonly waitForRoom: boolean;
+      /** Runs once a durable event is stored (not when it isn't). */
+      readonly onStored?: () => void;
+      /** Agents get the event. Default: `true`, but for the runtime's own. */
+      readonly toAgents?: boolean;
+    };
+
     const publishTo = (
       requested: readonly ChannelName[],
       published: Envelope,
-      waitForRoom: boolean,
-      onStored?: () => void,
+      { waitForRoom, onStored, toAgents = !isReservedEventName(published.name) }: PublishOptions,
     ): Effect.Effect<boolean> =>
       Effect.flatMap(Clock.currentTimeMillis, (now) => {
         const { runId } = published.meta;
@@ -655,7 +699,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               { concurrency: 'unbounded', discard: true },
             ),
           ),
-          Effect.andThen(deliverToAgents(targets, envelope, waitForRoom)),
+          Effect.andThen(toAgents ? deliverToAgents(targets, envelope, waitForRoom) : Effect.void),
           // Subscribers of the target channels, and reply waiters (also for no channel at all).
           Effect.andThen(checkpoint ? Effect.void : transport.publish(targets, envelope)),
           Effect.andThen(completeOnTerminal(envelope)),
@@ -683,7 +727,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       });
 
     const publish = (channel: ChannelName, envelope: Envelope): Effect.Effect<boolean> =>
-      publishTo([channel], envelope, true).pipe(
+      publishTo([channel], envelope, { waitForRoom: true }).pipe(
         Effect.withSpan('event.publish', {
           attributes: {
             'event.name': envelope.name,
@@ -698,14 +742,12 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     const publishToChannelsWith = (
       targetChannels: readonly ConfiguredChannel[],
       envelope: Envelope,
-      waitForRoom: boolean,
-      onStored?: () => void,
+      options: PublishOptions,
     ): Effect.Effect<boolean> =>
       publishTo(
         targetChannels.map((c) => c.name),
         envelope,
-        waitForRoom,
-        onStored,
+        options,
       ).pipe(
         Effect.withSpan('event.publish', {
           attributes: {
@@ -720,7 +762,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     const publishToChannels = (
       targetChannels: readonly ConfiguredChannel[],
       envelope: Envelope,
-    ): Effect.Effect<boolean> => publishToChannelsWith(targetChannels, envelope, true);
+    ): Effect.Effect<boolean> =>
+      publishToChannelsWith(targetChannels, envelope, { waitForRoom: true });
 
     const publishAndAwait = (
       targetChannels: readonly ConfiguredChannel[],
@@ -767,8 +810,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     };
 
     /**
-     * Ends the run unless it has ended (`undefined`): its outcome is set and its invocations are
-     * aborted, then the returned fiber publishes its run-end event and releases it. That fiber
+     * Ends the run unless it has ended (`undefined`): its outcome is set, the runs begun in it end
+     * and its invocations are aborted, then the returned fiber publishes its run-end event, after
+     * those of the runs begun in it, and releases it. That fiber
      * belongs to nobody: who ends a run may be interrupted by its end (an agent's `complete()`
      * runs in its request's scope), and the run-end event must still be stored and reach streams.
      */
@@ -785,32 +829,45 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         recordRunMetrics(metric, run, outcome, now);
         // Queued events will not run; publishers waiting for room go free.
         closeMailboxes(run);
-        const settled = Effect.forEach([...run.invocations], (d) => Deferred.await(d), {
+        const { asChild } = run;
+        const invocationsSettled = Effect.forEach([...run.invocations], (d) => Deferred.await(d), {
           concurrency: 'unbounded',
           discard: true,
-        }).pipe(Effect.timeoutOption(SETTLE_TIMEOUT));
+        }).pipe(
+          Effect.andThen(asChild?.introduced ?? Effect.void),
+          Effect.timeoutOption(SETTLE_TIMEOUT),
+        );
         const conclude = (): void => {
+          asChild?.onConcluded();
           Deferred.doneUnsafe(run.concluded, Exit.void);
         };
-        const end = settled.pipe(
-          // Ends with `end`. A store that hangs must not hang who waits for the run to be over.
-          Effect.andThen(
-            Effect.forkChild(Effect.sync(conclude).pipe(Effect.delay(RUN_END_WRITE_TIMEOUT))),
-          ),
-          Effect.andThen(
-            publishToChannelsWith(
-              allChannels,
-              runEndEnvelope(ownedMeta(meta), outcome),
-              true,
-              conclude,
+        const endAfter = (childrenSettled: Effect.Effect<void>): Effect.Effect<void> =>
+          invocationsSettled.pipe(
+            Effect.andThen(childrenSettled),
+            // Ends with it. A store that hangs must not hang who waits for the run to be over.
+            Effect.andThen(
+              Effect.forkChild(Effect.sync(conclude).pipe(Effect.delay(RUN_END_WRITE_TIMEOUT))),
             ),
+            Effect.andThen(
+              publishToChannelsWith(allChannels, runEndEnvelope(ownedMeta(meta), outcome), {
+                waitForRoom: true,
+                onStored: conclude,
+              }),
+            ),
+            Effect.ensuring(Effect.sync(conclude)),
+            Effect.ensuring(Effect.sync(() => asChild?.onDelivered())),
+            Effect.ensuring(retireRun(meta.runId, run)),
+            Effect.asVoid,
+          );
+        const endChild = (child: RunMeta) =>
+          startEnding(child, { status: 'cancelled', payload: { reason: 'parent-ended' } });
+        return Effect.flatMap(endChildren(run, endChild), (childrenSettled) =>
+          // Resolving `ended` interrupts the run's invocations, which aborts their signals.
+          Effect.andThen(
+            Deferred.succeed(run.ended, outcome),
+            Effect.forkDetach(endAfter(childrenSettled)),
           ),
-          Effect.ensuring(Effect.sync(conclude)),
-          Effect.ensuring(retireRun(meta.runId, run)),
-          Effect.asVoid,
         );
-        // Resolving `ended` interrupts the run's invocations, which aborts their signals.
-        return Deferred.succeed(run.ended, outcome).pipe(Effect.andThen(Effect.forkDetach(end)));
       }).pipe(Effect.uninterruptible);
 
     function endRun(meta: RunMeta, requested: RunOutcome): Effect.Effect<boolean> {
@@ -955,35 +1012,46 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       },
       enqueue: (run, effect) => run.outbox !== undefined && Queue.offerUnsafe(run.outbox, effect),
       publishFromRun: (targetChannels, envelope, onStored) =>
-        publishToChannelsWith(targetChannels, envelope, false, onStored),
+        publishToChannelsWith(targetChannels, envelope, { waitForRoom: false, onStored }),
+      tellRun: (envelope, { toAgents }) =>
+        publishToChannelsWith(allChannels, envelope, { waitForRoom: false, toAgents }).pipe(
+          Effect.asVoid,
+        ),
+      isListenedTo: (name) => [...agents].some((agent) => agent.listensTo.includes(name)),
+      failOnLimit,
       reportUsage: (run, meta, report, { agentId, source, tracer, scope }) => {
         const usage = sanitizeUsageReport(report, logger);
-        run.usage = addUsage(run.usage, usage);
+        run.ownUsage = addUsage(run.ownUsage, usage);
+        /** The run, and those it was begun in. */
+        const tree: RunInTree[] = [{ meta, run }];
+        for (let above = run.parent; above; above = above.run.parent) tree.push(above);
+        for (const { run: spending } of tree) spending.usage = addUsage(spending.usage, usage);
         void tracer.onUsage?.({
           runId: meta.runId,
           contextId: meta.contextId,
           agentId,
           ...(source?.tool && { tool: { ...source.tool } }),
           usage,
-          runUsage: snapshotUsage(run.usage),
+          runUsage: snapshotUsage(run.usage as RunUsage),
           scope,
         });
-        if (run.outcome) return;
-        const exceeded =
-          run.usage.totalTokens > run.limits.maxTokens
-            ? 'tokens'
-            : run.usage.costUsd > run.limits.maxCostUsd
-              ? 'cost'
-              : undefined;
-        // Queued like `fail()`, behind the invocation's earlier emits.
-        if (exceeded) internals.enqueue(run, failOnLimit(meta, exceeded, agentId));
+        for (const spending of tree) {
+          const exceeded = exceededBudget(spending.run);
+          if (!exceeded) continue;
+          // Queued like `fail()`, behind the invocation's earlier emits.
+          internals.enqueue(spending.run, failOnLimit(spending.meta, exceeded, agentId));
+        }
       },
       setRunLimits: (runId, limits) => {
         const run = runs.record(runId);
         run.limits = resolveRunLimits(run.limits, limits);
       },
-      claimRun: ({ runId, contextId }, principal) => {
+      claimRun: ({ runId, contextId }, principal, child) => {
         const run = runs.record(runId);
+        if (child) {
+          run.asChild = child;
+          run.parent = child.parent;
+        }
         run.owner ??= { principalId: principal?.id, principal };
         if (run.owner.principalId !== principal?.id) return false;
         run.owner.principal ??= principal;
@@ -995,8 +1063,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       logger,
       metric,
       isTransient: (name) => transientEvents.has(name),
-      listen: (runId, listener) => {
-        runs.record(runId).listeners.add(listener);
+      listen: (runId, listener, { children }) => {
+        const { listeners, treeListeners } = runs.record(runId);
+        (children ? treeListeners : listeners).add(listener);
       },
       completeOn: (runId, until) => {
         runs.record(runId).until = until;
@@ -1035,6 +1104,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           mailboxes: all.reduce((n, run) => n + run.mailboxes.size, 0),
           outboxes: all.filter((run) => run.outbox !== undefined).length,
           pendingEvents: [...runs.active()].reduce((n, run) => n + run.pending, 0),
+          childRuns: all.reduce((n, run) => n + run.children.size, 0),
           foldStates: foldCache.size(),
         };
       },
@@ -1052,6 +1122,13 @@ const untilInterrupted: Effect.Effect<never> = Effect.callback(() => {
   return Effect.sync(() => clearInterval(timer));
 });
 
+/** The usage budget a run that goes on has spent more than. */
+function exceededBudget({ usage, limits, outcome }: RunRecord): 'tokens' | 'cost' | undefined {
+  if (outcome || !usage) return undefined;
+  if (usage.totalTokens > limits.maxTokens) return 'tokens';
+  return usage.costUsd > limits.maxCostUsd ? 'cost' : undefined;
+}
+
 /** What tracers get of a fold checkpoint: which fold and read it is, not its (large) state. */
 function tracedCheckpoint(envelope: Envelope): Omit<FoldCheckpointPayload, 'state'> {
   const { fold, version, through } = envelope.payload as FoldCheckpointPayload;
@@ -1064,11 +1141,14 @@ export type RunOptions = {
   networkTracer?: NetworkTracer;
   /** Injected dependency layer values for agent invocations */
   layers?: Record<string, unknown>;
+  /** Timeouts of the runs started on the plane without their own. Default: 60 s idle, 10 min. */
+  timeouts?: RunLimits;
 };
 
 /**
  * Starts every registered agent on `plane` for as long as the current scope lives. Returns once
- * all agents are attached, so an event published afterwards reaches every agent.
+ * all agents are attached, so an event published afterwards reaches every agent, with what starts
+ * runs on the plane.
  *
  * Each agent gets one mailbox per run, merged across the channels it subscribes to, and handles
  * a run's events in order, one at a time or as many at once as it may (`parallel`); different runs
@@ -1080,7 +1160,7 @@ export const startAgents = (
   network: AgentNetwork,
   plane: EventPlane,
   options?: RunOptions,
-): Effect.Effect<void, never, Scope.Scope> =>
+): Effect.Effect<RunStarter, never, Scope.Scope> =>
   Effect.gen(function* () {
     const internals = internalsOf(plane);
     const tracer = guardNetworkTracer(
@@ -1089,6 +1169,15 @@ export const startAgents = (
     );
     const scope = yield* Effect.scope;
     const context = yield* Effect.context();
+    const starter = yield* createRunStarter({
+      network,
+      plane,
+      timeouts: options?.timeouts ?? {
+        idleTimeout: DEFAULT_RUN_IDLE_TIMEOUT,
+        maxDuration: DEFAULT_RUN_MAX_DURATION,
+      },
+      tracer,
+    });
 
     for (const reg of network.getAgentRegistrations().values()) {
       const attached: AttachedAgent = {
@@ -1100,6 +1189,7 @@ export const startAgents = (
         permits: permitsOf(reg),
         parallel: reg.agent.getParallel?.() ?? 1,
         tracer,
+        starter,
         layers: options?.layers,
         scope,
         context,
@@ -1111,4 +1201,5 @@ export const startAgents = (
     }
     // Stopping the agents drops the runs' outboxes: emits still queued will not be stored.
     yield* Effect.addFinalizer(() => Effect.sync(internals.releaseRuns));
+    return starter;
   });

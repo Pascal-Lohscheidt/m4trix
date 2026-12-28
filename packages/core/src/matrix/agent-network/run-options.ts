@@ -1,0 +1,150 @@
+import type { Schema as S } from 'effect';
+import type * as Duration from 'effect/Duration';
+import type { EventEnvelope } from '../agent-builder.js';
+import type { Principal } from '../principal.js';
+import type { AgentNetworkEventDef } from './agent-network-event.js';
+import type { Envelope } from './envelope.js';
+import type { AwaitedEvents, AwaitedResult } from './replies.js';
+import type { RunLimitOptions, RunOutcome } from './run-lifecycle.js';
+
+/** Starting a run and following it: what the app and the agents in it have in common. */
+
+type EventDef = AgentNetworkEventDef<string, S.Constraint>;
+
+/** The timeouts of a run (see `RunLimits`): of every run of an app, or of one. */
+export type RunTimeoutOptions = {
+  /**
+   * Fails a run (`m4trix:run.failed`, kind `idle-timeout`) once nothing happens in it for this
+   * long: no agent is at work, no run it began is going on and no event is published. Default
+   * `'60 seconds'`; `Infinity` for no limit.
+   */
+  idleTimeout?: Duration.Input;
+  /**
+   * Fails a run (kind `max-duration`) that is still going after this long. Default
+   * `'10 minutes'`; `Infinity` for no limit.
+   */
+  maxDuration?: Duration.Input;
+};
+
+/** Options of `app.start()`. The limits and timeouts are this run's, over those of the app. */
+export type StartRunOptions = {
+  /**
+   * The event that completes the run, as `endsOn` does for every run of a network; of a list,
+   * whichever comes first. Without it (and `endsOn`) an agent ends the run with `complete()`.
+   */
+  until?: AwaitedEvents;
+  /** The conversation the run belongs to: agents read its history. Default: a new one. */
+  contextId?: string;
+  /** Default: a fresh id. Rejects with `RunIdInUseError` for the id of another run. */
+  runId?: string;
+  /** Who the run acts for (`ctx.principal`): its events and history are only theirs. */
+  principal?: Principal;
+  /** Aborting it cancels the run (`m4trix:run.cancelled`, reason `client-abort`). */
+  signal?: AbortSignal;
+} & RunTimeoutOptions &
+  RunLimitOptions;
+
+/** Options of `app.run()`: those of `app.start()`, and which event to wait for. */
+export type RunUntilOptions<TUntil extends AwaitedEvents> = Omit<StartRunOptions, 'until'> & {
+  /** The event that ends the run and answers the call; of a list, whichever comes first. */
+  until: TUntil;
+};
+
+/** What `run.events()` gives besides the events of the run itself. */
+export type RunEventsOptions = {
+  /**
+   * Also the events of the runs begun in it with `ctx.run` and `ctx.start`, and in those, as they
+   * come. Tell them apart by `meta.runId`; `meta.parentRunId` says which run began one. Default
+   * `false`: only that they began and ended (`m4trix:child.started`, `m4trix:child.ended`).
+   */
+  children?: boolean;
+};
+
+/** A run started with `app.start()` or `ctx.start()`. */
+export type RunHandle = {
+  readonly runId: string;
+  readonly contextId: string;
+  /** Resolves with how the run ended, once it has. Never rejects: a failed run is an outcome. */
+  outcome(): Promise<RunOutcome>;
+  /** Stops the run (reason `requested`). `false` when it had already ended. */
+  cancel(): Promise<boolean>;
+  /**
+   * The run's events, from its start event to its run-end event (`m4trix:run.*`), after which the
+   * iteration ends. It starts from the beginning whenever and as often as it is called: durable
+   * events are all there, of the transient ones (token deltas) the newest 1000. Reading slowly, or
+   * not at all, never holds back the run. Payloads are values, as agents get them.
+   */
+  events(options?: RunEventsOptions): AsyncIterable<Envelope>;
+  /** Only the events of these definitions, typed: `for await (const e of run.events([Token]))`. */
+  events<const E extends EventDef>(
+    only: ReadonlyArray<E>,
+    options?: RunEventsOptions,
+  ): AsyncIterable<EventEnvelope<E>>;
+};
+
+/**
+ * Options of `ctx.start()`: those of `app.start()`, but for the principal, which is that of the run
+ * it is called in. Limits and timeouts left out are the app's. `maxDepth` counts from the start of
+ * the outermost run.
+ */
+export type ChildRunOptions = Omit<StartRunOptions, 'principal'>;
+
+/** Options of `ctx.run()`: those of `ctx.start()`, and which event to wait for. */
+export type ChildRunUntilOptions<TUntil extends AwaitedEvents = AwaitedEvents> = Omit<
+  ChildRunOptions,
+  'until'
+> & {
+  /** The event that ends the run and answers the call; of a list, whichever comes first. */
+  until: TUntil;
+};
+
+/**
+ * Runs `event` as a run of its own and waits for its answer: the payload of the `until` event, or
+ * for a list the event, whose `name` says which it is. For work that should have a conversation,
+ * limits and an end of its own, such as a research task a writer hands out.
+ *
+ * ```ts
+ * const report = await run(Research.make({ topic }), { until: ResearchDone, maxTokens: 200_000 });
+ * ```
+ *
+ * - `event` is one of the declared `emits`. It goes to the agents that listen to it on the main
+ *   channel, in the same app and for the same principal.
+ * - The run has a conversation of its own (`contextId`); pass that of an earlier one to go on with
+ *   it. Its agents see nothing of the conversation of the run it is called in.
+ * - It ends with the call it was made in: when the invocation (or tool call) returns without
+ *   waiting for it, fails, times out or is aborted, it is cancelled (reason `parent-ended`).
+ * - What it uses (`reportUsage`) counts towards the run it is called in as well, budgets included.
+ * - While an agent with `.concurrency(n)` waits for it, another invocation gets its place.
+ *
+ * Rejects with `RunEndedError` when the run ends without an answer, with `NoListenerError`,
+ * `RunIdInUseError` or `EmitValidationError` when it cannot start, and with `AgentAbortedError` when
+ * the run it is called in ends first.
+ */
+export type RunFn<TEvent = never> = <const TUntil extends AwaitedEvents>(
+  event: TEvent,
+  options: ChildRunUntilOptions<TUntil>,
+) => Promise<AwaitedResult<TUntil>>;
+
+/**
+ * Starts `event` as a run of its own, like `run`, without waiting for its end: resolves with a
+ * handle once it has begun. It goes on when the invocation is over, until the run it was started in
+ * ends. An agent that listens to `ChildRunEnded` is told of its end.
+ *
+ * ```ts
+ * await start(Build.make({ commit }), { until: BuildDone });
+ * ```
+ */
+export type StartFn<TEvent = never> = (
+  event: TEvent,
+  options?: ChildRunOptions,
+) => Promise<RunHandle>;
+
+/**
+ * Stands in for `run` of an agent or tool you run by hand, e.g. in a test:
+ * `agent.invoke({ triggerEvent, run: async () => ({ text: 'a report' }) })`. What it resolves with
+ * is what `run` resolves with, unchecked: a payload, or an event when several could answer.
+ */
+export type RunHandler<TEvent> = (event: TEvent, options: ChildRunUntilOptions) => Promise<unknown>;
+
+/** Stands in for `start` of an agent or tool you run by hand (see `RunHandler`). */
+export type StartHandler<TEvent> = (event: TEvent, options?: ChildRunOptions) => Promise<RunHandle>;

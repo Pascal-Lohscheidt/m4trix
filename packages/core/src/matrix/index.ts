@@ -30,6 +30,7 @@ export {
   type ProxyDef,
   type ProxyDirection,
 } from './agent-network/channel.js';
+export { ChildRunEnded } from './agent-network/child-run-ended.js';
 export { EventAggregator } from './agent-network/event-aggregator.js';
 export type {
   Envelope,
@@ -50,12 +51,21 @@ export {
   type AwaitedResult,
 } from './agent-network/replies.js';
 export type { ActingPrincipal, ReplyTarget, UnboundEvent } from './agent-network/run-control.js';
-export { NetworkStoppedError, RunEndedError, RunIdInUseError } from './agent-network/run-errors.js';
+export {
+  NetworkStoppedError,
+  NoListenerError,
+  RunEndedError,
+  RunIdInUseError,
+} from './agent-network/run-errors.js';
 export {
   AgentAbortedError,
   type AgentErrorEnvelope,
   type AgentErrorPayload,
   type AgentErrorPolicy,
+  type ChildEndedEnvelope,
+  type ChildEndedPayload,
+  type ChildStartedEnvelope,
+  type ChildStartedPayload,
   DEFAULT_RECONNECT_WINDOW,
   DEFAULT_RUN_IDLE_TIMEOUT,
   DEFAULT_RUN_LIMITS,
@@ -94,12 +104,21 @@ export type {
   ConversationHistory,
   ConversationScope,
   NetworkStartOptions,
-  RunHandle,
   RunningNetwork,
+} from './agent-network/running-network.js';
+export type {
+  ChildRunOptions,
+  ChildRunUntilOptions,
+  RunEventsOptions,
+  RunFn,
+  RunHandle,
+  RunHandler,
   RunTimeoutOptions,
   RunUntilOptions,
+  StartFn,
+  StartHandler,
   StartRunOptions,
-} from './agent-network/running-network.js';
+} from './agent-network/run-options.js';
 export { NonJsonPayloadError } from './agent-network/stored-payload.js';
 export {
   type AgentNetworkStore,
@@ -432,6 +451,7 @@ export {
 export { type ToolSearchOptions, toolSearch } from './tool-sources/tool-search.js';
 export {
   consoleNetworkTracer,
+  type NetworkRunStart,
   type NetworkTraceEndOptions,
   type NetworkTracer,
   type NetworkTraceStatus,

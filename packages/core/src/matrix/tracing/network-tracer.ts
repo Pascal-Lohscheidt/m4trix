@@ -41,14 +41,29 @@ export type NetworkUsageEvent = {
   tool?: { name: string; toolCallId: string };
   /** The report, without fields that were invalid. */
   usage: UsageReport;
-  /** The run's usage so far, this report included. */
+  /** The run's usage so far, this report and those of the runs begun in it included. */
   runUsage: RunUsage;
   /** The trace scope `onAgentInvokeStart` returned for the reporting invocation. */
   scope?: RunTraceScope;
 };
 
+/** Passed to `onRunStart`. */
+export type NetworkRunStart = {
+  runId: string;
+  contextId: string;
+  /** Set for a run begun in another one (`ctx.run`, `ctx.start`): record it as a part of that. */
+  parent?: {
+    /** The run it was begun in. */
+    runId: string;
+    /** The agent that began it, itself or with one of its tools. */
+    agentId: string;
+    /** The trace scope `onAgentInvokeStart` returned for the invocation that began it. */
+    scope?: RunTraceScope;
+  };
+};
+
 export type NetworkTracer = {
-  onRunStart(meta: { runId: string; contextId: string }): Promise<void>;
+  onRunStart(run: NetworkRunStart): Promise<void>;
   onRunEnd(
     meta: { runId: string; contextId: string },
     error?: Error,
@@ -120,9 +135,12 @@ export const noopNetworkTracer: NetworkTracer = {
 };
 
 export const consoleNetworkTracer: NetworkTracer = {
-  onRunStart: async ({ runId, contextId }) => {
+  onRunStart: async ({ runId, contextId, parent }) => {
     // eslint-disable-next-line no-console
-    console.log(`[trace] run.start runId=${runId} contextId=${contextId}`);
+    console.log(
+      `[trace] run.start runId=${runId} contextId=${contextId}` +
+        (parent ? ` parentRunId=${parent.runId} agentId=${parent.agentId}` : ''),
+    );
   },
   onRunEnd: async ({ runId, contextId }, error, options) => {
     // eslint-disable-next-line no-console
@@ -239,9 +257,21 @@ export function guardNetworkTracer(
     return scope;
   };
 
+  /** The tracer's own scope behind a guarded one; it never saw a fallback scope. */
+  const ownScope = (scope: RunTraceScope | undefined): RunTraceScope | undefined =>
+    scope && !fallbackScopes.has(scope) ? (originalScopes.get(scope) ?? scope) : undefined;
+
   const guarded: NetworkTracer & { [GUARDED]: true } = {
     [GUARDED]: true,
-    onRunStart: (meta) => attempt('onRunStart', () => tracer.onRunStart(meta), nothing),
+    onRunStart: (run) => {
+      let start = run;
+      if (run.parent) {
+        const { scope, ...parent } = run.parent;
+        const original = ownScope(scope);
+        start = { ...run, parent: { ...parent, ...(original && { scope: original }) } };
+      }
+      return attempt('onRunStart', () => tracer.onRunStart(start), nothing);
+    },
     onRunEnd: (meta, error, options) =>
       attempt('onRunEnd', () => tracer.onRunEnd(meta, error, options), nothing),
     onEventPublish: (event) =>
@@ -264,9 +294,7 @@ export function guardNetworkTracer(
     },
     onUsage: async ({ scope, ...event }) => {
       if (!tracer.onUsage) return;
-      // Hand the tracer its own scope back; it never saw a fallback scope.
-      const original =
-        scope && !fallbackScopes.has(scope) ? (originalScopes.get(scope) ?? scope) : undefined;
+      const original = ownScope(scope);
       await attempt(
         'onUsage',
         () =>

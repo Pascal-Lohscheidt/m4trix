@@ -5,6 +5,8 @@ import { assertAgentName } from './agent-name.js';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
 import { type EventHistory, emptyEventHistory } from './agent-network/history.js';
 import type { AskFn, AskHandler } from './agent-network/replies.js';
+import type { RunFn, RunHandler, StartFn, StartHandler } from './agent-network/run-options.js';
+import { createCallScope } from './call-scope.js';
 import type { AnyContextFold } from './context/context-fold.js';
 import {
   createFoldReader,
@@ -17,7 +19,16 @@ import type { Principal } from './principal.js';
 import { AgentToolCollection, type AnyToolDefinition } from './tool.js';
 import { noopRunTraceScope, type RunTraceScope } from './tracing/network-tracer.js';
 import type { UsageReport, UsageReporter } from './usage.js';
-import { type EmitValidationError, guardAsk, guardEmit, type RawAsk } from './validation.js';
+import {
+  type EmitValidationError,
+  guardAsk,
+  guardEmit,
+  guardRun,
+  guardStart,
+  type RawAsk,
+  type RawRun,
+  type RawStart,
+} from './validation.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
@@ -48,6 +59,13 @@ export type AgentContext<
    * the reply's payload (see `AskFn`).
    */
   ask: AskFn<TEmitEvent>;
+  /**
+   * Runs one of the declared `emits` as a run of its own and waits for its answer:
+   * `await run(Research.make({ topic }), { until: ResearchDone })` (see `RunFn`).
+   */
+  run: RunFn<TEmitEvent>;
+  /** Starts a run of its own without waiting for its end (see `StartFn`). */
+  start: StartFn<TEmitEvent>;
   /** The dependency layers declared with `.dependsOn(...)`, by name. */
   layers: LayersFromDeps<TDeps>;
   tools: AgentToolCollection<TTools, TDeps, TEmitEvent>;
@@ -236,6 +254,8 @@ export class Agent<
     triggerEvent?: TTriggerEvent;
     emit?: (event: TEmitEvent) => void;
     ask?: AskHandler<TEmitEvent>;
+    run?: RunHandler<TEmitEvent>;
+    start?: StartHandler<TEmitEvent>;
     layers?: LayersFromDeps<TDeps>;
     history?: EventHistory;
     /**
@@ -280,10 +300,12 @@ export class Agent<
       ((_event: TEmitEvent): void => {
         // no-op – will be wired by the network at runtime
       });
-    const rawAsk = (ask ??
-      (async () => {
-        throw new Error('ask is only available to an agent running in a network');
-      })) as RawAsk;
+    const outsideNetwork = (what: string) => async () => {
+      throw new Error(`${what} is only available to an agent running in a network`);
+    };
+    const rawAsk = (ask ?? outsideNetwork('ask')) as RawAsk;
+    const rawRun = (options?.run ?? outsideNetwork('run')) as RawRun;
+    const rawStart = (options?.start ?? outsideNetwork('start')) as RawStart;
     // An invalid emit fails the invocation even when the logic catches it.
     let invalidEmit: EmitValidationError | undefined;
     const onInvalidEmit = (error: EmitValidationError): void => {
@@ -302,12 +324,15 @@ export class Agent<
 
     const { runId = crypto.randomUUID(), contextId = crypto.randomUUID() } = triggerMeta ?? {};
     const tracingScope = tracing ?? noopRunTraceScope({ runId, contextId });
+    const invocation = createCallScope('invocation');
     try {
       await logic({
         params,
         triggerEvent: triggerEvent ?? (undefined as TTriggerEvent),
         emit: guardEmit(rawEmit, guard),
         ask: guardAsk<TEmitEvent>(rawAsk, guard),
+        run: guardRun<TEmitEvent>(rawRun, guard, invocation.signal),
+        start: guardStart<TEmitEvent>(rawStart, guard),
         layers: layersObj,
         // Tools check emits against their own declared events.
         tools: new AgentToolCollection(tools, layersObj, rawEmit, rawAsk, {
@@ -321,6 +346,8 @@ export class Agent<
           runId,
           contextId,
           emits: this.#declaredEmits,
+          run: rawRun,
+          start: rawStart,
         }),
         history: history ?? emptyEventHistory,
         folds: foldAccessors(
@@ -336,6 +363,8 @@ export class Agent<
       });
     } catch (error) {
       throw invalidEmit ?? error;
+    } finally {
+      invocation.end();
     }
     if (invalidEmit) throw invalidEmit;
     if (standaloneFailure) throw standaloneFailure.error;

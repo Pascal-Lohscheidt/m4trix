@@ -5,6 +5,7 @@ import { schemaText } from '../schema-text.js';
 import type { AgentNetwork, AnyAgent } from './agent-network.js';
 import type { AgentNetworkEventDef } from './agent-network-event.js';
 import { type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
+import { isReservedEventName } from './reserved-events.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
@@ -262,8 +263,23 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
   /** The channels `reg`'s emits of `event` land on. */
   const landsOn = (reg: Registration, event: string): ConfiguredChannel[] =>
     reg.publishesTo.filter((channel) => channelAcceptsEvent(channel, event));
+  /**
+   * True when `reg` can begin runs with `event` (`ctx.run`, `ctx.start`): it then goes to the main
+   * channel, wherever `reg` publishes. That `reg` itself hears whatever comes there does not count:
+   * an agent that is to be begun by its own event declares that it listens to it.
+   */
+  const beginsRuns = (reg: Registration, event: string): boolean =>
+    main !== undefined &&
+    channelAcceptsEvent(main, event) &&
+    registrations.some(
+      (other) =>
+        listensOn(other, event, main) &&
+        (other !== reg || other.agent.getListensTo?.().includes(event) === true),
+    );
   /** True when `event` may be published to `channel` (by an agent, or from outside). */
   const reaches = (event: string, channel: ConfiguredChannel): boolean => {
+    // The runtime's own go to every channel.
+    if (isReservedEventName(event)) return true;
     if (!channelAcceptsEvent(channel, event)) return false;
     if (isFedFromOutside(channel, main)) return true;
     if (channel.getEvents().some((e) => e.name === event)) return true;
@@ -290,6 +306,7 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
     if (!emits || emits.length === 0) continue;
     const agentId = reg.agent.getId();
     if (reg.publishesTo.length === 0) {
+      if (emits.every((event) => beginsRuns(reg, event.name))) continue;
       warnings.push({
         code: 'agent-publishes-nowhere',
         message: `${describeAgent(reg.agent)} emits events but publishes to no channel (publishTo), so its emits go nowhere`,
@@ -302,6 +319,7 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
       const channels = reg.publishesTo.map((c) => c.name as string);
       const targets = landsOn(reg, event);
       if (targets.length === 0) {
+        if (beginsRuns(reg, event)) continue;
         errors.push({
           code: 'emit-not-accepted',
           message: `${describeAgent(reg.agent)} emits "${event}", but none of the channels it publishes to (${quote(channels)}) accepts it (channel.events([...]))`,
@@ -314,6 +332,7 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
       const consumed =
         replies.has(event) ||
         terminalEvents.has(event) ||
+        beginsRuns(reg, event) ||
         // Transient events are never stored, so no fold sees them.
         (folded.has(event) && !transient) ||
         targets.some(

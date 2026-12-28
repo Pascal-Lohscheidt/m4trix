@@ -8,11 +8,13 @@ import type { EventMeta } from './agent-network-event.js';
 import { askInRun } from './asks.js';
 import type { AttachedAgent } from './attached-agent.js';
 import { type ConfiguredChannel, channelAcceptsEvent } from './channel.js';
+import { childRunsOf } from './child-runs.js';
 import type { Envelope } from './envelope.js';
 import { payloadForSpan } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
 import { storeKeyOf } from './history.js';
 import type { MailboxEntry, Turn } from './mailboxes.js';
+import { type Place, withPlace } from './place.js';
 import type { PlaneInternals } from './plane-internals.js';
 import { type AskOptions, type AwaitedEvents, awaitedResult } from './replies.js';
 import {
@@ -161,7 +163,7 @@ export function handleEntry(
     onSkip: internals.reportSkip,
     onRead: foldReadReporter(internals.metric),
   });
-  const invokeAndTrace = Effect.gen(function* () {
+  const invokeAndTrace = Effect.fnUntraced(function* (place: Place | undefined) {
     const scope = yield* Effect.promise(() =>
       networkTracer.onAgentInvokeStart({ agentId, channel, trigger: envelope }),
     );
@@ -229,6 +231,15 @@ export function handleEntry(
           const reply = await Effect.runPromise(Effect.raceFirst(answer, abortedByRunEnd));
           return awaitedResult(awaited, reply);
         },
+        ...childRunsOf({
+          internals,
+          attached,
+          parent: { meta: { runId: meta.runId, contextId: meta.contextId }, run },
+          emitMeta,
+          principal,
+          scope,
+          place,
+        }),
         layers,
         history,
         foldReader,
@@ -327,23 +338,25 @@ export function handleEntry(
   });
 
   // `endRun` waits for tracked invocations, so their spans close before the run's.
-  const tracked = Effect.acquireUseRelease(
-    Effect.sync(() => {
-      const settled = Deferred.makeUnsafe<void>();
-      run.invocations.add(settled);
-      return settled;
-    }),
-    () => invokeAndTrace,
-    (settled) =>
+  const tracked = (place?: Place) =>
+    Effect.acquireUseRelease(
       Effect.sync(() => {
-        run.invocations.delete(settled);
-        Deferred.doneUnsafe(settled, Exit.void);
+        const settled = Deferred.makeUnsafe<void>();
+        run.invocations.add(settled);
+        return settled;
       }),
-  );
+      () => invokeAndTrace(place),
+      (settled) =>
+        Effect.sync(() => {
+          run.invocations.delete(settled);
+          Deferred.doneUnsafe(settled, Exit.void);
+        }),
+    );
   // An ended run starts no new invocations, including ones that waited for a permit.
-  const guarded = Effect.suspend(() => (runEnded() ? Effect.void : tracked));
+  const guarded = (place?: Place) =>
+    Effect.suspend(() => (runEnded() ? Effect.void : tracked(place)));
 
-  return (attached.permits ? attached.permits.withPermits(1)(guarded) : guarded).pipe(
+  return (attached.permits ? withPlace(attached.permits, guarded) : guarded()).pipe(
     // Agent failures are handled above; anything reaching here is a runtime defect.
     Effect.catchCause((cause: Cause.Cause<unknown>) =>
       Cause.hasInterruptsOnly(cause)

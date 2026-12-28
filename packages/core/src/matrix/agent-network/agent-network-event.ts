@@ -43,6 +43,11 @@ export const EventMetaSchema = S.Struct({
    * outside. The runtime sets it: a value on an event published from outside is dropped.
    */
   agent: S.optional(S.String),
+  /**
+   * `runId` of the run this one was begun in (`ctx.run`, `ctx.start`); absent on events of any other
+   * run. The runtime sets it, as it does `agent`.
+   */
+  parentRunId: S.optional(S.String),
 });
 
 export type EventMeta = S.Schema.Type<typeof EventMetaSchema>;
@@ -165,35 +170,44 @@ export const AgentNetworkEvent = {
         `AgentNetworkEvent.of: "${name}" uses the reserved "${RESERVED_EVENT_PREFIX}" prefix`,
       );
     }
-    type Payload = S.Schema.Type<PS>;
-    type Bound = { name: EventName; meta: EventMeta; payload: Payload };
-    const envelopeSchema = S.Struct({
-      name: S.Literal(name),
-      meta: EventMetaSchema,
-      payload,
-    });
-    const orThrow = <A>(result: Result.Result<unknown, ReadonlyArray<ValidationIssue>>): A => {
-      if (Result.isFailure(result)) throw new InvalidEventError(name, result.failure);
-      return result.success as A;
-    };
-
-    return {
-      _tag: 'AgentNetworkEventDef' as const,
-      name,
-      payload,
-      transient: options?.transient ?? false,
-      make: (value) => ({ name, payload: orThrow<Payload>(construct(payload, value)) }),
-      fromJson: (json) => ({ name, payload: orThrow<Payload>(acceptJson(payload, json)) }),
-      makeBound: (meta, value) => ({
-        name,
-        meta: orThrow<EventMeta>(boundMeta(meta)),
-        payload: orThrow<Payload>(construct(payload, value)),
-      }),
-      decode: (envelope) => orThrow<Bound>(acceptJson(envelopeSchema, envelope)),
-      is: S.is(envelopeSchema) as unknown as (u: unknown) => u is Bound,
-    };
+    return defineEvent(name, payload, options);
   },
 };
+
+/** @internal `AgentNetworkEvent.of`, for the runtime's own events too. */
+export function defineEvent<const EventName extends string, PS extends S.Constraint>(
+  name: EventName,
+  payload: PS,
+  options?: AgentNetworkEventOptions,
+): AgentNetworkEventDef<EventName, PS> {
+  type Payload = S.Schema.Type<PS>;
+  type Bound = { name: EventName; meta: EventMeta; payload: Payload };
+  const envelopeSchema = S.Struct({
+    name: S.Literal(name),
+    meta: EventMetaSchema,
+    payload,
+  });
+  const orThrow = <A>(result: Result.Result<unknown, ReadonlyArray<ValidationIssue>>): A => {
+    if (Result.isFailure(result)) throw new InvalidEventError(name, result.failure);
+    return result.success as A;
+  };
+
+  return {
+    _tag: 'AgentNetworkEventDef' as const,
+    name,
+    payload,
+    transient: options?.transient ?? false,
+    make: (value) => ({ name, payload: orThrow<Payload>(construct(payload, value)) }),
+    fromJson: (json) => ({ name, payload: orThrow<Payload>(acceptJson(payload, json)) }),
+    makeBound: (meta, value) => ({
+      name,
+      meta: orThrow<EventMeta>(boundMeta(meta)),
+      payload: orThrow<Payload>(construct(payload, value)),
+    }),
+    decode: (envelope) => orThrow<Bound>(acceptJson(envelopeSchema, envelope)),
+    is: S.is(envelopeSchema) as unknown as (u: unknown) => u is Bound,
+  };
+}
 
 /** `meta` checked, with fresh ids where it has none; its issues are at `meta`. */
 function boundMeta(

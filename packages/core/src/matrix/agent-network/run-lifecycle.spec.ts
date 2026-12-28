@@ -31,6 +31,8 @@ describe('run lifecycle events', () => {
       failed: 'm4trix:run.failed',
       cancelled: 'm4trix:run.cancelled',
       agentError: 'm4trix:agent.error',
+      childStarted: 'm4trix:child.started',
+      childEnded: 'm4trix:child.ended',
     });
     for (const name of Object.values(RunLifecycleEvent)) {
       expect(isReservedEventName(name)).toBe(true);
@@ -46,7 +48,10 @@ describe('run lifecycle events', () => {
     expect(isRunEndEnvelope(envelope(RunLifecycleEvent.cancelled))).toBe(true);
     expect(isRunEndEnvelope(envelope(RunLifecycleEvent.agentError))).toBe(false);
     expect(isRunEndEnvelope(envelope('answer'))).toBe(false);
-    expect(isRunLifecycleEnvelope(envelope(RunLifecycleEvent.agentError))).toBe(true);
+    expect(isRunEndEnvelope(envelope(RunLifecycleEvent.childEnded))).toBe(false);
+    for (const name of Object.values(RunLifecycleEvent)) {
+      expect(isRunLifecycleEnvelope(envelope(name))).toBe(true);
+    }
     expect(isRunLifecycleEnvelope(envelope('answer'))).toBe(false);
   });
 

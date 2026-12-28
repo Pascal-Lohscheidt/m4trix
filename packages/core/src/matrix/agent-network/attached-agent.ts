@@ -4,6 +4,7 @@ import type { AnyAgent } from './agent-network.js';
 import type { AgentNetworkEventDef } from './agent-network-event.js';
 import type { ChannelName, ConfiguredChannel } from './channel.js';
 import type { Envelope } from './envelope.js';
+import type { RunStarter } from './run-starter.js';
 
 /** An agent started on a plane by `startAgents`. */
 export type AttachedAgent = {
@@ -17,6 +18,8 @@ export type AttachedAgent = {
   /** How many events of one run the agent handles at once (`AgentBuilder.parallel`). */
   readonly parallel: number;
   readonly tracer: NetworkTracer;
+  /** Starts the runs its invocations begin. */
+  readonly starter: RunStarter;
   readonly layers: Record<string, unknown> | undefined;
   /** Scope of `startAgents`: the agent's per-run fibers live in it. */
   readonly scope: Scope.Scope;

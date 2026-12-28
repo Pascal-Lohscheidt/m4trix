@@ -18,7 +18,8 @@ function runOn(plane = newPlane(), runId = 'r', principalId?: string) {
     awaitConcluded: Effect.never,
     cancel: () => Effect.succeed(false),
   };
-  const running: RunningRun = { plane, meta: { runId, contextId: 'c' }, principalId, run };
+  const meta = { runId, contextId: 'c' };
+  const running: RunningRun = { plane, meta, principalId, run, isChild: false };
   const end = (): void => {
     outcome = { status: 'cancelled', payload: { reason: 'requested' } };
   };

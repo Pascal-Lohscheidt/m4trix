@@ -1,0 +1,327 @@
+import { Deferred, Effect, Exit } from 'effect';
+import * as Duration from 'effect/Duration';
+import type { Principal } from '../principal.js';
+import type { RunTraceScope } from '../tracing/network-tracer.js';
+import type { RawRun, RawStart } from '../validation.js';
+import type { EventMeta } from './agent-network-event.js';
+import type { AttachedAgent } from './attached-agent.js';
+import type { RunMeta } from './envelope.js';
+import type { Place } from './place.js';
+import type { PlaneInternals } from './plane-internals.js';
+import type { UnboundEvent } from './run-control.js';
+import {
+  AgentAbortedError,
+  type ChildEndedEnvelope,
+  type ChildStartedEnvelope,
+  type ChildStartedPayload,
+  RunLifecycleEvent,
+  type RunOutcome,
+} from './run-lifecycle.js';
+import type { ChildRunOptions } from './run-options.js';
+import { beginWork, finishWork, type RunInTree } from './run-records.js';
+import { answerOf, type CheckedRun, type ClaimedRun } from './run-starter.js';
+
+/**
+ * Runs begun in a run (`ctx.run`, `ctx.start`) and what links them to it: it ends them when it ends,
+ * and is told when they are over.
+ */
+
+/** A run as the one it was begun in holds on to it. */
+export type ChildRun = {
+  readonly meta: RunMeta;
+  readonly parent: RunInTree;
+  /** The agent that began it, and the trace scope of its invocation. */
+  readonly agentId: string;
+  readonly scope: RunTraceScope;
+  /** Succeeds once the parent's events say that it began: its own end comes after that. */
+  readonly introduced: Effect.Effect<void>;
+  /** Called when it is over (`TrackedRun.awaitConcluded`), before anybody who waits for that. */
+  readonly onConcluded: () => void;
+  /** Called when its run-end event is on its way to every stream, or will never be. */
+  readonly onDelivered: () => void;
+  /** Tells an ending parent that it is over, if that is still in its queue. */
+  readonly announceNow: () => void;
+  /** Succeeds once the parent was told, and the run is traced to its end. */
+  readonly settled: Effect.Effect<void>;
+};
+
+/**
+ * Upper bound on what holds up the parent once a child is over: a tracer, the store's write of
+ * `m4trix:child.ended`.
+ */
+const SETTLE_TIMEOUT = Duration.seconds(5);
+
+/**
+ * Upper bound on how long `m4trix:child.ended` waits for the child's run-end event to be on its way,
+ * so that who streams both gets them in order. A stream nobody reads may hold it back for ever.
+ */
+const DELIVERY_TIMEOUT = Duration.seconds(2);
+
+/** An invocation that can begin runs. */
+type Beginner = {
+  readonly internals: PlaneInternals;
+  readonly attached: AttachedAgent;
+  readonly parent: RunInTree;
+  /** The meta of the invocation's emits. */
+  readonly emitMeta: EventMeta;
+  readonly principal: Principal | undefined;
+  readonly scope: RunTraceScope;
+  /** Its place among the agent's `concurrency(n)`, when that is limited. */
+  readonly place: Place | undefined;
+};
+
+/** `ctx.run` and `ctx.start` of an invocation, before they are checked and typed. */
+export function childRunsOf(beginner: Beginner): {
+  readonly run: RawRun;
+  readonly start: RawStart;
+} {
+  const { place, parent } = beginner;
+  /** Carries out `effect` unless the run ends first. */
+  const inRun = <A>(effect: Effect.Effect<A, unknown>): Promise<A> =>
+    Effect.runPromise(
+      Effect.raceFirst(
+        effect,
+        Effect.flatMap(Deferred.await(parent.run.ended), () => Effect.fail(abortedBy(parent))),
+      ),
+    );
+  return {
+    run: async (event, options, within) => {
+      const checked = check(beginner, 'ctx.run', event, options, within);
+      return inRun(
+        Effect.gen(function* () {
+          const child = yield* beginRun(beginner, checked, { isAwaited: true }, (begun) => begun);
+          const comeBack = place?.leave() ?? Effect.void;
+          const answer = yield* Effect.exit(
+            Effect.tryPromise({
+              try: () => answerOf(child, options.until, 'ctx.run'),
+              catch: (error) => error,
+            }),
+          );
+          yield* comeBack;
+          return yield* answer;
+        }),
+      );
+    },
+    start: async (event, options) => {
+      const checked = check(beginner, 'ctx.start', event, options);
+      return inRun(
+        Effect.gen(function* () {
+          const { handle, begun } = yield* beginRun(
+            beginner,
+            checked,
+            { isAwaited: false },
+            (child) => ({ handle: child.follow(), begun: child.begun }),
+          );
+          yield* Effect.promise(begun);
+          return handle;
+        }),
+      );
+    },
+  };
+}
+
+/** What an agent gets that began a run too late. */
+const abortedBy = ({ run }: RunInTree): AgentAbortedError =>
+  new AgentAbortedError(run.outcome?.status ?? 'cancelled');
+
+/** Throws for what cannot be begun. Called at once, so the event is taken as it is now. */
+function check(
+  { internals, attached, parent, emitMeta, principal }: Beginner,
+  caller: string,
+  event: UnboundEvent,
+  options: ChildRunOptions | undefined,
+  within?: AbortSignal,
+): CheckedRun {
+  if (parent.run.outcome) throw abortedBy(parent);
+  const { agent, depth, causationId } = emitMeta;
+  return attached.starter.check({
+    caller,
+    event,
+    options: { ...options, principal },
+    begunBy: {
+      meta: { agent, depth, ...(causationId !== undefined && { causationId }) },
+      prepare: (envelope) => internals.payloads.prepareEmit(envelope, attached),
+      within,
+    },
+  });
+}
+
+/**
+ * Begins a run in the parent's, in order with the invocation's emits, and succeeds with what `use`
+ * makes of it before anything happened in it. Fails, beginning nothing, when its id is in use or
+ * the parent is over.
+ */
+function beginRun<A>(
+  beginner: Beginner,
+  checked: CheckedRun,
+  how: { readonly isAwaited: boolean },
+  use: (claimed: ClaimedRun) => A,
+): Effect.Effect<A, unknown> {
+  const { internals, attached, parent } = beginner;
+  const { starter } = attached;
+  return Effect.suspend(() => {
+    const begun = Deferred.makeUnsafe<A, unknown>();
+    const begin = Effect.suspend(() => {
+      const link = linkOf(beginner, checked, how, () => claimed);
+      let claimed: ClaimedRun;
+      try {
+        if (parent.run.outcome) throw abortedBy(parent);
+        claimed = starter.claim(checked, link.child);
+      } catch (error) {
+        return Deferred.fail(begun, error);
+      }
+      link.hold();
+      Deferred.doneUnsafe(begun, Exit.succeed(use(claimed)));
+      // Said first: who reads the parent's events knows the run before the first of its events.
+      return internals
+        .tellRun(link.started, { toAgents: false })
+        .pipe(Effect.ensuring(Effect.sync(link.introduced)));
+    });
+    return internals.enqueue(parent.run, Effect.asVoid(begin))
+      ? Deferred.await(begun)
+      : Effect.fail(abortedBy(parent));
+  });
+}
+
+/** What ties the run `checked` to its parent, once it is `claimed`. */
+function linkOf(
+  { internals, attached, parent, emitMeta, scope }: Beginner,
+  { meta, event }: CheckedRun,
+  { isAwaited }: { readonly isAwaited: boolean },
+  claimed: () => ClaimedRun,
+) {
+  const { starter, agentId } = attached;
+  const { agent: _agent, ...parentMeta } = emitMeta;
+  const about: ChildStartedPayload = { ...meta, event: event.name, agent: agentId };
+  const started: ChildStartedEnvelope = {
+    name: RunLifecycleEvent.childStarted,
+    meta: { ...parentMeta, eventId: crypto.randomUUID() },
+    payload: about,
+  };
+  const introduced = Deferred.makeUnsafe<void>();
+  const delivered = Deferred.makeUnsafe<void>();
+  const announced = Deferred.makeUnsafe<void>();
+  const traced = Deferred.makeUnsafe<void>();
+  const settled = Deferred.makeUnsafe<void>();
+  const done = (deferred: Deferred.Deferred<void>) => (): void => {
+    Deferred.doneUnsafe(deferred, Exit.void);
+  };
+
+  const endedEnvelope = (): ChildEndedEnvelope => {
+    const outcome = claimed().run.outcome() as RunOutcome;
+    const answer = claimed().answer();
+    const { usage } = outcome.payload;
+    return {
+      name: RunLifecycleEvent.childEnded,
+      meta: {
+        ...parentMeta,
+        causationId: started.meta.eventId,
+        // One hop on from the run's start: agents that go on starting runs come to `maxDepth`.
+        depth: (parentMeta.depth ?? 0) + 1,
+        eventId: crypto.randomUUID(),
+      },
+      payload: {
+        ...about,
+        status: outcome.status,
+        ...(usage && { usage }),
+        ...(outcome.status === 'failed' && { error: outcome.payload.error }),
+        ...(answer && { result: internals.payloads.wire(answer) }),
+      },
+    };
+  };
+
+  let isConcluded = false;
+  let isAnnouncing = false;
+  const announce = Effect.suspend(() => {
+    // Queued in the parent's outbox and, once that ends, carried out at once: whichever is first.
+    if (isAnnouncing) return Effect.void;
+    isAnnouncing = true;
+    const ended = endedEnvelope();
+    // Who waits for the run is told by `ctx.run` itself.
+    const isForAgents = !isAwaited && internals.isListenedTo(ended.name);
+    const isTooDeep = isForAgents && (ended.meta.depth ?? 0) > parent.run.limits.maxDepth;
+    return Deferred.await(delivered).pipe(
+      Effect.timeoutOption(DELIVERY_TIMEOUT),
+      Effect.andThen(
+        Effect.suspend(() =>
+          // Not after the parent's own run-end event: it did not wait that long.
+          parent.run.children.has(child)
+            ? internals.tellRun(ended, { toAgents: isForAgents && !isTooDeep })
+            : Effect.void,
+        ),
+      ),
+      Effect.ensuring(Effect.sync(done(announced))),
+      // Not before: the parent's end waits until it was told.
+      Effect.andThen(isTooDeep ? internals.failOnLimit(parent.meta, 'depth') : Effect.void),
+    );
+  });
+
+  const child: ChildRun = {
+    meta,
+    parent,
+    agentId,
+    scope,
+    introduced: Deferred.await(introduced),
+    onConcluded: () => {
+      if (isConcluded) return;
+      isConcluded = true;
+      // In order with what the agent emits next: it may have waited for the run.
+      if (parent.run.outcome || !internals.enqueue(parent.run, announce)) Effect.runFork(announce);
+    },
+    onDelivered: done(delivered),
+    announceNow: () => {
+      if (isConcluded) Effect.runFork(announce);
+    },
+    settled: Deferred.await(settled),
+  };
+
+  /** Settles once the run is over: soon after, however long its tracer or the store may take. */
+  const settle = Effect.gen(function* () {
+    yield* claimed().run.awaitConcluded;
+    yield* Effect.andThen(Deferred.await(announced), Deferred.await(traced)).pipe(
+      Effect.timeoutOption(SETTLE_TIMEOUT),
+    );
+    yield* finishWork(parent.run);
+    parent.run.children.delete(child);
+    done(settled)();
+  });
+
+  return {
+    child,
+    started,
+    /** Makes the parent wait for it: idle time does not pass, and its end ends the run. */
+    hold: (): void => {
+      parent.run.children.add(child);
+      beginWork(parent.run);
+      // On its own: it has to come to its end even when the plane's agents are stopped.
+      Effect.runFork(settle);
+    },
+    /** The parent's events say that it began: it can. */
+    introduced: (): void => {
+      done(introduced)();
+      starter.fork(Effect.ensuring(claimed().carryOut, Effect.sync(done(traced))));
+    },
+  };
+}
+
+/**
+ * Ends the runs begun in `run`, which has just ended, with `end`. Succeeds once every one is over
+ * and `run` was told so.
+ */
+export function endChildren(
+  run: RunInTree['run'],
+  end: (child: RunMeta) => Effect.Effect<unknown>,
+): Effect.Effect<Effect.Effect<void>> {
+  const children = [...run.children];
+  if (children.length === 0) return Effect.succeed(Effect.void);
+  return Effect.forEach(children, (child) =>
+    Effect.andThen(end(child.meta), Effect.sync(child.announceNow)),
+  ).pipe(
+    Effect.as(
+      Effect.forEach(children, (child) => child.settled, {
+        concurrency: 'unbounded',
+        discard: true,
+      }),
+    ),
+  );
+}

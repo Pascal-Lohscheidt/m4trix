@@ -9,6 +9,8 @@ export type RunningRun = {
   /** The run's principal; `undefined` for an anonymous run. */
   readonly principalId: string | undefined;
   readonly run: TrackedRun;
+  /** True for a run begun in another one, which ends it. */
+  readonly isChild: boolean;
 };
 
 /**

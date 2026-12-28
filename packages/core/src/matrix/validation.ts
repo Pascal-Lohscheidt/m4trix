@@ -1,6 +1,15 @@
 import { Result, type Schema as S } from 'effect';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
 import type { AskFn, AskHandler, AskOptions, AwaitedEvents } from './agent-network/replies.js';
+import type {
+  ChildRunOptions,
+  ChildRunUntilOptions,
+  RunFn,
+  RunHandler,
+  StartFn,
+  StartHandler,
+} from './agent-network/run-options.js';
+import { isReservedEventName } from './agent-network/reserved-events.js';
 import { decodeWire, jsonCodecOf } from './json-codec.js';
 import { type ToolIssue, toToolIssues } from './tool-errors.js';
 
@@ -228,7 +237,8 @@ export function validateEmit(
   };
   const eventName = String(candidate.name);
   const def = emits.find((e) => e.name === candidate.name);
-  if (!def) {
+  // Declared or not, the runtime's events are its own word (`ChildRunEnded`).
+  if (!def || isReservedEventName(eventName)) {
     throw new EmitValidationError({
       eventName,
       ...source,
@@ -248,16 +258,12 @@ export function validateEmit(
   return { name: def.name, payload: payload.success };
 }
 
-/** Runs `fn`; an `EmitValidationError` it throws is attributed to the source and reported. */
-function reportingInvalidEmits<T>(options: EmitGuardOptions, fn: () => T): T {
-  try {
-    return fn();
-  } catch (error) {
-    if (!isEmitValidationError(error)) throw error;
-    const attributed = error.withSource(options.source);
-    options.onInvalidEmit?.(attributed);
-    throw attributed;
-  }
+/** `error`, which is attributed to the source and reported when it is an `EmitValidationError`. */
+function reported(error: unknown, options: EmitGuardOptions): unknown {
+  if (!isEmitValidationError(error)) return error;
+  const attributed = error.withSource(options.source);
+  options.onInvalidEmit?.(attributed);
+  return attributed;
 }
 
 /** @internal `emit`, publishing only valid events and throwing on the rest. */
@@ -265,10 +271,13 @@ export function guardEmit<E>(
   emit: (event: E) => void,
   options: EmitGuardOptions,
 ): (event: E) => void {
-  return (event) =>
-    reportingInvalidEmits(options, () =>
-      emit(validateEmit(options.emits, event, options.source) as E),
-    );
+  return (event) => {
+    try {
+      emit(validateEmit(options.emits, event, options.source) as E);
+    } catch (error) {
+      throw reported(error, options);
+    }
+  };
 }
 
 /**
@@ -286,15 +295,51 @@ function handled<T>(promise: Promise<T>): Promise<T> {
   return promise;
 }
 
+type ValidEvent = ReturnType<typeof validateEmit>;
+
+/** What `send` makes of `event`, once that is checked: rejects with `EmitValidationError` if not. */
+const sendingValid = <T>(
+  event: unknown,
+  options: EmitGuardOptions,
+  send: (event: ValidEvent) => Promise<T>,
+): Promise<T> =>
+  handled(
+    (async () => {
+      try {
+        return await send(validateEmit(options.emits, event, options.source));
+      } catch (error) {
+        throw reported(error, options);
+      }
+    })(),
+  );
+
 /** @internal The `ask` of an agent or tool: rejects with `EmitValidationError` for invalid requests. */
-export function guardAsk<TRequest>(ask: RawAsk, options: EmitGuardOptions): AskFn<TRequest> {
-  const guarded = async (
-    request: TRequest,
-    reply: AwaitedEvents,
-    askOptions?: AskOptions,
-  ): Promise<unknown> =>
-    reportingInvalidEmits(options, () =>
-      ask(validateEmit(options.emits, request, options.source), reply, askOptions),
-    );
-  return ((...args: Parameters<typeof guarded>) => handled(guarded(...args))) as AskFn<TRequest>;
-}
+export const guardAsk = <TRequest>(ask: RawAsk, options: EmitGuardOptions): AskFn<TRequest> =>
+  ((request: TRequest, reply: AwaitedEvents, askOptions?: AskOptions) =>
+    sendingValid(request, options, (event) => ask(event, reply, askOptions))) as AskFn<TRequest>;
+
+/**
+ * @internal `run` as the runtime passes it to agents and tools. The run ends (`parent-ended`) once
+ * `within` aborts: the invocation or tool call it was begun in is over.
+ */
+export type RawRun = (
+  ...args: [...Parameters<RunHandler<ValidEvent>>, within?: AbortSignal]
+) => Promise<unknown>;
+
+/** @internal `start` as the runtime passes it to agents and tools. */
+export type RawStart = StartHandler<ValidEvent>;
+
+/** @internal The `run` of an agent or tool, for as long as the call it is given to takes. */
+export const guardRun = <TEvent>(
+  run: RawRun,
+  options: EmitGuardOptions,
+  within: () => AbortSignal,
+): RunFn<TEvent> =>
+  ((event: TEvent, runOptions: ChildRunUntilOptions) =>
+    sendingValid(event, options, (valid) => run(valid, runOptions, within()))) as RunFn<TEvent>;
+
+/** @internal The `start` of an agent or tool. */
+export const guardStart =
+  <TEvent>(start: RawStart, options: EmitGuardOptions): StartFn<TEvent> =>
+  (event: TEvent, runOptions?: ChildRunOptions) =>
+    sendingValid(event, options, (valid) => start(valid, runOptions));

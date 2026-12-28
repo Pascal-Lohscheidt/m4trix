@@ -57,7 +57,8 @@ export function recordRunMetrics(
       attributes: { status, durability },
     });
   }
-  const usage = run.usage;
+  // Its own: the runs begun in it report theirs, and who adds up all runs counts each once.
+  const usage = run.ownUsage;
   if (!usage) return;
   for (const [type, value] of [
     ['input', usage.inputTokens],

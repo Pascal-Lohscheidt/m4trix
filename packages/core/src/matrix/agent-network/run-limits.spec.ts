@@ -17,7 +17,8 @@ import {
   type RunLimitName,
   type RunLimitOptions,
 } from './run-lifecycle.js';
-import type { NetworkStartOptions, StartRunOptions } from './running-network.js';
+import type { NetworkStartOptions } from './running-network.js';
+import type { StartRunOptions } from './run-options.js';
 
 const start = AgentNetworkEvent.of('start', S.Struct({}));
 const note = AgentNetworkEvent.of('note', S.Struct({ from: S.String }));

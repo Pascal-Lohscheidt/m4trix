@@ -12,6 +12,7 @@ import {
 } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import type { ConfiguredChannel } from './channel.js';
+import { ChildRunEnded } from './child-run-ended.js';
 import { EventAggregator } from './event-aggregator.js';
 import {
   type NetworkValidationResult,
@@ -267,6 +268,96 @@ describe('network wiring check', () => {
       );
 
       expect(error.errors.map((e) => e.code)).toEqual(['emit-not-accepted']);
+    });
+  });
+
+  describe('events that begin child runs', () => {
+    const worker = Agent.of('worker')
+      .listensTo([note])
+      .emits([done])
+      .logic(async () => {});
+
+    test('go to the main channel, wherever their agent publishes', () => {
+      const result = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
+        const out = createChannel('out').events([answer]);
+        registerAgent(worker).subscribe(mainChannel).publishTo(mainChannel);
+        registerAgent(agent({ name: 'lead', emits: [answer, note] }))
+          .subscribe(mainChannel)
+          .publishTo(createChannel('client').events([answer]));
+        registerAgent(agent({ name: 'refused', emits: [note] }))
+          .subscribe(mainChannel)
+          .publishTo(out);
+        registerAgent(agent({ name: 'silent', emits: [note] })).subscribe(mainChannel);
+      }).validate();
+
+      expect(result).toEqual({ errors: [], warnings: [] });
+    });
+
+    test('may be heard by the agent itself, if it says so', () => {
+      const node = Agent.of('node').emits([note]);
+      const warningsFor = (listener: AnyAgent) =>
+        AgentNetwork.setup(
+          ({ mainChannel, registerAgent }) => {
+            registerAgent(listener).subscribe(mainChannel);
+          },
+          { logger: recordingLogger() },
+        )
+          .validate()
+          .warnings.map(({ code }) => code);
+
+      expect(
+        warningsFor(
+          node
+            .listensTo([note])
+            .logic(async () => {})
+            .produce(),
+        ),
+      ).toEqual([]);
+      // One that hears everything does not mean to be begun by its own event.
+      expect(warningsFor(node.logic(async () => {}).produce())).toEqual([
+        'agent-publishes-nowhere',
+      ]);
+    });
+
+    test('are reported as before when nobody listens to them there', () => {
+      const logger = recordingLogger();
+      const network = AgentNetwork.setup(
+        ({ mainChannel, createChannel, registerAgent }) => {
+          const internal = createChannel('internal');
+          registerAgent(worker).subscribe(createChannel('elsewhere')).publishTo(mainChannel);
+          registerAgent(agent({ name: 'lead', emits: [note] }))
+            .subscribe(mainChannel)
+            .publishTo(internal);
+          registerAgent(agent({ name: 'silent', emits: [note] })).subscribe(mainChannel);
+        },
+        { logger },
+      );
+
+      const { warnings } = network.validate();
+      expect(warnings.map(({ code, agentId }) => [code, agentId])).toEqual([
+        ['unconsumed-event', 'lead'],
+        ['agent-publishes-nowhere', 'silent'],
+        ['agent-unreachable', 'worker'],
+      ]);
+      const error = setupError(() =>
+        AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
+          registerAgent(agent({ name: 'lead', emits: [note] }))
+            .subscribe(mainChannel)
+            .publishTo(createChannel('out').events([answer]));
+        }),
+      );
+      expect(error.errors.map(({ code }) => code)).toEqual(['emit-not-accepted']);
+    });
+
+    test('ChildRunEnded reaches its listeners on every channel', () => {
+      const collector = Agent.of('collector')
+        .listensTo([ChildRunEnded])
+        .logic(async () => {});
+      const network = AgentNetwork.setup(({ createChannel, registerAgent }) => {
+        registerAgent(collector).subscribe(createChannel('jobs').events([note]));
+      });
+
+      expect(network.validate()).toEqual({ errors: [], warnings: [] });
     });
   });
 

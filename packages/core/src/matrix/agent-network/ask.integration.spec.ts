@@ -9,7 +9,7 @@ import { AgentNetworkEvent } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
 import { createInMemoryTransport } from './event-transport.js';
 import { AskTimeoutError } from './replies.js';
-import type { RunHandle } from './running-network.js';
+import type { RunHandle } from './run-options.js';
 
 const Go = AgentNetworkEvent.of('go', S.Struct({}));
 const Done = AgentNetworkEvent.of('done', S.Struct({ result: S.String }));

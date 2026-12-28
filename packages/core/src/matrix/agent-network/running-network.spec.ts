@@ -11,10 +11,16 @@ import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js'
 import { AgentNetworkEvent, type EventMeta } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
 import { inspectEventPlane } from './plane-internals.js';
-import { NetworkStoppedError, RunEndedError, RunIdInUseError } from './run-errors.js';
+import {
+  NetworkStoppedError,
+  NoListenerError,
+  RunEndedError,
+  RunIdInUseError,
+} from './run-errors.js';
 import { ReservedEventNameError, RunLifecycleEvent, type RunOutcome } from './run-lifecycle.js';
 import { TRANSIENT_EVENTS_HELD } from './run-log.js';
-import type { NetworkStartOptions, RunHandle, RunningNetwork } from './running-network.js';
+import type { RunHandle } from './run-options.js';
+import type { NetworkStartOptions, RunningNetwork } from './running-network.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 const Task = S.Literals(['answer', 'refuse', 'stream', 'wait', 'throw', 'complete', 'approve']);
@@ -355,15 +361,67 @@ describe('app.start', () => {
   });
 
   test('refuses the JSON form of a payload: that is what fromJson is for', async () => {
-    await withApp(async (app) => {
-      const json = { text: 'x', at: at.toISOString() };
+    const reader = Agent.of('reader')
+      .listensTo([Answered])
+      .logic(async ({ complete }) => complete());
+    const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+      registerAgent(reader).subscribe(mainChannel);
+    });
+    const app = await network.start();
+    const json = { text: 'x', at: at.toISOString() };
 
-      await expect(app.start({ name: 'answered', payload: json })).rejects.toThrow(
-        InvalidEventError,
+    await expect(app.start({ name: 'answered', payload: json })).rejects.toThrow(InvalidEventError);
+    const run = await app.start(Answered.fromJson(json));
+    expect((await collect(run.events()))[0]?.payload).toEqual({ text: 'x', at });
+    await app.stop();
+  });
+
+  test('refuses an event no agent listens to on the main channel, which would only time out', async () => {
+    const network = AgentNetwork.setup(({ mainChannel, createChannel, registerAgent }) => {
+      const out = createChannel('out');
+      registerAgent(worker).subscribe(mainChannel).publishTo(out);
+      registerAgent(
+        Agent.of('stepper')
+          .listensTo([Step])
+          .logic(async () => {}),
+      ).subscribe(out);
+    });
+    const app = await network.start();
+    const error = await rejection(app.start(Step.make({ n: 1 }), { runId: 'r' }));
+
+    expect(error).toBeInstanceOf(NoListenerError);
+    expect(error).toMatchObject({ _tag: 'NoListenerError', eventName: 'step' });
+    expect(inspectEventPlane(app.plane)).toMatchObject({ activeRuns: 0, rememberedRuns: 0 });
+    await expect(app.run(Step.make({ n: 1 }), { until: Answered })).rejects.toBeInstanceOf(
+      NoListenerError,
+    );
+    await app.stop();
+
+    // One without `.listensTo(...)` takes any.
+    const listening = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
+      registerAgent(Agent.of('any').logic(async ({ complete }) => complete())).subscribe(
+        mainChannel,
       );
-      const run = await app.start(Answered.fromJson(json));
-      await run.cancel();
-      expect((await collect(run.events()))[0]?.payload).toEqual({ text: 'x', at });
+    });
+    const other = await listening.start();
+    expect((await (await other.start(Step.make({ n: 1 }))).outcome()).status).toBe('completed');
+    await other.stop();
+  });
+
+  test('until: the event that completes the run, or the first of several', async () => {
+    await withApp(async (app) => {
+      const run = await app.start(ask('refuse', 'no'), { until: [Answered, Refused] });
+
+      expect(await run.outcome()).toEqual({
+        status: 'completed',
+        payload: { reason: 'terminal-event', event: 'refused' },
+      });
+      await expect(app.start(ask('answer'), { until: [] })).rejects.toThrow(
+        'app.start: name at least one event to wait for',
+      );
+      // Only this run: another one goes on after it.
+      const without = await app.start(ask('refuse', 'no'), { idleTimeout: '10 millis' });
+      expect((await without.outcome()).status).toBe('failed');
     });
   });
 
@@ -437,7 +495,7 @@ describe('app.start', () => {
 
   test('a run nobody is at work in fails after idleTimeout', async () => {
     await withApp(async (app) => {
-      const run = await app.start(Step.make({ n: 1 }), { idleTimeout: '10 millis' });
+      const run = await app.start(ask('refuse'), { idleTimeout: '10 millis' });
 
       expect(await run.outcome()).toMatchObject({ payload: { error: { kind: 'idle-timeout' } } });
     });

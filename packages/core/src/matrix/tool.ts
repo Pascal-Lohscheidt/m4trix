@@ -3,6 +3,8 @@ import * as Duration from 'effect/Duration';
 import type { EmitPayload, EmitsOptions } from './agent-builder.js';
 import type { AgentNetworkEventDef } from './agent-network/agent-network-event.js';
 import type { AskFn, AskHandler } from './agent-network/replies.js';
+import type { RunFn, RunHandler, StartFn, StartHandler } from './agent-network/run-options.js';
+import { createCallScope } from './call-scope.js';
 import {
   assertUniqueLayerNames,
   type DependencyLayerDef,
@@ -50,8 +52,12 @@ import {
   type EmitValidationError,
   guardAsk,
   guardEmit,
+  guardRun,
+  guardStart,
   isEmitValidationError,
   type RawAsk,
+  type RawRun,
+  type RawStart,
 } from './validation.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
@@ -78,6 +84,16 @@ export type ToolExecutionContext<TInput, TLayers, TEmits extends EventDef = neve
    * the reply's payload (see `AskFn`).
    */
   readonly ask: AskFn<EmitPayload<TEmits>>;
+  /**
+   * Runs one of the declared `emits` as a run of its own and waits for its answer (see `RunFn`). It
+   * ends with this attempt of the call: at its timeout as well.
+   */
+  readonly run: RunFn<EmitPayload<TEmits>>;
+  /**
+   * Starts a run of its own without waiting for its end (see `StartFn`): it goes on when the call
+   * is over, until the calling agent's run ends.
+   */
+  readonly start: StartFn<EmitPayload<TEmits>>;
   readonly toolCallId: string;
   /** The calling agent's signal: aborted when its run ends. Never aborts for unbound use. */
   readonly signal: AbortSignal;
@@ -111,6 +127,9 @@ export type ToolRunControls = {
   readonly contextId?: string;
   /** Names of the events the agent declares: tools added with `with()` may emit no others. */
   readonly emits?: ReadonlyArray<string>;
+  /** Begin runs in the invocation's. */
+  readonly run?: RunHandler<{ name: string; payload: unknown }>;
+  readonly start?: StartHandler<{ name: string; payload: unknown }>;
 };
 
 type ToolExecuteFn<TInput, TOutput, TLayers, TEmits extends EventDef> = (
@@ -170,9 +189,9 @@ type RetryPolicy = { times: number; baseMs: number; factor: number; maxMs: numbe
 type AnyLayers = LayersFromDeps<DependencyLayerDef<string, unknown, S.Constraint>>;
 type AnyToolEmitFn = ToolEmitFn<unknown>;
 
-/** The `ask` of a tool used without a network: nobody could answer. */
-const askOutsideNetwork: RawAsk = async () => {
-  throw new Error('ask is only available to a tool of an agent running in a network');
+/** The `ask`, `run` or `start` of a tool used without a network: nobody could answer. */
+const outsideNetwork = (what: string) => async (): Promise<never> => {
+  throw new Error(`${what} is only available to a tool of an agent running in a network`);
 };
 
 type BindableTool = {
@@ -219,6 +238,8 @@ export type ToolBindOptions<TLayers, TEmits extends EventDef = never> = {
   readonly layers: TLayers;
   readonly emit?: ToolEmitFn<EmitPayload<TEmits>>;
   readonly ask?: AskHandler<EmitPayload<TEmits>>;
+  readonly run?: RunHandler<EmitPayload<TEmits>>;
+  readonly start?: StartHandler<EmitPayload<TEmits>>;
   readonly signal?: AbortSignal;
   readonly complete?: () => void;
   /** When set, every call opens a `tool` span (raw input) and ends it with the output or error. */
@@ -447,7 +468,7 @@ export class AgentToolCollection<
     definitions: ReadonlyArray<TTools>,
     layers: LayersFromDeps<TAgentDeps>,
     emit: ToolEmitFn<TAgentEmit>,
-    ask: RawAsk = askOutsideNetwork,
+    ask: RawAsk = outsideNetwork('ask'),
     runControls: ToolRunControls = {},
   ) {
     this.#definitions = definitions;
@@ -550,6 +571,8 @@ export class AgentToolCollection<
         layers: this.#layers as unknown as AnyLayers,
         emit: this.#emit as AnyToolEmitFn,
         ask: this.#ask as AskHandler<unknown>,
+        run: this.#runControls.run as RunHandler<unknown> | undefined,
+        start: this.#runControls.start as StartHandler<unknown> | undefined,
         signal: this.#runControls.signal,
         complete: this.#runControls.complete,
         tracing: this.#runControls.tracing,
@@ -840,7 +863,12 @@ export class Tool<
           guard,
         );
         const ask = guardAsk<EmitPayload<TEmits>>(
-          (options.ask as RawAsk | undefined) ?? askOutsideNetwork,
+          (options.ask as RawAsk | undefined) ?? outsideNetwork('ask'),
+          guard,
+        );
+        const rawRun = (options.run as RawRun | undefined) ?? outsideNetwork('run');
+        const start = guardStart<EmitPayload<TEmits>>(
+          (options.start as RawStart | undefined) ?? outsideNetwork('start'),
           guard,
         );
         const signal = options.signal ?? new AbortController().signal;
@@ -886,19 +914,27 @@ export class Tool<
               linked.signal.throwIfAborted();
               if (isRefused) throw new ToolApprovalError(state.name);
             }
-            const runOnce = (attemptSignal: AbortSignal) =>
-              fn({
-                input: decodedInput.success,
-                layers: options.layers,
-                emit,
-                ask,
-                toolCallId,
-                signal: attemptSignal,
-                complete,
-                reportUsage: (usage) =>
-                  options.reportUsage?.(usage, { tool: { name: state.name, toolCallId } }),
-                principal: options.principal,
-              });
+            const runOnce = async (attemptSignal: AbortSignal) => {
+              const attempt = createCallScope('tool call', attemptSignal);
+              try {
+                return await fn({
+                  input: decodedInput.success,
+                  layers: options.layers,
+                  emit,
+                  ask,
+                  run: guardRun(rawRun, guard, attempt.signal),
+                  start,
+                  toolCallId,
+                  signal: attemptSignal,
+                  complete,
+                  reportUsage: (usage) =>
+                    options.reportUsage?.(usage, { tool: { name: state.name, toolCallId } }),
+                  principal: options.principal,
+                });
+              } finally {
+                attempt.end();
+              }
+            };
             for (let attempt = 1; ; attempt++) {
               try {
                 output = await runAttempt(state.name, runOnce, linked.signal, timeoutMs, attempt);

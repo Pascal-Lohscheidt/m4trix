@@ -9,12 +9,19 @@ import type { NetworkTracer, RunTraceScope } from '../tracing/network-tracer.js'
 import type { UsageReport, UsageSource } from '../usage.js';
 import type { AttachedAgent } from './attached-agent.js';
 import type { ConfiguredChannel } from './channel.js';
+import type { ChildRun } from './child-runs.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { AcceptedPublish, EventPayloads } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
 import type { EventTransport } from './event-transport.js';
 import type { AwaitedEvents } from './replies.js';
-import type { RunCancelledPayload, RunLimitOptions, RunOutcome } from './run-lifecycle.js';
+import type {
+  RunCancelledPayload,
+  RunLifecycleEnvelope,
+  RunLimitName,
+  RunLimitOptions,
+  RunOutcome,
+} from './run-lifecycle.js';
 import type { RunRecord, RunUntil } from './run-records.js';
 import type { RunStreams } from './run-streams.js';
 
@@ -38,8 +45,21 @@ export type PlaneInternals = {
     onStored: () => void,
   ) => Effect.Effect<boolean>;
   /**
-   * Records a `reportUsage()` call of an invocation of `agentId` in `run`: adds it to the run's
-   * usage, passes it to `tracer.onUsage`, and fails the run once it goes over a usage budget.
+   * Publishes what the runtime has to say about a run that goes on, to every channel; with
+   * `toAgents` also to the agents that listen to it by name.
+   */
+  readonly tellRun: (
+    envelope: RunLifecycleEnvelope,
+    options: { readonly toAgents: boolean },
+  ) => Effect.Effect<void>;
+  /** True when an agent of the plane listens to the event `name` by its name. */
+  readonly isListenedTo: (name: string) => boolean;
+  /** Fails the run of `meta` for going over `limit`. */
+  readonly failOnLimit: (meta: RunMeta, limit: RunLimitName) => Effect.Effect<void>;
+  /**
+   * Records a `reportUsage()` call of an invocation of `agentId` in `run`: adds it to the usage of
+   * the run and of those it was begun in, passes it to `tracer.onUsage`, and fails each of these
+   * runs that goes over a usage budget.
    */
   readonly reportUsage: (
     run: RunRecord,
@@ -55,7 +75,11 @@ export type PlaneInternals = {
   /** Overrides the limits of one run; call before its first event is published. */
   readonly setRunLimits: (runId: string, limits: RunLimitOptions) => void;
   /** See `claimRun`. */
-  readonly claimRun: (meta: RunMeta, principal: Principal | undefined) => boolean;
+  readonly claimRun: (
+    meta: RunMeta,
+    principal: Principal | undefined,
+    child: ChildRun | undefined,
+  ) => boolean;
   /** Carries the plane's channel events and replies (see `EventTransport`). */
   readonly transport: EventTransport;
   readonly stats: () => EventPlaneStats;
@@ -70,7 +94,11 @@ export type PlaneInternals = {
   /** See `inspectRun`. */
   readonly runInfo: (runId: string) => RunInfo | undefined;
   /** See `listenToRun`. */
-  readonly listen: (runId: string, listener: (envelope: Envelope) => void) => void;
+  readonly listen: (
+    runId: string,
+    listener: (envelope: Envelope) => void,
+    options: ListenOptions,
+  ) => void;
   /** See `completeRunOn`. */
   readonly completeOn: (runId: string, until: RunUntil) => void;
   /**
@@ -93,6 +121,12 @@ export type PlaneInternals = {
   readonly expectEvents: (awaited: AwaitedEvents) => void;
   /** Reports an event a fold read left out, once (see `createSkipReporter`). */
   readonly reportSkip: (skip: FoldSkip) => void;
+};
+
+/** @internal Options of `listenToRun`. */
+export type ListenOptions = {
+  /** Also the events of the runs begun in it, and in those. */
+  readonly children?: boolean;
 };
 
 /** @internal What a plane knows about a run (see `inspectRun`). */
@@ -148,8 +182,10 @@ export type EventPlaneStats = {
   mailboxes: number;
   /** Per-run outboxes with a drain fiber. */
   outboxes: number;
-  /** Events queued for or being handled by agents, across active runs. */
+  /** Events queued for or being handled by agents, across active runs, and runs begun in them. */
   pendingEvents: number;
+  /** Runs begun in another one that is still to be told of their end. */
+  childRuns: number;
   /** Folded states in the plane's fold cache (expired ones not dropped yet included). */
   foldStates: number;
 };
@@ -213,14 +249,15 @@ export const setRunLimits = (plane: EventPlane, runId: string, limits: RunLimitO
 /**
  * @internal Makes `principal` (or the anonymous namespace, without one) the owner of the run
  * `meta` on `plane`, before its first event is published; from then on it is a run going on (see
- * `RunRegistry`). Returns `false` when the run already belongs to someone else: its events would
- * be refused.
+ * `RunRegistry`), and with `child` one begun in another run. Returns `false` when the run already
+ * belongs to someone else: its events would be refused.
  */
 export const claimRun = (
   plane: EventPlane,
   meta: RunMeta,
   principal: Principal | undefined,
-): boolean => internalsOf(plane).claimRun(meta, principal);
+  child?: ChildRun,
+): boolean => internalsOf(plane).claimRun(meta, principal, child);
 
 /**
  * @internal Tells `listener` about every event of the run `runId` from now on, on any channel, up
@@ -232,7 +269,8 @@ export const listenToRun = (
   plane: EventPlane,
   runId: string,
   listener: (envelope: Envelope) => void,
-): void => internalsOf(plane).listen(runId, listener);
+  options: ListenOptions = {},
+): void => internalsOf(plane).listen(runId, listener, options);
 
 /** @internal Lets the first of the events `until` complete the run `runId`, as `endsOn` does. */
 export const completeRunOn = (plane: EventPlane, runId: string, until: RunUntil): void =>

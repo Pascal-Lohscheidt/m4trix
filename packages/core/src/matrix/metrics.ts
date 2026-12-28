@@ -29,7 +29,7 @@ type Metric<
  *   cancel reason (`client-abort` / `stream-closed` / `requested`).
  * - `m4trix.run.events`: events published in the run, once per `durability` at run end.
  * - `m4trix.run.tokens` / `m4trix.run.cost_usd`: the run's reported usage at run end (only when
- *   something was reported).
+ *   something was reported), without that of the runs begun in it: those report their own.
  * - `m4trix.agent.invocation.duration_ms`: one agent invocation, with its outcome.
  * - `m4trix.mailbox.depth`: events queued for an agent in a run, sampled on every enqueue.
  * - `m4trix.store.append.duration_ms`: one durable event's store write, retries included.

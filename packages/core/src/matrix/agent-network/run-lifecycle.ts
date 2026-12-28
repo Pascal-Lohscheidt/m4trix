@@ -2,29 +2,31 @@ import type { NetworkTraceStatus } from '../tracing/network-tracer.js';
 import type { RunUsage } from '../usage.js';
 import { isEmitValidationError } from '../validation.js';
 import type { EventMeta } from './agent-network-event.js';
+import type { Envelope } from './envelope.js';
+import { RESERVED_EVENT_PREFIX } from './reserved-events.js';
+
+export { isReservedEventName, RESERVED_EVENT_PREFIX } from './reserved-events.js';
 
 /* ─── Reserved Event Names ─── */
-
-/** Prefix reserved for events the runtime publishes itself. User events cannot use it. */
-export const RESERVED_EVENT_PREFIX = 'm4trix:';
 
 /**
  * Names of the events the runtime publishes about a run. `completed`, `failed` and
  * `cancelled` end a run: each is published once, after which the run's stream closes and
  * further emits for the run are dropped. `agentError` reports an agent failure the run survives:
  * the policy is `onAgentError: 'continue'`, or the agent failed while it handled an `ask`.
+ * `childStarted` and `childEnded` say that a run began in this one (`ctx.run`, `ctx.start`) and that
+ * it is over.
  */
 export const RunLifecycleEvent = {
   completed: 'm4trix:run.completed',
   failed: 'm4trix:run.failed',
   cancelled: 'm4trix:run.cancelled',
   agentError: 'm4trix:agent.error',
+  childStarted: 'm4trix:child.started',
+  childEnded: 'm4trix:child.ended',
 } as const;
 
 export type RunLifecycleEventName = (typeof RunLifecycleEvent)[keyof typeof RunLifecycleEvent];
-
-export const isReservedEventName = (name: string): boolean =>
-  name.startsWith(RESERVED_EVENT_PREFIX);
 
 /**
  * An event with a reserved `m4trix:` name was published from outside the network (`plane.publish`,
@@ -93,9 +95,12 @@ export type RunLimitOptions = {
    * Default 1000.
    */
   maxEvents?: number;
-  /** Max `totalTokens` reported with `reportUsage()` in a run. Off (`Infinity`) by default. */
+  /**
+   * Max `totalTokens` reported with `reportUsage()` in a run and the runs begun in it. Off
+   * (`Infinity`) by default.
+   */
   maxTokens?: number;
-  /** Max `costUsd` reported with `reportUsage()` in a run. Off (`Infinity`) by default. */
+  /** Max `costUsd` reported likewise. Off (`Infinity`) by default. */
   maxCostUsd?: number;
 };
 
@@ -215,7 +220,10 @@ export type SerializedRunError =
 
 /** Present on every run-end payload once some agent or tool reported usage in the run. */
 export type RunEndUsage = {
-  /** What the run's agents and tools reported with `reportUsage()`. */
+  /**
+   * What the run's agents and tools reported with `reportUsage()`, and those of the runs begun in it
+   * (`ctx.run`, `ctx.start`). To add up several runs, take those without a `meta.parentRunId`.
+   */
   usage?: RunUsage;
 };
 
@@ -236,9 +244,10 @@ export type RunCancelledPayload = {
    * `client-abort`: the request's signal aborted, or the one passed to `app.start`.
    * `stream-closed`: the consumer stopped reading. `requested`: someone asked to stop the run
    * (`app.cancel()`, the exposed handle's `cancel()`, an adapter's `cancelHandler()`).
-   * `shutdown`: the app was stopped (`app.stop()`) while the run was going on.
+   * `shutdown`: the app was stopped (`app.stop()`) while the run was going on. `parent-ended`: the
+   * run it was begun in ended first, or the call of `ctx.run` it answers was over.
    */
-  reason: 'client-abort' | 'stream-closed' | 'requested' | 'shutdown';
+  reason: 'client-abort' | 'stream-closed' | 'requested' | 'shutdown' | 'parent-ended';
 } & RunEndUsage;
 
 export type AgentErrorPayload = {
@@ -247,6 +256,29 @@ export type AgentErrorPayload = {
   trigger: string;
   error: { name: string; message: string };
 };
+
+/** A run began in this one, with `ctx.run` or `ctx.start`. */
+export type ChildStartedPayload = {
+  /** The new run, and its conversation. */
+  runId: string;
+  contextId: string;
+  /** Name of the event it was begun with. */
+  event: string;
+  /** Name of the agent that began it, itself or with one of its tools. */
+  agent: string;
+};
+
+/** A run begun in this one is over. */
+export type ChildEndedPayload = ChildStartedPayload & {
+  status: 'completed' | 'failed' | 'cancelled';
+  /** Why it failed. */
+  error?: SerializedRunError;
+  /**
+   * The event it was to run `until`, in its JSON form: `BuildDone.decode(result).payload`. Absent
+   * when it ended without one, or was given none.
+   */
+  result?: Envelope;
+} & RunEndUsage;
 
 /* ─── Envelopes ─── */
 
@@ -274,11 +306,27 @@ export type AgentErrorEnvelope = {
   payload: AgentErrorPayload;
 };
 
+export type ChildStartedEnvelope = {
+  name: typeof RunLifecycleEvent.childStarted;
+  meta: EventMeta;
+  payload: ChildStartedPayload;
+};
+
+export type ChildEndedEnvelope = {
+  name: typeof RunLifecycleEvent.childEnded;
+  meta: EventMeta;
+  payload: ChildEndedPayload;
+};
+
 /** The envelope that ends a run: exactly one per run. */
 export type RunEndEnvelope = RunCompletedEnvelope | RunFailedEnvelope | RunCancelledEnvelope;
 
 /** Any event the runtime publishes about a run. */
-export type RunLifecycleEnvelope = RunEndEnvelope | AgentErrorEnvelope;
+export type RunLifecycleEnvelope =
+  | RunEndEnvelope
+  | AgentErrorEnvelope
+  | ChildStartedEnvelope
+  | ChildEndedEnvelope;
 
 const runEndNames: ReadonlySet<string> = new Set([
   RunLifecycleEvent.completed,
@@ -286,16 +334,18 @@ const runEndNames: ReadonlySet<string> = new Set([
   RunLifecycleEvent.cancelled,
 ]);
 
+const lifecycleNames: ReadonlySet<string> = new Set(Object.values(RunLifecycleEvent));
+
 /** True for `m4trix:run.completed`, `m4trix:run.failed` and `m4trix:run.cancelled`. */
 export function isRunEndEnvelope(envelope: { name: string }): envelope is RunEndEnvelope {
   return runEndNames.has(envelope.name);
 }
 
-/** True for every runtime lifecycle event, including `m4trix:agent.error`. */
+/** True for every event the runtime publishes about a run (`RunLifecycleEvent`). */
 export function isRunLifecycleEnvelope(envelope: {
   name: string;
 }): envelope is RunLifecycleEnvelope {
-  return isRunEndEnvelope(envelope) || envelope.name === RunLifecycleEvent.agentError;
+  return lifecycleNames.has(envelope.name);
 }
 
 /* ─── Outcomes ─── */
@@ -490,6 +540,7 @@ export function runEndEnvelope(meta: EventMeta, outcome: RunOutcome): RunEndEnve
     runId: meta.runId,
     contextId: meta.contextId,
     ...(meta.principalId !== undefined && { principalId: meta.principalId }),
+    ...(meta.parentRunId !== undefined && { parentRunId: meta.parentRunId }),
   };
   switch (outcome.status) {
     case 'completed':

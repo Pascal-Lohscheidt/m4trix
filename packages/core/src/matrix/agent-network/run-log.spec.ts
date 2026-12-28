@@ -21,7 +21,7 @@ const numbers = (events: Envelope[]) => events.map((e) => (e.payload as { n: num
 
 describe('the log of a run', () => {
   test('is read from its start, in order, and ends with the run-end event', async () => {
-    const log = createRunLog(isTransient);
+    const log = createRunLog('r', isTransient);
     const early = drain(log.read(all));
     const events = [event('a'), event('token', 1), event('b'), event('token', 2), end];
     for (const next of events) log.add(next);
@@ -33,7 +33,7 @@ describe('the log of a run', () => {
   });
 
   test('wakes every waiting reader, each at its own position', async () => {
-    const log = createRunLog(isTransient);
+    const log = createRunLog('r', isTransient);
     log.add(event('a', 1));
     const [first, second] = [log.read(all), log.read(all)].map((read) =>
       read[Symbol.asyncIterator](),
@@ -47,7 +47,7 @@ describe('the log of a run', () => {
   });
 
   test('drops the oldest transient events only; a slow reader goes on with those it still has', async () => {
-    const log = createRunLog(isTransient);
+    const log = createRunLog('r', isTransient);
     log.add(event('first'));
     log.add(event('token', 0));
     const slow = log.read(all)[Symbol.asyncIterator]();

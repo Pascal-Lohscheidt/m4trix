@@ -7,7 +7,7 @@ import { Tool } from '../tool.js';
 import { AgentNetwork } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
-import type { RunHandle } from './running-network.js';
+import type { RunHandle } from './run-options.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 const Asked = AgentNetworkEvent.of('asked', S.Struct({ text: S.String }));
@@ -39,6 +39,10 @@ const reader = Agent.of('reader')
     emit(Seen.make({ agent: triggerEvent.meta.agent ?? 'nobody' }));
   });
 
+const watcher = Agent.of('watcher')
+  .listensTo([Seen])
+  .logic(async () => {});
+
 const queue = defineProxyKind('queue');
 
 const createNetwork = () => {
@@ -48,6 +52,7 @@ const createNetwork = () => {
       mainChannel.proxy(queue.onChannel());
       registerAgent(writer).subscribe(mainChannel).publishTo(mainChannel);
       registerAgent(reader).subscribe(mainChannel).publishTo(mainChannel);
+      registerAgent(watcher).subscribe(mainChannel);
     },
     { store },
   );

@@ -1,7 +1,6 @@
-import { Context, Deferred, Effect, Exit, FiberSet, Layer, Result, type Schema as S } from 'effect';
+import { Context, Deferred, Effect, Exit, Layer, type Schema as S } from 'effect';
 import * as Duration from 'effect/Duration';
 import * as Scope from 'effect/Scope';
-import type { EventEnvelope } from '../agent-builder.js';
 import type { AnyContextFold, FoldReadStateOf } from '../context/context-fold.js';
 import { createFoldReader } from '../context/fold-reader.js';
 import {
@@ -16,28 +15,13 @@ import type {
   SseProxyConsumer,
   SseProxyHandle,
 } from '../io/proxy-consumer.js';
-import { assertPrincipal, type Principal } from '../principal.js';
+import { assertPrincipal } from '../principal.js';
 import { guardNetworkTracer, tracerFailureLogger } from '../tracing/network-tracer.js';
 import type { AgentNetwork } from './agent-network.js';
-import type { AgentNetworkEventDef } from './agent-network-event.js';
-import { channelAcceptsEvent } from './channel.js';
-import type { Envelope } from './envelope.js';
 import { createEventPlane, type EventPlane, type RunLimits, startAgents } from './event-plane.js';
 import { type EventHistory, storeKeyOf } from './history.js';
-import {
-  acceptPublish,
-  claimRun,
-  closeToNewRuns,
-  completeRunOn,
-  inspectRun,
-  internalsOf,
-  isTransientEvent,
-  listenToRun,
-  runStreams,
-  setRunLimits,
-  trackRun,
-} from './plane-internals.js';
-import { type AwaitedEvents, type AwaitedResult, awaitedNames, awaitedResult } from './replies.js';
+import { closeToNewRuns, internalsOf, runStreams } from './plane-internals.js';
+import type { AwaitedEvents, AwaitedResult } from './replies.js';
 import {
   type ActingPrincipal,
   cancelRunningRuns,
@@ -45,39 +29,29 @@ import {
   replyToRun,
   type UnboundEvent,
 } from './run-control.js';
-import { NetworkStoppedError, RunEndedError, RunIdInUseError } from './run-errors.js';
+import { NetworkStoppedError } from './run-errors.js';
 import {
   DEFAULT_RUN_IDLE_TIMEOUT,
   DEFAULT_RUN_MAX_DURATION,
-  isReservedEventName,
-  outcomeError,
-  outcomeTraceStatus,
   pickRunLimits,
-  ReservedEventNameError,
   type RunLimitOptions,
-  type RunOutcome,
-  runEndEnvelope,
 } from './run-lifecycle.js';
-import { createRunLog } from './run-log.js';
 import { foldReadReporter } from './run-metrics.js';
+import type {
+  RunHandle,
+  RunTimeoutOptions,
+  RunUntilOptions,
+  StartRunOptions,
+} from './run-options.js';
+import {
+  answerOf,
+  type ClaimedRun,
+  millisOf,
+  principalMeta,
+  resolveTimeouts,
+} from './run-starter.js';
 
-type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 type LayerDef = DependencyLayerDef<string, unknown, S.Constraint>;
-
-/** The timeouts of a run (see `RunLimits`): of every run of an app, or of one. */
-export type RunTimeoutOptions = {
-  /**
-   * Fails a run (`m4trix:run.failed`, kind `idle-timeout`) once nothing happens in it for this
-   * long: no agent is at work and no event is published. Default `'60 seconds'`; `Infinity` for no
-   * limit.
-   */
-  idleTimeout?: Duration.Input;
-  /**
-   * Fails a run (kind `max-duration`) that is still going after this long. Default
-   * `'10 minutes'`; `Infinity` for no limit.
-   */
-  maxDuration?: Duration.Input;
-};
 
 /** Options of `network.start()`. The limits and timeouts hold for the app's runs. */
 export type NetworkStartOptions<TDeps extends LayerDef = never> = ([TDeps] extends [never]
@@ -93,44 +67,6 @@ export type NetworkStartOptions<TDeps extends LayerDef = never> = ([TDeps] exten
   capacity?: number;
 } & RunTimeoutOptions &
   RunLimitOptions;
-
-/** Options of `app.start()`. The limits and timeouts are this run's, over those of the app. */
-export type StartRunOptions = {
-  /** The conversation the run belongs to: agents read its history. Default: a new one. */
-  contextId?: string;
-  /** Default: a fresh id. Rejects with `RunIdInUseError` for the id of another run. */
-  runId?: string;
-  /** Who the run acts for (`ctx.principal`): its events and history are only theirs. */
-  principal?: Principal;
-  /** Aborting it cancels the run (`m4trix:run.cancelled`, reason `client-abort`). */
-  signal?: AbortSignal;
-} & RunTimeoutOptions &
-  RunLimitOptions;
-
-/** Options of `app.run()`: those of `app.start()`, and which event to wait for. */
-export type RunUntilOptions<TUntil extends AwaitedEvents> = StartRunOptions & {
-  /** The event that ends the run and answers the call; of a list, whichever comes first. */
-  until: TUntil;
-};
-
-/** A run started with `app.start()`. */
-export type RunHandle = {
-  readonly runId: string;
-  readonly contextId: string;
-  /** Resolves with how the run ended, once it has. Never rejects: a failed run is an outcome. */
-  outcome(): Promise<RunOutcome>;
-  /** Stops the run (reason `requested`). `false` when it had already ended. */
-  cancel(): Promise<boolean>;
-  /**
-   * The run's events, from its start event to its run-end event (`m4trix:run.*`), after which the
-   * iteration ends. It starts from the beginning whenever and as often as it is called: durable
-   * events are all there, of the transient ones (token deltas) the newest 1000. Reading slowly, or
-   * not at all, never holds back the run. Payloads are values, as agents get them.
-   */
-  events(): AsyncIterable<Envelope>;
-  /** Only the events of these definitions, typed: `for await (const e of run.events([Token]))`. */
-  events<const E extends EventDef>(only: ReadonlyArray<E>): AsyncIterable<EventEnvelope<E>>;
-};
 
 /** Which conversation to read, and whose: without a `principal`, an anonymous one. */
 export type ConversationScope = ActingPrincipal & { readonly contextId: string };
@@ -231,31 +167,6 @@ export type AppHost = {
 /** How long `stop()` waits for traces and streams of runs that are over. */
 const STOP_GRACE = Duration.seconds(5);
 
-/** `duration` in milliseconds; throws for what is none. */
-function millisOf(duration: Duration.Input, what: string): number {
-  const millis = Duration.fromInput(duration).pipe((option) =>
-    option._tag === 'Some' ? Duration.toMillis(option.value) : Number.NaN,
-  );
-  if (millis >= 0) return millis;
-  throw new Error(`${what} must be a duration such as '30 seconds', got ${String(duration)}`);
-}
-
-/** The timeouts in `options` over `defaults`; throws for what is no duration. */
-function resolveTimeouts(
-  options: RunTimeoutOptions | undefined,
-  defaults: RunLimits,
-  where: string,
-): RunLimits {
-  const { idleTimeout = defaults.idleTimeout, maxDuration = defaults.maxDuration } = options ?? {};
-  millisOf(idleTimeout, `${where}: idleTimeout`);
-  millisOf(maxDuration, `${where}: maxDuration`);
-  return { idleTimeout, maxDuration };
-}
-
-/** The meta of an event of `principal` (none for an anonymous one). */
-const principalMeta = (principal: Principal | undefined): { principalId?: string } =>
-  principal === undefined ? {} : { principalId: principal.id };
-
 /**
  * @internal Starts `network`: its agents listen on one event plane until `app.stop()`. Checks the
  * options at once, throwing for bad ones.
@@ -292,12 +203,10 @@ export function startNetwork<TDeps extends LayerDef>(
       networkTracer,
       limits,
     });
-    yield* startAgents(anyNetwork, plane, { networkTracer, layers }).pipe(
+    const starter = yield* startAgents(anyNetwork, plane, { networkTracer, layers, timeouts }).pipe(
       Scope.provide(scope),
       Effect.provideContext(context),
     );
-    /** The app's runs, each until it is traced to its end. */
-    const runs = yield* FiberSet.make<void, never>().pipe(Scope.provide(scope));
     const runPromise = Effect.runPromiseWith(context);
     const runFork = Effect.runForkWith(context);
 
@@ -306,106 +215,28 @@ export function startNetwork<TDeps extends LayerDef>(
       if (stopped) throw new NetworkStoppedError();
     };
 
-    /** `start` and `run`: with `until`, the first of those events completes the run. */
-    const startRun = async (
+    /** Starts a run with what `use` makes of it before anything happened in it. */
+    const startRun = <A>(
       caller: string,
       event: UnboundEvent,
-      startOptions: StartRunOptions = {},
-      until?: ReadonlySet<string>,
-    ): Promise<{ handle: RunHandle; answer: () => Envelope | undefined }> => {
-      const { principal, signal } = startOptions;
+      runOptions: StartRunOptions | undefined,
+      use: (claimed: ClaimedRun) => A,
+    ): A => {
       assertRunning();
-      signal?.throwIfAborted();
-      if (principal !== undefined) assertPrincipal(principal, caller);
-      const runLimits = pickRunLimits(startOptions, caller);
-      const runTimeouts = resolveTimeouts(startOptions, timeouts, caller);
-      const meta = {
-        runId: startOptions.runId ?? crypto.randomUUID(),
-        contextId: startOptions.contextId ?? crypto.randomUUID(),
-      };
-      const { runId } = meta;
-      const startId = crypto.randomUUID();
-      if (isReservedEventName(event.name)) throw new ReservedEventNameError(event.name);
-      const accepted = acceptPublish(plane, {
-        name: event.name,
-        meta: { ...meta, ...principalMeta(principal), eventId: startId },
-        payload: event.payload,
-      });
-      if (Result.isFailure(accepted)) throw accepted.failure;
-      const main = network.getMainChannel();
-      if (!main || !channelAcceptsEvent(main, event.name)) {
-        throw new Error(
-          `${caller}: the main channel does not accept ${JSON.stringify(event.name)} ` +
-            '(mainChannel.events([...]))',
-        );
-      }
-      if (network.getRunRegistry().has(runId) || inspectRun(plane, runId)) {
-        throw new RunIdInUseError(runId);
-      }
-
-      // A run from here on. Claimed in the same tick as checked: no other call gets its id.
-      claimRun(plane, meta, principal);
-      setRunLimits(plane, runId, runLimits);
-      if (until) completeRunOn(plane, runId, { names: until, startId });
-      const run = trackRun(plane, meta);
-      const log = createRunLog((name) => isTransientEvent(plane, name));
-      let answer: Envelope | undefined;
-      let hasBegun!: () => void;
-      const begun = new Promise<void>((resolve) => {
-        hasBegun = resolve;
-      });
-      listenToRun(plane, runId, (envelope) => {
-        log.add(envelope);
-        if (envelope.meta.eventId === startId) hasBegun();
-        else if (until?.has(envelope.name)) answer ??= envelope;
-      });
-      const outcome = async (): Promise<RunOutcome> => {
-        await runPromise(run.awaitConcluded);
-        return run.outcome() as RunOutcome;
-      };
-      const abort = (): void => {
-        runFork(run.cancel('client-abort'));
-      };
-      signal?.addEventListener('abort', abort, { once: true });
-
-      const carryOut = Effect.gen(function* () {
-        yield* Effect.forkChild(plane.superviseRun(meta, runTimeouts));
-        yield* Effect.promise(() => networkTracer.onRunStart(meta));
-        // Cancelled before it began (a slow `onRunStart`): nothing may follow a run's end.
-        if (!run.outcome()) {
-          // On its own: a slow subscriber may take the event after the run is over.
-          yield* Effect.forkIn(plane.publish(main.name, accepted.success), scope);
-        }
-        yield* run.awaitConcluded;
-        const ended = run.outcome() as RunOutcome;
-        // Already there, unless the store took too long to keep it.
-        log.add(runEndEnvelope({ ...meta, ...principalMeta(principal) }, ended));
-        signal?.removeEventListener('abort', abort);
-        yield* Effect.promise(() =>
-          networkTracer.onRunEnd(meta, outcomeError(ended), { status: outcomeTraceStatus(ended) }),
-        );
-        yield* Effect.promise(() => networkTracer.flush());
-      });
-      runFork(FiberSet.run(runs, carryOut));
-
-      const handle: RunHandle = {
-        ...meta,
-        outcome,
-        cancel: () => runPromise(run.cancel('requested')),
-        events: (only?: ReadonlyArray<EventDef>) => {
-          const names = only && new Set(only.map((def) => def.name));
-          return log.read((envelope) => !names || names.has(envelope.name)) as AsyncIterable<never>;
-        },
-      };
-      // Stored, or over before it could be (its store failed, it was cancelled at once).
-      await Promise.race([begun, outcome()]);
-      return { handle, answer: () => answer };
+      const claimed = starter.claim(starter.check({ caller, event, options: runOptions }));
+      const used = use(claimed);
+      starter.fork(claimed.carryOut);
+      return used;
     };
 
     /** Resolved once the time to drain is up. */
     const drained = Deferred.makeUnsafe<void>();
     const shutdown = Effect.gen(function* () {
-      const going = network.getRunRegistry().on(plane);
+      // The runs begun in others end with those.
+      const going = network
+        .getRunRegistry()
+        .on(plane)
+        .filter((run) => !run.isChild);
       const eachRun = (effect: (run: (typeof going)[number]['run']) => Effect.Effect<unknown>) =>
         Effect.forEach(going, ({ run }) => effect(run), {
           concurrency: 'unbounded',
@@ -415,7 +246,7 @@ export function startNetwork<TDeps extends LayerDef>(
       yield* eachRun((run) => Effect.andThen(run.cancel('shutdown'), run.awaitConcluded));
       // The runs are over: their traces and what streams still have to send follow.
       runStreams(plane).finish();
-      yield* Effect.all([FiberSet.awaitEmpty(runs), runStreams(plane).awaitNone], {
+      yield* Effect.all([starter.awaitIdle, runStreams(plane).awaitNone], {
         concurrency: 'unbounded',
         discard: true,
       }).pipe(Effect.timeoutOption(STOP_GRACE));
@@ -444,15 +275,18 @@ export function startNetwork<TDeps extends LayerDef>(
     const host: AppHost = { plane, timeouts, assertRunning };
 
     const app: RunningNetwork<TDeps> = {
-      start: async (event, startOptions) =>
-        (await startRun('app.start', event, startOptions)).handle,
-      run: async (event, { until, ...startOptions }) => {
-        const names = awaitedNames(until, 'app.run');
-        const { handle, answer } = await startRun('app.run', event, startOptions, names);
-        const outcome = await handle.outcome();
-        const found = answer();
-        if (!found) throw new RunEndedError(handle.runId, outcome, names);
-        return awaitedResult(until, found) as AwaitedResult<typeof until>;
+      start: async (event, startOptions) => {
+        const { handle, begun } = startRun('app.start', event, startOptions, (claimed) => ({
+          handle: claimed.follow(),
+          begun: claimed.begun,
+        }));
+        // Stored, or over before it could be (its store failed, it was cancelled at once).
+        await begun();
+        return handle;
+      },
+      run: async (event, runOptions) => {
+        const claimed = startRun('app.run', event, runOptions, (run) => run);
+        return answerOf(claimed, runOptions.until, 'app.run');
       },
       reply: (to, event, replyOptions) => replyToRun(anyNetwork, to, event, replyOptions),
       cancel: (runId, cancelOptions) => cancelRunningRuns(anyNetwork, runId, cancelOptions),
