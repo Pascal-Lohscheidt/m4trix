@@ -52,7 +52,7 @@ Without its list `tools.with()` rejects, and with it the agent fails. That is ri
 
 <Snippet file="guides/tool-sources/more.ts" region="optional" title="if-there.ts" />
 
-`tools.with([ifThere(github)])` then waits 30 seconds at most. A server that had listed its tools before and cannot be asked again keeps those it had.
+`tools.with([ifThere(github)])` then waits 30 seconds at most, and after that not again for a minute. A server that had listed its tools before and cannot be asked again keeps those it had.
 
 ### One client per user
 

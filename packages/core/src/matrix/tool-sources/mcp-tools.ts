@@ -13,6 +13,8 @@ import { wellFormed, withPlainRoot } from './well-formed-schema.js';
 const MAX_PAGES = 100;
 /** How long a server may take to list its tools, all pages together. */
 const MAX_LIST_SECONDS = 30;
+/** How long a server that took longer is left alone: the next agent would wait as long. */
+const PAUSE_SECONDS = 60;
 /** How long a call may take while the server keeps reporting progress. */
 const MAX_CALL_MINUTES = 10;
 /** The longest a tool's name, description and schema may be together, as JSON. */
@@ -156,12 +158,14 @@ async function readList(
   return tools;
 }
 
-/** The list, given up when it takes too long. */
+class LateListError extends Error {}
+
+/** The list, given up with a `LateListError` when it takes too long. */
 async function readListInTime(client: McpClient): Promise<ReadonlyMap<string, ListedTool>> {
   const late = new AbortController();
   const timer = setTimeout(() => {
     const reason = `The MCP server did not list its tools within ${MAX_LIST_SECONDS} seconds`;
-    late.abort(new Error(reason));
+    late.abort(new LateListError(reason));
   }, MAX_LIST_SECONDS * 1000);
   try {
     return await readList(client, late.signal).catch((error: unknown) => {
@@ -225,8 +229,9 @@ function saysUnknown(error: unknown): boolean {
  *   call says that a tool is unknown, or after `github.refresh()`. Call that when the server says
  *   that its tools changed: `new Client(info, { listChanged: { tools: { autoRefresh: false,
  *   onChanged: () => github.refresh() } } })`.
- * - When a server cannot be asked, or takes longer than 30 seconds, `tools.with` rejects; the next
- *   agent asks again. When it had listed its tools before, those stay.
+ * - When a server cannot be asked, `tools.with` rejects; the next agent asks again. So it does when
+ *   the server takes longer than 30 seconds, and then for the next minute without asking again.
+ *   When it had listed its tools before, those stay.
  * - Names that a provider would refuse are changed (`repo.read` becomes `repo_read`), and called
  *   by their own name. What it would refuse in a schema is taken out. Left out are tools whose
  *   schema is not an object or is huge, and those that only run as tasks.
@@ -259,8 +264,11 @@ export function mcpTools(client: McpClient, options: McpToolsOptions = {}): McpT
   let known: ReadonlyArray<AnyToolDefinition> | undefined;
   /** The list every asker gets; `undefined` when the server has to be asked. */
   let listing: Promise<ReadonlyArray<AnyToolDefinition>> | undefined;
+  /** When to ask again, after a list that did not come in time. */
+  let pausedUntil = Number.POSITIVE_INFINITY;
   const refresh = (): void => {
     listing = undefined;
+    pausedUntil = Number.POSITIVE_INFINITY;
   };
 
   const call = async (name: string, input: Record<string, unknown>, signal: AbortSignal) => {
@@ -325,7 +333,10 @@ export function mcpTools(client: McpClient, options: McpToolsOptions = {}): McpT
         return defined;
       },
       (error: unknown) => {
-        if (listing === asked) refresh();
+        if (listing === asked) {
+          if (error instanceof LateListError) pausedUntil = Date.now() + PAUSE_SECONDS * 1000;
+          else refresh();
+        }
         if (known) return known;
         throw error;
       },
@@ -334,6 +345,10 @@ export function mcpTools(client: McpClient, options: McpToolsOptions = {}): McpT
     return asked;
   };
 
-  const source: ToolSource = ({ signal }) => abortable(signal, () => listing ?? ask());
+  const source: ToolSource = ({ signal }) =>
+    abortable(signal, () => {
+      if (Date.now() >= pausedUntil) refresh();
+      return listing ?? ask();
+    });
   return Object.assign(source, { refresh });
 }

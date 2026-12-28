@@ -756,6 +756,40 @@ describe('a client that does not keep its word', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  test('a server that did not list its tools in time is not waited for again for a minute', async () => {
+    vi.useFakeTimers();
+    let asked = 0;
+    const source = mcpTools(
+      clientOf({
+        listTools: () => {
+          asked += 1;
+          return new Promise(() => {});
+        },
+      }),
+    );
+    const outcome = () => Promise.resolve(source(ctxWith())).catch((error: Error) => error.message);
+
+    const first = outcome();
+    await vi.advanceTimersByTimeAsync(30_000);
+    const message = 'The MCP server did not list its tools within 30 seconds';
+    expect(await first).toBe(message);
+    // At once: no time passes here.
+    expect(await outcome()).toBe(message);
+    expect(asked).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    const second = outcome();
+    expect(asked).toBe(2);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await second).toBe(message);
+
+    source.refresh();
+    const third = outcome();
+    expect(asked).toBe(3);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await third).toBe(message);
+  });
+
   test('a call that never ends stops with the run', async () => {
     const run = new AbortController();
     const source = mcpTools(clientOf({ callTool: () => new Promise(() => {}) }));
