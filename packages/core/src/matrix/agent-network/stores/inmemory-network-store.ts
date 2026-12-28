@@ -47,6 +47,8 @@ type ContextLog = {
   readonly events: StoredEvent[];
   readonly eventIds: Set<string>;
   lastEventAt: number;
+  /** Whether a run is open in it. */
+  isBusy: boolean;
 };
 
 const keyOf = (key: AgentNetworkStoreKey): string => JSON.stringify([key.namespace, key.contextId]);
@@ -91,8 +93,10 @@ export const createInMemoryNetworkStore = (
   assertMaxContexts(maxContexts);
   const clock = options.clock ?? systemClock;
 
-  // Every live context is in one of the first two, least recently used first, and in `byLastEvent`,
-  // oldest last event first: so eviction and expiry each look at the front only.
+  const logs = new Map<string, ContextLog>();
+  // Those that may go: each is in one of the first two, least recently used first, and in
+  // `byLastEvent`, oldest last event first. So eviction and expiry look at the front only, however
+  // many there are that may not go.
   const chats = new Map<string, ContextLog>();
   const children = new Map<string, ContextLog>();
   const byLastEvent = new Map<string, ContextLog>();
@@ -100,34 +104,39 @@ export const createInMemoryNetworkStore = (
     isChildContext(contextId) ? children : chats;
   let generations = 0;
 
+  /** Puts `log` at the end of those that may go, if it may. */
+  const moveToEnd = (among: Map<string, ContextLog>, log: ContextLog): void => {
+    among.delete(log.id);
+    if (!log.isBusy) among.set(log.id, log);
+  };
+
   const drop = (log: ContextLog): void => {
+    // First, as it may go once its runs have.
+    ledger.forget(log.key);
+    logs.delete(log.id);
     byUse(log.key).delete(log.id);
     byLastEvent.delete(log.id);
-    ledger.forget(log.key);
   };
 
   const isExpired = (log: ContextLog, now: number): boolean =>
-    now - log.lastEventAt >= ttlMillis && !ledger.isBusy(log.key);
+    !log.isBusy && now - log.lastEventAt >= ttlMillis;
 
   /** The live log of `key`, marked as just used; expired logs are dropped on the way. */
   const use = (key: AgentNetworkStoreKey, now: number): ContextLog | undefined => {
-    const id = keyOf(key);
-    const logs = byUse(key);
-    const log = logs.get(id);
+    const log = logs.get(keyOf(key));
     if (!log) return undefined;
     if (isExpired(log, now)) {
       drop(log);
       return undefined;
     }
-    logs.delete(id);
-    logs.set(id, log);
+    moveToEnd(byUse(key), log);
     return log;
   };
 
   const dropExpired = (now: number): void => {
     for (const log of byLastEvent.values()) {
-      if (now - log.lastEventAt < ttlMillis) return;
-      if (isExpired(log, now)) drop(log);
+      if (!isExpired(log, now)) return;
+      drop(log);
     }
   };
 
@@ -140,11 +149,11 @@ export const createInMemoryNetworkStore = (
     yield* chats.values();
   }
 
-  /** Drops what is over the cap, but not `added` or a busy one. */
+  /** Drops what is over the cap, but not `added`. */
   const evict = (added: ContextLog): void => {
     for (const log of leastWanted()) {
-      if (chats.size + children.size <= maxContexts) return;
-      if (log !== added && !ledger.isBusy(log.key)) drop(log);
+      if (logs.size <= maxContexts) return;
+      if (log !== added) drop(log);
     }
   };
 
@@ -192,7 +201,7 @@ export const createInMemoryNetworkStore = (
   };
 
   const hasEvent = (key: AgentNetworkStoreKey, eventId: string | undefined): boolean =>
-    eventId !== undefined && (byUse(key).get(keyOf(key))?.eventIds.has(eventId) ?? false);
+    eventId !== undefined && (logs.get(keyOf(key))?.eventIds.has(eventId) ?? false);
 
   /** Appends `event` unless it is stored; without one, only restarts the context's ttl. */
   const write = (key: AgentNetworkStoreKey, event: StoredEvent | undefined): void => {
@@ -208,8 +217,10 @@ export const createInMemoryNetworkStore = (
         events: [],
         eventIds: new Set(),
         lastEventAt: now,
+        isBusy: false,
       };
-      byUse(key).set(log.id, log);
+      logs.set(log.id, log);
+      moveToEnd(byUse(key), log);
       evict(log);
     }
     if (event && !hasEvent(key, event.meta.eventId)) {
@@ -217,8 +228,7 @@ export const createInMemoryNetworkStore = (
       if (event.meta.eventId !== undefined) log.eventIds.add(event.meta.eventId);
     }
     log.lastEventAt = now;
-    byLastEvent.delete(log.id);
-    byLastEvent.set(log.id, log);
+    moveToEnd(byLastEvent, log);
   };
 
   const ledger = createInMemoryRunLedger({
@@ -227,6 +237,12 @@ export const createInMemoryNetworkStore = (
     sweep: () => dropExpired(clock.currentTimeMillisUnsafe()),
     append: write,
     has: hasEvent,
+    setBusy: (key, isBusy) => {
+      const log = logs.get(keyOf(key)) as ContextLog;
+      log.isBusy = isBusy;
+      moveToEnd(byUse(key), log);
+      moveToEnd(byLastEvent, log);
+    },
   });
 
   return {
@@ -276,10 +292,10 @@ export const createInMemoryNetworkStore = (
     },
 
     deleteContext: async (key) => {
-      const log = byUse(key).get(keyOf(key));
+      const log = logs.get(keyOf(key));
       if (log) drop(log);
       const prefix = childContextPrefix(key.contextId);
-      for (const child of [...children.values()]) {
+      for (const child of logs.values()) {
         const { namespace, contextId } = child.key;
         if (namespace === key.namespace && contextId.startsWith(prefix)) drop(child);
       }

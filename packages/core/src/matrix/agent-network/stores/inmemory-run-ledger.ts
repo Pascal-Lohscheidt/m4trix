@@ -19,15 +19,15 @@ export type InMemoryLedgerHost = {
   readonly append: (key: AgentNetworkStoreKey, event: StoredEvent | undefined) => void;
   /** Whether the conversation has an event with this id. */
   readonly has: (key: AgentNetworkStoreKey, eventId: string | undefined) => boolean;
+  /** Told when the first run of a conversation that has events is open, and when none is any more. */
+  readonly setBusy: (key: AgentNetworkStoreKey, isBusy: boolean) => void;
 };
 
 export type InMemoryRunLedger = {
   readonly runs: RunLedger;
   /** Throws `RunFencedError` unless the run of `guard` is open in `key` (in its epoch). */
   readonly check: (key: AgentNetworkStoreKey, guard: RunGuard) => void;
-  /** Whether a run is open in the conversation. */
-  readonly isBusy: (key: AgentNetworkStoreKey) => boolean;
-  /** Whether this run is. */
+  /** Whether this run is open. */
   readonly isOpen: (key: AgentNetworkStoreKey, runId: string) => boolean;
   /** Drops the records of the conversation. */
   readonly forget: (key: AgentNetworkStoreKey) => void;
@@ -191,6 +191,7 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
   /** Takes an open run out of its tree; the last one takes the tree along. */
   const leave = (run: Run): void => {
     leaveConversation(openIn, run);
+    if (!openIn.has(run.conversation)) host.setBusy(run.key, false);
     run.tree.open.delete(run);
     if (run.tree.open.size === 0) trees.delete(run.tree);
   };
@@ -257,6 +258,7 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
       byRunId.set(id, run);
       if (idempotencyId !== undefined) byIdempotencyKey.set(idempotencyId, run);
       enter(byConversation, run);
+      if (!openIn.has(conversation)) host.setBusy(run.key, true);
       enter(openIn, run);
       renew(owner, input.leaseMs);
       return { status: 'opened', run: recordOf(run) };
@@ -359,7 +361,7 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
     if (run.idempotencyKey !== undefined) {
       byIdempotencyKey.delete(idOf(run.key.namespace, run.group, run.idempotencyKey));
     }
-    leave(run);
+    if (!run.closed) leave(run);
     leaveConversation(byConversation, run);
   };
 
@@ -368,7 +370,6 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
     check: (key, guard) => {
       writable(key, guard);
     },
-    isBusy: (key) => openIn.has(conversationOf(key)),
     isOpen: (key, runId) => {
       const run = find(key, runId);
       return run !== undefined && !run.closed;

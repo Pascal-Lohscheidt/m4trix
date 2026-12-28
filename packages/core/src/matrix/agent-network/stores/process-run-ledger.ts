@@ -43,6 +43,7 @@ export function createProcessRunLedger(store: Pick<AgentNetworkStore, 'append'>)
     append: () => {},
     // Asked about the end of a closed run, which `close` has looked at by then.
     has: () => true,
+    setBusy: () => {},
   });
   /** The runs it knows, by their id alone. */
   const places = new Map<string, Place>();

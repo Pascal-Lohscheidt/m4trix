@@ -72,6 +72,21 @@ describe('createInMemoryNetworkStore', () => {
 
   const MINUTE = 60_000;
 
+  /** Begins a run in the conversation. */
+  const openRun = async (store: AgentNetworkStore, contextId: string): Promise<RunRef> => {
+    const { run } = await (store.runs as RunLedger).open({
+      key: key(contextId),
+      runId: unique('run'),
+      start: event(contextId, 'e'),
+      owner: 'process',
+      leaseMs: MINUTE,
+      group: 'network',
+      slot: 'exclusive',
+      data: null,
+    });
+    return run;
+  };
+
   describe('ttl', () => {
     it('drops a context ttl after its last event', async () => {
       const { clock, advance } = manualClock();
@@ -192,19 +207,8 @@ describe('createInMemoryNetworkStore', () => {
         const goingOn = new Map<string, RunRef>();
         return {
           add,
-          /** Begins a run in the conversation. */
           begin: async (contextId: string) => {
-            const { run } = await runs.open({
-              key: key(contextId),
-              runId: unique('run'),
-              start: event(contextId, 'e'),
-              owner: 'process',
-              leaseMs: MINUTE,
-              group: 'network',
-              slot: 'exclusive',
-              data: null,
-            });
-            goingOn.set(contextId, run);
+            goingOn.set(contextId, await openRun(store, contextId));
           },
           end: (contextId: string) => runs.close(goingOn.get(contextId) as RunRef),
           kept: async () => {
@@ -259,6 +263,27 @@ describe('createInMemoryNetworkStore', () => {
 
         expect(await kept()).toEqual([a1, 'c', 'd']);
       });
+    });
+
+    it('does not look at thousands of contexts that may not go, for each new one', async () => {
+      const count = 10_000;
+      const { clock, advance } = manualClock();
+      const store = createInMemoryNetworkStore({ ttl: '1 minute', maxContexts: 10, clock });
+      const refs: RunRef[] = [];
+      const began = performance.now();
+      for (let i = 0; i < count; i++) refs.push(await openRun(store, `ctx-${i}`));
+      // From here on they would have expired, too, but for their runs.
+      advance(MINUTE);
+      for (let i = 0; i < count; i++) await store.append(key('chat'), event('chat', 'e'));
+      // It took half a minute.
+      expect(performance.now() - began).toBeLessThan(5_000);
+
+      for (const ref of refs) await store.runs?.close(ref);
+      await store.append(key('new'), event('new', 'e'));
+      const kept = await Promise.all(
+        [count - 10, count - 9, count - 1].map((i) => contextNames(store, `ctx-${i}`)),
+      );
+      expect(kept).toEqual([[], ['e'], ['e']]);
     });
 
     it('defaults to 1000 contexts', async () => {
