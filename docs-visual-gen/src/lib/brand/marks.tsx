@@ -50,6 +50,24 @@ const CORNER = 7;
 const SHADES = { top: 1, right: 0.68, left: 0.44 };
 
 /**
+ * The mark's three strokes as paths on the 100-unit grid, one per visible cube face. Each starts
+ * `gap` past the vertex it shares with the next one and ends `inset` short of the center.
+ */
+export function pinwheelHooks(gap = 13, inset = gap * 0.9) {
+  const h = isoHex(R);
+  const hook = (start: Pt, corner: Pt, turn: Pt) =>
+    roundedPath(
+      [towards(start, corner, gap), corner, turn, towards(h.center, turn, inset)],
+      CORNER + 2,
+    );
+  return {
+    top: hook(h.upperRight, h.top, h.upperLeft),
+    left: hook(h.upperLeft, h.lowerLeft, h.bottom),
+    right: hook(h.bottom, h.lowerRight, h.upperRight),
+  };
+}
+
+/**
  * The m4trix mark: a cube drawn as a pinwheel. Each visible face is one hooked stroke (two
  * outer edges, then in along the edge it shares with the next face), turned 120° from the
  * next. Three strokes like MCP's three, interlocking around an open center, so the cube also
@@ -64,28 +82,13 @@ export function PinwheelMark({
   node = false,
   ...props
 }: MarkProps & { gap?: number; shades?: boolean; node?: boolean }) {
-  const h = isoHex(R);
-  const faces: { pts: Pt[]; shade: number }[] = [
-    { pts: [h.upperRight, h.top, h.upperLeft, h.center], shade: SHADES.top },
-    { pts: [h.upperLeft, h.lowerLeft, h.bottom, h.center], shade: SHADES.left },
-    { pts: [h.bottom, h.lowerRight, h.upperRight, h.center], shade: SHADES.right },
-  ];
+  const hooks = pinwheelHooks(gap, node ? gap * 1.15 : undefined);
   const weight = props.weight ?? 7;
   return (
     <MarkSvg {...props}>
-      {faces.map(({ pts: face, shade }) => {
-        const pts = [...face];
-        // Start just past the shared vertex, stop short of the center.
-        pts[0] = towards(face[0], face[1], gap);
-        pts[3] = towards(face[3], face[2], node ? gap * 1.15 : gap * 0.9);
-        return (
-          <path
-            key={face[0].join()}
-            d={roundedPath(pts, CORNER + 2)}
-            strokeOpacity={shades ? shade : undefined}
-          />
-        );
-      })}
+      {(['top', 'left', 'right'] as const).map((face) => (
+        <path key={face} d={hooks[face]} strokeOpacity={shades ? SHADES[face] : undefined} />
+      ))}
       {node ? <circle cx={50} cy={50} r={weight * 0.72} fill="currentColor" stroke="none" /> : null}
     </MarkSvg>
   );

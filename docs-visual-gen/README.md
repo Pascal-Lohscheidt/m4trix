@@ -50,6 +50,20 @@ pnpm --filter docs-visual-gen render logo-sheet --out ./tmp   # contact sheet
 pnpm --filter docs-visual-gen export:brand                    # SVGs into website/public/brand
 ```
 
+### Link previews
+
+`og-site` and `og-docs` are the images X, Slack, LinkedIn and others show for a link to the
+website. They render straight to `website/src/app/opengraph-image.png` and
+`website/src/app/docs/opengraph-image.png` (`output.file` in the manifest), where Next turns them
+into `og:image` tags. The alt text is in the `opengraph-image.alt.txt` next to each.
+
+```bash
+pnpm --filter docs-visual-gen render og-site og-docs
+```
+
+`OgCopy` (`src/lib/brand`) holds the logo, headline and line under it. Keep the bottom left corner
+empty: X puts a label of its own there.
+
 ## Adding a scene
 
 1. Add an entry to `src/scenes/manifest.ts` (`png` with a `scale`, or `gif` with `fps`,

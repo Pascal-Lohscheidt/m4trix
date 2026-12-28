@@ -1,5 +1,6 @@
 /**
- * Renders every scene (or the ids passed as args) to website/public/docs/visuals.
+ * Renders every scene (or the ids passed as args) to website/public/docs/visuals, or to the
+ * scene's own `output.file` in the website. `--out` puts everything in one folder instead.
  *
  *   pnpm --filter docs-visual-gen render
  *   pnpm --filter docs-visual-gen render fan-out --out ./tmp
@@ -21,17 +22,18 @@ import { type SceneMeta, type SceneTheme, sceneManifest } from '../src/scenes/ma
 // gifenc ships CommonJS only.
 const { GIFEncoder, quantize } = gifenc;
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const websiteDir = path.resolve(pkgDir, '../website');
 
 function parseArgs(argv: string[]) {
   const ids: string[] = [];
-  let out = path.resolve(pkgDir, '../website/public/docs/visuals');
+  let customOut: string | undefined;
   let theme: SceneTheme = 'light';
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--out') out = path.resolve(argv[++i]);
+    if (argv[i] === '--out') customOut = path.resolve(argv[++i]);
     else if (argv[i] === '--theme') theme = argv[++i] === 'dark' ? 'dark' : 'light';
     else ids.push(argv[i]);
   }
-  return { ids, out, theme };
+  return { ids, customOut, theme };
 }
 
 async function launchBrowser(): Promise<Browser> {
@@ -214,7 +216,8 @@ async function renderGif(page: Page, meta: SceneMeta & { output: { kind: 'gif' }
 }
 
 async function main() {
-  const { ids, out, theme } = parseArgs(process.argv.slice(2));
+  const { ids, customOut, theme } = parseArgs(process.argv.slice(2));
+  const out = customOut ?? path.join(websiteDir, 'public/docs/visuals');
   const suffix = theme === 'dark' ? '.dark' : '';
   const scenes = ids.length ? sceneManifest.filter((s) => ids.includes(s.id)) : sceneManifest;
   const unknown = ids.filter((id) => !sceneManifest.some((s) => s.id === id));
@@ -241,23 +244,27 @@ async function main() {
       const { output } = meta;
       if (output.kind === 'png') {
         const page = await openScene(browser, baseUrl, meta, output.scale, theme);
-        const file = path.join(out, `${meta.id}${suffix}.png`);
+        const file =
+          output.file && !customOut
+            ? path.join(websiteDir, output.file)
+            : path.join(out, `${meta.id}${suffix}.png`);
         await renderPng(page, file);
         await page.context().close();
-        console.log(`✓ ${meta.id}${suffix}.png  (${Date.now() - started}ms)`);
+        console.log(`✓ ${path.relative(process.cwd(), file)}  (${Date.now() - started}ms)`);
       } else {
         const page = await openScene(browser, baseUrl, meta, 1, theme);
         const file = path.join(out, `${meta.id}${suffix}.gif`);
         await renderGif(page, { ...meta, output }, file);
         await page.context().close();
-        console.log(`✓ ${meta.id}${suffix}.gif + poster  (${Date.now() - started}ms)`);
+        console.log(
+          `✓ ${path.relative(process.cwd(), file)} + poster  (${Date.now() - started}ms)`,
+        );
       }
     }
   } finally {
     await browser.close();
     await server.close();
   }
-  console.log(`→ ${path.relative(process.cwd(), out) || out}`);
 }
 
 main().catch((error) => {

@@ -1,0 +1,66 @@
+/* ── Link preview copy: logo, headline and one line under it ───────────── */
+
+/* The website's headline font. Read from there, so the images can't drift from the pages. */
+@font-face {
+  font-family: "Lexend";
+  src: url("../../../../website/src/fonts/lexend.woff2") format("woff2");
+  font-weight: 100 900;
+}
+
+.dv-og-logo {
+  position: absolute;
+  /* The mark has air around it: this lines its strokes up with the headline. */
+  left: 60px;
+  top: 56px;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+.dv-og-wordmark {
+  font-size: 44px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.dv-og-wordmark em {
+  font-style: normal;
+  color: #a78bfa;
+}
+.dv-og-section {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  font-size: 32px;
+  font-weight: 500;
+  color: var(--dv-ink-2);
+}
+.dv-og-section::before {
+  content: "";
+  width: 2px;
+  height: 36px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+/*
+ * X puts a label of its own over the bottom left corner: 20px high, 12px from the edges, however
+ * small the image is shown. On a phone that is the lowest 110px or so, hence the empty space.
+ */
+.dv-og-copy {
+  position: absolute;
+  left: 62px;
+  bottom: 120px;
+}
+.dv-og-headline {
+  font-family: "Lexend", sans-serif;
+  font-size: 94px;
+  font-weight: 700;
+  line-height: 1.04;
+  letter-spacing: -0.035em;
+  color: #fafafa;
+}
+.dv-og-sub {
+  margin: 24px 0 0 4px;
+  font-size: 25px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--dv-ink-2);
+}

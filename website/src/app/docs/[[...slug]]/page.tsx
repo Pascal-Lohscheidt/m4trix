@@ -1,5 +1,5 @@
 import { ArrowLeftIcon, ArrowRightIcon, PencilSimpleIcon } from '@phosphor-icons/react/dist/ssr';
-import type { Metadata } from 'next';
+import type { Metadata, ResolvingMetadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Mdx } from '@/components/docs/Mdx';
@@ -21,7 +21,10 @@ function toSlug(params: Params): string {
   return params.slug?.length ? params.slug.join('/') : 'index';
 }
 
-export async function generateMetadata({ params }: { params: Promise<Params> }): Promise<Metadata> {
+export async function generateMetadata(
+  { params }: { params: Promise<Params> },
+  parent: ResolvingMetadata,
+): Promise<Metadata> {
   const slug = toSlug(await params);
   if (!isDocSlug(slug)) return {};
   const page = await getPage(slug);
@@ -33,7 +36,14 @@ export async function generateMetadata({ params }: { params: Promise<Params> }):
       canonical: pageUrl(slug),
       types: { 'text/markdown': markdownUrl(slug) },
     },
-    openGraph: { title: page.title, description: page.description, url: pageUrl(slug) },
+    openGraph: {
+      siteName: 'm4trix docs',
+      title: page.title,
+      description: page.description,
+      url: pageUrl(slug),
+      // A page's openGraph replaces the inherited one, and docs/opengraph-image.png with it.
+      images: (await parent).openGraph?.images,
+    },
   };
 }
 

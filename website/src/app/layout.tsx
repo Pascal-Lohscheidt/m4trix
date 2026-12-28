@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import localFont from 'next/font/local';
 
 import CookieNotice from '@/components/CookieNotice';
+import { SITE_URL } from '@/lib/docs/site';
 import '@/styles/tailwind.css';
 
 // Fonts are committed to the repo: neither visitors nor builds contact Google Fonts.
@@ -26,13 +27,16 @@ const lexend = localFont({
   variable: '--font-lexend',
 });
 
+// Link previews: opengraph-image.png next to this file (and in docs/) is picked up by Next.
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
   title: {
     template: '%s | m4trix',
     default: 'm4trix tracing: agent tracing without the platform',
   },
   description:
     'Open-source tracing for LangGraph and LangChain. Traces stay in your files or your AWS account, with a local viewer and an MCP server for coding agents.',
+  openGraph: { siteName: 'm4trix', type: 'website' },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
