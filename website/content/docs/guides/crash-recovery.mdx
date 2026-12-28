@@ -64,7 +64,7 @@ It works the same way in a [tool](../api-reference/tools.md):
 
 Each call of the tool has its own steps. When a tool with [`.retry()`](patterns.md#retries) is tried again, a step that worked is not taken again.
 
-**Does a model choose the tools? Then put the call of the model into `once` as well.** Otherwise the model is asked again after a crash. Its new calls have new ids, so their steps count as new, and the money goes back twice. The [loop agent](loop-agent.md) needs no `once` for the model: it stores each step and goes on after the last one. When an SDK calls the tools for you, as with [`toAiSdk`](../api-reference/tools.md#in-an-agent), give the payment service a key of your own, such as the id of the order.
+**Does a model choose the tools? Then put the call of the model into `once` as well.** Otherwise the model is asked again after a crash. Its new calls have new ids, so their steps count as new, and the money goes back twice. The [loop agent](loop-agent.md) needs no `once` for the model: it stores each step and goes on after the last one. For each of its tools you say whether a call that was at work runs again: [When the server dies](loop-agent.md#when-the-server-dies). When an SDK calls the tools for you, as with [`toAiSdk`](../api-reference/tools.md#in-an-agent), give the payment service a key of your own, such as the id of the order.
 
 ### Pass on the `idempotencyKey`
 
@@ -104,7 +104,7 @@ Old and new servers run side by side for a while, and a new one may get a run th
 
 ## What is lost
 
-- **[Transient events](../api-reference/agent-network-event.md#transient-events),** such as the pieces of a text. The agent streams them again from the start. A page can drop the old ones at `m4trix:run.recovered`.
+- **[Transient events](../api-reference/agent-network-event.md#transient-events),** such as the pieces of a text. The agent streams them again from the start. A page can drop the old ones at `m4trix:run.recovered`, as [`createChat`](../api-reference/chat.md#createchat) does.
 - **A run that [waits for its turn](../api-reference/running-network.md#when-the-conversation-is-busy).** It is only in memory. A client that [sends its request again](../api-reference/io-adapters.md#send-a-request-again) with the same key begins it, and never twice.
 - **The live stream.** The client connects again. On another server it gets what is stored, see [Scaling out](deployment.md#scaling-out).
 - **Runs without a started network.** With `network.expose` alone, no server looks for runs of others. `chatEndpoint` starts its network with the first request, and looks from then on.

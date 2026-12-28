@@ -18,7 +18,7 @@ Say which tool needs a yes:
 
 <Snippet file="guides/approvals/chat.ts" region="chat" title="app/api/chat/route.ts" />
 
-On the page, the call has the `state: 'awaiting-approval'`, and `chat.decide(toolCallId, true)` allows it. The tool then runs once, however many tabs and servers there are. How to ask only for some calls, and who may decide, is in [Ask before a tool runs](loop-agent.md#ask-before-a-tool-runs).
+On the page, the call has the `state: 'awaiting-approval'`, and `chat.decide(toolCallId, true)` allows it. The tool then runs once, however many tabs and servers there are. When its server dies in the middle of it, the tool does not run again, and the model is told that [nobody knows whether it took effect](loop-agent.md#when-the-server-dies). How to ask only for some calls, and who may decide, is in [Ask before a tool runs](loop-agent.md#ask-before-a-tool-runs).
 
 **The decision can come from another place,** such as a link in a mail or a button in Slack. Check who sent it, and start the run yourself:
 

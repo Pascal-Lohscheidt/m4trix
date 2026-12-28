@@ -16,7 +16,7 @@ The release after 0.18 is a large one. This page names what you can do now, and 
 
 ## Agents that are ready to use
 
-- **[Loop agent](../guides/loop-agent.md):** a chat with tools. The model calls your tools until it has an answer. Long chats are summarized, answers can have a [type](../guides/loop-agent.md#typed-answers), and [hooks](../guides/loop-agent.md#guardrails-and-logs) see all that goes in and out.
+- **[Loop agent](../guides/loop-agent.md):** a chat with tools. The model calls your tools until it has an answer. Long chats are summarized, answers can have a [type](../guides/loop-agent.md#typed-answers), and [hooks](../guides/loop-agent.md#guardrails-and-logs) see all that goes in and out. When a server dies, [another one goes on with the turn](../guides/loop-agent.md#when-the-server-dies).
 - **[Approvals](../guides/approvals.md):** a tool asks a person before it runs. The decision may come weeks later and on another server, and it counts once.
 - **[Sub-agents](../guides/loop-agent.md#sub-agents):** an agent as a tool of another one. It can also work [in the background](../guides/loop-agent.md#sub-agents-in-the-background) while the chat goes on.
 - **[Models](../guides/models.md):** every model of the AI SDK, with [retries and a fallback](../guides/models.md#retry-and-fallback), and a [scripted one](../guides/models.md#test-without-a-model) for tests.

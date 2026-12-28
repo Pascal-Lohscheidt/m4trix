@@ -282,7 +282,7 @@ It is the same when the client leaves for good, and when the server stops with `
 
 ## When the server dies
 
-A turn does not end with its server. Another one takes it over and goes on after the last thing that is stored. For that your servers need a [store that they share](crash-recovery.md#set-it-up). The page connects again by itself, and the user gets one whole answer.
+A turn does not end with its server. Another one takes it over and goes on after the last thing that is stored. For that your servers need a [store that they share](crash-recovery.md#set-it-up). The user gets one whole answer. When the page shows it is [below](#what-the-page-shows-meanwhile).
 
 **Decide for each tool what happens to a call that was at work.** Nobody can know how far it came. By default it runs again. That is right for a search, but not for a payment:
 
@@ -306,6 +306,14 @@ This is what becomes of the rest of the turn:
 - **A turn that waits for a decision** is over, so there is nothing to take over. Any server can take the decision.
 - **[Guardrails](#guardrails-and-logs)** are asked again about what is done again, but not about what is stored. `afterTool` is not asked about a call of which nobody knows the result.
 - **`usage` and [budgets](error-handling-observability.md#run-limits-usage-and-budgets)** begin again at zero, and so does the count of `retry`. `maxSteps` goes on.
+
+### What the page shows meanwhile
+
+Another server takes the turn after 30 seconds, or after your [`lease`](../api-reference/agent-network.md#setup-options). The page connects again at once, and gives up after a few seconds when nobody has the turn yet. Then it has the `status: 'failed'`, and `error.failure.kind` is `'run-unavailable'`. Tell the user that the answer is still to come.
+
+- **With [`follow: true`](#what-happens-elsewhere)** the page goes on by itself as soon as its server has taken the turn.
+- **Without it,** the page goes on when the user comes back to it, or when you call `reload()`.
+- **When the page has reached another server than the one with the turn,** it cannot follow it. The answer is there when the chat is loaded again: [Scaling out](deployment.md#scaling-out).
 
 ## When something fails
 
