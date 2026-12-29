@@ -180,7 +180,7 @@ function segmentedPolicy(
 }
 
 /**
- * @internal `folds.<name>.compact` of `fold`, through `reader`: `compact(next)`, or a segmented
+ * `folds.<name>.compact` of `fold`, through `reader`: `compact(next)`, or a segmented
  * fold's `compact(options)` policy.
  */
 export function compactor(

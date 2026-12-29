@@ -6,7 +6,6 @@
 
 import { Brand } from 'effect';
 import { Clock } from 'effect';
-import { Deferred } from 'effect';
 import * as Duration from 'effect/Duration';
 import { Effect } from 'effect';
 import { Layer } from 'effect';
@@ -31,8 +30,6 @@ export type AfterCrash = 'rerun' | 'continue' | 'fail';
 
 // @public
 export class Agent<TParams = unknown, TTriggerEvent = never, TEmitEvent = never, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
-    // @internal
-    static create<TParams, TTriggerEvent, TEmitEvent, TDeps extends DependencyLayerDef<string, unknown, S.Constraint>, TTools extends AnyToolDefinition, TFolds extends AnyContextFold>(definition: AgentDefinition<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>): Agent<TParams, TTriggerEvent, TEmitEvent, TDeps, TTools, TFolds>;
     getAfterCrash(): AfterCrash;
     getAgents(): ReadonlyArray<AnyAgent>;
     getConcurrency(): number;
@@ -85,8 +82,6 @@ export class AgentBuilder<TParams, TListensTo extends EventDef$2, TEmits extends
     invoke(this: WithoutParams<TParams, this>, options?: AgentInvokeOptions<TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps>): Promise<void>;
     listensTo<E extends EventDef$2>(events: Array<E>): AgentBuilder<TParams, TListensTo | E, TEmits, TDeps, TTools, TFolds>;
     logic(fn: AgentLogic<TParams, TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
-    // @internal
-    static named(name: string, where?: string): AgentBuilder<unknown, never>;
     parallel(limit: number): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds>;
     params<TSchema extends BaseSchemaDefinition>(params: TSchema): AgentBuilder<TSchema['Type'], TListensTo, TEmits, TDeps, TTools, TFolds>;
     produce(...input: ProduceArgs<TParams>): Agent<TParams, TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>;
@@ -141,43 +136,15 @@ export type AgentInbox<TEvent> = {
 
 // @public (undocumented)
 export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> {
-    constructor(options?: AgentNetworkSetupOptions, dependencyLayers?: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>);
-    // @internal
-    createSetupContext(): AgentNetworkSetupContext;
     static dependsOn<const L extends LayerArgs>(...layers: L): AgentNetworkBuilder<LayersIn<L>>;
     expose(consumer: SseProxyConsumer<TDeps>): SseProxyHandle;
     expose(consumer: ProxyConsumer<TDeps>): InteractiveProxyHandle;
-    getAgentErrorPolicy(): AgentErrorPolicy;
-    // (undocumented)
     getAgentRegistrations(): Map<string, AgentRegistration>;
-    // @internal
-    getBoundedStore(): AgentNetworkStore;
-    // (undocumented)
     getChannels(): Map<string, ConfiguredChannel>;
-    // (undocumented)
     getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
-    getFoldCacheOptions(): FoldCacheOptions;
-    // @internal
-    getLeaseMillis(): number;
-    getLogger(): Required<NetworkLogger>;
-    // (undocumented)
     getMainChannel(): ConfiguredChannel | undefined;
-    // @internal
-    getMetricHandler(): NetworkMetricHandler | undefined;
-    getNetworkTracer(): NetworkTracer;
-    getRunLimits(): ResolvedRunLimits;
-    // @internal
-    getRunPlaces(store?: AgentNetworkStore): RunPlaces;
-    // @internal
-    getRunRegistry(): RunRegistry;
     getStore(): AgentNetworkStore;
     getTerminalEvents(): ReadonlyArray<RunTerminalEvent>;
-    getTracingLayer(): Layer.Layer<never> | undefined;
-    getTransport(): EventTransport | undefined;
-    getWhenBusy(): WhenBusy;
-    getWiringOptions(): NetworkWiringOptions;
-    // @internal
-    registerAgentsOfTools(): void;
     static setup(callback: (ctx: AgentNetworkSetupContext) => void, options?: AgentNetworkSetupOptions): AgentNetwork<never>;
     start(...input: StartArgs<TDeps>): Promise<RunningNetwork<TDeps>>;
     startScoped(...input: StartArgs<TDeps>): Effect.Effect<RunningNetwork<TDeps>, never, Scope.Scope>;
@@ -186,12 +153,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
 
 // @public (undocumented)
 export class AgentNetworkBuilder<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> {
-    // (undocumented)
     dependsOn<const L extends LayerArgs>(...layers: L): AgentNetworkBuilder<TDeps | LayersIn<L>>;
-    // (undocumented)
-    static empty(): AgentNetworkBuilder<never>;
-    // (undocumented)
-    static fromLayers<D extends DependencyLayerDef<string, unknown, S.Constraint>>(layers: ReadonlyArray<D>): AgentNetworkBuilder<D>;
     setup(callback: (ctx: AgentNetworkSetupContext) => void, options?: AgentNetworkSetupOptions): AgentNetwork<TDeps>;
 }
 
@@ -302,8 +264,6 @@ export type AgentRunControls = {
 
 // @public (undocumented)
 export class AgentToolCollection<TTools extends AnyToolDefinition = never, TAgentDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TAgentEmit = never> {
-    // @internal
-    constructor(definitions: ReadonlyArray<TTools>, layers: LayersFromDeps<TAgentDeps>, emit: ToolEmitFn<TAgentEmit>, ask?: RawAsk, runControls?: ToolRunControls);
     get<T extends AnyToolDefinition>(definition: T & ToolOfAgent<T, TTools>): CallableTool<S.Schema.Type<T['schema']['input']>, S.Schema.Type<T['schema']['output']>>;
     toAiSdk<TSchema>(helpers: AiSdkHelpers<TSchema>): Record<string, AiSdkTool<TSchema>>;
     toAnthropic(): Array<AnthropicTool>;
@@ -1118,8 +1078,6 @@ export class EmitValidationError extends Error {
     // (undocumented)
     readonly _tag: "EmitValidationError";
     readonly toolName: string | undefined;
-    // @internal
-    withSource(source: EmitSource): EmitValidationError;
 }
 
 // @public

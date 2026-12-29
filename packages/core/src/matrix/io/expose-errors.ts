@@ -174,7 +174,7 @@ type Refusal = InstanceType<(typeof REFUSALS)[number]>;
 const isRefusal = (error: unknown): error is Refusal =>
   REFUSALS.some((refusal) => error instanceof refusal);
 
-/** @internal The answer to a request that failed with `error`; `undefined` when it was not refused. */
+/** The answer to a request that failed with `error`; `undefined` when it was not refused. */
 export function refusalAnswer(
   error: unknown,
 ): { readonly status: number; readonly text: string; readonly isJson: boolean } | undefined {
@@ -185,7 +185,7 @@ export function refusalAnswer(
     : { status, text: JSON.stringify(error.toJSON()), isJson: true };
 }
 
-/** @internal What failed a request: why it was refused, if it was, whatever else went wrong. */
+/** What failed a request: why it was refused, if it was, whatever else went wrong. */
 export function requestErrorIn(cause: Cause.Cause<unknown>): unknown {
   const failures = cause.reasons.map((reason) => Cause.squash(Cause.fromReasons([reason])));
   return failures.find(isRefusal) ?? Cause.squash(cause);

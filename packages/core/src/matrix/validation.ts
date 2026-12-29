@@ -54,7 +54,7 @@ export class AgentParamsError extends Error {
 }
 
 /**
- * @internal What code of a schema threw, such as a getter, when reading with the schema threw
+ * What code of a schema threw, such as a getter, when reading with the schema threw
  * `error`: Effect wraps it in one of its own.
  */
 export function thrownInSchema(error: unknown): unknown {
@@ -69,7 +69,7 @@ function isStackOverflow(error: unknown): boolean {
 }
 
 /**
- * @internal What `read` makes of a payload; an issue for one that is nested deeper than the call
+ * What `read` makes of a payload; an issue for one that is nested deeper than the call
  * stack takes. A few kB of brackets are enough for that, and anybody can send them.
  */
 export function readNested<A, E>(
@@ -84,7 +84,7 @@ export function readNested<A, E>(
 }
 
 /**
- * @internal Checks that `value` is of the schema's type, as server code hands it over (an event's
+ * Checks that `value` is of the schema's type, as server code hands it over (an event's
  * payload from `Event.make`), and copies it as that does: changing `value` afterwards changes nothing
  * but what the schema leaves open (`S.Unknown`). Fields the schema does not know are dropped. The
  * JSON form is not decoded: that is what `Event.fromJson` is for.
@@ -103,7 +103,7 @@ export function acceptValue(
 }
 
 /**
- * @internal Decodes `json`, an event's payload as it came over a wire (see `decodeWire`), with
+ * Decodes `json`, an event's payload as it came over a wire (see `decodeWire`), with
  * `schema`. A failure holds every issue.
  */
 export function acceptJson(
@@ -243,7 +243,7 @@ type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 /** Who emits: an agent, a tool, or a tool bound to an agent. */
 export type EmitSource = { readonly agentId?: string; readonly toolName?: string };
 
-/** @internal What an emit guard checks against and whom it tells about violations. */
+/** What an emit guard checks against and whom it tells about violations. */
 export type EmitGuardOptions = {
   /** The events the emitter declared (`emits([...])`). */
   readonly emits: ReadonlyArray<EventDef>;
@@ -253,7 +253,7 @@ export type EmitGuardOptions = {
 };
 
 /**
- * @internal The event as it is published: `event` checked against the declared `emits`, its
+ * The event as it is published: `event` checked against the declared `emits`, its
  * payload with the event's schema (fields it does not know are dropped). Throws
  * `EmitValidationError`.
  */
@@ -297,7 +297,7 @@ function reported(error: unknown, options: EmitGuardOptions): unknown {
   return attributed;
 }
 
-/** @internal `emit`, publishing only valid events and throwing on the rest; `tool` calls it, if any. */
+/** `emit`, publishing only valid events and throwing on the rest; `tool` calls it, if any. */
 export function guardEmit<E>(
   emit: (event: E, tool?: TracedToolCall) => void,
   options: EmitGuardOptions,
@@ -316,7 +316,7 @@ export function guardEmit<E>(
 }
 
 /**
- * @internal `ask` as the runtime passes it to agents and tools, before it is checked and typed
+ * `ask` as the runtime passes it to agents and tools, before it is checked and typed
  * (see `guardAsk`).
  */
 export type RawAsk = (
@@ -324,7 +324,7 @@ export type RawAsk = (
 ) => Promise<unknown>;
 
 /**
- * @internal `promise`, whose rejection goes unnoticed when nobody waits for it: the end of one run
+ * `promise`, whose rejection goes unnoticed when nobody waits for it: the end of one run
  * must not end the process, and all others with it.
  */
 export function handled<T>(promise: Promise<T>): Promise<T> {
@@ -351,7 +351,7 @@ const sendingValid = <T>(
   );
 
 /**
- * @internal The `ask` of an agent or of a `tool`: rejects with `EmitValidationError` for invalid
+ * The `ask` of an agent or of a `tool`: rejects with `EmitValidationError` for invalid
  * requests.
  */
 export function guardAsk<TRequest>(
@@ -366,7 +366,7 @@ export function guardAsk<TRequest>(
     )) as AskFn<TRequest>;
 }
 
-/** @internal The tool call that a run is begun in. */
+/** The tool call that a run is begun in. */
 export type CallingTool = {
   readonly call: TracedToolCall;
   /** The agents that the tool brings: they get what it begins runs with. */
@@ -374,19 +374,19 @@ export type CallingTool = {
 };
 
 /**
- * @internal `run` as the runtime passes it to agents and tools. The run ends (`parent-ended`) with
+ * `run` as the runtime passes it to agents and tools. The run ends (`parent-ended`) with
  * `within`, the invocation or tool call it is begun in.
  */
 export type RawRun = (
   ...args: [...Parameters<RunHandler<ValidEvent>>, within?: CallScope, tool?: CallingTool]
 ) => Promise<unknown>;
 
-/** @internal `start` as the runtime passes it to agents and tools. */
+/** `start` as the runtime passes it to agents and tools. */
 export type RawStart = (
   ...args: [...Parameters<StartHandler<ValidEvent>>, tool?: CallingTool]
 ) => ReturnType<StartHandler<ValidEvent>>;
 
-/** @internal The `run` of an agent or `tool`, for as long as the call it is given to takes. */
+/** The `run` of an agent or `tool`, for as long as the call it is given to takes. */
 export const guardRun = <TEvent>(
   run: RawRun,
   options: EmitGuardOptions,
@@ -396,7 +396,7 @@ export const guardRun = <TEvent>(
   ((event: TEvent, runOptions: ChildRunUntilOptions) =>
     sendingValid(event, options, (valid) => run(valid, runOptions, within, tool))) as RunFn<TEvent>;
 
-/** @internal The `start` of an agent or `tool`. */
+/** The `start` of an agent or `tool`. */
 export const guardStart =
   <TEvent>(start: RawStart, options: EmitGuardOptions, tool?: CallingTool): StartFn<TEvent> =>
   (event: TEvent, runOptions?: ChildRunOptions) =>

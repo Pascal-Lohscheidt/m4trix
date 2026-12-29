@@ -103,7 +103,7 @@ export async function complete(
 
 type Block = { type: 'text' | 'reasoning'; text: string; providerData?: ProviderData };
 
-/** @internal Puts the parts of one answer together. */
+/** Puts the parts of one answer together. */
 export function collectAnswer() {
   const content: Array<Block | ModelToolCall> = [];
   const byId = new Map<string, Block>();

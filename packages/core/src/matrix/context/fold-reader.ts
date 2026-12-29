@@ -41,7 +41,7 @@ export type FoldAccessors<TFolds extends AnyContextFold> = {
 export type FoldReader = (fold: AnyContextFold) => Promise<unknown>;
 
 /**
- * @internal The runtime's reader: reads folds (`FoldReader`) and, in a network, compacts them.
+ * The runtime's reader: reads folds (`FoldReader`) and, in a network, compacts them.
  */
 export interface CompactingFoldReader {
   /** Folds `fold`'s events (cached in a network) and resolves to its state. */
@@ -58,21 +58,21 @@ export interface CompactingFoldReader {
   ) => Promise<{ readonly compacted: boolean; readonly state: unknown }>;
 }
 
-/** @internal A context-scoped state: the events up to `cursor` (`undefined`: none yet). */
+/** A context-scoped state: the events up to `cursor` (`undefined`: none yet). */
 type ContextEntry = { readonly state: unknown; readonly cursor: string | undefined };
 
-/** @internal A run-scoped state: the run's first `count` events, the last being `lastEventId`. */
+/** A run-scoped state: the run's first `count` events, the last being `lastEventId`. */
 type RunEntry = {
   readonly state: unknown;
   readonly count: number;
   readonly lastEventId: string | undefined;
 };
 
-/** @internal What the fold cache keeps per (context or run, fold). */
+/** What the fold cache keeps per (context or run, fold). */
 export type FoldCacheEntry = ContextEntry | RunEntry;
 
 /**
- * @internal One read, for metrics: `start` is `cold` (nothing cached), `warm` (continued a cached
+ * One read, for metrics: `start` is `cold` (nothing cached), `warm` (continued a cached
  * state) or `reset` (the cached state was stale and rebuilt); `events` the events folded.
  */
 export type FoldReadInfo = {
@@ -81,7 +81,6 @@ export type FoldReadInfo = {
   readonly events: number;
 };
 
-/** @internal */
 export type FoldReaderOptions = {
   /** The history folds read: the invocation's (`ctx.history`). */
   readonly history: EventHistory;
@@ -311,7 +310,7 @@ function foldId(fold: AnyContextFold): number {
 }
 
 /**
- * @internal Reads folds over `history`. With a cache, a fold's state is cached per context (or
+ * Reads folds over `history`. With a cache, a fold's state is cached per context (or
  * per run, for run-scoped folds) and fold object (see `foldId`), and each read only folds the
  * events published since; reads of one entry run one at a time, so an event is never folded
  * twice. Never memoized: every read asks the store for newer events. Resolves to the state
@@ -370,7 +369,7 @@ export function createFoldReader(options: FoldReaderOptions): CompactingFoldRead
 }
 
 /**
- * @internal `ctx.folds`: an accessor per fold, each reading it with `reader` and with a `compact`
+ * `ctx.folds`: an accessor per fold, each reading it with `reader` and with a `compact`
  * (see `FoldCompact`).
  */
 export function foldAccessors<TFolds extends AnyContextFold>(
@@ -419,7 +418,7 @@ export type UniqueFolds<Folds extends ReadonlyArray<AnyContextFold>, Taken exten
     };
 
 /**
- * @internal `existing` plus `added`, each validated (`ContextFold.validate`: folds only, a view is
+ * `existing` plus `added`, each validated (`ContextFold.validate`: folds only, a view is
  * rejected with a hint). Throws on a name used twice (accessor names must be unique). Different
  * folds that share a name are accepted here (state is cached per fold object); the network's
  * wiring check fails setup when they would share checkpoints (`fold-checkpoint-shared`: both

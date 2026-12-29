@@ -1,7 +1,7 @@
 import { acceptsOnlyJson, methodOf, positionOf } from '../request-payload.js';
 import type { AcceptedRun, ExposedAPI, ExposeRequest, StreamFactory } from '../types.js';
 
-/** @internal What a route that streams answers its requests with. */
+/** What a route that streams answers its requests with. */
 export type StreamSource = {
   readonly createStream: StreamFactory;
   readonly startRun?: ExposedAPI['startRun'];
@@ -18,7 +18,7 @@ type WithoutStream =
   | { readonly status: 204 };
 
 /**
- * @internal What to answer a request with that is to get no stream; `undefined` for one that is.
+ * What to answer a request with that is to get no stream; `undefined` for one that is.
  *
  * A HEAD gets the headers, once `auth` has let it in, and begins nothing: servers give it to the
  * route for GET and drop the body, so its stream would have no reader, and nobody who ends it.

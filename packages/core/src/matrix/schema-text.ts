@@ -1,7 +1,7 @@
 import { SchemaAST as AST, type Schema as S } from 'effect';
 
 /**
- * @internal The name a declaration goes by: the `title` or `identifier` given to it, else Effect's
+ * The name a declaration goes by: the `title` or `identifier` given to it, else Effect's
  * own (`Date`, `Option`).
  */
 export function declarationName(ast: AST.AST): string {
@@ -74,5 +74,5 @@ function schemaTextOf(ast: AST.AST): string {
   return textOf(ast) + (notes.length > 0 ? ` (${notes.join(', ')})` : '');
 }
 
-/** @internal A schema for a message: `{ readonly at: Date }` (Effect 4 schemas do not print). */
+/** A schema for a message: `{ readonly at: Date }` (Effect 4 schemas do not print). */
 export const schemaText = (schema: S.Constraint): string => schemaTextOf(schema.ast);

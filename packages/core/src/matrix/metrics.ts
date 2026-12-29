@@ -107,7 +107,7 @@ export type NetworkMetric =
 export type NetworkMetricHandler = (metric: NetworkMetric) => void;
 
 /**
- * @internal `handler` guarded: a throwing handler never fails the network; its first failure is
+ * `handler` guarded: a throwing handler never fails the network; its first failure is
  * logged, later ones are not (a broken metrics backend would flood the log otherwise).
  * `undefined` without a handler, so call sites skip building metrics.
  */

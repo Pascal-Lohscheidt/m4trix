@@ -34,17 +34,17 @@ export type FoldCacheOptions = {
   clock?: Pick<Clock.Clock, 'currentTimeMillisUnsafe'>;
 };
 
-/** @internal `FoldCacheOptions` with defaults filled in. */
+/** `FoldCacheOptions` with defaults filled in. */
 export type ResolvedFoldCacheOptions = {
   readonly maxEntries: number;
   readonly ttlMillis: number;
   readonly clock: Pick<Clock.Clock, 'currentTimeMillisUnsafe'>;
 };
 
-/** @internal Identifies a cached state; `runId` for state that is dropped when the run ends. */
+/** Identifies a cached state; `runId` for state that is dropped when the run ends. */
 export type FoldCacheKey = { readonly id: string; readonly runId?: string };
 
-/** @internal A bounded cache whose updates of one key run one at a time. */
+/** A bounded cache whose updates of one key run one at a time. */
 export type FoldCache<V> = {
   /**
    * Runs `update` with the key's entry (`undefined` when there is none, or it expired) once the
@@ -69,7 +69,7 @@ const PREFIX = 'AgentNetwork.setup: foldCache';
 
 const systemClock = { currentTimeMillisUnsafe: (): number => Date.now() };
 
-/** @internal Validates `options` (throws on invalid values) and fills in the defaults. */
+/** Validates `options` (throws on invalid values) and fills in the defaults. */
 export function resolveFoldCacheOptions(
   options: FoldCacheOptions | undefined,
 ): ResolvedFoldCacheOptions {
@@ -91,7 +91,7 @@ export function resolveFoldCacheOptions(
 
 type Slot<V> = { readonly value: V; readonly lastUsed: number; readonly runId?: string };
 
-/** @internal A fold cache bounded by `options` (see `FoldCacheOptions`). */
+/** A fold cache bounded by `options` (see `FoldCacheOptions`). */
 export function createFoldCache<V>(options?: FoldCacheOptions): FoldCache<V> {
   const { maxEntries, ttlMillis, clock } = resolveFoldCacheOptions(options);
   // Least recently used first. Every use stores the entry again (moving it to the end), so the

@@ -352,7 +352,7 @@ export interface RunLedger {
 }
 
 /**
- * @internal An owner that is no process, and whose lease has ended: that of the runs which `owner`
+ * An owner that is no process, and whose lease has ended: that of the runs which `owner`
  * has given up one by one (see `RunLedger.releaseRun`).
  */
 export const nobodyAfter = (owner: string): string => `${owner}:left`;
@@ -378,6 +378,6 @@ export class RunFencedError extends Error {
   }
 }
 
-/** @internal True for a `RunFencedError`, also for one of another copy of this package. */
+/** True for a `RunFencedError`, also for one of another copy of this package. */
 export const isFencedError = (error: unknown): error is RunFencedError =>
   (error as { readonly _tag?: unknown } | null | undefined)?._tag === 'RunFencedError';

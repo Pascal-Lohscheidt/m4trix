@@ -42,7 +42,7 @@ export const consoleNetworkLogger: Required<NetworkLogger> = {
 };
 
 /**
- * @internal `logger` with every level, `error` falling back to `warn`. A logger that throws is
+ * `logger` with every level, `error` falling back to `warn`. A logger that throws is
  * ignored for that call: logging never fails the network.
  */
 export function resolveLogger(

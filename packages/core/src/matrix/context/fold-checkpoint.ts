@@ -58,7 +58,7 @@ export function foldCheckpointEventName<const Name extends string>(fold: {
 /** What a reader needs of a checkpoint's payload; other fields are informational. */
 const StoredPayload = S.Struct({ through: S.NullOr(S.String), state: S.Unknown });
 
-/** @internal A checkpoint as a read restores it: the decoded state and its `through` cursor. */
+/** A checkpoint as a read restores it: the decoded state and its `through` cursor. */
 export type RestoredCheckpoint = {
   readonly state: unknown;
   /** `undefined` for a checkpoint computed before the fold read any event (`through: null`). */
@@ -66,7 +66,7 @@ export type RestoredCheckpoint = {
 };
 
 /**
- * @internal Decodes the checkpoint `event` with the fold's `stateSchema`: its state and `through`,
+ * Decodes the checkpoint `event` with the fold's `stateSchema`: its state and `through`,
  * or the `SchemaError` of a payload that is not a checkpoint's or a state the schema rejects. A
  * state schema that does not transform restores the stored state itself (it is frozen; see
  * `decodeJson`), so restoring a large checkpoint copies nothing.
@@ -130,7 +130,7 @@ export class FoldCompactionError extends Error {
 }
 
 /**
- * @internal Throws `FoldCompactionError` (`'unsupported'`) unless `fold` can compact: a
+ * Throws `FoldCompactionError` (`'unsupported'`) unless `fold` can compact: a
  * context-scoped fold with a state schema, which is what gives it a checkpoint event name.
  */
 export function assertCompactable(fold: AnyContextFold): asserts fold is AnyContextFold & {
@@ -148,7 +148,7 @@ export function assertCompactable(fold: AnyContextFold): asserts fold is AnyCont
 }
 
 /**
- * @internal `state` encoded with the fold's state schema, strictly (a field the schema does not
+ * `state` encoded with the fold's state schema, strictly (a field the schema does not
  * know is an error, not dropped, so the stored checkpoint holds exactly the state), as the
  * deep-frozen JSON copy the store gets (see `toStoredJson`): the runtime stores it as it is,
  * without encoding it again. Throws `FoldCompactionError` (`'invalid-state'`), also for a state

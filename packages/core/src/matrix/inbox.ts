@@ -50,7 +50,7 @@ export type AgentInbox<TEvent> = {
   has(only?: ReadonlyArray<Takeable<NameOf<TEvent>>>): boolean;
 };
 
-/** @internal An inbox as the runtime makes it: agents of this package may look into it. */
+/** An inbox as the runtime makes it: agents of this package may look into it. */
 export type OpenInbox<TEvent> = AgentInbox<TEvent> & {
   /** All that waits, with the questions that `take` leaves. It stays where it is. */
   peek(only?: ReadonlyArray<{ readonly name: string }>): TEvent[];

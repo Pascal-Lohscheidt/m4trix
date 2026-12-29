@@ -267,7 +267,7 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
 const STOP_GRACE = Duration.seconds(5);
 
 /**
- * @internal Starts `network`: its agents listen on one event plane until `app.stop()`. Checks the
+ * Starts `network`: its agents listen on one event plane until `app.stop()`. Checks the
  * options at once, throwing for bad ones.
  */
 export function startNetwork<TDeps extends LayerDef>(

@@ -9,7 +9,7 @@ import type {
 import { ModelError } from './model-error.js';
 
 /**
- * @internal `source`, ended with `signal.reason` as soon as `signal` aborts, even when `source`
+ * `source`, ended with `signal.reason` as soon as `signal` aborts, even when `source`
  * does not react to it. `source` is told to stop then, and when the reader stops early, but not
  * waited for: it may be the thing that hangs.
  */
@@ -43,13 +43,13 @@ export async function* untilAborted<T>(
   }
 }
 
-/** @internal A part, where the finish says which model answered. */
+/** A part, where the finish says which model answered. */
 export type NamedPart =
   | Exclude<ModelPart, ModelFinish>
   | (ModelFinish & { readonly usage: UsageReport & { readonly model: string } });
 
 /**
- * @internal The parts of one call, up to its `finish` part. Holds every model to what
+ * The parts of one call, up to its `finish` part. Holds every model to what
  * {@link ChatModel} promises: ends on abort, and an answer that was cut off is an error.
  */
 export async function* readParts(

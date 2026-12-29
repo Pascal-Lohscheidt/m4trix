@@ -42,7 +42,7 @@ const INTERNAL: ReadonlySet<ClientFailure['kind']> = new Set([
 const messageByDefault = ({ kind, message }: ClientFailure): string =>
   INTERNAL.has(kind) ? GENERAL_MESSAGE : message;
 
-/** @internal `errorMessage`, with the general sentence for what it fails to say. */
+/** `errorMessage`, with the general sentence for what it fails to say. */
 export function safeErrorMessage(
   errorMessage: ((failure: ClientFailure) => string) | undefined,
   logger: Pick<Required<NetworkLogger>, 'error'>,
@@ -60,7 +60,7 @@ export function safeErrorMessage(
   };
 }
 
-/** @internal What a client is told is up to its endpoint. */
+/** What a client is told is up to its endpoint. */
 export type ClientView = {
   readonly errorMessage?: (failure: ClientFailure) => string;
   /** Whether it gets the events of child runs. */
@@ -68,7 +68,7 @@ export type ClientView = {
 };
 
 /**
- * @internal `envelope` as a client gets it: with what `errorMessage` says of the failure in it, and
+ * `envelope` as a client gets it: with what `errorMessage` says of the failure in it, and
  * with the conversation of a child run only when it gets the events of that one too.
  */
 export function tellClient(
@@ -124,7 +124,7 @@ const outcomes: ReadonlySet<string> = new Set([
   ChatEventName.taskFinished,
 ]);
 
-/** @internal `event`, without the text of an error that a tool threw, if it has the result of one. */
+/** `event`, without the text of an error that a tool threw, if it has the result of one. */
 export function tellResult<E extends { readonly name: string; readonly payload?: unknown }>(
   event: E,
   errorMessage = messageByDefault,

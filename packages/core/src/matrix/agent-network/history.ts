@@ -170,7 +170,7 @@ type ReadRun = (run: Omit<HistoryScope, 'principalId'>) => Promise<readonly Stor
 const readers = new WeakMap<object, ReadRun>();
 
 /**
- * @internal The durable events of a run in any conversation of the principal whose `history` it is:
+ * The durable events of a run in any conversation of the principal whose `history` it is:
  * for one that was begun in this one. None outside a network.
  */
 export const readRunBeside = async (
@@ -178,7 +178,7 @@ export const readRunBeside = async (
   run: Parameters<ReadRun>[0],
 ): Promise<readonly StoredEvent[]> => readers.get(history)?.(run) ?? [];
 
-/** @internal The history of `scope`, read from `store`. Each read waits for `beforeRead` first. */
+/** The history of `scope`, read from `store`. Each read waits for `beforeRead` first. */
 export function createEventHistory(
   store: AgentNetworkStore,
   scope: HistoryScope,
@@ -215,7 +215,7 @@ export function createEventHistory(
   return history;
 }
 
-/** @internal History of an invocation outside a network: always empty. */
+/** History of an invocation outside a network: always empty. */
 export const emptyEventHistory: EventHistory = {
   run: async () => [],
   context: async (read?: ContextRead) => {

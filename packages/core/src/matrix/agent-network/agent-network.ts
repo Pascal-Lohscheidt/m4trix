@@ -332,10 +332,12 @@ export class AgentNetworkBuilder<
     this._dependencyLayers = dependencyLayers;
   }
 
+  /** @internal What `AgentNetwork.setup` builds with. */
   static empty(): AgentNetworkBuilder<never> {
     return new AgentNetworkBuilder([]);
   }
 
+  /** @internal What `AgentNetwork.dependsOn` returns. */
   static fromLayers<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
     layers: ReadonlyArray<D>,
   ): AgentNetworkBuilder<D> {
@@ -343,6 +345,7 @@ export class AgentNetworkBuilder<
     return new AgentNetworkBuilder(layers);
   }
 
+  /** Adds more layers to those of `AgentNetwork.dependsOn(…)`. */
   dependsOn<const L extends LayerArgs>(...layers: L): AgentNetworkBuilder<TDeps | LayersIn<L>> {
     const allLayers = [...this._dependencyLayers, ...layersIn(layers)];
     assertUniqueLayerNames(allLayers);
@@ -357,7 +360,7 @@ export class AgentNetworkBuilder<
     callback: (ctx: AgentNetworkSetupContext) => void,
     options?: AgentNetworkSetupOptions,
   ): AgentNetwork<TDeps> {
-    const network = new AgentNetwork<TDeps>(options, this._dependencyLayers);
+    const network = AgentNetwork.create<TDeps>(options, this._dependencyLayers);
     const ctx = network.createSetupContext();
 
     callback(ctx);
@@ -396,9 +399,9 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
   /** The `lease`, in milliseconds. */
   private readonly _leaseMs: number;
 
-  constructor(
-    options?: AgentNetworkSetupOptions,
-    dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>> = [],
+  private constructor(
+    options: AgentNetworkSetupOptions | undefined,
+    dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>,
   ) {
     this._store = options?.store ?? createInMemoryNetworkStore();
     this._boundedStore = boundStore(this._store, options?.storeTimeout ?? DEFAULT_STORE_TIMEOUT);
@@ -451,6 +454,14 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
   }
 
   /* ─── Internal Builders ─── */
+
+  /** @internal A network without channels and agents, for `AgentNetworkBuilder.setup`. */
+  static create<TDeps extends DependencyLayerDef<string, unknown, S.Constraint>>(
+    options: AgentNetworkSetupOptions | undefined,
+    dependencyLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>,
+  ): AgentNetwork<TDeps> {
+    return new AgentNetwork<TDeps>(options, dependencyLayers);
+  }
 
   /** @internal Creates the typed setup context used by AgentNetworkBuilder. */
   createSetupContext(): AgentNetworkSetupContext {
@@ -552,18 +563,22 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
 
   /* ─── Accessors ─── */
 
+  /** The channels by name, `main` among them. */
   getChannels(): Map<string, ConfiguredChannel> {
     return this.channels;
   }
 
+  /** The channel `main`, to which the event goes that begins a run. */
   getMainChannel(): ConfiguredChannel | undefined {
     return this._mainChannel;
   }
 
+  /** The agents by name, each with the channels it listens to and publishes to. */
   getAgentRegistrations(): Map<string, AgentRegistration> {
     return this.agentRegistrations;
   }
 
+  /** The layers of `AgentNetwork.dependsOn(…)`. */
   getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>> {
     return this._dependencyLayers;
   }
@@ -583,12 +598,12 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     return this._leaseMs;
   }
 
-  /** Options of the wiring check configured at setup time (`wiring`). */
+  /** @internal Options of the wiring check configured at setup time (`wiring`). */
   getWiringOptions(): NetworkWiringOptions {
     return this._wiring;
   }
 
-  /** Bounds of each plane's fold cache, as configured at setup (`foldCache`). */
+  /** @internal Bounds of each plane's fold cache, as configured at setup (`foldCache`). */
   getFoldCacheOptions(): FoldCacheOptions {
     return this._foldCache;
   }
@@ -624,7 +639,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     return places;
   }
 
-  /** What happens to a run whose conversation is busy, as configured at setup (`whenBusy`). */
+  /** @internal What happens to a run whose conversation is busy, as configured at setup (`whenBusy`). */
   getWhenBusy(): WhenBusy {
     return this._whenBusy;
   }
@@ -634,12 +649,12 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     return this._metricHandler;
   }
 
-  /** Transport configured at setup time (`transport`); `undefined` for per-plane in-memory ones. */
+  /** @internal Transport configured at setup (`transport`); `undefined` for per-plane in-memory ones. */
   getTransport(): EventTransport | undefined {
     return this._transport;
   }
 
-  /** The `networkTracer` of the setup, which `expose` may replace for its runs. */
+  /** @internal The `networkTracer` of the setup, which `expose` may replace for its runs. */
   getNetworkTracer(): NetworkTracer {
     return this._networkTracer;
   }
@@ -649,12 +664,12 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     return this._terminalEvents;
   }
 
-  /** Agent failure policy configured at setup time (`onAgentError`, default `'fail'`). */
+  /** @internal Agent failure policy configured at setup time (`onAgentError`, default `'fail'`). */
   getAgentErrorPolicy(): AgentErrorPolicy {
     return this._agentErrorPolicy;
   }
 
-  /** Per-run limits configured at setup time, defaults filled in (see `RunLimitOptions`). */
+  /** @internal Per-run limits configured at setup, defaults filled in (see `RunLimitOptions`). */
   getRunLimits(): ResolvedRunLimits {
     return { ...this._runLimits };
   }
@@ -670,14 +685,14 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
   }
 
   /**
-   * Logger configured at setup time (`logger`, default `console`), with every level: `error`
+   * @internal Logger configured at setup time (`logger`, default `console`), with every level: `error`
    * falls back to `warn`, and a throwing logger is ignored.
    */
   getLogger(): Required<NetworkLogger> {
     return this._logger;
   }
 
-  /** The `tracingLayer` of the setup, which `expose` may replace for its requests. */
+  /** @internal The `tracingLayer` of the setup, which `expose` may replace for its requests. */
   getTracingLayer(): Layer.Layer<never> | undefined {
     return this._tracingLayer;
   }

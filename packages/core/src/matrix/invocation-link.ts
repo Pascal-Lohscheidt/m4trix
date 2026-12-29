@@ -59,7 +59,7 @@ const links = new WeakMap<object, InvocationLink>();
 const behind = new WeakMap<object, InvocationLink>();
 
 /**
- * @internal `fn`, an `emit` or `ask` of the runtime's own. A tool that uses it passes on for which
+ * `fn`, an `emit` or `ask` of the runtime's own. A tool that uses it passes on for which
  * call it does that; what somebody made by hand gets no more than it asks for.
  */
 export function linkedTo<F extends object>(fn: F, link: InvocationLink): F {
@@ -67,10 +67,10 @@ export function linkedTo<F extends object>(fn: F, link: InvocationLink): F {
   return fn;
 }
 
-/** @internal The invocation that `fn` was made for by the runtime, if it was. */
+/** The invocation that `fn` was made for by the runtime, if it was. */
 export const linkOf = (fn: object | undefined): InvocationLink | undefined => fn && links.get(fn);
 
-/** @internal `fn` as the logic of an agent or a tool gets it, which has the invocation of `raw`. */
+/** `fn` as the logic of an agent or a tool gets it, which has the invocation of `raw`. */
 export function madeFrom<F extends object>(raw: object | undefined, fn: F): F {
   const link = linkOf(raw);
   if (link) behind.set(fn, link);
@@ -78,7 +78,7 @@ export function madeFrom<F extends object>(raw: object | undefined, fn: F): F {
 }
 
 /**
- * @internal The invocation behind what the logic of an agent or a tool has got. It is not `linkOf`, so
+ * The invocation behind what the logic of an agent or a tool has got. It is not `linkOf`, so
  * that a tool which somebody binds with that gets no more than they pass on.
  */
 export const linkBehind = (fn: object): InvocationLink | undefined => behind.get(fn);

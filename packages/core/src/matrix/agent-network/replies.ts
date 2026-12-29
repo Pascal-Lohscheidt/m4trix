@@ -96,14 +96,14 @@ export type AskHandler<TRequest> = (
   options?: AskOptions,
 ) => Promise<unknown>;
 
-/** @internal The names of the events waited for. Throws for an empty list: nothing would come. */
+/** The names of the events waited for. Throws for an empty list: nothing would come. */
 export function awaitedNames(awaited: AwaitedEvents, where: string): ReadonlySet<string> {
   const defs = [awaited].flat() as ReadonlyArray<EventDef>;
   if (defs.length === 0) throw new Error(`${where}: name at least one event to wait for`);
   return new Set(defs.map((def) => def.name));
 }
 
-/** @internal See `AwaitedResult`. */
+/** See `AwaitedResult`. */
 export const awaitedResult = (awaited: AwaitedEvents, event: Envelope): unknown =>
   Array.isArray(awaited) ? event : event.payload;
 
@@ -155,7 +155,7 @@ export class AskTimeoutError extends Error {
 const formatDuration = (duration: Duration.Input): string =>
   typeof duration === 'string' ? duration : Duration.format(Duration.fromInputUnsafe(duration));
 
-/** @internal Waits for `reply` to the event `eventName`: as long as it takes without a `timeout`. */
+/** Waits for `reply` to the event `eventName`: as long as it takes without a `timeout`. */
 export function awaitReplyWithin(
   reply: Effect.Effect<Envelope>,
   eventName: string,

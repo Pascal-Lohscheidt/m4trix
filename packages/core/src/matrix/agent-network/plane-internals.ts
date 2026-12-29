@@ -261,7 +261,7 @@ export type PlaneInternals = {
   readonly reportSkip: (skip: FoldSkip) => void;
 };
 
-/** @internal How a plane takes no new runs any more. */
+/** How a plane takes no new runs any more. */
 export type ClosingOptions = {
   /**
    * Its runs are handed over in the end. So the agents at work may still begin detached runs until
@@ -270,10 +270,10 @@ export type ClosingOptions = {
   readonly handsOver?: boolean;
 };
 
-/** @internal Is told about an event of a run, and the channels it was published to. */
+/** Is told about an event of a run, and the channels it was published to. */
 export type RunListener = (envelope: Envelope, channels: readonly ChannelName[]) => void;
 
-/** @internal What makes an id a run's (see `claimRun`). */
+/** What makes an id a run's (see `claimRun`). */
 export type RunClaim = {
   readonly meta: RunMeta;
   /** The event it begins with, which has an `eventId`. */
@@ -309,7 +309,7 @@ export type RunClaim = {
   readonly copy?: PlaceRequest['copy'];
 };
 
-/** @internal A run that this process has taken over, and what it has to know of it to carry it on. */
+/** A run that this process has taken over, and what it has to know of it to carry it on. */
 export type ResumedRun = {
   readonly record: LedgerRecord;
   readonly work: EarlierWork;
@@ -321,7 +321,7 @@ export type ResumedRun = {
   readonly begunRuns: number;
 };
 
-/** @internal What a run has of its own, over what the app gives its runs. */
+/** What a run has of its own, over what the app gives its runs. */
 export type RunSettings = {
   /** The full principal; without it the run has the one its first event names. */
   readonly principal?: Principal;
@@ -344,7 +344,7 @@ export type RunSettings = {
 };
 
 /**
- * @internal Begins a run with `event`, which `publish` publishes to `channels`, and succeeds with
+ * Begins a run with `event`, which `publish` publishes to `channels`, and succeeds with
  * whether it was taken, once it is delivered or the run is over. Fails when it must not wait for its
  * conversation.
  */
@@ -355,10 +355,10 @@ export type BeginRun = (
   settings: RunSettings,
 ) => Effect.Effect<boolean, ConversationBusyError>;
 
-/** @internal What begins the runs of a plane. */
+/** What begins the runs of a plane. */
 export type RunBeginner = Pick<FoundBy, 'stayFor' | 'tellEnd'> & { readonly begin: BeginRun };
 
-/** @internal What a plane knows about a run (see `inspectRun`). */
+/** What a plane knows about a run (see `inspectRun`). */
 export type RunInfo = {
   /** The run's principal; `undefined` for an anonymous (or not yet owned) run. */
   readonly principalId: string | undefined;
@@ -375,14 +375,14 @@ export type RunInfo = {
   readonly earlier: EarlierRun | undefined;
 };
 
-/** @internal Whether a run that has just got its place is to end at once, and why. */
+/** Whether a run that has just got its place is to end at once, and why. */
 export type ReasonAtStart = () =>
   | RunCancelledPayload['reason']
   | undefined
   | Promise<RunCancelledPayload['reason'] | undefined>;
 
 /**
- * @internal A run as its streams hold on to it. The plane remembers an ended run for a while only
+ * A run as its streams hold on to it. The plane remembers an ended run for a while only
  * (`ENDED_RUNS_REMEMBERED`); this one answers for as long as it is held.
  */
 export type TrackedRun = {
@@ -492,7 +492,7 @@ export const internalsOf = (plane: EventPlane): PlaneInternals => {
   return internals;
 };
 
-/** @internal Sizes of a plane's per-run state. */
+/** Sizes of a plane's per-run state. */
 export type EventPlaneStats = {
   /** Runs seen and not yet ended. */
   activeRuns: number;
@@ -510,15 +510,15 @@ export type EventPlaneStats = {
   foldStates: number;
 };
 
-/** @internal For tests and diagnostics: how much per-run state `plane` holds right now. */
+/** For tests and diagnostics: how much per-run state `plane` holds right now. */
 export const inspectEventPlane = (plane: EventPlane): EventPlaneStats => internalsOf(plane).stats();
 
-/** @internal True when `name` is a transient event on `plane` (streamed, never stored). */
+/** True when `name` is a transient event on `plane` (streamed, never stored). */
 export const isTransientEvent = (plane: EventPlane, name: string): boolean =>
   internalsOf(plane).isTransient(name);
 
 /**
- * @internal `envelope` (as `plane` delivered it) in its wire form, as events leave the network:
+ * `envelope` (as `plane` delivered it) in its wire form, as events leave the network:
  * its payload encoded with its event's schema, the form the store keeps. For a durable event it
  * is its stored copy (without `channels`), so a stream sends exactly what a resumed stream replays
  * from the store. A transient event is encoded with the event's schema the network knows, its
@@ -530,7 +530,7 @@ export const wireEnvelope = (plane: EventPlane, envelope: Envelope): Envelope =>
   internalsOf(plane).payloads.wire(envelope);
 
 /**
- * @internal What `plane.publish` does with an event from outside before it publishes it: checks its
+ * What `plane.publish` does with an event from outside before it publishes it: checks its
  * payload, a value, against the schema the network knows for its name (fields the schema does not
  * know are dropped) and makes its stored form (see `storedFormOf`). An event the network does not
  * know is taken as it is. Succeeds with the event to publish, which `plane.publish` then takes as
@@ -541,7 +541,7 @@ export const acceptPublish = (plane: EventPlane, envelope: Envelope): AcceptedPu
   internalsOf(plane).payloads.accept(envelope);
 
 /**
- * @internal `acceptPublish` for an event that came over a wire (a custom proxy's
+ * `acceptPublish` for an event that came over a wire (a custom proxy's
  * `publishInbound`): its payload is the JSON form, decoded with its event's schema, so agents get
  * what an emit would have given them.
  */
@@ -549,28 +549,28 @@ export const acceptWire = (plane: EventPlane, envelope: Envelope): AcceptedPubli
   internalsOf(plane).payloads.acceptWire(envelope);
 
 /**
- * @internal The run `runId` as `plane` knows it (active, or among the recently ended);
+ * The run `runId` as `plane` knows it (active, or among the recently ended);
  * `undefined` for a run it has not seen.
  */
 export const inspectRun = (plane: EventPlane, runId: string): RunInfo | undefined =>
   internalsOf(plane).runInfo(runId);
 
 /**
- * @internal Whether the runtime finds out by itself, when a run is begun on `plane`, that the id is
+ * Whether the runtime finds out by itself, when a run is begun on `plane`, that the id is
  * that of the run `runId`. If not, only the events in the store tell.
  */
 export const isRunKnown = (plane: EventPlane, runId: string): boolean =>
   internalsOf(plane).hasLedger || inspectRun(plane, runId) !== undefined;
 
 /**
- * @internal The events with which the runs would begin that wait in a conversation of the network, in
+ * The events with which the runs would begin that wait in a conversation of the network, in
  * the order they are to have their turn. Of this process, on any plane.
  */
 export const waitingIn = (plane: EventPlane, key: AgentNetworkStoreKey): readonly Envelope[] =>
   internalsOf(plane).waitingIn(key);
 
 /**
- * @internal The runs that go on in a conversation of the network. Neither those that wait, nor those
+ * The runs that go on in a conversation of the network. Neither those that wait, nor those
  * begun in others. Of this process, on any plane. `isEnding`: nothing comes any more but its end,
  * which the store may have already.
  */
@@ -579,12 +579,12 @@ export const goingOnIn = (
   ...conversation: Parameters<PlaneInternals['goingOnIn']>
 ): ReturnType<PlaneInternals['goingOnIn']> => internalsOf(plane).goingOnIn(...conversation);
 
-/** @internal What tells whether a run goes on, in whichever process (see `RunPlaces.recordOf`). */
+/** What tells whether a run goes on, in whichever process (see `RunPlaces.recordOf`). */
 export const recordsIn = (plane: EventPlane): PlaneInternals['recordOf'] =>
   internalsOf(plane).recordOf;
 
 /**
- * @internal The run that has the event with which `run` was to begin, in whichever process that is, if
+ * The run that has the event with which `run` was to begin, in whichever process that is, if
  * who started it gave it an id.
  */
 export const findTakerOf = async (
@@ -595,14 +595,14 @@ export const findTakerOf = async (
   return whereTo(run.runId) ?? (await takerOf(run));
 };
 
-/** @internal See `RunPlaces.keepFromBeginning`. `false` when no other process has the store. */
+/** See `RunPlaces.keepFromBeginning`. `false` when no other process has the store. */
 export const keepFromBeginning = async (
   plane: EventPlane,
   run: RunMeta & Conversation,
 ): Promise<boolean> => (await internalsOf(plane).keepFromBeginning(run)) ?? false;
 
 /**
- * @internal Makes `claim.meta` a run going on on `plane` (see `RunRegistry`), before its first event
+ * Makes `claim.meta` a run going on on `plane` (see `RunRegistry`), before its first event
  * is published. Only the `RunStarter` does: it knows that the id is free, and sees the run through
  * to its end.
  */
@@ -610,7 +610,7 @@ export const claimRun = (plane: EventPlane, claim: RunClaim): TrackedRun =>
   internalsOf(plane).claimRun(claim);
 
 /**
- * @internal `plane.publish` of an event that is accepted (see `acceptPublish`). When it begins a run,
+ * `plane.publish` of an event that is accepted (see `acceptPublish`). When it begins a run,
  * that has `settings`.
  */
 export const publishOutside = (
@@ -622,16 +622,16 @@ export const publishOutside = (
   internalsOf(plane).publishOutside(channel, accepted, settings);
 
 /**
- * @internal From now on `plane` refuses every event that would start a run on it; those going on
+ * From now on `plane` refuses every event that would start a run on it; those going on
  * go on.
  */
 export const closeToNewRuns = (plane: EventPlane, options?: ClosingOptions): void =>
   internalsOf(plane).closeToNewRuns(options);
 
-/** @internal Throws `NetworkStoppedError` once `plane` was closed to new runs. */
+/** Throws `NetworkStoppedError` once `plane` was closed to new runs. */
 export const assertOpen = (plane: EventPlane): void => {
   if (internalsOf(plane).isClosedToNewRuns()) throw new NetworkStoppedError();
 };
 
-/** @internal The streams that send events of `plane` to clients right now. */
+/** The streams that send events of `plane` to clients right now. */
 export const runStreams = (plane: EventPlane): RunStreams => internalsOf(plane).runStreams;

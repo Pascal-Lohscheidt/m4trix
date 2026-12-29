@@ -46,7 +46,7 @@ export type UsageSource = {
 /** Records a usage report; `source` attributes it to a tool. */
 export type UsageReporter = (usage: UsageReport, source?: UsageSource) => void;
 
-/** @internal What comes with a report, from a tool or from an agent of the library. */
+/** What comes with a report, from a tool or from an agent of the library. */
 export type ReportDetails = UsageSource & {
   /**
    * Gets what fails the runs that are over their budget by this report. Without it that happens

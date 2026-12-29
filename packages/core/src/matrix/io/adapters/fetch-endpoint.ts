@@ -42,7 +42,7 @@ export type FetchEndpointOptions = {
   waitUntil?: (work: Promise<unknown>) => void;
 };
 
-/** @internal The response for a request `expose()` refused; rethrows any other error. */
+/** The response for a request `expose()` refused; rethrows any other error. */
 export function refusal(e: unknown): Response {
   const answer = refusalAnswer(e);
   if (!answer) throw e;

@@ -128,7 +128,7 @@ export type TaskRole = {
   readonly onEmit: (event: Envelope) => void;
 };
 
-/** @internal The loop agent of `LoopAgent.of`, or of `subAgentTool` with a `role`. */
+/** The loop agent of `LoopAgent.of`, or of `subAgentTool` with a `role`. */
 export function makeLoopAgent(
   name: string,
   options: AnyLoopAgentOptions,

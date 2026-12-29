@@ -1,6 +1,6 @@
 import type { AuthContext, SentEvent } from './types.js';
 
-/** @internal `read`, called once at most: `auth` may ask for what the run then begins with. */
+/** `read`, called once at most: `auth` may ask for what the run then begins with. */
 export function once<A>(read: () => Promise<A>): () => Promise<A> {
   let reading: Promise<A> | undefined;
   return () => {
@@ -13,7 +13,7 @@ export function once<A>(read: () => Promise<A>): () => Promise<A> {
   };
 }
 
-/** @internal What `auth` can ask about a request that begins a run with what `read` gives. */
+/** What `auth` can ask about a request that begins a run with what `read` gives. */
 export const beginsWith = (read: () => Promise<SentEvent>): AuthContext => ({
   event: once(async () => {
     const { name, payload } = await read();
@@ -21,5 +21,5 @@ export const beginsWith = (read: () => Promise<SentEvent>): AuthContext => ({
   }),
 });
 
-/** @internal The same for a request that begins none. */
+/** The same for a request that begins none. */
 export const beginsNothing: AuthContext = { event: async () => undefined };

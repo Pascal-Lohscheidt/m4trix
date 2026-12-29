@@ -5,7 +5,6 @@ import type { ToolJsonSchema } from '../tool-formatters.js';
 
 type JsonRecord = Record<string, unknown>;
 
-/** @internal */
 export const isRecord = (value: unknown): value is JsonRecord =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -29,7 +28,7 @@ export type JsonSchemaToolOptions<TOutput = unknown> = {
 };
 
 /**
- * @internal The tool as a model is told about it: `parameters` as they are, in a copy. Throws a
+ * The tool as a model is told about it: `parameters` as they are, in a copy. Throws a
  * `ToolDefinitionError` when no provider could take them.
  */
 export function givenJsonSchema(
@@ -105,7 +104,7 @@ function derive<Otherwise>(schema: JsonRecord, otherwise: Otherwise): S.Constrai
 }
 
 /**
- * @internal An Effect schema that checks what a JSON Schema of an object says, as far as Effect can
+ * An Effect schema that checks what a JSON Schema of an object says, as far as Effect can
  * derive one. When it cannot for the whole, it checks the properties it can, one by one.
  */
 export function inputSchemaOf(parameters: JsonRecord): S.Schema<JsonRecord> {

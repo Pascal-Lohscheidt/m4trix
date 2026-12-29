@@ -2287,7 +2287,7 @@ export type RunOptions = {
   principalOf?: PrincipalOf | undefined;
 };
 
-/** @internal A plane whose agents are started, and what starts runs on it. */
+/** A plane whose agents are started, and what starts runs on it. */
 export type StartedPlane = { readonly plane: EventPlane; readonly starter: RunStarter };
 
 /**

@@ -60,7 +60,7 @@ export type SegmentContextStrategy<T> = <State extends SegmentedState<T, unknown
 export type KeepFrom<T> = (segments: ReadonlyArray<Segment<T>>) => number;
 
 /**
- * @internal `keepFrom(segments)`, checked: an integer from 0 to `segments.length`, else a
+ * `keepFrom(segments)`, checked: an integer from 0 to `segments.length`, else a
  * `RangeError` prefixed with `label`.
  */
 export function keepFromIndex<T>(

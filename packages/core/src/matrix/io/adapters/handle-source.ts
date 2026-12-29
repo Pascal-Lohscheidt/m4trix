@@ -8,7 +8,7 @@ import type { ExposedAPI } from '../types.js';
  */
 export type ExposedAPISource = ExposedAPI | (() => ExposedAPI | Promise<ExposedAPI>);
 
-/** @internal The handle of an endpoint, whenever that is made. */
+/** The handle of an endpoint, whenever that is made. */
 export type EndpointHandle = {
   /**
    * The handle as `prepare` makes it ready for a route. For a handle that is done at once, so what
@@ -19,7 +19,7 @@ export type EndpointHandle = {
   readonly logger: () => ReturnType<typeof resolveLogger>;
 };
 
-/** @internal The handle of `source` for the routes of an `adapter`. */
+/** The handle of `source` for the routes of an `adapter`. */
 export function handleOf(
   source: ExposedAPISource,
   adapter: string,

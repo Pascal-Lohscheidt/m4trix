@@ -43,7 +43,7 @@ export type ActingPrincipal = {
 };
 
 /**
- * @internal A run that goes on in another process, with `isOver` also one that did; `undefined` at once
+ * A run that goes on in another process, with `isOver` also one that did; `undefined` at once
  * when there is no other one. `plane`: that of the app which asks, if there is one: what is to be done
  * for the runs of a process that is gone is done there.
  */
@@ -57,7 +57,7 @@ export const reachRun = (
     ? internalsOf(plane).reach(run, options)
     : network.getRunPlaces().reach(run, { isStopped: () => false }, options);
 
-/** @internal A run that is not in this process, whether it goes on or not. `plane`: see `reachRun`. */
+/** A run that is not in this process, whether it goes on or not. `plane`: see `reachRun`. */
 export const runElsewhere = (
   network: AgentNetwork,
   plane: EventPlane | undefined,
@@ -68,7 +68,7 @@ export const runElsewhere = (
     : network.getRunPlaces().elsewhere(run, { isStopped: () => false });
 
 /**
- * @internal Cancels the run `runId` of `principal` (reason `requested`), wherever it goes on.
+ * Cancels the run `runId` of `principal` (reason `requested`), wherever it goes on.
  * Resolves `true` when it ended it, `false` when there is no such run any more, or it is somebody
  * else's.
  */
@@ -86,7 +86,7 @@ export async function cancelRunningRun(
   return elsewhere ? elsewhere.cancel('requested') : false;
 }
 
-/** @internal The run `runId` of `principalId` that is going on; with a `contextId`, only in that. */
+/** The run `runId` of `principalId` that is going on; with a `contextId`, only in that. */
 export function findRunning(
   network: AgentNetwork,
   { runId, contextId }: { readonly runId: string; readonly contextId: string | undefined },
@@ -98,7 +98,7 @@ export function findRunning(
 }
 
 /**
- * @internal Publishes `event` to `channel` (without one, only to who waits for it) in the run, with
+ * Publishes `event` to `channel` (without one, only to who waits for it) in the run, with
  * `meta` on top of the run's own. With `isWire` its payload is JSON, not a value (see `acceptWire`).
  * Rejects, publishing nothing, for an event that is refused (see `PublishError`). `false` when the run
  * did not take it, or `isWanted` says that nobody waits for it: it is not published then.
@@ -136,7 +136,7 @@ export async function publishIntoRun(
 }
 
 /**
- * @internal `event` as it is sent to a run in another process. With `isWire` its payload is JSON, not
+ * `event` as it is sent to a run in another process. With `isWire` its payload is JSON, not
  * a value. Throws for an event that is refused, like `publishIntoRun`, as far as this process knows
  * what it looks like.
  */
@@ -162,7 +162,7 @@ const isTransientIn = (network: AgentNetwork, name: string): boolean =>
   );
 
 /**
- * @internal Where the answer `event` to an `ask` is published. The agent that asks gets it whether or
+ * Where the answer `event` to an `ask` is published. The agent that asks gets it whether or
  * not the main channel takes it.
  */
 export function replyChannelOf(network: AgentNetwork, event: string): ChannelName | undefined {
@@ -173,7 +173,7 @@ export function replyChannelOf(network: AgentNetwork, event: string): ChannelNam
 const stringOf = (value: unknown): string | undefined =>
   typeof value === 'string' ? value : undefined;
 
-/** @internal See `RunningNetwork.reply`. */
+/** See `RunningNetwork.reply`. */
 export async function replyToRun(
   network: AgentNetwork,
   target: ReplyTarget,

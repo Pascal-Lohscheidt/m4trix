@@ -116,11 +116,11 @@ const isStreamed = (channel: ConfiguredChannel): boolean =>
 const isFedFromOutside = (channel: ConfiguredChannel, main: ConfiguredChannel | undefined) =>
   channel === main || channel.getProxies().some((proxy) => proxy.direction !== 'outbound');
 
-/** @internal An event definition the network declares, and where (for messages). */
+/** An event definition the network declares, and where (for messages). */
 export type DeclaredEventDefinition = { readonly def: EventDef; readonly source: string };
 
 /**
- * @internal Every event definition the network declares, in order: what its channels carry, then
+ * Every event definition the network declares, in order: what its channels carry, then
  * for each agent (or aggregator) what it listens to and emits and what its folds handle. The plane
  * encodes an event published from outside with the first definition of its name.
  */
@@ -258,7 +258,7 @@ function checkEventDefinitions(network: AgentNetwork): {
   return { errors, warnings };
 }
 
-/** @internal The wiring check behind `network.validate()`. */
+/** The wiring check behind `network.validate()`. */
 export function validateWiring(network: AgentNetwork): NetworkValidationResult {
   const errors: Array<WiringIssue<WiringErrorCode>> = [];
   const warnings: Array<WiringIssue<WiringWarningCode>> = [];
@@ -528,7 +528,7 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
   return { errors, warnings: warnings.filter((warning) => !ignored.has(warning.code)) };
 }
 
-/** @internal Runs the wiring check at setup: throws on errors, logs warnings. */
+/** Runs the wiring check at setup: throws on errors, logs warnings. */
 export function assertWiring(network: AgentNetwork): void {
   const { errors, warnings } = validateWiring(network);
   if (errors.length > 0) throw new NetworkWiringError(errors);

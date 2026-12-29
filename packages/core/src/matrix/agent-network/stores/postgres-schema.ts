@@ -24,7 +24,7 @@ const TABLES = [
 export type PostgresTables = { readonly [Table in (typeof TABLES)[number]]: string };
 
 /**
- * @internal The table names in `schema`. They carry a prefix, so `public` is a safe choice too.
+ * The table names in `schema`. They carry a prefix, so `public` is a safe choice too.
  * Throws for a name that would have to be escaped: it becomes part of the SQL text.
  */
 export function postgresTables(schema: string): PostgresTables {
@@ -154,7 +154,7 @@ export function postgresStoreSchema(schema: string = DEFAULT_POSTGRES_SCHEMA): s
 }
 
 /**
- * @internal The same as one statement, which `query` can run whatever protocol its driver uses:
+ * The same as one statement, which `query` can run whatever protocol its driver uses:
  * it is all applied or not at all, one process at a time, and leaves tables alone that are of this
  * version or of a later one (an older process may start during a deploy). It then needs no right to
  * create anything.

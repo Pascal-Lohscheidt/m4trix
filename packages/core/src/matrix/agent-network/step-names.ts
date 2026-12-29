@@ -1,7 +1,7 @@
 import { Hash } from 'effect';
 
 /**
- * @internal A counter that names things by what they are: `nameOf(base, value)` gives `base`, a hash of
+ * A counter that names things by what they are: `nameOf(base, value)` gives `base`, a hash of
  * `value` and a number, so what comes with the same value gets the same name in whatever order.
  */
 export function createNames(): (base: string, value: unknown) => string {

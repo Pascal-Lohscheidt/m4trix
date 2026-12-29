@@ -140,7 +140,7 @@ export type ToolModelResult<TOutput> =
 const answers = new WeakSet<Error>();
 
 /**
- * @internal For an error that a tool throws to tell the model something, in words that everyone in the
+ * For an error that a tool throws to tell the model something, in words that everyone in the
  * chat may read: m4trix wrote them, or the server that the tool is of. It gets no `errorName`.
  */
 export function asAnswer(error: Error): Error {
@@ -148,7 +148,7 @@ export function asAnswer(error: Error): Error {
   return error;
 }
 
-/** @internal What the model gets of an error that a tool threw. */
+/** What the model gets of an error that a tool threw. */
 export function executionError(cause: unknown): ToolModelError {
   const message = describeCause(cause) || 'The tool failed and did not say why';
   const isError = cause instanceof Error;
@@ -156,7 +156,7 @@ export function executionError(cause: unknown): ToolModelError {
   return { kind: 'execution_error', message, errorName: (isError && cause.name) || 'Error' };
 }
 
-/** @internal The error to throw for a call that failed, where another tool has made it. */
+/** The error to throw for a call that failed, where another tool has made it. */
 export function errorOf({
   message,
   errorName,

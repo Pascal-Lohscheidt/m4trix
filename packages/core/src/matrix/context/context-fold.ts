@@ -328,7 +328,7 @@ export interface ContextFold<
 }
 
 /**
- * @internal An event a read left out of a fold (`FoldReaderOptions.onSkip`): a stored event whose
+ * An event a read left out of a fold (`FoldReaderOptions.onSkip`): a stored event whose
  * payload does not decode with its event's schema (`'decode'`), a checkpoint that cannot be
  * restored (`'checkpoint'`), or an event `attach` found no segment for (`'missing-segment'`, with
  * `onMissing: 'report'`). The fold's state is as if the event was not there.
@@ -349,7 +349,7 @@ export type FoldSkip =
       readonly segment: { readonly id: string; readonly kind?: string };
     };
 
-/** @internal Called by a handler (`attach`) for an event whose segment is missing. */
+/** Called by a handler (`attach`) for an event whose segment is missing. */
 export type MissingSegmentReport = (
   event: Envelope,
   segment: { readonly id: string; readonly kind?: string },
@@ -358,7 +358,7 @@ export type MissingSegmentReport = (
 /** A handler; the reader passes `report` when it reports missing segments (see `FoldSkip`). */
 type Handler = (state: unknown, envelope: Envelope, report?: MissingSegmentReport) => unknown;
 
-/** @internal What a fold is made of. Folds are immutable: each builder step copies it. */
+/** What a fold is made of. Folds are immutable: each builder step copies it. */
 export type FoldDefinition = {
   readonly name: string;
   readonly version: number;
@@ -390,7 +390,7 @@ function isFoldName(name: string): boolean {
   return FOLD_NAME_PATTERN.test(name) && name !== '__proto__';
 }
 
-/** @internal `${label} "name": detail` (`label`: `ContextFold` or `SegmentedFold`). */
+/** `${label} "name": detail` (`label`: `ContextFold` or `SegmentedFold`). */
 export function foldDefinitionError(
   label: string,
   name: string,
@@ -399,7 +399,7 @@ export function foldDefinitionError(
   return new ContextFoldDefinitionError(name, `${label} ${JSON.stringify(name)}: ${detail}`);
 }
 
-/** @internal Validates the name, `version` and `scope` of a fold and fills in the defaults. */
+/** Validates the name, `version` and `scope` of a fold and fills in the defaults. */
 export function resolveFoldOptions(
   label: string,
   name: string,
@@ -421,7 +421,7 @@ export function resolveFoldOptions(
   return { version: version as number, scope: scope as FoldScope };
 }
 
-/** @internal An event definition (for JavaScript callers and casts): an object with a name. */
+/** An event definition (for JavaScript callers and casts): an object with a name. */
 export function isEventDefinition(event: unknown): event is EventDef {
   return typeof (event as Partial<EventDef> | null)?.name === 'string';
 }
@@ -454,7 +454,7 @@ class ContextFoldBuilderImpl {
 }
 
 /**
- * @internal Runtime of `ContextFold` (immutable: `on` returns a new fold of the same class, see
+ * Runtime of `ContextFold` (immutable: `on` returns a new fold of the same class, see
  * `with`). `SegmentedFoldImpl` extends it.
  */
 export class ContextFoldImpl {
@@ -723,7 +723,7 @@ export const ContextFold: {
 };
 
 /**
- * @internal Folds stored events (as `history` returns them) into `state`: decoded with their
+ * Folds stored events (as `history` returns them) into `state`: decoded with their
  * event's schema first, see `ContextFoldImpl#foldStored`. `fold` was validated (a fold built by
  * `ContextFold.of` or `SegmentedFold.of`).
  */
@@ -736,7 +736,7 @@ export function foldStoredEvents(
   return (fold as unknown as ContextFoldImpl).foldStored(state, events, onSkip);
 }
 
-/** @internal The definitions of the events `fold` handles, in the order added. */
+/** The definitions of the events `fold` handles, in the order added. */
 export function foldEventDefinitions(fold: AnyContextFold): ReadonlyArray<EventDef> {
   return (fold as unknown as ContextFoldImpl).handledEvents();
 }

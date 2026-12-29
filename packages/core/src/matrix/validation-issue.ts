@@ -9,7 +9,7 @@ export type ValidationIssue = { readonly path: string; readonly message: string 
 
 const formatIssues = SchemaIssue.makeFormatterStandardSchemaV1();
 
-/** @internal The issues of a value that does not match its schema. */
+/** The issues of a value that does not match its schema. */
 export function toValidationIssues(error: S.SchemaError): ReadonlyArray<ValidationIssue> {
   return formatIssues(error.issue).issues.map(({ path = [], message }) => ({
     path: formatPath(path as ReadonlyArray<PropertyKey>),
@@ -26,7 +26,7 @@ function formatPath(path: ReadonlyArray<PropertyKey>): string {
   return out;
 }
 
-/** @internal Issues as a list in the message of an error. */
+/** Issues as a list in the message of an error. */
 export const formatIssueList = (issues: ReadonlyArray<ValidationIssue>): string =>
   issues
     .map((issue) => `- ${issue.path === '' ? '(root)' : issue.path}: ${issue.message}`)

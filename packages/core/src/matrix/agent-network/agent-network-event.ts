@@ -67,7 +67,7 @@ export const EventMetaSchema = S.Struct({
 export type EventMeta = S.Schema.Type<typeof EventMetaSchema>;
 
 /**
- * @internal Whether the event is the request of an `ask`, whose answer is what comes of it. That has
+ * Whether the event is the request of an `ask`, whose answer is what comes of it. That has
  * the same correlation, but ids of its own.
  */
 export const isQuestion = ({
@@ -197,7 +197,7 @@ export const AgentNetworkEvent = {
   },
 };
 
-/** @internal `AgentNetworkEvent.of`, for the runtime's own events too. */
+/** `AgentNetworkEvent.of`, for the runtime's own events too. */
 export function defineEvent<const EventName extends string, PS extends S.Constraint>(
   name: EventName,
   payload: PS,

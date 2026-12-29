@@ -14,7 +14,7 @@ import type { ExposedStream } from '../types.js';
  */
 export const DEFAULT_SSE_HEARTBEAT = '8 seconds';
 
-/** @internal The response headers of a stream. */
+/** The response headers of a stream. */
 export const SSE_HEADERS = {
   'Content-Type': 'text/event-stream',
   'Cache-Control': 'no-cache',
@@ -44,7 +44,7 @@ export function heartbeatMillis(
 }
 
 /**
- * @internal Writes `stream` as SSE through `write` (which resolves once the transport took the
+ * Writes `stream` as SSE through `write` (which resolves once the transport took the
  * chunk: back-pressure): a comment and its start id first, then each event with its id, and a
  * heartbeat comment every `heartbeatMs` while no write is pending. Never throws: a failure while
  * streaming is logged and, unless the client is gone or the run already ended, the stream of a run

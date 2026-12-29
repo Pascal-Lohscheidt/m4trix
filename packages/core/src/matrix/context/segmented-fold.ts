@@ -278,7 +278,7 @@ const DEFAULT_TAG = '_tag';
 const emptySegmentedState = (): AnySegmentedState => ({ segments: [] });
 
 /**
- * @internal Runtime of `SegmentedFold`: a `ContextFoldImpl` whose `open` / `attach` add handlers
+ * Runtime of `SegmentedFold`: a `ContextFoldImpl` whose `open` / `attach` add handlers
  * over its segments.
  */
 class SegmentedFoldImpl extends ContextFoldImpl {
@@ -355,7 +355,7 @@ class SegmentedFoldImpl extends ContextFoldImpl {
 }
 
 /**
- * @internal A fold built by `SegmentedFold.of` (by class: a `ContextFold` whose state has segments
+ * A fold built by `SegmentedFold.of` (by class: a `ContextFold` whose state has segments
  * is not one).
  */
 export function isSegmentedFold(value: unknown): value is AnySegmentedFold {

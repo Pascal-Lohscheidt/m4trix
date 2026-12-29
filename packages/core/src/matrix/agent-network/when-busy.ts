@@ -59,13 +59,13 @@ function assertPolicy(value: unknown, where: string): asserts value is BusyPolic
   throw new Error(`${where}: whenBusy must be one of ${expected}, got ${String(value)}`);
 }
 
-/** @internal `whenBusy` as it was given, once it is checked: throws for what is no policy. */
+/** `whenBusy` as it was given, once it is checked: throws for what is no policy. */
 export function pickWhenBusy(whenBusy: WhenBusy | undefined, where: string): WhenBusy | undefined {
   if (whenBusy !== undefined && typeof whenBusy !== 'function') assertPolicy(whenBusy, where);
   return whenBusy;
 }
 
-/** @internal What `whenBusy` says about a run that starts with `event`. */
+/** What `whenBusy` says about a run that starts with `event`. */
 export function policyFor(whenBusy: WhenBusy, event: Envelope, where: string): BusyPolicy {
   if (typeof whenBusy !== 'function') return whenBusy;
   const policy = whenBusy(event);

@@ -26,7 +26,7 @@ export type CallScope = {
 };
 
 /**
- * @internal The scope of one call, which is told to stop by `signal`. `invocation` is the signal of
+ * The scope of one call, which is told to stop by `signal`. `invocation` is the signal of
  * the invocation that it is a part of, if that is another one.
  */
 export function createCallScope(

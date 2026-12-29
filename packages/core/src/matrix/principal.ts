@@ -8,7 +8,7 @@ export type Principal = {
   readonly [claim: string]: unknown;
 };
 
-/** @internal Throws unless `principal` has a non-empty string `id`. */
+/** Throws unless `principal` has a non-empty string `id`. */
 export function assertPrincipal(principal: unknown, where: string): asserts principal is Principal {
   const id = (principal as { id?: unknown } | null | undefined)?.id;
   if (typeof id !== 'string' || id.length === 0) {

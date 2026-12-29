@@ -19,7 +19,7 @@ import { idIssues, positionOf, signalOf } from './request-payload.js';
 import type { ExposedStream, ExposeRequest, StreamFactory } from './types.js';
 
 /**
- * @internal `createConversationStream` of a handle: the stream of the conversation a request names,
+ * `createConversationStream` of a handle: the stream of the conversation a request names,
  * across its runs. It starts and publishes nothing.
  */
 export function conversationStreams(input: {
@@ -139,7 +139,7 @@ export function conversationStreams(input: {
   };
 }
 
-/** @internal A stored event as the envelope a stream yields (without its storage-only `channels`). */
+/** A stored event as the envelope a stream yields (without its storage-only `channels`). */
 export function toEnvelope(event: StoredEvent): Envelope {
   const { channels: _channels, ...envelope } = event;
   return envelope;

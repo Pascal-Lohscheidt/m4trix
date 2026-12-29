@@ -16,7 +16,7 @@ import { toValidationIssues } from '../validation-issue.js';
  */
 
 /**
- * @internal `toStoredJson` was given a value JSON cannot represent as it is: `what` there is at
+ * `toStoredJson` was given a value JSON cannot represent as it is: `what` there is at
  * `path` (`user.id`, `tags[1]`; `''` is the root). `cause`: what a getter or a `toJSON` threw.
  */
 export class NotJsonCompatibleError extends Error {
@@ -185,7 +185,7 @@ function copyToJson(value: unknown): { readonly json: unknown; readonly converte
 }
 
 /**
- * @internal A deep-frozen copy of `value` as JSON represents it: what `JSON.parse(JSON.stringify(
+ * A deep-frozen copy of `value` as JSON represents it: what `JSON.parse(JSON.stringify(
  * value))` gives (`toJSON` called, so a `Date` is its ISO string; undefined properties left out;
  * a `__proto__` key kept as data), without sharing an object with `value`. Throws
  * `NotJsonCompatibleError` for what JSON cannot represent as it is: instances of classes without
@@ -208,7 +208,7 @@ function notJsonAsFailure<A>(fn: () => A): Result.Result<A, NotJsonCompatibleErr
 }
 
 /**
- * @internal `toStoredJson(value)` as a Result: the copy, or the `NotJsonCompatibleError` for a
+ * `toStoredJson(value)` as a Result: the copy, or the `NotJsonCompatibleError` for a
  * value JSON cannot represent. Anything else thrown while copying (a `Proxy` whose traps throw)
  * is thrown.
  */
@@ -217,7 +217,7 @@ export function storedJsonOf(value: unknown): Result.Result<unknown, NotJsonComp
 }
 
 /**
- * @internal The JSON copy of `value` when that is plain data. A failure too for what JSON holds as
+ * The JSON copy of `value` when that is plain data. A failure too for what JSON holds as
  * something else, such as a `Date`: who reads it back would not get what was given.
  */
 export function plainJsonOf(value: unknown): Result.Result<unknown, NotJsonCompatibleError> {
@@ -235,7 +235,7 @@ const within = (inner: string, outer: string): boolean =>
   outer === '' || inner === outer || inner.startsWith(`${outer}.`) || inner.startsWith(`${outer}[`);
 
 /**
- * @internal The stored form of `encoded`, a payload (or state) encoded with `schema`: its JSON
+ * The stored form of `encoded`, a payload (or state) encoded with `schema`: its JSON
  * copy (see `toStoredJson`). The codec passes what the schema leaves open as it is, so the copy
  * calls `toJSON` where such a value has one, as JSON does (a `Date` under `S.Unknown` becomes its
  * ISO string); when it called any, the copy is decoded with `schema` again, so nothing is stored
@@ -280,7 +280,7 @@ function formOf(schema: S.Constraint, codec: JsonCodec, value: unknown): Payload
 }
 
 /**
- * @internal The stored form of the payload `value`: encoded with the JSON codec of `schema`, as a
+ * The stored form of the payload `value`: encoded with the JSON codec of `schema`, as a
  * frozen JSON copy (see `storedFormOf`). Fails with the `SchemaError` when `schema` cannot encode
  * it, with a `NotJsonCompatibleError` for what JSON cannot hold.
  */
@@ -289,7 +289,7 @@ export function storedPayloadOf(schema: S.Constraint, value: unknown): PayloadFo
 }
 
 /**
- * @internal The JSON form of `value` for those who may not see its secrets: each Redacted value is
+ * The JSON form of `value` for those who may not see its secrets: each Redacted value is
  * `"<redacted>"` (see `wireCodecOf`). Fails as `storedPayloadOf` does.
  */
 export function sentFormOf(schema: S.Constraint, value: unknown): PayloadForm {
@@ -297,7 +297,7 @@ export function sentFormOf(schema: S.Constraint, value: unknown): PayloadForm {
 }
 
 /**
- * @internal The payload `value` (of an event not stored, e.g. transient) as it is sent: its
+ * The payload `value` (of an event not stored, e.g. transient) as it is sent: its
  * `sentFormOf`. One without a JSON form is sent as it is, unless the schema holds a Redacted value:
  * which part of the payload holds the secret is unknown then, so all of it is sent as
  * `"<redacted>"` (failing closed).

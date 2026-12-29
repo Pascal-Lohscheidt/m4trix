@@ -56,7 +56,7 @@ export type OnceFn = <T>(key: string, fn: (controls: OnceControls) => T | Promis
 /** A result as it is stored, and the key it is for: that is only there for who reads the store. */
 export type OnceNote = { readonly key: string; readonly value?: unknown };
 
-/** @internal The steps of one invocation of an agent, its tools included. */
+/** The steps of one invocation of an agent, its tools included. */
 export type Once = {
   /** `once` for the logic of the agent, or for one try of a tool call. */
   readonly within: (call: {
@@ -65,7 +65,6 @@ export type Once = {
   }) => OnceFn;
 };
 
-/** @internal */
 export function createOnce(of: {
   readonly runId: string;
   readonly agentId: string | undefined;

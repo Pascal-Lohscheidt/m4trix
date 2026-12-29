@@ -1,5 +1,5 @@
 /**
- * @internal Whether two values are the same JSON, whatever the order of the keys in their objects: a
+ * Whether two values are the same JSON, whatever the order of the keys in their objects: a
  * database may change that. A key with `undefined` is not there.
  */
 export function isSameJson(one: unknown, other: unknown): boolean {
@@ -16,7 +16,7 @@ export function isSameJson(one: unknown, other: unknown): boolean {
 const keysOf = (it: Readonly<Record<string, unknown>>): string[] =>
   Object.keys(it).filter((key) => it[key] !== undefined);
 
-/** @internal A text that two JSON values have in common when they are the same, and only then. */
+/** A text that two JSON values have in common when they are the same, and only then. */
 export const jsonKey = (value: unknown): string =>
   JSON.stringify(value, (_, it: unknown) =>
     isObject(it) && !Array.isArray(it)

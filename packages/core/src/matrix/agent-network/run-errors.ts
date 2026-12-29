@@ -51,7 +51,7 @@ export class RunIdInUseError extends Error {
   }
 }
 
-/** @internal The run of an earlier start with the same key, or of the same one in another process. */
+/** The run of an earlier start with the same key, or of the same one in another process. */
 export type EarlierRun = RunMeta & {
   /** The `eventId` of the event of that start. */
   readonly startId: string;
@@ -62,7 +62,7 @@ export type EarlierRun = RunMeta & {
 };
 
 /**
- * @internal The run was not begun, as there is one with its `idempotencyKey`, or another process has
+ * The run was not begun, as there is one with its `idempotencyKey`, or another process has
  * begun with its event. No caller sees this.
  */
 export class DuplicateRunError extends Error {
@@ -77,7 +77,7 @@ export class DuplicateRunError extends Error {
 }
 
 /**
- * @internal What happened in a conversation was to be told there, and that was deleted meanwhile. It
+ * What happened in a conversation was to be told there, and that was deleted meanwhile. It
  * must not come back by this.
  */
 export class ConversationDeletedError extends Error {

@@ -168,7 +168,7 @@ function startEventFromPayload(
   };
 }
 
-/** @internal The event a request begins its run with, where no `onRequest` makes it. */
+/** The event a request begins its run with, where no `onRequest` makes it. */
 export async function readStartEvent(
   req: ExposeRequest,
   triggerEvents: TriggerEvents,
@@ -1048,7 +1048,7 @@ export function createInteractiveStream<
 }
 
 /**
- * @internal `network.expose(consumer)`, whose requests get a plane each, and with `app`
+ * `network.expose(consumer)`, whose requests get a plane each, and with `app`
  * `app.expose(consumer)`, whose requests share the app's.
  */
 export function expose<TDeps extends DependencyLayerDef<string, unknown, S.Constraint>>(

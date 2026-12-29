@@ -141,7 +141,7 @@ export function isRetryableError(error: unknown): boolean {
 const REFUSED_REQUEST = new Set([400, 404, 413, 422]);
 
 /**
- * @internal Whether the provider refused a request for what is in it: as it is, it never works.
+ * Whether the provider refused a request for what is in it: as it is, it never works.
  * Not one that was declined, see `isDeclinedRequest`.
  */
 export function isRefusedRequest(error: unknown): boolean {
@@ -157,7 +157,7 @@ export function isRefusedRequest(error: unknown): boolean {
 }
 
 /**
- * @internal Whether a content filter stopped the request before the model got it. Azure has a code
+ * Whether a content filter stopped the request before the model got it. Azure has a code
  * for that; OpenAI has one that it uses for other mistakes in a prompt too.
  */
 export function isDeclinedRequest(error: unknown): boolean {
@@ -171,7 +171,7 @@ export function isDeclinedRequest(error: unknown): boolean {
   return false;
 }
 
-/** @internal How long the provider asks to wait (`retry-after-ms`, `retry-after`). */
+/** How long the provider asks to wait (`retry-after-ms`, `retry-after`). */
 export function retryAfterMs(error: unknown): number | undefined {
   for (const link of chainOf(error)) {
     const ms = toNumber(headerOf(link, 'retry-after-ms'));

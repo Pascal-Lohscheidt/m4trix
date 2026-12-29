@@ -6,7 +6,7 @@ import { isFencedError, type RunRecord } from './stores/run-ledger.js';
 /** A record is only a run when its id does not begin with this. */
 const PREFIX = 'm4trix:report/';
 
-/** @internal The id of the record that says that the end of the run is still to be told. */
+/** The id of the record that says that the end of the run is still to be told. */
 export const owedIdOf = (runId: string): string => `${PREFIX}${runId}`;
 
 /**

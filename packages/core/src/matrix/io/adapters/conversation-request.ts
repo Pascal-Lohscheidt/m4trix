@@ -1,7 +1,7 @@
 import type { ExposedAPI } from '../types.js';
 import type { StreamSource } from './start-request.js';
 
-/** @internal What a `conversationHandler()` answers with; throws for a handle that cannot. */
+/** What a `conversationHandler()` answers with; throws for a handle that cannot. */
 export function conversationsOf(api: ExposedAPI, adapter: string): StreamSource {
   const { createConversationStream, authorize } = api;
   if (!createConversationStream) {
@@ -16,7 +16,7 @@ export function conversationsOf(api: ExposedAPI, adapter: string): StreamSource 
   };
 }
 
-/** @internal `requestToContextId`, which says what a `conversationHandler()` is to follow. */
+/** `requestToContextId`, which says what a `conversationHandler()` is to follow. */
 export function followedBy<TRequest>(
   requestToContextId: ((request: TRequest) => string | null | undefined) | undefined,
   adapter: string,

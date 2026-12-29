@@ -17,11 +17,11 @@ const LONGEST_CALL_ID = 200;
  */
 export const childContextPrefix = (contextId: string): string => `${contextId}${MARK}`;
 
-/** @internal Whether the conversation belongs to another one. */
+/** Whether the conversation belongs to another one. */
 export const isChildContext = (contextId: string): boolean => contextId.includes(MARK);
 
 /**
- * @internal A new conversation for a run that is begun in `contextId`, by a tool call or without
+ * A new conversation for a run that is begun in `contextId`, by a tool call or without
  * one. It belongs to the one at the top, so ids do not get longer with each level. A call with an id
  * that is too long is left out: a page does not show the run in it then.
  */
@@ -32,7 +32,7 @@ export function newChildContext(contextId: string, toolCallId?: string): string 
   return `${childContextPrefix(top)}${call}${crypto.randomUUID()}`;
 }
 
-/** @internal The tool call that began the run which the conversation was made for. */
+/** The tool call that began the run which the conversation was made for. */
 export function toolCallOfContext(contextId: string): string | undefined {
   const at = contextId.indexOf(MARK);
   const end = contextId.lastIndexOf('/');

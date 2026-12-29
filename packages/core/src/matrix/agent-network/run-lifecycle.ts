@@ -143,7 +143,7 @@ const integerLimits: ReadonlySet<keyof RunLimitOptions> = new Set([
 ]);
 
 /**
- * @internal The limits set in `options` (others left out), after checking each is a non-negative number
+ * The limits set in `options` (others left out), after checking each is a non-negative number
  * (an integer for `maxDepth`, `maxEvents` and `maxRuns`) or `Infinity`. Throws on invalid values.
  */
 export function pickRunLimits(
@@ -169,7 +169,7 @@ export function pickRunLimits(
   return picked;
 }
 
-/** @internal `layers` merged left to right over the defaults; later layers win. */
+/** `layers` merged left to right over the defaults; later layers win. */
 export function resolveRunLimits(...layers: Array<RunLimitOptions | undefined>): ResolvedRunLimits {
   return Object.assign({}, DEFAULT_RUN_LIMITS, ...layers.map((layer) => layer ?? {}));
 }
@@ -451,7 +451,6 @@ export type RunOutcome =
   | { status: 'failed'; payload: RunFailedPayload; error: unknown }
   | { status: 'cancelled'; payload: RunCancelledPayload };
 
-/** @internal */
 export type FailedOutcome = Extract<RunOutcome, { status: 'failed' }>;
 
 /**
@@ -509,7 +508,7 @@ export class RunAbandonedError extends Error {
   }
 }
 
-/** @internal The outcome of a run that nobody carries on. */
+/** The outcome of a run that nobody carries on. */
 export function abandonedOutcome(reason?: string): RunOutcome {
   const error = new RunAbandonedError(reason);
   return {
@@ -520,7 +519,7 @@ export function abandonedOutcome(reason?: string): RunOutcome {
 }
 
 /**
- * @internal Another process has the run: what tracers of this one get for it. It is neither over nor
+ * Another process has the run: what tracers of this one get for it. It is neither over nor
  * cancelled, so no client and no app ever sees this.
  */
 export class RunLostError extends Error {
@@ -548,7 +547,7 @@ export class RunUnavailableError extends Error {
   }
 }
 
-/** @internal The run-end event of a resumed stream whose run is unavailable here. */
+/** The run-end event of a resumed stream whose run is unavailable here. */
 export function runUnavailableEnvelope(meta: EventMeta): RunFailedEnvelope {
   return runEndEnvelope(meta, {
     status: 'failed',
@@ -558,7 +557,7 @@ export function runUnavailableEnvelope(meta: EventMeta): RunFailedEnvelope {
 }
 
 /**
- * @internal The last event of an SSE stream the server failed to keep writing: client-safe, never
+ * The last event of an SSE stream the server failed to keep writing: client-safe, never
  * stored, the cause stays in the server's log.
  */
 export function streamFailedEnvelope(meta: {
@@ -629,7 +628,7 @@ export function outcomeTraceStatus(outcome: RunOutcome | undefined): NetworkTrac
   }
 }
 
-/** @internal `outcome` with the run's usage on its payload; unchanged when nothing was reported. */
+/** `outcome` with the run's usage on its payload; unchanged when nothing was reported. */
 export function withRunUsage(outcome: RunOutcome, usage: RunUsage | undefined): RunOutcome {
   if (!usage) return outcome;
   switch (outcome.status) {
@@ -642,7 +641,7 @@ export function withRunUsage(outcome: RunOutcome, usage: RunUsage | undefined): 
   }
 }
 
-/** @internal The outcome of a run that went past `limit`. */
+/** The outcome of a run that went past `limit`. */
 export function limitExceededOutcome(
   limit: RunLimitName,
   max: number,
@@ -660,14 +659,14 @@ export function limitExceededOutcome(
 }
 
 /**
- * @internal The outcome of a run failed by `agentId` with `error` (thrown, or passed to `fail()`):
+ * The outcome of a run failed by `agentId` with `error` (thrown, or passed to `fail()`):
  * kind `invalid-emit` for an `EmitValidationError`, `agent-error` otherwise.
  */
 export function agentFailureOutcome(agentId: string, error: unknown): FailedOutcome {
   return { status: 'failed', error, payload: { agentId, error: serializeAgentError(error) } };
 }
 
-/** @internal The client-safe form of an agent failure (see `agentFailureOutcome`). */
+/** The client-safe form of an agent failure (see `agentFailureOutcome`). */
 export function serializeAgentError(error: unknown): SerializedRunError {
   if (isEmitValidationError(error)) {
     return { ...serializeError(error), kind: 'invalid-emit', event: error.eventName };
@@ -675,7 +674,7 @@ export function serializeAgentError(error: unknown): SerializedRunError {
   return { ...serializeError(error), kind: 'agent-error' };
 }
 
-/** @internal The outcome of a run whose event could not be stored. */
+/** The outcome of a run whose event could not be stored. */
 export function storeErrorOutcome(error: NetworkStoreError): RunOutcome {
   return {
     status: 'failed',

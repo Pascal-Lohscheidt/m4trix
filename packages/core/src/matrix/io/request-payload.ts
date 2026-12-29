@@ -18,7 +18,7 @@ const NOT_DECLARED: ValidationIssue = {
   message: 'The request body was not read: send it with content-type: application/json',
 };
 
-/** @internal Why a client begins no run with `ids`, `at` that place in what it sent. */
+/** Why a client begins no run with `ids`, `at` that place in what it sent. */
 export const idIssues = (ids: GivenIds, at = ''): ValidationIssue[] =>
   isChildContext(ids.contextId ?? '')
     ? [
@@ -30,7 +30,7 @@ export const idIssues = (ids: GivenIds, at = ''): ValidationIssue[] =>
     : idProblems(ids).map(({ name, message }) => ({ path: at + name, message }));
 
 /**
- * @internal Whether a content type is JSON by its media type. Its parameters do not count: a browser
+ * Whether a content type is JSON by its media type. Its parameters do not count: a browser
  * sends `text/plain; x=json` to every site without asking (see `assertAskedFor`).
  */
 export const isJsonContentType = (value: unknown): boolean => {
@@ -39,7 +39,7 @@ export const isJsonContentType = (value: unknown): boolean => {
   return /^(application\/json|[^\s/]+\/[^\s/]+\+json)$/i.test(mediaType.trim());
 };
 
-/** @internal JSON `text`; empty is `{}`. Malformed JSON is an `ExposeValidationError` (`issue`). */
+/** JSON `text`; empty is `{}`. Malformed JSON is an `ExposeValidationError` (`issue`). */
 export function parseJson(text: string, issue: ValidationIssue = MALFORMED_JSON): unknown {
   if (text.trim() === '') return {};
   try {
@@ -77,14 +77,14 @@ function expressParamOf(req: ExpressLikeRequest, name: string): string | undefin
   return urlParamOf(req.originalUrl ?? req.url, name);
 }
 
-/** @internal The query parameter `name` of a request, whichever adapter it came through. */
+/** The query parameter `name` of a request, whichever adapter it came through. */
 export function queryParamOf(req: ExposeRequest, name: string): string | undefined {
   const expressReq = req.req as ExpressLikeRequest | undefined;
   return expressReq ? expressParamOf(expressReq, name) : urlParamOf(req.request?.url, name);
 }
 
 /**
- * @internal The resume position a reconnect carries: the `Last-Event-ID` header (`EventSource`
+ * The resume position a reconnect carries: the `Last-Event-ID` header (`EventSource`
  * sends it), or the `lastEventId` query parameter (for polyfills that cannot set headers).
  */
 export function lastEventIdOf(request: Request | undefined): string | undefined {
@@ -92,15 +92,15 @@ export function lastEventIdOf(request: Request | undefined): string | undefined 
   return header || urlParamOf(request?.url, 'lastEventId') || undefined;
 }
 
-/** @internal That of a request, whichever adapter it came through. */
+/** That of a request, whichever adapter it came through. */
 export const positionOf = (req: ExposeRequest): string | undefined =>
   req.lastEventId || lastEventIdOf(req.request);
 
-/** @internal Aborted once the client of a request is gone. */
+/** Aborted once the client of a request is gone. */
 export const signalOf = ({ signal, request }: ExposeRequest): AbortSignal | undefined =>
   signal ?? request?.signal;
 
-/** @internal The method of a request, in upper case, whichever adapter it came through. */
+/** The method of a request, in upper case, whichever adapter it came through. */
 export const methodOf = ({ req, request }: ExposeRequest): string =>
   ((req ?? request) as { method?: string } | undefined)?.method?.toUpperCase() ?? 'GET';
 
@@ -112,7 +112,7 @@ function headerOf(req: ExposeRequest, name: string): string | undefined {
 }
 
 /**
- * @internal The key with which a client may send a request again (`Idempotency-Key`), with or without
+ * The key with which a client may send a request again (`Idempotency-Key`), with or without
  * the quotes that a string has in a header.
  */
 export function idempotencyKeyOf(req: ExposeRequest): string | undefined {
@@ -130,7 +130,7 @@ const acceptedBy = (req: ExposeRequest): string[] =>
   });
 
 /**
- * @internal Whether the client of a request takes JSON and no event stream. One that says nothing, or
+ * Whether the client of a request takes JSON and no event stream. One that says nothing, or
  * that it takes anything, gets a stream.
  */
 export function acceptsOnlyJson(req: ExposeRequest): boolean {
@@ -139,12 +139,12 @@ export function acceptsOnlyJson(req: ExposeRequest): boolean {
   return takes('application/json', 'application/*') && !takes('text/event-stream', 'text/*', '*/*');
 }
 
-/** @internal Whether the client of a request asks for an event stream by its name. */
+/** Whether the client of a request asks for an event stream by its name. */
 export const acceptsStream = (req: ExposeRequest): boolean =>
   acceptedBy(req).includes('text/event-stream');
 
 /**
- * @internal Throws `ExposeCrossOriginError` for a request that others can have the browser of a user
+ * Throws `ExposeCrossOriginError` for a request that others can have the browser of a user
  * send, with their cookies: one of a page on another origin that the browser did not ask the server
  * about first (the preflight of CORS), so a GET, and a POST that is not declared as JSON. And an
  * address that the user opens, as a link to it may be from anywhere, also from a mail (`none`). All
@@ -174,7 +174,7 @@ const OPENED =
 /** How large a request may be that has no `maxBodyBytes`. */
 const DEFAULT_MAX_BODY_BYTES = 10_000_000;
 
-/** @internal The option `maxBodyBytes`; throws for one that is no number of bytes. */
+/** The option `maxBodyBytes`; throws for one that is no number of bytes. */
 export function pickMaxBodyBytes(value: unknown, where: string): number {
   if (value === undefined) return DEFAULT_MAX_BODY_BYTES;
   const isLimit =
@@ -193,7 +193,7 @@ function assertFits(req: ExposeRequest, maxBodyBytes: number): void {
 }
 
 /**
- * @internal The body of `request`, of which no more than `maxBodyBytes` are read: a client need not say
+ * The body of `request`, of which no more than `maxBodyBytes` are read: a client need not say
  * how much it sends, or may send more than it says. What is left of it is up to the server, as closing
  * it could close the connection before the client has its answer.
  */
@@ -219,7 +219,7 @@ export async function readBody(request: Request, maxBodyBytes: number): Promise<
 }
 
 /**
- * @internal Extract the JSON payload from an ExposeRequest: a POST with a JSON body; a GET's `?payload=`
+ * Extract the JSON payload from an ExposeRequest: a POST with a JSON body; a GET's `?payload=`
  * (URL-encoded JSON, for `EventSource`, which can only GET); Express `req.body` (parsed here when
  * a raw or text body parser left JSON as a string or buffer); else `{}`. Throws
  * `ExposeValidationError` for malformed JSON, and `ExposePayloadTooLargeError`.
@@ -266,7 +266,7 @@ const isUnparsed = (body: unknown): boolean =>
   (typeof body === 'object' && Object.keys(body).length === 0);
 
 /**
- * @internal Throws `ExposeValidationError` for a POST whose body nobody read as JSON, because
+ * Throws `ExposeValidationError` for a POST whose body nobody read as JSON, because
  * its content type does not say so. Without that a client is told which fields are missing, all of
  * which it sent; or, when none is required, not even that.
  */

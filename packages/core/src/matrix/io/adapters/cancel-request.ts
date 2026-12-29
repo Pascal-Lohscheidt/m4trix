@@ -13,11 +13,11 @@ import type { ExposedAPI, ExposeRequest } from '../types.js';
 /** What a `cancelHandler()` needs of a handle (see `cancelCapable`). */
 type CancelCapable = Required<Pick<ExposedAPI, 'authorize' | 'cancel' | 'maxBodyBytes'>>;
 
-/** @internal The JSON body of a stop request that stopped its run. */
+/** The JSON body of a stop request that stopped its run. */
 export const CANCELLED_BODY = { cancelled: true } as const;
 
 /**
- * @internal `api` when it can answer stop requests; throws otherwise. Without `authorize` there is
+ * `api` when it can answer stop requests; throws otherwise. Without `authorize` there is
  * no telling who asks, so a handle with `cancel` alone is refused too.
  */
 export function cancelCapable(api: ExposedAPI, adapter: string): CancelCapable {
@@ -56,7 +56,7 @@ async function sentRunId(req: ExposeRequest, maxBodyBytes: number): Promise<stri
 }
 
 /**
- * @internal Answers a stop request: cancels the run it names (`requestToRunId`'s, when given, and
+ * Answers a stop request: cancels the run it names (`requestToRunId`'s, when given, and
  * no other) for the principal `auth` returns, which is asked about that run. Resolves once it is
  * cancelled; rejects with `ExposeAuthError` (401, 403), `ExposeCrossOriginError` (403),
  * `ExposeValidationError` (400, no run id), `ExposePayloadTooLargeError` (413) or

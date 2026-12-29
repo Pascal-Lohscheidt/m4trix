@@ -9,7 +9,7 @@ import type { RunningRun } from './run-registry.js';
 
 const WHERE = 'app.deleteConversation';
 
-/** @internal See `RunningNetwork.deleteConversation`. */
+/** See `RunningNetwork.deleteConversation`. */
 export async function deleteConversation(
   network: AgentNetwork,
   { contextId, principal }: ConversationScope,

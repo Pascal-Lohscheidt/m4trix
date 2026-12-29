@@ -30,10 +30,10 @@ import { declarationName } from './schema-text.js';
  * - What core 0.18 stored on Effect 3 is read where Effect 4 writes another form (`FROM_0_18`).
  */
 
-/** @internal A schema that needs no services: what core can decode and encode with. */
+/** A schema that needs no services: what core can decode and encode with. */
 export type PureSchema<A = unknown, I = unknown> = S.ConstraintCodec<A, I>;
 
-/** @internal The path of `key` in the value at `parent`: `user.id`, `tags[1]`; `''` is the root. */
+/** The path of `key` in the value at `parent`: `user.id`, `tags[1]`; `''` is the root. */
 export const pathOf = (parent: string, key: string | number): string =>
   typeof key === 'number' ? `${parent}[${key}]` : parent === '' ? key : `${parent}.${key}`;
 
@@ -156,7 +156,7 @@ const isRedacted = (ast: AST.AST): boolean =>
   AST.isDeclaration(ast) && effectIdOf(ast) === 'effect/schema/Redacted';
 
 /**
- * @internal Where `schema` holds an `S.Redacted` (or `S.RedactedFromValue`) value, anywhere: nested,
+ * Where `schema` holds an `S.Redacted` (or `S.RedactedFromValue`) value, anywhere: nested,
  * optional, in a union member, a class, an `Option`, behind a suspension. The first such place
  * (`path`, `''` the root, `[*]` any item); `undefined` when there is none. Its JSON form is the
  * secret in clear, so the wiring check refuses it in durable events (`durable-event-redacted`).
@@ -618,7 +618,7 @@ function notJsonOf(ast: AST.AST): string | undefined {
 const mayOnlyBeUndefined = (ast: AST.AST): boolean => AST.isUndefined(ast) || AST.isVoid(ast);
 
 /**
- * @internal Where the JSON form of `schema` holds something JSON cannot (a declaration without a
+ * Where the JSON form of `schema` holds something JSON cannot (a declaration without a
  * JSON codec, such as `S.instanceOf(...)`; a symbol), so a payload with a value there can never be
  * stored: the first such place (`path`, `''` the root, `[*]` any item) and what it is; `undefined`
  * when there is none. A Redacted value is left out: see `redactedIn`.
@@ -697,7 +697,7 @@ function toldAbout(ast: AST.AST, end: AST.AST): Told {
 }
 
 /**
- * @internal The JSON form of `schema` as a schema of its own, for `S.toJsonSchemaDocument`: what a
+ * The JSON form of `schema` as a schema of its own, for `S.toJsonSchemaDocument`: what a
  * model is told to send. `decodeWire` accepts everything it allows, and a little more it does not
  * mention: `null` for an optional field, `"NaN"` for a number. Throws an `Error` naming the first
  * place JSON cannot hold (see `unstorableIn`).
@@ -753,7 +753,7 @@ export function describedJson(schema: S.Constraint): S.Constraint {
 type Parsed<A = unknown> = Result.Result<A, S.SchemaError>;
 type Parse = (value: unknown, options?: AST.ParseOptions) => Parsed;
 
-/** @internal The compiled JSON codec of a schema. */
+/** The compiled JSON codec of a schema. */
 export type JsonCodec = JsonForm & {
   /** JSON to a value of the schema's type. */
   readonly decode: Parse;
@@ -781,7 +781,7 @@ function compile(ast: AST.AST, redact: boolean): JsonCodec {
 const codecs = new WeakMap<AST.AST, JsonCodec>();
 const wireCodecs = new WeakMap<AST.AST, JsonCodec>();
 
-/** @internal The JSON codec of `schema`, compiled on first use. */
+/** The JSON codec of `schema`, compiled on first use. */
 export function jsonCodecOf(schema: S.Constraint): JsonCodec {
   let codec = codecs.get(schema.ast);
   if (!codec) {
@@ -792,7 +792,7 @@ export function jsonCodecOf(schema: S.Constraint): JsonCodec {
 }
 
 /**
- * @internal The codec `schema` is streamed with: each Redacted value it holds is written as
+ * The codec `schema` is streamed with: each Redacted value it holds is written as
  * `"<redacted>"` instead of the secret, so a transient event may carry one. `jsonCodecOf(schema)`
  * when it holds none.
  */
@@ -806,7 +806,7 @@ export function wireCodecOf(schema: S.Constraint): JsonCodec {
 }
 
 /**
- * @internal JSON decoded with `schema`. For a schema that does not transform, a value that is
+ * JSON decoded with `schema`. For a schema that does not transform, a value that is
  * exactly of its type is returned as it is (stored payloads are frozen, so sharing it is safe);
  * otherwise it is decoded into a new value. Decoding strips the fields the schema does not know,
  * e.g. one removed from the schema since the event was stored, so the value never carries more than
@@ -824,7 +824,7 @@ export function decodeJson(
 }
 
 /**
- * @internal What arrived from outside (a request body, a proxy's publish, a tool call or result):
+ * What arrived from outside (a request body, a proxy's publish, a tool call or result):
  * JSON, whatever it looks like, so it is decoded. That settles string-to-string codecs
  * (`S.StringFromBase64`, `S.fromJsonString(S.String)`), where any string is both an encoded and a
  * decoded value: `"aGk="` is base64 for `"hi"`. Only a value that does not decode but already is of
@@ -843,7 +843,7 @@ export function decodeWire(
 }
 
 /**
- * @internal A value handed over inside the process (a layer's config, a skill's input and what it
+ * A value handed over inside the process (a layer's config, a skill's input and what it
  * yields), decoded with `schema` itself: a transformation gets its encoded side, a `Date` stays one.
  * The value's JSON form is taken too (an ISO string for `S.Date`). A failure is the first decode's.
  */
