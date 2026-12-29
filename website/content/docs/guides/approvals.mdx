@@ -28,6 +28,14 @@ On the page, the call has the `state: 'awaiting-approval'`, and `chat.decide(too
 
 `app` is the network you have [started](../api-reference/running-network.md), and `chatEndpoint` takes it too. The key is the one that `chatEndpoint` gives each decision. So one on the page and one in the mail count once.
 
+### Show all of the input
+
+The model writes the input, and a text that it has read may have told it what. Some characters turn the direction of the text around, so that people read something else than what runs. Many spaces can move the end out of sight. Spell both out:
+
+<Snippet file="guides/approvals/show.ts" region="show" title="show.ts" />
+
+Do not cut a long input. Let it scroll, and put the buttons below it.
+
 ## With agents of your own
 
 In this example a team asks for a deploy, and somebody who may do so decides.

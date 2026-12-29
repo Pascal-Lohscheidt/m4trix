@@ -26,6 +26,8 @@ server.all('/api/chat', getRequestListener(chat.fetch)); // before express.json(
 server.listen(3000);
 ```
 
+This server is open to everybody who can reach it, and so is the next one. Before you put it online, add [`auth`](auth-multitenant.md).
+
 The rest of this page is about networks of your own. They need `npm install @m4trix/core effect@4 express`.
 
 ## The network

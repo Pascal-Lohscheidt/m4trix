@@ -54,6 +54,8 @@ These limits are there already:
 - **The message of an error stays on the server.** When an agent or a tool throws, the client gets the name of that error and a general message. The model does get the message of a tool, and may repeat it, so keep secrets out of errors. If you let messages through with [`errorMessage`](../guides/error-handling-observability.md#what-the-client-sees), choose which: one can hold the address of your database.
 - **Everything on a channel with `proxy.sse()`** goes to the client, with the `meta` of the event: names of agents and the id of the principal, among others.
 - **The client also learns of [runs that agents begin](../guides/sub-agents.md#a-run-of-its-own):** which agent began one, with which event, how it ended, and what it used. What is in its result stays where it was published, and no request can go on with its conversation. To send nothing of that, name the `events` the client may get in `registerSSEStream`, see [Child runs](../api-reference/io-adapters.md#child-runs).
+- **The page of a chat gets the whole turn:** what the model thought, the input and the result of each tool, and how many tokens the run has used. Take out of a result what is not for the user, with [`afterTool`](../guides/loop-agent.md#guardrails-and-logs). If users should not read what the model thought, tell its provider not to send that.
+- **A stream that is open stays open** after a logout: `auth` was asked when it began. Close it on the page, and [end it from time to time](../api-reference/io-adapters.md#ask-auth-again) on the server.
 - **Secrets do not belong into events.** They are stored and sent. A schema with `S.Redacted` in an event that is stored makes `AgentNetwork.setup` throw.
 
 ## What a model may do
@@ -61,7 +63,10 @@ These limits are there already:
 - **Text from outside can carry instructions:** web pages, documents, tool outputs, messages of users. Assume that a model may follow them, and give it only tools whose worst use you can live with.
 - **A user cannot speak for your app.** What a `LoopAgent` tells the model itself, such as a summary or the end of a [task in the background](../guides/loop-agent.md#sub-agents-in-the-background), says that it is a note of the app. When a user writes such a note, the model reads it as a quote.
 - **Approvals show the exact input,** and only that runs. Anyone who may write in the chat may approve. If only some may, [say so in `auth`](../guides/loop-agent.md#ask-before-a-tool-runs).
-- **MCP servers are not your code:** [A server is not your code](../guides/tool-sources.md#a-server-is-not-your-code).
+- **Anyone who may write in the chat can withdraw a question,** with a new message, also when only others may decide. Nothing runs then. If a question has to stay until somebody decides, ask it in [a conversation of its own](../guides/approvals.md#with-agents-of-your-own).
+- **An input can hide what it says** from the person who is to allow it. [Show all of it](../guides/approvals.md#show-all-of-the-input).
+- **MCP servers are not your code.** Name the tools you need in `include`: m4trix takes as many as a server lists, and the model reads all of them. See [A server is not your code](../guides/tool-sources.md#a-server-is-not-your-code).
+- **All calls of a step run at the same time,** however many the model makes. Where a thousand at once would do harm, count them in [`beforeTool`](../guides/loop-agent.md#guardrails-and-logs) or in the tool, and refuse the rest.
 
 ## Keys
 
