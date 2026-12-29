@@ -16,6 +16,7 @@ import {
 import { idBefore, parseSseEventId, sseEventId } from '../agent-network/event-position.js';
 import { storeKeyOf } from '../agent-network/history.js';
 import { assertOpen, internalsOf, type TrackedRun } from '../agent-network/plane-internals.js';
+import { isLeftByAll } from '../agent-network/readers-elsewhere.js';
 import {
   cancelRunningRun,
   reachRun,
@@ -565,7 +566,14 @@ export function createInteractiveStream<
       /** Has the run end when it has its turn, if nobody has read its conversation for a while. */
       const endUnread = (run: TrackedRun, conversation: EventMeta): void => {
         const watch = readers.watch(conversation);
-        run.endAtStart(() => (watch.isUnreadFor(reconnectMillis) ? reasonToEnd() : undefined));
+        run.endAtStart(() => {
+          if (!watch.isUnreadFor(reconnectMillis)) return undefined;
+          if (!network.getRunPlaces().tails) return reasonToEnd();
+          // The store is shared: somebody may read the conversation in another process.
+          return isLeftByAll(store, conversation).then((isLeft) =>
+            isLeft ? reasonToEnd() : undefined,
+          );
+        });
         Effect.runFork(Effect.map(run.awaitTurn, watch.stop));
       };
 

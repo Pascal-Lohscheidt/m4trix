@@ -1,8 +1,10 @@
 import type { RunMeta } from './envelope.js';
 import { storeKeyOf } from './history.js';
 import { needsReader } from './run-data.js';
+import { type RunCancelledPayload, RunLifecycleEvent } from './run-lifecycle.js';
 import { readRequest } from './run-messages.js';
 import type { Conversation } from './run-registry.js';
+import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import type { RunLedger } from './stores/run-ledger.js';
 
 /**
@@ -73,4 +75,35 @@ export function createReadersElsewhere(own: {
       };
     },
   };
+}
+
+const { completed, failed, cancelled } = RunLifecycleEvent;
+const forLackOfReaders: ReadonlySet<string> = new Set<RunCancelledPayload['reason']>([
+  'client-abort',
+  'stream-closed',
+]);
+
+/**
+ * Whether nobody reads the conversation, in any process: the run that ended last in it was cancelled
+ * for that. Its process has known all its readers. `false` when the store does not answer: somebody
+ * who is there would not get the next run.
+ */
+export async function isLeftByAll(
+  store: Pick<AgentNetworkStore, 'readContext'>,
+  conversation: Conversation,
+): Promise<boolean> {
+  try {
+    const { events } = await store.readContext(storeKeyOf(conversation), {
+      names: [completed, failed, cancelled],
+      limit: 10,
+    });
+    const [last] = events
+      .map(({ payload }) => (payload as Partial<RunCancelledPayload>).reason)
+      // The runs that it had begun end with it, and may be stored after it.
+      .filter((reason) => reason !== 'parent-ended')
+      .reverse();
+    return last !== undefined && forLackOfReaders.has(last);
+  } catch {
+    return false;
+  }
 }

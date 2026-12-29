@@ -356,6 +356,12 @@ export type RunInfo = {
   readonly earlier: EarlierRun | undefined;
 };
 
+/** @internal Whether a run that has just got its place is to end at once, and why. */
+export type ReasonAtStart = () =>
+  | RunCancelledPayload['reason']
+  | undefined
+  | Promise<RunCancelledPayload['reason'] | undefined>;
+
 /**
  * @internal A run as its streams hold on to it. The plane remembers an ended run for a while only
  * (`ENDED_RUNS_REMEMBERED`); this one answers for as long as it is held.
@@ -404,11 +410,11 @@ export type TrackedRun = {
    */
   readonly cancel: (reason: RunCancelledPayload['reason']) => Effect.Effect<boolean>;
   /**
-   * For a run that has no place yet: cancels it as soon as it has one, if `why` gives a reason then.
-   * The event it starts with is stored by that time, but no agent gets it. So what somebody has sent
-   * stays in the conversation, which `cancel` takes back.
+   * For a run that has no place yet: cancels it as soon as it has one, if `why` gives a reason then
+   * (its agents wait for that). The event it starts with is stored by that time, but no agent gets
+   * it. So what somebody has sent stays in the conversation, which `cancel` takes back.
    */
-  readonly endAtStart: (why: () => RunCancelledPayload['reason'] | undefined) => void;
+  readonly endAtStart: (why: ReasonAtStart) => void;
   /**
    * Tells `listener` about every event of the run from now on, on any channel, up to its run-end
    * event, with `children` also those of the runs begun in it, and in those: in the order they are

@@ -244,6 +244,27 @@ describe('a page that follows a chat whose runs are on another server', () => {
     expect(other.line.asked).toHaveLength(asked);
     expect(page.hasFailed()).toBe(false);
   });
+
+  test('is a reader of what waits there', async () => {
+    const { one, other, answer } = await twoServers({ reconnectWindow: '300 millis' });
+    // Each request gets to another server: the page has its line on one, and sends to the other.
+    const page = openPage(other, {
+      fetch: (url, init) => (init.method === 'POST' ? one : other).line.fetch(url, init),
+    });
+    await page.is('ready');
+    // One that needs no reader.
+    await one.app.start(userMessage('From a job'), { contextId: '42' });
+    await page.shows('user: From a job');
+    await page.chat.send('Second');
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    answer('From a job');
+    await page.shows('user: From a job', 'assistant: re: From a job', 'user: Second');
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    answer('Second');
+    await page.untilSays('re: Second');
+    await page.is('ready');
+    expect(page.hasFailed()).toBe(false);
+  });
 });
 
 describe('DELETE with several runs', () => {

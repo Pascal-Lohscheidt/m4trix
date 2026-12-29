@@ -154,12 +154,15 @@ describe.each(
     await talk.expectNothingLeft();
   });
 
-  describe.skipIf(own.isShared)('when its client has left', () => {
+  describe('when its client has left', () => {
+    /** The turn passes from process to process within a few signs of life. */
+    const soon = (check: () => void) => vi.waitFor(check, { timeout: 5_000 });
     /** The two requests, without anybody who reads them for longer than the `reconnectWindow`. */
     const withNobody = async (reconnectWindow: number) => {
-      const talk = await withFirst({ reconnectWindow });
+      // Longer than the clock is put forward: no process is to be taken for dead.
+      const talk = await withFirst({ reconnectWindow }, { setup: { lease: '3 seconds' } });
       const second = talk.send('2', { runId: 'r2' });
-      await vi.waitFor(() => expect(second.names()).toEqual(['m4trix:run.queued']));
+      await soon(() => expect(second.names()).toEqual(['m4trix:run.queued']));
       second.leave();
       const pass = (millis: number): void => {
         const now = Date.now;
@@ -172,8 +175,8 @@ describe.each(
     test('it keeps its turn: its event is stored then, and nobody works on it', async () => {
       const talk = await withNobody(60);
       talk.first.leave();
-      await vi.waitFor(() => expect(talk.network.getRunRegistry().has('r1')).toBe(false));
-      await vi.waitFor(() => expect(talk.runsStored()).toEqual(['r1', 'r2']));
+      await soon(() => expect(talk.network.getRunRegistry().has('r1')).toBe(false));
+      await soon(() => expect(talk.runsStored()).toEqual(['r1', 'r2']));
       const back = talk.comeBack(talk.position);
       await back.done;
       expect(back.events()).toMatchObject([
@@ -187,11 +190,11 @@ describe.each(
 
     test('it goes on when somebody reads the conversation meanwhile', async () => {
       const talk = await withNobody(1_000);
-      talk.pass(5_000);
+      talk.pass(1_100);
       // The first one has a reader.
       talk.releaseAll();
       await talk.first.done;
-      await vi.waitFor(() => expect(talk.heard).toEqual(['1', '2']));
+      await soon(() => expect(talk.heard).toEqual(['1', '2']));
       const back = talk.comeBack(talk.position);
       await back.done;
       expect(back.names()).toEqual(whole);
@@ -202,9 +205,9 @@ describe.each(
     test('its client may take longer than the window, and come back while it waits', async () => {
       const talk = await withNobody(1_000);
       talk.first.leave();
-      talk.pass(5_000);
+      talk.pass(1_100);
       const back = talk.comeBack(talk.position);
-      await vi.waitFor(() => expect(back.names()).toEqual(['m4trix:run.queued']));
+      await soon(() => expect(back.names()).toEqual(['m4trix:run.queued']));
       talk.releaseAll();
       await back.done;
       expect(back.names()).toEqual(['m4trix:run.queued', ...whole]);
@@ -217,8 +220,8 @@ describe.each(
       const talk = await withNobody(40);
       talk.release('1');
       await talk.first.done;
-      await vi.waitFor(() => expect(talk.heard).toEqual(['1', '2']));
-      await vi.waitFor(() => expect(talk.stored.at(-1)?.name).toBe('m4trix:run.cancelled'));
+      await soon(() => expect(talk.heard).toEqual(['1', '2']));
+      await soon(() => expect(talk.stored.at(-1)?.name).toBe('m4trix:run.cancelled'));
       expect(talk.stored.at(-1)).toMatchObject({ meta: { runId: 'r2' } });
       await talk.expectNothingLeft();
       await talk.expectNoReaders();

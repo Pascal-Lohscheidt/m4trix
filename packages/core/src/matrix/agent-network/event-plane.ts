@@ -1285,8 +1285,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               onSuccess: (hasBegun) =>
                 Effect.andThen(
                   hasBegun ? start.trace : Effect.void,
-                  Effect.suspend(() => {
-                    const why = hasBegun ? reasonToEnd(run) : undefined;
+                  Effect.flatMap(hasBegun ? reasonToEnd(run) : Effect.undefined, (why) => {
                     if (why) return endAtStart(targets, envelope, trace, why);
                     Deferred.doneUnsafe(start.isStored, Exit.void);
                     // Another run has the event, and has delivered it.
@@ -1332,14 +1331,16 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       });
 
     /** Why a run that has just got its place is to end at once (see `TrackedRun.endAtStart`). */
-    const reasonToEnd = ({ outcome, endsAtStart }: RunRecord) => {
-      if (outcome) return undefined;
-      for (const why of endsAtStart) {
-        const reason = why();
-        if (reason) return reason;
-      }
-      return undefined;
-    };
+    const reasonToEnd = (run: RunRecord) =>
+      Effect.gen(function* () {
+        for (const why of run.endsAtStart) {
+          const answer = why();
+          const reason = answer instanceof Promise ? yield* Effect.promise(() => answer) : answer;
+          if (run.outcome) return undefined;
+          if (reason) return reason;
+        }
+        return undefined;
+      });
 
     /** Ends a run whose first event, `envelope`, is stored: all but its agents are told of that. */
     const endAtStart = (
