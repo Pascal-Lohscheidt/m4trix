@@ -73,7 +73,7 @@ Set the timeouts of the examples above. Without them, a driver may wait forever:
 | Then the driver gives it up, also when Postgres does not answer | `query_timeout` | the same |
 | Between two tries to connect | nothing to set | `backoff`. By default this grows up to 20 seconds, and in that time no statement gets through, also when the database is back |
 
-The first and the last timeout together should be shorter than `storeTimeout`. Then the network gets the error of the driver, which says what is wrong.
+The time to connect and `query_timeout` together should be shorter than `storeTimeout`. Then the network gets the error of the driver, which says what is wrong.
 
 **While the database cannot be reached,** the store tries each statement again, for up to 8 seconds. What that means for your users is in [When the database is down](production.md#when-the-database-is-down).
 
