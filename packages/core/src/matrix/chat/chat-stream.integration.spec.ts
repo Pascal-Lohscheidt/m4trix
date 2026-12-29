@@ -204,6 +204,22 @@ describe('the stream of a chat', () => {
     expect(queued()).toEqual(['r4']);
   });
 
+  test('is not to be read for a message that another server has answered', async () => {
+    const store = createInMemoryNetworkStore({ durable: true });
+    const { script, answer } = answersOnCue();
+    const server = () => serve(script, { store, name: 'support' });
+    const [one, other] = [await server(), await server()];
+    await one.send(userMessage('First'), 'r1');
+    for (const { send } of [other, one]) await send(userMessage('Second'), 'r2');
+    expect(await other.load()).toHaveProperty('lastEventId');
+    answer('First');
+    answer('Second');
+    await vi.waitFor(async () => expect((await one.load()).messages).toHaveLength(4));
+    await vi.waitFor(async () => expect(await one.load()).not.toHaveProperty('lastEventId'));
+    // The other one has yet to find out that it was before its turn.
+    expect(await other.load()).toEqual(await one.load());
+  });
+
   test('has a decision that waits, until that is taken back', async () => {
     const { opened, open } = gate();
     const store = onEachWrite(createInMemoryNetworkStore(), async ({ name, meta }, goOn) => {

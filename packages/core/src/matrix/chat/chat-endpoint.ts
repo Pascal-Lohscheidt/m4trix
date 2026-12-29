@@ -285,8 +285,11 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
       if (isOneOf(known, headers.ETag)) return new Response(null, { status: 304, headers });
     }
     const { events } = await history.context({ names });
-    const begun = new Set(events.map(({ meta }) => meta.eventId));
-    const waiting = inLine.filter(({ meta }) => !begun.has(meta.eventId));
+    // Or on another server that was sent the same: this one finds that out when its turn comes.
+    const begun = new Set(events.flatMap(({ meta }) => [meta.eventId, meta.runId]));
+    const waiting = inLine.filter(
+      ({ meta }) => !begun.has(meta.eventId) && !begun.has(meta.runId),
+    );
     const shown = waiting.filter(({ name }) => names.includes(name));
     const newest = events[events.length - 1];
     const here = goingOnIn(running.plane, chat.contextId, chat.principal?.id).map(
