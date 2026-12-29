@@ -4,7 +4,7 @@ import { Agent } from '../agent.js';
 import { noopNetworkTracer } from '../tracing/network-tracer.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { ChildRunEnded } from './child-run-ended.js';
-import { timeOf, untilAborted, untilRunEnds } from './handover.spec-helper.js';
+import { timeOf, untilAborted, untilLogged, untilRunEnds } from './handover.spec-helper.js';
 import { contextId, createDoor, soon, useFakeProcesses } from './processes.spec-helper.js';
 import {
   type Deployment,
@@ -91,7 +91,7 @@ describe('a run that an agent waits for', () => {
     const servers = deployment();
     const old = await servers.start(site('old', { how, build: untilAborted }));
     await order(old);
-    await wait(SECOND);
+    await untilLogged(servers, ['build'], 'yard');
     await soon(old.app.stop());
     expect(await servers.log()).toEqual(['order', 'child.started']);
     expect(await servers.log('yard')).toEqual(['build']);
@@ -202,7 +202,7 @@ describe('a detached run', () => {
     const servers = deployment();
     const old = await servers.start(staff('old', untilAborted));
     await order(old);
-    await wait(SECOND);
+    await untilLogged(servers, ['build'], 'yard');
     await soon(old.app.stop());
     const failure = new Error('no bricks');
     const next = await servers.start(staff('new', () => Promise.reject(failure)));
@@ -297,8 +297,7 @@ describe('a detached run', () => {
         .logic((context) => watch?.(context) as Promise<void>);
     const old = await servers.start([...site('old', { how: 'detached' }), watcher(untilAborted)]);
     const run = await order(old);
-    await wait(SECOND);
-    expect(await servers.log()).toEqual(['order', 'child.started']);
+    await untilLogged(servers, ['order', 'child.started']);
     await soon(old.app.stop());
     await expect(run.outcome()).rejects.toMatchObject({ goesOnElsewhere: true });
     expect(await servers.log()).toEqual(['order', 'child.started']);

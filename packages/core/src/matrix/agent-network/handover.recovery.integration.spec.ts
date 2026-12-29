@@ -41,7 +41,7 @@ const worker = (by: string, work: Work = () => {}) => [
 async function leftRun(servers = deployment(), id = 'ada') {
   const first = await servers.start(worker('first', untilAborted));
   await first.app.start(Go.make({}), { contextId: id, runId: id, principal: { id } });
-  await wait(SECOND);
+  await waitUntil(async () => expect(await servers.log(id, id)).toEqual(['go']));
   await soon(first.app.stop());
   return servers;
 }
@@ -223,10 +223,15 @@ describe('a run that may be what processes crash of', () => {
   it('does not begin any more during the time to drain, nor hold up the stop', async () => {
     const servers = await leftRun(await leftRun(deployment(), 'bob'));
     for (let n = 0; n < 2; n++) await crashWith(servers);
-    const door = createDoor();
-    const old = await servers.start(worker('old', () => door.opened));
+    const [atWork, door] = [createDoor(), createDoor()];
+    const old = await servers.start(
+      worker('old', () => {
+        atWork.open();
+        return door.opened;
+      }),
+    );
     await waitUntil(() => expect(old.warn).toHaveBeenCalledTimes(2));
-    await wait(SECOND);
+    await soon(atWork.opened);
     const stopped = old.app.stop({ drain: '10 minutes' });
     await wait(10 * SECOND);
     door.open();

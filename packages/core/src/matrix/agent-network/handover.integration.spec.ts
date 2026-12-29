@@ -8,8 +8,8 @@ import {
   timeOf,
   untilAborted,
   untilRunEnds,
-  type Work,
   Word,
+  type Work,
   wholeLog,
 } from './handover.spec-helper.js';
 import { contextId, createDoor, soon, useFakeProcesses } from './processes.spec-helper.js';
@@ -65,11 +65,14 @@ describe('a run that goes on when its app stops', () => {
   });
 
   it('keeps all that was emitted before, and nothing that comes after', async () => {
-    const slow = createDoor();
+    const [reached, slow] = [createDoor(), createDoor()];
     const store = createInMemoryNetworkStore({ durable: true });
     const servers = deployment(
       onEachWrite(store, async ({ name, meta }, goOn) => {
-        if (name === 'word' && meta.agent === 'editor') await slow.opened;
+        if (name === 'word' && meta.agent === 'editor') {
+          reached.open();
+          await slow.opened;
+        }
         return goOn();
       }),
     );
@@ -83,7 +86,7 @@ describe('a run that goes on when its app stops', () => {
     const old = await servers.start(staff('old', speak));
     await old.app.start(Go.make({}), { contextId, runId: 'r' });
     await servers.start(staff('new', speak));
-    await wait(SECOND);
+    await soon(reached.opened);
     const stopped = old.app.stop();
     await wait(SECOND);
     // Nobody else has it, as this process is not through with it.
@@ -126,10 +129,12 @@ describe('what an agent has begun with ctx.once', () => {
   it('may come to its end, and is not done again', async () => {
     const paid: string[] = [];
     const wentOn: string[] = [];
+    const paying = createDoor();
     const pay =
       (by: string): Work =>
       async ({ once }) => {
         const receipt = await once('pay', async () => {
+          paying.open();
           await new Promise((resolve) => setTimeout(resolve, 2 * SECOND));
           paid.push(by);
           return `paid by ${by}`;
@@ -140,7 +145,7 @@ describe('what an agent has begun with ctx.once', () => {
     const servers = deployment();
     const old = await servers.start(staff('old', pay('old')));
     await old.app.start(Go.make({}), { contextId, runId: 'r' });
-    await wait(SECOND);
+    await soon(paying.opened);
     await soon(old.app.stop());
     expect(paid).toEqual(['old']);
 
@@ -154,11 +159,13 @@ describe('what an agent has begun with ctx.once', () => {
 
   it('is waited for when its agent did not', async () => {
     const paid: string[] = [];
+    const paying = createDoor();
     const clerk = (by: string) =>
       Agent.of('clerk')
         .listensTo([Draft])
         .logic(({ once }) => {
           void once('pay', async () => {
+            paying.open();
             await new Promise((resolve) => setTimeout(resolve, 2 * SECOND));
             paid.push(by);
             return by;
@@ -167,7 +174,7 @@ describe('what an agent has begun with ctx.once', () => {
     const servers = deployment();
     const old = await servers.start([...staff('old', untilAborted), clerk('old')]);
     await old.app.start(Go.make({}), { contextId, runId: 'r' });
-    await wait(SECOND);
+    await soon(paying.opened);
     await soon(old.app.stop());
     expect(paid).toEqual(['old']);
     await servers.start([...staff('new'), clerk('new')]);

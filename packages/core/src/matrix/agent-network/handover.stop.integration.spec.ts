@@ -6,6 +6,7 @@ import {
   staff,
   timeOf,
   untilAborted,
+  untilLogged,
   untilRunEnds,
   wholeLog,
 } from './handover.spec-helper.js';
@@ -122,7 +123,7 @@ describe('what an app that hands over does with others', () => {
     const second = await servers.start(staff('second'), rarely);
     const start = { contextId, runId: 'r', idempotencyKey: 'once' };
     await first.app.start(Go.make({}), start);
-    await wait(SECOND);
+    await untilLogged(servers, ['go', 'draft']);
     const same = await second.app.start(Go.make({}), start);
     const outcome = same.outcome();
     await soon(first.app.stop());

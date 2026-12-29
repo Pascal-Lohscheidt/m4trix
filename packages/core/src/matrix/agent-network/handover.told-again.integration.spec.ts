@@ -4,7 +4,7 @@ import { Agent } from '../agent.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { untilAborted, untilRunEnds } from './handover.spec-helper.js';
 import { contextId, createDoor, soon, useFakeProcesses } from './processes.spec-helper.js';
-import { deployment, SECOND, wait } from './recovery.spec-helper.js';
+import { deployment, SECOND, wait, waitUntil } from './recovery.spec-helper.js';
 import { connectionTo } from './stores/connection.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
@@ -114,7 +114,7 @@ describe('an agent that has looked into its inbox right before its app stops', (
       };
     const old = await servers.start(agents(clerk(1_500)));
     await old.app.start(Go.make({}), { contextId, runId: 'r' });
-    await wait(2 * SECOND);
+    await waitUntil(() => expect(asked).toHaveLength(1));
     await soon(old.app.stop());
     await servers.start(agents(clerk(5 * SECOND)));
     await untilRunEnds(servers);

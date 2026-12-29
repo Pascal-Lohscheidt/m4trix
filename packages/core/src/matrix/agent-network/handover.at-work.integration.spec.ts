@@ -11,13 +11,14 @@ import {
   staff,
   timeOf,
   untilAborted,
+  untilLogged,
   untilRunEnds,
-  type Work,
   Word,
+  type Work,
   wholeLog,
 } from './handover.spec-helper.js';
 import { contextId, createDoor, soon, useFakeProcesses } from './processes.spec-helper.js';
-import { deployment, SECOND, wait } from './recovery.spec-helper.js';
+import { deployment, SECOND, wait, waitUntil } from './recovery.spec-helper.js';
 import { NetworkStoppedError } from './run-errors.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
 import { onEachWrite } from './stores/each-write.spec-helper.js';
@@ -83,7 +84,7 @@ describe('an agent at work', () => {
     const servers = deployment();
     const old = await servers.start([writer('old'), staff('old', untilAborted)[1] as never]);
     await old.app.start(Go.make({}), { contextId, runId: 'r' });
-    await wait(SECOND);
+    await untilLogged(servers, ['go', 'draft']);
     await soon(old.app.stop());
     await servers.start([writer('new'), staff('new')[1] as never]);
     await untilRunEnds(servers);
@@ -151,14 +152,18 @@ describe('an agent at work', () => {
   });
 
   it('fails in the next process when nobody may begin it a second time', async () => {
+    const paying = createDoor();
     const pay = Agent.of('pay')
       .listensTo([Go])
       .afterCrash('fail')
-      .logic((context) => untilAborted(context));
+      .logic((context) => {
+        paying.open();
+        return untilAborted(context);
+      });
     const servers = deployment();
     const old = await servers.start([pay]);
     await old.app.start(Go.make({}), { contextId, runId: 'r' });
-    await wait(SECOND);
+    await soon(paying.opened);
     await soon(old.app.stop());
     expect(await servers.log()).toEqual(['go']);
     await servers.start([pay]);
@@ -206,15 +211,20 @@ describe('an agent that goes on whatever its run in another conversation comes t
     ],
   ])('is not done when it %s because of the handover', async (_, react) => {
     const failures: unknown[] = [];
+    const looking = createDoor();
+    const look: Work = (context) => {
+      looking.open();
+      return untilAborted(context);
+    };
     const servers = deployment();
     const old = await servers.start(
-      crew('old', untilAborted, (failure) => {
+      crew('old', look, (failure) => {
         failures.push(failure);
         react();
       }),
     );
     await old.app.start(Go.make({}), { contextId, runId: 'r' });
-    await wait(SECOND);
+    await soon(looking.opened);
     await soon(old.app.stop());
     expect(failures).toHaveLength(1);
     expect(old.error).not.toHaveBeenCalled();
@@ -255,9 +265,14 @@ describe('a question of an agent', () => {
   it('is asked once, and answered in the next process', async () => {
     const heard: string[] = [];
     const servers = deployment();
-    const old = await servers.start(office('old', heard, () => new Promise(() => {})));
+    const thinking = createDoor();
+    const think = (): Promise<void> => {
+      thinking.open();
+      return new Promise(() => {});
+    };
+    const old = await servers.start(office('old', heard, think));
     await old.app.start(Go.make({}), { contextId, runId: 'r' });
-    await wait(SECOND);
+    await soon(thinking.opened);
     await soon(old.app.stop());
     await servers.start(office('new', heard));
     await untilRunEnds(servers);
@@ -358,7 +373,7 @@ describe('a message for a run that goes on', () => {
     const { servers, goOn, reached } = slowStore(isWord);
     const old = await servers.start([listener('old', true), helper()]);
     await old.app.start(Go.make({}), { contextId, runId: 'r' });
-    await wait(SECOND);
+    await waitUntil(() => expect(heard).toEqual(['old hears go']));
     const starting = old.app.start(Word.make({ text: 'also' }), { contextId, whenBusy: 'steer' });
     await soon(reached);
     const stopped = old.app.stop();
@@ -379,7 +394,7 @@ describe('a message for a run that goes on', () => {
     const { servers, reached } = slowStore(isWord);
     const old = await servers.start([...staff('old', untilAborted), helper()]);
     await old.app.start(Go.make({}), { contextId, runId: 'r' });
-    await wait(SECOND);
+    await untilLogged(servers, ['go', 'draft']);
     const starting = old.app.start(Word.make({ text: 'also' }), { contextId, whenBusy: 'steer' });
     await soon(reached);
     expect(await timeOf(() => old.app.stop())).toBeLessThanOrEqual(10 * SECOND);
@@ -456,7 +471,7 @@ describe('a run that is taken over by a process that stops', () => {
     const servers = deployment();
     const gone = await servers.start(staff('gone', untilAborted));
     await gone.app.start(Go.make({}), { contextId, runId: 'r' });
-    await wait(SECOND);
+    await untilLogged(servers, ['go', 'draft']);
     await soon(gone.app.stop());
     const [asks, answers] = [createDoor(), createDoor()];
     const { runs } = servers.store;

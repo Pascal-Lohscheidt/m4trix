@@ -13,6 +13,7 @@ import {
   Go,
   staff,
   untilAborted,
+  untilLogged,
   untilRunEnds,
 } from './handover.spec-helper.js';
 import { contextId, listen, open, soon, useFakeProcesses } from './processes.spec-helper.js';
@@ -58,7 +59,7 @@ describe('who waits in the process that stops', () => {
     const answer = app
       .run(Go.make({}), { until: Done, contextId, runId: 'r' })
       .catch((error: unknown) => error);
-    await wait(SECOND);
+    await untilLogged(servers, ['go', 'draft']);
     const stopped = app.stop();
     const late = await app.start(Go.make({})).catch((error: unknown) => error);
     await soon(stopped);
@@ -75,8 +76,7 @@ describe('who waits in the process that stops', () => {
     const old = await servers.start(staff('old', untilAborted));
     const next = await servers.start(staff('new', () => wait(5 * SECOND)));
     const page = open(old.app, {}, 'r');
-    await wait(SECOND);
-    expect(page.names()).toEqual(['go', 'draft']);
+    await waitUntil(() => expect(page.names()).toEqual(['go', 'draft']));
     await soon(old.app.stop());
     await soon(page.done);
     expect(page.names()).toEqual(['go', 'draft']);
@@ -135,7 +135,7 @@ describe('what is said of the run in the process that stops', () => {
       },
     });
     await old.app.start(Go.make({}), { contextId, runId: 'r' });
-    await wait(SECOND);
+    await untilLogged(servers, ['go', 'draft']);
     await soon(old.app.stop());
     expect(steps).toEqual(['run ended', 'flushed', 'given up']);
     expect(ends).toEqual([

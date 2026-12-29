@@ -58,6 +58,13 @@ export async function atWork(work: Work, options: ProcessOptions = {}, servers =
 
 export const wholeLog = ['go', 'draft', 'run.recovered', 'done', 'run.completed'];
 
+/** Waits until this is the log of the conversation. */
+export const untilLogged = (
+  { log }: Deployment,
+  names: readonly string[],
+  conversation = contextId,
+): Promise<void> => waitUntil(async () => expect(await log(conversation)).toEqual(names));
+
 /** Waits until the run is over, and lets no more time pass than that takes. */
 export const untilRunEnds = ({ record }: Deployment, runId = 'r'): Promise<void> =>
   waitUntil(async () => expect(await record(runId)).toMatchObject({ open: false }));
