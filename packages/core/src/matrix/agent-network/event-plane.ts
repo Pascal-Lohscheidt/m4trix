@@ -378,6 +378,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       if (behind) Deferred.doneUnsafe(behind, Exit.void);
     };
 
+    /** See `RunRecord.isUnstored`. */
+    const isUnstored = ({ outcome, earlier, place, ...run }: RunRecord): boolean =>
+      run.isUnstored || (!!outcome && !earlier && !!place && !place.hasBegun());
+
     /** Releases an ended run's state; remembers its outcome for late events. */
     const retireRun = (runId: string, run: RunRecord): Effect.Effect<void> =>
       Effect.suspend(() => {
@@ -395,6 +399,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         // What is left of them took too long: the run is over without.
         run.children.clear();
         run.begunAs = undefined;
+        run.isUnstored = isUnstored(run);
         // They hold what the run began with.
         run.place = undefined;
         if (run.start) run.start.trace = Effect.void;
@@ -2189,7 +2194,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       findStarted: (...start) => network.getRunPlaces(store).findStarted(...start),
       forgetUnbegun: (runId) => {
         const run = runs.find(runId);
-        if (!run?.neverBegan) return false;
+        // Should the store have the event all the same, it says so to whoever has the id next.
+        if (!run || !(run.neverBegan || isUnstored(run))) return false;
         unregister(run);
         runs.forget(runId);
         return true;

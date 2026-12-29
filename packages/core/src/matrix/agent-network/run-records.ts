@@ -162,6 +162,11 @@ export type RunRecord = {
    */
   neverBegan: boolean;
   /**
+   * It is over, and as far as this process knows the store has not even the event it was to begin
+   * with: a start with its id, or its key, is as good as the first.
+   */
+  isUnstored: boolean;
+  /**
    * The app stops, and the run waits: it does not begin any more. One that asks the store for its
    * place right then ends only when that says that it has to wait on (see `TrackedRun.refuse`).
    */
@@ -342,6 +347,7 @@ const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
   queuedAs: undefined,
   endsAtStart: [],
   neverBegan: false,
+  isUnstored: false,
   isRefused: false,
   isLeftInLine: false,
   earlier: undefined,

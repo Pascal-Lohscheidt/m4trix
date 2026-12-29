@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { WhenBusy } from '../agent-network/when-busy.js';
-import { createTalk, Say, say, type Talk } from '../agent-network/when-busy.spec-helper.js';
+import { createTalk, names, Say, say, type Talk } from '../agent-network/when-busy.spec-helper.js';
 import { ExpressEndpoint, type ExpressRequest } from './adapters/express-endpoint.js';
 import { FetchEndpoint } from './adapters/fetch-endpoint.js';
 import { ExposeValidationError } from './expose-errors.js';
@@ -93,6 +93,8 @@ const worldsOf = (name: 'app.expose' | 'network.expose') => {
   };
   return [name, open] as const;
 };
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const whole = ['say', 'said', 'm4trix:run.completed'];
 const runOf = (page: Page) => page.events()[0]?.meta.runId;
@@ -493,6 +495,47 @@ describe('a request for JSON that is sent again with its Idempotency-Key', () =>
     expect(again.map(({ status }) => status())).toEqual([202, 202]);
     expect(talk.heard).toEqual(['1']);
   });
+
+  test.each([
+    ['an id of its own', 'r'],
+    ['an id that the server makes', undefined],
+  ])(
+    'is not told that it is stored while the store is away, with %s',
+    async (_, run) => {
+      let isAway = true;
+      const talk = createTalk({
+        setup: { storeTimeout: '40 millis' },
+        beforeAppend: () => (isAway ? new Promise<void>(() => {}) : undefined),
+      });
+      talk.releaseAll();
+      const [, open] = worldsOf('app.expose');
+      const { send } = await open(talk);
+      const answers: string[] = [];
+      /** Sends it as a page does that hears nothing good: until it is accepted. */
+      const sendUntilAccepted = async () => {
+        for (;;) {
+          const page = send('1', { key: 'k', accept, run });
+          const wasAway = isAway;
+          const isAccepted = await page.done.then(
+            () => page.status() === 202,
+            () => false,
+          );
+          answers.push(`${isAccepted ? 'accepted' : 'failed'}, ${talk.stored.length} stored`);
+          if (isAccepted || !wasAway) return page;
+          await sleep(7);
+        }
+      };
+      const pages = [sendUntilAccepted(), sendUntilAccepted(), sendUntilAccepted()];
+      await sleep(600);
+      expect(new Set(answers)).toEqual(new Set(['failed, 0 stored']));
+      isAway = false;
+      const accepted = await Promise.all(pages);
+      expect(accepted.map(({ status }) => status())).toEqual([202, 202, 202]);
+      await talk.expectNothingLeft();
+      expect(names(talk.stored)).toEqual(whole);
+    },
+    20_000,
+  );
 });
 
 test('an Express request has its key in a header, too', async () => {

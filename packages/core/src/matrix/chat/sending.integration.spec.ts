@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { ModelScript } from '../../testing/scripted-model.js';
+import { onEachWrite } from '../agent-network/stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import type { ChatEndpointOptions } from './chat-endpoint.js';
 import type { ChatError } from './chat-error.js';
@@ -912,4 +913,32 @@ test('a message is refused after an outage: that stays said when the page has it
   expect(sent).toMatchObject({ outcome: 'failed', error: { kind: 'refused', status: 400 } });
   expect(line.count()).toBe(1);
   expect(chat.getSnapshot()).toEqual({ messages: [], status: 'failed', error: sent.error });
+});
+
+test.each(
+  [true, false].flatMap((follow) => [5, 31, 33, 36, 50].map((seconds) => ({ follow, seconds }))),
+)('the store hangs for $seconds seconds: the message arrives, once (follow: $follow)', async ({
+  follow,
+  seconds,
+}) => {
+  let isAway = false;
+  const store = onEachWrite(createInMemoryNetworkStore(), (_event, goOn) =>
+    isAway ? new Promise(() => {}) : goOn(),
+  );
+  const { script, answer } = answersOnCue();
+  const { openPage } = await open(script, undefined, undefined, 'support', store);
+  const { chat } = openPage({ follow });
+  await settle();
+  isAway = true;
+  const sent = outcomeOf(chat.send('First'));
+  await pass(seconds * SECOND);
+  expect(sent.outcome).toBe('open');
+  isAway = false;
+  answer('First');
+  await pass(MINUTE);
+  expect(sent.outcome).toBe('done');
+  expect(inShort(chat.getSnapshot())).toEqual(first);
+  const fresh = openPage();
+  await settle();
+  expect(inShort(fresh.chat.getSnapshot())).toEqual(first);
 });

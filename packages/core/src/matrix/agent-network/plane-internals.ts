@@ -211,8 +211,8 @@ export type PlaneInternals = {
     principalId: string | undefined,
   ) => Promise<EarlierRun | undefined>;
   /**
-   * Frees the id of a run that was over before it began, and has nothing left to say. `false`: the
-   * plane knows no such run.
+   * Frees the id of a run that was over before it began, or before the store had it, and has nothing
+   * left to say. `false`: the plane knows no such run.
    */
   readonly forgetUnbegun: (runId: string) => boolean;
   /** See `waitingIn`. */

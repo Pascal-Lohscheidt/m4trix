@@ -42,8 +42,8 @@ export type RunRegistry = {
    */
   readonly find: (runId: string, principalId: string | undefined) => RunningRun | undefined;
   /**
-   * The run of `principalId` that was started with the `idempotencyKey`. None that was cancelled
-   * before it began: it is as if it had not been started.
+   * The run of `principalId` that was started with the `idempotencyKey`. None that was over before
+   * the store had it, as far as this process knows: it is as if it had not been started.
    */
   readonly startedWith: (
     idempotencyKey: string,
@@ -128,7 +128,7 @@ export function createRunRegistry(): RunRegistry {
         (running) =>
           running.idempotencyKey === idempotencyKey &&
           running.principalId === principalId &&
-          !(running.run.outcome() && running.place?.hasBegun() === false),
+          (!running.run.outcome() || hasBegunHere(running)),
       ),
     on: (plane) => [...runs.values()].filter((run) => run.plane === plane),
     begunIn: ({ contextId, principalId, runId }) =>
