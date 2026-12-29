@@ -3,7 +3,7 @@ import { expect, vi } from 'vitest';
 import type { NetworkLogger } from '../logger.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
 import type { AgentNetworkEventDef } from './agent-network-event.js';
-import { letTimePass } from './fake-clock.spec-helper.js';
+import { eventually, letTimePass } from './fake-clock.spec-helper.js';
 import { storeKeyOf } from './history.js';
 import { contextId, soon, stopAfterwards } from './processes.spec-helper.js';
 import type { NetworkStartOptions } from './running-network.js';
@@ -116,7 +116,7 @@ export function deployment(store = createInMemoryNetworkStore({ durable: true })
         },
         isDead: () => isDead,
         /** Resolves once `dieAt` has killed it. */
-        dead: () => soon(vi.waitFor(() => expect(isDead).toBe(true), { timeout: 120_000 })),
+        dead: () => eventually(() => expect(isDead).toBe(true)),
       };
     },
     /** What the conversation has: names, without the prefix of those of the runtime. */
@@ -158,6 +158,6 @@ export async function untilOver(
 ) {
   const isOver = async (): Promise<void> =>
     expect(await record(runId, of, principalId)).toMatchObject({ open: false });
-  await soon(vi.waitFor(isOver, { timeout: 120_000 }));
+  await eventually(isOver);
   return record(runId, of, principalId);
 }

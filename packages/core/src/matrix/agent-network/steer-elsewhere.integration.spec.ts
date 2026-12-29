@@ -8,7 +8,7 @@ import { registerSSEStream } from '../io/proxy-consumer.js';
 import { LoopAgent } from '../loop-agent/loop-agent.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
-import { letTimePass } from './fake-clock.spec-helper.js';
+import { eventually, letTimePass } from './fake-clock.spec-helper.js';
 import { createDoor } from './processes.spec-helper.js';
 import type { RunData } from './run-data.js';
 import { NetworkStoppedError, RunEndedError, RunIdInUseError } from './run-errors.js';
@@ -75,7 +75,7 @@ const waitingIn = ({ network }: Process): string[] =>
     .getRunPlaces()
     .waitingIn(key)
     .map(({ payload }) => (payload as { text: string }).text);
-const until = (check: () => void | Promise<void>): Promise<void> => soon(vi.waitFor(check));
+const until = (check: () => void | Promise<void>): Promise<void> => eventually(check);
 
 const oneRun = ['0 say 1', '0 said 1', '0 say 2', '0 said 2', '0 run.completed'];
 const twoRuns = [
@@ -179,10 +179,7 @@ describe('a message that steers, sent to another process than that of the run', 
     const failure = answer.catch((error: unknown) => error);
     await until(() => expect(waitingIn(one)).toEqual(['2']));
     one.release('1');
-    await letTimePass(
-      vi.waitFor(() => expect(one.heard).toEqual(['1', '2']), { interval: 1 }),
-      1,
-    );
+    await eventually(() => expect(one.heard).toEqual(['1', '2']), 1);
     // Its own process has not heard of that yet.
     expect(waitingIn(other)).toEqual(['2']);
     abort.abort();
@@ -509,7 +506,7 @@ describe('a message that steers elsewhere, when one of the processes is gone', (
     line.cut();
     isSlow = false;
     // The first one in line there only waits for the run that it was to begin itself.
-    await soon(vi.waitFor(() => expect(one.heard).toEqual(['1', '2']), { timeout: 2 * MINUTE }));
+    await eventually(() => expect(one.heard).toEqual(['1', '2']));
     one.releaseAll();
     await soon((await soon(next)).outcome());
     await expectNothingLeft(one);
@@ -528,10 +525,7 @@ describe('a message that steers elsewhere, when one of the processes is gone', (
     line.cut();
     const since = Date.now();
     await letTimePass(run.cancel(), 10);
-    await letTimePass(
-      vi.waitFor(() => expect(one.heard).toEqual(['1', '2']), { interval: 10, timeout: MINUTE }),
-      10,
-    );
+    await eventually(() => expect(one.heard).toEqual(['1', '2']), 10);
     line.mend();
     expect(Date.now() - since).toBeLessThan(10 * SECOND);
     one.release('2');
@@ -837,10 +831,7 @@ describe('a message that steers elsewhere, and is cancelled while it waits', () 
     await until(() => expect(waitingIn(one)).toEqual(['2']));
     isLate = true;
     await soon(run.cancel());
-    await letTimePass(
-      vi.waitFor(() => expect(isLate).toBe(false), { interval: 1 }),
-      20,
-    );
+    await eventually(() => expect(isLate).toBe(false), 20);
     await soon(other.app.cancel('mine'));
     expect(await soon((await soon(steering)).outcome())).toEqual(cancelledWith('requested'));
     await expectNothingLeft(one, other);

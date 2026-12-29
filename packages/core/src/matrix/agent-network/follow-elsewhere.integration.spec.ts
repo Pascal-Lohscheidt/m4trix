@@ -1,11 +1,12 @@
 import { Schema as S } from 'effect';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { Agent } from '../agent.js';
 import { ExposeRunNotFoundError } from '../io/expose-errors.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
 import type { AcceptedRun, ExposedStream } from '../io/types.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import type { Envelope, RunMeta } from './envelope.js';
+import { eventually } from './fake-clock.spec-helper.js';
 import type { TrackedRun } from './plane-internals.js';
 import { sharedStore } from './processes.spec-helper.js';
 import { PositionNotFoundError } from './run-errors.js';
@@ -198,7 +199,7 @@ describe('a page that waited for its turn, and comes back to another process', (
     const waiting = await begin(one, 'second', { sse: steering, runId });
     expect(waiting.lastEventId).toContain(`/${waiting.runId}/~`);
     one.release('first');
-    await soon(vi.waitFor(() => expect(one.heard).toEqual(['first', 'second'])));
+    await eventually(() => expect(one.heard).toEqual(['first', 'second']));
 
     const page = resume(other, waiting.lastEventId);
     await pass(3 * SECOND);
@@ -224,7 +225,7 @@ describe('a page that waited for its turn, and comes back to another process', (
     const waiting = await begin(one, 'second', ask);
     expect((await begin(other, 'second', ask)).lastEventId).toContain('/mine/~');
     one.release('first');
-    await soon(vi.waitFor(() => expect(one.heard).toEqual(['first', 'second'])));
+    await eventually(() => expect(one.heard).toEqual(['first', 'second']));
     await pass(5 * SECOND);
     // The client asks again, as it has not heard the answer to its request.
     const { lastEventId } = await begin(other, 'second', ask);

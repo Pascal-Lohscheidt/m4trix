@@ -2,6 +2,7 @@
 import { Schema as S } from 'effect';
 import { describe, expect, test, vi } from 'vitest';
 import type { ScriptedTurn } from '../../testing/scripted-model.js';
+import { eventually } from '../agent-network/fake-clock.spec-helper.js';
 import {
   key,
   MINUTE,
@@ -106,7 +107,7 @@ const heldUp = () => {
     runIds.push(runId);
     await goOn.opened;
   };
-  return { afterTool, goOn: goOn.open, runId: () => soon(vi.waitFor(() => first(runIds))) };
+  return { afterTool, goOn: goOn.open, runId: () => eventually(() => first(runIds)) };
 };
 const first = <T>([one]: readonly T[]): T => {
   if (one === undefined) throw new Error('there is none yet');
@@ -236,7 +237,7 @@ test('a task that was at work when its process was gone has failed where nobody 
   await vi.advanceTimersByTimeAsync(MINUTE);
 
   await outcomeOf(await other.send('And?'));
-  await soon(vi.waitFor(async () => expect(await toldIn(shared.store)).toHaveLength(1)));
+  await eventually(async () => expect(await toldIn(shared.store)).toHaveLength(1));
   // What it had said is in its conversation.
   const output = 'It stopped because of an error; this is what it had: Looking.';
   expect(await toldIn(shared.store)).toMatchObject([{ isError: true, output }]);
@@ -299,7 +300,7 @@ describe('a store without a record of runs, whose process is gone with a task at
     await outcomeOf(await its.send('And?'));
     expect(await toldIn(store)).toEqual([]);
     done.open();
-    await soon(vi.waitFor(async () => expect(await toldIn(store)).toHaveLength(1)));
+    await eventually(async () => expect(await toldIn(store)).toHaveLength(1));
     expect(await its.call()).toMatchObject({ background: 'done', output: answer });
   });
 });
@@ -329,6 +330,6 @@ test('a task whose answer was stored is done, also where nobody could say so bef
 
   const other = await open(shared.store, { says: notes, digs: never, recovery });
   await outcomeOf(await other.send('And?'));
-  await soon(vi.waitFor(async () => expect(await toldIn(shared.store)).toHaveLength(1)));
+  await eventually(async () => expect(await toldIn(shared.store)).toHaveLength(1));
   expect(await other.call()).toMatchObject({ background: 'done', output: answer });
 });

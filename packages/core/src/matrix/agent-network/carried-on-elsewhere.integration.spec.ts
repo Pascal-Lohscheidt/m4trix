@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { registerSSEStream } from '../io/proxy-consumer.js';
 import type { AcceptedRun } from '../io/types.js';
 import type { Envelope } from './envelope.js';
+import { eventually } from './fake-clock.spec-helper.js';
 import { RunLifecycleEvent } from './run-lifecycle.js';
 import { breakableConnection } from './stores/connection.spec-helper.js';
 import {
@@ -40,8 +41,7 @@ async function threeProcesses() {
     third,
     kill: its.cut,
     /** Resolves when the third one is at work on `text`. */
-    untilCarriedOn: (text: string) =>
-      soon(vi.waitFor(() => expect(third.heard).toContain(text), { timeout: 2 * MINUTE })),
+    untilCarriedOn: (text: string) => eventually(() => expect(third.heard).toContain(text)),
   };
 }
 
@@ -145,7 +145,7 @@ describe('a run that is carried on in a third process', () => {
     const first = await startTalk(ofFirst);
     const second = await startTalk(ofSecond);
     const untilAtWork = ({ heard }: typeof first) =>
-      soon(vi.waitFor(() => expect(heard).toContain('wait'), { timeout: 2 * MINUTE }));
+      eventually(() => expect(heard).toContain('wait'));
 
     await first.app.start(say('hi'), { contextId });
     const steering = second.app.start(say('wait'), { contextId, whenBusy: 'steer' });
@@ -210,7 +210,7 @@ describe('a message for a conversation whose run is carried on in a third proces
     const { runId } = await first.app.start(say('hi'), { contextId });
     kill();
     if (!isGone) {
-      await soon(vi.waitFor(() => expect(third.heard).toEqual(['hi']), { timeout: 2 * MINUTE }));
+      await eventually(() => expect(third.heard).toEqual(['hi']));
     }
     second.releaseAll();
     const next = await soon(second.app.start(say('stop'), { contextId, whenBusy: 'interrupt' }));
@@ -257,11 +257,11 @@ describe('a message for a conversation whose run is carried on in a third proces
     const again = second.app.start(say('again'), options);
     await pass(SECOND);
     first.release('hi');
-    await soon(vi.waitFor(() => expect(first.heard).toEqual(['hi', 'again'])));
+    await eventually(() => expect(first.heard).toEqual(['hi', 'again']));
     its.cut();
     // What is first in line there waits for that run, and can only see that it is in the way.
     const isAtWork = () => expect(second.heard).toEqual(['again']);
-    await soon(vi.waitFor(isAtWork, { timeout: 2 * MINUTE }));
+    await eventually(isAtWork);
     second.releaseAll();
     const handle = await soon(again);
     expect(handle).toMatchObject({ runId: 'again', duplicate: true });

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { eventually } from '../agent-network/fake-clock.spec-helper.js';
 import {
   Answer,
   contextId,
@@ -46,7 +47,7 @@ describe('a request that is sent again to another process', () => {
     const first = open(here.app, again);
     await vi.waitFor(() => expect(first.names()).toEqual(['go', 'step']));
     const second = open(there.app, again);
-    await soon(vi.waitFor(() => expect(second.names()).toEqual(['go', 'step'])));
+    await eventually(() => expect(second.names()).toEqual(['go', 'step']));
     answer();
     await soon(Promise.all([first.done, second.done]));
     expect(second.names()).toEqual(allOf);
@@ -77,12 +78,12 @@ describe('a request that is sent again to another process', () => {
     const { shared, here, there, begun, answer } = await two();
     const busy = await here.app.start(Go.make({}), { contextId });
     const first = open(here.app, again, run);
-    await soon(vi.waitFor(() => expect(first.names()).toEqual(['m4trix:run.queued'])));
+    await eventually(() => expect(first.names()).toEqual(['m4trix:run.queued']));
     const second = open(there.app, again, run);
     const third = open(there.app, again, run);
     const gone = open(there.app, again, run);
     for (const page of [second, third, gone]) {
-      await soon(vi.waitFor(() => expect(page.names()).toEqual(['m4trix:run.queued'])));
+      await eventually(() => expect(page.names()).toEqual(['m4trix:run.queued']));
     }
     const position = gone.lastEventId();
     gone.leave();
@@ -151,7 +152,7 @@ describe('a request that is sent again to another process', () => {
     const { here, there, answer } = await two();
     await here.app.start(Go.make({}), { contextId });
     const first = open(here.app, again);
-    await soon(vi.waitFor(() => expect(first.names()).toEqual(['m4trix:run.queued'])));
+    await eventually(() => expect(first.names()).toEqual(['m4trix:run.queued']));
     const elsewhere = open(there.app, { 'last-event-id': first.lastEventId() });
     expect(await soon(elsewhere.done)).toEqual({ error: 'run_not_found' });
     expect(elsewhere.status()).toBe(404);

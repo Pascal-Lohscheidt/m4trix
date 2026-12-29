@@ -4,6 +4,7 @@ import { Agent } from '../agent.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import type { ConversationScope } from './conversation-events.js';
 import { createWorkshop, order } from './detached-runs.spec-helper.js';
+import { eventually } from './fake-clock.spec-helper.js';
 import {
   key,
   listen,
@@ -129,7 +130,7 @@ describe.each([
     await vi.waitFor(() => expect(heard).toEqual(['1']));
     doors.open('a');
     expect((await outcomeOf(task)).status).toBe('completed');
-    await soon(vi.waitFor(() => expect(network.getRunPlaces().areSteered()).toBe(true)));
+    await eventually(() => expect(network.getRunPlaces().areSteered()).toBe(true));
 
     await soon(app.deleteConversation({ contextId }));
     await expectNothingComesBack(store, shop);
@@ -203,7 +204,7 @@ describe('a conversation that is deleted in one process', () => {
     await vi.waitFor(() => expect(there.heard).toEqual(['1']));
     there.doors.open('a');
     await outcomeOf(task);
-    await soon(vi.waitFor(() => expect(there.network.getRunPlaces().areSteered()).toBe(true)));
+    await eventually(() => expect(there.network.getRunPlaces().areSteered()).toBe(true));
     await soon(here.app.deleteConversation({ contextId }));
     await expectNothingComesBack(store, here, there);
   });
@@ -266,7 +267,7 @@ describe('app.deleteConversation', () => {
     const shop: Shop = await open(store, { agents: [cleaner] });
     const run = await shop.app.start(Clear.make({}), { contextId });
     expect(await outcomeOf(run)).toMatchObject(DELETED);
-    await soon(vi.waitFor(() => expect(isDeleted).toBe(true)));
+    await eventually(() => expect(isDeleted).toBe(true));
     await expectNothingComesBack(store, shop);
   });
 });

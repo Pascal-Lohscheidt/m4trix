@@ -9,7 +9,7 @@ import type { NetworkMetric } from '../metrics.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
-import { FAKED, letTimePass } from './fake-clock.spec-helper.js';
+import { eventually, FAKED, letTimePass } from './fake-clock.spec-helper.js';
 import { type EventHistory, storeKeyOf } from './history.js';
 import type { RunningNetwork } from './running-network.js';
 import {
@@ -179,7 +179,7 @@ describe('a store that does not take an event', () => {
         `[m4trix] could not store ${failed} of run r:`,
         timedOut('runs.close', 2 * SECOND),
       );
-    await soon(vi.waitFor(isLogged));
+    await eventually(isLogged, 25);
   });
 
   test('ends the stream of a run that is stopped, too', async () => {
@@ -196,7 +196,7 @@ describe('a store that does not take an event', () => {
     ).expose(registerSSEStream({ triggerEvents: [Go] }));
 
     const reading = api.createStream({ ...ids, request: post() }, collect);
-    await soon(vi.waitFor(() => expect(isWorking).toHaveBeenCalled()));
+    await eventually(() => expect(isWorking).toHaveBeenCalled(), 25);
     expect(await soon(api.cancel('r'))).toBe(true);
 
     expect((await soon(reading)).at(-1)?.name).toBe('m4trix:run.cancelled');

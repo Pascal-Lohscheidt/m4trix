@@ -1,6 +1,6 @@
 import { Effect } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
-import { letTimePass } from './fake-clock.spec-helper.js';
+import { eventually, letTimePass } from './fake-clock.spec-helper.js';
 import {
   Answer,
   contextId,
@@ -46,7 +46,7 @@ describe('a run that another process has taken over', () => {
     const { shared, worker, process, run, events } = await lostRun();
     worker.goOn();
     await vi.waitFor(() => expect(worker.state.isAborted).toBe(true));
-    await soon(vi.waitFor(() => expect(worker.state.isDone).toBe(true)));
+    await eventually(() => expect(worker.state.isDone).toBe(true));
 
     expect(await shared.stored()).toEqual(['go', 'step']);
     // The token before the write that was refused was told when nobody knew yet.
@@ -107,7 +107,7 @@ describe('a run that another process has taken over', () => {
   it('asks the store of it only while somebody wants to know', async () => {
     const { shared, worker, run, events, theirs } = await lostRun();
     worker.goOn();
-    await soon(vi.waitFor(() => expect(worker.state.isDone).toBe(true)));
+    await eventually(() => expect(worker.state.isDone).toBe(true));
     const get = vi.spyOn(shared.runs, 'get');
     // The reader of `lostRun`, which goes on, and nobody else.
     await vi.advanceTimersByTimeAsync(20_000);
@@ -128,7 +128,7 @@ describe('a run that another process has taken over', () => {
   it('asks again when the store fails, and says so once', async () => {
     const { shared, worker, process, run, theirs } = await lostRun();
     worker.goOn();
-    await soon(vi.waitFor(() => expect(worker.state.isDone).toBe(true)));
+    await eventually(() => expect(worker.state.isDone).toBe(true));
     process.error.mockClear();
     const get = vi.spyOn(shared.runs, 'get').mockRejectedValue(new Error('no connection'));
     const outcome = run.outcome();
@@ -260,7 +260,7 @@ describe('a run that another process has taken over', () => {
     await vi.waitFor(async () => expect(await shared.stored()).toEqual(['go', 'step']));
     const [theirs] = (await shared.takeOver()) as [RunRecord];
     worker.goOn();
-    await soon(vi.waitFor(() => expect([...network.getRunRegistry().all()]).toEqual([])));
+    await eventually(() => expect([...network.getRunRegistry().all()]).toEqual([]));
     await shared.end(theirs, 'completed', { reason: 'settled' });
 
     answer.open();
@@ -403,7 +403,7 @@ describe('a run whose conversation is deleted while it goes on', () => {
     await soon(events.done);
     expect(events.names()).toEqual(['go', 'step', 'token', 'm4trix:run.cancelled']);
     expect(worker.state.isAborted).toBe(true);
-    await soon(vi.waitFor(() => expect(worker.state.isDone).toBe(true)));
+    await eventually(() => expect(worker.state.isDone).toBe(true));
     expect(app.plane.getRunOutcome(run.runId)).toEqual(outcome);
     // It goes on nowhere.
     const deleted = expect.objectContaining({ reason: 'deleted' });

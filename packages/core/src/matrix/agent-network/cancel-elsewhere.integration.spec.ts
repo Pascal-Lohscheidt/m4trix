@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { FetchEndpoint } from '../io/adapters/fetch-endpoint.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
+import { eventually } from './fake-clock.spec-helper.js';
 import { sharedStore } from './processes.spec-helper.js';
 import type { RunRecord } from './stores/run-ledger.js';
 import {
@@ -124,14 +125,14 @@ describe('a run that goes on in another process', () => {
     await one.app.start(say('a'), same);
     const [theirs] = await shared.takeOver();
     one.release('a');
-    await soon(vi.waitFor(() => expect(one.network.getRunRegistry().has('mine')).toBe(false)));
+    await eventually(() => expect(one.network.getRunRegistry().has('mine')).toBe(false));
     // This process has had the run, so it knows that its id is taken.
     const controller = new AbortController();
     const sent = vi.spyOn(shared.runs, 'send');
     const finding = one.app.start(say('a'), { ...same, signal: controller.signal });
     controller.abort();
     expect((await soon(finding)).duplicate).toBe(true);
-    await soon(vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(1)));
+    await eventually(() => expect(sent).toHaveBeenCalledTimes(1));
     expect(sent.mock.calls[0]?.[2].body).toMatchObject({ kind: 'cancel', reason: 'client-abort' });
     await shared.end(theirs as RunRecord, 'completed', { reason: 'settled' });
   });
@@ -234,7 +235,7 @@ describe('a run whose process says nothing', () => {
     const same = { contextId, idempotencyKey: 'first', signal: controller.signal };
     await other.app.start(say('a'), same);
     controller.abort();
-    await soon(vi.waitFor(() => expect(other.error).toHaveBeenCalledTimes(1)));
+    await eventually(() => expect(other.error).toHaveBeenCalledTimes(1));
     expect(other.error.mock.calls[0]?.[0]).toBe(`[m4trix] could not cancel run ${run.runId}:`);
     one.release('a');
     expect((await run.outcome()).status).toBe('completed');

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { ContextFold } from '../context/context-fold.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
+import { eventually } from './fake-clock.spec-helper.js';
 import {
   contextId,
   createDoor,
@@ -62,7 +63,7 @@ async function taken(shared: Shared, options: object = once) {
   const first = await soon(steering);
   expect(first).toMatchObject({ runId: run.runId, duplicate: false });
   talk.release('2');
-  await soon(vi.waitFor(() => expect(talk.heard).toEqual(['1', '2', '3'])));
+  await eventually(() => expect(talk.heard).toEqual(['1', '2', '3']));
   await soon(next);
   const end = async () => {
     talk.release('3');
@@ -277,7 +278,7 @@ it('an event that is never stored is not handled twice either', async () => {
   const run = await app.start(say('1'), { contextId });
   await vi.waitFor(() => expect(heard).toEqual(['1']));
   const first = await soon(app.start(Ping.make({}), once));
-  await soon(vi.waitFor(async () => expect(await logOf(shared)).toContain('said ping 1')));
+  await eventually(async () => expect(await logOf(shared)).toContain('said ping 1'));
   const other = await startTalk(shared, { agents: [pinged] });
   for (const process of [app, other.app]) {
     const second = await soon(process.start(Ping.make({}), once));
@@ -335,7 +336,7 @@ describe('what the store has of a message that steered', () => {
       if (call === 'runs.close') cut();
       return goOn();
     });
-    await soon(vi.waitFor(async () => expect(await logOf(shared)).toHaveLength(3)));
+    await eventually(async () => expect(await logOf(shared)).toHaveLength(3));
     await vi.advanceTimersByTimeAsync(40_000);
     const other = await startTalk(shared);
     const next = await soon(other.app.start(say('3'), { contextId }));
@@ -374,7 +375,7 @@ describe('what the store has of a message that steered', () => {
   ])('is in the run although the store was too slow to say so %s', async (_, calls) => {
     const { shared, run, steering, heard, release } = await toldLate(calls, 11_000);
     expect((await soon(steering)).runId).toBe(run.runId);
-    await soon(vi.waitFor(() => expect(heard).toEqual(['1', '2'])));
+    await eventually(() => expect(heard).toEqual(['1', '2']));
     release('2');
     expect((await soon(run.outcome())).status).toBe('completed');
     expect(await logOf(shared)).toEqual(['say 1', 'said 1', 'say 2', 'said 2', 'run.completed']);

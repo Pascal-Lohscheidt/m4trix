@@ -1,4 +1,5 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { eventually } from './fake-clock.spec-helper.js';
 import {
   Answer,
   contextId,
@@ -410,7 +411,7 @@ describe('with several processes', () => {
     expect(second).toMatchObject({ runId: first.runId, duplicate: true });
     const events = listen(second.events());
     const asked = there.app.run(Go.make({}), { contextId, idempotencyKey, until: Answer });
-    await soon(vi.waitFor(() => expect(events.names()).toEqual(['go', 'step'])));
+    await eventually(() => expect(events.names()).toEqual(['go', 'step']));
 
     answer();
     await soon(events.done);
@@ -544,7 +545,7 @@ describe('with several processes', () => {
     const waiting = await soon(there.app.start(Go.make({}), start));
     const first = await soon(here.app.start(Go.make({}), start));
     await soon(busy.cancel());
-    await soon(vi.waitFor(() => expect(begun).toHaveLength(2)));
+    await eventually(() => expect(begun).toHaveLength(2));
 
     const second = await soon(there.app.start(Go.make({}), start));
     const events = listen(second.events());

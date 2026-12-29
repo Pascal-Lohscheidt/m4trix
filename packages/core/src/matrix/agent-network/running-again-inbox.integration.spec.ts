@@ -4,8 +4,8 @@ import type { AfterCrash } from '../after-crash.js';
 import { Agent } from '../agent.js';
 import type { AgentInbox } from '../inbox.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
-import { letTimePass } from './fake-clock.spec-helper.js';
-import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
+import { eventually, letTimePass } from './fake-clock.spec-helper.js';
+import { contextId, useFakeProcesses } from './processes.spec-helper.js';
 import {
   type Deployment,
   type DieAt,
@@ -348,7 +348,7 @@ describe('an agent with an inbox whose process dies while it is at work', () => 
     await wait(SECOND);
     first.kill();
     const second = await servers.start(agents(late, work(now, print)));
-    await soon(vi.waitFor(() => expect(print).toHaveBeenCalled(), { timeout: 120_000 }));
+    await eventually(() => expect(print).toHaveBeenCalled());
     await wait(120 * SECOND);
     second.kill();
     await servers.start(agents(late, work(now, now)));

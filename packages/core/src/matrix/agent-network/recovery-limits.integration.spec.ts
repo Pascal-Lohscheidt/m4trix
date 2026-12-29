@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import type { Principal } from '../principal.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
+import { eventually } from './fake-clock.spec-helper.js';
 import { storeKeyOf } from './history.js';
 import {
   contextId,
@@ -82,7 +83,7 @@ describe('a run that crashes one process after the other', () => {
     for (let n = 1; n <= crashes; n++) {
       const next = await servers.start([crashing], { start });
       if (n === 1) await next.app.start(Go.make({}), { contextId, runId: 'r' });
-      await soon(vi.waitFor(() => expect(work).toHaveBeenCalledTimes(n), { timeout: 60_000 }));
+      await eventually(() => expect(work).toHaveBeenCalledTimes(n));
       next.kill();
     }
     const last = await servers.start([crashing], { start });

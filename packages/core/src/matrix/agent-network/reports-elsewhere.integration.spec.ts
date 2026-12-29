@@ -11,6 +11,7 @@ import {
   order,
   Rang,
 } from './detached-runs.spec-helper.js';
+import { eventually } from './fake-clock.spec-helper.js';
 import { storeKeyOf } from './history.js';
 import {
   key,
@@ -72,8 +73,7 @@ const logOf = async (store: AgentNetworkStore, place = key): Promise<string[]> =
 
 const waitingIn = ({ network }: Shop, place = key): number =>
   network.getRunPlaces().waitingIn(place).length;
-const until = (check: () => void | Promise<void>): Promise<void> =>
-  soon(vi.waitFor(check, { interval: 1 }));
+const until = (check: () => void | Promise<void>): Promise<void> => eventually(check);
 
 type Options = {
   readonly principal?: Principal;
@@ -164,7 +164,7 @@ describe('the end of a detached run', () => {
     const { one, run, line, since, expectNoWarning } = await endedBuild();
     line.cut();
     // It is for whoever finds what is still to be told.
-    await soon(vi.waitFor(() => expect(waitingIn(one)).toBe(2), { timeout: MINUTE }));
+    await eventually(() => expect(waitingIn(one)).toBe(2));
     one.calls.open('1');
     await soon(run.outcome());
     expect(await since()).toEqual([
@@ -199,7 +199,7 @@ describe('the end of a detached run', () => {
 
     // Nobody has the run any more. Who carries it on has what it was sent.
     lineOfOne.cut();
-    await soon(vi.waitFor(() => expect(waitingIn(builder)).toBe(1), { timeout: MINUTE }));
+    await eventually(() => expect(waitingIn(builder)).toBe(1));
     builder.calls.open('1');
     await until(async () => expect(await since()).toHaveLength(5));
     await soon(builder.expectAllOver());
@@ -224,7 +224,7 @@ describe('the end of a detached run', () => {
     await until(() => expect(waitingIn(builder)).toBe(0));
     isRefused = false;
     await soon(one.app.stop());
-    await soon(vi.waitFor(async () => expect(await since()).toHaveLength(4), { timeout: MINUTE }));
+    await eventually(async () => expect(await since()).toHaveLength(4));
     expect(await since()).toEqual([
       ...['run.cancelled', 'child.ended completed', 'rang completed a', 'run.completed'],
     ]);

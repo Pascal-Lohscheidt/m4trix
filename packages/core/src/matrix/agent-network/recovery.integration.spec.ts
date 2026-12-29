@@ -2,6 +2,7 @@ import { Schema as S } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
+import { eventually } from './fake-clock.spec-helper.js';
 import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
 import { deployment, SECOND, untilOver, wait, waitUntil } from './recovery.spec-helper.js';
 
@@ -57,7 +58,7 @@ describe('a run whose process is killed', () => {
     const first = await servers.start(chain('a', a.work));
     const second = await servers.start(chain('b', b.work));
     await first.app.start(Go.make({}), { contextId, runId: 'r' });
-    await soon(vi.waitFor(() => expect(a.did).toEqual(['writer', 'editor', 'clerk'])));
+    await eventually(() => expect(a.did).toEqual(['writer', 'editor', 'clerk']));
     await vi.advanceTimersByTimeAsync(SECOND);
     first.kill();
 

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
+import { eventually } from './fake-clock.spec-helper.js';
 import {
   contextId,
   key,
@@ -160,11 +161,11 @@ describe('a message that steers, when another process has taken over the run', (
     const heardOf = listen(handle.events());
     // The third waits for the agent to have time.
     release('2');
-    await soon(vi.waitFor(() => expect(heard).toEqual(['1', '2', '3'])));
+    await eventually(() => expect(heard).toEqual(['1', '2', '3']));
 
     const theirs = await takeOver();
     release('3');
-    await soon(vi.waitFor(() => expect(error).toHaveBeenCalled()));
+    await eventually(() => expect(error).toHaveBeenCalled());
     await shared.goOn(theirs, 'said', { text: 'from there' });
     await shared.end(theirs, 'completed', { reason: 'settled' });
     expect((await soon(handle.outcome())).status).toBe('completed');

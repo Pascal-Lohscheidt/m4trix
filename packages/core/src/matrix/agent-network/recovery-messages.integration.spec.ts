@@ -1,8 +1,9 @@
 import { Schema as S } from 'effect';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { ChildRunEnded } from './child-run-ended.js';
+import { eventually } from './fake-clock.spec-helper.js';
 import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
 import {
   type Deployment,
@@ -73,7 +74,7 @@ const withLost = async (servers: Deployment) => {
   const first = await servers.start(team(a.work));
   const second = await servers.start(team(b.work));
   await first.app.start(Go.make({}), { contextId, runId: 'r' });
-  await soon(vi.waitFor(() => expect(a.did).toEqual(['boss', 'dig'])));
+  await eventually(() => expect(a.did).toEqual(['boss', 'dig']));
   await wait(SECOND);
   first.kill();
   const [dig] = await servers.events('mine');

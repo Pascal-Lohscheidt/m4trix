@@ -2,6 +2,7 @@ import { Effect } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 import { ChannelName } from './channel.js';
 import type { Envelope } from './envelope.js';
+import { eventually } from './fake-clock.spec-helper.js';
 import {
   contextId,
   listen,
@@ -47,7 +48,7 @@ async function openRun({ isPublished, isRefused = () => false }: OpenRunOptions)
     const first = Say.makeBound({ runId: 'published', contextId }, { text: '1' });
     Effect.runFork(app.plane.publish(ChannelName('main'), first));
   } else await app.start(say('1'), { contextId });
-  await soon(vi.waitFor(() => expect(talk.heard).toEqual(['1'])));
+  await eventually(() => expect(talk.heard).toEqual(['1']));
   const [running] = talk.network.getRunRegistry().all();
   const { run, meta } = running as RunningRun;
   /** The agent answers what it has, and gets `text`, which begins with its handle. */
@@ -56,7 +57,7 @@ async function openRun({ isPublished, isRefused = () => false }: OpenRunOptions)
     const starting = app.start(say(text), steer);
     talk.release(before);
     const handle = await soon(starting);
-    await soon(vi.waitFor(() => expect(talk.heard).toContain(text)));
+    await eventually(() => expect(talk.heard).toContain(text));
     return handle;
   };
   /** Another process has the run from now on. */
@@ -139,7 +140,7 @@ describe.each([
     const early = handles.map((handle) => listen(handle.events()));
     const theirs = await takeOver();
     release('3');
-    await soon(vi.waitFor(() => expect(error).toHaveBeenCalled()));
+    await eventually(() => expect(error).toHaveBeenCalled());
     await shared.goOn(theirs, 'said', { text: 'from there' });
     await shared.end(theirs, 'completed', { reason: 'settled' });
     const late = handles.map((handle) => listen(handle.events()));

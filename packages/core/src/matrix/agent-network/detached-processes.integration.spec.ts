@@ -6,6 +6,7 @@ import { registerSSEStream } from '../io/proxy-consumer.js';
 import type { AgentNetwork } from './agent-network.js';
 import { ChildRunEnded } from './child-run-ended.js';
 import { Build, build, createWorkshop, order, Rang } from './detached-runs.spec-helper.js';
+import { eventually } from './fake-clock.spec-helper.js';
 import {
   key,
   MINUTE,
@@ -101,7 +102,7 @@ describe('a detached run whose process is gone', () => {
     const gone = await goneBuild(shared);
     const other = await open(shared.store);
     const next = await soon(other.app.start(build('b'), { contextId: 'yard' }));
-    await soon(vi.waitFor(async () => expect(await logOf(shared.store)).toHaveLength(7)));
+    await eventually(async () => expect(await logOf(shared.store)).toHaveLength(7));
     expect(await logOf(shared.store)).toEqual([
       ...ordered,
       ...['child.ended failed', 'rang failed build', 'run.completed'],
@@ -145,7 +146,7 @@ describe('a detached run whose process is gone', () => {
     const other = await open(shared.store, { agents: [listener] });
     const inYard = { contextId: 'yard', principal: ada };
     const next = await soon(other.app.start(build('b'), inYard));
-    await soon(vi.waitFor(() => expect(seen).toEqual([{ id: 'ada' }])));
+    await eventually(() => expect(seen).toEqual([{ id: 'ada' }]));
     const { events } = await other.app.history(inYard).context();
     expect(events.map(({ meta }) => meta.principalId)).toEqual(events.map(() => 'ada'));
     expect(events.map(({ name }) => name)).toContain('m4trix:run.failed');
@@ -164,7 +165,7 @@ describe('a detached run whose process is gone', () => {
     });
     const other = await open(store);
     const next = await soon(other.app.start(build('b'), { contextId: 'yard' }));
-    await soon(vi.waitFor(async () => expect(await logOf(shared.store)).toHaveLength(7)));
+    await eventually(async () => expect(await logOf(shared.store)).toHaveLength(7));
     expect(await logOf(shared.store)).toEqual([
       ...ordered,
       ...['child.ended failed', 'rang failed build', 'run.completed'],
@@ -179,7 +180,7 @@ describe('a detached run whose process is gone', () => {
     const run = await other.app.start(say('1'), { contextId });
     await vi.waitFor(() => expect(other.heard).toEqual(['1']));
     const next = await soon(other.app.start(build('b'), { contextId: 'yard' }));
-    await soon(vi.waitFor(async () => expect(await logOf(shared.store)).toHaveLength(7)));
+    await eventually(async () => expect(await logOf(shared.store)).toHaveLength(7));
     other.releaseAll();
     await soon(run.outcome());
     expect(await logOf(shared.store)).toEqual([
@@ -278,9 +279,7 @@ describe('a detached run whose process is gone', () => {
     await soon(run.outcome());
     runId = (await one.buildOf('a')).runId;
     one.doors.open('a');
-    await soon(
-      vi.waitFor(async () => expect(await logOf(shared.store)).toContain('rang completed a')),
-    );
+    await eventually(async () => expect(await logOf(shared.store)).toContain('rang completed a'));
     const told = await logOf(shared.store);
 
     await vi.advanceTimersByTimeAsync(MINUTE);
@@ -339,7 +338,7 @@ describe.each([
     await vi.waitFor(() => expect(heard).toEqual(['1']));
     doors.open('a');
     await soon(job.outcome());
-    await soon(vi.waitFor(() => expect(network.getRunPlaces().areSteered()).toBe(true)));
+    await eventually(() => expect(network.getRunPlaces().areSteered()).toBe(true));
     await store.deleteContext?.(key);
     const next = await soon(app.start(say('2'), { contextId }));
     release('1');

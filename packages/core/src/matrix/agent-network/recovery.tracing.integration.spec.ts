@@ -1,5 +1,5 @@
 import { Schema as S } from 'effect';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { Agent } from '../agent.js';
 import {
   type NetworkRunStart,
@@ -8,6 +8,7 @@ import {
   noopRunTraceScope,
 } from '../tracing/network-tracer.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
+import { eventually } from './fake-clock.spec-helper.js';
 import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
 import { deployment, type ProcessOptions, storeCall, untilOver } from './recovery.spec-helper.js';
 import { connectionTo } from './stores/connection.spec-helper.js';
@@ -100,7 +101,7 @@ describe('what a tracer is told of a run whose process is gone', () => {
       { networkTracer: first.networkTracer },
     );
     await one.app.start(Go.make({}), { contextId, runId: 'top' });
-    await soon(vi.waitFor(() => expect(first.started.size).toBe(3)));
+    await eventually(() => expect(first.started.size).toBe(3));
     for (const run of first.started.values()) expect(run).not.toHaveProperty('resumed');
     one.kill();
 
@@ -110,7 +111,7 @@ describe('what a tracer is told of a run whose process is gone', () => {
     );
     await untilOver(servers, 'top');
     await untilOver(servers, 'own', 'yard');
-    await soon(vi.waitFor(() => expect(next.ended).toHaveLength(3)));
+    await eventually(() => expect(next.ended).toHaveLength(3));
 
     const begunBy = { runId: 'top', agentId: 'boss' };
     expect(Object.fromEntries(next.started)).toEqual({
@@ -135,13 +136,13 @@ describe('what a tracer is told of a run whose process is gone', () => {
       { networkTracer: first.networkTracer },
     );
     await one.app.start(Go.make({}), { contextId, runId: 'top', principal: { id: 'ada' } });
-    await soon(vi.waitFor(() => expect(first.started.size).toBe(3)));
+    await eventually(() => expect(first.started.size).toBe(3));
     one.kill();
     await servers.start(
       team(() => {}),
       { networkTracer: next.networkTracer },
     );
-    await soon(vi.waitFor(() => expect(next.ended).toHaveLength(3)));
+    await eventually(() => expect(next.ended).toHaveLength(3));
 
     expect(next.ended.sort()).toEqual(['own ok', 'part ok', 'top ok']);
     for (const { started } of [first, next]) {
@@ -159,7 +160,7 @@ describe('what a tracer is told of a run whose process is gone', () => {
       { networkTracer: first.networkTracer },
     );
     await one.app.start(Go.make({}), { contextId, runId: 'top' });
-    await soon(vi.waitFor(() => expect(first.started.size).toBe(3)));
+    await eventually(() => expect(first.started.size).toBe(3));
     one.kill();
     await servers.start(
       team(() => {}),
@@ -167,7 +168,7 @@ describe('what a tracer is told of a run whose process is gone', () => {
     );
     await untilOver(servers, 'top');
     await untilOver(servers, 'own', 'yard');
-    await soon(vi.waitFor(() => expect(next.ended).toHaveLength(3)));
+    await eventually(() => expect(next.ended).toHaveLength(3));
     expect(first.unknown).toEqual([]);
     expect(next.unknown).toEqual([]);
   });
@@ -190,7 +191,7 @@ describe('what a tracer is told of a run whose process is gone', () => {
       { networkTracer: first.networkTracer },
     );
     await one.app.start(Go.make({}), { contextId, runId: 'top' });
-    await soon(vi.waitFor(() => expect(first.started.size).toBe(3)));
+    await eventually(() => expect(first.started.size).toBe(3));
     one.kill();
     await servers.start(
       team(() => {}),
@@ -202,7 +203,7 @@ describe('what a tracer is told of a run whose process is gone', () => {
 
     one.resume();
     goOn();
-    await soon(vi.waitFor(() => expect(first.ended).toHaveLength(3)));
+    await eventually(() => expect(first.ended).toHaveLength(3));
     expect(first.ended.sort()).toEqual([
       'own cancelled elsewhere',
       'part cancelled elsewhere',
@@ -224,7 +225,7 @@ describe('what a tracer is told of a run whose process is gone', () => {
       );
       const principal = { id: 'ada' };
       await one.app.start(Go.make({}), { contextId, runId: 'top', principal });
-      await soon(vi.waitFor(() => expect(first.started.size).toBe(3)));
+      await eventually(() => expect(first.started.size).toBe(3));
       if (isStopped) await soon(one.app.stop());
       else one.kill();
       const next = recorder();
@@ -250,11 +251,11 @@ describe('what a tracer is told of a run whose process is gone', () => {
         team(() => {}),
         { networkTracer, start: { recovery: { principal: () => undefined } } },
       );
-      await soon(vi.waitFor(() => expect(next.ended).toHaveLength(3)));
+      await eventually(() => expect(next.ended).toHaveLength(3));
       expect(Object.fromEntries(next.started)).toEqual(asBefore);
       expect(next.unknown).toEqual([]);
       expect(next.ended.sort()).toEqual(['own error', 'part error', 'top error']);
-      await soon(vi.waitFor(() => expect(next.flushedAfter).toBe(3)));
+      await eventually(() => expect(next.flushedAfter).toBe(3));
     });
 
     it('says so of those that a server has handed over', async () => {
@@ -265,11 +266,11 @@ describe('what a tracer is told of a run whose process is gone', () => {
         team(() => {}),
         { networkTracer, start: { recovery: { principal: () => undefined } } },
       );
-      await soon(vi.waitFor(() => expect(next.ended).toHaveLength(3)));
+      await eventually(() => expect(next.ended).toHaveLength(3));
       expect(Object.fromEntries(next.started)).toEqual(asBefore);
       expect(next.unknown).toEqual([]);
       expect(next.ended.sort()).toEqual(['own error', 'part error', 'top error']);
-      await soon(vi.waitFor(() => expect(next.flushedAfter).toBe(3)));
+      await eventually(() => expect(next.flushedAfter).toBe(3));
     });
 
     it('says so when an app without recovery finds one in its way', async () => {
@@ -279,7 +280,7 @@ describe('what a tracer is told of a run whose process is gone', () => {
         { networkTracer, start: { recovery: false } },
       );
       await app.start(Go.make({}), { contextId, runId: 'later', principal });
-      await soon(vi.waitFor(() => expect(next.ended).toContain('top error')));
+      await eventually(() => expect(next.ended).toContain('top error'));
       expect(next.ended).toContain('part error');
       expect(next.started.get('top')).toEqual(asBefore.top);
       expect(next.started.get('part')).toEqual(asBefore.part);
@@ -293,11 +294,9 @@ describe('what a tracer is told of a run whose process is gone', () => {
         { networkTracer, start: { recovery: false } },
       );
       expect(await soon(app.cancel('top', { principal }))).toBe(true);
-      await soon(
-        vi.waitFor(() => {
-          expect(next.ended).toEqual(expect.arrayContaining(['part cancelled', 'top cancelled']));
-        }),
-      );
+      await eventually(() => {
+        expect(next.ended).toEqual(expect.arrayContaining(['part cancelled', 'top cancelled']));
+      });
       expect(next.unknown).toEqual([]);
     });
 
@@ -323,7 +322,7 @@ describe('what a tracer is told of a run whose process is gone', () => {
       const next = recorder();
       await servers.start(agents, { networkTracer: next.networkTracer });
       await untilOver(servers, 'top', contextId, 'ada');
-      await soon(vi.waitFor(() => expect(next.ended).toHaveLength(2)));
+      await eventually(() => expect(next.ended).toHaveLength(2));
       expect(next.ended.sort()).toEqual(['part ok', 'top ok']);
       expect(next.unknown).toEqual([]);
       expect(next.started.get('part')).toEqual(asBefore.part);

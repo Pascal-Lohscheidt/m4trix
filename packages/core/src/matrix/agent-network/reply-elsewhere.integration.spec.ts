@@ -8,7 +8,7 @@ import {
 } from '../io/proxy-consumer.js';
 import { InvalidEventError } from '../validation.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
-import { letTimePass } from './fake-clock.spec-helper.js';
+import { eventually, letTimePass } from './fake-clock.spec-helper.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import type { RunLedger, RunRecord } from './stores/run-ledger.js';
 import {
@@ -394,7 +394,7 @@ describe('a run that has just begun in another process, and still waits in this 
     const steer = { contextId, whenBusy: 'steer', runId: 'mine' } as const;
     const steering = other.app.start(say('go'), steer);
     const inLine = () => one.network.getRunPlaces().waitingIn(key);
-    await soon(vi.waitFor(() => expect(inLine()).toHaveLength(1)));
+    await eventually(() => expect(inLine()).toHaveLength(1));
     await soon(first.cancel());
     const run = await letTimePass(steering, 1);
     const asked = await letTimePass(run.events([MayI])[Symbol.asyncIterator]().next(), 1);

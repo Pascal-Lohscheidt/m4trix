@@ -29,3 +29,22 @@ export async function letTimePass<T>(done: Promise<T>, step = 1): Promise<T> {
   }
   return done;
 }
+
+/** For how long `eventually` asks, in milliseconds of the real clock. */
+const PATIENCE = 5_000;
+
+/**
+ * Lets time pass, `step` milliseconds at a time, until `check` does not throw any more, and no longer.
+ * `letTimePass(vi.waitFor(check))` does not do: that one looks every 50 milliseconds of the real
+ * clock. Minutes pass here meanwhile, on a fast machine more than the 10 that a run may take.
+ */
+export async function eventually<T>(check: () => T | Promise<T>, step = 100): Promise<T> {
+  const since = performance.now();
+  for (;;) {
+    try {
+      return await letTimePass((async () => check())(), step);
+    } catch (error) {
+      if (performance.now() - since > PATIENCE) throw error;
+    }
+  }
+}
