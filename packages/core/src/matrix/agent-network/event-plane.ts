@@ -1573,7 +1573,12 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         const endChild = (child: RunMeta) =>
           startEnding(child, runs.record(child.runId), cancelled('parent-ended'));
         return Effect.flatMap(endChildren(run, endChild), (childrenSettled) => {
-          for (const controller of run.leftBehind) controller.abort(reasonToLeave(run));
+          if (run.leftBehind.size > 0) {
+            // As `abort()` makes it, but one for all of them: to make one costs more than to abort.
+            const reason =
+              reasonToLeave(run) ?? new DOMException('This operation was aborted', 'AbortError');
+            for (const controller of run.leftBehind) controller.abort(reason);
+          }
           run.leftBehind.clear();
           // Resolving `ended` interrupts the run's invocations, which aborts their signals.
           return Effect.andThen(
