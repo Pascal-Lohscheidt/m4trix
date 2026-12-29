@@ -8,7 +8,7 @@ import { chatEndpoint } from '@m4trix/core';
 
 async function start() {
   const app = await network.start();
-  process.once('SIGTERM', async () => {
+  process.on('SIGTERM', async () => {
     await app.stop({ drain: '20 seconds' });
     process.exit(0);
   });

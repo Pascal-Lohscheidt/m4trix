@@ -38,7 +38,7 @@ const http = server.listen(3000, () => console.log('Listening on http://localhos
 // #endregion server
 
 // #region stop
-process.once('SIGTERM', async () => {
+process.on('SIGTERM', async () => {
   http.close(); // takes no new connections, and ends once the streams have
   await app.stop({ drain: '20 seconds' }); // then what still runs is cancelled
 });

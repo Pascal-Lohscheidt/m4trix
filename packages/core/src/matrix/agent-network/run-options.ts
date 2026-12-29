@@ -226,8 +226,10 @@ export type RunFn<TEvent = never> = <const TUntil extends AwaitedEvents>(
  *   begins one. If that run is cancelled before an agent has it, nobody is told again: it is in the
  *   conversation then (`app.history`). Without an agent that listens to it, nothing is stored there,
  *   and a failure is logged unless somebody has asked for the `outcome()`.
- * - The run it is started in does not wait for it, and does not end it. `app.stop()` does, and so do
- *   `app.cancel(runId)`, `cancel()` of its handle, and a `signal` you give it.
+ * - The run it is started in does not wait for it, and does not end it. `app.cancel(runId)` does, and
+ *   so do `cancel()` of its handle, and a `signal` you give it.
+ * - `app.stop()` waits for it as for any other run, for as long as you say with `drain`. Then another
+ *   app on the store goes on with it, or it is cancelled when there is none (`recovery: false`).
  * - It has the limits and timeouts of the app, or its own, and what it uses counts for itself. It is
  *   one of the `maxRuns` of the run it is started in. `maxDepth` goes on from there: an agent that
  *   starts itself for ever is stopped. One that starts the next run whenever one is over is not.

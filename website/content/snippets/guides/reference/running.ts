@@ -112,7 +112,7 @@ for await (const { payload } of app.events(
 // #endregion conversation
 
 // #region stop
-process.once('SIGTERM', async () => {
+process.on('SIGTERM', async () => {
   await app.stop({ drain: '30 seconds' });
   process.exit(0);
 });

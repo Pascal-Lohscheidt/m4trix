@@ -44,6 +44,7 @@ A run is in the memory of its process. When you stop that process with `app.stop
 - **`http.close()`** takes no new connections. The streams that are open go on.
 - **`app.stop({ drain })`** starts no new runs, and gives those that are going on up to 20 seconds to end here. The runs that need longer move to the new version. Their streams end, and the pages connect again.
 - **`process.exit(0)`** ends the process, also when somebody still holds a connection.
+- **`process.on`, not `once`:** some platforms say `SIGTERM` twice. After `once`, the second one ends the process in the middle.
 
 **Give your platform more time than `drain` and 10 seconds,** or it kills the process in the middle. For this example, 35 seconds are enough: `terminationGracePeriodSeconds: 35` in Kubernetes, `stop_grace_period: 35s` in Docker Compose, which waits only 10 seconds by default.
 

@@ -125,8 +125,9 @@ const MOST_TASKS = 1_000;
  *   not speak up about a task that was stopped; it reads that with the next message.
  * - A page has to follow the conversation (`app.events`), not only the runs it has started, to see
  *   the end of a task. `ChatToolPart.background` says how it goes.
- * - The agent needs a network that is started: in `network.expose(...)` the call fails. `app.stop()`
- *   ends the tasks, too. The next app on the store says so in the chat.
+ * - The agent needs a network that is started: in `network.expose(...)` the call fails. When its
+ *   server stops or dies, another one on the store goes on with the task. With `recovery: false`
+ *   `app.stop()` ends it, and the next app on the store says so in the chat.
  * - Its limits are its own: a task does not count towards the turn it is begun in.
  * - Where nobody would hear of the end, the call waits as without this option: in another sub-agent,
  *   in a run that an agent has begun with `ctx.run`, in code (`codeTool`), and in an agent you write
