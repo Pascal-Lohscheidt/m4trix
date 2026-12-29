@@ -199,7 +199,7 @@ A request may take `contextTokens` (default 100,000). When a chat gets longer, o
 - **Only the model gets less.** The stored chat, and what the page shows, stay whole.
 - **One tool output** never takes more than a quarter of it. The model is told what is missing.
 - **The message a turn is about** goes out whole, with its files, whatever that takes. A page of a PDF takes 3,000 tokens and more: for questions about documents set `contextTokens` higher, or a long one is gone after the first answer.
-- **`summaryModel`** writes the summaries. By default the model does it itself; a small one is faster.
+- **`summaryModel`** writes the summaries. By default the model does it itself; a small one is faster. It can also be a function that picks one, as `model` can.
 - **`ConversationSummarized`** is the event that tells the page of a new summary.
 - **When no summary can be written,** the old part is left out of the request, and the next step tries again.
 - **`contextTokens: Infinity`** turns all of this off.

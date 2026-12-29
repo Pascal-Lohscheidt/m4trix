@@ -134,6 +134,11 @@ export type LoopAgentDeps<TLayer extends AnyLayer, TTools extends LoopAgentTools
   | TLayer
   | ToolDeps<TTools[number]>;
 
+/** A model, or a function that picks one. */
+type PickedModel<TLayers> =
+  | ChatModel
+  | ((ctx: LoopAgentContext<TLayers>) => MaybePromise<ChatModel>);
+
 type Settings<TLayers, TOutput extends S.Constraint> = Pick<
   ModelMessagesOptions,
   'allowFileUrl'
@@ -142,7 +147,7 @@ type Settings<TLayers, TOutput extends S.Constraint> = Pick<
    * The model that answers, or a function that picks one, e.g. by `ctx.principal`. A function is
    * asked once per turn.
    */
-  readonly model: ChatModel | ((ctx: LoopAgentContext<TLayers>) => MaybePromise<ChatModel>);
+  readonly model: PickedModel<TLayers>;
   /**
    * The system prompt. A function is asked once per turn. Let it say the same during a whole chat
    * (no time of day, that is for the message of the user or a tool): after a change the provider
@@ -165,8 +170,11 @@ type Settings<TLayers, TOutput extends S.Constraint> = Pick<
    * of a PDF takes 3,000 tokens and more.
    */
   readonly contextTokens?: number;
-  /** Writes the summaries. Default: `model`. A small, fast one will do. */
-  readonly summaryModel?: ChatModel;
+  /**
+   * Writes the summaries. Default: `model`. A small, fast one will do. It can be a function like
+   * `model`, which is asked once per turn.
+   */
+  readonly summaryModel?: PickedModel<TLayers>;
   /**
    * How often a failed model call is tried again (see `withRetry`). `false` for never, other than
    * once without the reasoning when the provider refuses that.

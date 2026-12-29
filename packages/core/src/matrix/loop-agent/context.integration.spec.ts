@@ -11,6 +11,7 @@ import {
   UserMessage,
 } from '../chat/events.js';
 import { approxTokenCount } from '../context/view.js';
+import { DependencyLayer } from '../dependency-layer.js';
 import type { ChatModel, ModelRequest } from '../model/chat-model.js';
 import { Tool } from '../tool.js';
 import { noopNetworkTracer } from '../tracing/network-tracer.js';
@@ -171,6 +172,40 @@ describe('a conversation that is over budget', () => {
     await chat.send(says('Sure?'));
     expect(summaryModel.requests).toHaveLength(1);
     expect(beginningOf(model.requests[6])).toBe(beginningOf(last));
+  });
+
+  test('is written by a model that a function picks, once per turn', async () => {
+    const Models = DependencyLayer.of({ name: 'Models' }).define<{ small: ChatModel }>();
+    const small = summaries('Page 1 is about whales.', 'Now it is about sharks.');
+    const picked: string[] = [];
+    const model = strictModel(['Hello.', ...pages(9, 3_000), 'Read.', 'Bye.']);
+    const agent = LoopAgent.of('support', {
+      model,
+      tools: [read],
+      dependsOn: [Models],
+      contextTokens: 3_200,
+      retry: false,
+      summaryModel: async ({ layers, runId }) => {
+        picked.push(runId);
+        return layers.Models.small;
+      },
+    });
+    const network = LoopAgent.network(agent);
+    const chat = await open(network, { Models: Models.make({ small }) });
+    const runs = [
+      await chat.send(says('Hi')),
+      await chat.send(says('Read nine pages')),
+      await chat.send(says('Bye')),
+    ];
+
+    expect(runs.map((run) => run.of(AssistantMessage)[0]?.text)).toEqual([
+      'Hello.',
+      'Read.',
+      'Bye.',
+    ]);
+    expect(small.requests.length).toBeGreaterThan(1);
+    expect(picked).toHaveLength(3);
+    expect(new Set(picked).size).toBe(3);
   });
 
   test('goes by what the provider counted', async () => {

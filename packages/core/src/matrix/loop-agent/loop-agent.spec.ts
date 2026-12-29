@@ -133,6 +133,12 @@ describe('LoopAgent.of', () => {
         expectTypeOf(conversation.summary).toEqualTypeOf<string | undefined>();
         return model;
       },
+      summaryModel: async ({ layers, principal }) => {
+        expectTypeOf(layers.Clock.now).toEqualTypeOf<number>();
+        expectTypeOf(layers.Database.find).returns.toEqualTypeOf<string>();
+        expectTypeOf(principal?.id).toEqualTypeOf<string | undefined>();
+        return model;
+      },
       beforeTool: (call) => {
         expectTypeOf(call.inputOf(find)).toEqualTypeOf<{ readonly id: string } | undefined>();
         return undefined;
@@ -156,6 +162,11 @@ describe('LoopAgent.of', () => {
       model,
       // @ts-expect-error a decision there is not
       beforeTool: () => ({ deny: 'no' }),
+    });
+    LoopAgent.of('support', {
+      model,
+      // @ts-expect-error a function that picks no model
+      summaryModel: () => 'small',
     });
     // @ts-expect-error there is no agent without a model
     LoopAgent.of('support', { system: 'Hi', retry: false, ...({ model } as object) });

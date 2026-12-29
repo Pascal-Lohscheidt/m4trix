@@ -60,12 +60,14 @@ export async function askedIn(
     run.emit(ModelRetried.make({ attempt, delayMs: Math.round(delayMs) }));
     retry.onRetry?.(failed);
   };
-  const answering = typeof model === 'function' ? await model(ctx) : model;
+  const pick = async (one: typeof model) => (typeof one === 'function' ? one(ctx) : one);
+  const answering = await pick(model);
+  const summing = summaryModel ? await pick(summaryModel) : answering;
   const prompt = typeof system === 'function' ? await system(ctx) : system;
   const retrying = (one: ChatModel) => withRetry(one, { ...retry, onRetry });
   return {
     model: retrying(answering),
-    summaryModel: retrying(summaryModel ?? answering),
+    summaryModel: retrying(summing),
     system: joined(prompt, answerTool && ANSWER_INSTRUCTION),
   };
 }
