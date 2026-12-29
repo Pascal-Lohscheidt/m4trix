@@ -38,7 +38,7 @@ This is what an agent's logic gets when it runs again:
 | `history`, [folds](../concepts/context.md) | More than the first time: all that was stored until the crash, also what the agent itself had emitted |
 | `once(key, fn)` | The stored result |
 | A tool that it calls | The same as here: its events and its `once` are found again |
-| `attempt` | 2, or more. It is 1 without a crash |
+| `attempt` | 2, or more. It is 1 as long as no other server had to take the run |
 | Everything else, such as `fetch`, a query, `Date.now()` | It happens again |
 
 An event counts as the same when it has the same name and the same payload. So the order does not matter, and your logic may do several things at once.
@@ -104,7 +104,7 @@ Take `'fail'` when a second time would be worse than a failed run, and the servi
 
 It ends with `m4trix:run.failed` and the kind [`abandoned`](../api-reference/errors.md#runs), and the message says why:
 
-- **Three servers in a row have crashed with it, and it got no further in any of them:** no event and no step of `once` was stored. Then the run may be the reason. Change the number with `maxAttempts`. After two such crashes it goes on only after the others, so it does not take them with it.
+- **Three servers in a row have crashed with it, and it got no further in any of them:** no event and no step of `once` was stored. Then the run may be the reason. Change the number with `maxAttempts`. A server that you have stopped with `app.stop()` does not count. After two such crashes it goes on only after the others, so it does not take them with it.
 - **An agent with `.afterCrash('fail')`** was at work.
 - **`recovery.principal` returned `undefined`,** or did not work for 5 minutes. It has 10 seconds for each answer. Runs of other users do not wait for it.
 - **It began with a [transient event](../api-reference/agent-network-event.md#transient-events).** That one is not stored.
@@ -118,6 +118,7 @@ Old and new servers run side by side for a while, and a new one may get a run th
 - **Keep the `agentId`** of an agent while runs are open. With another one it is a new agent: it gets all events of an open run from the start and takes each `once` again, also when the old one was done with them. So the customer may pay twice. The same goes for an agent that you add.
 - **An agent that you have removed** gets nothing any more. The run goes on without it, and a warning is logged. If it was the one that ends the run, the run is [idle for too long](error-handling-observability.md#timeouts) and fails.
 - **Stop the old servers with [`app.stop()`](deployment.md#deploy-without-losing-a-turn).** Then the new ones go on with their runs at once, and not after 30 seconds.
+- **An agent with `.afterCrash('fail')`** does not get its event twice here either. When it is still at work after `drain`, the run fails. So give `drain` the time that this agent needs.
 
 ## What is lost
 

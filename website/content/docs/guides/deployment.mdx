@@ -58,8 +58,10 @@ Run `next start` with the environment variable `NEXT_MANUAL_SIG_HANDLE=true`. Wi
 - **Agents begin again where they were interrupted,** as [after a crash](crash-recovery.md#what-happens-after-a-crash): what they had emitted is stored and is not emitted twice. But a model that was in the middle of its answer is asked again. A longer `drain` makes that rare, a shorter one makes the deploy faster.
 - **A step in [`once`](crash-recovery.md#use-once)** that has begun gets 5 seconds to finish. Then it is not taken again. So put payments and mails into `once`.
 - **A tool that a [loop agent](loop-agent.md) has called** gets these 5 seconds as well. When it ends in time, the next version goes on with its result, and the tool does not run again. This includes a tool that a person has allowed. When it takes longer, it is as [after a crash](loop-agent.md#when-the-server-dies). What a tool returns counts, so let it throw when it stops because of its `signal`.
+- **The page** keeps what it shows, with the `status: 'running'`, until the new version goes on: [What the page shows meanwhile](loop-agent.md#what-the-page-shows-meanwhile).
+- **What is sent to the run** in that moment reaches it, once: a request to stop, an answer to an `ask`, a message that steers.
 - **The run is not over.** No event says that it ended, and nothing is logged as a failure. In the old process, its `signal`s abort, and `app.run` and `outcome()` reject with a [`NetworkStoppedError`](../api-reference/errors.md#runs) that says `goesOnElsewhere: true`. Do not start the run again then.
-- **A run that [waits for its turn](../api-reference/running-network.md#when-the-conversation-is-busy)** does not move, as it has not begun. `createChat` and `followRun` send its message again, to the new version, and never twice.
+- **A run that [waits for its turn](../api-reference/running-network.md#when-the-conversation-is-busy)** does not move, as it has not begun. `createChat` and `followRun` send its message again, to the new version, and it is never answered twice. With several servers, the page may not hear at once that this one is gone. Then the message has its turn about 3 seconds later than usual.
 
 ### When runs cannot move
 
@@ -103,12 +105,12 @@ A run stays in the process that has begun it, with its agents. The others reach 
 | A request to stop | The run stops, within about 4 seconds |
 | An answer to an `ask` | The agent has it within about 2 seconds |
 
-When a process dies, another one [carries its runs on](crash-recovery.md), and a page that follows such a run keeps its stream.
+When a process dies, another one [carries its runs on](crash-recovery.md), and a page that follows such a run keeps its stream. When you stop it with `app.stop()`, that happens [at once](#deploy-without-losing-a-turn).
 
 ### What is different
 
 - **A text comes as a whole.** Only what is stored reaches other processes, 1 or 2 seconds later. The [pieces of a text](../api-reference/agent-network-event.md#transient-events) that a model is writing are not stored. So a page that comes back to another process in the middle of an answer keeps what it has, and gets the rest when the step of the model is done.
-- **A message that waits for its turn** is in the memory of its process. A page that loads the chat from another one does not see it until then, and the stop button of that page does not find it. When the process dies, [`createChat`](../api-reference/chat.md#createchat) sends its message to the next one.
+- **A message that waits for its turn** is in the memory of its process. A page that loads the chat from another one does not see it until then, and the stop button of that page does not find it. When the process dies or is stopped, [`createChat`](../api-reference/chat.md#createchat) sends its message to the next one.
 - **[`.concurrency(n)`](../api-reference/agent.md#concurrencylimit)** of an agent is counted per process, so three processes call a model up to three times `n` at once.
 - **[Secrets](../api-reference/agent-network-event.md#in-the-store-and-on-the-wire) stay where they are.** An event with an `S.Redacted` cannot be stored, so it reaches no run of another process.
 
@@ -165,7 +167,7 @@ For a chat, and for all that people come back to, use a [Durable Object](https:/
 
 - **It needs a `store`.** Cloudflare removes an object from memory soon after its last request, and the chat with it. Create the tables of the [Postgres store](postgres-store.md) in a migration.
 - **Open the connection in the object,** not at the top of the file. One that all objects share fails as soon as there are two chats. Keep `max` below six: Cloudflare opens no more connections at the same time.
-- **A deploy replaces the objects** and does not tell them before. So `app.stop()` cannot be called, and an answer that is being written may break off. The page then says that something went wrong, and the user can write again, see [Deploy without losing a turn](#deploy-without-losing-a-turn).
+- **A deploy replaces the objects** and does not tell them before. So `app.stop()` cannot be called, and an answer that is being written may break off. The next object begins it again 30 seconds later, as [after a crash](crash-recovery.md).
 
 ## Keys
 

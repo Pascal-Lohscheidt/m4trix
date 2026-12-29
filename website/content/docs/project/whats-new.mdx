@@ -41,7 +41,8 @@ The release after 0.18 is a large one. This page names what you can do now, and 
 - **[Several servers](../guides/deployment.md#several-processes)** share one store and act as one: a message, an answer, a stop button and a page that comes back may reach any of them. Still only one run goes on in a conversation.
 - **[Crash recovery](../guides/crash-recovery.md):** when a server dies in the middle of a run, another one carries the run on. `once` keeps a payment from happening twice.
 - **[Start once](../api-reference/running-network.md#start-once):** a webhook or a request that comes twice starts one run.
-- **[Stop](../api-reference/running-network.md#stop):** `app.stop({ drain: '30 seconds' })` lets runs finish before a deploy. One run is stopped with [`cancel`](../api-reference/running-network.md#cancel), and its agents have time for [last words](../guides/error-handling-observability.md#finish-after-a-stop).
+- **[Deploy without losing a turn](../guides/deployment.md#deploy-without-losing-a-turn):** `app.stop()` leaves the runs that still go on to another server, which goes on with them at once. The page shows the answer all the time.
+- **[Stop a run](../api-reference/running-network.md#cancel)** with `cancel`. Its agents have time for [last words](../guides/error-handling-observability.md#finish-after-a-stop).
 - **Every run ends.** It is complete when nothing is left to do, and it has [timeouts](../guides/error-handling-observability.md#timeouts), also without a request.
 - **[Failures that nobody asks about](../guides/observability.md#failures-that-are-logged) are logged,** and [traces](../guides/observability.md#traces) show runs in runs. A trace is kept when its server dies.
 - **[Pages on another origin](../api-reference/io-adapters.md#pages-on-another-origin)** cannot start or stop runs for your users.

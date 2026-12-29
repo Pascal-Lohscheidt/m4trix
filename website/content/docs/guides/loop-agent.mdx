@@ -311,7 +311,7 @@ This is what becomes of the rest of the turn:
 
 ### What the page shows meanwhile
 
-Another server takes the turn after 30 seconds, or after your [`lease`](../api-reference/agent-network.md#setup-options). Until then the page shows what it has, with the `status: 'running'`. It connects again by itself, to any server that shares the store. When the turn goes on, the page drops the half answer and shows the new one.
+Another server takes the turn after 30 seconds, or after your [`lease`](../api-reference/agent-network.md#setup-options). Until then the page shows what it has, with the `status: 'running'`. It connects again by itself, to any server that shares the store. When the turn goes on, the page drops the half answer and shows the new one. When you stop the server with [`app.stop()`](deployment.md#deploy-without-losing-a-turn), another one takes the turn at once.
 
 - **At the server that has taken the turn,** the page shows each word as it is written. At another one it shows each step once it is done: [Several processes](deployment.md#several-processes).
 - **When the page reaches no server** for about a minute, it has the `status: 'failed'`. It goes on when the user comes back to it, or when you call `reload()`.
