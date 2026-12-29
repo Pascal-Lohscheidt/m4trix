@@ -47,7 +47,7 @@ For a chat, `chatEndpoint` takes the app that you have started, so you can stop 
 
 <Snippet file="guides/deployment/chat.ts" region="stop" title="app/api/chat/route.ts" />
 
-Without it, answers break off in the middle, as they do when a server crashes. With a store like [Postgres](postgres-store.md), another server [carries such a run on](crash-recovery.md) after 30 seconds. The page may say until then that something went wrong, and shows the answer once it is loaded again. A new message waits until the old run is over.
+Without it, answers break off in the middle, as they do when a server crashes. With a store like [Postgres](postgres-store.md), another server [carries such a run on](crash-recovery.md) after 30 seconds. The page may say until then that something went wrong: [What the page shows meanwhile](loop-agent.md#what-the-page-shows-meanwhile). A new message waits until the old run is over.
 
 ## Hosts for a chat
 
