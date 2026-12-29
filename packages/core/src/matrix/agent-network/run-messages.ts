@@ -220,7 +220,11 @@ export function createRunReceiver(own: {
     receive: ({ id, body }, running, done) => {
       if (running.run.isHandedOver()) return;
       const request = requestOf(body);
-      if (request?.kind === 'cancel') cancel(request, running, done);
+      if (request?.kind === 'cancel') {
+        const act = (): void => cancel(request, running, done);
+        // It may have come with the event of that run, which is not in line yet.
+        if (!starts.afterBegin(request.runId, act)) act();
+      }
       if (request?.kind === 'event') void publish(id, request, running, done);
       if (request?.kind === 'read') {
         runStreams(running.plane).readElsewhere(running.meta.runId, request.forMs);

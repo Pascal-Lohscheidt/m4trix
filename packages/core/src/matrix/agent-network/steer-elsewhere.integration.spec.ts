@@ -618,6 +618,61 @@ describe('a message that steers elsewhere, and is cancelled while it waits', () 
     await expectNothingOfIt(all);
   });
 
+  for (const after of [0, 1_000, 1_900]) {
+    describe(`cancelled ${after}ms after it was sent, before the process of the run has it`, () => {
+      const sentAndCancelled = async () => {
+        const { one, other, ...rest } = await twoProcesses();
+        const steering = other.app.start(say('2'), steer({ runId: 'mine' }));
+        await vi.waitFor(() => expect(waitingIn(other)).toEqual(['2']));
+        await vi.advanceTimersByTimeAsync(after);
+        expect(waitingIn(one)).toEqual([]);
+        return { one, other, ...rest, steering };
+      };
+
+      it('is not begun there, and who cancels it hears that soon', async () => {
+        const all = await sentAndCancelled();
+        const since = Date.now();
+        expect(await soon(all.other.app.cancel('mine'))).toBe(true);
+        expect(Date.now() - since).toBeLessThanOrEqual(2 * BEAT);
+        expect(await soon((await soon(all.steering)).outcome())).toEqual(
+          cancelledWith('requested'),
+        );
+        await expectNothingOfIt(all);
+      });
+
+      it('is not begun when the run is cancelled with it either', async () => {
+        const { shared, one, other, run, steering } = await sentAndCancelled();
+        const cancelling = Promise.all([other.app.cancel('mine'), other.app.cancel(run.runId)]);
+        expect(await soon(cancelling)).toEqual([true, true]);
+        expect(await soon((await soon(steering)).outcome())).toEqual(cancelledWith('requested'));
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        expect(await logOf(shared)).toEqual(['0 say 1', '0 run.cancelled']);
+        expect([one.heard, other.heard]).toEqual([['1'], []]);
+        await expectNothingLeft(one, other);
+      });
+    });
+  }
+
+  it('is cancelled there as well when the store was still to take it', async () => {
+    let isFirst = true;
+    const slow = (store: AgentNetworkStore): AgentNetworkStore =>
+      connectionTo(store, async (call, goOn) => {
+        if (call === 'runs.send' && isFirst) {
+          isFirst = false;
+          await new Promise((resolve) => setTimeout(resolve, SECOND));
+        }
+        return goOn();
+      });
+    const all = await twoProcesses({}, slow);
+    const steering = all.other.app.start(say('2'), steer({ runId: 'mine' }));
+    await vi.waitFor(() => expect(isFirst).toBe(false));
+    const since = Date.now();
+    expect(await soon(all.other.app.cancel('mine'))).toBe(true);
+    expect(Date.now() - since).toBeLessThanOrEqual(2 * BEAT + SECOND);
+    expect(await soon((await soon(steering)).outcome())).toEqual(cancelledWith('requested'));
+    await expectNothingOfIt({ ...all, steering });
+  });
+
   it('gives way to what interrupts the run, wherever that is sent', async () => {
     const shared = shareStore();
     const [one, other] = [await startTalk(shared), await startTalk(shared)];

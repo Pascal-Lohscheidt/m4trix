@@ -51,6 +51,11 @@ export function startRequestOf(
 export type SentStarts = {
   /** `start` was sent to the run `sentTo`. `done` is called once it is known who has the event. */
   readonly begin: (start: StartRequest, sentTo: string, done: () => void) => void;
+  /**
+   * Has `act` called once the event of the run `runId` is in line, when that was sent before and is
+   * about to be. `false`: it is not.
+   */
+  readonly afterBegin: (runId: string, act: () => void) => boolean;
   /** The same for what was sent to a run that is over, and nobody has dealt with. */
   readonly beginLeft: (messages: readonly RunMessage[]) => void;
 };
@@ -160,24 +165,39 @@ export function createSentStarts(own: {
 
   /** One after the other: they came in the order in which they were sent. */
   let last: Promise<void> = Promise.resolve();
+  /** The ids of the runs whose events are not in line yet, one for each. */
+  const next: string[] = [];
   const beginNext: SentStarts['begin'] = (...sent) => {
     const [{ event }, , decided] = sent;
+    const { runId } = event.meta;
+    next.push(runId);
     last = last
       .then(() => begin(...sent))
       // It is of another version. The others are not held up by that.
       .catch((error) => {
         warnOfUnread(event, String(error));
         decided();
-      });
+      })
+      .finally(() => next.splice(next.indexOf(runId), 1));
     own.stayFor(last);
   };
   return {
     begin: beginNext,
+    afterBegin: (runId, act) => {
+      if (!next.includes(runId)) return false;
+      last = last.then(act);
+      return true;
+    },
     beginLeft: (messages) => {
-      for (const { run, body } of messages) {
-        const request = requestOf(body);
-        if (request?.kind === 'start') beginNext(request, run.runId, () => {});
-      }
+      const requests = messages.map(({ run, body }) => ({ run, request: requestOf(body) }));
+      requests.forEach(({ run, request }, index) => {
+        if (request?.kind !== 'start') return;
+        const { runId } = request.event.meta;
+        const isCancelled = requests
+          .slice(index + 1)
+          .some(({ request: later }) => later?.kind === 'cancel' && later.runId === runId);
+        if (!isCancelled) beginNext(request, run.runId, () => {});
+      });
     },
   };
 }

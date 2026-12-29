@@ -941,6 +941,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     /** The runs of other processes that the event was sent to, and those that need not get it again. */
     const sentTo = new Set<string>();
     const arrivedAt = new Set<string>();
+    /** Settled once the store has answered whether it has what was sent last. */
+    let sending: Promise<unknown> = Promise.resolve();
     let isDecided = false;
     let withdrawing: Promise<EarlierRun | undefined> | undefined;
 
@@ -1038,6 +1040,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
      * whether there is still anybody who might have.
      */
     const cancelCopies = async (reason: RunCancelledPayload['reason']): Promise<boolean> => {
+      // Who is told to cancel something it does not have forgets that.
+      await sending;
       const telling = [...sentTo].map((other) =>
         ledger
           .send(key, other, { id: crypto.randomUUID(), body: cancelRequest(runId, reason) })
@@ -1099,14 +1103,16 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       send: async (other, watch) => {
         /** Else a run of this process has it, or is about to. */
         const mayBeSent = (): boolean =>
-          !isDecided && !arrivedAt.has(other) && request.steerer?.isFree() === true;
+          !isDecided && !withdrawing && !arrivedAt.has(other) && request.steerer?.isFree() === true;
         const body = mayBeSent() ? request.toSend?.() : undefined;
         if (!body) return;
         await watch();
         if (!mayBeSent()) return;
         // Also when nobody knows whether it got there.
         sentTo.add(other);
-        await ledger.send(key, other, { id: data.start.eventId, body });
+        const sent = ledger.send(key, other, { id: data.start.eventId, body });
+        sending = sent.catch(() => {});
+        await sent;
         arrivedAt.add(other);
       },
 
