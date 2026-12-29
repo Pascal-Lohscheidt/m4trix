@@ -112,8 +112,8 @@ export type PlaneInternals = {
   /** The run that the plane knows by this id, and what it holds of it. */
   readonly runOf: (meta: RunMeta) => RunInTree;
   /**
-   * Forgets a run that this process has lost, so that it can be carried on here. `false`: it still
-   * goes on here, or something of it.
+   * Forgets a run that this process has taken over and had before, so that it can be carried on here.
+   * `false`: it still goes on here, or something of it.
    */
   readonly forgetLost: (runId: string) => boolean;
   /** Fails the run of `meta` for going over `limit`, by the hand of `agentId`. */

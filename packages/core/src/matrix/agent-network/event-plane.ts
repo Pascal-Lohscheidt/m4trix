@@ -1800,9 +1800,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         run: runs.record(runId),
       }),
       forgetLost: (runId) => {
-        const run = runs.find(runId);
-        if (!run) return true;
-        if (!run.isLost || !runs.isRemembered(runId)) return false;
+        // Also one that had ended here, when the store could not be told: it goes on for the others.
+        if (runs.find(runId) && !runs.isRemembered(runId)) return false;
         runs.forget(runId);
         return true;
       },

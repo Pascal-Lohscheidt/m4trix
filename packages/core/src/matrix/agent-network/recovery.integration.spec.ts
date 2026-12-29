@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
-import { deployment, SECOND, untilOver } from './recovery.spec-helper.js';
+import { deployment, SECOND, untilOver, wait } from './recovery.spec-helper.js';
 
 /** Another process carries on the runs of one that is gone (`network.start({ recovery })`). */
 
@@ -109,6 +109,37 @@ describe('a run whose process is killed', () => {
     expect(a.did).toEqual(['writer', 'writer']);
     expect(error.mock.calls.join()).toContain('lost run r');
     expect(await servers.record('r')).toMatchObject({ open: true, epoch: 3, crashes: 2 });
+  });
+
+  it.each([
+    ['another one had it meanwhile', true],
+    ['nobody else had it', false],
+  ])('ends in the process that had ended it, and could not say so, when %s', async (_, hasOther) => {
+    const servers = deployment();
+    let isAway = false;
+    const first = await servers.start(chain('a', until().work), {
+      dieAt: ({ name }) => {
+        if (isAway || name !== 'runs.close') return undefined;
+        isAway = true;
+        return 'before';
+      },
+    });
+    const run = await first.app.start(Go.make({}), { contextId, runId: 'r' });
+    await first.dead();
+    // For its clients it is over: the store may never come back.
+    expect((await soon(run.outcome())).status).toBe('completed');
+    if (hasOther) {
+      const other = await servers.start(chain('b', until().work), {
+        dieAt: ({ name }) => (name === 'runs.notes' ? 'before' : undefined),
+      });
+      await other.dead();
+    } else await wait(40 * SECOND);
+    first.resume();
+    await untilOver(servers, 'r');
+    expect((await servers.log()).filter((name) => name === 'done')).toHaveLength(1);
+    expect((await servers.log()).at(-1)).toBe('run.completed');
+    // The conversation is free.
+    await soon((await first.app.start(Go.make({}), { contextId })).outcome());
   });
 
   it('is only ended when its log says that it is complete', async () => {
