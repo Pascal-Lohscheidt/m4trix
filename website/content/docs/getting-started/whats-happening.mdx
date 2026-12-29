@@ -3,9 +3,9 @@ title: "What Happens in a Run"
 description: "One request from the browser to the agent and back, step by step."
 ---
 
-![One request: the browser POSTs to expose(), which publishes question on main; answerer runs and emits answer on client; it goes through proxy.sse() to the browser, followed by m4trix:run.completed.](/docs/visuals/request-flow.gif)
+<Visual name="request-flow" />
 
-This is the [route from the last page](run-expected-output.md#the-route).
+This is the [route from the last page](run-expected-output.md#the-route). The numbers are those in the picture.
 
 1. **A request comes in.** `expose()` asks your `auth` function, if there is one, and checks the body against the schema of the event. A request that fails here gets a 401 or a 400, and no run starts.
 2. **The run starts.** It gets a `runId`, and the event is stored and published on the `main` channel.
@@ -28,11 +28,11 @@ Name the last event with `endsOn`, so that a run without an answer fails instead
 
 When a run ends, the `signal` of every agent in it is aborted. Pass it on to `fetch` and to your model, and they stop too. When someone stopped the run, an agent can still [keep what it has so far](../guides/error-handling-observability.md#finish-after-a-stop).
 
-[Run Lifecycle](../api-reference/io-adapters.md#run-lifecycle) has the details, and how to change the limits.
+[Runs](../concepts/runs.md#how-a-run-ends) has all of them, and how to change the limits.
 
 ## What is kept
 
-Every event is stored in the history of its conversation, unless it is `transient` (pieces of text while they are written). An agent reads it with `history`, or as state with a [fold](../concepts/context.md).
+Every event is stored in the history of its [conversation](../concepts/conversations.md), unless it is `transient` (pieces of text while they are written). An agent reads it with `history`, or as state with a [fold](../concepts/context.md).
 
 By default the history is in memory: it is gone when the process ends, and 30 minutes after the last event. [Postgres](../guides/postgres-store.md) keeps it.
 

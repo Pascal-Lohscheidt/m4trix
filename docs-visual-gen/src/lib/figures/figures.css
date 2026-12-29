@@ -1,0 +1,251 @@
+/* ── Parts that only the figures of the docs use (see manifest.ts) ─────── */
+
+.dv-caption {
+  position: absolute;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--dv-ink-2);
+}
+/* Keeps the dots of the canvas out of the letters. */
+.dv-caption:not([data-strong]) {
+  text-shadow:
+    0 0 3px var(--dv-canvas),
+    0 0 3px var(--dv-canvas),
+    0 0 5px var(--dv-canvas);
+}
+.dv-caption[data-strong] {
+  font-weight: 650;
+  color: var(--dv-ink);
+}
+.dv-caption b {
+  font: inherit;
+  font-weight: 650;
+  color: var(--dv-ink);
+}
+
+.dv-step {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--dv-network-ink);
+  background: var(--dv-glass-solid);
+  box-shadow:
+    0 0 0 1.5px var(--dv-network-ink),
+    0 4px 10px -4px rgba(0, 0, 0, 0.45);
+}
+
+.dv-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 42px;
+  padding: 6px 15px 6px 8px;
+  border-radius: 14px;
+  white-space: nowrap;
+  color: var(--dv-ink);
+  background: var(--dv-neu-surface);
+  box-shadow: var(--dv-neu-raised-sm);
+}
+.dv-chip:not(:has(.dv-chip-icon)) {
+  padding-left: 15px;
+}
+.dv-chip-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: var(--dv-ink-2);
+  background: var(--dv-neu-well);
+  box-shadow: var(--dv-neu-inset);
+}
+.dv-chip-text {
+  display: grid;
+  gap: 2px;
+}
+.dv-chip-label {
+  font-size: 13.5px;
+  font-weight: 640;
+}
+.dv-chip-detail {
+  font-size: 12px;
+  color: var(--dv-ink-3);
+}
+.dv-chip[data-tone="agent"] .dv-chip-icon {
+  color: var(--dv-agent);
+}
+.dv-chip[data-tone="mint"] .dv-chip-icon {
+  color: var(--dv-mint-ink);
+}
+.dv-chip[data-tone="rose"] .dv-chip-icon {
+  color: var(--dv-rose-ink);
+}
+.dv-region {
+  border-radius: 18px;
+}
+.dv-region[data-tone="glass"] {
+  border-radius: 26px;
+  border: 1px solid var(--dv-network-border);
+  background: var(--dv-network-fill);
+  box-shadow: var(--dv-network-shadow);
+}
+.dv-region[data-tone="sand"] {
+  background: var(--dv-sand-fill);
+  border: 1.25px dashed var(--dv-sand-line);
+}
+.dv-region[data-tone="mint"] {
+  background: var(--dv-mint-fill);
+  border: 1.25px dashed var(--dv-mint-line);
+}
+
+.dv-run-bar {
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  border-radius: 9px;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.dv-run-bar[data-run="1"] {
+  color: var(--dv-ink);
+  background: var(--dv-agent-soft);
+  box-shadow: inset 0 0 0 1.25px var(--dv-agent);
+}
+.dv-run-bar[data-run="2"] {
+  color: #fff;
+  background: linear-gradient(150deg, var(--dv-event-a), var(--dv-event-b));
+}
+.dv-run-bar[data-end="cut"] {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  box-shadow:
+    inset 0 0 0 1.25px var(--dv-agent),
+    inset -4px 0 0 var(--dv-rose-ink);
+}
+.dv-run-wait {
+  position: absolute;
+  height: 0;
+  border-top: 2px dotted var(--dv-event-a);
+}
+.dv-rule {
+  position: absolute;
+  background: var(--dv-wire);
+}
+.dv-now {
+  position: absolute;
+  width: 0;
+  border-left: 1.5px dashed var(--dv-network-ink);
+  opacity: 0.7;
+}
+
+/* A stored event, a segment, a line of a request: one row of a list. */
+.dv-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 12px 0 9px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--dv-ink);
+  background: var(--dv-card-fill);
+  border: 1px solid var(--dv-card-border);
+}
+.dv-row svg {
+  flex: none;
+  color: var(--dv-event-a);
+}
+.dv-row[data-old] {
+  color: var(--dv-ink-3);
+}
+.dv-row[data-old] svg {
+  color: var(--dv-ink-3);
+}
+.dv-row[data-summary] {
+  color: #fff;
+  border-color: transparent;
+  background: linear-gradient(150deg, var(--dv-event-a), var(--dv-event-b));
+}
+.dv-row[data-summary] svg {
+  color: #fff;
+}
+.dv-row-detail {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--dv-ink-3);
+}
+.dv-row[data-summary] .dv-row-detail {
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.dv-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.dv-mark {
+  position: absolute;
+  display: grid;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--dv-canvas);
+}
+.dv-refused {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 11px 0 8px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--dv-rose-ink);
+  background: var(--dv-rose-fill);
+  box-shadow: inset 0 0 0 1.25px var(--dv-rose-line);
+}
+.dv-person {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 62px;
+  height: 62px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  color: var(--dv-network-ink);
+  background: var(--dv-neu-surface);
+  box-shadow: var(--dv-neu-raised-sm);
+}
+.dv-line-up {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+.dv-line-up-label {
+  margin-right: 6px;
+  font-size: 13px;
+  color: var(--dv-ink-2);
+}
+.dv-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--dv-ink-2);
+  background: var(--dv-tag-fill);
+  border: 1px solid var(--dv-tag-border);
+}

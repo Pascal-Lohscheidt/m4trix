@@ -68,7 +68,7 @@ The same in m4trix:
 | `task` (Functional API) | [`once`](../guides/crash-recovery.md#use-once): a step whose result is stored, so it is not taken again after a crash |
 | `streamMode` | A client gets what is published to a [channel](../concepts/channels.md) that streams |
 | `config.writer` | A [transient event](../api-reference/agent-network-event.md#transient-events) |
-| Runtime context: `new StateGraph(State, Context)` | [Layers](how-to.md#how-to-inject-shared-services-with-dependency-layers) for services, a [principal](../guides/auth-multitenant.md) for the user |
+| Runtime context: `new StateGraph(State, Context)` | [Layers](../concepts/layers.md) for services, a [principal](../guides/auth-multitenant.md) for the user |
 | `recursionLimit` (25 steps) | `maxDepth` (100), and [other limits](../guides/error-handling-observability.md#run-limits-usage-and-budgets) for events, runs, tokens and cost |
 | `RunControl.requestDrain()` | [`app.stop({ drain })`](../guides/deployment.md#deploy-without-losing-a-turn): what is not done in that time goes on in another server |
 | `getState`, `getStateHistory` | [`app.fold` and `app.history`](../api-reference/running-network.md#history-and-fold) |
@@ -97,13 +97,13 @@ If you use `createAgent` of LangChain, you need neither events nor agents of you
 - **Nobody waits for a step.** LangGraph runs nodes in steps: the next step begins when all nodes of this one are done. Here an agent begins as soon as its event is there, whatever the others do. To wait for several, [ask them all](../examples/common-recipes.md#ask-several-agents-at-once).
 - **Nothing runs again after an approval.** After an `interrupt`, the node starts again from its first line, so what comes before it runs twice. Here the run ends with the question, and the decision begins a new one.
 - **After a crash, a run goes on by itself.** In LangGraph you call `graph.invoke(null, config)` to go on from the last checkpoint. Here [another server](../guides/crash-recovery.md) notices that one is gone, and takes over its runs. When you [deploy](../guides/deployment.md#deploy-without-losing-a-turn), it does so at once.
-- **A conversation has [one run at a time](../concepts/networks.md#one-run-at-a-time).** A second message waits, or stops the first, as you like. In LangGraph, two calls of `invoke` at once on one thread go on side by side, and one of them can lose what the other has written.
+- **A conversation has [one run at a time](../concepts/runs.md#one-run-at-a-time).** A second message waits, or stops the first, as you like. In LangGraph, two calls of `invoke` at once on one thread go on side by side, and one of them can lose what the other has written.
 - **The way to the browser is part of the library:** [routes](../guides/streaming.md) that stream, a stop button, a page that comes back after a lost connection, one stream for all open tabs.
 
 ## What is missing
 
 - **To go back in time.** No conversation can go on from an earlier point, or branch there. `app.history` shows what has happened.
-- **A memory across conversations,** such as the `Store` of LangGraph. Take your own database, and give it to your agents as a [layer](how-to.md#how-to-inject-shared-services-with-dependency-layers).
+- **A memory across conversations,** such as the `Store` of LangGraph. Take your own database, and give it to your agents as a [layer](../concepts/layers.md).
 - **`retryPolicy`, `cachePolicy`, `timeout` and `errorHandler` for a node.** Tools and models are [tried again](../guides/patterns.md#retries), the logic of an agent is not. A [tool](../api-reference/tools.md#methods) and a [run](../guides/error-handling-observability.md#timeouts) can have a time limit. An agent handles errors in its own code, with `try` and `catch`.
 - **A way to take over your threads.** A chat begins empty, unless you write its messages into the store [as events](../guides/testing.md#a-conversation-that-goes-on).
 - **A hosted server, a visual editor, and Python.**

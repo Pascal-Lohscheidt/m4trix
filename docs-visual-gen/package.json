@@ -32,6 +32,7 @@
   },
   "exports": {
     "./lib": "./src/lib/index.ts",
+    "./figures": "./src/lib/figures/manifest.ts",
     "./brand": "./src/lib/brand/marks.tsx",
     "./package.json": "./package.json"
   }

@@ -1,14 +1,18 @@
 ---
 title: "Networks"
-description: "Wire agents to channels, start the network, get answers, follow a run, and know when it ends."
+description: "Say which agent is on which channel, start the network once, and use it for every run."
 sidebarTitle: "Networks"
 ---
 
 A network says which agent is on which channel. You define it once, and run it as often as you like.
 
-![Anatomy of a network: logger on main, planner where main and plans overlap, writer where plans and client overlap, and the client channel leaving the network through proxy.sse().](/docs/visuals/network-anatomy.png)
+<Visual name="network-anatomy" />
+
+An agent sits where the channel it listens to meets the channel it publishes to. The `logger` only listens.
 
 ## Wire it
+
+This is the network above, without the logger:
 
 <Snippet file="concepts/networks.mts" region="setup" title="network.ts" />
 
@@ -20,11 +24,11 @@ A topic comes in on `main`, the planner makes an outline, the writer makes a dra
 | `createChannel(name)` | Another [channel](channels.md) |
 | `registerAgent(agent)` | Puts an agent in the network. `.subscribe(channel)` is where it listens, `.publishTo(channel)` where its events go |
 | `proxy` | Lets events [leave the network](channels.md#leave-the-network): `proxy.sse()` |
-| `endsOn(Event, when?)` | Ends the run on this event |
+| `endsOn(Event, when?)` | [Ends the run](runs.md#how-a-run-ends) on this event |
 
 `AgentNetwork.setup` checks the wiring, and throws when an agent could never emit or receive what it declares. The second argument has the [options](../api-reference/agent-network.md#setup-options): a store, limits, a logger, a tracer.
 
-If agents use [layers](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers), the network names them: `AgentNetwork.dependsOn(Orders, Mail).setup(…)`.
+If agents use [layers](layers.md), the network names them: `AgentNetwork.dependsOn(Orders, Mail).setup(…)`.
 
 ## Run it
 
@@ -32,107 +36,23 @@ There are two ways, and one network can be used in both.
 
 ### Behind a route
 
-`network.expose()` makes a handler that starts a run for each request and streams its events: [Put it behind a route](../getting-started/run-expected-output.md).
+`network.expose()` makes a handler that starts a [run](runs.md) for each request and streams its events: [Put it behind a route](../getting-started/run-expected-output.md).
 
 ### In your code
 
 <Snippet file="concepts/networks.mts" region="start" />
 
-`app` is the running network. Start it once, when your server starts. Agents that need layers get them here: `network.start({ layers })`.
-
-**Get an answer.** `app.run` starts a run and resolves with the payload of the event you wait for. That event also ends the run:
+`app` is the running network. Start it once, when your server starts, and use it for every run:
 
 <Snippet file="concepts/networks.mts" region="run" />
 
-**Follow a run.** `app.start` returns a handle. You read the events when you like: `events()` always begins with the first one, also when the run is long over.
-
-<Snippet file="concepts/networks.mts" region="follow" />
-
-- **`contextId`** is the conversation. Agents see the history of all runs with the same id, and these [take turns](#one-run-at-a-time). Without one, each run is a conversation of its own.
-- **`principal: { id }`** is the user the run acts for. The same `contextId` of another user is another conversation.
-- **`signal`** cancels the run when it aborts, and `run.cancel()` does it by hand.
-
-**Read a conversation** without a run, for example to show it again:
-
-<Snippet file="concepts/networks.mts" region="history" />
+Agents that need layers get them at the start: `network.start({ layers })`.
 
 **Stop it** when your program ends. `drain` gives the running answers time to finish. What is still going after that is cancelled, or [goes on in another process](../guides/deployment.md#deploy-without-losing-a-turn) that has the same store.
 
 <Snippet file="concepts/networks.mts" region="stop" />
 
-### Answer an agent from outside
-
-An agent can [`ask`](agents.md#ask-another-agent) something that no agent answers, but a person, or another system:
-
-<Snippet file="concepts/approval.mts" region="agent" title="refunds.ts" />
-
-Whoever has the answer sends it with `app.reply`, with the `meta` of the question. That is how the reply finds the agent that waits:
-
-<Snippet file="concepts/approval.mts" region="reply" title="server.ts" />
-
-`app.reply` resolves with `false` when nobody waits for the answer (any more), or when the run is over or belongs to another user. An agent that waits is at work, so `idleTimeout` does not end the run. `maxDuration` does.
-
-**The run has to stay alive for as long as the person thinks.** When that may take hours, end the run with the question instead, and start a new one with the answer: [Approvals](../guides/approvals.md).
-
-## One run at a time
-
-The runs of a conversation share one history. So only one of them goes on at a time, and the next one waits until it is over. The option `whenBusy` changes that:
-
-<Snippet file="concepts/networks.mts" region="queue" />
-
-| `whenBusy` | A run that is started while another one goes on |
-| --- | --- |
-| `'queue'` (default) | waits for its turn |
-| `'interrupt'` | stops the other one, and begins when that is over |
-| `'steer'` | gives its event to the other one, for [an agent that is at work](#talk-to-an-agent-at-work) |
-| `'reject'` | is refused with a `ConversationBusyError` |
-| `'parallel'` | begins at once, next to the other one |
-
-Set it for the whole network, for a route, or for one run. Take `'parallel'` when runs share a `contextId` but have nothing to do with each other. Runs without a `contextId` never wait. Servers that share a store such as [Postgres](../guides/postgres-store.md) take turns with each other as well. What a client sees of a run that waits, and what counts for sub-agents, is in the [reference](../api-reference/running-network.md#when-the-conversation-is-busy).
-
-### Talk to an agent at work
-
-A user may have something to add while an agent works on the first message. Let the agent look into its `inbox` between two steps:
-
-<Snippet file="concepts/steering.mts" region="agent" title="shopper.ts" />
-
-Then send the second message with `whenBusy: 'steer'`. It goes into the run of the first one:
-
-<Snippet file="concepts/steering.mts" region="run" title="app.ts" twoslash={false} />
-
-- **Each message is handled once.** An agent that does not look gets it as its next event. When the run ends before that, a new run starts with it.
-- **It is in the history from where it was read.** While it waits, agents do not see it there.
-
-A [`LoopAgent`](../guides/loop-agent.md) does this for you: it looks before each call of its model. See [A message during a turn](../guides/loop-agent.md#a-message-during-a-turn). The rest is in the reference: [steer a run](../api-reference/running-network.md#steer-a-run), [`inbox`](../api-reference/agent.md#inbox).
-
-## How a run ends
-
-A run ends once. The first of these counts:
-
-| What happens | The run ends as |
-| --- | --- |
-| An event of `endsOn`, or the `until` of `app.run` and `app.start` | completed |
-| An agent calls `complete()` | completed |
-| An agent calls `fail(error)`, or throws. With `onAgentError: 'continue'`, or while it answers an [`ask`](agents.md#ask-another-agent), an agent that throws does not end the run | failed |
-| Nothing is left to do in it, and it has no `endsOn` or `until` to wait for, or it only tells that a [detached run](../guides/sub-agents.md#work-that-outlives-the-run) is over | completed |
-| Nothing is left to do in it for `idleTimeout`, and the event it waits for has not come | failed, after 60 seconds by default |
-| It takes longer than `maxDuration` | failed, after 10 minutes by default |
-| It has more stored events than `maxEvents`, or a longer chain of agents than `maxDepth` | failed, at 1000 and 100 by default |
-| More than `maxRuns` [runs are begun in it](../guides/sub-agents.md#limits-and-usage), and in those | failed, at 1000 by default |
-| It uses more than `maxTokens` or `maxCostUsd`, together with the [runs begun in it](../guides/sub-agents.md#limits-and-usage), and has no answer by then | failed, no limit by default |
-| `run.cancel()`, `app.cancel(runId)`, a stop button, an aborted `signal` | cancelled |
-| Its client leaves, and does not come back within 30 seconds | cancelled |
-| Another run is started in its conversation, with [`whenBusy: 'interrupt'`](#one-run-at-a-time) | cancelled |
-| `app.stop()`, and no other process [can go on with it](../guides/deployment.md#deploy-without-losing-a-turn) | cancelled |
-| Its [conversation is deleted](../api-reference/stores.md#delete-a-conversation) | cancelled |
-| Its server crashes, and no other one [can carry it on](../guides/crash-recovery.md#when-a-run-fails-after-a-crash) | failed |
-| An agent began it with [`run` or `start`](../guides/sub-agents.md#a-run-of-its-own), and the run of that agent ends first. A [detached](../guides/sub-agents.md#work-that-outlives-the-run) one goes on | cancelled |
-
-**Nothing is left to do** once every event is delivered, no agent is at work or waits for an `ask`, and the runs that its agents began are over, but for detached ones. A run that has no `endsOn` and no `until` is then complete at once. So is one that began with the end of a detached run: nobody waits for an answer there. If a run should stay open for events from outside, such as a second message from a client, give it an `idleTimeout`: it is complete when none came for that long.
-
-However a run ends, every agent's `signal` aborts, and `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled` is the last event on every channel. After a cancel, an agent still has a moment to [finish](../guides/error-handling-observability.md#finish-after-a-stop): what it emits then comes before that last event. Otherwise, what an agent emits after the end is dropped.
-
-Timeouts and limits can be set for all runs in `network.start()` and `registerSSEStream()`, and for one run in `app.start()`. `Infinity` turns one off.
+[Runs](runs.md) has the rest: how to follow one, how it ends, and what happens when two come at once.
 
 ## Common shapes
 
@@ -144,21 +64,20 @@ registerAgent(writer).subscribe(plans).publishTo(client);
 
 ```ts
 // Side by side: each gets the event
-registerAgent(chat).subscribe(mainChannel).publishTo(client);
-registerAgent(metrics).subscribe(mainChannel);
+registerAgent(assistant).subscribe(mainChannel).publishTo(client);
+registerAgent(auditLog).subscribe(mainChannel);
+registerAgent(usageMeter).subscribe(mainChannel);
 ```
 
-![Fan-out: one user-message on main is delivered to agentA, agentB and agentC; each runs for a different time and publishes its response to client as soon as it is ready.](/docs/visuals/fan-out.gif)
+<NetworkDiagram run="guides/patterns/fan-out" />
 
 [Patterns](../guides/patterns.md) has them as whole programs, and more. When an agent hands out work and waits for it, see [Several agents on one job](../guides/sub-agents.md).
 
 ## What goes wrong
 
-- **An agent does not wait for its own work.** Its logic returns while a call without `await` still goes on. Nothing seems left to do, so the run is complete, and what is emitted later is dropped, with a warning. Wait for everything: `await Promise.all([…])`.
-- **The event of `endsOn` never comes.** The response stays open for 60 seconds and then ends with `m4trix:run.failed`, `idle-timeout`. The message names the events that the run waited for.
+- **`setup` throws a list of problems.** Each says which agent and which event, and what to do. All of them are under [Wiring check](../api-reference/agent-network.md#wiring-check).
 - **An agent listens to the event of `endsOn`.** It never begins, because the run is over: `terminal-event-listener` in the log. Let it work before that event, or end the run with a later one.
-- **Side by side with one `endsOn`.** The first answer ends the run, and the slower agents are aborted. Collect the answers with an [aggregator](../guides/patterns.md#join-multiple-inputs), and end on its event.
-- **`app.run` rejects with a `RunEndedError`.** The run ended without the event you wait for. The message says how it ended, and `error.cause` is what the agent threw.
 - **An `app` for each request.** Start one for the whole process. `network.expose()` is there when you do not want to keep one.
+- **A run that ends too early, or never:** see [Runs](runs.md#what-goes-wrong).
 
 See [AgentNetwork](../api-reference/agent-network.md) for all options, stores and the wiring check.

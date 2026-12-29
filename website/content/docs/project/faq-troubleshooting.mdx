@@ -59,7 +59,7 @@ Most names of `@m4trix/core` changed in the release after 0.18, and the old ones
 
 ### The answer arrives, but the run fails after a minute
 
-The stream ends with `m4trix:run.failed`, 60 seconds after the last event: the run waited for an event of [`endsOn`](../concepts/networks.md#how-a-run-ends) that never came. The message names it. Emit it when the run is done, or take the `endsOn` away: then the run is complete when nothing is left to do.
+The stream ends with `m4trix:run.failed`, 60 seconds after the last event: the run waited for an event of [`endsOn`](../concepts/runs.md#how-a-run-ends) that never came. The message names it. Emit it when the run is done, or take the `endsOn` away: then the run is complete when nothing is left to do.
 
 ### The run is complete before everything was emitted
 
@@ -75,7 +75,7 @@ The agent publishes to a channel that clients do not get. Clients see the channe
 
 ### The stream says m4trix:run.queued, and then nothing
 
-Another run goes on in the same conversation, and [this one waits for it](../concepts/networks.md#one-run-at-a-time). To let it begin at once, set `whenBusy` to `'interrupt'` or `'parallel'`. A run that hangs is in the way until its `maxDuration` is over, 10 minutes by default. Or [stop it](../api-reference/running-network.md#cancel).
+Another run goes on in the same conversation, and [this one waits for it](../concepts/runs.md#one-run-at-a-time). To let it begin at once, set `whenBusy` to `'interrupt'` or `'parallel'`. A run that hangs is in the way until its `maxDuration` is over, 10 minutes by default. Or [stop it](../api-reference/running-network.md#cancel).
 
 ### Everything arrives at once
 

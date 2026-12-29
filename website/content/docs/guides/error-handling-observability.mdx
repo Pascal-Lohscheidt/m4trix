@@ -104,7 +104,7 @@ Two limits end a run whose last event does not come. It then fails with `idle-ti
 
 A run that ends with `idle-timeout` waited for an event of `endsOn`, or for its `until`. The message names them. Look for the agent that should have emitted it.
 
-A run without `endsOn` and `until` has nothing to wait for, so it is complete as soon as [nothing is left to do](../concepts/networks.md#how-a-run-ends). Only when you set an `idleTimeout` does it stay open that long for events from outside. It does not fail then: it is complete.
+A run without `endsOn` and `until` has nothing to wait for, so it is complete as soon as [nothing is left to do](../concepts/runs.md#nothing-is-left-to-do). Only when you set an `idleTimeout` does it stay open that long for events from outside. It does not fail then: it is complete.
 
 Set both for an app, for a route or for one run, as in the example below. `Infinity` turns one off.
 
@@ -155,7 +155,7 @@ To end the spending of a user for the day, ask this before each call of the mode
 
 ## Cancellation
 
-A run is cancelled when somebody [stops](streaming.md#stop-button) it, when its client is gone and does not come back in time, when another run [takes its place](../concepts/networks.md#one-run-at-a-time), or when the app stops and no other process [can go on with it](deployment.md#deploy-without-losing-a-turn). The [runs its agents began](sub-agents.md#limits-and-usage) are cancelled with it, and also when it completes or fails. Its `signal` then aborts in every agent and every tool. Pass it on, or your calls go on unseen and cost money:
+A run is cancelled when somebody [stops](streaming.md#stop-button) it, when its client is gone and does not come back in time, when another run [takes its place](../concepts/runs.md#one-run-at-a-time), or when the app stops and no other process [can go on with it](deployment.md#deploy-without-losing-a-turn). The [runs its agents began](sub-agents.md#limits-and-usage) are cancelled with it, and also when it completes or fails. Its `signal` then aborts in every agent and every tool. Pass it on, or your calls go on unseen and cost money:
 
 ```ts
 const response = await fetch(url, { signal });

@@ -4,7 +4,7 @@ description: "Two ways to let a model answer from your documents: as a tool it c
 sidebarTitle: "RAG"
 ---
 
-A model does not know your documents. RAG (retrieval-augmented generation) means: search first, then give the model what you found. m4trix has no search of its own. Bring the one you have, as a [layer](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers), so that a test can pass another:
+A model does not know your documents. RAG (retrieval-augmented generation) means: search first, then give the model what you found. m4trix has no search of its own. Bring the one you have, as a [layer](../concepts/layers.md), so that a test can pass another:
 
 <Snippet file="getting-started/examples/rag.mts" region="search" title="docs.ts" />
 

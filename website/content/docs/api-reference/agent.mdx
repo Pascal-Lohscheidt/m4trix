@@ -197,7 +197,7 @@ It rejects with
 
 <Snippet file="guides/reference/agent.ts" region="start" title="report.ts" />
 
-The child run goes on when the agent is done, until this run ends. This run is not idle as long. Without an `until` or an `endsOn`, the child run is complete as soon as [nothing is left to do](../concepts/networks.md#how-a-run-ends) in it, also when the app has an `idleTimeout`: give it one of its own to keep it open.
+The child run goes on when the agent is done, until this run ends. This run is not idle as long. Without an `until` or an `endsOn`, the child run is complete as soon as [nothing is left to do](../concepts/runs.md#nothing-is-left-to-do) in it, also when the app has an `idleTimeout`: give it one of its own to keep it open.
 
 **`ChildRunEnded`** is the event `m4trix:child.ended`, to use in `.listensTo()`. Agents that list it are told of every run that was begun with `start`, and not of those of `run`. Others never get it, also not without `.listensTo()`. Its payload:
 
@@ -216,7 +216,7 @@ The child run goes on when the agent is done, until this run ends. This run is n
 
 With `detached: true`, the run goes on when this one is over. Take it for work that is longer than a turn. The guide has [an example](../guides/sub-agents.md#work-that-outlives-the-run).
 
-- **When it ends,** `ChildRunEnded` goes to the conversation it was begun in, however it ended. An agent that listens to it gets it in the run that goes on there, as an event that [steers](running-network.md#steer-a-run). When none goes on, or that is over first, it starts one, which is complete as soon as [nothing is left to do](../concepts/networks.md#how-a-run-ends) in it, also with `endsOn` or an `idleTimeout`. When that run is stopped before the agent has the event, nobody is told again, but it is in the history.
+- **When it ends,** `ChildRunEnded` goes to the conversation it was begun in, however it ended. An agent that listens to it gets it in the run that goes on there, as an event that [steers](running-network.md#steer-a-run). When none goes on, or that is over first, it starts one, which is complete as soon as [nothing is left to do](../concepts/runs.md#nothing-is-left-to-do) in it, also with `endsOn` or an `idleTimeout`. When that run is stopped before the agent has the event, nobody is told again, but it is in the history.
 - **When its server crashes,** another one [carries it on](../guides/crash-recovery.md), and its end is told as usual. One that still waits for its turn in a conversation is lost when the run that began it is over by then.
 - **When the conversation it was begun in was deleted,** nobody is told.
 - **When no agent listens to `ChildRunEnded`,** nothing is stored in the conversation. A failure is then [logged](../guides/observability.md#failures-that-are-logged), unless you ask for the `outcome()`.

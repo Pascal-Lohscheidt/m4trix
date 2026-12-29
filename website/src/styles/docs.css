@@ -1125,6 +1125,14 @@
     border-radius: 14px;
   }
 
+  /* A <Visual> has text to read: on a phone it scrolls sideways instead of getting tiny. */
+  .docs-visual {
+    overflow-x: auto;
+  }
+  .docs-visual .docs-run-canvas {
+    min-width: 640px;
+  }
+
   /* Arrowheads on the diagram's wires (inside the docs-visual-gen frame, so its tokens apply). */
   .docs-run-arrows {
     position: absolute;

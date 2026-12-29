@@ -7,10 +7,12 @@
  * ScaledFrame ('use client'); motion helpers only add tweens to a timeline you own.
  */
 export { Agent, animateAgentRun } from './Agent';
+export { Arrow } from './Arrow';
 export { Channel, type ChannelTone } from './Channel';
 export { ClientCard, clearClient, revealClientLine } from './ClientCard';
 export { EventStack } from './EventStack';
 export { Frame, type FrameProps, type FrameTheme } from './Frame';
+export { figureComponents } from './figures';
 export { type Box, boxStyle, Centered, type Point } from './geometry';
 export type { TimelineLike } from './motion';
 export { Network } from './Network';

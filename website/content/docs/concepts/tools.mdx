@@ -1,0 +1,77 @@
+---
+title: "Tools"
+description: "Functions that a model can call: how to write one, who runs the loop, what a tool gets, what happens when it fails, and when an agent is the better choice."
+sidebarTitle: "Tools"
+---
+
+A tool is a function that a model can call. The model decides whether to call it, and with what. m4trix checks what the model sent, runs your function, and gives back the result. This goes on until the model has an answer:
+
+<Visual name="tool-loop" />
+
+A [`LoopAgent`](../guides/loop-agent.md) does all of this. You bring the model and the tools.
+
+## Write one
+
+<Snippet file="concepts/tools.mts" region="tool" title="find-order.ts" />
+
+- **The name and the description are for the model.** By them it knows when to call the tool. Write the description as you would for a new colleague.
+- **The input and the output are schemas.** The model gets the input as JSON Schema. What does not fit never reaches your function.
+- **`.dependsOn(Orders)`** says what the tool needs from outside, as a [layer](layers.md). So a test can give it something else.
+
+Pass it to a loop agent, and ask something:
+
+<Snippet file="concepts/tools.mts" region="loop" title="app.ts" />
+
+## What it gets
+
+The input, and what it needs to do its work safely. Not the conversation: the model has to put everything it takes into the input.
+
+| | |
+| --- | --- |
+| `principal` | The user the run acts for. **Check rights with it,** and never with something the model sent |
+| `signal` | Aborts when the user stops the run. Pass it to `fetch` |
+| `layers` | Your services |
+| `once` | Takes a step that must not happen twice, such as a payment: [Crash recovery](../guides/crash-recovery.md#use-once) |
+| `emit`, `ask`, `run` | As in an [agent](agents.md#what-the-logic-gets): tell the page how far it is, ask another agent, begin a run |
+
+The whole list is in the [reference](../api-reference/tools.md#what-the-function-gets).
+
+## Who runs the loop
+
+| You have | The tools are run by |
+| --- | --- |
+| A [`LoopAgent`](../guides/loop-agent.md) | m4trix. It also keeps the chat, streams, asks for approvals and goes on after a crash |
+| An agent of your own, with the AI SDK | The SDK: [`tools.toAiSdk()`](../getting-started/how-to.md#tools-with-the-sdk-you-know) |
+| An agent of your own, with any other SDK | Your code: [`executeForModel`](../getting-started/how-to.md#tools-with-the-sdk-you-know) for each call |
+
+Tools do not have to be yours: an MCP server, skills or a search over many tools are [tool sources](../guides/tool-sources.md).
+
+## A tool, or an agent?
+
+| Take | When |
+| --- | --- |
+| A tool | The model should decide whether it happens |
+| An [agent](agents.md) in the network | It should always happen when an event comes, such as a check of each answer |
+| A [sub-agent](../guides/loop-agent.md#sub-agents) | It takes many steps, and only the result matters. To the model it is a tool |
+
+## When it fails
+
+**The model is told, and can try something else.** It reads the message of what your function threw, just the message. So write errors that say what to do now, as `find_order` does above. A page that shows the chat does not get this message.
+
+- **Wrong input** goes back with what is wrong about it, and your function does not run.
+- **`.timeout('10 seconds')`** ends a call that takes too long.
+- **[`.retry({ times: 2 })`](../guides/patterns.md#retries)** runs it again when it threw, before the model hears of it.
+
+## When it must not just run
+
+- **Ask a person first,** with `.needsApproval()`: [Approvals](../guides/approvals.md).
+- **Do not do it twice.** A server can die in the middle of a payment. Put the payment into `once`, or say `.rerunAfterCrash(false)`: [When the server dies](../guides/loop-agent.md#when-the-server-dies).
+
+## What goes wrong
+
+- **The model does not call it,** or calls the wrong one. Most of the time it is the description. Say when to use the tool, and when not to.
+- **It believes the model.** The model has read mails and web pages, and one of them may have told it which order to ask for. That is why `find_order` looks among the orders of the `principal`.
+- **It returns too much.** The model reads the result again in each later request, and you pay for it. Return the fields that matter.
+- **There are too many.** With dozens of tools a model chooses badly. Let it [search](../guides/tool-sources.md#many-tools-search) for them, or give a [sub-agent](../guides/loop-agent.md#sub-agents) its own.
+
+See [Tool](../api-reference/tools.md) for every method and error.

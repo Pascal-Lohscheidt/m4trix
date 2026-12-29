@@ -1,0 +1,66 @@
+---
+title: "Layers"
+description: "What your agents and tools need from outside: say what it is, pass the real thing on the server and something small in a test, and close it at the end."
+sidebarTitle: "Layers"
+---
+
+A layer is something your agents need from outside: a database, a mail service, a clock. The agent only says **what** it needs. **How** it is done is decided when the network starts.
+
+An agent that imports your database cannot run without it. One with a layer runs in a test with three lines instead.
+
+## Say what you need
+
+<Snippet file="concepts/layers.mts" region="layer" title="network.ts" />
+
+- **The definition is a name and a type.** Nothing in it says where orders come from.
+- **The agent** names the layer in `.dependsOn(Orders)`, and gets it as `layers.Orders`. [Tools](tools.md) do the same, and an agent that has such a tool needs no word about it.
+- **The network** names it too, in `AgentNetwork.dependsOn(Orders)`. `setup` throws when one is missing there. `LoopAgent.network` does this for you.
+
+## Pass the real thing
+
+An object with the right methods will do, and so will an instance of a class:
+
+<Snippet file="concepts/layers.mts" region="make" title="server.ts" />
+
+A layer that you forget is a type error, and `start` throws. With `expose()` and no app, the layers go into `registerSSEStream({ layers })`.
+
+## Pass something small in a test
+
+<Snippet file="concepts/layers.mts" region="fake" title="network.test.ts" />
+
+The network is the same, line for line. The model can be a layer too, or a [script](../guides/testing-agents.md) for a loop agent. So you can test how agents work together without a database and without tokens: [Testing](../guides/testing.md).
+
+## What belongs into a layer
+
+| What it is | Where it goes |
+| --- | --- |
+| The same for all runs: a client, a pool, a setting | A layer |
+| Another one for each user: their id, their rights | The [`principal`](../guides/auth-multitenant.md) |
+| Another one for each request: a question, an order number | The payload of the [event](events.md) |
+| What a run has found out so far | Events, and a [fold](context.md) that reads them |
+
+Agents get the very object you gave to `make`, in all runs and for all users.
+
+## Settings
+
+A layer can have settings with a schema. `make` checks them, so a wrong one shows when your server starts, and not at the third question of a user:
+
+<Snippet file="guides/reference/agent.ts" region="layer-config" title="search.ts" />
+
+With `config`, the value is a copy of what you passed. So `make` refuses an instance of a class, which would lose its methods that way. Put the instance into a field instead, such as `client`.
+
+## Close it
+
+Say how, and `app.stop()` does it, once no agent and no tool works any more:
+
+<Snippet file="guides/reference/agent.ts" region="layer-close" title="server.ts" />
+
+[Close a layer](../api-reference/agent.md#close-a-layer) has the order, and what happens when that takes long.
+
+## What goes wrong
+
+- **The same layer, defined twice.** One name is one layer. Define it in one file and import it: `setup` throws for two different ones with the same name.
+- **A client of one user in a layer.** All users would get it. Pass something that makes one: `clientFor(principal)`.
+- **State of a run in a layer.** All runs share it, and it is gone when another server goes on.
+
+See [Dependency layers](../api-reference/agent.md#dependency-layers) in the reference.

@@ -22,6 +22,7 @@ import { RunPlayer } from './run/RunPlayer';
 import { RunWalkthrough } from './run/RunWalkthrough';
 import { Snippet } from './Snippet';
 import { Update } from './Update';
+import { Visual } from './Visual';
 
 type MdastNode = {
   type: string;
@@ -143,6 +144,7 @@ function components(slug: string) {
     Snippet,
     Tip,
     Update,
+    Visual,
     Warning,
   };
 }

@@ -1,6 +1,6 @@
 ---
 title: "How to …"
-description: "Short answers for common tasks: tools, shared services, history, streams, a server that keeps running, and where the rest is explained."
+description: "Short answers for common tasks: tools, history, streams, a server that keeps running, and where the rest is explained."
 ---
 
 What has a page of its own is only linked here:
@@ -9,8 +9,8 @@ What has a page of its own is only linked here:
 | --- | --- |
 | send a message from a browser and stream the answer | [Put it behind a route](run-expected-output.md), [Loop agent: stream it to a browser](../guides/loop-agent.md#stream-it-to-a-browser), [Streaming](../guides/streaming.md) |
 | show in every open tab what happens in a chat | [One stream for a whole chat](../guides/streaming.md#one-stream-for-a-whole-chat) |
-| decide what happens to a message that comes while an answer is written | [Networks: one run at a time](../concepts/networks.md#one-run-at-a-time) |
-| let the user add something while an agent works | [Networks: talk to an agent at work](../concepts/networks.md#talk-to-an-agent-at-work) |
+| decide what happens to a message that comes while an answer is written | [Runs: one at a time](../concepts/runs.md#one-run-at-a-time) |
+| let the user add something while an agent works | [Runs: talk to an agent at work](../concepts/runs.md#talk-to-an-agent-at-work) |
 | stream a model's text piece by piece | [Models: call it in an agent](../guides/models.md#call-it-in-an-agent) |
 | run agents one after the other, or side by side | [Patterns: chain](../guides/patterns.md#agent-chain-sequential), [fan-out](../guides/patterns.md#fan-out) |
 | give work to another agent and wait for the result | [Agents: ask another agent](../concepts/agents.md#ask-another-agent) |
@@ -19,9 +19,11 @@ What has a page of its own is only linked here:
 | ask a person before a tool runs, or before an agent goes on | [Approvals](../guides/approvals.md) |
 | check who is calling, and keep users apart | [Auth + multi-tenant](../guides/auth-multitenant.md) |
 | handle errors, and show them in the UI | [Error handling](../guides/error-handling-observability.md#error-handling-in-agents) |
-| end a run, limit it, or let the user stop it | [Networks: how a run ends](../concepts/networks.md#how-a-run-ends), [Stop button](../guides/streaming.md#stop-button) |
+| end a run, limit it, or let the user stop it | [Runs: how a run ends](../concepts/runs.md#how-a-run-ends), [Stop button](../guides/streaming.md#stop-button) |
 | keep half an answer when the user stops it | [Finish after a stop](../guides/error-handling-observability.md#finish-after-a-stop) |
 | see what a run did | [Observability](../guides/observability.md), [Tracing](../tracing/quick-start.md) |
+| give agents a database or a client, and a stand-in in a test | [Layers](../concepts/layers.md) |
+| let agents remember what was said before | [Conversations](../concepts/conversations.md) |
 | fit a long conversation into a model's window | [Context](../concepts/context.md), or a [loop agent](../guides/loop-agent.md#long-chats), which does it for you |
 
 ## How to add tools to an agent
@@ -31,7 +33,7 @@ A tool has a name, a description for the model, an input and an output. The func
 <Snippet file="getting-started/how-to/tools.ts" region="tool" title="tools/web-search.ts" />
 
 - **The name** may have letters, digits, `_` and `-`, up to 64 characters. The input has to be an `S.Struct`. `Tool.of` and `define` throw a `ToolDefinitionError` otherwise, when your program starts and not when a model calls the tool.
-- **`layers`** has the [services](#how-to-inject-shared-services-with-dependency-layers) of `.dependsOn()`. The tool also gets `ask`, `principal` and `toolCallId`.
+- **`layers`** has the [services](../concepts/layers.md) of `.dependsOn()`. The tool also gets `ask`, `principal` and `toolCallId`.
 - **`.timeout()`** limits each attempt, and aborts the tool's `signal`. Off by default.
 - **`.retry()`** runs the tool again when it threw. Wrong input, wrong output and timeouts are not retried. Off by default. See [Patterns: Retries](../guides/patterns.md#retries).
 
@@ -130,26 +132,6 @@ There are two ways to call one:
 - **`execute(input)`** rejects with a `ToolInputError`, `ToolExecutionError` (what the tool threw is its `cause`), `ToolOutputError` or `ToolTimeoutError`.
 
 Both reject when the run is stopped, and with a `ToolApprovalError` for a tool that [needs an approval](../guides/loop-agent.md#ask-before-a-tool-runs). When the network has a tracer, every call is a span in the trace.
-
-## How to inject shared services with dependency layers
-
-An agent that imports your database cannot be tested without it. So say what the agent needs, and hand it in when the network starts:
-
-<Snippet file="getting-started/how-to/services.mts" region="layer" title="network.ts" />
-
-The server passes the real thing. An object with the right methods will do, and so will an instance of a class:
-
-<Snippet file="getting-started/how-to/services.mts" region="make" title="server.ts" />
-
-A test passes something small:
-
-<Snippet file="getting-started/how-to/services.mts" region="fake" title="network.test.ts" />
-
-- **Name a layer everywhere it is used:** on the agent or tool that uses it, and in `AgentNetwork.dependsOn(…)`. `setup` throws when one is missing there. One that you do not pass to `start` is a type error, and `start` throws.
-- **Several layers:** `.dependsOn(Orders, Mail)`.
-- **To close one with the app:** `Orders.make(pool, { close: (pool) => pool.end() })`. [`app.stop()`](../api-reference/agent.md#close-a-layer) calls it.
-- **With `expose()`** and no app, the layers go into `registerSSEStream({ layers })`.
-- **Settings with a schema:** `DependencyLayer.of({ name: 'Llm', config: S.Struct({ model: S.String }) })` adds a checked `config`: `Llm.make({ config: { model: 'gpt-6.3-astra' }, client })`. The value is then a copy of what you passed, so `make` refuses an instance of a class that would lose its methods. Put the instance into a field, like `client`.
 
 ## How to start a network once, for the whole server
 

@@ -37,7 +37,7 @@ Now put a model behind it: [First answer](getting-started/hello-world.md).
 
 ## The parts
 
-![An AgentNetwork with three channels: logger and planner subscribe to main, planner publishes to plans, writer takes it from there and publishes to client, which leaves the network through proxy.sse().](/docs/visuals/network-anatomy.png)
+<Visual name="network-anatomy" />
 
 | Part | What it is |
 | --- | --- |
@@ -45,7 +45,10 @@ Now put a model behind it: [First answer](getting-started/hello-world.md).
 | [Agent](concepts/agents.md) | A function that runs when an event it listens to arrives, and emits other events |
 | [Channel](concepts/channels.md) | A named stream of events. Agents subscribe to channels and publish to them |
 | [Network](concepts/networks.md) | The wiring: which agent is on which channel |
-| Run | One request from its first event to its end. All runs with the same `contextId` are one conversation |
+| [Run](concepts/runs.md) | One request, from its first event to its end |
+| [Conversation](concepts/conversations.md) | All runs with the same `contextId`. It is what agents remember |
+| [Tool](concepts/tools.md) | A function that a model can call |
+| [Layer](concepts/layers.md) | What agents need from outside, such as a database |
 
 Agents never call each other. They only know events, so you can add, replace or test one without touching the others.
 

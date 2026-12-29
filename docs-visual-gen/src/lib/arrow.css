@@ -1,0 +1,27 @@
+/* ── Arrows: solid lines with a head, for diagrams that are read, not played ── */
+
+.dv-arrow {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  --dv-arrow-ink: var(--dv-ink-3);
+}
+.dv-arrow[data-tone="strong"] {
+  --dv-arrow-ink: var(--dv-network-ink);
+}
+.dv-arrow[data-tone="rose"] {
+  --dv-arrow-ink: var(--dv-rose-ink);
+}
+.dv-arrow path {
+  fill: none;
+  stroke: var(--dv-arrow-ink);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.dv-arrow-line {
+  opacity: 0.75;
+}

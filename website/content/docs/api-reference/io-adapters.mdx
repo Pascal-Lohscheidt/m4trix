@@ -284,7 +284,7 @@ A run ends once, and its stream ends with it. The last event says how:
 |-------|---------|------|
 | `m4trix:run.completed` | `{ reason: 'terminal-event', event }` | An event of [`endsOn`](agent-network.md#endson) was published |
 | | `{ reason: 'agent', agentId }` | An agent called `complete()` |
-| | `{ reason: 'settled' }` | [Nothing was left to do](../concepts/networks.md#how-a-run-ends), and there was no `endsOn` to wait for |
+| | `{ reason: 'settled' }` | [Nothing was left to do](../concepts/runs.md#nothing-is-left-to-do), and there was no `endsOn` to wait for |
 | `m4trix:run.failed` | `{ error: { name, message, kind }, agentId? }` | See the kinds below |
 | `m4trix:run.cancelled` | `{ reason }` | `requested`: somebody stopped it. `client-abort`, `stream-closed`: nobody reads it any more. `shutdown`: the app stopped, and no other process [could go on with it](../guides/deployment.md#when-runs-cannot-move). `parent-ended`: it is a [child run](#child-runs), and the run it was begun in ended, or no longer waits for it. `interrupted`: another run was started in its conversation, with [`whenBusy: 'interrupt'`](running-network.md#when-the-conversation-is-busy). `deleted`: its [conversation was deleted](stores.md#delete-a-conversation) |
 

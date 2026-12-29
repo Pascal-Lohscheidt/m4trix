@@ -41,7 +41,17 @@ export const DOCS_TABS: DocsTab[] = [
       },
       {
         group: 'Concepts',
-        pages: ['concepts/events', 'concepts/agents', 'concepts/channels', 'concepts/networks'],
+        pages: [
+          'concepts/events',
+          'concepts/agents',
+          'concepts/channels',
+          'concepts/networks',
+          'concepts/runs',
+          'concepts/conversations',
+          'concepts/tools',
+          'concepts/layers',
+          'concepts/context',
+        ],
       },
       {
         group: 'Guides',
@@ -54,7 +64,6 @@ export const DOCS_TABS: DocsTab[] = [
           'guides/approvals',
           'guides/models',
           'guides/tool-sources',
-          'concepts/context',
           'guides/streaming',
           'guides/auth-multitenant',
           'guides/error-handling-observability',

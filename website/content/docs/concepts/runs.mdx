@@ -1,0 +1,124 @@
+---
+title: "Runs"
+description: "One request from its first event to its end: how to begin a run and follow it, how it ends, and what happens when a second message comes while the first is at work."
+sidebarTitle: "Runs"
+---
+
+A run is one request, from its first event to its end. All that agents emit on the way belongs to it. A network has many runs at once, and they do not see each other.
+
+## Begin one
+
+| Who begins it | With |
+| --- | --- |
+| Your code | `app.run` or `app.start`, see below |
+| A page, or another service | A route: each request begins a run. See [Put it behind a route](../getting-started/run-expected-output.md) |
+| An agent | [`run` or `start`](../guides/sub-agents.md#a-run-of-its-own), for a run inside of its own |
+
+`app` is the [started network](networks.md#in-your-code).
+
+**Wait for the answer.** `app.run` resolves with the payload of the event you wait for. That event also ends the run:
+
+<Snippet file="concepts/networks.mts" region="run" />
+
+**Follow it.** `app.start` returns a handle. You read the events when you like: `events()` always begins with the first one, also when the run is long over.
+
+<Snippet file="concepts/networks.mts" region="follow" />
+
+- **`contextId`** is the [conversation](conversations.md). Without one, each run is a conversation of its own.
+- **`principal: { id }`** is the user the run acts for.
+- **`signal`** cancels the run when it aborts, and `run.cancel()` does it by hand.
+
+## How a run ends
+
+A run ends once, in one of three ways. The first thing on these lists that happens counts.
+
+**Completed:**
+
+- An event of `endsOn` comes, or the `until` of `app.run` and `app.start`.
+- An agent calls `complete()`.
+- [Nothing is left to do](#nothing-is-left-to-do) in it, and it does not wait for such an event. A run that only tells that a [detached run](../guides/sub-agents.md#work-that-outlives-the-run) is over never waits for one.
+
+**Failed:**
+
+- An agent throws, or calls `fail(error)`. An agent that throws does not end the run with `onAgentError: 'continue'`, or while it answers an [`ask`](agents.md#ask-another-agent).
+- The event it waits for does not come. After 60 seconds in which nothing was left to do, it gives up (`idleTimeout`).
+- Its server crashes, and no other one [can carry it on](../guides/crash-recovery.md#when-a-run-fails-after-a-crash).
+- It goes over a limit:
+
+| Limit | Default |
+| --- | --- |
+| `maxDuration`: how long it takes | 10 minutes |
+| `maxEvents`: its stored events | 1000 |
+| `maxDepth`: agents in a row, each set off by the one before | 100 |
+| `maxRuns`: [runs that are begun in it](../guides/sub-agents.md#limits-and-usage), and in those | 1000 |
+| `maxTokens`, `maxCostUsd`: what it uses, [with the runs begun in it](../guides/sub-agents.md#limits-and-usage). The answer that goes over it still counts | none |
+
+**Cancelled:**
+
+- Somebody stops it: `run.cancel()`, `app.cancel(runId)`, a stop button, an aborted `signal`.
+- Its client leaves, and does not come back within 30 seconds.
+- Another message comes, with [`whenBusy: 'interrupt'`](#one-run-at-a-time).
+- `app.stop()` is called, and no other process [can go on with it](../guides/deployment.md#deploy-without-losing-a-turn).
+- Its [conversation is deleted](../api-reference/stores.md#delete-a-conversation).
+- An agent began it with [`run` or `start`](../guides/sub-agents.md#a-run-of-its-own), and the run of that agent ends first. A [detached](../guides/sub-agents.md#work-that-outlives-the-run) one goes on.
+
+However it ends, every agent's `signal` aborts, and `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled` is the last event on every channel. After a cancel, an agent still has a moment to [finish](../guides/error-handling-observability.md#finish-after-a-stop): what it emits then comes before that last event. Otherwise, what an agent emits after the end is dropped.
+
+Timeouts and limits can be set for all runs in `network.start()` and `registerSSEStream()`, and for one run in `app.start()`. `Infinity` turns one off.
+
+### Nothing is left to do
+
+That is so once every event is delivered, no agent is at work or waits for an `ask`, and the runs that its agents began are over, but for detached ones.
+
+- **Without `endsOn` and `until`,** the run is then complete at once. If it should stay open for events from outside, such as a second message from a client, give it an `idleTimeout`: it is complete when none came for that long.
+- **With one of them,** it waits for that event, until the `idleTimeout`. So name the last event: a run without an answer then fails instead of looking complete.
+
+## One run at a time
+
+The runs of a conversation share one history. So only one of them goes on at a time. `whenBusy` says what happens to a message that comes meanwhile:
+
+<Visual name="when-busy" />
+
+<Snippet file="concepts/networks.mts" region="queue" />
+
+Set it for the whole network, for a route, or for one run. Take `'parallel'` when runs share a `contextId` but have nothing to do with each other. Runs without a `contextId` never wait. Servers that share a store such as [Postgres](../guides/postgres-store.md) take turns with each other as well.
+
+What a client sees of a run that waits, and what counts for sub-agents, is in the [reference](../api-reference/running-network.md#when-the-conversation-is-busy).
+
+### Talk to an agent at work
+
+A user may have something to add while an agent works on the first message. Let the agent look into its `inbox` between two steps:
+
+<Snippet file="concepts/steering.mts" region="agent" title="shopper.ts" />
+
+Then send the second message with `whenBusy: 'steer'`. It goes into the run of the first one:
+
+<Snippet file="concepts/steering.mts" region="run" title="app.ts" twoslash={false} />
+
+- **Each message is handled once.** An agent that does not look gets it as its next event. When the run ends before that, a new run starts with it.
+- **It is in the history from where it was read.** While it waits, agents do not see it there.
+
+A [`LoopAgent`](../guides/loop-agent.md) does this for you: it looks before each call of its model. See [A message during a turn](../guides/loop-agent.md#a-message-during-a-turn). The rest is in the reference: [steer a run](../api-reference/running-network.md#steer-a-run), [`inbox`](../api-reference/agent.md#inbox).
+
+## Answer an agent from outside
+
+An agent can [`ask`](agents.md#ask-another-agent) something that no agent answers, but a person, or another system:
+
+<Snippet file="concepts/approval.mts" region="agent" title="refunds.ts" />
+
+Whoever has the answer sends it with `app.reply`, with the `meta` of the question. That is how the reply finds the agent that waits:
+
+<Snippet file="concepts/approval.mts" region="reply" title="server.ts" />
+
+`app.reply` resolves with `false` when nobody waits for the answer (any more), or when the run is over or belongs to another user. An agent that waits is at work, so `idleTimeout` does not end the run. `maxDuration` does.
+
+**The run has to stay alive for as long as the person thinks.** When that may take hours, end the run with the question instead, and start a new one with the answer: [Approvals](../guides/approvals.md).
+
+## What goes wrong
+
+- **An agent does not wait for its own work.** Its logic returns while a call without `await` still goes on. Nothing seems left to do, so the run is complete, and what is emitted later is dropped, with a warning. Wait for everything: `await Promise.all([…])`.
+- **The event of `endsOn` never comes.** The response stays open for 60 seconds and then ends with `m4trix:run.failed`, `idle-timeout`. The message names the events that the run waited for.
+- **Side by side with one `endsOn`.** The first answer ends the run, and the slower agents are aborted. Collect the answers with an [aggregator](../guides/patterns.md#join-multiple-inputs), and end on its event.
+- **`app.run` rejects with a `RunEndedError`.** The run ended without the event you wait for. The message says how it ended, and `error.cause` is what the agent threw.
+
+See [A started network](../api-reference/running-network.md) for all options of a run, and [Limits, timeouts and cancellation](../guides/error-handling-observability.md) for what to do about them.

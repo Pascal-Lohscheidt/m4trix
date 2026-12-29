@@ -6,6 +6,8 @@ sidebarTitle: "Context"
 
 A model needs the conversation with every call: what the user wrote, what it answered, what its tools returned. The network has all of that as [events](events.md). A **fold** turns the events into state, and a **view** makes that state fit into a number of tokens.
 
+<Visual name="fold-and-view" />
+
 <Tip>
 
 A [`LoopAgent`](../guides/loop-agent.md) does all of this by itself, long chats included. The coding agent in the repository, [`m4trix-code`](https://github.com/Pascal-Lohscheidt/m4trix/tree/main/examples/m4trix-code), is built on it: with `--context-budget 6000` you can watch it write summaries. Read on when you write an agent of your own that calls a model, or when agents need another kind of state.

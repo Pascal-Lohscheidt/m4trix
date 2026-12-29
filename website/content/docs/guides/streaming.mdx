@@ -44,7 +44,7 @@ data: {"name":"m4trix:run.completed","meta":{…},"payload":{"reason":"terminal-
 ```
 
 - **Every frame has the name of its event,** and `data` is the whole event with `name`, `meta` and `payload`.
-- **`m4trix:run.queued` comes first** when another run goes on in the conversation. This one [waits for its turn](../concepts/networks.md#one-run-at-a-time), and the stream goes on when that has come. A client that does not know this event can ignore it.
+- **`m4trix:run.queued` comes first** when another run goes on in the conversation. This one [waits for its turn](../concepts/runs.md#one-run-at-a-time), and the stream goes on when that has come. A client that does not know this event can ignore it.
 - **`m4trix:run.recovered`** comes when the server has died and another one [carries the run on](crash-recovery.md). The agent writes its answer again from the start, so drop the pieces that you have.
 - **The last event says how the run ended:** `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled`. Then the response closes. See [Run lifecycle](../api-reference/io-adapters.md#run-lifecycle).
 - **Lines that begin with a colon** mean nothing. `: open` comes first, and `: ping` every 8 seconds, so that nobody closes a silent connection.
@@ -138,7 +138,7 @@ When you need that, let each page open one stream for the whole chat, and send t
 <Snippet file="guides/streaming/conversation-client.ts" region="send" title="chat.ts" />
 
 - **`accept: application/json`** says that the page wants no stream for this run. The answer is a 202, as soon as the run has begun. Without this header the page gets the events twice: from the run, and from the chat.
-- **A question that comes while an answer is written** [waits for its turn](../concepts/networks.md#one-run-at-a-time). The 202 comes at once, and the stream says `m4trix:run.queued`. To stop the old answer instead, set `whenBusy: 'interrupt'` in `registerSSEStream`. To give the question to the agent that writes it, set [`'steer'`](../concepts/networks.md#talk-to-an-agent-at-work).
+- **A question that comes while an answer is written** [waits for its turn](../concepts/runs.md#one-run-at-a-time). The 202 comes at once, and the stream says `m4trix:run.queued`. To stop the old answer instead, set `whenBusy: 'interrupt'` in `registerSSEStream`. To give the question to the agent that writes it, set [`'steer'`](../concepts/runs.md#talk-to-an-agent-at-work).
 - **`meta.runId`** of an event says which run it is from. `m4trix:run.completed` ends that run, but not the stream.
 - **Call `follow` when the page opens,** before the user can send something.
 
@@ -178,6 +178,6 @@ To hand what is on a channel to something else, such as a queue, write a [proxy 
 ## What goes wrong
 
 - **Everything arrives at once, at the end.** Something between server and browser collects the response: a proxy, compression, or a platform without streaming. See [Behind a proxy](deployment.md#behind-a-proxy-or-load-balancer).
-- **The stream ends with `m4trix:run.failed` after a minute.** The event that [ends the run](../concepts/networks.md#how-a-run-ends) never came. The message names it.
+- **The stream ends with `m4trix:run.failed` after a minute.** The event that [ends the run](../concepts/runs.md#how-a-run-ends) never came. The message names it.
 - **Only the last event arrives.** The agent publishes to another channel than the one with `proxy.sse()`.
 - **The agents go on when the page is closed,** for the `reconnectWindow`, since the page may come back. To end the run, send a [request to stop](#stop-button).

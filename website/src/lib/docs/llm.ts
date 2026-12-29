@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { findFigure } from 'docs-visual-gen/figures';
 import { resolveDocLink } from './links';
 import { scanMdx } from './mdx-lines';
 import { DOCS_TABS } from './navigation';
@@ -34,7 +35,7 @@ function jsxAttr(tag: string, name: string): string | undefined {
 const MDX_COMMENT = /\{\/\*[\s\S]*?\*\/\}/g;
 /** Self-closing components that expand to generated Markdown. */
 const EXPANDED_TAG =
-  /<(Snippet|NetworkDiagram|RunPlayer|RunWalkthrough|RetryDiagram)\b([^>]*?)\/>/g;
+  /<(Snippet|NetworkDiagram|RunPlayer|RunWalkthrough|RetryDiagram|Visual)\b([^>]*?)\/>/g;
 
 /** `<Snippet file region title />` → a fenced block with the resolved code. */
 async function snippetToMarkdown(attrs: string): Promise<string> {
@@ -83,6 +84,8 @@ async function proseToMarkdown(
         parts.push(
           Promise.resolve(`\n${retryMarkdown(parseRetrySpec((n) => jsxAttr(attrs, n)))}\n`),
         );
+      } else if (tag === 'Visual') {
+        parts.push(Promise.resolve(`\nDiagram: ${findFigure(jsxAttr(attrs, 'name')).alt}\n`));
       } else {
         const id = jsxAttr(attrs, 'run') ?? '';
         const emit = tag !== 'NetworkDiagram' && !walkthroughs.has(id);

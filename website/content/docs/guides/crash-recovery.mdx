@@ -8,7 +8,9 @@ When a server dies in the middle of a run, another one carries the run on. An ag
 
 <Snippet file="guides/crash-recovery/shop.ts" region="payment" title="cashier.ts" />
 
-`once` stores what the function returns. When the logic runs again, `once` gives the stored result, and the customer does not pay twice.
+`once` stores what the function returns. When the logic runs again, `once` gives the stored result, and the customer does not pay twice:
+
+<Visual name="crash-recovery" />
 
 ## Set it up
 

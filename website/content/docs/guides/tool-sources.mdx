@@ -20,7 +20,7 @@ Ask for the tools before every call of the model. This agent calls tools until t
 
 <Snippet file="guides/tool-sources/agent.ts" region="agent" title="assistant.ts" twoslash={false} />
 
-All tools work alike: they get the agent's [layers](../getting-started/how-to.md#how-to-inject-shared-services-with-dependency-layers), its signal and its principal, and each call is a span in the trace. `tools.with()` rejects when two tools have the same name, and with the error of a source that fails.
+All tools work alike: they get the agent's [layers](../concepts/layers.md), its signal and its principal, and each call is a span in the trace. `tools.with()` rejects when two tools have the same name, and with the error of a source that fails.
 
 **Keep the list the same during a conversation.** Providers cache a prompt from its start, and the tools come first: another list means paying for the whole prompt again. Current Claude models go further and refuse a request that hands their earlier thinking back with other tools than before. All sources here are made for that: they return the same tools each time unless something really changed.
 

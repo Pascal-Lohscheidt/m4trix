@@ -17,6 +17,7 @@ Set `CHROME_PATH` to use a different Chromium binary.
 ```
 src/
   lib/            shared components, one file each, with co-located CSS and motion helpers
+    figures/      the diagrams of the docs, drawn live by the website (see "Figures")
   scenes/         one file per visual; composes lib components and builds its timeline
     manifest.ts   scene ids, sizes and output settings (shared with the render script)
   runtime/        timeline hook: plays in preview, is seeked frame by frame when captured
@@ -37,6 +38,20 @@ moves, change it in `src/lib` and re-render; every scene picks it up.
 | `Token`         | violet pill | event in motion (`tokenIn` / `tokenTravel` / `tokenOut`) |
 | `ClientCard`    | neumorphic  | browser receiving the stream                      |
 | `Wires`         | dashed SVG  | routes tokens travel along                        |
+| `Arrow`         | solid SVG   | direction in a diagram that is read, not played   |
+
+## Figures
+
+A figure is a diagram that the website draws in the page, with `<Visual name="tool-loop" />` in the
+MDX. It is no image: it follows the light or dark theme, stays sharp, and needs no render. Take one
+for everything that stands still, and a scene only for a GIF or an image that is used elsewhere.
+
+1. Add an entry to `src/lib/figures/manifest.ts`: the canvas (about 920 px wide, so that 13 px text
+   stays readable in the column of the docs) and the `alt`. The `.md` of the page has the `alt` in
+   place of the picture, so it says all that the picture says.
+2. Create `src/lib/figures/<name>.tsx`. No hooks: it renders on the server. Use the names of the
+   code next to it.
+3. Register the component in `src/lib/figures/index.tsx`, and look at it in both themes.
 
 ## Brand
 

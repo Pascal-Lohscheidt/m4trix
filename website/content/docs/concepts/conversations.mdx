@@ -1,0 +1,79 @@
+---
+title: "Conversations"
+description: "All runs with the same contextId: what they remember of each other, how agents and pages read it, whose it is, and how long it is kept."
+sidebarTitle: "Conversations"
+---
+
+A conversation is all [runs](runs.md) with the same `contextId`. It is the memory of your agents: each run can read what happened in those before it.
+
+This agent answers with everything the user has said so far:
+
+<Snippet file="concepts/conversations.mts" region="agent" title="echo.ts" />
+
+`say` starts a run with this text, and a `contextId` as its second argument:
+
+<Snippet file="concepts/conversations.mts" region="run" title="app.ts" twoslash={false} />
+
+- **You choose the `contextId`.** Take the id of the chat, the ticket or the project. A new one is a new conversation.
+- **Without one,** each run is a conversation of its own, and remembers nothing.
+- **In a route,** [`requestToContextId`](../api-reference/io-adapters.md#registerssestream-options) reads it from the request. For a [chat](../guides/loop-agent.md#stream-it-to-a-browser) it is the `id` that you give to `createChat`.
+
+## What is in it
+
+**Every event, in its order,** just as it was published. Nothing is written over, so you can always see what happened. These are not in it:
+
+- [Transient events](events.md#events-nobody-has-to-keep), such as the pieces of a text while a model writes.
+- What happens in a [run of its own](../guides/sub-agents.md#a-run-of-its-own) that an agent begins. That has a conversation of its own. So the twenty steps of a search do not get into the chat.
+
+The end of each run is an event too.
+
+## Read it
+
+| Where | You need | Take |
+| --- | --- | --- |
+| In an agent | The newest events | [`history.context({ limit, events })`](../getting-started/how-to.md#how-to-use-the-conversation-in-an-agent) |
+| In an agent | A state that is made of many events | A [fold](context.md), such as [`Conversation`](../guides/loop-agent.md#an-agent-of-your-own) for a chat with a model |
+| In your code | What has happened so far | [`app.history`](../api-reference/running-network.md#history-and-fold) or `app.fold` |
+| In your code | What happens from now on, in all its runs | [`app.events`](../api-reference/running-network.md#follow-a-conversation) |
+| On a page | The messages of a chat | [`createChat`](../api-reference/chat.md#createchat) |
+
+<Snippet file="concepts/networks.mts" region="history" title="app.ts" />
+
+A [loop agent](../guides/loop-agent.md) reads its conversation by itself. When it gets too long for the model, it writes a summary: [Long chats](../guides/loop-agent.md#long-chats).
+
+## Whose it is
+
+A conversation belongs to a `contextId` **and** a user. The same `contextId` of somebody else is another conversation:
+
+<Snippet file="concepts/conversations.mts" region="principal" title="app.ts" />
+
+So nobody gets into the chat of another user by guessing its id. The user of a request comes from your [`auth`](../guides/auth-multitenant.md). **Without `auth`, everybody is the same user,** and whoever knows an id can read that chat.
+
+When a team shares a chat, give all of them one `principal.id`: [Several people in one chat](../guides/auth-multitenant.md#several-people-in-one-chat).
+
+## One run at a time
+
+Two answers at once would each miss what the other one says. So the runs of a conversation take turns. A second message waits, or [does something else](runs.md#one-run-at-a-time), if you say so.
+
+## Where it is kept
+
+In the store of the network, which you pass to `AgentNetwork.setup`:
+
+| Store | A restart | Several servers | Keeps a conversation |
+| --- | --- | --- | --- |
+| In memory (the default) | empties it | do not share it | for 30 minutes after its last event, and up to 1000 of them |
+| [Postgres](../guides/postgres-store.md) | changes nothing | share it | until you delete it |
+| [Your own](../api-reference/stores.md#writing-a-store-adapter) | is up to you | are up to you | for as long as you like |
+
+With a store that servers share, another one can also [go on with a run](../guides/crash-recovery.md) whose server has died.
+
+**To delete a conversation,** call `app.deleteConversation({ contextId, principal })`. It stops what goes on there first: [Delete a conversation](../api-reference/stores.md#delete-a-conversation).
+
+## What goes wrong
+
+- **The agent has forgotten everything.** The second request has no `contextId`, or a new one. Or `auth` gives the user another `id` than before.
+- **It has forgotten everything since the last deploy.** The store is the one in memory.
+- **The user's message is there twice.** The event that triggered the agent is in the history already. Do not add it again.
+- **Old events are missing in a fold.** Their schema has changed: [Stored events are decoded](context.md#stored-events-are-decoded).
+
+See [History and stores](../api-reference/stores.md) for pages, guarantees and limits.

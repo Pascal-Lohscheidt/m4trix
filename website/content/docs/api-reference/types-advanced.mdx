@@ -83,7 +83,7 @@ The options `tracingLayer` and `consoleTracing` are something else: they are for
 | `endRun(meta, outcome)`, `reportAgentError(trigger, agentId, error)` | End a run from outside, or let an agent fail |
 | `shutdown` | Use [`app.stop()`](running-network.md#stop) instead |
 
-**A run that begins with `publish`** is like one that `app.start` began: it has the limits and timeouts of the app, tracers see it, and `app.stop()` ends it. As any run, it is complete when [nothing is left to do](../concepts/networks.md#how-a-run-ends) in it. To publish more than one event into it, start the app with an `idleTimeout`, or name its last event with `endsOn`.
+**A run that begins with `publish`** is like one that `app.start` began: it has the limits and timeouts of the app, tracers see it, and `app.stop()` ends it. As any run, it is complete when [nothing is left to do](../concepts/runs.md#nothing-is-left-to-do) in it. To publish more than one event into it, start the app with an `idleTimeout`, or name its last event with `endsOn`.
 
 ## Where the other types belong
 

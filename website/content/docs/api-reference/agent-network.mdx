@@ -35,7 +35,7 @@ When `event` is published and `when` says yes, the run is completed: agents that
 
 **No agent begins with this event,** as the run is over by then. Do what comes after an answer, such as saving it, before you emit the answer. Or let the agent that saves it emit the event that ends the run.
 
-An agent can also end its run with `complete()`. A run that waits for an event of `endsOn` which never comes [fails after a while](../guides/error-handling-observability.md#timeouts). Without any `endsOn` it is complete as soon as [nothing is left to do](../concepts/networks.md#how-a-run-ends).
+An agent can also end its run with `complete()`. A run that waits for an event of `endsOn` which never comes [fails after a while](../guides/error-handling-observability.md#timeouts). Without any `endsOn` it is complete as soon as [nothing is left to do](../concepts/runs.md#nothing-is-left-to-do).
 
 ## Setup options
 
