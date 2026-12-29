@@ -421,6 +421,35 @@ describe('a page that follows the chat', () => {
     await page.shows('user: Hi');
   });
 
+  test('is ready when a message still waits on one server that another one has answered', async () => {
+    const { openPage, line } = await onCue();
+    const text = { text: 'Hi' };
+    const parts = [{ type: 'text', ...text }];
+    const reply = { runId: 'run-1', role: 'assistant', status: 'done' };
+    const messages = [
+      { id: 'm1', role: 'user', runId: 'run-1', parts },
+      { id: 'm1:reply', ...reply, parts: [{ type: 'text', text: 're: Hi' }] },
+    ];
+    const answer = openAnswer();
+    line.server = async ({ headers }) => {
+      const at = '42/run-1/e';
+      return headers.has('last-event-id')
+        ? answer.response
+        : Response.json({ messages, after: at, lastEventId: at });
+    };
+    // The page had sent it twice, with the id of the run. This server has yet to ask the store.
+    const inChat = (name: string, payload: unknown, meta: object) =>
+      transient(event(name, payload, { contextId: '42', eventId: undefined, ...meta }));
+    const waits = { position: 1, event: { name: 'chat.user-message', payload: text } };
+    answer.send(
+      inChat('m4trix:chat.runs', { running: [], waiting: ['run-1'] }, { runId: '' }),
+      inChat('m4trix:run.queued', waits, { runId: 'run-1', causationId: 'other' }),
+    );
+    const page = openPage({ follow: true });
+    await page.shows('user: Hi', 'assistant: re: Hi');
+    await page.is('ready');
+  });
+
   test('has the report of a task as soon as the agent has it', async () => {
     const { opened, open: finish } = gate();
     const research = subAgentTool('research', {

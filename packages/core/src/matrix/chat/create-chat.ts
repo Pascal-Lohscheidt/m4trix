@@ -425,8 +425,14 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     }
     if (isRunEnd(event)) end(event);
     else if (name === RUN_QUEUED) {
-      // The page may have it already in the run that was just taking it when the chat was loaded.
-      const hasIt = messages.some((it) => it.id === meta.causationId && !isWaiting(it));
+      // The chat may have it already, when the server that says so has not heard of that yet: in a run
+      // that has just taken it, or in this one, on another server that the page has sent it to.
+      const hasIt = messages.some(
+        (it) =>
+          it.role === 'user' &&
+          (it.id === meta.causationId || it.runId === runId) &&
+          !isWaiting(it),
+      );
       if (hasIt) isTaken(runId);
       else goesOn(runId, meta.causationId as string);
     } else if (!over.has(runId)) goesOn(runId, true);
