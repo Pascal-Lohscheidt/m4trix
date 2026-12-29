@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isSameJson } from './same-json.js';
+import { isSameJson, jsonKey } from './same-json.js';
 
 describe('isSameJson', () => {
   it.each([
@@ -18,6 +18,7 @@ describe('isSameJson', () => {
     [{ a: undefined }, { b: undefined }],
   ])('takes %j and %j for the same', (one, other) => {
     expect(isSameJson(one, other)).toBe(true);
+    expect(jsonKey(one)).toBe(jsonKey(other));
   });
 
   it.each([
@@ -43,5 +44,6 @@ describe('isSameJson', () => {
     [{ toString: 1 }, { other: 1 }],
   ])('does not take %j and %j for the same', (one, other) => {
     expect(isSameJson(one, other)).toBe(false);
+    expect(jsonKey(one)).not.toBe(jsonKey(other));
   });
 });

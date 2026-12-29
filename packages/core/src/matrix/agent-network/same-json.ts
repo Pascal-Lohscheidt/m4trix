@@ -16,5 +16,13 @@ export function isSameJson(one: unknown, other: unknown): boolean {
 const keysOf = (it: Readonly<Record<string, unknown>>): string[] =>
   Object.keys(it).filter((key) => it[key] !== undefined);
 
+/** @internal A text that two JSON values have in common when they are the same, and only then. */
+export const jsonKey = (value: unknown): string =>
+  JSON.stringify(value, (_, it: unknown) =>
+    isObject(it) && !Array.isArray(it)
+      ? Object.fromEntries(Object.entries(it).sort(([one], [other]) => (one < other ? -1 : 1)))
+      : it,
+  ) ?? '';
+
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null;

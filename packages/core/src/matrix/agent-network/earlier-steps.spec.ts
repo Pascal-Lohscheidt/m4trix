@@ -96,6 +96,46 @@ describe('the steps of an earlier process', () => {
   });
 });
 
+describe('thousands of steps', () => {
+  const COUNT = 2_000;
+  /** Payloads that count how often one of them is looked at. */
+  const counted = (from: number) => {
+    const reads = { count: 0 };
+    const payloads = Array.from({ length: COUNT }, (_, i) => ({
+      get n() {
+        reads.count++;
+        return from + i;
+      },
+      kind: 'line',
+    }));
+    return { reads, payloads };
+  };
+
+  it.each([
+    ['the same', 0],
+    ['others', COUNT],
+  ])('are not each compared with all (%s this time)', (_, from) => {
+    const { reads, payloads } = counted(0);
+    const now = counted(from).payloads;
+    const { emit } = createEarlierEmits(payloads.map((payload) => step(payload)));
+    const publish = vi.fn();
+    for (const payload of now) emit(step(payload), publish);
+    expect(publish).not.toHaveBeenCalled();
+    expect(reads.count).toBeLessThan(100 * COUNT);
+
+    reads.count = 0;
+    const areSideBySide = vi.fn(() => false);
+    const { find } = steps(
+      Object.fromEntries(payloads.map((payload, i) => [`${i}`, step(payload)])),
+      areSideBySide,
+    );
+    const found = now.map((payload) => find(step(payload))?.it);
+    expect(found).toEqual(payloads.map((_, i) => `${i}`));
+    expect(reads.count).toBeLessThan(100 * COUNT);
+    expect(areSideBySide.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+});
+
 describe('the emits of an earlier process', () => {
   /** What is published when the payloads `now` are emitted and the log has `stored`. */
   const emitAll = (stored: readonly unknown[], now: readonly unknown[]) => {

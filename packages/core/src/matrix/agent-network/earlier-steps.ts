@@ -1,4 +1,4 @@
-import { isSameJson } from './same-json.js';
+import { isSameJson, jsonKey } from './same-json.js';
 
 /** What an agent, or a tool that it calls, does with an event: emits it, asks it or begins a run with it. */
 export type Step = {
@@ -46,47 +46,112 @@ export function createEarlierSteps<T>(
 ): EarlierSteps<T> {
   type Line = {
     readonly name: string;
-    readonly left: Array<EarlierStep<T>>;
-    readonly all: Array<EarlierStep<T>>;
+    readonly steps: Places<EarlierStep<T>>;
+    readonly areSideBySide: () => boolean;
     hasNew: boolean;
   };
   const lines = new Map<string, Line>();
-  for (const step of steps) {
-    const line = lines.get(keyOf(step)) ?? { name: step.name, left: [], all: [], hasNew: false };
-    lines.set(keyOf(step), line);
-    line.left.push(step);
-    line.all.push(step);
+  for (const [key, line] of linesOf(steps)) {
+    let areSideBySide: boolean | undefined;
+    lines.set(key, {
+      name: (line[0] as Step).name,
+      steps: createPlaces(line),
+      areSideBySide: () => {
+        areSideBySide ??= isSideBySide(line.map(({ it }) => it));
+        return areSideBySide;
+      },
+      hasNew: false,
+    });
   }
 
-  const nearest = ({ left, all }: Line, now: Step): number =>
-    isSideBySide(all.map(({ it }) => it)) ? -1 : nearestIn(left, now);
+  const nearest = ({ steps, areSideBySide }: Line, now: Step): Place<EarlierStep<T>> | undefined =>
+    areSideBySide() ? undefined : nearestIn(steps.free(), now);
   return {
     find: (now) => {
       const line = lines.get(keyOf(now));
-      if (!line || line.left.length === 0) return undefined;
-      const { left } = line;
-      let index = left.findIndex(({ payload }) => isSameJson(payload, now.payload));
-      if (index < 0) index = left.findIndex(({ payload }) => payload === undefined);
-      const isOther = index < 0;
-      if (isOther) index = nearest(line, now);
-      const [step] = index < 0 ? [] : left.splice(index, 1);
-      if (!step) line.hasNew = true;
-      return step && { it: step.it, isOther };
+      if (!line?.steps.free()[0]) return undefined;
+      const same =
+        line.steps.with(now.payload).find(isFree) ?? line.steps.with(undefined).find(isFree);
+      const place = same ?? nearest(line, now);
+      if (!place) {
+        line.hasNew = true;
+        return undefined;
+      }
+      place.isTaken = true;
+      return { it: place.step.it, isOther: !same };
     },
     doubtful: () =>
-      [...lines.values()].flatMap(({ name, left, hasNew }) =>
-        hasNew && left.length > 0 ? [name] : [],
+      [...lines.values()].flatMap(({ name, steps, hasNew }) =>
+        hasNew && steps.free()[0] ? [name] : [],
       ),
   };
 }
 
 const keyOf = ({ name, toolCallId }: Step): string => JSON.stringify([name, toolCallId]);
 
-/** Which of `steps` has most in common with `now`: the first one of those, -1 when none has anything. */
-function nearestIn(steps: readonly Step[], now: Step): number {
-  const shared = steps.map(({ payload }) => sharedFields(payload, now.payload));
+const linesOf = <S extends Step>(steps: readonly S[]): Map<string, S[]> => {
+  const lines = new Map<string, S[]>();
+  for (const step of steps) {
+    const line = lines.get(keyOf(step)) ?? [];
+    lines.set(keyOf(step), line);
+    line.push(step);
+  }
+  return lines;
+};
+
+/* ─── The steps with one event ─── */
+
+type Place<S extends Step> = { readonly step: S; isTaken: boolean };
+const isFree = ({ isTaken }: { readonly isTaken: boolean }): boolean => !isTaken;
+
+/**
+ * With how many of the free ones a step is compared, field by field. An agent may take thousands, and
+ * nothing else goes on in the process meanwhile. It comes to them in much the same order again, so the
+ * one with most in common is among the first.
+ */
+const COMPARED = 50;
+
+/** Steps with one event, in their order. A place that is taken is never free again. */
+type Places<S extends Step> = {
+  /** Those with that payload, the taken ones as well. */
+  readonly with: (payload: unknown) => ReadonlyArray<Place<S>>;
+  /** The first ones that are free. */
+  readonly free: () => ReadonlyArray<Place<S>>;
+};
+
+function createPlaces<S extends Step>(steps: readonly S[]): Places<S> {
+  const places = steps.map((step): Place<S> => ({ step, isTaken: false }));
+  const byPayload = new Map<string, Array<Place<S>>>();
+  for (const place of places) {
+    const key = jsonKey(place.step.payload);
+    const same = byPayload.get(key) ?? [];
+    byPayload.set(key, same);
+    same.push(place);
+  }
+  /** All before it are taken. */
+  let first = 0;
+  return {
+    with: (payload) => byPayload.get(jsonKey(payload)) ?? [],
+    free: () => {
+      while (places[first]?.isTaken) first++;
+      const free: Array<Place<S>> = [];
+      for (let i = first; i < places.length && free.length < COMPARED; i++) {
+        const place = places[i] as Place<S>;
+        if (!place.isTaken) free.push(place);
+      }
+      return free;
+    },
+  };
+}
+
+/** Which of `places` has most in common with `now`: the first one of those, if any has something. */
+function nearestIn<S extends Step>(
+  places: ReadonlyArray<Place<S>>,
+  now: Step,
+): Place<S> | undefined {
+  const shared = places.map(({ step }) => sharedFields(step.payload, now.payload));
   const most = Math.max(...shared);
-  return most > 0 ? shared.indexOf(most) : -1;
+  return most > 0 ? places[shared.indexOf(most)] : undefined;
 }
 
 /** How many fields two payloads have in common. */
@@ -109,36 +174,40 @@ export function createEarlierEmits(steps: readonly Step[]): {
   readonly others: () => readonly string[];
 } {
   type Held = { readonly now: Step; readonly publish: () => void };
-  /** The stored ones, and what counts as one that has another payload. */
-  type Stored = { readonly step: Step; isFound: boolean; held?: Held | undefined };
-  const lines = new Map<string, Stored[]>();
-  for (const step of steps) {
-    const line = lines.get(keyOf(step)) ?? [];
-    lines.set(keyOf(step), line);
-    line.push({ step, isFound: false });
-  }
-  /** Has `held` take the place of one that is free, if there is any. */
-  const hold = (line: readonly Stored[], held: Held): void => {
-    const free = line.filter(({ isFound, held }) => !isFound && !held);
-    const steps = free.map(({ step }) => step);
-    const place = free[Math.max(0, nearestIn(steps, held.now))];
-    if (place) place.held = held;
-    else held.publish();
+  const lines = new Map([...linesOf(steps)].map(([key, line]) => [key, createPlaces(line)]));
+  /** What counts as one that has another payload, by the place that it has taken. */
+  const heldIn = new Map<Place<Step>, Held>();
+  const isFound = new Set<Place<Step>>();
+  /** Has `held` take a place that is free, if there is any. */
+  const hold = (line: Places<Step>, held: Held): void => {
+    const free = line.free();
+    const place = nearestIn(free, held.now) ?? free[0];
+    if (!place) {
+      held.publish();
+      return;
+    }
+    place.isTaken = true;
+    heldIn.set(place, held);
   };
   const emit = (now: Step, publish: () => void): void => {
-    const line = lines.get(keyOf(now)) ?? [];
-    const isSame = ({ step, isFound }: Stored): boolean =>
-      !isFound && isSameJson(step.payload, now.payload);
-    const same = line.find((it) => isSame(it) && !it.held) ?? line.find(isSame);
-    // When this is the stored one, the other one that was taken for it is not.
-    const moved = same ? same.held : { now, publish };
-    if (same) {
-      same.isFound = true;
-      same.held = undefined;
+    const line = lines.get(keyOf(now));
+    if (!line) {
+      publish();
+      return;
     }
+    const same = line.with(now.payload);
+    const place = same.find(isFree) ?? same.find((it) => !isFound.has(it));
+    if (!place) {
+      hold(line, { now, publish });
+      return;
+    }
+    place.isTaken = true;
+    isFound.add(place);
+    // When this is the stored one, the other one that was taken for it is not.
+    const moved = heldIn.get(place);
+    heldIn.delete(place);
     if (moved) hold(line, moved);
   };
-  const others = (): string[] =>
-    [...lines.values()].flat().flatMap(({ held }) => (held ? [held.now.name] : []));
+  const others = (): string[] => [...heldIn.values()].map(({ now }) => now.name);
   return { emit, others };
 }
