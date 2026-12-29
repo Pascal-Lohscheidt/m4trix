@@ -6,7 +6,7 @@ sidebarTitle: "Testing"
 
 An agent is a function of its input, and a network runs in your test process in milliseconds. So test both as they are; there is nothing to mock but your own services and the model.
 
-The examples use [Vitest](https://vitest.dev). Any other test runner works too.
+The examples use [Vitest](https://vitest.dev). [Jest](#with-jest) needs a setting.
 
 ## The code under test
 
@@ -88,3 +88,29 @@ To judge the answers of a real model, use [evals](../evals/overview.md).
 `@m4trix/core/testing` has the tests that every [store](../api-reference/stores.md#writing-a-store-adapter) and every [transport](../api-reference/stores.md#event-transport) has to pass. They take the functions of your test runner:
 
 <Snippet file="guides/testing/contracts-test.mts" region="contracts" title="contracts.test.ts" twoslash={false} />
+
+## With Jest
+
+Effect has [ES modules only](../getting-started/install.md#what-you-need), and Jest loads these with a flag of Node:
+
+```bash
+NODE_OPTIONS=--experimental-vm-modules npx jest
+```
+
+Your tests have to stay ES modules too. With TypeScript and [`@swc/jest`](https://swc.rs/docs/usage/jest):
+
+```js title="jest.config.mjs"
+export default {
+  testEnvironment: 'node',
+  extensionsToTreatAsEsm: ['.ts'],
+  transform: {
+    '^.+\\.ts$': [
+      '@swc/jest',
+      { module: { type: 'es6' }, jsc: { parser: { syntax: 'typescript' }, target: 'es2022' } },
+    ],
+  },
+};
+```
+
+- **`jest` is no global then:** `import { jest } from '@jest/globals'`.
+- **If your tests are CommonJS,** you need Jest 30 and Node 24.9 or newer, also with the flag. Otherwise Jest says `Must use import to load ES Module`.
