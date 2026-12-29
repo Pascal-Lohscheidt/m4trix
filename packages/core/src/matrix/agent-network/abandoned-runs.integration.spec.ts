@@ -219,6 +219,24 @@ describe('a run whose process is gone', () => {
     expect(await soon(run.outcome())).toMatchObject({ status: 'completed' });
   });
 
+  it('is ended by the process that has taken it over as soon as the store lets it, although nobody asks again', async () => {
+    const { shared } = await goneRun();
+    await vi.advanceTimersByTimeAsync(31 * SECOND);
+    let isDown = true;
+    const store = connectionTo(shared.store, async (call, goOn) => {
+      if (isDown && call === 'runs.heartbeat') throw new Error('no connection');
+      return goOn();
+    });
+    const other = await startProcess({ ...shared, store }, quick);
+    const start = other.app.start(Go.make({}), { contextId, whenBusy: 'reject' });
+    await expect(soon(start)).rejects.toMatchObject({ _tag: 'ConversationBusyError' });
+    expect(await shared.runs.get(key, 'gone')).toMatchObject({ open: true, epoch: 2 });
+    isDown = false;
+    await vi.advanceTimersByTimeAsync(5 * SECOND);
+    expect(await shared.stored()).toEqual(['go', 'step', 'm4trix:run.failed']);
+    expect(await shared.runs.get(key, 'gone')).toMatchObject({ open: false, result: abandoned });
+  });
+
   it('is ended, too, when nobody heard that this process has taken it over', async () => {
     const { shared } = await goneRun();
     await vi.advanceTimersByTimeAsync(31 * SECOND);

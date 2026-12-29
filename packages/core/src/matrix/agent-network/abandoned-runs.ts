@@ -160,12 +160,31 @@ export function createAbandonedRuns(options: {
 
   const endThose = async (
     records: readonly RunRecord[],
-    cancels: Cancels,
+    findCancels: () => Promise<Cancels>,
     ownership: Ownership,
     foundBy: FoundBy | undefined,
     why?: string,
   ): Promise<void> => {
     const ids = new Set(records.map(({ runId }) => runId));
+    let cancels: Cancels | undefined;
+    /** How a run ended, and what the ledger is told of that. */
+    const endOf = async (record: RunRecord) => {
+      // Once for all of them.
+      cancels ??= await findCancels();
+      const { runId, key, data } = record;
+      const cancel = cancels.get(runId);
+      const outcome: RunOutcome = cancel
+        ? { status: 'cancelled', payload: { reason: cancel.reason } }
+        : abandonedOutcome(why);
+      const { principalId } = data as RunData;
+      const event = endOfRun(
+        { ...record, contextId: key.contextId, principalId },
+        outcome,
+        channels(),
+      );
+      const result = resultOf(event) as RunResult;
+      return { outcome, result, end: { event, result, acknowledge: cancel?.acknowledge ?? [] } };
+    };
     // A parent comes before the runs begun in it, and is closed after them.
     for (const record of [...records].reverse()) {
       const owed = reportIn(record.data);
@@ -180,23 +199,19 @@ export function createAbandonedRuns(options: {
       }
       const { runId, key } = record;
       const data = record.data as RunData;
-      const run = { ...record, contextId: key.contextId, principalId: data.principalId };
-      const cancel = cancels.get(runId);
-      const outcome: RunOutcome = cancel
-        ? { status: 'cancelled', payload: { reason: cancel.reason } }
-        : abandonedOutcome(why);
-      const event = endOfRun(run, outcome, channels());
-      const result = resultOf(event) as RunResult;
-      const end = { event, result, ...(cancel && { acknowledge: cancel.acknowledge }) };
       // What became of a run that it began itself, this process has said already.
       const isToldOf = record.epoch > 1 && data.origin !== undefined && foundBy !== undefined;
       const { parentRunId } = record;
       const isInAnother = parentRunId !== undefined && ids.has(parentRunId);
+      let ended: Awaited<ReturnType<typeof endOf>> | undefined;
+      // From here on it is to be ended, also when the store fails with the first question.
       const settling = ownership.settle(record, async () => {
+        ended ??= await endOf(record);
+        const { outcome, result, end } = ended;
         // Both reject for one that has ended since it was found: a store may take its time to answer.
         if (isToldOf) await reports.owe(ownership, { ...record, data }, result);
         await closeFor(foundBy, ownership, record, end);
-        if (!isInAnother && !cancel) {
+        if (!isInAnother && outcome.status !== 'cancelled') {
           logger.warn(
             `[m4trix] ended run ${runId} as failed (abandoned): ` +
               `${why ?? 'the process that had it is gone, or was silent for longer than its lease'}.`,
@@ -211,13 +226,13 @@ export function createAbandonedRuns(options: {
     }
   };
 
-  const endAll: AbandonedRuns['endAll'] = async (records, ownership, foundBy, why) =>
-    endThose(records, await cancelsOf(records, ownership), ownership, foundBy, why);
+  const endAll: AbandonedRuns['endAll'] = (records, ownership, foundBy, why) =>
+    endThose(records, () => cancelsOf(records, ownership), ownership, foundBy, why);
 
   const endCancelled: AbandonedRuns['endCancelled'] = async (records, ownership, foundBy) => {
     const cancels = await cancelsOf(records, ownership);
     const isCancelled = ({ runId }: RunRecord): boolean => cancels.has(runId);
-    await endThose(records.filter(isCancelled), cancels, ownership, foundBy);
+    await endThose(records.filter(isCancelled), async () => cancels, ownership, foundBy);
     return records.filter((record) => !isCancelled(record));
   };
 
