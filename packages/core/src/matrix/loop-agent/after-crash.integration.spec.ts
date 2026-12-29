@@ -7,14 +7,15 @@ import { describe, expect, test } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import { useFakeProcesses } from '../agent-network/processes.spec-helper.js';
-import { AssistantMessage, UserMessage } from '../chat/events.js';
 import type { ConversationEntry } from '../chat/conversation.js';
 import { ANSWER_TOOL_NAME } from '../chat/event-names.js';
+import { AssistantMessage, UserMessage } from '../chat/events.js';
 import type { ModelRequest } from '../model/chat-model.js';
 import { Tool } from '../tool.js';
 import { codeTool } from '../tool-sources/code-tool.js';
 import { toolSearch } from '../tool-sources/tool-search.js';
 import { LoopAgent } from './loop-agent.js';
+import { textOf } from './model-step.js';
 import {
   agents,
   callsOn,
@@ -26,7 +27,6 @@ import {
   outputsOn,
   type Sent,
 } from './mortal-chat.spec-helper.js';
-import { textOf } from './model-step.js';
 import type { LoopToolCall } from './options.js';
 import { subAgentTool } from './sub-agent-tool.js';
 
@@ -126,7 +126,8 @@ describe('a turn whose process is killed at any call of the store', () => {
         let onAnswer = (): void => {};
         const answers = models(({ messages }) => {
           onAnswer();
-          return { text: ['Answer', ` to ${writtenIn(messages)}.`], waitFor: moment() };
+          const text = ['Answer', ` to ${writtenIn(messages)}.`];
+          return { text, waitFor: moment(), usage: { inputTokens: 3, outputTokens: 4 } };
         });
         const chat = await open(() => agents(answers, {}));
         const second = new Promise<Sent | undefined>((resolve) => {
@@ -149,6 +150,9 @@ describe('a turn whose process is killed at any call of the store', () => {
           ...(isPatient ? [] : [['Hi', 'Answer to 1.']]),
         ]).toContainEqual(texts);
         if (texts.length === 2) lost += 1;
+        // Also of one that the next server has made of a step.
+        const answered = segments.filter(({ data }) => data.kind === 'answer');
+        for (const { data } of answered) expect(data).toMatchObject({ tokens: 7 });
         const replies = (await chat.page()).filter(({ role }) => role === 'assistant');
         expect(replies.every((reply) => 'status' in reply && reply.status === 'done')).toBe(true);
       });

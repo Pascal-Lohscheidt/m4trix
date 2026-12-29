@@ -1,8 +1,5 @@
 import { expect } from 'vitest';
-import type { ModelRequest } from '../model/chat-model.js';
 import type { ScriptedTurn } from '../../testing/scripted-model.js';
-import { LoopAgent } from './loop-agent.js';
-import { type StrictModel, strictModel } from './strict-model.spec-helper.js';
 import type { AgentNetwork, AgentNetworkSetupOptions } from '../agent-network/agent-network.js';
 import { soon } from '../agent-network/processes.spec-helper.js';
 import {
@@ -11,9 +8,9 @@ import {
   SECOND,
   type StoreCall,
 } from '../agent-network/recovery.spec-helper.js';
-import type { OpenRun } from '../agent-network/stores/run-ledger.js';
 import type { RunData } from '../agent-network/run-data.js';
 import type { RunOutcome } from '../agent-network/run-lifecycle.js';
+import type { OpenRun } from '../agent-network/stores/run-ledger.js';
 import type { BusyPolicy } from '../agent-network/when-busy.js';
 import { applyChatEvent } from '../chat/apply-chat-event.js';
 import {
@@ -33,6 +30,9 @@ import {
   ReasoningDelta,
   TextDelta,
 } from '../chat/events.js';
+import type { ModelRequest } from '../model/chat-model.js';
+import { LoopAgent } from './loop-agent.js';
+import { type StrictModel, strictModel } from './strict-model.spec-helper.js';
 
 /**
  * A chat whose server is killed at any moment, and has another one take its place. All of it happens

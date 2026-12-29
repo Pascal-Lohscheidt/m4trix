@@ -19,8 +19,8 @@ import { serveStore } from '../agent-network/stores/remote-store.spec-helper.js'
 import { applyChatEvent } from '../chat/apply-chat-event.js';
 import type { ChatMessage, ChatToolPart } from '../chat/chat-message.js';
 import { createChat } from '../chat/create-chat.js';
-import { TaskFinished } from '../chat/events.js';
 import { ChatEventName, RUN_QUEUED, RUN_RECOVERED } from '../chat/event-names.js';
+import { TaskFinished } from '../chat/events.js';
 import {
   type FollowedEvent,
   type FollowRunOptions,

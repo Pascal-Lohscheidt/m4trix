@@ -2,10 +2,10 @@ import { Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';
 import type { AnyToolDefinition } from './tool.js';
 import { Tool, type ToolDefinition } from './tool.js';
+import type { ToolSource } from './tool-source.js';
 import { codeTool } from './tool-sources/code-tool.js';
 import { type McpClient, mcpTools } from './tool-sources/mcp-tools.js';
 import { toolSearch } from './tool-sources/tool-search.js';
-import type { ToolSource } from './tool-source.js';
 
 const pay = Tool.of({ name: 'pay', description: 'Pays' }).input(S.Struct({ amount: S.Number }));
 
