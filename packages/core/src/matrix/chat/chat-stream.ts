@@ -30,7 +30,10 @@ export const idsOf = ({ contextId, principal }: ChatScope): Conversation => ({
  * those of reports: the agent has yet to hear of a task that is over, so nobody has said so.
  */
 export const lineOf = ({ plane }: App, chat: ChatScope): readonly Envelope[] =>
-  waitingIn(plane, storeKeyOf(idsOf(chat))).filter((event) => !isReport(event));
+  allInLine({ plane }, chat).filter((event) => !isReport(event));
+
+const allInLine = ({ plane }: Pick<App, 'plane'>, chat: ChatScope): readonly Envelope[] =>
+  waitingIn(plane, storeKeyOf(idsOf(chat)));
 
 /** That the run of `start` waits, with what it waits with, as the stream of a chat says it. */
 export const asWaiting = ({ plane }: App, start: Envelope): ChatEventLike => ({
@@ -111,16 +114,19 @@ export function chatStreams(
     /** What the page is told of the runs of the chat, and all that somebody has: also one that ends. */
     const readRuns = async () => {
       const own = goingOnIn(app.plane, chat.contextId, chat.principal?.id);
-      const inLine = lineOf(app, chat).map(({ meta }) => meta.runId);
+      const inLine = allInLine(app, chat);
       const here = own.map(({ runId }) => runId);
       const isOpen = isOpenIn(app.plane);
       const newest = isOpen ? await app.history(chat).context({ limit: NEWEST }) : { events: [] };
       const [elsewhere, answers] = await Promise.all([
         goingOnElsewhere(app, chat, newest.events, here),
-        Promise.all(inLine.map((runId) => isOpen?.({ ...idsOf(chat), runId }))),
+        Promise.all(inLine.map(({ meta }) => isOpen?.({ ...idsOf(chat), runId: meta.runId }))),
       ]);
       // Another server may have had one that waits here. This one finds that out when its turn comes.
-      const waiting = inLine.filter((_, at) => answers[at] === undefined);
+      const begunBefore = inLine.filter((_, at) => answers[at] !== undefined);
+      const waiting = inLine
+        .filter((start) => !begunBefore.includes(start) && !isReport(start))
+        .map(({ meta }) => meta.runId);
       const running = own.flatMap(({ runId, isEnding }) => (isEnding ? [] : [runId]));
       const payload: ChatRuns = { running: [...running, ...elsewhere], waiting };
       const said: Envelope = {
@@ -129,7 +135,7 @@ export function chatStreams(
         payload,
       };
       const known = [...here, ...elsewhere];
-      const begun = new Set([...known, ...inLine.filter((runId) => !waiting.includes(runId))]);
+      const begun = new Set([...known, ...begunBefore.map(({ meta }) => meta.runId)]);
       return { said, known, begun };
     };
     // The stream follows by now: whatever changes from here on is among its events.
