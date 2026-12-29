@@ -187,6 +187,8 @@ export type RunStarter = RunBeginner & {
   readonly fork: (effect: Effect.Effect<void>) => void;
   /** Succeeds once nothing it was given to run is going on. */
   readonly awaitIdle: Effect.Effect<void>;
+  /** Succeeds once the run `runId` is carried out (see `ClaimedRun`), traced and all. */
+  readonly awaitCarriedOut: (runId: string) => Effect.Effect<void>;
 };
 
 /** A run of another process, for `RunStarter.resume`. */
@@ -279,6 +281,8 @@ export const createRunStarter = (own: {
       }),
     );
     const running = yield* FiberSet.make<void, never>();
+    /** For each run that is being carried out, what succeeds once that is done. */
+    const beingCarriedOut = new Map<string, Effect.Effect<void>>();
     const readStored = createHandleReader(plane);
 
     const unheard = unheardIn.get(network) ?? new Set();
@@ -490,6 +494,7 @@ export const createRunStarter = (own: {
       });
       const delivered = Deferred.makeUnsafe<boolean, unknown>();
       const carriedOut = Deferred.makeUnsafe<void>();
+      const awaitCarriedOut = Deferred.await(carriedOut);
       /** Until the start event is delivered. */
       const letGo = run.hold();
       // A new run tells its tracer when the store has its start event, which this one has already.
@@ -511,6 +516,7 @@ export const createRunStarter = (own: {
       );
 
       const carryOut = Effect.gen(function* () {
+        beingCarriedOut.set(runId, awaitCarriedOut);
         const { origin } = begun ?? {};
         if (origin) untold.add(runId);
         yield* Effect.forkChild(run.supervise(checked.timeouts));
@@ -554,7 +560,14 @@ export const createRunStarter = (own: {
         );
         // A tree of runs is flushed as one, by its outermost.
         if (!parent) yield* Effect.promise(() => tracer.flush());
-      }).pipe(Effect.ensuring(Deferred.succeed(carriedOut, undefined)));
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (beingCarriedOut.get(runId) === awaitCarriedOut) beingCarriedOut.delete(runId);
+            Deferred.doneUnsafe(carriedOut, Exit.void);
+          }),
+        ),
+      );
 
       const follow = (): Effect.Effect<RunHandle, RunRefusal> => {
         const { log } = recordRun(
@@ -577,7 +590,7 @@ export const createRunStarter = (own: {
         run,
         mayBeRefused: checked.isIdGiven || (!checked.isAlone && checked.policy !== 'parallel'),
         carryOut,
-        carriedOut: Deferred.await(carriedOut),
+        carriedOut: awaitCarriedOut,
         delivered: Deferred.await(delivered),
         outcome: () => outcomeOf(run),
         answer: answerNow,
@@ -810,5 +823,6 @@ export const createRunStarter = (own: {
       tellEnd,
       fork,
       awaitIdle: FiberSet.awaitEmpty(running),
+      awaitCarriedOut: (runId) => Effect.suspend(() => beingCarriedOut.get(runId) ?? Effect.void),
     };
   });

@@ -438,6 +438,21 @@ describe('the runs of the in-memory store', () => {
         }),
       ],
       [
+        'a releaseRun that gives up all runs of the owner',
+        'runs: releaseRun > gives up a run with its tree, and leaves the owner the others',
+        (inner) => ({ runs: { releaseRun: ({ owner }) => inner.runs.release(owner) } }),
+      ],
+      [
+        'a releaseRun that does not look whose the run is by now',
+        'runs: releaseRun > leaves a run alone that is not of that owner, in that epoch, or is over',
+        (inner) => ({
+          runs: {
+            releaseRun: async ({ key, runId }) =>
+              inner.runs.releaseRun?.((await inner.runs.get(key, runId)) as RunRecord),
+          },
+        }),
+      ],
+      [
         'a deleteContext that leaves the runs',
         'runs: deleteContext > deletes the runs too: an open one is refused at its next write',
         () => ({ store: { deleteContext: async () => {} } }),

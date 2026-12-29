@@ -26,6 +26,13 @@ export type RunStreams = {
   readonly finish: () => void;
   /** Succeeds once `finish` was called and nothing is on its way any more (`sending`). */
   readonly finished: Effect.Effect<void>;
+  /** Says that other processes can have the run `runId` from now on. */
+  readonly leave: (runId: string) => void;
+  /**
+   * Succeeds once `leave` was called for the run `runId`, or `finished` does: whoever reads it comes
+   * back, and finds it where it goes on.
+   */
+  readonly left: (runId: string) => Effect.Effect<void>;
 };
 
 export function createRunStreams(): RunStreams {
@@ -36,6 +43,13 @@ export function createRunStreams(): RunStreams {
   let onTheirWay = 0;
   const endReaders = (): void => {
     if (isFinishing && onTheirWay === 0) Deferred.doneUnsafe(finished, Exit.void);
+  };
+  /** For each run that others can have, or that somebody waits for: done once that is so. */
+  const leaving = new Map<string, Deferred.Deferred<void>>();
+  const leavingOf = (runId: string): Deferred.Deferred<void> => {
+    const known = leaving.get(runId) ?? Deferred.makeUnsafe<void>();
+    leaving.set(runId, known);
+    return known;
   };
   /** How many streams each run has that has one. */
   const ofRun = new Map<string, number>();
@@ -120,5 +134,10 @@ export function createRunStreams(): RunStreams {
       endReaders();
     },
     finished: Deferred.await(finished),
+    leave: (runId) => void Deferred.doneUnsafe(leavingOf(runId), Exit.void),
+    left: (runId) =>
+      Effect.suspend(() =>
+        Effect.raceFirst(Deferred.await(leavingOf(runId)), Deferred.await(finished)),
+      ),
   };
 }

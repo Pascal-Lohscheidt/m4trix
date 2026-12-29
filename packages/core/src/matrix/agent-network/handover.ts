@@ -16,7 +16,7 @@ import type { RunElsewhere } from './runs-elsewhere.js';
  *    begun comes to its end and is noted, and so does a tool that needs no more (see
  *    `kept-calls.ts`). What agents have reported of their usage that are still at work is noted last.
  * 3. Then the run `isLost`: over here, without a word of it. The ledger still has it as one of this
- *    process, until that gives up all of them (`Ownership.stop`).
+ *    process, until its trace is sent as well and the tree is given up (see `handOverRuns`).
  *
  * What is not noted by then the other process does again.
  */

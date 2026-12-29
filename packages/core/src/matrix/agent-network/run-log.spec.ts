@@ -293,7 +293,7 @@ describe('the log of a run that goes from one process to another', () => {
   };
 
   /** The run in this process. */
-  const here = async (goesTo?: RunElsewhere) => {
+  const here = async (goesTo?: RunElsewhere, isHandedOver = false) => {
     const plane = await Effect.runPromise(
       createEventPlane({ network: AgentNetwork.setup(() => {}) }),
     );
@@ -307,6 +307,7 @@ describe('the log of a run that goes from one process to another', () => {
       },
       awaitConcluded: Deferred.await(concluded),
       elsewhere: () => goesTo,
+      isHandedOver: () => isHandedOver,
       outcome: () => outcome,
       isDuplicate: () => false,
     } as unknown as TrackedRun;
@@ -373,6 +374,36 @@ describe('the log of a run that goes from one process to another', () => {
     const names = (await drain(log.read())).map(({ meta, name }) => meta.eventId ?? name);
     expect(names.slice(0, 2)).toEqual(['e1', 'e2']);
     expect(names).toHaveLength(3);
+  });
+
+  test.each([
+    ['handed over: once others can have it', true],
+    ['lost: once the app is over', false],
+  ])('ends in an app that has %s', async (_, isHandedOver) => {
+    const { run } = elsewhere();
+    const { running, tell, conclude } = await here(run, isHandedOver);
+    const { log } = recordRun(running.plane, running.run, meta, options);
+    const ids: Array<string | undefined> = [];
+    let isOver = false;
+    void (async () => {
+      for await (const event of log.read()) ids.push(event.meta.eventId);
+      isOver = true;
+    })();
+    tell(stored('e1'));
+    await conclude();
+    const streams = runStreams(running.plane);
+    streams.leave('another');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(isOver).toBe(false);
+    streams.leave('r');
+    if (!isHandedOver) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(isOver).toBe(false);
+      streams.finish();
+    }
+    await vi.waitFor(() => expect(isOver).toBe(true));
+    // Nothing says that it is over.
+    expect(ids).toEqual(['e1']);
   });
 
   test('is about the run that takes its event, and is shared by all of those', async () => {

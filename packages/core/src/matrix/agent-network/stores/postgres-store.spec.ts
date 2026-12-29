@@ -442,6 +442,7 @@ describe('createPostgresStore on PGlite', () => {
     const page = await store.readContext(run.key, { limit: 1, names: ['a', 'start'] });
     await store.readContext(run.key, { after: page.head });
     await store.readRun(run.key, run.runId);
+    await store.runs.releaseRun?.(run);
     await store.runs.release(run.owner);
     await store.runs.claim({ owner: 'process-2', leaseMs: 60_000, group: run.group, limit: 1 });
     await store.purge({ olderThan: '1 day' });

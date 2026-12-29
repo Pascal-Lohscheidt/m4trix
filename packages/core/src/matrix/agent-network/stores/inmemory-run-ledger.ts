@@ -1,5 +1,6 @@
 import type { AgentNetworkStoreKey, StoredEvent } from './agent-network-store.js';
 import {
+  nobodyAfter,
   RunFencedError,
   type RunGuard,
   type RunLedger,
@@ -358,6 +359,14 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
       const lease = renew(owner, 0);
       if (!lease.released) lease.lapses++;
       lease.released = true;
+    },
+
+    releaseRun: async (ref) => {
+      const run = find(ref.key, ref.runId);
+      if (!run || run.closed || !isThat(run, ref)) return;
+      const nobody = nobodyAfter(ref.owner);
+      leases.set(nobody, { until: now(), released: true, lapses: 0 });
+      run.tree.owner = nobody;
     },
   };
 

@@ -80,6 +80,9 @@ export function boundStore(store: AgentNetworkStore, timeout: Duration.Input): A
     claim: bounded('runs.claim', (...args) => runs.claim(...args)),
     owned: bounded('runs.owned', (...args) => runs.owned(...args)),
     release: bounded('runs.release', (...args) => runs.release(...args)),
+    ...(runs.releaseRun && {
+      releaseRun: bounded('runs.releaseRun', runs.releaseRun.bind(runs)),
+    }),
   });
 
   const { readLatest, readEnds, deleteContext, runs } = store;

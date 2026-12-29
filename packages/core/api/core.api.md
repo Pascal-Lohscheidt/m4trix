@@ -2631,6 +2631,7 @@ export interface RunLedger {
     open(run: OpenRun): Promise<OpenRunResult>;
     owned(owner: string): Promise<readonly RunRecord[]>;
     release(owner: string): Promise<void>;
+    releaseRun?(run: RunRef): Promise<void>;
     send(key: AgentNetworkStoreKey, runId: string, message: {
         readonly id: string;
         readonly body: unknown;

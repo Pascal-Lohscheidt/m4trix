@@ -660,6 +660,142 @@ describe('something the store has to be told of a run that is over', () => {
   });
 });
 
+describe('a run that is left to others by itself', () => {
+  /** The run `a` with one that was begun in it, and `b`. */
+  const begin = async (options: Parameters<typeof create>[0] = {}) => {
+    const it = create(options);
+    const [root, other] = [await it.open('a'), await it.open('b')];
+    const { run: child } = await it.ownership.open(
+      { ...newRun('a/1'), slot: 'none', parent: root },
+      () => void it.lost.push('a/1'),
+    );
+    return { ...it, root, other, child };
+  };
+  const down = new Error('no connection');
+
+  it('goes with those begun in it, and the others stay', async () => {
+    const { ownership, inner, heartbeat, lost, root, other, child } = await begin();
+    expect(await ownership.leave(root)).toBe(true);
+    for (const run of [root, child]) {
+      expect(await inner.get(run.key, run.runId)).toMatchObject({ epoch: 1, abandoned: true });
+      expect(await ownership.isHeld(run)).toBe(false);
+    }
+    expect(ownership.isHeld(other)).toBe(true);
+    await vi.advanceTimersByTimeAsync(3 * SECOND);
+    expect(heartbeat).toHaveBeenCalledTimes(1);
+    expect(await inner.owned(ownership.owner())).toEqual([other]);
+    expect(vi.getTimerCount()).toBe(1);
+
+    expect(await ownership.leave(other)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(lost).toEqual([]);
+  });
+
+  it('is no loss, also when a sign of life says so before the ledger has answered', async () => {
+    const answer = createDoor();
+    const { ownership, lost, root, takeOver } = await begin({
+      wrap: ({ releaseRun }) => ({
+        releaseRun: async (run) => {
+          await releaseRun?.(run);
+          await answer.opened;
+        },
+      }),
+    });
+    const leaving = ownership.leave(root);
+    // It was silent for so long that it looks what it still has.
+    await takeOver();
+    await vi.advanceTimersByTimeAsync(3 * SECOND);
+    expect(lost).toEqual(['b']);
+    answer.open();
+    expect(await leaving).toBe(true);
+    expect(lost).toEqual(['b']);
+  });
+
+  it('is told first how those in it have ended, if that was still to be done', async () => {
+    let isDown = true;
+    const { ownership, inner, root, child } = await begin();
+    await ownership.settle(child, async () => {
+      if (isDown) throw down;
+      await ownership.close(child);
+    });
+    isDown = false;
+    expect(await ownership.leave(root)).toBe(true);
+    expect(await inner.get(child.key, child.runId)).toMatchObject({ open: false });
+    expect(await inner.get(root.key, root.runId)).toMatchObject({ open: true, abandoned: true });
+  });
+
+  it('is nothing to give up when all of it is over', async () => {
+    const releaseRun = vi.fn(async () => {});
+    const { ownership, inner, root, child } = await begin({ wrap: () => ({ releaseRun }) });
+    let isDown = true;
+    for (const run of [child, root]) {
+      await ownership.settle(run, async () => {
+        if (isDown) throw down;
+        await ownership.close(run);
+      });
+    }
+    isDown = false;
+    expect(await ownership.leave(root)).toBe(true);
+    expect(await inner.get(root.key, root.runId)).toMatchObject({ open: false });
+    expect(releaseRun).not.toHaveBeenCalled();
+  });
+
+  it('is left with the rest when the ledger fails, which is said once', async () => {
+    const { ownership, inner, logger, root, other } = await begin({
+      wrap: () => ({
+        releaseRun: async () => {
+          throw down;
+        },
+      }),
+    });
+    expect(await ownership.leave(root)).toBe(false);
+    expect(await ownership.leave(other)).toBe(false);
+    expect(logger.error.mock.calls).toEqual([[expect.stringContaining('leave run a to'), down]]);
+    expect(await inner.get(root.key, root.runId)).toMatchObject({ abandoned: false });
+    await ownership.stop();
+    expect(await inner.get(root.key, root.runId)).toMatchObject({ abandoned: true });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('is left with the rest when the ledger cannot give up one alone', async () => {
+    const { ownership, inner, logger, root } = await begin({
+      wrap: () => ({ releaseRun: undefined }) as never,
+    });
+    expect(await ownership.leave(root)).toBe(false);
+    expect(ownership.isHeld(root)).toBe(true);
+    expect(logger.error).not.toHaveBeenCalled();
+    await ownership.stop();
+    expect(await inner.get(root.key, root.runId)).toMatchObject({ abandoned: true });
+  });
+
+  it('is nothing to talk about when that fails after all have been left', async () => {
+    const answer = createDoor();
+    const { ownership, logger, root } = await begin({
+      wrap: () => ({
+        releaseRun: async () => {
+          await answer.opened;
+          throw down;
+        },
+      }),
+    });
+    const leaving = ownership.leave(root);
+    await ownership.stop();
+    answer.open();
+    expect(await leaving).toBe(false);
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(await ownership.leave(root)).toBe(false);
+  });
+
+  it('is that of its namespace: another one may have a run with that id', async () => {
+    const { ownership, inner, root } = await begin();
+    const key = { namespace: 'principal:bob', contextId: 'c' };
+    const { run: theirs } = await ownership.open({ ...newRun('a'), key }, () => {});
+    expect(await ownership.leave(root)).toBe(true);
+    expect(ownership.isHeld(theirs)).toBe(true);
+    expect(await inner.get(key, 'a')).toMatchObject({ abandoned: false });
+  });
+});
+
 describe('a stopped app', () => {
   it('has nothing to say to the store when nothing of it is left', async () => {
     const { ownership, open, release } = create();

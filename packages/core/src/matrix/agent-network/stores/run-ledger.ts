@@ -335,7 +335,27 @@ export interface RunLedger {
    * and it claims none itself.
    */
   release(owner: string): Promise<void>;
+
+  /**
+   * Gives up the tree of runs that `run` is a part of (its root run with all that were begun under
+   * it), and nothing else: the owner keeps its lease and its other runs. Others can claim the tree at
+   * once, and it does not count as a crash. Until then it belongs to nobody. So it is `abandoned`,
+   * `owned` and `heartbeat` leave it out, and what the former owner still writes to it is refused.
+   *
+   * Does nothing for a run that is not open for that owner in that epoch: it may be repeated, also
+   * when somebody has claimed the run since.
+   *
+   * Optional. With it, a process that stops gives up each run as soon as nothing of it is at work
+   * there any more. Without it, all of them wait for the slowest one: then it calls `release`.
+   */
+  releaseRun?(run: RunRef): Promise<void>;
 }
+
+/**
+ * @internal An owner that is no process, and whose lease has ended: that of the runs which `owner`
+ * has given up one by one (see `RunLedger.releaseRun`).
+ */
+export const nobodyAfter = (owner: string): string => `${owner}:left`;
 
 /**
  * A write was refused because the run is not the writer's any more: another process claimed it, it

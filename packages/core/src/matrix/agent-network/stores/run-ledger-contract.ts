@@ -116,6 +116,10 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
   const eventsOf = async (store: AgentNetworkStore, key: AgentNetworkStoreKey): Promise<string[]> =>
     names((await store.readContext(key)).events);
 
+  /** The messages that a sign of life of `owner` is answered with. */
+  const beat = async (runs: RunLedger, owner: string, acknowledge: readonly RunMessage[] = []) =>
+    (await runs.heartbeat({ owner, leaseMs: LONG_LEASE, acknowledge })).messages;
+
   describe('runs: open', () => {
     it('records the run and appends its start event', async ({
       store,
@@ -753,9 +757,6 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
   });
 
   describe('runs: messages', () => {
-    const beat = async (runs: RunLedger, owner: string, acknowledge: readonly RunMessage[] = []) =>
-      (await runs.heartbeat({ owner, leaseMs: LONG_LEASE, acknowledge })).messages;
-
     it('come with every heartbeat of the owner until they are acknowledged', async ({
       runs,
       open,
@@ -1054,6 +1055,153 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       expect((await runs.get(late.key, late.runId))?.abandoned).toEqual(true);
       const claimed = await runs.claim({ ...claim, owner: unique('process') });
       expect(runIds(claimed).sort()).toEqual([run.runId, other.runId, late.runId].sort());
+    });
+  });
+
+  describe('runs: releaseRun', () => {
+    it('gives up a run with its tree, and leaves the owner the others', async ({
+      store,
+      runs,
+      open,
+      group,
+    }) => {
+      if (!runs.releaseRun) return;
+      const root = await open();
+      const child = await open({ parent: root });
+      const other = await open();
+      await runs.note(root, 'step', 1);
+      await runs.send(child.key, child.runId, { id: 'm1', body: 'hi' });
+
+      await runs.releaseRun(root);
+
+      for (const run of [root, child]) {
+        const found = await runs.get(run.key, run.runId);
+        expect([found?.open, found?.abandoned, found?.epoch]).toEqual([true, true, 1]);
+      }
+      expect(await runs.owned(other.owner)).toEqual([other]);
+      expect(await beat(runs, other.owner)).toEqual([]);
+
+      const owner = unique('process');
+      const claimed = await runs.claim({ owner, leaseMs: LONG_LEASE, group, limit: 10 });
+      expect(claimed).toEqual([root, child].map((run) => ({ ...run, owner, epoch: 2 })));
+      expect(await runs.notes(claimed[0] as RunRecord)).toEqual([{ id: 'step', value: 1 }]);
+      expect(ids(await beat(runs, owner))).toEqual(['m1']);
+
+      const event = makeEvent(other.key, other.runId, 'a');
+      expect(await outcomeOf(store.append(other.key, event, other))).toEqual('done');
+      const late = await open({ owner: other.owner });
+      expect((await runs.get(late.key, late.runId))?.abandoned).toEqual(false);
+    });
+
+    it('gives up the whole tree also for a run that is not its root', async ({
+      runs,
+      open,
+      group,
+    }) => {
+      if (!runs.releaseRun) return;
+      const root = await open();
+      const child = await open({ parent: root });
+      const sibling = await open({ parent: root });
+      // What is left of it when the root is over.
+      await runs.close(root);
+
+      await runs.releaseRun(child);
+
+      const claim = { owner: unique('process'), leaseMs: LONG_LEASE, group, limit: 10 };
+      expect(runIds(await runs.claim(claim))).toEqual([child.runId, sibling.runId]);
+    });
+
+    it('refuses what the former owner still writes, also before anybody claims it', async ({
+      store,
+      runs,
+      open,
+      input,
+    }) => {
+      if (!runs.releaseRun) return;
+      const run = await open();
+      const { key, runId } = run;
+      await runs.releaseRun(run);
+
+      const writes: Array<Promise<unknown>> = [
+        store.append(key, makeEvent(key, runId, 'x'), run),
+        runs.note(run, 'step', 1),
+        runs.notes(run),
+        runs.open(input({ parent: run })),
+        runs.close(run, { event: makeEvent(key, runId, 'end') }),
+      ];
+      expect(await Promise.all(writes.map(outcomeOf))).toEqual(writes.map(() => 'refused'));
+      expect(await eventsOf(store, key)).toEqual(['start']);
+      expect(await runs.send(key, runId, { id: 'm1', body: 'hi' })).toEqual(true);
+    });
+
+    it('leaves a run alone that is not of that owner, in that epoch, or is over', async ({
+      runs,
+      open,
+      group,
+    }) => {
+      if (!runs.releaseRun) return;
+      const run = await open();
+      const closed = await open();
+      await runs.close(closed, { result: 'done' });
+      const record = await runs.get(closed.key, closed.runId);
+      await runs.releaseRun(closed);
+      expect(await runs.get(closed.key, closed.runId)).toEqual(record);
+      await runs.releaseRun({ ...run, owner: unique('process') });
+      await runs.releaseRun({ ...run, epoch: 2 });
+      await runs.releaseRun({ ...run, runId: unique('run') });
+      expect(await runs.get(run.key, run.runId)).toEqual(run);
+
+      await runs.releaseRun(run);
+      await runs.releaseRun(run);
+      const claim = { owner: unique('process'), leaseMs: LONG_LEASE, group, limit: 10 };
+      const [claimed] = await runs.claim(claim);
+      expect(claimed?.epoch).toEqual(2);
+      // Its first answer was lost, and somebody has the run by now.
+      await runs.releaseRun(run);
+      expect(await runs.get(run.key, run.runId)).toEqual(claimed);
+
+      // The next one can give it up as well.
+      await runs.releaseRun(claimed as RunRecord);
+      const again = await runs.claim({ ...claim, owner: unique('process') });
+      expect(again.map(({ epoch, crashes }) => [epoch, crashes])).toEqual([[3, 0]]);
+    });
+
+    it('meets others: a write is stored before it or refused, and one claim gets the run', async ({
+      store,
+      runs,
+      open,
+      group,
+    }) => {
+      const { releaseRun } = runs;
+      if (!releaseRun) return;
+      const claimers = Array.from({ length: 3 }, () => unique('process'));
+      for (let round = 0; round < 5; round++) {
+        const run = await open();
+        const others = [await open(), await open()];
+        const write = (name: string) =>
+          outcomeOf(store.append(run.key, makeEvent(run.key, run.runId, name), run));
+        const claimed: string[] = [];
+        const claimAll = async (): Promise<string[] | undefined> => {
+          const claims = claimers.map((owner) =>
+            runs.claim({ owner, leaseMs: LONG_LEASE, group, limit: 2 }),
+          );
+          claimed.push(...(await Promise.all(claims)).flatMap(runIds));
+          return claimed.length > others.length ? claimed : undefined;
+        };
+
+        const [a, b] = await Promise.all([
+          write('a'),
+          write('b'),
+          claimAll(),
+          ...[run, ...others].map((each) => releaseRun.call(runs, each)),
+        ]);
+        await eventually(claimAll);
+
+        expect([...claimed].sort()).toEqual(runIds([run, ...others]).sort());
+        const stored = Object.entries({ a, b }).filter(([, outcome]) => outcome === 'done');
+        const log = await eventsOf(store, run.key);
+        expect(log.slice(1).sort()).toEqual(stored.map(([name]) => name));
+      }
     });
   });
 

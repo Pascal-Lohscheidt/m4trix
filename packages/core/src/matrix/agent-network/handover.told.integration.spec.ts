@@ -150,7 +150,7 @@ describe('what is said of the run in the process that stops', () => {
     const old = await servers.start(staff('old', untilAborted), {
       networkTracer,
       dieAt: ({ name }) => {
-        if (name === 'runs.release') steps.push('given up');
+        if (name === 'runs.releaseRun') steps.push('given up');
         return undefined;
       },
     });

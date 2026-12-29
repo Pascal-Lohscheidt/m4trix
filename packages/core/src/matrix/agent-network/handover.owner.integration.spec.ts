@@ -80,9 +80,9 @@ describe('what a process that hands a run over writes into it', () => {
     await wait(10 * SECOND);
     expect(begun).toEqual([1]);
     const names = calls.map(({ name }) => name);
-    expect(
-      names.slice(names.indexOf('runs.release')).filter((name) => WRITES.includes(name)),
-    ).toEqual([]);
+    const givenUpAt = names.indexOf('runs.releaseRun');
+    expect(givenUpAt).toBeGreaterThan(0);
+    expect(names.slice(givenUpAt).filter((name) => WRITES.includes(name))).toEqual([]);
     expect(calls.filter(({ how }) => how !== 'done')).toEqual([]);
     const { owner: next, epoch } = (await servers.record('r')) as RunRecord;
     expect(next).not.toEqual(owner);

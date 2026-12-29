@@ -120,6 +120,11 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
   let isLast = false;
   let isAnswering = false;
   let leaveApp = (): void => {};
+  /**
+   * The app hands the run `runId` of the conversation over: the reader is over as soon as others can
+   * have that. What it streams from then on can only be read there.
+   */
+  let endWith = (_runId: string): void => {};
   let leaveConversation = (): void => {};
 
   /* ─── The logs ─── */
@@ -205,6 +210,7 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
         // Unless it goes on in another process.
         if (running.run.elsewhere()) log.reread();
         else branch.isFinal = true;
+        if (runId === undefined && running.run.isHandedOver()) endWith(meta.runId);
         // It may be a child run whose end nobody told.
         answer();
       };
@@ -429,7 +435,7 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
     state = 'going';
     leaveConversation = registry.readers.open(conversation);
     if (plane) {
-      const { open: openStream, finished } = runStreams(plane);
+      const { open: openStream, finished, left } = runStreams(plane);
       let close: (() => void) | undefined = openStream();
       let stopWaiting: Fiber.Fiber<void> | undefined;
       leaveApp = () => {
@@ -437,12 +443,19 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
         close = undefined;
         stopWaiting?.interruptUnsafe();
       };
-      stopWaiting = Effect.runFork(
-        Effect.map(finished, () => {
-          isLast = true;
-          answer();
-        }),
-      );
+      const wait = (over: Effect.Effect<void>): void => {
+        stopWaiting?.interruptUnsafe();
+        stopWaiting = Effect.runFork(
+          Effect.map(over, () => {
+            isLast = true;
+            answer();
+          }),
+        );
+      };
+      wait(finished);
+      endWith = (runId) => {
+        if (close) wait(left(runId));
+      };
     }
     open(conversation, undefined, { isAnnounced: true, fromNow });
   };

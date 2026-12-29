@@ -334,7 +334,7 @@ function createRecorder(
           // It was no run then, when another one has its event.
           if (recorded !== ending) return;
           const elsewhere = run.elsewhere();
-          if (elsewhere) goOnElsewhere(elsewhere);
+          if (elsewhere) goOnElsewhere(elsewhere, run.isHandedOver());
           else log.add(runEndEnvelope(ending.meta, run.outcome() as RunOutcome));
         }),
       ),
@@ -342,8 +342,11 @@ function createRecorder(
     stops.add(() => waiting.interruptUnsafe());
   };
 
-  /** Goes on with what `elsewhere` has of the run, for as long as the app is there. */
-  const goOnElsewhere = (elsewhere: RunElsewhere): void => {
+  /**
+   * Goes on with what `elsewhere` has of the run, for as long as the app is there. A run that the app
+   * has handed over only until others can have it.
+   */
+  const goOnElsewhere = (elsewhere: RunElsewhere, isHandedOver = false): void => {
     const { plane } = recorded;
     const meta = { ...recorded.meta, ...elsewhere.meta };
     recorded = { plane, meta };
@@ -354,7 +357,9 @@ function createRecorder(
       leave?.();
       log.end();
     };
-    const stopped = plane && Effect.runFork(Effect.map(runStreams(plane).finished, end));
+    const streams = plane && runStreams(plane);
+    const over = isHandedOver ? streams?.left(meta.runId) : streams?.finished;
+    const stopped = over && Effect.runFork(Effect.map(over, end));
     const leaveIt = (): void => {
       stopped?.interruptUnsafe();
       leave?.();

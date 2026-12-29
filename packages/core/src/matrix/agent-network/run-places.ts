@@ -172,7 +172,7 @@ export type RunPlace = {
    */
   readonly turn: number;
   /** How the ledger knows the run, while it has the place. */
-  readonly ref: () => RunRef | undefined;
+  readonly ref: () => OwnedRun | undefined;
   /** What an event of the run is only stored with: that this process has the run. */
   readonly guard: () => RunGuard;
   /** Whether no other process can have the run by now (see `Ownership`). */
@@ -1007,7 +1007,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       if (ref || !record) return ref;
       if (isOwn(record)) {
         if (!ownership.has(record)) throw new RunFencedError(runId);
-        return { ...self, owner: record.owner };
+        return { ...self, owner: record.owner, rootRunId: record.rootRunId };
       }
       if (saysWhoTook(place, record)) leaveToTaker(record);
       return undefined;

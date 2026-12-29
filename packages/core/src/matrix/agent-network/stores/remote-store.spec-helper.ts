@@ -124,6 +124,7 @@ export function connectStore(port: number): SharedStore & { readonly disconnect:
       claim: call('runs.claim'),
       owned: call('runs.owned'),
       release: call('runs.release'),
+      releaseRun: call('runs.releaseRun'),
     },
     disconnect: () => socket.destroy(),
   };

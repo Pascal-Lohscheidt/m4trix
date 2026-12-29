@@ -132,7 +132,8 @@ type Deeds = {
   readonly wrong: string[];
 };
 
-const agentsOf = (process: string, deeds: Deeds) => {
+/** `lasts`: for how long a step of `ctx.once` goes on, in milliseconds. */
+const agentsOf = (process: string, deeds: Deeds, lasts: () => number) => {
   const by = (): string => `#${process}:${++deeds.names}#`;
   const onceIn = async (
     id: string,
@@ -142,7 +143,7 @@ const agentsOf = (process: string, deeds: Deeds) => {
       const known = deeds.once.get(id) ?? { keys: new Set(), results: [] };
       deeds.once.set(id, known);
       known.keys.add(idempotencyKey);
-      await sleep(5);
+      await sleep(lasts());
       const result = by();
       known.results.push(result);
       return result;
@@ -296,8 +297,12 @@ const agentsOf = (process: string, deeds: Deeds) => {
 const LEASE = 1_000;
 const TICK = 50;
 
-/** Processes that grow one tree, and all that they have stored, in its order. */
-export function createForest(random: Random) {
+/**
+ * Processes that grow one tree, and all that they have stored, in its order. With `isSlow` some steps
+ * take so long that others look for runs meanwhile, a few times.
+ */
+export function createForest(random: Random, { isSlow = false } = {}) {
+  const lasts = (): number => (isSlow && random.chance(0.3) ? 700 : 5);
   const stored: StoredEvent[] = [];
   const deeds: Deeds = { names: 0, once: new Map(), paid: new Map(), wrong: [] };
   const store = onEachWrite(createInMemoryNetworkStore({ durable: true }), async (event, goOn) => {
@@ -326,7 +331,7 @@ export function createForest(random: Random) {
     stored,
     deeds,
     start: ({ start, ...options }: ProcessOptions = {}) =>
-      servers.start(agentsOf(`p${++processes}`, deeds), {
+      servers.start(agentsOf(`p${++processes}`, deeds, lasts), {
         lease: LEASE,
         ...options,
         start: {

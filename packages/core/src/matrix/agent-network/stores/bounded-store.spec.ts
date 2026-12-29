@@ -27,6 +27,7 @@ const silentRuns: RunLedger = {
   claim: never,
   owned: never,
   release: never,
+  releaseRun: never,
 };
 const silent: AgentNetworkStore = {
   append: never,
@@ -71,7 +72,10 @@ describe('a store that does not answer', () => {
   it('is asked all that it can do, and nothing that it cannot', () => {
     const names = (store: AgentNetworkStore) => callsOf(store).map(([name]) => name);
     expect(names(boundStore(silent, 1))).toEqual(names(silent));
-    expect(names(silent)).toHaveLength(17);
+    expect(names(silent)).toHaveLength(18);
+    const { releaseRun: _, ...runs } = silentRuns;
+    const older = { ...silent, runs };
+    expect(names(boundStore(older, 1))).toEqual(names(older));
     const { append, readRun, readContext } = silent;
     const small = { append, readRun, readContext };
     expect(boundStore(small, 1)).toEqual({

@@ -14,7 +14,12 @@ import { runLedgerContract } from './run-ledger-contract.js';
  * What the contract says about guarded writes, which are those of a store that has a ledger; this one
  * is that of a process, and nobody else can claim its runs.
  */
-const OF_THE_STORE = ['runs: guarded append', 'runs: claim', 'runs: deleteContext'];
+const OF_THE_STORE = [
+  'runs: guarded append',
+  'runs: claim',
+  'runs: releaseRun',
+  'runs: deleteContext',
+];
 
 describe('the runs of a process', () => {
   const describeLedger = (name: string, run: () => void) => {

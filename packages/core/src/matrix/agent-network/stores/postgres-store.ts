@@ -12,6 +12,7 @@ import {
   postgresTables,
 } from './postgres-schema.js';
 import {
+  nobodyAfter,
   RunFencedError,
   type RunLedger,
   type RunMessage,
@@ -759,6 +760,29 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
       lapses = o.lapses + CASE WHEN o.released THEN 0 ELSE 1 END
     RETURNING '{}' AS r`;
 
+  /**
+   * The tree goes to an owner that is no process, and whose lease has ended: whatever looks for such
+   * trees finds it. As in `HELD_RUN`, whose it is until then is read from the locked tree. The row of
+   * that owner is left alone unless it is old: `claim` skips the trees of one that is locked, and
+   * `purge` deletes only those that are much older.
+   */
+  const RELEASE_RUN = `WITH held AS MATERIALIZED (
+    SELECT t.id FROM ${t.runs} r
+    JOIN ${t.contexts} c ON c.id = r.context
+    JOIN ${t.trees} t ON t.id = r.tree
+    WHERE r.namespace = $1 AND c.context_id = $2 AND r.run_id = $3 AND r.open
+      AND ${EPOCH} = $4::text::bigint AND t.owner = $5
+    FOR SHARE OF r FOR UPDATE OF t
+  ), nobody AS (
+    INSERT INTO ${t.owners} (owner, expires_at, released)
+    SELECT $6::text, now(), true FROM held WHERE NOT EXISTS (
+      SELECT 1 FROM ${t.owners} WHERE owner = $6 AND expires_at > now() - interval '1 hour'
+    )
+    ON CONFLICT (owner) DO UPDATE SET expires_at = excluded.expires_at
+  )
+  UPDATE ${t.trees} t SET owner = $6::text FROM held WHERE t.id = held.id
+  RETURNING '{}' AS r`;
+
   const runs: RunLedger = {
     durable: true,
     open,
@@ -824,6 +848,10 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
 
     release: async (owner) => {
       await rows(RELEASE, owner);
+    },
+
+    releaseRun: async (ref) => {
+      await rows(RELEASE_RUN, ...refParams(ref), nobodyAfter(ref.owner));
     },
   };
 

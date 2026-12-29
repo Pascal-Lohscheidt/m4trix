@@ -188,6 +188,7 @@ The store in memory and the [Postgres store](../guides/postgres-store.md#runs) h
 | `heartbeat({ owner, leaseMs, acknowledge? })` | Says that a process is alive, and gets the messages for its runs |
 | `claim({ owner, leaseMs, group, limit })` | Takes over runs of processes that are not |
 | `release(owner)` | Lets others take over at once, for example at a deploy |
+| `releaseRun?(run)` | The same for one run, with those that were begun in it. Optional: without it, all runs of a process that stops [move together](../guides/deployment.md#what-happens-to-a-run-that-moves), once the slowest one is ready |
 | `send(key, runId, message)` | Leaves a message for the process that has the run: a request to stop it, an answer to an `ask`, an event |
 | `note(run, id, value)`, `notes(run)` | Keeps small facts about an open run, such as which agent is done with which event, and the results of [`once`](agent.md#once). The first value for an id stays |
 

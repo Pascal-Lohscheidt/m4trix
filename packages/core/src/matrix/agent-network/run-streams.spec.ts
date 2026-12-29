@@ -33,6 +33,19 @@ describe('the streams of a plane', () => {
     expect(await isDone(streams.finished)).toBe(true);
   });
 
+  test('left tells of one run that others can have it, also when asked later', async () => {
+    const streams = createRunStreams();
+    const early = Effect.runPromise(streams.left('r'));
+    streams.leave('r');
+    await early;
+    expect(await isDone(streams.left('r'))).toBe(true);
+    expect(await isDone(streams.left('other'))).toBe(false);
+    expect(await isDone(streams.finished)).toBe(false);
+    // Those that were not left by themselves are with the last ones.
+    streams.finish();
+    expect(await isDone(streams.left('other'))).toBe(true);
+  });
+
   describe('awaitAbandoned', () => {
     beforeEach(() => {
       vi.useFakeTimers();

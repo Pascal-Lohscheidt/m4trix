@@ -37,8 +37,12 @@ const failuresOf = (servers: readonly Server[]): string[] =>
 type Stopping = { readonly server: Server; isStopped: boolean };
 
 /** Grows a tree while one server after the other is stopped, and some die if `areMortal`. */
-async function growWithDeploys(plan: Plan, random: Random, { areMortal = false } = {}) {
-  const forest = createForest(random);
+async function growWithDeploys(
+  plan: Plan,
+  random: Random,
+  { areMortal = false, isSlow = false } = {},
+) {
+  const forest = createForest(random, { isSlow });
   let deploys = 1 + random.upTo(random.oneOf([3, 10]));
   const servers: Stopping[] = [];
   const mortal = (): DieAt => {
@@ -100,6 +104,19 @@ describe('a tree of runs', () => {
     // Unlike after a crash, a step comes to its end, and is known to the next process.
     for (const [id, { results }] of forest.deeds.once) expect(results, id).toHaveLength(1);
     // Who sees a run fail logs that, and nobody else says that something went wrong.
+    expect(failuresOf(servers)).toEqual(whole.failures);
+  });
+
+  // A run that is ready goes on elsewhere while its process still waits for such a step in another.
+  test.each(from(201, 30))('is the same with deploys and slow steps (seed %i)', async (seed) => {
+    const random = randomFrom(seed);
+    const plan = drawPlan(random);
+    const { forest, servers } = await growWithDeploys(plan, random, { isSlow: true });
+    await expectWhole(forest, plan);
+    const whole = await growWhole(plan);
+    expect(summaryOf(forest.stored)).toEqual(whole.summary);
+    expect(usageOf(forest.stored)).toEqual(whole.usage);
+    for (const [id, { results }] of forest.deeds.once) expect(results, id).toHaveLength(1);
     expect(failuresOf(servers)).toEqual(whole.failures);
   });
 

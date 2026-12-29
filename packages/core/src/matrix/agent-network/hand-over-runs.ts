@@ -29,9 +29,14 @@ const REPORT_GRACE = Duration.seconds(1);
  * Stops an app whose runs others carry on (see `Recovery`), and leaves them those that go on after
  * the time to drain. Nothing is cancelled but what waits for its turn: that never began.
  *
- * The order matters. Another process begins with a run as soon as the ledger says that it is free:
- * so before that no agent is at work here any more, all that was emitted is stored, and the traces
- * are sent. The streams end last: whoever comes back finds the run where it is by then.
+ * Each run is left by itself, as soon as it is ready: one whose tool takes its time holds up no
+ * other. For each of them, with the runs begun in it, the order matters. Another process begins with
+ * it as soon as the ledger says that it is free: so before that none of its agents is at work here
+ * any more, all that was emitted is stored, and its trace is sent. Its streams end last: whoever
+ * comes back finds the run where it is by then.
+ *
+ * What is not ready in time is left with all that this process still has: so are those that wait here
+ * to be carried on, and all of them if the ledger cannot give up one alone (`RunLedger.releaseRun`).
  */
 export const handOverRuns = (app: {
   readonly registry: RunRegistry;
@@ -55,22 +60,28 @@ export const handOverRuns = (app: {
 
   /**
    * Does `effect` for each run, also for those that begin meanwhile, such as the report of a detached
-   * run that has ended. Those begun in others go with these.
+   * run that has ended: with `atOnce` while others are still at that. Those begun in others go with
+   * these.
    */
-  const forAll = (effect: (run: RunningRun) => Effect.Effect<unknown>): Effect.Effect<void> => {
+  const forAll = (
+    effect: (run: RunningRun) => Effect.Effect<unknown>,
+    { atOnce = false } = {},
+  ): Effect.Effect<void> => {
     const seen = new Set<string>();
-    const next: Effect.Effect<void> = Effect.suspend(() => {
+    const those: Effect.Effect<void> = Effect.suspend(() => {
       const runs = registry
         .on(plane)
         .filter(({ meta, isChild }) => !isChild && !seen.has(meta.runId));
       for (const { meta } of runs) seen.add(meta.runId);
-      if (runs.length > 0) return Effect.andThen(each(runs, effect), next);
-      // What goes on without a run may be about to begin one.
-      return Effect.flatMap(Effect.timeoutOption(starter.awaitIdle, LOOK_AGAIN), (idle) =>
-        Option.isSome(idle) ? Effect.void : next,
-      );
+      // The end of one may have begun another.
+      return each(runs, (run) => Effect.andThen(effect(run), those));
     });
-    return next;
+    // What goes on without a run may be about to begin one.
+    const later = Effect.flatMap(Effect.timeoutOption(starter.awaitIdle, LOOK_AGAIN), (idle) =>
+      Option.isSome(idle) ? Effect.void : look,
+    );
+    const look: Effect.Effect<void> = atOnce ? all([those, later]) : Effect.andThen(those, later);
+    return look;
   };
 
   /** Not what an agent that goes on waits for: that may still begin within the time to drain. */
@@ -89,19 +100,29 @@ export const handOverRuns = (app: {
     forAll(({ run }) => run.awaitConcluded),
   );
 
-  /** Those left, with the runs begun in them. */
+  /** Those begun in the run `runId`, and in those. */
+  const begunIn = (runId: string): RunningRun[] =>
+    registry
+      .on(plane)
+      .filter(({ parent }) => parent?.runId === runId)
+      .flatMap((child) => [child, ...begunIn(child.meta.runId)]);
+  /** Those left. */
   const left = new Set<RunningRun>();
-  const leave = ({ meta, run, place }: RunningRun): Effect.Effect<void> => {
+  const leave = (running: RunningRun): Effect.Effect<void> => {
+    const { meta, run, place } = running;
     // Only this process knows of a report that the store does not have.
     const isOnItsWay = place?.isReport && place.isPending() && !place.isWaiting();
-    return Effect.andThen(
-      isOnItsWay ? Effect.timeoutOption(run.awaitStored, REPORT_GRACE) : Effect.void,
-      Effect.suspend(() => {
-        for (const running of registry.on(plane)) left.add(running);
-        // On its own: whoever waits for the run is told, also when that takes too long.
-        return Effect.flatMap(Effect.forkDetach(handOver(meta)), Fiber.join);
-      }),
-    );
+    return Effect.gen(function* () {
+      if (isOnItsWay) yield* Effect.timeoutOption(run.awaitStored, REPORT_GRACE);
+      const tree = [running, ...begunIn(meta.runId)];
+      for (const each of tree) left.add(each);
+      // On its own: whoever waits for the run is told, also when that takes too long.
+      yield* Fiber.join(yield* Effect.forkDetach(handOver(meta)));
+      yield* starter.awaitCarriedOut(meta.runId);
+      const ref = place?.ref();
+      if (!ref || !(yield* Effect.promise(() => ownership.leave(ref)))) return;
+      for (const each of tree) runStreams(plane).leave(each.meta.runId);
+    });
   };
 
   return Effect.gen(function* () {
@@ -115,7 +136,7 @@ export const handOverRuns = (app: {
         Effect.timeoutOption(effect, Duration.millis(startedAt + Duration.toMillis(time) - now)),
       );
     recovery.leave();
-    yield* until(LEFT_AFTER, forAll(leave));
+    yield* until(LEFT_AFTER, forAll(leave, { atOnce: true }));
     warnOfUnanswered(
       [...left].filter(({ run }) => !run.neverBegan()),
       logger,
@@ -131,11 +152,12 @@ export const handOverRuns = (app: {
   });
 };
 
+const all = (effects: ReadonlyArray<Effect.Effect<unknown>>): Effect.Effect<void> =>
+  Effect.all(effects, { concurrency: 'unbounded', discard: true });
 const each = <A>(
   items: readonly A[],
   effect: (item: A) => Effect.Effect<unknown>,
-): Effect.Effect<void> =>
-  Effect.forEach(items, effect, { concurrency: 'unbounded', discard: true });
+): Effect.Effect<void> => all(items.map(effect));
 
 /** Says which of `runs`, those left on a plane that stops, the store may not know all of. */
 export function warnOfUnanswered(

@@ -16,7 +16,7 @@ import {
 export type NewRun = Omit<OpenRun, 'owner' | 'leaseMs' | 'group'>;
 
 /** A run as this process began it: `data` says what it starts with. */
-export type OwnedRun = RunRef & Pick<RunRecord, 'data'>;
+export type OwnedRun = RunRef & Pick<RunRecord, 'data' | 'rootRunId'>;
 
 /**
  * With an `epoch` it is only the run as this process had it then: one that it had lost may be its own
@@ -47,7 +47,10 @@ export type Ownership = {
   /** `onLost` is called when another process has the run: this one was silent for too long. */
   readonly open: (run: NewRun, onLost: () => void, onMessage?: OnMessage) => Promise<OpenRunResult>;
   /** Resolves with the messages that nobody has dealt with, and nobody else gets any more. */
-  readonly close: (run: OwnedRun, end?: CloseRun) => Promise<readonly RunMessage[]>;
+  readonly close: (
+    run: Omit<OwnedRun, 'rootRunId'>,
+    end?: CloseRun,
+  ) => Promise<readonly RunMessage[]>;
   /** Knows nothing of the run any more, whatever the ledger has of it, unless it is to be settled. */
   readonly forget: (run: RunId) => void;
   /**
@@ -85,6 +88,12 @@ export type Ownership = {
    */
   readonly isStray: (record: RunRecord) => boolean;
   readonly strays: () => Promise<readonly RunRecord[]>;
+  /**
+   * Leaves the tree of runs that `run` is a part of to other processes, which may begin with it at
+   * once: nothing of it may be at work here any more. Tries a last time what is still to do for it.
+   * Resolves with `false` when the ledger cannot do that for one tree, or has failed: `stop` does it.
+   */
+  readonly leave: (run: OwnedRun) => Promise<boolean>;
   /** Tries a last time what is still to do, and leaves the rest to other processes. */
   readonly stop: () => Promise<void>;
   /** For tests: how many runs the ledger has of it. */
@@ -389,6 +398,41 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     return entry.ending;
   };
 
+  /** Tries a last time what is still to do for `leaving`. */
+  const endAll = (leaving: ReadonlyArray<readonly [string, Entry]>): Promise<unknown> =>
+    Promise.all(leaving.filter(([, { end }]) => end).map(([runId, entry]) => endNow(runId, entry)));
+
+  /** Whether it was said that a tree could not be given up alone. */
+  let isFailureTold = false;
+  const leave = async (run: OwnedRun): Promise<boolean> => {
+    if (!ledger.releaseRun || hasLetGo) return false;
+    const { key, rootRunId } = run;
+    const tree = [...entries].filter(
+      ([, { ref }]) => ref?.rootRunId === rootRunId && ref.key.namespace === key.namespace,
+    );
+    await endAll(tree);
+    const left = tree.filter(([runId, entry]) => entries.get(runId) === entry);
+    if (left.length === 0) return true;
+    // That the ledger has them no more is no news from here on.
+    for (const [, entry] of left) entry.isClosing = true;
+    try {
+      await ledger.releaseRun(run);
+    } catch (error) {
+      // By then all of them are given up, whatever has become of this call.
+      if (!isFailureTold && !hasLetGo) {
+        logger.error(
+          `[m4trix] could not leave run ${rootRunId} to others alone. It goes with the last one that ` +
+            'this process still has:',
+          error,
+        );
+      }
+      isFailureTold = true;
+      return false;
+    }
+    for (const [runId, entry] of left) drop(runId, entry);
+    return true;
+  };
+
   const strays = async (): Promise<readonly RunRecord[]> =>
     id === undefined ? [] : (await ledger.owned(id)).filter(isStray);
   const has = (record: RunRecord): boolean => record.owner === id;
@@ -491,12 +535,11 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     has,
     isStray,
     strays,
+    leave,
 
     stop: async () => {
       isStopped = true;
-      await Promise.all(
-        [...entries].filter(([, { end }]) => end).map(([runId, entry]) => endNow(runId, entry)),
-      );
+      await endAll([...entries]);
       // It says that it is there until it lets go.
       hasLetGo = true;
       for (const { timer } of entries.values()) clearTimeout(timer);
