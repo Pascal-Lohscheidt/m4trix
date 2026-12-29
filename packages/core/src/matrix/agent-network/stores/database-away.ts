@@ -2,14 +2,14 @@
 const PATIENCE_MS = 8_000;
 
 /**
- * What a driver says when it cannot reach the database, or has lost the connection to it. Not when
- * the pool was closed by the app.
+ * What a driver says when it cannot reach the database, gets no answer from it, or has lost the
+ * connection to it. Not when the pool was closed by the app.
  */
 const AWAY: ReadonlySet<unknown> = new Set([
   ...['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH'],
   ...['ENOTFOUND', 'EAI_AGAIN'],
   // postgres.js
-  ...['CONNECTION_CLOSED', 'CONNECT_TIMEOUT'],
+  ...['CONNECTION_CLOSED', 'CONNECT_TIMEOUT', 'QUERY_TIMEOUT'],
   // Postgres: the connection failed.
   ...['08000', '08001', '08003', '08004', '08006'],
   // It shuts down, has crashed, or is starting.
@@ -21,7 +21,7 @@ const AWAY: ReadonlySet<unknown> = new Set([
 ]);
 /** `pg` has no code for these. */
 const AWAY_MESSAGE =
-  /^(Connection terminated|timeout exceeded when trying to connect|Client has encountered a connection error)/;
+  /^(Connection terminated|timeout exceeded when trying to connect|Query read timeout|Client has encountered a connection error)/;
 
 /** Whether `error` says so, or what caused it. */
 export function isAway(error: unknown, depth = 0): boolean {

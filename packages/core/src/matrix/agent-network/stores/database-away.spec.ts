@@ -11,7 +11,9 @@ describe('isAway', () => {
     ['the system, for each address', errorWith('', { errors: [withCode('ECONNREFUSED')] })],
     ['fetch', errorWith('fetch failed', { cause: withCode('ECONNRESET') })],
     ['postgres.js', withCode('CONNECTION_CLOSED')],
+    ['postgres.js that gets no answer', withCode('QUERY_TIMEOUT')],
     ['pg', new Error('Connection terminated unexpectedly')],
+    ['pg that gets no answer', new Error('Query read timeout')],
     ['the pool of pg', new Error('timeout exceeded when trying to connect')],
     ['Postgres that shuts down', withCode('57P01', 'terminating connection')],
     ['Postgres that starts', withCode('57P03', 'the database system is starting up')],
@@ -26,6 +28,7 @@ describe('isAway', () => {
   test.each([
     ['a wrong statement', withCode('42601')],
     ['a wrong password', withCode('28P01')],
+    ['a statement that took too long', withCode('57014')],
     ['a pool that the app has closed (pg)', new Error('Cannot use a pool after calling end')],
     ['a pool that the app has closed (postgres.js)', withCode('CONNECTION_ENDED')],
     ['no error', undefined],
