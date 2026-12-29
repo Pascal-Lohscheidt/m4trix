@@ -65,16 +65,25 @@ It works the same way in a [tool](../api-reference/tools.md):
 
 Each call of the tool has its own steps. When a tool with [`.retry()`](patterns.md#retries) is tried again, a step that worked is not taken again.
 
-**Does a model choose the tools? Then put the call of the model into `once` as well.** Otherwise the model is asked again after a crash. Its new calls have new ids, so their steps count as new, and the money goes back twice. The [loop agent](loop-agent.md) needs no `once` for the model: it stores each step and goes on after the last one. For each of its tools you say whether a call that was at work runs again: [When the server dies](loop-agent.md#when-the-server-dies). When an SDK calls the tools for you, as with [`toAiSdk`](../api-reference/tools.md#in-an-agent), give the payment service a key of your own, such as the id of the order.
+**Does a model choose the tools? Then put the call of the model into `once` as well.** Otherwise the model is asked again after a crash. Its new calls have new ids, so their steps count as new and are taken again. The [loop agent](loop-agent.md) needs no `once` for the model: it stores each step and goes on after the last one. For each of its tools you say whether a call that was at work runs again: [When the server dies](loop-agent.md#when-the-server-dies). When an SDK calls the tools for you, as with [`toAiSdk`](../api-reference/tools.md#in-an-agent), you cannot do that. Then only the key that you give to the service counts, as in the next section.
 
-### Pass on the `idempotencyKey`
+### Pass on a key
 
 Two gaps are left, and `once` cannot close them:
 
 - **The server dies after the payment, and before the result is stored.** Then the function runs again.
 - **The server stands still while the function runs,** for longer than its `lease`, such as a computer that goes to sleep. Another server takes the run and pays. Then the first one wakes up and pays, too. When it stood still before the function began, nothing happens: `once` asks the store first whether the run is still its own.
 
-Nothing on your side can know that the payment was made. The other side can: many services take a key with a request, and do nothing when they know it already. `idempotencyKey` is the same each time the step is taken, and no other step has it.
+Nothing on your side can know that the payment was made. The other side can: many services take a key with a request, and do nothing when they know it already. There are two keys that you can give them:
+
+| Take | For |
+| --- | --- |
+| The id of what the step is about, such as the order | What must happen once **however often somebody asks for it**, such as a payment |
+| The `idempotencyKey` that `once` gives you | What happens again when somebody asks for it again, such as a mail to all readers |
+
+`idempotencyKey` is the same each time the step is taken, but only in one run. When a server dies, the page may say that the order failed, and the customer sends it again. That is another run with another key. The first run is carried on as well, and with `idempotencyKey` the customer pays twice.
+
+You can also keep the second run from beginning: [start it once](../api-reference/running-network.md#start-once), with the id of the order as its key.
 
 ## Choose another behavior
 

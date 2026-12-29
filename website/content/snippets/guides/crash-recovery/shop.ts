@@ -31,7 +31,8 @@ const cashier = Agent.of('cashier')
   .emits([OrderPaid])
   .logic(async ({ triggerEvent, once, emit }) => {
     const { orderId, amount } = triggerEvent.payload;
-    const receipt = await once('charge', async ({ idempotencyKey, signal }) => {
+    const receipt = await once('charge', async ({ signal }) => {
+      const idempotencyKey = `charge:${orderId}`; // one payment for this order, whoever asks
       const charge = await payments.charge({ orderId, amount }, { idempotencyKey, signal });
       return charge.id;
     });
@@ -61,7 +62,8 @@ import { Tool } from '@m4trix/core';
 export const refund = Tool.of({ name: 'refund', description: 'Pays an order back.' })
   .input(S.Struct({ orderId: S.String }))
   .define(({ input, once }) =>
-    once('refund', async ({ idempotencyKey, signal }) => {
+    once('refund', async ({ signal }) => {
+      const idempotencyKey = `refund:${input.orderId}`;
       const { id } = await payments.refund(input, { idempotencyKey, signal });
       return { refundId: id };
     }),
@@ -84,8 +86,8 @@ export const herald = Agent.of('herald')
     reportUsage(usage); // outside of the function: once for each answer, also after a crash
 
     for (const to of readers) {
-      await once(`mail:${to}`, async (call) => {
-        await mails.send({ to, text }, call);
+      await once(`mail:${to}`, async ({ idempotencyKey, signal }) => {
+        await mails.send({ to, text }, { idempotencyKey, signal });
       });
     }
     emit(LaunchTold.make({ text }));

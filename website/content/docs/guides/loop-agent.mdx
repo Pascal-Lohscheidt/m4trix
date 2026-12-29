@@ -291,7 +291,7 @@ A turn does not end with its server. Another one takes it over and goes on after
 | The tool | What you do | A call that was at work |
 | --- | --- | --- |
 | only reads, or may do its work twice | Nothing | runs again |
-| pays, sends or orders, and the service takes a key | Put the step into [`once`](crash-recovery.md#use-once), and pass on the `idempotencyKey` | runs again. When the step is stored, it gets the result. When it is not, the service knows the key |
+| pays, sends or orders, and the service takes a key | Put the step into [`once`](crash-recovery.md#use-once), and pass on [a key](crash-recovery.md#pass-on-a-key) | runs again. When the step is stored, it gets the result. When it is not, the service knows the key |
 | pays, sends or orders, and the service takes no key | `.rerun(false)` | does not run again. The model is told that nobody knows whether it took effect |
 | [asks first](#ask-before-a-tool-runs) | Nothing. `false` is the default here | does not run again. With `once` in it, you can set `.rerun(true)` |
 

@@ -9,6 +9,9 @@ export type OnceControls = {
    * letters and digits. Give it to a service that takes one, such as Stripe. When the process dies
    * after your function has done its work and before its result is stored, the function runs again:
    * by this key the service knows that it has done that already.
+   *
+   * Another run has another key. For what somebody may ask for twice, such as the payment of an order,
+   * give the service the id of the order instead.
    */
   readonly idempotencyKey: string;
   /** Aborted when the run ends; for a tool also when its time is up. */
@@ -22,8 +25,8 @@ export type OnceControls = {
  * differently each time, such as the answer of a model or a random id.
  *
  * ```ts
- * const receipt = await once('charge', async ({ idempotencyKey, signal }) => {
- *   const { id } = await payments.charge({ amount }, { idempotencyKey, signal });
+ * const receipt = await once('charge', async ({ signal }) => {
+ *   const { id } = await payments.charge({ amount }, { idempotencyKey: orderId, signal });
  *   return { id };
  * });
  * ```

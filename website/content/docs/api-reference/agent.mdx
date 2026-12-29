@@ -235,7 +235,7 @@ With `detached: true`, the run goes on when this one is over. Take it for work t
 <Snippet file="guides/crash-recovery/shop.ts" region="payment" title="cashier.ts" />
 
 - **`key`** names the step. Each step of the logic needs one of its own. The same key again rejects, and so does an empty one.
-- **`fn` gets `{ idempotencyKey, signal }`.** The `idempotencyKey` is the same each time this step is taken, and no other step has it. Pass it on: `fn` runs again when the server dies before the result is stored.
+- **`fn` gets `{ idempotencyKey, signal }`.** The `idempotencyKey` is the same each time this step is taken, and no other step has it, nor does another run. `fn` runs again when the server dies before the result is stored, so [give the service a key](../guides/crash-recovery.md#pass-on-a-key): this one, or the id of the order.
 - **The result** is plain data that JSON can hold, or nothing. Otherwise `once` rejects and says where.
 - **When `fn` throws,** `once` rejects with that error and stores nothing. You may use the key again.
 - **Without a [store that several servers share](running-network.md#with-several-servers),** it only runs `fn`.

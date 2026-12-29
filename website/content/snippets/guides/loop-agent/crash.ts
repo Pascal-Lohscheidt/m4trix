@@ -15,8 +15,8 @@ import { S, Tool } from '@m4trix/core';
 export const charge = Tool.of({ name: 'charge', description: 'Charges the card for an order' })
   .input(S.Struct({ order: S.String, amount: S.Number }))
   .define(({ input, once }) =>
-    once('charge', async ({ idempotencyKey, signal }) => {
-      const { id } = await payments.charge(input, { idempotencyKey, signal });
+    once('charge', async ({ signal }) => {
+      const { id } = await payments.charge(input, { idempotencyKey: input.order, signal });
       return { receipt: id };
     }),
   );
