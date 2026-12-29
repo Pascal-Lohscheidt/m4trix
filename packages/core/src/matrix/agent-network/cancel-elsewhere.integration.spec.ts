@@ -168,7 +168,7 @@ describe('a run whose process says nothing', () => {
       },
       owner: 'killed',
       leaseMs: 30 * SECOND,
-      group: 'support',
+      network: 'support',
       slot: 'exclusive',
       data: { version: 1, start: { eventId: 'e1', name: 'say' } },
     });

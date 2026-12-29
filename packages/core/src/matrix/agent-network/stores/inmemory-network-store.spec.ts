@@ -85,7 +85,7 @@ describe('createInMemoryNetworkStore', () => {
       start: event(contextId, 'e'),
       owner: 'process',
       leaseMs: MINUTE,
-      group: 'network',
+      network: 'network',
       slot: 'exclusive',
       data: null,
     });

@@ -843,7 +843,7 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
           start: makeEvent(key, runId, 'a'),
           owner: unique('process'),
           leaseMs: 60_000,
-          group: unique('network'),
+          network: unique('network'),
           slot: 'shared',
           data: null,
         });

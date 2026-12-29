@@ -58,7 +58,7 @@ describe('the runs of the in-memory store', () => {
     start: makeEvent(key(contextId), runId, 'start'),
     owner: 'process-1',
     leaseMs: MINUTE,
-    group: 'network',
+    network: 'network',
     slot: 'shared',
     data: null,
     ...run,
@@ -136,7 +136,7 @@ describe('the runs of the in-memory store', () => {
     const { clock, advance } = manualClock();
     const { runs } = storeWithRuns({ durable: true, clock });
     await runs.open(input('ctx', 'run-1'));
-    const claim = { owner: 'process-2', leaseMs: MINUTE, group: 'network', limit: 10 };
+    const claim = { owner: 'process-2', leaseMs: MINUTE, network: 'network', limit: 10 };
 
     advance(MINUTE - 1);
     expect(await runs.claim(claim)).toEqual([]);
@@ -298,8 +298,8 @@ describe('the runs of the in-memory store', () => {
         'runs: open > two networks on one store do not see each other',
         (inner) => ({
           runs: {
-            open: (run) => inner.runs.open({ ...run, group: 'all' }),
-            claim: (options) => inner.runs.claim({ ...options, group: 'all' }),
+            open: (run) => inner.runs.open({ ...run, network: 'all' }),
+            claim: (options) => inner.runs.claim({ ...options, network: 'all' }),
           },
         }),
       ],

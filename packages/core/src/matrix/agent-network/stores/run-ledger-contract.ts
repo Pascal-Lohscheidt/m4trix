@@ -17,7 +17,7 @@ const SHORT_LEASE = 40;
 type Bench = {
   readonly store: AgentNetworkStore;
   readonly runs: RunLedger;
-  readonly group: string;
+  readonly network: string;
   readonly owner: string;
   /** Opens a run with defaults for what the case does not care about; it has to be opened. */
   readonly open: (run?: Partial<OpenRun>) => Promise<RunRecord>;
@@ -59,7 +59,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
   const { describe, expect } = test;
 
   const benchOf = (store: AgentNetworkStore, runs: RunLedger): Bench => {
-    const group = unique('network');
+    const network = unique('network');
     const owner = unique('process');
     const input = (run: Partial<OpenRun> = {}): OpenRun => {
       const key = run.key ?? freshKey(run.parent?.key.namespace);
@@ -70,7 +70,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
         start: makeEvent(key, runId, 'start'),
         owner,
         leaseMs: LONG_LEASE,
-        group,
+        network,
         slot: 'shared',
         data: null,
         ...run,
@@ -79,7 +79,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
     return {
       store,
       runs,
-      group,
+      network,
       owner,
       input,
       open: async (run) => {
@@ -95,7 +95,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
           const records = await runs.claim({
             owner: next,
             leaseMs: LONG_LEASE,
-            group,
+            network,
             limit: 10,
           });
           return records.length > 0 ? records : undefined;
@@ -125,7 +125,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       store,
       runs,
       input,
-      group,
+      network,
       owner,
     }) => {
       const key = freshKey();
@@ -139,7 +139,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
         runId: run.runId,
         epoch: 1,
         open: true,
-        group,
+        network,
         owner,
         abandoned: false,
         crashes: 0,
@@ -308,15 +308,15 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
     }) => {
       const keyed = await open({ idempotencyKey: 'order-1' });
       const { namespace } = keyed.key;
-      const { group } = keyed;
-      const other = await open({ key: { namespace, contextId: unique('c') }, group });
-      const names = { namespace, group };
+      const { network } = keyed;
+      const other = await open({ key: { namespace, contextId: unique('c') }, network });
+      const names = { namespace, network };
       const byKey = { ...names, idempotencyKey: 'order-1' };
 
       expect(await runs.find(byKey)).toEqual(keyed);
       expect(await runs.find({ ...names, runId: other.runId })).toEqual(other);
-      // An id is one run's in every group.
-      expect(await runs.find({ namespace, group: 'another', runId: other.runId })).toEqual(other);
+      // An id is one run's in every network.
+      expect(await runs.find({ namespace, network: 'another', runId: other.runId })).toEqual(other);
       // As for `open`, the key comes first.
       expect(await runs.find({ ...byKey, runId: other.runId })).toEqual(keyed);
       const unknownKey = { ...names, idempotencyKey: 'order-2' };
@@ -328,7 +328,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       const strangers = [
         names,
         unknownKey,
-        { ...byKey, group: unique('network') },
+        { ...byKey, network: unique('network') },
         { ...byKey, namespace: unique('principal:other') },
         { ...names, runId: unique('run') },
       ];
@@ -416,25 +416,25 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
     it('two networks on one store do not see each other', async ({ store, runs, open }) => {
       const key = freshKey();
       const one = await open({ key, slot: 'exclusive', idempotencyKey: 'order-1' });
-      const group = unique('network');
+      const network = unique('network');
       const owner = unique('process');
 
       // Neither the place nor the key of the other network's run is in the way.
       const two = await open({
         key,
-        group,
+        network,
         owner,
         slot: 'exclusive',
         idempotencyKey: 'order-1',
       });
-      expect(two.group).toEqual(group);
+      expect(two.network).toEqual(network);
       expect((await eventsOf(store, key)).length).toEqual(2);
 
       // And neither gets what the other one leaves.
       await runs.release(one.owner);
       const claim = { owner, leaseMs: LONG_LEASE, limit: 10 };
-      expect(await runs.claim({ ...claim, group })).toEqual([]);
-      expect(runIds(await runs.claim({ ...claim, group: one.group }))).toEqual([one.runId]);
+      expect(await runs.claim({ ...claim, network })).toEqual([]);
+      expect(runIds(await runs.claim({ ...claim, network: one.network }))).toEqual([one.runId]);
     });
 
     it('two tenants with the same ids do not see each other', async ({ store, runs, open }) => {
@@ -466,7 +466,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       await runs.close(alice);
       expect(await runs.get(bob.key, runId)).toEqual(bob);
       const { namespace } = bob.key;
-      expect(await runs.find({ namespace, group: bob.group, runId })).toEqual(bob);
+      expect(await runs.find({ namespace, network: bob.network, runId })).toEqual(bob);
       if (!store.deleteContext) return;
       await store.deleteContext(alice.key);
       expect(await eventsOf(store, bob.key)).toEqual(['start']);
@@ -875,7 +875,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
     }) => {
       const run = await open({ slot: 'exclusive', data: { n: 1 } });
       await runs.note(run, 'step', 1);
-      const claim = { leaseMs: LONG_LEASE, group: run.group, limit: 10 };
+      const claim = { leaseMs: LONG_LEASE, network: run.network, limit: 10 };
       expect(await runs.claim({ ...claim, owner: unique('process') })).toEqual([]);
 
       await runs.release(run.owner);
@@ -998,7 +998,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
     it('simultaneous claims share the runs out, none is taken twice', async ({
       runs,
       open,
-      group,
+      network,
       owner,
     }) => {
       const opened: string[] = [];
@@ -1009,7 +1009,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       const claimed: string[] = [];
       await eventually(async () => {
         const answers = await Promise.all(
-          claimers.map((each) => runs.claim({ owner: each, leaseMs: LONG_LEASE, group, limit: 3 })),
+          claimers.map((each) => runs.claim({ owner: each, leaseMs: LONG_LEASE, network, limit: 3 })),
         );
         for (const answer of answers) {
           expect(answer.length <= 3).toEqual(true);
@@ -1030,12 +1030,12 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
 
       const { owner, claimed } = await takeOver(root.owner);
 
-      const claim = { owner, leaseMs: LONG_LEASE, group: root.group, limit: 10 };
+      const claim = { owner, leaseMs: LONG_LEASE, network: root.network, limit: 10 };
       expect(await runs.claim(claim)).toEqual([]);
       expect(await runs.owned(owner)).toEqual(claimed);
     });
 
-    it('release is the last word of a process', async ({ runs, open, group }) => {
+    it('release is the last word of a process', async ({ runs, open, network }) => {
       const run = await open();
       await runs.release(run.owner);
       await runs.release(run.owner);
@@ -1047,7 +1047,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
 
       const other = await open({ owner: unique('process') });
       await runs.release(other.owner);
-      const claim = { leaseMs: LONG_LEASE, group, limit: 10 };
+      const claim = { leaseMs: LONG_LEASE, network, limit: 10 };
       expect(await runs.claim({ ...claim, owner: run.owner })).toEqual([]);
 
       // A run it still opens is everybody's.
@@ -1063,7 +1063,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       store,
       runs,
       open,
-      group,
+      network,
     }) => {
       if (!runs.releaseRun) return;
       const root = await open();
@@ -1082,7 +1082,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       expect(await beat(runs, other.owner)).toEqual([]);
 
       const owner = unique('process');
-      const claimed = await runs.claim({ owner, leaseMs: LONG_LEASE, group, limit: 10 });
+      const claimed = await runs.claim({ owner, leaseMs: LONG_LEASE, network, limit: 10 });
       expect(claimed).toEqual([root, child].map((run) => ({ ...run, owner, epoch: 2 })));
       expect(await runs.notes(claimed[0] as RunRecord)).toEqual([{ id: 'step', value: 1 }]);
       expect(ids(await beat(runs, owner))).toEqual(['m1']);
@@ -1096,7 +1096,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
     it('gives up the whole tree also for a run that is not its root', async ({
       runs,
       open,
-      group,
+      network,
     }) => {
       if (!runs.releaseRun) return;
       const root = await open();
@@ -1107,7 +1107,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
 
       await runs.releaseRun(child);
 
-      const claim = { owner: unique('process'), leaseMs: LONG_LEASE, group, limit: 10 };
+      const claim = { owner: unique('process'), leaseMs: LONG_LEASE, network, limit: 10 };
       expect(runIds(await runs.claim(claim))).toEqual([child.runId, sibling.runId]);
     });
 
@@ -1137,7 +1137,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
     it('leaves a run alone that is not of that owner, in that epoch, or is over', async ({
       runs,
       open,
-      group,
+      network,
     }) => {
       if (!runs.releaseRun) return;
       const run = await open();
@@ -1153,7 +1153,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
 
       await runs.releaseRun(run);
       await runs.releaseRun(run);
-      const claim = { owner: unique('process'), leaseMs: LONG_LEASE, group, limit: 10 };
+      const claim = { owner: unique('process'), leaseMs: LONG_LEASE, network, limit: 10 };
       const [claimed] = await runs.claim(claim);
       expect(claimed?.epoch).toEqual(2);
       // Its first answer was lost, and somebody has the run by now.
@@ -1170,7 +1170,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       store,
       runs,
       open,
-      group,
+      network,
     }) => {
       const { releaseRun } = runs;
       if (!releaseRun) return;
@@ -1183,7 +1183,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
         const claimed: string[] = [];
         const claimAll = async (): Promise<string[] | undefined> => {
           const claims = claimers.map((owner) =>
-            runs.claim({ owner, leaseMs: LONG_LEASE, group, limit: 2 }),
+            runs.claim({ owner, leaseMs: LONG_LEASE, network, limit: 2 }),
           );
           claimed.push(...(await Promise.all(claims)).flatMap(runIds));
           return claimed.length > others.length ? claimed : undefined;
@@ -1206,20 +1206,20 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
   });
 
   describe('runs: leases', () => {
-    const claimOnce = (runs: RunLedger, group: string) =>
-      runs.claim({ owner: unique('process'), leaseMs: LONG_LEASE, group, limit: 10 });
-    const claimedAfter = (runs: RunLedger, group: string) =>
+    const claimOnce = (runs: RunLedger, network: string) =>
+      runs.claim({ owner: unique('process'), leaseMs: LONG_LEASE, network, limit: 10 });
+    const claimedAfter = (runs: RunLedger, network: string) =>
       eventually(async () => {
-        const claimed = await claimOnce(runs, group);
+        const claimed = await claimOnce(runs, network);
         return claimed.length > 0 ? claimed : undefined;
       });
 
     it(
       'a run whose owner went silent is claimed, and that counts as a crash',
-      async ({ store, runs, open, group }) => {
+      async ({ store, runs, open, network }) => {
         const run = await open({ leaseMs: SHORT_LEASE });
 
-        const [claimed] = (await claimedAfter(runs, group)) ?? [];
+        const [claimed] = (await claimedAfter(runs, network)) ?? [];
 
         expect([claimed?.runId, claimed?.epoch, claimed?.crashes]).toEqual([run.runId, 2, 1]);
         // The process was only paused: it wakes up and writes.
@@ -1235,14 +1235,14 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
 
     it(
       'heartbeats keep the runs of a process, all with one lease',
-      async ({ runs, open, group, owner }) => {
+      async ({ runs, open, network, owner }) => {
         const run = await open({ leaseMs: SHORT_LEASE });
         await open({ leaseMs: SHORT_LEASE });
         // On a slow store the short lease may be over by now; after this one nothing lapses.
         const { lapses } = await runs.heartbeat({ owner, leaseMs: LONG_LEASE });
 
         await wait(2 * SHORT_LEASE);
-        const claim = { owner: unique('process'), leaseMs: LONG_LEASE, group, limit: 10 };
+        const claim = { owner: unique('process'), leaseMs: LONG_LEASE, network, limit: 10 };
         expect(await runs.claim(claim)).toEqual([]);
         expect((await runs.get(run.key, run.runId))?.abandoned).toEqual(false);
 
@@ -1257,7 +1257,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
 
     it(
       'runs nobody claimed are still their owner’s after a lapse, and it learns of it',
-      async ({ store, runs, open, group, owner }) => {
+      async ({ store, runs, open, network, owner }) => {
         const run = await open({ leaseMs: SHORT_LEASE });
         const abandoned = await eventually(async () => {
           const record = await runs.get(run.key, run.runId);
@@ -1266,7 +1266,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
         expect(abandoned?.epoch).toEqual(1);
 
         // Whatever it calls first renews the lease; the lapse is not forgotten by that.
-        const own = { owner, leaseMs: LONG_LEASE, group, limit: 10 };
+        const own = { owner, leaseMs: LONG_LEASE, network, limit: 10 };
         expect(await runs.claim(own)).toEqual([]);
         await open();
         const { lapses } = await runs.heartbeat({ owner, leaseMs: LONG_LEASE });
@@ -1283,11 +1283,11 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
 
     it(
       'of simultaneous claims of a dead process’s run exactly one gets it',
-      async ({ runs, open, group }) => {
+      async ({ runs, open, network }) => {
         const run = await open({ leaseMs: SHORT_LEASE });
         await wait(2 * SHORT_LEASE);
 
-        const answers = await Promise.all([1, 2, 3, 4].map(() => claimOnce(runs, group)));
+        const answers = await Promise.all([1, 2, 3, 4].map(() => claimOnce(runs, network)));
 
         const claimed = answers.flat();
         expect(claimed.map(({ runId, epoch }) => [runId, epoch])).toEqual([[run.runId, 2]]);
@@ -1297,12 +1297,12 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
 
     it(
       'a tree counts its crashes, handovers left out',
-      async ({ runs, open, group, takeOver }) => {
+      async ({ runs, open, network, takeOver }) => {
         const root = await open({ leaseMs: SHORT_LEASE });
         const first = unique('process');
         await wait(2 * SHORT_LEASE);
-        await runs.claim({ owner: first, leaseMs: SHORT_LEASE, group, limit: 10 });
-        const [again] = (await claimedAfter(runs, group)) ?? [];
+        await runs.claim({ owner: first, leaseMs: SHORT_LEASE, network, limit: 10 });
+        const [again] = (await claimedAfter(runs, network)) ?? [];
         const child = await open({ parent: again, owner: again?.owner });
         const { claimed } = await takeOver(again?.owner ?? '');
 
@@ -1317,12 +1317,12 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
     test.it('without durable, a lease only ends with release', async () => {
       const store = await createStore();
       if (!store.runs || store.runs.durable) return;
-      const { runs, open, group, owner } = benchOf(store, store.runs);
+      const { runs, open, network, owner } = benchOf(store, store.runs);
       const run = await open({ leaseMs: 1 });
       await wait(10);
 
       expect((await runs.get(run.key, run.runId))?.abandoned).toEqual(false);
-      expect(await claimOnce(runs, group)).toEqual([]);
+      expect(await claimOnce(runs, network)).toEqual([]);
       expect((await runs.heartbeat({ owner, leaseMs: 1 })).lapses).toEqual(0);
     });
   });
@@ -1345,7 +1345,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       await store.deleteContext(key);
 
       expect(await runs.get(key, runId)).toEqual(undefined);
-      const byKey = { namespace: key.namespace, group: run.group, idempotencyKey: 'order-1' };
+      const byKey = { namespace: key.namespace, network: run.network, idempotencyKey: 'order-1' };
       expect(await runs.find({ ...byKey, runId })).toEqual(undefined);
       expect(await runs.owned(owner)).toEqual([]);
       const writes: Array<Promise<unknown>> = [

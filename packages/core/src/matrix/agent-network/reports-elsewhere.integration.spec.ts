@@ -272,7 +272,7 @@ describe('the end of a detached run', () => {
     });
     // Another process takes the build over, and is gone before it has ended it.
     await vi.advanceTimersByTimeAsync(MINUTE);
-    const claim = { owner: 'somebody else', leaseMs: 1, group: 'support', limit: 10 };
+    const claim = { owner: 'somebody else', leaseMs: 1, network: 'support', limit: 10 };
     // With what says that its end is still to be told.
     const claimed = await shared.runs.claim(claim);
     expect(claimed.map(({ key }) => key.contextId)).toEqual(['yard', 'yard']);

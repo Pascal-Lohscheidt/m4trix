@@ -204,7 +204,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     'runId', r.run_id,
     'epoch', CASE WHEN r.open THEN ${EPOCH} ELSE r.epoch END,
     'open', r.open,
-    'group', r.network,
+    'network', r.network,
     'owner', CASE WHEN r.open THEN t.owner ELSE r.owner END,
     'abandoned', r.open AND coalesce(o.released OR o.expires_at <= now(), true),
     'crashes', CASE WHEN r.open THEN t.crashes - r.crashes_before ELSE r.crashes END,
@@ -497,7 +497,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
   )::text AS r`;
 
   const open: RunLedger['open'] = async (input) => {
-    const { key, runId, group, owner, leaseMs, slot, idempotencyKey, parent, start } = input;
+    const { key, runId, network, owner, leaseMs, slot, idempotencyKey, parent, start } = input;
     const data = toJson(input.data);
     const run = [key.namespace, key.contextId, runId] as const;
     const parentRef = [parent?.key.contextId, parent?.runId, parent?.epoch, parent?.owner] as const;
@@ -512,7 +512,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
         ...eventParams(start),
         owner,
         leaseMs,
-        group,
+        network,
         slot,
         idempotencyKey,
         data,
@@ -525,7 +525,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
           runId,
           epoch: 1,
           open: true,
-          group,
+          network,
           owner,
           abandoned: released,
           crashes: 0,
@@ -546,7 +546,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
         ...run,
         start?.meta.eventId,
         owner,
-        group,
+        network,
         slot,
         idempotencyKey,
         ...parentRef,
@@ -793,8 +793,8 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
       return found && recordOf(found);
     },
 
-    find: async ({ namespace, group, idempotencyKey, runId }) => {
-      const names = [namespace, group, idempotencyKey, runId] as const;
+    find: async ({ namespace, network, idempotencyKey, runId }) => {
+      const names = [namespace, network, idempotencyKey, runId] as const;
       const { found } = await row<{ found: RecordRow | null }>(FIND, ...names);
       return found ? recordOf(found) : undefined;
     },
@@ -832,12 +832,12 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
       return row(HEARTBEAT, owner, leaseMs, JSON.stringify(acknowledged));
     },
 
-    claim: async ({ owner, leaseMs, group, limit }) => {
+    claim: async ({ owner, leaseMs, network, limit }) => {
       // Before the claim rather than in it: two processes that both slept through their leases
       // would otherwise hold each other's.
       const { released } = await row<{ released: boolean }>(RENEW, owner, leaseMs);
       if (released) return [];
-      const claimed = await rows<{ tree: string }>(CLAIM, owner, group, limit);
+      const claimed = await rows<{ tree: string }>(CLAIM, owner, network, limit);
       if (claimed.length === 0) return [];
       // Afterwards: a child opened while the claim waited is only visible now.
       const trees = JSON.stringify(claimed.map(({ tree }) => tree));

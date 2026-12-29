@@ -163,7 +163,7 @@ describe('a run in another process', () => {
     const record = (await runs.get(key, run.runId)) as RunRecord;
     const [start] = (await store.readRun(key, run.runId)).map(({ meta }) => meta.eventId);
     expect(record).toMatchObject({
-      group: 'support',
+      network: 'support',
       open: true,
       data: {
         version: 1,

@@ -50,7 +50,7 @@ const worker = (by: string, work: (runId: string, signal: AbortSignal) => Promis
 /** Another run gets into the conversation first, and is over after some time. */
 async function beFaster({ store }: Deployment): Promise<void> {
   const { runs } = store;
-  const own = { key, runId: 'x', slot: 'exclusive', group: 'support', data: {} } as const;
+  const own = { key, runId: 'x', slot: 'exclusive', network: 'support', data: {} } as const;
   const { run } = await (runs as RunLedger).open({ ...own, owner: 'x', leaseMs: 30 * SECOND });
   setTimeout(() => void runs?.close(run), 3 * SECOND);
 }

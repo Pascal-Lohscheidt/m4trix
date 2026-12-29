@@ -32,7 +32,7 @@ const input = (run: Partial<OpenRun> = {}): OpenRun => {
     start: makeEvent(key, runId, 'start'),
     owner: 'process-1',
     leaseMs: 60_000,
-    group: 'network',
+    network: 'network',
     slot: 'shared',
     data: null,
     ...run,
@@ -193,7 +193,7 @@ describe('createPostgresStore on PGlite', () => {
       await age(table, 400);
 
       expect(await store.purge({ olderThan: '1 day' })).toBe(0);
-      const claim = { owner: 'process-2', leaseMs: 60_000, group: run.group, limit: 1 };
+      const claim = { owner: 'process-2', leaseMs: 60_000, network: run.network, limit: 1 };
       const [claimed] = await store.runs.claim(claim);
 
       await store.runs.close(claimed as RunRecord);
@@ -444,7 +444,7 @@ describe('createPostgresStore on PGlite', () => {
     await store.readRun(run.key, run.runId);
     await store.runs.releaseRun?.(run);
     await store.runs.release(run.owner);
-    await store.runs.claim({ owner: 'process-2', leaseMs: 60_000, group: run.group, limit: 1 });
+    await store.runs.claim({ owner: 'process-2', leaseMs: 60_000, network: run.network, limit: 1 });
     await store.purge({ olderThan: '1 day' });
 
     expect(sent.length).toBeGreaterThan(15);

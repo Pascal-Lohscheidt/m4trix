@@ -33,7 +33,7 @@ function create({
   const release = vi.fn(inner.release);
   const ledger: RunLedger = { ...inner, heartbeat, owned, release, ...wrap(inner) };
   const logger = { error: vi.fn() };
-  const ownership = createOwnership({ ledger, group: () => 'network', leaseMs, logger });
+  const ownership = createOwnership({ ledger, network: () => 'network', leaseMs, logger });
   const lost: string[] = [];
   return {
     inner,
@@ -49,7 +49,7 @@ function create({
     /** Somebody else takes over all there is, as if this process had been silent for a minute. */
     takeOver: (leaseMs = 3_600 * SECOND) => {
       ahead += 60 * SECOND;
-      return inner.claim({ owner: 'other', leaseMs, group: 'network', limit: 10 });
+      return inner.claim({ owner: 'other', leaseMs, network: 'network', limit: 10 });
     },
   };
 }
@@ -898,12 +898,12 @@ describe('a run of this process that nobody here knows of', () => {
     const { ownership, open, ledger, inner } = create();
     const known = await open('known');
     const { owner } = (await inner.get(known.key, 'known')) as { owner: string };
-    const stray = await ledger.open({ ...newRun('stray'), owner, leaseMs: 1, group: 'network' });
+    const stray = await ledger.open({ ...newRun('stray'), owner, leaseMs: 1, network: 'network' });
     const other = await ledger.open({
       ...newRun('x'),
       owner: 'other',
       leaseMs: 1,
-      group: 'network',
+      network: 'network',
     });
 
     expect(ownership.isStray(stray.run)).toBe(true);

@@ -32,11 +32,11 @@ export type RunGuard = {
 export type RunRecord = RunRef & {
   /** False once `close` ended the run. */
   readonly open: boolean;
-  /** The network the run belongs to (see `OpenRun.group`). */
-  readonly group: string;
+  /** The network the run belongs to (see `OpenRun.network`). */
+  readonly network: string;
   /**
    * The run is open, but its owner's lease ran out or was released: nobody works on it until a
-   * process of its group claims it. As of the moment of the answer, by the store's clock.
+   * process of its network claims it. As of the moment of the answer, by the store's clock.
    */
   readonly abandoned: boolean;
   /**
@@ -55,7 +55,7 @@ export type RunRecord = RunRef & {
 };
 
 /**
- * How a run shares its conversation with others (the runs of its group under the same key):
+ * How a run shares its conversation with others (the runs of its network under the same key):
  *
  * - `'exclusive'`: it only starts while no other run holds a place there, else `open` answers
  *   `busy`.
@@ -89,12 +89,12 @@ export type OpenRun = {
   /**
    * Names the network. Networks that share a store know different agents and events, so the
    * ledger keeps them apart: a place in a conversation, an idempotency key and a claim only ever
-   * concern runs of one group. A child run has its parent's group.
+   * concern runs of one network. A child run has its parent's.
    */
-  readonly group: string;
+  readonly network: string;
   readonly slot: RunSlot;
   /**
-   * A second `open` with the same key (in the same namespace and group) starts nothing and gets
+   * A second `open` with the same key (in the same namespace and network) starts nothing and gets
    * the first run. The key lives as long as the run's record.
    */
   readonly idempotencyKey?: string;
@@ -216,12 +216,12 @@ export interface RunLedger {
 
   /**
    * The run that `open` would answer with as a `duplicate`, for a caller that must not open one yet:
-   * the one that has the idempotency key in the group or, failing that, the one that has the run id,
+   * the one that has the idempotency key in the network or, failing that, the one that has the run id,
    * whatever its conversation (see its `key`). `undefined` when there is neither.
    */
   find(names: {
     readonly namespace: string;
-    readonly group: string;
+    readonly network: string;
     readonly idempotencyKey?: string;
     readonly runId?: string;
   }): Promise<RunRecord | undefined>;
@@ -299,10 +299,10 @@ export interface RunLedger {
   }): Promise<{ readonly lapses: number; readonly messages: readonly RunMessage[] }>;
 
   /**
-   * Takes over runs of `group` whose owner's lease ran out or was released: up to `limit` trees of
+   * Takes over runs of `network` whose owner's lease ran out or was released: up to `limit` trees of
    * runs, each with all its open runs at once, oldest first. They belong to `owner` from then on,
    * in a new epoch, with their notes and messages; its lease is renewed as well. Exactly one of
-   * several simultaneous claims gets a tree. Runs of another group are never touched.
+   * several simultaneous claims gets a tree. Runs of another network are never touched.
    *
    * Answers with the records of the open runs, a parent always before its children. Runs that were
    * closed are left out (`get` has them), so a child may come without its parent: when the parent's
@@ -317,7 +317,7 @@ export interface RunLedger {
   claim(options: {
     readonly owner: string;
     readonly leaseMs: number;
-    readonly group: string;
+    readonly network: string;
     readonly limit: number;
   }): Promise<readonly RunRecord[]>;
 

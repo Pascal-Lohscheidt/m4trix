@@ -39,7 +39,7 @@ async function runElsewhere({
     start: { name: 'say', meta: { runId: 'r', contextId: 'chat', eventId: 'e' }, payload: {} },
     owner: 'one',
     leaseMs: LEASE,
-    group: 'support',
+    network: 'support',
     slot: 'none',
     data: {},
   };
@@ -106,7 +106,7 @@ describe('an answer that is sent to a run', () => {
           // It was silent for too long, and another one has taken the run over by then.
           if (++notes === 1) {
             await vi.advanceTimersByTimeAsync(LEASE);
-            await runs.claim({ owner: 'two', leaseMs: LEASE, group: 'support', limit: 10 });
+            await runs.claim({ owner: 'two', leaseMs: LEASE, network: 'support', limit: 10 });
           }
           return runs.note(...args);
         },

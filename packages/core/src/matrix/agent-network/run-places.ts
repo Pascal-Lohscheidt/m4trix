@@ -429,16 +429,16 @@ type RunPlacesOptions = {
   /** All channels of the network. */
   readonly channels: () => readonly string[];
   /** What tells the runs of the network from others in the ledger. Asked with the first run. */
-  readonly group: () => string;
+  readonly network: () => string;
 };
 
 export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
-  const { ledger, leaseMs, store, registry, group, channels, logger } = options;
+  const { ledger, leaseMs, store, registry, network, channels, logger } = options;
   /** How often a run asks whether one in another process is over: nobody tells it. */
   const askAgainMs = beatOf(leaseMs);
   const ownerships = new Set<Ownership>();
   const newOwnership = (): Ownership => {
-    const ownership = createOwnership({ ledger, group, leaseMs, logger });
+    const ownership = createOwnership({ ledger, network, leaseMs, logger });
     ownerships.add(ownership);
     return ownership;
   };
@@ -792,7 +792,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
 
   const findStarted: RunPlaces['findStarted'] = async (idempotencyKey, principalId) => {
     const { namespace } = storeKeyOf({ contextId: '', principalId });
-    const found = await ledger.find({ namespace, group: group(), idempotencyKey });
+    const found = await ledger.find({ namespace, network: network(), idempotencyKey });
     return found && earlierRunOf(found);
   };
 
@@ -832,7 +832,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     const { meta, idempotencyKey, isIdGiven } = request;
     const wanted = {
       namespace: key.namespace,
-      group: group(),
+      network: network(),
       ...(idempotencyKey !== undefined && { idempotencyKey }),
       ...(isIdGiven && { runId: meta.runId }),
     };
@@ -1378,7 +1378,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     const key = { namespace, ...(contextId !== undefined && { contextId }) };
     const record = await ledger.get(key, runId);
     // Another network that shares the store has runs of its own.
-    return record?.group === group() ? record : undefined;
+    return record?.network === network() ? record : undefined;
   };
 
   const reach = async (

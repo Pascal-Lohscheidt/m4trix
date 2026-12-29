@@ -246,7 +246,7 @@ describe('an answer for an agent in another process', () => {
           if (!isLost) {
             isLost = true;
             shared.letLeasesEnd();
-            await runs.claim({ owner: 'new', leaseMs: 30 * SECOND, group: 'support', limit: 9 });
+            await runs.claim({ owner: 'new', leaseMs: 30 * SECOND, network: 'support', limit: 9 });
           }
           return runs.note(...args);
         },
@@ -283,7 +283,7 @@ const openAsKilled = (runs: RunLedger) =>
     },
     owner: 'killed',
     leaseMs: 30 * SECOND,
-    group: 'support',
+    network: 'support',
     slot: 'exclusive',
     data: { version: 1, start: { eventId: 'e1', name: 'say' } },
   });

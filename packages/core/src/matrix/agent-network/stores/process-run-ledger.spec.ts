@@ -40,7 +40,7 @@ describe('the runs of a process', () => {
     start: makeEvent(run.key ?? key, runId, 'start'),
     owner: 'process',
     leaseMs: 1_000,
-    group: 'network',
+    network: 'network',
     slot: 'exclusive',
     data: null,
     ...run,
@@ -113,7 +113,7 @@ describe('the runs of a process', () => {
   it('finds a run by its id, whatever its conversation, until the id is free', async () => {
     const { ledger, held } = heldStore();
     // Whoever looks for it: it is taken in every namespace.
-    const find = (runId: string) => ledger.find({ namespace: 'somebody', group: 'n', runId });
+    const find = (runId: string) => ledger.find({ namespace: 'somebody', network: 'n', runId });
     expect(await find('r1')).toBeUndefined();
     const failing = ledger.open(input('r1'));
     await expect.poll(() => held.length).toBe(1);

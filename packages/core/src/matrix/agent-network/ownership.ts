@@ -13,7 +13,7 @@ import {
 } from './stores/run-ledger.js';
 
 /** A run to open; whose it is, the ledger is told here. */
-export type NewRun = Omit<OpenRun, 'owner' | 'leaseMs' | 'group'>;
+export type NewRun = Omit<OpenRun, 'owner' | 'leaseMs' | 'network'>;
 
 /** A run as this process began it: `data` says what it starts with. */
 export type OwnedRun = RunRef & Pick<RunRecord, 'data' | 'rootRunId'>;
@@ -103,7 +103,7 @@ export type Ownership = {
 type OwnershipOptions = {
   readonly ledger: RunLedger;
   /** The network, for the ledger. */
-  readonly group: () => string;
+  readonly network: () => string;
   /** How long the ledger believes in this process without a sign of life. */
   readonly leaseMs: number;
   readonly logger: Pick<Required<NetworkLogger>, 'error'>;
@@ -147,7 +147,7 @@ const idOf = ({ key, runId, data }: RunId): string =>
   JSON.stringify([key.namespace, runId, startIdOf(data), takerIdOf(data), withdrawnIn(data)]);
 
 export function createOwnership(options: OwnershipOptions): Ownership {
-  const { ledger, group, leaseMs, logger } = options;
+  const { ledger, network, leaseMs, logger } = options;
   const every = beatOf(leaseMs);
   // Not before the first run: some hosts have no random values while they load a module.
   let id: string | undefined;
@@ -450,7 +450,7 @@ export function createOwnership(options: OwnershipOptions): Ownership {
       // From now on it is no stray.
       entryOf(run);
       const now = Date.now();
-      const answer = await ledger.open({ ...run, owner: owner(), leaseMs, group: group() });
+      const answer = await ledger.open({ ...run, owner: owner(), leaseMs, network: network() });
       // It may have been given up meanwhile, and the ledger has it all the same.
       const entry = entryOf(run);
       if (answer.status === 'opened') {
@@ -516,7 +516,7 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     claim: async (limit) => {
       if (isStopped) return [];
       mayHaveMore = true;
-      const claimed = await ledger.claim({ owner: owner(), leaseMs, group: group(), limit });
+      const claimed = await ledger.claim({ owner: owner(), leaseMs, network: network(), limit });
       mayHaveMore = claimed.length > 0;
       return claimed;
     },

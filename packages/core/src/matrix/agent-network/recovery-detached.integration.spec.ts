@@ -176,7 +176,7 @@ describe('a detached run whose process is killed', () => {
           expect([what, 'completed b'], where).toContain((rang?.payload as { what: string }).what);
           expect(next.error.mock.calls.join(), where).not.toContain('store');
           // Nothing is left of it.
-          const claim = { owner: 'x', leaseMs: SECOND, group: 'support', limit: 100 };
+          const claim = { owner: 'x', leaseMs: SECOND, network: 'support', limit: 100 };
           await next.app.stop();
           expect(await servers.store.runs?.claim(claim), where).toEqual([]);
           if (isThrough) break;
@@ -228,7 +228,7 @@ describe('a detached run whose process is killed', () => {
       ).toEqual(isLogged ? [expect.stringContaining('could not close run m4trix:report/')] : []);
       await app.stop();
       // Nothing is left of it.
-      const claim = { owner: 'x', leaseMs: SECOND, group: 'support', limit: 100 };
+      const claim = { owner: 'x', leaseMs: SECOND, network: 'support', limit: 100 };
       expect(await store.runs?.claim(claim), where).toEqual([]);
     }
   });
@@ -274,7 +274,7 @@ describe('a detached run whose process is killed', () => {
       if (!isThrough) fates.push(`${failedFirst}: ${log.slice(4)}`);
       await app.stop();
       // Nothing is left of it.
-      const claim = { owner: 'x', leaseMs: SECOND, group: 'support', limit: 100 };
+      const claim = { owner: 'x', leaseMs: SECOND, network: 'support', limit: 100 };
       expect(await servers.store.runs?.claim(claim), where).toEqual([]);
     }
     const [isTold, isCutOff] = ['rang,run.completed', 'run.failed'];
@@ -512,7 +512,7 @@ describe('a detached run whose process is killed', () => {
     expect(log.at(-1)).toBe('run.completed');
     // Nothing is left to do for anybody.
     await soon(first.app.stop());
-    const next = { owner: 'x', leaseMs: SECOND, group: 'support', limit: 9 };
+    const next = { owner: 'x', leaseMs: SECOND, network: 'support', limit: 9 };
     expect(await servers.store.runs?.claim(next)).toEqual([]);
   }
 
@@ -594,7 +594,7 @@ describe('a detached run whose process is killed', () => {
       expect(next.warn.mock.calls.flat().join()).toContain('its principal is not known any more');
       // Nothing is left of it.
       await next.app.stop();
-      const claim = { owner: 'x', leaseMs: SECOND, group: 'support', limit: 100 };
+      const claim = { owner: 'x', leaseMs: SECOND, network: 'support', limit: 100 };
       expect(await servers.store.runs?.claim(claim)).toEqual([]);
     });
   });

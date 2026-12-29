@@ -64,7 +64,7 @@ function createPlaces(
     logger: { error: () => {}, warn: () => {} },
     registry,
     channels: () => ['main'],
-    group: () => 'network',
+    network: () => 'network',
   });
 
   /** A run that asks for its place when `take` is called, and is over once it is cancelled. */
@@ -226,7 +226,7 @@ describe('a run that is over', () => {
     const key = { namespace: 'anonymous', contextId };
     const { run: opened } = await ledger.open({
       ...{ key, runId: 'gone', start: gone, slot: 'exclusive', data: {} },
-      ...{ owner: 'other', leaseMs: 1, group: 'network' },
+      ...{ owner: 'other', leaseMs: 1, network: 'network' },
     });
     const a = run('a');
     const taking = a.take();
@@ -638,7 +638,7 @@ test('one that is interrupted while it waits interrupts nobody any more', async 
   }));
   // Of another process, so it looks again and again.
   const key = { namespace: 'anonymous', contextId };
-  const other = { key, runId: 'other', owner: 'other', leaseMs: 60_000, group: 'network' };
+  const other = { key, runId: 'other', owner: 'other', leaseMs: 60_000, network: 'network' };
   await ledger.open({ ...other, slot: 'exclusive', data: { start: { eventId: 'o', name: 'go' } } });
   const b = run('b', { policy: 'interrupt' });
   const interrupted = b.take();

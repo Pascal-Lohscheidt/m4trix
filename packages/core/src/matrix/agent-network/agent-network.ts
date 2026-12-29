@@ -615,7 +615,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
         logger: this._logger,
         registry: this._runRegistry,
         channels: () => [...this.channels.keys()],
-        group: () => {
+        network: () => {
           // Without a name it is a network of its own, whoever else has the store.
           this._name ??= crypto.randomUUID();
           return this._name;

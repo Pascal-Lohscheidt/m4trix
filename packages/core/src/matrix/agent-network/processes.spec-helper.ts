@@ -70,7 +70,7 @@ export function sharedStore({ durable = true } = {}) {
   const takeOver = async (): Promise<readonly RunRecord[]> => {
     ahead += MINUTE;
     const leaseMs = 60 * MINUTE;
-    return runs.claim({ owner: 'somebody else', leaseMs, group: 'support', limit: 10 });
+    return runs.claim({ owner: 'somebody else', leaseMs, network: 'support', limit: 10 });
   };
   let ids = 0;
   const eventOf = (name: string, payload: unknown, runId: string): StoredEvent => ({

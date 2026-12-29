@@ -49,7 +49,7 @@ async function create() {
     },
   };
   const logger = { error: vi.fn() };
-  const ownership = createOwnership({ ledger, group: () => 'network', leaseMs: LEASE, logger });
+  const ownership = createOwnership({ ledger, network: () => 'network', leaseMs: LEASE, logger });
   const reports = createOwedReports();
   const { run } = await ownership.open({ key, runId, slot: 'exclusive', data }, () => {});
   const build: OwnedRun & { readonly data: RunData } = { ...run, data };
@@ -64,7 +64,7 @@ async function create() {
     /** Somebody else takes over all there is, as if this process had been silent for a minute. */
     takeOver: () => {
       ahead += 2 * LEASE;
-      return inner.claim({ owner: 'other', leaseMs: 100 * LEASE, group: 'network', limit: 10 });
+      return inner.claim({ owner: 'other', leaseMs: 100 * LEASE, network: 'network', limit: 10 });
     },
   };
 }
@@ -217,7 +217,7 @@ describe('the end of a detached run that is still to be told', () => {
       key,
       slot: 'none',
       data: {},
-      group: 'network',
+      network: 'network',
     } as const;
     const lease = { owner: 'other', leaseMs: 1 };
     const marker = await inner.open({ ...other, ...lease, parent: run as OwnedRun });

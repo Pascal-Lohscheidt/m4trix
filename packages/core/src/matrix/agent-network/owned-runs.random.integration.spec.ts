@@ -680,7 +680,7 @@ describe('random runs of two processes with one store', () => {
         });
       }
       vi.setSystemTime(Date.now() + 60_000);
-      const sweeper = { owner: 'sweeper', leaseMs: LEASE, group: 'random', limit: 1_000 };
+      const sweeper = { owner: 'sweeper', leaseMs: LEASE, network: 'random', limit: 1_000 };
       expect(await truth.store.runs.claim(sweeper)).toEqual([]);
 
       // The log is that of one process.
