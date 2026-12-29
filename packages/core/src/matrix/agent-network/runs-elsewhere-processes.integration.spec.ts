@@ -158,7 +158,7 @@ describe('a run of another process', () => {
     expect(other.output()).toContain('[m4trix] ended run run-1 as failed (abandoned)');
   }, 30_000);
 
-  it('goes on for who follows it when its process is killed, and another one carries it on', async () => {
+  it('goes on for who follows it when its process is killed, whichever one carries it on', async () => {
     const { seller, start, log } = await open();
     const other = await start(
       follows(`
@@ -171,11 +171,12 @@ describe('a run of another process', () => {
         }
         if (name === 'm4trix:run.completed') break;
       `),
+      { recovery: true },
     );
     await expect.poll(other.output, { timeout: 15_000 }).toContain('waits');
+    await start('await never;', { recovery: true });
     seller.child.kill('SIGKILL');
     expect(await seller.exited).toBe(null);
-    await start('await never;', { recovery: true });
     expect(await other.exited).toBe(0);
 
     const whole = [

@@ -196,7 +196,11 @@ function lineTo({ store, refusals }: Truth, random: Random, options: { failures:
   };
 }
 
-async function startProcess(truth: Truth, random: Random, options: { failures: number }) {
+async function startProcess(
+  truth: Truth,
+  random: Random,
+  options: { failures: number; recovery: boolean },
+) {
   const line = lineTo(truth, random, options);
   const storeTimeout = random.oneOf([300, 10_000]);
   /** What the agents said, by run. */
@@ -281,7 +285,7 @@ async function startProcess(truth: Truth, random: Random, options: { failures: n
       },
     },
   );
-  const app = await network.start({ recovery: false });
+  const app = await network.start({ recovery: options.recovery && {} });
   const api = network.expose(registerSSEStream({ triggerEvents: [Work], reconnectWindow: 50 }));
   const counts = () => ({ lost, untold });
   return { ...line, storeTimeout, network, app, api, said, got, ended, refused, counts };
@@ -312,11 +316,15 @@ type Told = {
   readonly before?: readonly Envelope[];
 };
 
-/** Begins a run in `process`, in one way or another, and follows it to its end. */
+/**
+ * Begins a run in `process`, in one way or another, and follows it to its end. `onMove` is called for
+ * a client that goes on with `other`.
+ */
 async function begin(
   [process, other]: readonly [Process, Process],
   random: Random,
   start: Start,
+  onMove: () => void,
 ): Promise<Told> {
   const { app, api } = process;
   const { plan, contextId, idempotencyKey, runId } = start;
@@ -371,6 +379,7 @@ async function begin(
     const lastEventId = sseEventId(last.meta) as string;
     const back = new Request('http://test/', { headers: { 'last-event-id': lastEventId } });
     const next = random.oneOf([process, other]);
+    if (next !== process) onMove();
     await next.api.createStream({ contextId, request: back }, async (stream) => {
       for await (const it of stream) events.push(it);
     });
@@ -388,7 +397,15 @@ const isAbandoned = ({ payload }: { readonly payload: unknown }): boolean =>
 function expectLog(
   log: readonly StoredEvent[],
   opened: Truth['opened'],
-  { said, isPatient }: { readonly said: Array<Process['said']>; readonly isPatient: boolean },
+  {
+    said,
+    isPatient,
+    recovery,
+  }: {
+    readonly said: Array<Process['said']>;
+    readonly isPatient: boolean;
+    readonly recovery: boolean;
+  },
 ) {
   const byRun = new Map<string, StoredEvent[]>();
   for (const event of log) {
@@ -415,7 +432,8 @@ function expectLog(
     // One that is being cancelled goes on without what the store does not take, or takes only later.
     // Another process may be the one to end it.
     const isCancelled = ends[0]?.name === 'm4trix:run.cancelled' || ends.some(isAbandoned);
-    const mayLack = !isPatient && isCancelled;
+    // And when a run is carried on, its agents begin again: the log has what it had, and then theirs.
+    const mayLack = (!isPatient && isCancelled) || recovery;
     expect(mayLack ? words : inOrder, `what ${runId} said`).toEqual(
       mayLack ? expect.arrayContaining(stored) : stored,
     );
@@ -433,6 +451,9 @@ function expectLog(
   }
   return byRun;
 }
+
+const kindOf = (end: { readonly payload: unknown } | undefined): string | undefined =>
+  (end?.payload as { error?: { kind?: string } } | undefined)?.error?.kind;
 
 /**
  * What has to be true of what somebody was told of a run that the log has as `own`; `known` are the ids
@@ -473,7 +494,14 @@ function expectTold(
   // An event that the store has, and did not say so, is told late: once its reader looks there. Who
   // leaves right after that one, and comes back, is told once more what the log has after it.
   const told = kept.filter((event) => before.includes(event)).length;
-  const parts = [places.slice(0, told), places.slice(told)];
+  // That it has begun a detached run is said by each process that carries a run on, with one id. The
+  // one that was silent for too long may say so before it has read what came in between.
+  const isCarriedOn = own.some(({ name }) => name === 'm4trix:run.recovered');
+  const isSaidTwice =
+    isCarriedOn && others.some(({ meta }) => meta.eventId?.startsWith('started:'));
+  const parts = [places.slice(0, told), places.slice(told)].map((part) =>
+    isSaidTwice ? part.sort((a, b) => a - b) : part,
+  );
   expect(parts, `what was told of ${runId}`).toEqual(
     isPatient
       ? parts.map((part, i) => part.map((_, j) => from + i * told + j))
@@ -488,9 +516,14 @@ function expectTold(
     expect(isBack && !(isPatient && isAwake), `an end of ${runId}`).toBe(true);
     return;
   }
-  const kind = (end.payload as { error?: { kind?: string } }).error?.kind;
+  const kind = kindOf(end);
   // What nobody could store or read is said to be so. And one that sleeps knows nothing better.
-  const isUnsure = kind === 'store-error' || (isBack && kind === 'run-unavailable');
+  // Nor does one whose store took so long to keep the end that another process has ended the run, or
+  // carried it on.
+  const isUnsure =
+    kind === 'store-error' ||
+    (isBack && kind === 'run-unavailable') ||
+    (end.meta.eventId === undefined && (kindOf(own.at(-1)) === 'abandoned' || isCarriedOn));
   if (others.length === 0 || !isPatient || isUnsure || !isAwake) return;
   expect(end.name, `the end of ${runId}`).toBe(own.at(-1)?.name);
   if (outcome) expect(end.name, `the outcome of ${runId}`).toBe(`m4trix:run.${outcome.status}`);
@@ -501,6 +534,7 @@ const seen = {
   lost: 0,
   refused: 0,
   abandoned: 0,
+  carriedOn: 0,
   duplicates: 0,
   steered: 0,
   steeredAgain: 0,
@@ -513,7 +547,12 @@ const seen = {
   back: 0,
 };
 
-const SEEDS = Array.from({ length: 30 }, (_, i) => i + 1);
+const seeds = (from: number, count: number) => Array.from({ length: count }, (_, i) => from + i);
+/** With and without `recovery`. */
+const SEEDS = [
+  ...seeds(1, 30).map((seed) => [seed, false] as const),
+  ...seeds(31, 15).map((seed) => [seed, true] as const),
+];
 const STARTS = 36;
 
 describe('random runs of two processes with one store', () => {
@@ -535,183 +574,199 @@ describe('random runs of two processes with one store', () => {
     for (const [what, times] of Object.entries(seen)) expect(times, what).toBeGreaterThan(0);
   });
 
-  test.each(SEEDS)('are the runs of one (seed %i)', { timeout: 30_000 }, async (seed) => {
-    const random = randomFrom(seed);
-    const failures = seed % 3 === 0 ? 0.05 : 0;
-    const truth = createTruth();
-    const here = await startProcess(truth, random, { failures });
-    const there = await startProcess(truth, random, { failures });
-    /** One that sleeps until the other one is done with everything. */
-    const sleeper = seed % 4 === 0 ? there : undefined;
-    let isAsleep = sleeper !== undefined;
+  const timeout = 30_000;
+  test.each(SEEDS)(
+    'are the runs of one (seed %i, recovery: %s)',
+    { timeout },
+    async (seed, recovery) => {
+      const random = randomFrom(seed);
+      const failures = seed % 3 === 0 ? 0.05 : 0;
+      const truth = createTruth();
+      const here = await startProcess(truth, random, { failures, recovery });
+      const there = await startProcess(truth, random, { failures, recovery });
+      /** One that sleeps until the other one is done with everything. */
+      const sleeper = seed % 4 === 0 ? there : undefined;
+      let isAsleep = sleeper !== undefined;
 
-    const byKey = new Map<string, Start>();
-    const drawStart = (own: Random, i: number): Start => {
-      const start = { plan: drawPlan(own), contextId: own.oneOf(CONVERSATIONS) };
-      if (own.chance(0.5)) return { ...start, ...(own.chance(0.5) && { runId: `run-${i}` }) };
-      const idempotencyKey = `key-${own.upTo(5)}`;
-      const known = byKey.get(idempotencyKey);
-      if (known) return known;
-      const first = { ...start, idempotencyKey, ...(own.chance(0.3) && { runId: `run-${i}` }) };
-      byKey.set(idempotencyKey, first);
-      return first;
-    };
-    const starts = Array.from({ length: STARTS }, async (_, i) => {
-      const own = randomFrom(seed * 1_000 + i);
-      await sleep(own.upTo(6_000));
-      const both = own.oneOf([
-        [here, there],
-        [there, here],
-      ] as const);
-      const start = drawStart(own, i);
-      const { runId } = start;
-      if (runId && own.chance(0.4)) {
-        void sleep(own.upTo(300)).then(() => cancelIn(own.oneOf([here, there]).app, runId));
-      }
-      return { process: both[0], told: begin(both, own, start) };
-    });
-    const naps = async (process: Process, own: Random): Promise<void> => {
-      for (let n = own.upTo(2); n >= 0; n--) {
-        await sleep(own.upTo(2_000));
-        process.fallAsleep();
-        await sleep(own.oneOf([LEASE / 2, 2 * LEASE, 4 * LEASE]));
-        if (process !== sleeper) process.wakeUp();
-      }
-    };
-    const sleeping = [here, there].map((it, i) => naps(it, randomFrom(seed * 77 + i)));
-    const begun = await letTimePass(Promise.all(starts), 5);
-    await letTimePass(Promise.all(sleeping), 5);
-    for (const process of [here, there]) process.calmDown();
-    const tellingOf = (process: Process) =>
-      Promise.all(begun.filter((it) => it.process === process).map(({ told }) => told));
-    /**
-     * Every conversation goes on, whatever was left in it. What the sleeper has sent before may get
-     * into such a run, or interrupt it.
-     */
-    const goOnIn = (process: Process) =>
-      letTimePass(
-        Promise.all(
-          CONVERSATIONS.map(async (contextId) => {
-            const run = await process.app.start(Work.make({ plan: lastPlan() }), { contextId });
-            const { status } = await run.outcome();
-            if (!isAsleep) expect(status).toBe('completed');
-          }),
-        ),
-        20,
-      );
-    const told = await letTimePass(tellingOf(here), 20);
-    if (sleeper) await goOnIn(here);
-    sleeper?.wakeUp();
-    isAsleep = false;
-    told.push(...(await letTimePass(tellingOf(there), 20)));
-    await goOnIn(there);
-    await goOnIn(here);
-    // Clients that left, and what is still to be written.
-    await letTimePass(sleep(10 * LEASE), 20);
-
-    // Nothing is left.
-    expect(vi.getTimerCount()).toBe(0);
-    for (const { app, network } of [here, there]) {
-      expect([...network.getRunRegistry().all()]).toEqual([]);
-      const places = network.getRunPlaces().inspect();
-      expect(await letTimePass(places)).toEqual({ open: 0, inLine: 0 });
-      expect(inspectEventPlane(app.plane)).toMatchObject({
-        activeRuns: 0,
-        mailboxes: 0,
-        outboxes: 0,
-        pendingEvents: 0,
-        childRuns: 0,
+      const byKey = new Map<string, Start>();
+      const drawStart = (own: Random, i: number): Start => {
+        const start = { plan: drawPlan(own), contextId: own.oneOf(CONVERSATIONS) };
+        if (own.chance(0.5)) return { ...start, ...(own.chance(0.5) && { runId: `run-${i}` }) };
+        const idempotencyKey = `key-${own.upTo(5)}`;
+        const known = byKey.get(idempotencyKey);
+        if (known) return known;
+        const first = { ...start, idempotencyKey, ...(own.chance(0.3) && { runId: `run-${i}` }) };
+        byKey.set(idempotencyKey, first);
+        return first;
+      };
+      const starts = Array.from({ length: STARTS }, async (_, i) => {
+        const own = randomFrom(seed * 1_000 + i);
+        await sleep(own.upTo(6_000));
+        const both = own.oneOf([
+          [here, there],
+          [there, here],
+        ] as const);
+        const start = drawStart(own, i);
+        const { runId } = start;
+        if (runId && own.chance(0.4)) {
+          void sleep(own.upTo(300)).then(() => cancelIn(own.oneOf([here, there]).app, runId));
+        }
+        let move = (): void => {};
+        const hasMoved = new Promise<void>((resolve) => {
+          move = resolve;
+        });
+        return { process: both[0], hasMoved, told: begin(both, own, start, move) };
       });
-    }
-    vi.setSystemTime(Date.now() + 60_000);
-    const sweeper = { owner: 'sweeper', leaseMs: LEASE, group: 'random', limit: 1_000 };
-    expect(await truth.store.runs.claim(sweeper)).toEqual([]);
+      const naps = async (process: Process, own: Random): Promise<void> => {
+        for (let n = own.upTo(2); n >= 0; n--) {
+          await sleep(own.upTo(2_000));
+          process.fallAsleep();
+          await sleep(own.oneOf([LEASE / 2, 2 * LEASE, 4 * LEASE]));
+          if (process !== sleeper) process.wakeUp();
+        }
+      };
+      const sleeping = [here, there].map((it, i) => naps(it, randomFrom(seed * 77 + i)));
+      const begun = await letTimePass(Promise.all(starts), 5);
+      await letTimePass(Promise.all(sleeping), 5);
+      for (const process of [here, there]) process.calmDown();
+      /**
+       * Every conversation goes on, whatever was left in it. What the sleeper has sent before may get
+       * into such a run, or interrupt it.
+       */
+      const goOnIn = (process: Process) =>
+        letTimePass(
+          Promise.all(
+            CONVERSATIONS.map(async (contextId) => {
+              const run = await process.app.start(Work.make({ plan: lastPlan() }), { contextId });
+              const { status } = await run.outcome();
+              if (!isAsleep) expect(status).toBe('completed');
+            }),
+          ),
+          20,
+        );
+      if (sleeper) {
+        // Who came back to the one that sleeps hears the rest when that is awake.
+        const those = begun.filter(({ process }) => process === here);
+        const telling = those.map(({ told, hasMoved }) => Promise.race([told, hasMoved]));
+        await letTimePass(Promise.all(telling), 20);
+        await goOnIn(here);
+        sleeper.wakeUp();
+        isAsleep = false;
+      }
+      const told = await letTimePass(Promise.all(begun.map(({ told }) => told)), 20);
+      await goOnIn(there);
+      await goOnIn(here);
+      // Clients that left, and what is still to be written.
+      await letTimePass(sleep(10 * LEASE), 20);
 
-    // The log is that of one process.
-    const logs = await Promise.all(CONVERSATIONS.map(truth.log));
-    const isPatient = failures === 0 && Math.min(here.storeTimeout, there.storeTimeout) > 5 * LEASE;
-    const context = { said: [here.said, there.said], isPatient };
-    const byRun = new Map(logs.flatMap((log) => [...expectLog(log, truth.opened, context)]));
-    expect([...byRun.keys()].sort()).toEqual([...truth.opened.keys()].sort());
-    const ids = logs.flat().map(({ meta }) => meta.eventId);
-    expect(new Set(ids).size).toBe(ids.length);
-    /** The run that has the event of each key. */
-    const withKey = [
-      ...[...truth.opened.values()].map((run) => [run.idempotencyKey, run.runId] as const),
-      ...[...truth.taken.values()].map((run) => [run.idempotencyKey, run.by] as const),
-    ].filter(([key]) => key !== undefined);
-    const runOfKey = new Map(withKey);
-    expect(runOfKey.size).toBe(withKey.length);
+      // Nothing is left, but for asking whether there is a run to carry on.
+      if (!recovery) expect(vi.getTimerCount()).toBe(0);
+      for (const { app, network } of [here, there]) {
+        expect([...network.getRunRegistry().all()]).toEqual([]);
+        const places = network.getRunPlaces().inspect();
+        expect(await letTimePass(places)).toEqual({ open: 0, inLine: 0 });
+        expect(inspectEventPlane(app.plane)).toMatchObject({
+          activeRuns: 0,
+          mailboxes: 0,
+          outboxes: 0,
+          pendingEvents: 0,
+          childRuns: 0,
+        });
+      }
+      vi.setSystemTime(Date.now() + 60_000);
+      const sweeper = { owner: 'sweeper', leaseMs: LEASE, group: 'random', limit: 1_000 };
+      expect(await truth.store.runs.claim(sweeper)).toEqual([]);
 
-    // What steered is in the log once, and no agent got anything twice.
-    const works = logs.flat().flatMap((event) => workOf(event) ?? []);
-    const isIn = (runId: string, what: string): boolean =>
-      byRun.get(runId)?.some((it) => (workOf(it) ?? reportedIn(it)) === what) ?? false;
-    const all = [...here.got, ...there.got];
-    // One that is taken when the run is lost goes to another run.
-    const got = all.filter(({ runId, what }) => isIn(runId, what)).map(({ what }) => what);
-    const isStored = ({ runId, what }: { runId: string; what: string }): boolean =>
-      isIn(runId, what) || (!isPatient && works.includes(what));
-    expect(all.filter((it) => !it.isTaken && !isStored(it))).toEqual([]);
-    if (isPatient) expect(works.length, 'work in the log').toBe(new Set(works).size);
-    expect(got.length, 'work that agents got').toBe(new Set(got).size);
-    for (const { by, start } of truth.taken.values()) {
-      const inRun = byRun.get(by)?.filter(({ meta }) => meta.eventId === start?.meta.eventId);
-      expect(inRun, `what has steered ${by}`).toHaveLength(1);
-    }
+      // The log is that of one process.
+      const logs = await Promise.all(CONVERSATIONS.map(truth.log));
+      const isPatient =
+        failures === 0 && Math.min(here.storeTimeout, there.storeTimeout) > 5 * LEASE;
+      const context = { said: [here.said, there.said], isPatient, recovery };
+      const byRun = new Map(logs.flatMap((log) => [...expectLog(log, truth.opened, context)]));
+      expect([...byRun.keys()].sort()).toEqual([...truth.opened.keys()].sort());
+      const ids = logs.flat().map(({ meta }) => meta.eventId);
+      expect(new Set(ids).size).toBe(ids.length);
+      /** The run that has the event of each key. */
+      const withKey = [
+        ...[...truth.opened.values()].map((run) => [run.idempotencyKey, run.runId] as const),
+        ...[...truth.taken.values()].map((run) => [run.idempotencyKey, run.by] as const),
+      ].filter(([key]) => key !== undefined);
+      const runOfKey = new Map(withKey);
+      expect(runOfKey.size).toBe(withKey.length);
 
-    // The end of a detached run is told once, where that was begun.
-    const reported = logs.flat().flatMap((event) => reportedIn(event) ?? []);
-    expect(reported.length, 'reports').toBe(new Set(reported).size);
-    // The store may have opened one after all that was refused.
-    const refused = [...here.refused, ...there.refused];
-    const detached = [...truth.opened.values()].filter(
-      ({ data, start }) =>
-        (data as RunData).origin && !refused.includes(start ? (workOf(start) ?? '') : ''),
-    );
-    const untold = here.counts().untold + there.counts().untold;
-    expect(reported.length + untold, 'detached runs').toBeGreaterThanOrEqual(detached.length);
-    if (isPatient) expect(untold).toBe(0);
+      // What steered is in the log once, and no agent got anything twice.
+      const works = logs.flat().flatMap((event) => workOf(event) ?? []);
+      const isIn = (runId: string, what: string): boolean =>
+        byRun.get(runId)?.some((it) => (workOf(it) ?? reportedIn(it)) === what) ?? false;
+      const all = [...here.got, ...there.got];
+      // One that is taken when the run is lost goes to another run.
+      const got = all.filter(({ runId, what }) => isIn(runId, what)).map(({ what }) => what);
+      const isStored = ({ runId, what }: { runId: string; what: string }): boolean =>
+        isIn(runId, what) || (!isPatient && works.includes(what));
+      expect(all.filter((it) => !it.isTaken && !isStored(it))).toEqual([]);
+      if (isPatient) expect(works.length, 'work in the log').toBe(new Set(works).size);
+      if (!recovery) expect(got.length, 'work that agents got').toBe(new Set(got).size);
+      for (const { by, start } of truth.taken.values()) {
+        const inRun = byRun.get(by)?.filter(({ meta }) => meta.eventId === start?.meta.eventId);
+        expect(inRun, `what has steered ${by}`).toHaveLength(1);
+      }
 
-    // Everybody was told what it says.
-    expect(told).toHaveLength(STARTS);
-    const known = new Set(logs.flat().map(({ meta }) => meta.eventId));
-    expect([...truth.withdrawn].filter((id) => known.has(id))).toEqual([]);
-    for (const it of told) {
-      const own = byRun.get(it.runId ?? '') ?? [];
-      if (!it.error) expectTold(it, own, { known, isPatient, isAwake: it.process !== sleeper });
-      const { idempotencyKey, contextId } = it.start;
-      if (idempotencyKey === undefined || it.events.length === 0 || own.length === 0) continue;
-      const first = runOfKey.get(`${contextId.length}:${contextId}${idempotencyKey}`);
-      expect(first).toBe(it.runId);
-    }
+      // The end of a detached run is told once, where that was begun.
+      const reported = logs.flat().flatMap((event) => reportedIn(event) ?? []);
+      expect(reported.length, 'reports').toBe(new Set(reported).size);
+      // The store may have opened one after all that was refused.
+      const refused = [...here.refused, ...there.refused];
+      const detached = [...truth.opened.values()].filter(
+        ({ data, start }) =>
+          (data as RunData).origin && !refused.includes(start ? (workOf(start) ?? '') : ''),
+      );
+      const untold = here.counts().untold + there.counts().untold;
+      expect(reported.length + untold, 'detached runs').toBeGreaterThanOrEqual(detached.length);
+      if (isPatient) expect(untold).toBe(0);
 
-    const ends = logs.flat().filter(isRunEndEnvelope);
-    const abandoned = ends.filter(isAbandoned).map(({ meta }) => meta.runId);
-    expect(abandoned).toEqual(expect.arrayContaining([...here.ended, ...there.ended]));
-    seen.lost += here.counts().lost + there.counts().lost;
-    seen.refused += truth.refusals.count;
-    seen.abandoned += abandoned.length;
-    seen.steered += [...byRun.values()].flatMap((own) =>
-      own.slice(1).filter((event) => workOf(event) ?? reportedIn(event)),
-    ).length;
-    const takers = [...truth.taken.values()].map(({ by }) => by);
-    seen.steeredAgain += told.filter(
-      (it) => it.isDuplicate && takers.includes(it.runId as string),
-    ).length;
-    seen.withdrawn += truth.withdrawn.size;
-    seen.reported += reported.length;
-    seen.reportedOfAbandoned += ends.filter(
-      (end) => isAbandoned(end) && reported.includes(end.meta.runId),
-    ).length;
-    seen.duplicates += told.filter(({ isDuplicate }) => isDuplicate).length;
-    seen.failed += told.filter(({ error }) => error).length;
-    seen.waited += told.filter(({ events }) => events.some(({ name }) => name === QUEUED)).length;
-    seen.left += told.filter(({ hasLeft }) => hasLeft).length;
-    seen.back += told.filter(({ isBack }) => isBack).length;
+      // Everybody was told what it says.
+      expect(told).toHaveLength(STARTS);
+      const known = new Set(logs.flat().map(({ meta }) => meta.eventId));
+      expect([...truth.withdrawn].filter((id) => known.has(id))).toEqual([]);
+      for (const it of told) {
+        const own = byRun.get(it.runId ?? '') ?? [];
+        if (!it.error) expectTold(it, own, { known, isPatient, isAwake: it.process !== sleeper });
+        const { idempotencyKey, contextId } = it.start;
+        if (idempotencyKey === undefined || it.events.length === 0 || own.length === 0) continue;
+        const first = runOfKey.get(`${contextId.length}:${contextId}${idempotencyKey}`);
+        expect(first).toBe(it.runId);
+      }
 
-    await letTimePass(Promise.all([here.app.stop(), there.app.stop()]));
-    expect(vi.getTimerCount()).toBe(0);
-    expect(unhandled).toEqual([]);
-  });
+      const ends = logs.flat().filter(isRunEndEnvelope);
+      const abandoned = ends.filter(isAbandoned).map(({ meta }) => meta.runId);
+      expect(abandoned).toEqual(expect.arrayContaining([...here.ended, ...there.ended]));
+      seen.lost += here.counts().lost + there.counts().lost;
+      seen.refused += truth.refusals.count;
+      seen.abandoned += abandoned.length;
+      seen.carriedOn += logs.flat().filter(({ name }) => name === 'm4trix:run.recovered').length;
+      seen.steered += [...byRun.values()].flatMap((own) =>
+        own.slice(1).filter((event) => workOf(event) ?? reportedIn(event)),
+      ).length;
+      const takers = [...truth.taken.values()].map(({ by }) => by);
+      seen.steeredAgain += told.filter(
+        (it) => it.isDuplicate && takers.includes(it.runId as string),
+      ).length;
+      seen.withdrawn += truth.withdrawn.size;
+      seen.reported += reported.length;
+      seen.reportedOfAbandoned += ends.filter(
+        (end) => isAbandoned(end) && reported.includes(end.meta.runId),
+      ).length;
+      seen.duplicates += told.filter(({ isDuplicate }) => isDuplicate).length;
+      seen.failed += told.filter(({ error }) => error).length;
+      seen.waited += told.filter(({ events }) => events.some(({ name }) => name === QUEUED)).length;
+      seen.left += told.filter(({ hasLeft }) => hasLeft).length;
+      seen.back += told.filter(({ isBack }) => isBack).length;
+
+      await letTimePass(Promise.all([here.app.stop(), there.app.stop()]));
+      // It does not wait for the answer when it has just asked for runs to carry on.
+      if (recovery) await letTimePass(sleep(LEASE), 20);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(unhandled).toEqual([]);
+    },
+  );
 });
