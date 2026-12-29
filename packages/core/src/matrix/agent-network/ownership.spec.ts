@@ -324,6 +324,25 @@ describe('whether a run is still of this process', () => {
     expect(await ownership.isHeld(left)).toBe(false);
   });
 
+  it('is still so for a stopped app that has not let go of its runs yet', async () => {
+    const closing = createDoor();
+    const { ownership, open } = create({
+      wrap: ({ close }) => ({
+        close: async (run, end) => {
+          await closing.opened;
+          return close(run, end);
+        },
+      }),
+    });
+    const [over, left] = [await open('a'), await open('b')];
+    void ownership.settle(over, () => ownership.close(over));
+    const stopped = ownership.stop();
+    expect(ownership.isHeld(left)).toBe(true);
+    closing.open();
+    await stopped;
+    expect(await ownership.isHeld(left)).toBe(false);
+  });
+
   it('is nothing to ask a store of one process', async () => {
     const { ownership, open, heartbeat } = create({ durable: false });
     const run = await open('a');

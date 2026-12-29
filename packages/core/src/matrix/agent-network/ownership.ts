@@ -342,7 +342,7 @@ export function createOwnership(options: OwnershipOptions): Ownership {
   const isHeld: Ownership['isHeld'] = (run) => {
     const entry = find(run);
     const isThere = (): boolean =>
-      entry !== undefined && find(run) === entry && !entry.isClosing && !entry.end && !isStopped;
+      entry !== undefined && find(run) === entry && !entry.isClosing && !entry.end && !hasLetGo;
     const isSure = (): boolean => isYoung(aliveAt) || isYoung(entry?.openedAt as number);
     if (!ledger.durable || (isThere() && isSure())) return true;
     return (async () => {
