@@ -1,5 +1,6 @@
 import type { StoredEvent } from './agent-network/stores/agent-network-store.js';
 import type { Once } from './once.js';
+import { sharedMap } from './shared-map.js';
 
 /**
  * What an agent and its tools have from the runtime and nobody passes on by hand. It comes along with
@@ -54,9 +55,9 @@ export type InvocationLink = {
   readonly isForgotten: ((runId: string) => boolean) | undefined;
 };
 
-const links = new WeakMap<object, InvocationLink>();
+const links = sharedMap<object, InvocationLink>('links/1');
 /** By what the logic of an agent or of a tool gets. */
-const behind = new WeakMap<object, InvocationLink>();
+const behind = sharedMap<object, InvocationLink>('links-behind/1');
 
 /**
  * `fn`, an `emit` or `ask` of the runtime's own. A tool that uses it passes on for which

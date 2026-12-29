@@ -1,6 +1,7 @@
 import { isChildContext } from '../agent-network/child-context.js';
 import type { ChildEndedPayload } from '../agent-network/run-lifecycle.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
+import { sharedMap } from '../shared-map.js';
 import type { AnyToolDefinition, BoundTool, ToolBindOptions, ToolSchema } from '../tool.js';
 import type { ToolModelResult } from '../tool-errors.js';
 import { listedTools } from '../tool-sources/inner-tools.js';
@@ -39,11 +40,10 @@ export type FinishedTask = {
 /** By the name of the event that begins their tasks. */
 export type BackgroundTools = ReadonlyMap<string, BackgroundTool>;
 
-const known = new WeakMap<AnyToolDefinition, BackgroundTool>();
-const beginners = new WeakMap<
-  BoundTool,
-  { readonly of: BackgroundTool; readonly begin: BoundTool }
->();
+const known = sharedMap<AnyToolDefinition, BackgroundTool>('background-tools/1');
+const beginners = sharedMap<BoundTool, { readonly of: BackgroundTool; readonly begin: BoundTool }>(
+  'beginners/1',
+);
 
 /**
  * `tool`, which waits for the end of a task, as one that can also work in the background: `begin`

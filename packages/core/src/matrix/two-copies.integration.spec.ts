@@ -4,10 +4,20 @@
  * own. A class of the one is no class of the other, so errors and folds are known by their `_tag`.
  */
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
+import { scriptedModel } from '../testing/scripted-model.js';
 import { agentFailureOutcome } from './agent-network/run-lifecycle.js';
 import * as here from './index.js';
 
-const { Agent, AgentNetwork, AgentNetworkEvent, registerSSEStream, S, Tool } = here;
+const {
+  Agent,
+  AgentNetwork,
+  AgentNetworkEvent,
+  createInMemoryNetworkStore,
+  registerSSEStream,
+  S,
+  subAgentTool,
+  Tool,
+} = here;
 
 let there: typeof here;
 beforeAll(async () => {
@@ -46,6 +56,25 @@ const started = async () => {
   const app = await network.start();
   apps.push(app);
   return app;
+};
+
+/** Asks in a network of the first copy that has a store, and says which steps that has noted. */
+const stepsNotedBy = async (agent: here.AnyAgent): Promise<readonly string[]> => {
+  const store = createInMemoryNetworkStore({ durable: true });
+  const note = vi.spyOn(store.runs as here.RunLedger, 'note');
+  const app = await AgentNetwork.setup(
+    ({ mainChannel, registerAgent, endsOn }) => {
+      registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+      endsOn(Answer);
+    },
+    { name: 'shop', store },
+  ).start();
+  apps.push(app);
+  await app.run(Ask.make({ text: 'a' }), { until: Answer });
+  return note.mock.calls.flatMap(([, , value]) => {
+    const { key } = (value ?? {}) as { readonly key?: string };
+    return key === undefined ? [] : [key];
+  });
 };
 
 const JSON_TYPE = { 'content-type': 'application/json' };
@@ -157,6 +186,28 @@ describe('a tool of the one and an agent of the other', () => {
     expect(there.toToolModelError(error())).toMatchObject({ kind });
   });
 
+  test('store the steps of `once`, of the agent and of the tool', async () => {
+    const pay = (copy: typeof here) =>
+      copy.Tool.of({ name: 'pay', description: 'Pays' })
+        .input(S.Struct({}))
+        .output(S.String)
+        .define(({ once }) => once('pay', () => 'paid'));
+    const seller = (copy: typeof here, tool: ReturnType<typeof pay>) =>
+      copy.Agent.of('seller')
+        .listensTo([Ask])
+        .emits([Answer])
+        .tools([tool])
+        .logic(async ({ once, tools, emit }) => {
+          const text = await once('ship', () => 'shipped');
+          await tools.get(tool).execute({});
+          emit(Answer.make({ text }));
+        })
+        .produce({});
+    expect(await stepsNotedBy(seller(there, pay(there)))).toEqual(['ship', 'pay']);
+    expect(await stepsNotedBy(seller(here, pay(there)))).toEqual(['ship', 'pay']);
+    expect(await stepsNotedBy(seller(there, pay(here)))).toEqual(['ship', 'pay']);
+  });
+
   test('say in code that a person has to approve a call', async () => {
     const source = there.codeTool({
       tools: [refund],
@@ -174,6 +225,36 @@ describe('a tool of the one and an agent of the other', () => {
       error: expect.objectContaining({
         message: expect.stringContaining('a person has to approve it, and code cannot ask'),
       }),
+    });
+  });
+
+  test('have a sub-agent work in the background, and tell of its answer', async () => {
+    const research = subAgentTool('research', {
+      description: 'Looks into a question',
+      model: scriptedModel(['Whales are mammals.']),
+      background: true,
+    });
+    const model = scriptedModel([
+      { toolCalls: [{ toolName: 'research', input: { task: 'Whales?' } }] },
+      'It is on its way.',
+      'Here it is.',
+    ]);
+    const support = there.LoopAgent.of('support', { model, tools: [research] });
+    const app = await there.LoopAgent.network(support).start();
+    apps.push(app as unknown as here.RunningNetwork);
+    const scope = { contextId: 'chat' };
+    await app.run(there.UserMessage.make({ text: 'Whales?' }), {
+      until: there.AssistantMessage,
+      ...scope,
+    });
+    const said = async () => {
+      const { events } = await app.history(scope).context();
+      return events.flatMap(({ name, payload }) =>
+        name === 'chat.assistant-message' ? [(payload as { text: string }).text] : [],
+      );
+    };
+    await vi.waitFor(async () => {
+      expect(await said()).toEqual(['It is on its way.', 'Here it is.']);
     });
   });
 

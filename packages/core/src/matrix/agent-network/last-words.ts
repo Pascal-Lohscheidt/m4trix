@@ -1,6 +1,7 @@
 import { Deferred, Effect, Exit } from 'effect';
 import type * as Duration from 'effect/Duration';
 import type { CallScope } from '../call-scope.js';
+import { sharedMap } from '../shared-map.js';
 import type { Envelope } from './envelope.js';
 import type { RunRecord } from './run-records.js';
 
@@ -103,7 +104,7 @@ type Workers = {
 };
 
 /** By the signal of the invocation: it is all that agents and tools know of the run. */
-const workers = new WeakMap<AbortSignal, Workers>();
+const workers = sharedMap<AbortSignal, Workers>('workers/1');
 
 /** Those at work in the invocation that `signal` stops. `undefined` outside a network. */
 export const workersOf = (signal: AbortSignal): Workers | undefined => workers.get(signal);

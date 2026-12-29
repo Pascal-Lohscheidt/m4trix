@@ -1,3 +1,4 @@
+import { sharedMap } from '../shared-map.js';
 import { cutError, jsonText } from '../text.js';
 import type { AnyToolDefinition, BoundTool } from '../tool.js';
 import { TOOL_NAME_PATTERN, Tool } from '../tool.js';
@@ -189,7 +190,7 @@ async function readListInTime(client: McpClient): Promise<ReadonlyMap<string, Li
 
 /* ─── The tools ─── */
 
-const outputSchemas = new WeakMap<AnyToolDefinition, Record<string, unknown>>();
+const outputSchemas = sharedMap<AnyToolDefinition, Record<string, unknown>>('output-schemas/1');
 
 /** The JSON Schema a server gives for the output of one of its tools, if it does and it is not huge. */
 export const mcpOutputSchemaOf = (tool: AnyToolDefinition): Record<string, unknown> | undefined =>

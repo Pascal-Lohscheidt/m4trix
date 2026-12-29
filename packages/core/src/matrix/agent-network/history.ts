@@ -1,5 +1,6 @@
 import type { Schema as S } from 'effect';
 import { isEventDefinition } from '../context/context-fold.js';
+import { sharedMap } from '../shared-map.js';
 import type { AgentNetworkEventDef } from './agent-network-event.js';
 import {
   type AgentNetworkStore,
@@ -169,7 +170,7 @@ function assertReadContextOptions({ limit, before, after }: ReadContextOptions):
 }
 
 type ReadRun = (run: Omit<HistoryScope, 'principalId'>) => Promise<readonly StoredEvent[]>;
-const readers = new WeakMap<object, ReadRun>();
+const readers = sharedMap<object, ReadRun>('run-readers/1');
 
 /**
  * The durable events of a run in any conversation of the principal whose `history` it is:

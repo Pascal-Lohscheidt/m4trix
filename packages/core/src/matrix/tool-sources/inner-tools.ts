@@ -1,6 +1,7 @@
 import { Result } from 'effect';
 import { outerRunOf } from '../agent-network/place.js';
 import { wireCodecOf } from '../json-codec.js';
+import { sharedMap } from '../shared-map.js';
 import { isTagged } from '../tagged.js';
 import {
   type AnyToolDefinition,
@@ -39,7 +40,9 @@ export async function toolsOf(
   return tools;
 }
 
-const listed = new WeakMap<ToolSource, ReadonlyArray<AnyToolDefinition | ToolSource>>();
+const listed = sharedMap<ToolSource, ReadonlyArray<AnyToolDefinition | ToolSource>>(
+  'listed-tools/1',
+);
 
 /** `source`, which gets its tools out of `from`: `listedTools` finds them if that is a list. */
 export function sourceOver(
@@ -118,7 +121,7 @@ export type InnerCalls = {
   runWith(run: RunInnerTool): BoundTool;
 };
 
-const innerCalls = new WeakMap<BoundTool, InnerCalls>();
+const innerCalls = sharedMap<BoundTool, InnerCalls>('inner-calls/1');
 
 /** For a bound tool that runs others; `undefined` for any other. */
 export const innerCallsOf = (tool: BoundTool): InnerCalls | undefined => innerCalls.get(tool);

@@ -1,5 +1,6 @@
 import { Effect } from 'effect';
 import type { PausableTimer } from '../pausable-timer.js';
+import { sharedMap } from '../shared-map.js';
 import { type Waiter, watchForStuck } from './stuck-wait.js';
 
 /**
@@ -281,7 +282,7 @@ type CallsOf = Pick<Place, 'beginCall' | 'beginOuterCall'>;
  * The way from the `run` that tools are bound with to the place of the invocation they work for:
  * a tool knows nothing else of it.
  */
-const callsByRun = new WeakMap<object, CallsOf>();
+const callsByRun = sharedMap<object, CallsOf>('calls-by-run/1');
 
 /** Makes the calls of tools bound with `run` part of what goes on in `place`. */
 export const placeCallsOf = (run: object, place: CallsOf): void => {
