@@ -158,7 +158,7 @@ Start the network once instead when
 
 - **something besides requests uses it:** a cron job, a queue, a second route that waits for the answer
 - **a page follows a whole chat** and only sends its questions: [One stream for a whole chat](../guides/streaming.md#one-stream-for-a-whole-chat)
-- **answers should be finished when you deploy:** `app.stop({ drain })` waits for them
+- **no answer should be lost when you deploy:** [`app.stop()`](../guides/deployment.md#deploy-without-losing-a-turn) waits for the answers, or leaves them to the next process
 
 <Snippet file="getting-started/how-to/server.mts" region="server" title="server.ts" />
 

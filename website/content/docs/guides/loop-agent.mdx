@@ -278,7 +278,7 @@ What the model has said so far becomes the answer of the turn, with `stopped: 'c
 - **When the model had only begun to think,** there is no answer. Then the message has the steps before it, or nothing.
 - **[Tasks in the background](#sub-agents-in-the-background)** go on. The agent still tells what came of them.
 
-It is the same when the client leaves for good, and when the server stops with `app.stop()`. When the process is killed, another one [goes on with the turn](#when-the-server-dies).
+It is the same when the client leaves for good, and when the server stops and no other one [can go on with the turn](deployment.md#deploy-without-losing-a-turn). When the process is killed, another one [goes on with it](#when-the-server-dies).
 
 ## When the server dies
 

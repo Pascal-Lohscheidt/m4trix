@@ -10,7 +10,7 @@ Some things should not happen before a person says yes: paying money back, a dep
 | --- | --- |
 | A chat in which a model calls tools | [The loop agent](#with-the-loop-agent), which does all of this |
 | Agents of your own | [Two runs](#with-agents-of-your-own), as in the example below |
-| Agents of your own, and an answer that comes within minutes | [`ask` and `app.reply`](auth-multitenant.md#answer-an-agent-from-outside). That is less code: the agent waits and goes on. But its run goes on as long as it waits, and a deploy cancels it |
+| Agents of your own, and an answer that comes within minutes | [`ask` and `app.reply`](auth-multitenant.md#answer-an-agent-from-outside). That is less code: the agent waits and goes on. But its run goes on as long as it waits, and fails after its `maxDuration` |
 
 ## With the loop agent
 

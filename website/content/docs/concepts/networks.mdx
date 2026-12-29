@@ -123,7 +123,7 @@ A run ends once. The first of these counts:
 | `run.cancel()`, `app.cancel(runId)`, a stop button, an aborted `signal` | cancelled |
 | Its client leaves, and does not come back within 30 seconds | cancelled |
 | Another run is started in its conversation, with [`whenBusy: 'interrupt'`](#one-run-at-a-time) | cancelled |
-| `app.stop()` | cancelled |
+| `app.stop()`, and no other process [can go on with it](../guides/deployment.md#deploy-without-losing-a-turn) | cancelled |
 | Its [conversation is deleted](../api-reference/stores.md#delete-a-conversation) | cancelled |
 | Its server crashes, and no other one [can carry it on](../guides/crash-recovery.md#when-a-run-fails-after-a-crash) | failed |
 | An agent began it with [`run` or `start`](../guides/sub-agents.md#a-run-of-its-own), and the run of that agent ends first. A [detached](../guides/sub-agents.md#work-that-outlives-the-run) one goes on | cancelled |

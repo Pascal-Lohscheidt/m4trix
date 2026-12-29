@@ -103,7 +103,7 @@ Every model of the [AI SDK](https://ai-sdk.dev), with [`aiSdkModel`](../guides/m
 ### Does a run survive a restart?
 
 - **After a crash, yes,** with a store that several processes share, such as [Postgres](../guides/postgres-store.md). Another process carries it on, or the new one once it is up: see [Crash recovery](../guides/crash-recovery.md).
-- **When you stop the process with `app.stop()`, no.** It is cancelled, unless you [let it finish](../guides/deployment.md#restarts-and-deploys).
+- **When you stop the process with `app.stop()`, also,** with such a store, and at once: [Deploy without losing a turn](../guides/deployment.md#deploy-without-losing-a-turn).
 - **With the store in memory, no.** Its events are gone too.
 
 ## Evals

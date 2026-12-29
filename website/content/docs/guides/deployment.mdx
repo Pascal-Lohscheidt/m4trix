@@ -31,23 +31,42 @@ A stream holds a connection for as long as it is open. That of a run ends with t
 - **HTTP/2 needs `https`,** and Node.js, `next start` and `next dev` do not speak it by themselves. The proxy in front does. Caddy and most hosts have it turned on, nginx needs `http2 on;`. The proxy may use HTTP/1.1 to your server: the limit is one of browsers.
 - **The proxy and the server hold one connection for each open page.** Look at their limits when many users follow their chats, for example at `worker_connections` of nginx.
 
-## Restarts and deploys
+## Deploy without losing a turn
 
-A run is in the memory of its process. Before you stop the process, let its runs finish:
+A run is in the memory of its process. When you stop that process with `app.stop()`, the runs that still go on move to another one, which goes on with them at once. A page that shows an answer waits for a moment and then shows the rest.
 
-<Snippet file="guides/express/server.ts" region="stop" title="server.ts" />
+1. **Take a store that both versions share,** such as [Postgres](postgres-store.md), and the same `name`.
+2. **Start the new version first,** and send new requests to it once it answers.
+3. **Then stop the old one.** A platform with rolling deploys does both for you, and says `SIGTERM` to the old process:
 
-`app.stop({ drain })` starts no new runs and waits up to that time for those that are going on. Then it cancels the rest: their streams end with `m4trix:run.cancelled` and the reason `shutdown`. Without `drain` it waits for none. Streams of whole conversations end last, and their clients connect again, to the new process.
+<Snippet file="guides/deployment/server.ts" region="stop" title="server.ts" />
 
-Give your platform a longer grace period than `drain`, or it kills the process in the middle. Ten seconds more are enough: agents that are stopped may take five to [finish](error-handling-observability.md#finish-after-a-stop), and traces and streams five more.
+- **`http.close()`** takes no new connections. The streams that are open go on.
+- **`app.stop({ drain })`** starts no new runs, and gives those that are going on up to 20 seconds to end here. The runs that need longer move to the new version. Their streams end, and the pages connect again.
+- **`process.exit(0)`** ends the process, also when somebody still holds a connection.
 
-This needs a network that you started with `network.start()`. With `network.expose` there is nothing to stop: close the HTTP server, which waits for the responses that are open.
+**Give your platform more time than `drain` and 10 seconds,** or it kills the process in the middle. For this example, 35 seconds are enough: `terminationGracePeriodSeconds: 35` in Kubernetes, `stop_grace_period: 35s` in Docker Compose, which waits only 10 seconds by default.
 
 For a chat, `chatEndpoint` takes the app that you have started, so you can stop it. In a route file of Next.js, start it in a function, or it would already start while Next.js builds your app:
 
 <Snippet file="guides/deployment/chat.ts" region="stop" title="app/api/chat/route.ts" />
 
-Without it, answers break off in the middle, as they do when a server crashes. With a store like [Postgres](postgres-store.md), another server [carries such a run on](crash-recovery.md) after 30 seconds. See [What the page shows meanwhile](loop-agent.md#what-the-page-shows-meanwhile). A new message waits until the old run is over.
+Run `next start` with the environment variable `NEXT_MANUAL_SIG_HANDLE=true`. Without it, Next.js ends the process itself, as soon as no response is open. A run that nobody reads at that moment would be cut off.
+
+### What happens to a run that moves
+
+- **Agents begin again where they were interrupted,** as [after a crash](crash-recovery.md#what-happens-after-a-crash): what they had emitted is stored and is not emitted twice. But a model that was in the middle of its answer is asked again. A longer `drain` makes that rare, a shorter one makes the deploy faster.
+- **A step in [`once`](crash-recovery.md#use-once)** that has begun gets 5 seconds to finish. Then it is not taken again. So put payments and mails into `once`.
+- **The run is not over.** No event says that it ended, and nothing is logged as a failure. In the old process, its `signal`s abort, and `app.run` and `outcome()` reject with a [`NetworkStoppedError`](../api-reference/errors.md#runs) that says `goesOnElsewhere: true`. Do not start the run again then.
+- **A run that [waits for its turn](../api-reference/running-network.md#when-the-conversation-is-busy)** does not move, as it has not begun. `createChat` and `followRun` send its message again, to the new version, and never twice.
+
+### When runs cannot move
+
+With the store in memory, or with `recovery: false`, no other process can go on with a run. Then `app.stop()` cancels the runs that are left after `drain`: they end with `m4trix:run.cancelled` and the reason `shutdown`. Agents have up to 5 seconds to [finish](error-handling-observability.md#finish-after-a-stop).
+
+- **With only one server,** stop the old version and start the new one after it. The runs wait in the store until then.
+- **With `network.expose`** there is nothing to stop: a run ends with its request. Close the HTTP server, which waits for the responses that are open.
+- **Without `app.stop()`,** a deploy is like a crash: other servers wait for 30 seconds before they [carry the runs on](crash-recovery.md).
 
 ## Hosts for a chat
 
@@ -113,7 +132,7 @@ upstream chat {
 
 ## Long human waits
 
-A run that waits for a person is open as long as it waits, and a deploy cancels it. So end it with the question, and let the decision start a new one: [Approvals](approvals.md).
+A run that waits for a person stays in the memory of a process, and fails after its `maxDuration`. So end it with the question, and let the decision start a new one: [Approvals](approvals.md).
 
 ## Edge / Serverless
 
@@ -145,7 +164,7 @@ For a chat, and for all that people come back to, use a [Durable Object](https:/
 
 - **It needs a `store`.** Cloudflare removes an object from memory soon after its last request, and the chat with it. Create the tables of the [Postgres store](postgres-store.md) in a migration.
 - **Open the connection in the object,** not at the top of the file. One that all objects share fails as soon as there are two chats. Keep `max` below six: Cloudflare opens no more connections at the same time.
-- **A deploy replaces the objects** and does not tell them before. So `app.stop()` cannot be called, and an answer that is being written may break off. The page then says that something went wrong, and the user can write again, see [Restarts and deploys](#restarts-and-deploys).
+- **A deploy replaces the objects** and does not tell them before. So `app.stop()` cannot be called, and an answer that is being written may break off. The page then says that something went wrong, and the user can write again, see [Deploy without losing a turn](#deploy-without-losing-a-turn).
 
 ## Keys
 

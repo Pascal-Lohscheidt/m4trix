@@ -117,7 +117,7 @@ Later: Done: shop:2.1
 - **It is told however it ends:** also when it failed, took too long or was cancelled. `status` says which.
 - **Give it a `maxDuration`.** Without one, the one of the app holds, 10 minutes by default.
 - **It needs `network.start()`.** With `network.expose()`, everything ends with the request, and `start` rejects.
-- **When the app stops, the build is cancelled.** After a crash, another server [carries it on](crash-recovery.md).
+- **When the app stops,** another server [goes on with the build](deployment.md#deploy-without-losing-a-turn), as [after a crash](crash-recovery.md). With the store in memory there is none, and the build is cancelled.
 
 All rules are in the reference: [Detached runs](../api-reference/agent.md#detached-runs).
 

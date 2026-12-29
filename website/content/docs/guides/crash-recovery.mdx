@@ -117,7 +117,7 @@ Old and new servers run side by side for a while, and a new one may get a run th
 - **Change schemas so that stored events still fit:** [Stored events are decoded](../concepts/context.md#stored-events-are-decoded). Otherwise the run fails, and the message names the event and the field.
 - **Keep the `agentId`** of an agent while runs are open. With another one it is a new agent: it gets all events of an open run from the start and takes each `once` again, also when the old one was done with them. So the customer may pay twice. The same goes for an agent that you add.
 - **An agent that you have removed** gets nothing any more. The run goes on without it, and a warning is logged. If it was the one that ends the run, the run is [idle for too long](error-handling-observability.md#timeouts) and fails.
-- **Stop the old servers with [`app.stop({ drain })`](deployment.md#restarts-and-deploys).** Then their runs can end, and nobody has to take them over.
+- **Stop the old servers with [`app.stop()`](deployment.md#deploy-without-losing-a-turn).** Then the new ones go on with their runs at once, and not after 30 seconds.
 
 ## What is lost
 

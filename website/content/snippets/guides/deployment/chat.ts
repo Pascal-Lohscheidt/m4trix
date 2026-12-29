@@ -8,8 +8,10 @@ import { chatEndpoint } from '@m4trix/core';
 
 async function start() {
   const app = await network.start();
-  // The answers that are being written have 20 seconds to end.
-  process.once('SIGTERM', () => app.stop({ drain: '20 seconds' }));
+  process.once('SIGTERM', async () => {
+    await app.stop({ drain: '20 seconds' });
+    process.exit(0);
+  });
   return app;
 }
 

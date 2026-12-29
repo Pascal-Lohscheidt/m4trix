@@ -73,7 +73,7 @@ The `GET` is one stream for the whole conversation, so that every open tab shows
 
 <Snippet file="guides/express/server.ts" region="stop" title="server.ts" />
 
-`app.stop` waits up to 20 seconds for the runs that are going on. Then it cancels the rest: their streams end with `m4trix:run.cancelled` and the reason `shutdown`. Streams of whole conversations end then too, and their clients come back. It starts no new runs: a request that would start one, and still arrives over an open connection, gets a 503. See [Deployment](deployment.md#restarts-and-deploys).
+`app.stop` starts no new runs: a request that would start one, and still arrives over an open connection, gets a 503. It waits up to 20 seconds for the runs that are going on. Then it cancels the rest, as this network keeps all in memory: their streams end with `m4trix:run.cancelled` and the reason `shutdown`. With a store that several processes share, the next process goes on with them instead: [Deploy without losing a turn](deployment.md#deploy-without-losing-a-turn).
 
 ## Good to know
 

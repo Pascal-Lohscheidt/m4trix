@@ -8,7 +8,7 @@ sidebarTitle: "Chat Endpoint and Client"
 
 ## `chatEndpoint`
 
-`chatEndpoint(app, options?)`, from `@m4trix/core`. `app` is a [started network](running-network.md) of a [loop agent](../guides/loop-agent.md), or of an agent of your own that speaks [the same events](../guides/loop-agent.md#an-agent-of-your-own). Better is a function that starts it: the first request calls it, and when it fails, the next one tries again. It needs [a host whose process goes on between requests](../guides/deployment.md#hosts-for-a-chat), and you [stop the app](../guides/deployment.md#restarts-and-deploys) when you deploy.
+`chatEndpoint(app, options?)`, from `@m4trix/core`. `app` is a [started network](running-network.md) of a [loop agent](../guides/loop-agent.md), or of an agent of your own that speaks [the same events](../guides/loop-agent.md#an-agent-of-your-own). Better is a function that starts it: the first request calls it, and when it fails, the next one tries again. It needs [a host whose process goes on between requests](../guides/deployment.md#hosts-for-a-chat), and you [stop the app](../guides/deployment.md#deploy-without-losing-a-turn) when you deploy.
 
 | Option | Default | |
 |--------|---------|---|
