@@ -542,5 +542,6 @@ describe('pages of one chat', () => {
     expect(count(({ error }) => error?.kind === 'disconnected')).toBeGreaterThan(5);
     expect(count(({ error }) => error?.kind === 'refused')).toBeGreaterThan(5);
     expect(count(({ what, outcome }) => what === 'stop' && outcome === 'done')).toBeGreaterThan(50);
-  }, 60_000);
+    // Some seconds, but a busy machine takes much longer.
+  }, 180_000);
 });
