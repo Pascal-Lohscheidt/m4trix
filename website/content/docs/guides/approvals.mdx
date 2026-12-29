@@ -20,6 +20,8 @@ Say which tool needs a yes:
 
 On the page, the call has the `state: 'awaiting-approval'`, and `chat.decide(toolCallId, true)` allows it. The tool then runs once, however many tabs and servers there are. When its server dies in the middle of it, the tool does not run again, and the model is told that [nobody knows whether it took effect](loop-agent.md#when-the-server-dies). How to ask only for some calls, and who may decide, is in [Ask before a tool runs](loop-agent.md#ask-before-a-tool-runs).
 
+**A tool that takes longer than 30 seconds** is stopped when the user allows it and closes the page: then nobody reads the run any more. Pass `reconnectWindow: Infinity` to `chatEndpoint`, and the run goes on to its end.
+
 **The decision can come from another place,** such as a link in a mail or a button in Slack. Check who sent it, and start the run yourself:
 
 <Snippet file="guides/approvals/mail.ts" region="mail" title="mail.ts" />

@@ -92,12 +92,12 @@ Not every run begins on the page that shows the chat. The user has a second tab 
 | | Without `follow` (default) | With `follow: true` |
 | --- | --- | --- |
 | Shows what it has begun itself | at once | at once |
-| Shows what began elsewhere | when the user comes back to the page, or sends a message | at once |
+| Shows what began elsewhere | when the user comes back to the page, or writes while it goes on | at once |
 | Needs a connection | while a run goes on that it knows of | for as long as the page is open |
 
 <Snippet file="guides/loop-agent/client.ts" region="follow" title="chat.ts" />
 
-**Take `follow: true`** when the agent has tasks in the background, when several people write in one chat, or when your server begins runs. **Leave it off** when one user writes and waits for the answer: then it only costs a connection.
+**Take `follow: true`** when the agent has tasks in the background, when several people write in one chat, or when your server begins runs. **Leave it off** when one user writes and waits for the answer: then it only costs a connection. When this user has written on the phone in between, the answer on the laptop may refer to something that the laptop does not show yet.
 
 - **Serve such pages with HTTP/2.** With HTTP/1.1 a browser has six connections to a host, for all tabs together: [Connections](deployment.md#connections).
 - **A hidden page** gives its connection back when nothing goes on in the chat. It shows what it has missed as soon as the user comes back to it. While a task is at work in the background, it keeps the connection.

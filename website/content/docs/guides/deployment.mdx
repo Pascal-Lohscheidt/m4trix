@@ -60,6 +60,7 @@ A serverless platform may freeze a function once it has answered, and may send t
 - **An answer streams as usual,** up to the time limit of the platform. Keep `maxDuration` below it.
 - **When the page is left in the middle,** the answer is finished and stored. The page has it when it is opened again. Without `waitUntil`, the function may be frozen, and the run with it. The next message of the chat then waits for up to 30 seconds, and the answer in the middle is lost.
 - **After a reload in the middle, and for the stop button,** the request has to reach the same function. When it reaches another one, `createChat` says that it did not work. The user can write again.
+- **Leave [`follow`](loop-agent.md#what-happens-elsewhere) off.** Each open page would keep a function busy, and see only what happens in that one.
 - **Set a `store` and a `name`,** or the next function does not know the chat.
 
 If your chat cannot live with that, run it on a server of its own. On Cloudflare, a [Durable Object](#cloudflare-workers) does the same.
@@ -69,7 +70,7 @@ If your chat cannot live with that, run it on a server of its own. On Cloudflare
 **A run lives in the process that started it:** its agents, its limits, an `ask` that waits for its answer. Several instances work well as long as no request needs a run of another one:
 
 1. **Use a shared store,** so that every instance has the same history. With the [Postgres store](postgres-store.md#runs) and the same `name`, all instances together also have [one run at a time](../concepts/networks.md#one-run-at-a-time) in a conversation.
-2. **Send requests for the same conversation to the same instance,** by a hash of the conversation id or with session affinity. A reconnect, an answer to an agent and a request to stop need the one that has the run. A new message may go to another one.
+2. **Send requests for the same conversation to the same instance,** by a hash of the conversation id. Session affinity is not enough: a phone and a laptop then have an instance each, and neither shows at once what the other one does. A reconnect, an answer to an agent and a request to stop need the one that has the run. A new message may go to another one.
 3. **End runs that wait for a person,** see [below](#long-human-waits).
 
 What happens when a request reaches another instance:
