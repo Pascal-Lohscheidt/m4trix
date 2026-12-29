@@ -1,4 +1,5 @@
 import type { NetworkLogger } from '../logger.js';
+import { type EndedRun, settleEnd } from './ended-traces.js';
 import type { RunMeta } from './envelope.js';
 import type { OwedReports } from './owed-reports.js';
 import type { Ownership } from './ownership.js';
@@ -58,8 +59,8 @@ export type FoundBy = {
   readonly tellEnd: (owed: OwedReport) => void;
   /** Gets what was sent to a run that was taken over and is closed now, and nobody has dealt with. */
   readonly onLeft: (messages: readonly RunMessage[]) => void;
-  /** Called for each run that was ended here, once the ledger has its end. */
-  readonly onEnded?: (run: RunRecord, outcome: RunOutcome) => void;
+  /** Gets the runs of a tree that were ended here, once the ledger has it. A parent comes first. */
+  readonly onEnded: (runs: readonly EndedRun[]) => void;
 };
 
 /** Closes a run that was taken over from another process. */
@@ -71,6 +72,17 @@ export async function closeFor(
 ): Promise<void> {
   const left = await ownership.close(run, end);
   if (left.length > 0) foundBy?.onLeft(left);
+}
+
+/** Tells `foundBy` of runs that are about to end, once all of them have, or are somebody else's. */
+export function tellEnded(
+  foundBy: FoundBy | undefined,
+  runs: ReadonlyArray<Promise<EndedRun | undefined>>,
+): void {
+  void Promise.all(runs).then((all) => {
+    const ended = all.filter((run) => run !== undefined);
+    if (ended.length > 0) foundBy?.onEnded(ended);
+  });
 }
 
 /**
@@ -199,6 +211,7 @@ export function createAbandonedRuns(options: {
       const result = resultOf(event) as RunResult;
       return { outcome, result, end: { event, result, acknowledge: cancel?.acknowledge ?? [] } };
     };
+    const ending: Array<Promise<EndedRun | undefined>> = [];
     // A parent comes before the runs begun in it, and is closed after them.
     for (const record of [...records].reverse()) {
       const owed = reportIn(record.data);
@@ -218,11 +231,11 @@ export function createAbandonedRuns(options: {
       const isToldOf = !isTold && data.origin !== undefined;
       const { parentRunId } = record;
       const isInAnother = parentRunId !== undefined && ids.has(parentRunId);
-      let ended: Awaited<ReturnType<typeof endOf>> | undefined;
+      let itsEnd: Awaited<ReturnType<typeof endOf>> | undefined;
       // From here on it is to be ended, also when the store fails with the first question.
-      const settling = ownership.settle(record, async () => {
-        ended ??= await endOf(record);
-        const { outcome, result, end } = ended;
+      const { tried, ended } = settleEnd(ownership, record, async () => {
+        itsEnd ??= await endOf(record);
+        const { outcome, result, end } = itsEnd;
         // Both reject for one that has ended since it was found: a store may take its time to answer.
         if (isToldOf) await reports.owe(ownership, { ...record, data }, result);
         await closeFor(foundBy, ownership, record, end);
@@ -233,12 +246,15 @@ export function createAbandonedRuns(options: {
           );
         }
         if (isToldOf) tellEnd({ run: { runId, contextId: key.contextId }, result, data });
-        foundBy?.onEnded?.(record, outcome);
+        return outcome;
       });
+      // Of one that it began itself, the tracer has heard.
+      if (record.epoch > 1) ending.unshift(ended);
       // The store may take it only later, and somebody may have to hear of it then.
       if (isToldOf) foundBy?.stayFor(ownership.settled(record));
-      await settling;
+      await tried;
     }
+    tellEnded(foundBy, ending);
   };
 
   const endAll: AbandonedRuns['endAll'] = (records, ownership, foundBy, why) =>

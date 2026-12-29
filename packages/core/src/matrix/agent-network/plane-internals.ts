@@ -337,7 +337,7 @@ export type BeginRun = (
 ) => Effect.Effect<boolean, ConversationBusyError>;
 
 /** @internal What begins the runs of a plane. */
-export type RunBeginner = Omit<FoundBy, 'onLeft'> & { readonly begin: BeginRun };
+export type RunBeginner = Pick<FoundBy, 'stayFor' | 'tellEnd'> & { readonly begin: BeginRun };
 
 /** @internal What a plane knows about a run (see `inspectRun`). */
 export type RunInfo = {

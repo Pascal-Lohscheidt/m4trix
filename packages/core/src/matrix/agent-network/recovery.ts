@@ -5,7 +5,7 @@ import type { NetworkLogger } from '../logger.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import { noopRunTraceScope } from '../tracing/network-tracer.js';
 import { mergeUsage, type RunUsage } from '../usage.js';
-import { AT_ONCE, closeFor, endOfRun } from './abandoned-runs.js';
+import { AT_ONCE, closeFor, endOfRun, tellEnded } from './abandoned-runs.js';
 import type { AgentNetwork } from './agent-network.js';
 import { isQuestion } from './agent-network-event.js';
 import { ConfiguredChannel } from './channel.js';
@@ -29,6 +29,7 @@ import {
 } from './crashes-in-vain.js';
 import type { EarlierChild } from './earlier-invocation.js';
 import { type EarlierWork, readEarlierWork } from './earlier-work.js';
+import { settleEnd } from './ended-traces.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import { storeKeyOf } from './history.js';
@@ -166,6 +167,9 @@ type Found = {
   readonly stored: number;
 };
 
+/** How a run ended, when its log says so. */
+type StoredEnd = { readonly result: RunResult };
+
 export type Recovery = {
   readonly begin: () => void;
   readonly stop: () => void;
@@ -296,16 +300,30 @@ export function createRecovery(own: {
 
   /* ─── Carrying on ─── */
 
-  /** Ends open runs without giving them to anybody. The ones that were begun in others come last. */
-  const close = (runs: ReadonlyArray<readonly [RunRecord, RunOutcome]>): void => {
-    for (const [record, outcome] of [...runs].reverse()) {
+  /**
+   * Ends open runs without giving them to anybody. The ones that were begun in others come last. With
+   * a `RunResult`, the end of the run is in the store.
+   */
+  const close = (runs: ReadonlyArray<readonly [RunRecord, RunOutcome | StoredEnd]>): void => {
+    const { foundBy } = internals;
+    const ending = [...runs].reverse().map(([record, end]) => {
+      const isStored = 'result' in end;
+      const outcome = isStored ? outcomeOf(end.result) : end;
       const { principalId } = record.data as RunData;
       const { contextId } = record.key;
       const event = endOfRun({ ...record, contextId, principalId }, outcome, channelNames());
-      void ownership.settle(record, () =>
-        closeFor(internals.foundBy, ownership, record, { event, result: resultOf(event) }),
-      );
-    }
+      const { ended } = settleEnd(ownership, record, async () => {
+        await closeFor(
+          foundBy,
+          ownership,
+          record,
+          isStored ? end : { event, result: resultOf(event) },
+        );
+        return outcome;
+      });
+      return ended;
+    });
+    tellEnded(foundBy, ending.reverse());
   };
 
   /** A tree of runs, a parent before those begun in it. Throws when this process takes none. */
@@ -318,16 +336,14 @@ export function createRecovery(own: {
       string,
       { found: Found; claimed: ClaimedRun; isReplayed: Promise<void> }
     >();
-    const over = new Map<string, RunOutcome>();
+    const over = new Map<string, RunOutcome | StoredEnd>();
     for (const found of tree) {
       const { record, data, meta, work, principal } = found;
       const { runId, parentRunId } = record;
       const parent = parentRunId === undefined ? undefined : taken.get(parentRunId);
       const itsEnd = work.log.map(resultOf).find((result) => result !== undefined);
       if (itsEnd) {
-        void ownership.settle(record, () =>
-          closeFor(internals.foundBy, ownership, record, { result: itsEnd }),
-        );
+        over.set(runId, { result: itsEnd });
         continue;
       }
       if (parentRunId !== undefined) {

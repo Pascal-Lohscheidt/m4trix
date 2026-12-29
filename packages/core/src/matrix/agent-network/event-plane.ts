@@ -47,6 +47,7 @@ import {
 import { isReport } from './child-ended.js';
 import { endChildren } from './child-runs.js';
 import { isIntroduced, warnOfUntold } from './detached-runs.js';
+import { traceEnded } from './ended-traces.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { createEventPayloads, payloadForSpan } from './event-payloads.js';
 import { createInMemoryTransport, type EventTransport } from './event-transport.js';
@@ -1636,6 +1637,13 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         if (data.origin && !isLeft) warnOfUntold(logger, run, outcomeOf(result), data.origin);
       },
       onLeft: (messages) => sentStarts.beginLeft(messages),
+      onEnded: (ended) =>
+        void traceEnded(networkTracer, ended, async (runId) => {
+          const run = runs.find(runId);
+          if (!run?.start || run.contextId === undefined) return undefined;
+          await Effect.runPromise(run.start.trace);
+          return { runId, contextId: run.contextId };
+        }),
     };
     const sentStarts = createSentStarts({
       network,

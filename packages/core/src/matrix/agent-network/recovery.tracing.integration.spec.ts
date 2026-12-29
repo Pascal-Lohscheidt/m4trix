@@ -9,7 +9,9 @@ import {
 } from '../tracing/network-tracer.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
-import { deployment, untilOver } from './recovery.spec-helper.js';
+import { deployment, type ProcessOptions, storeCall, untilOver } from './recovery.spec-helper.js';
+import { connectionTo } from './stores/connection.spec-helper.js';
+import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
 /** A tracer can tell a run that goes on from one that begins, and finds its place in the trace. */
 
@@ -57,6 +59,7 @@ function recorder({ answersAfter = 0 } = {}) {
   const ended: string[] = [];
   /** What it was told of runs that it did not know yet. */
   const unknown: string[] = [];
+  let flushedAfter = 0;
   const heardOf = (what: string, runId: string): void => {
     if (!started.has(runId)) unknown.push(`${what} of ${runId}`);
   };
@@ -73,10 +76,19 @@ function recorder({ answersAfter = 0 } = {}) {
       heardOf(agentId, trigger.meta.runId);
       return noopRunTraceScope(trigger.meta);
     },
+    flush: async () => {
+      flushedAfter = ended.length;
+    },
     onRunEnd: async ({ runId }, _error, options) =>
       void ended.push(`${runId} ${options?.status}${options?.goesOnElsewhere ? ' elsewhere' : ''}`),
   };
-  return { started, ended, unknown, networkTracer };
+  return {
+    ...{ started, ended, unknown, networkTracer },
+    /** How many runs had ended when it was told to write all it has. */
+    get flushedAfter() {
+      return flushedAfter;
+    },
+  };
 }
 
 describe('what a tracer is told of a run whose process is gone', () => {
@@ -172,5 +184,105 @@ describe('what a tracer is told of a run whose process is gone', () => {
       'part cancelled elsewhere',
       'top cancelled elsewhere',
     ]);
+  });
+
+  describe('that nobody carries on', () => {
+    /** A server is gone while the runs of a boss go on: `top`, `part` in it, and a detached one. */
+    const orphans = async (setup: ProcessOptions = {}) => {
+      const servers = deployment();
+      const first = recorder();
+      const one = await servers.start(
+        team(() => new Promise(() => {})),
+        { ...setup, networkTracer: first.networkTracer },
+      );
+      const principal = { id: 'ada' };
+      await one.app.start(Go.make({}), { contextId, runId: 'top', principal });
+      await soon(vi.waitFor(() => expect(first.started.size).toBe(3)));
+      one.kill();
+      const next = recorder();
+      return { servers, next, principal, networkTracer: next.networkTracer };
+    };
+    const begunBy = { runId: 'top', agentId: 'boss' };
+    const asBefore = {
+      top: { runId: 'top', contextId, event: 'go', resumed: true },
+      part: {
+        ...{ runId: 'part', contextId: 'pit', event: 'dig', resumed: true },
+        parent: { ...begunBy, scope: expect.objectContaining({ runId: 'top', contextId }) },
+      },
+      own: {
+        ...{ runId: 'own', contextId: 'yard', event: 'build', resumed: true },
+        detachedFrom: { ...begunBy, contextId },
+      },
+    };
+
+    it('says that they have failed, in their place in the trace', async () => {
+      const { servers, next, networkTracer } = await orphans();
+      await servers.start(
+        team(() => {}),
+        { networkTracer, start: { recovery: { principal: () => undefined } } },
+      );
+      await soon(vi.waitFor(() => expect(next.ended).toHaveLength(3)));
+      expect(Object.fromEntries(next.started)).toEqual(asBefore);
+      expect(next.unknown).toEqual([]);
+      expect(next.ended.sort()).toEqual(['own error', 'part error', 'top error']);
+      await soon(vi.waitFor(() => expect(next.flushedAfter).toBe(3)));
+    });
+
+    it('says so when an app without recovery finds one in its way', async () => {
+      const { servers, next, principal, networkTracer } = await orphans();
+      const { app } = await servers.start(
+        team(() => {}),
+        { networkTracer, start: { recovery: false } },
+      );
+      await app.start(Go.make({}), { contextId, runId: 'later', principal });
+      await soon(vi.waitFor(() => expect(next.ended).toContain('top error')));
+      expect(next.ended).toContain('part error');
+      expect(next.started.get('top')).toEqual(asBefore.top);
+      expect(next.started.get('part')).toEqual(asBefore.part);
+      expect(next.unknown).toEqual([]);
+    });
+
+    it('says that one was cancelled which somebody stops then', async () => {
+      const { servers, next, principal, networkTracer } = await orphans();
+      const { app } = await servers.start(
+        team(() => {}),
+        { networkTracer, start: { recovery: false } },
+      );
+      expect(await soon(app.cancel('top', { principal }))).toBe(true);
+      await soon(
+        vi.waitFor(() => {
+          expect(next.ended).toEqual(expect.arrayContaining(['part cancelled', 'top cancelled']));
+        }),
+      );
+      expect(next.unknown).toEqual([]);
+    });
+
+    it('says how one ended that was begun in one that goes on', async () => {
+      // The store does not take the end of `part`, which `top` tells of.
+      let isSlow = true;
+      const store = connectionTo(
+        createInMemoryNetworkStore({ durable: true }),
+        (name, goOn, args) => {
+          const isEnd = name === 'runs.close' && storeCall(name, args).runId === 'part';
+          return isSlow && isEnd ? new Promise(() => {}) : goOn();
+        },
+      );
+      const servers = deployment(store);
+      const agents = team(() => {});
+      const one = await servers.start(agents, {
+        dieAt: ({ event }) => (event === 'child.ended' ? 'after' : undefined),
+      });
+      const principal = { id: 'ada' };
+      await one.app.start(Go.make({}), { contextId, runId: 'top', principal });
+      await one.dead();
+      isSlow = false;
+      const next = recorder();
+      await servers.start(agents, { networkTracer: next.networkTracer });
+      await untilOver(servers, 'top', contextId, 'ada');
+      await soon(vi.waitFor(() => expect(next.ended).toHaveLength(2)));
+      expect(next.ended.sort()).toEqual(['part ok', 'top ok']);
+      expect(next.unknown).toEqual([]);
+      expect(next.started.get('part')).toEqual(asBefore.part);
+    });
   });
 });
