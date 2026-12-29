@@ -172,9 +172,9 @@ A store can also keep a record of runs, `store.runs`. The network uses it for wh
 - A run whose process is gone [goes on in another one](../guides/crash-recovery.md).
 - A process that was silent for too long writes nothing more into a run that it has lost.
 
-The store in memory and the [Postgres store](../guides/postgres-store.md#runs) have it. A store without `runs` works as well. The first three then hold only for the runs of one `AgentNetwork` object, which remembers the ids and keys of its newest 5000 runs.
+The store in memory and the [Postgres store](../guides/postgres-store.md#runs) have it. A store without `runs` works as well. The first three then hold only for the runs of one `AgentNetwork` object, which remembers the ids and keys of its newest 5000 runs. No other process goes on with a run, so [`app.stop()`](running-network.md#stop) cancels it.
 
-**A store that wraps another one,** for example to count or to log what is written, has to wrap `runs.open` and `runs.close` too. The first and the last event of a run are stored with these two, not with `append`.
+**A store that wraps another one,** for example to count or to log what is written, has to wrap `runs.open` and `runs.close` too. The first and the last event of a run are stored with these two, not with `append`. Do not leave `runs` out: the network then does not see which conversations are busy on other servers, and two of them can answer in one conversation at the same time.
 
 | Method | |
 |--------|---|

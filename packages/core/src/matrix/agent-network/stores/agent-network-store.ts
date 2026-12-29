@@ -179,7 +179,7 @@ export interface AgentNetworkStore {
    * `RunLedger`). With it the first and the last event of a run come with `runs.open` and
    * `runs.close`, those in between with `append`: who wraps a store to see or change every write has
    * to wrap all three, or leave out `runs`. Without it a network knows the runs of its own process
-   * only.
+   * only: two processes may answer in one conversation at once, and `app.stop()` cancels its runs.
    */
   readonly runs?: RunLedger;
 }
