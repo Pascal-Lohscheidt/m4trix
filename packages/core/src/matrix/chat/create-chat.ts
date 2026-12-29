@@ -421,14 +421,21 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     settleKnown();
     if (meta.parentRunId !== undefined || isChildContext(meta.contextId)) return;
     for (const [waiting, itsEvent] of going) {
-      if (itsEvent === eventId && waiting !== runId) {
-        going.delete(waiting);
-        over.add(waiting);
-      }
+      if (itsEvent === eventId && waiting !== runId) isTaken(waiting);
     }
     if (isRunEnd(event)) end(event);
-    else if (name === RUN_QUEUED) goesOn(runId, meta.causationId as string);
-    else if (!over.has(runId)) goesOn(runId, true);
+    else if (name === RUN_QUEUED) {
+      // The page may have it already in the run that was just taking it when the chat was loaded.
+      const hasIt = messages.some((it) => it.id === meta.causationId && !isWaiting(it));
+      if (hasIt) isTaken(runId);
+      else goesOn(runId, meta.causationId as string);
+    } else if (!over.has(runId)) goesOn(runId, true);
+  };
+
+  /** Another run has what this one was to begin with. */
+  const isTaken = (waiting: string): void => {
+    going.delete(waiting);
+    over.add(waiting);
   };
 
   const goesOn = (runId: string, how: true | string): void => {

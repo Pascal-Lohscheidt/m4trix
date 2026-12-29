@@ -379,6 +379,48 @@ describe('a page that follows the chat', () => {
     await page.is('ready');
   });
 
+  test.each([
+    [true, 'with what waits'],
+    [true, 'without it'],
+    [false, 'with what waits'],
+    [false, 'without it'],
+  ])('is ready when a run took a message while it was loaded, with follow: %s, %s', async (follow, how) => {
+    const { openPage, line } = await onCue();
+    const inChat = (name: string, payload: unknown, meta = {}) =>
+      event(name, payload, { contextId: '42', eventId: undefined, ...meta });
+    const text = { text: 'Hi' };
+    const next = { name: 'chat.user-message', payload: text };
+    const answer = openAnswer();
+    line.server = async ({ headers }) => {
+      // The chat has it in the run that took it,
+      const at = '42/run-1/m2';
+      const parts = [{ type: 'text', ...text }];
+      const messages = [{ id: 'm2', role: 'user', runId: 'run-1', parts }];
+      return headers.has('last-event-id')
+        ? answer.response
+        : Response.json({ messages, after: at, lastEventId: at });
+    };
+    // but the server has yet to hear from its store that it was written there.
+    answer.send(
+      transient(
+        inChat('m4trix:chat.runs', { running: ['run-1'], waiting: ['run-2'] }, { runId: '' }),
+      ),
+      transient(
+        inChat(
+          'm4trix:run.queued',
+          { position: 1, ...(how === 'with what waits' && { event: next }) },
+          { runId: 'run-2', causationId: 'm2' },
+        ),
+      ),
+    );
+    const page = openPage({ follow });
+    await page.shows('user: Hi');
+    expect(page.snapshot().status).toBe('running');
+    answer.send(durable(inChat(completed.name, completed.payload, { eventId: 'e' })));
+    await page.is('ready');
+    await page.shows('user: Hi');
+  });
+
   test('has the report of a task as soon as the agent has it', async () => {
     const { opened, open: finish } = gate();
     const research = subAgentTool('research', {
