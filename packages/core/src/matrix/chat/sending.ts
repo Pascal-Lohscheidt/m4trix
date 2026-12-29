@@ -57,7 +57,7 @@ export const hasArrived = ({ state }: Sending): boolean => state === 'arrived';
 export const isKept = ({ state }: Sending): boolean => state === 'kept';
 
 /** The call that is decided; `undefined` for a message. */
-export const decidedBy = ({ event }: Pick<Sending, 'event'>): string | undefined =>
+export const decidedBy = ({ event }: { readonly event: ChatEventLike }): string | undefined =>
   event.name === ChatEventName.approvalDecided
     ? (event.payload as { toolCallId: string }).toolCallId
     : undefined;
@@ -65,15 +65,18 @@ export const decidedBy = ({ event }: Pick<Sending, 'event'>): string | undefined
 export const callsIn = (messages: ReadonlyArray<ChatMessage>): ChatToolPart[] =>
   messages.flatMap(({ parts }) => [...parts]).filter((part) => part.type === 'tool-call');
 
-export const awaits = (messages: ReadonlyArray<ChatMessage>, toolCallId: string): boolean =>
-  callsIn(messages).some(
-    (call) => call.toolCallId === toolCallId && call.state === 'awaiting-approval',
-  );
+/** Whether there is a call with this id that awaits its approval, or is in another `state`. */
+export const hasCall = (
+  messages: ReadonlyArray<ChatMessage>,
+  toolCallId: string,
+  state: ChatToolPart['state'] = 'awaiting-approval',
+): boolean =>
+  callsIn(messages).some((call) => call.toolCallId === toolCallId && call.state === state);
 
 /** Whether the messages have it. A decision about a call that awaits none (any more) is nothing. */
 export function isShown(messages: ReadonlyArray<ChatMessage>, sending: Sending): boolean {
   const toolCallId = decidedBy(sending);
-  if (toolCallId !== undefined && !awaits(messages, toolCallId)) return true;
+  if (toolCallId !== undefined && !hasCall(messages, toolCallId)) return true;
   return messages.some((message) => sentFor(message) === sending.runId);
 }
 

@@ -28,10 +28,10 @@ import {
   userMessage,
 } from './page-events.js';
 import {
-  awaits,
   callsIn,
   decidedBy,
   hasArrived,
+  hasCall,
   isIn,
   isKept,
   isOpen,
@@ -443,6 +443,9 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     // Nobody knows how a run ended that is lost: that takes back what was being written, no more.
     messages = applyChatEvent(messages, isLost ? { name: RunEndName.completed } : event);
     settleKnown();
+    // A message on another server was first, and the page heard of that after the decision.
+    const toolCallId = decidedBy({ event });
+    if (toolCallId && hasCall(messages, toolCallId, 'interrupted')) isStale = true;
     if (meta.parentRunId !== undefined || isChildContext(meta.contextId)) return;
     if (meta.sentAs) isTaken(meta.sentAs);
     if (isRunEnd(event)) end(event);
@@ -1056,7 +1059,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
       );
     },
     decide: (toolCallId, approved, reason) => {
-      if (!awaits(snapshot.messages, toolCallId)) return Promise.resolve();
+      if (!hasCall(snapshot.messages, toolCallId)) return Promise.resolve();
       open();
       return start(approvalDecided(toolCallId, approved, reason));
     },

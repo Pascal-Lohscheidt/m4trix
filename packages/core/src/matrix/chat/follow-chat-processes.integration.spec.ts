@@ -12,10 +12,12 @@ import {
   connectionTo,
 } from '../agent-network/stores/connection.spec-helper.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
+import type { ModelRequest } from '../model/chat-model.js';
 import type { ChatEndpointOptions } from './chat-endpoint.js';
 import type { ChatSnapshot } from './create-chat.js';
 import { userMessage } from './page-events.js';
-import { answersOnCue } from './support-chat.spec-helper.js';
+import { callsIn } from './sending.js';
+import { answersOnCue, refunds, saidIn } from './support-chat.spec-helper.js';
 import { lines, testPages } from './test-page.spec-helper.js';
 
 const open = testPages(afterEach);
@@ -265,6 +267,36 @@ describe('a page that follows a chat whose runs are on another server', () => {
     await page.is('ready');
     expect(page.hasFailed()).toBe(false);
   });
+});
+
+describe('a decision that another server had a message before', () => {
+  test.each(['queue', 'interrupt'] as const)(
+    'is one that came too late, also where the page had shown it already, with %s',
+    async (whenBusy) => {
+      const script = (request: ModelRequest) =>
+        saidIn(request) === 'Refund me' ? { toolCalls: [refunds(10)] } : 'Fine.';
+      const store = createInMemoryNetworkStore({ durable: true });
+      const server = () => open(script, { whenBusy }, undefined, 'support', store);
+      const [one, other] = [await server(), await server()];
+      const here = openPage(one);
+      await here.chat.send('Refund me');
+      await here.is('awaiting-approval');
+      const there = openPage(other);
+      await there.is('awaiting-approval');
+
+      const [call] = callsIn(here.snapshot().messages);
+      const sent = there.chat.send('Leave it');
+      await Promise.all([sent, here.chat.decide(call?.toolCallId as string, true)]);
+
+      const whole = ['user: Refund me', 'assistant: [refused]', 'user: Leave it'];
+      await here.shows(...whole, 'assistant: Fine.');
+      await there.shows(...whole, 'assistant: Fine.');
+      await here.is('ready');
+      expect([...one.refunded, ...other.refunded]).toEqual([]);
+      expect(here.hasFailed()).toBe(false);
+    },
+    15_000,
+  );
 });
 
 describe('DELETE with several runs', () => {
