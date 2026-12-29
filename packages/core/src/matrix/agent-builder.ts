@@ -60,6 +60,8 @@ type WithoutParams<TParams, TBuilder> = undefined extends TParams
   ? TBuilder
   : 'This agent takes params: call agent.produce(params).invoke(...)';
 
+type AnyLayer = DependencyLayerDef<string, unknown, S.Constraint>;
+
 type BuilderState<
   TParams,
   TListensTo extends EventDef,
@@ -214,12 +216,20 @@ export class AgentBuilder<
     });
   }
 
+  #merged<D extends AnyLayer>(layers: ReadonlyArray<D>): ReadonlyArray<D> {
+    return mergeDependencyLayers(layers, `Agent "${this.#state.name}" and its tools`);
+  }
+
   /** Declares the dependency layers the logic gets as `layers`. Accumulates over calls. */
   dependsOn<const L extends LayerArgs>(
     ...layers: L
   ): AgentBuilder<TParams, TListensTo, TEmits, TDeps | LayersIn<L>, TTools, TFolds> {
-    const dependencyLayers = [...this.#state.dependencyLayers, ...layersIn(layers)];
-    assertUniqueLayerNames(dependencyLayers);
+    const { tools, dependencyLayers: declared } = this.#state;
+    const added = layersIn(layers);
+    // The agent may name a layer that one of its tools has brought already.
+    const ofTools = new Set<AnyLayer>(tools.flatMap((tool) => tool.dependencyLayers));
+    assertUniqueLayerNames([...declared.filter((layer) => !ofTools.has(layer)), ...added]);
+    const dependencyLayers = this.#merged<TDeps | LayersIn<L>>([...declared, ...added]);
     return this.#with<TParams, TListensTo, TEmits, TDeps | LayersIn<L>>({ dependencyLayers });
   }
 
@@ -236,9 +246,10 @@ export class AgentBuilder<
   > {
     type Deps = TDeps | ToolDeps<ToolsIn<T>>;
     const added = toolsIn(tools);
-    const dependencyLayers = mergeDependencyLayers<
-      DependencyLayerDef<string, unknown, S.Constraint>
-    >([...this.#state.dependencyLayers, ...added.flatMap((tool) => tool.dependencyLayers)]);
+    const dependencyLayers = this.#merged<AnyLayer>([
+      ...this.#state.dependencyLayers,
+      ...added.flatMap((tool) => tool.dependencyLayers),
+    ]);
     return this.#with<TParams, TListensTo, TEmits, Deps, TTools | ToolsIn<T>>({
       dependencyLayers: dependencyLayers as ReadonlyArray<Deps>,
       tools: [...this.#state.tools, ...added],

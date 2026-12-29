@@ -292,6 +292,16 @@ describe('assertDependencyMatch', () => {
     ).not.toThrow();
   });
 
+  test('throws when the network has another layer of that name', () => {
+    const agentLayers = [DependencyLayer.of({ name: 'Db', config: S.Struct({}) })];
+    const networkLayers = [openAiLayer, dbLayer];
+    expect(() => assertDependencyMatch({ agentId: 'agent-1', agentLayers, networkLayers })).toThrow(
+      'Dependency mismatch for agent agent-1: its layer "Db" is not the one that the network has ' +
+        'by that name. Define a layer once and import it wherever it is needed, or give each a ' +
+        'name of its own.',
+    );
+  });
+
   test('throws when agent requires layers missing from the network', () => {
     expect(() =>
       assertDependencyMatch({

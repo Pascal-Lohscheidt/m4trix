@@ -142,6 +142,21 @@ describe('tools.with', () => {
     });
   });
 
+  test('refuses a tool that needs another layer of the same name', async () => {
+    const OtherDb = DependencyLayer.of({ name: 'Db' }).define<{ query: () => string }>();
+    const needs = (layer: typeof Db | typeof OtherDb) =>
+      Tool.of({ name: 'search', description: 'Searches' })
+        .dependsOn(layer)
+        .define(() => 'x');
+    expect.assertions(2);
+    await inAgent(async ({ tools }) => {
+      expect(namesOf(await tools.with([() => [needs(Db)]]))).toEqual(['own', 'search']);
+      await expect(tools.with([() => [needs(OtherDb)]])).rejects.toThrow(
+        'Tool "search" needs a layer "Db" that is not the one of the agent. Define a layer once',
+      );
+    });
+  });
+
   test('fails with the error of a source', async () => {
     const down = new Error('server is down');
 

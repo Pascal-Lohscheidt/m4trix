@@ -144,6 +144,22 @@ const app = await network.start({ layers: { Db: Db.make(database) } });
 // #endregion layer
 void app;
 
+{
+  class Pool implements Database {
+    find = database.find;
+    async end() {}
+  }
+  const Db = DependencyLayer.of({ name: 'Db' }).define<Database>();
+  // #region layer-close
+  const pool = new Pool();
+  const app = await network.start({
+    layers: { Db: Db.make(pool, { close: () => pool.end() }) },
+  });
+
+  await app.stop(); // ends the pool, too
+  // #endregion layer-close
+}
+
 // #region layer-config
 const Search = DependencyLayer.of({
   name: 'Search',

@@ -1,4 +1,4 @@
-import { Context, Deferred, Effect, Exit, Layer, type Schema as S } from 'effect';
+import { Context, Deferred, Effect, Exit, Layer, Option, type Schema as S } from 'effect';
 import * as Duration from 'effect/Duration';
 import * as Scope from 'effect/Scope';
 import type { EventEnvelope } from '../agent-builder.js';
@@ -7,6 +7,7 @@ import { createFoldReader } from '../context/fold-reader.js';
 import {
   assertLayersProvided,
   type DependencyLayerDef,
+  holdLayers,
   type LayerInstancesFromDeps,
 } from '../dependency-layer.js';
 import { millisOf } from '../duration.js';
@@ -48,9 +49,9 @@ import { foldReadReporter } from './run-metrics.js';
 import type { RunHandle, RunTimeouts, RunUntilOptions, StartRunOptions } from './run-options.js';
 import { type ClaimedRun, pickTimeouts, principalMeta } from './run-starter.js';
 import { startOnce } from './start-once.js';
-
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import { StoreTimeoutError } from './stores/bounded-store.js';
+
 type LayerDef = DependencyLayerDef<string, unknown, S.Constraint>;
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
@@ -258,6 +259,9 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    *   when an agent does not heed its `signal`, or when the store does not answer.
    * - **Else** they are cancelled (`m4trix:run.cancelled`, reason `shutdown`).
    *
+   * Then it closes the layers that were made with `close` (see `DependencyLayer`), for 5 seconds at
+   * most.
+   *
    * Resolves when all is done. Calling it again returns the same promise; a shorter `drain` then cuts
    * the first one short.
    */
@@ -273,10 +277,6 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
 const STOP_GRACE = Duration.seconds(5);
 
 /**
- * Starts `network`: its agents listen on one event plane until `app.stop()`. Checks the
- * options at once, throwing for bad ones.
- */
-/**
  * Rejects when the store cannot work the way it is, such as one without its tables. One that does
  * not answer now may do so once a run needs it.
  */
@@ -288,6 +288,10 @@ async function assertStoreWorks(store: AgentNetworkStore): Promise<void> {
   }
 }
 
+/**
+ * Starts `network`: its agents listen on one event plane until `app.stop()`. Checks the
+ * options at once, throwing for bad ones.
+ */
 export function startNetwork<TDeps extends LayerDef>(
   network: AgentNetwork<TDeps>,
   options: NetworkStartOptions<TDeps> | undefined,
@@ -303,12 +307,12 @@ export function startNetwork<TDeps extends LayerDef>(
   const networkTracer = guardNetworkTracer(network.getNetworkTracer(), tracerFailureLogger(logger));
 
   return Effect.gen(function* () {
+    const store = network.getBoundedStore();
+    yield* Effect.promise(() => assertStoreWorks(store));
     // Everything of the app lives in it until `stop()` closes it.
     const scope = yield* Scope.make();
     const tracingLayer = network.getTracingLayer();
     const context = Context.merge(
-    const store = network.getBoundedStore();
-    yield* Effect.promise(() => assertStoreWorks(store));
       yield* Effect.context<never>(),
       tracingLayer ? yield* Layer.buildWithScope(tracingLayer, scope) : Context.empty(),
     );
@@ -391,6 +395,19 @@ export function startNetwork<TDeps extends LayerDef>(
       yield* plane.shutdown;
       yield* Effect.promise(ownership.stop).pipe(Effect.timeoutOption(STOP_GRACE));
     });
+    const giveUpLayers = holdLayers(network.getDependencyLayers(), layers, (layer, error) =>
+      logger.error(`[m4trix] could not close the layer "${layer}"`, error),
+    );
+    // Last of all: what agents, tools and the store used until then.
+    const closeLayers = Effect.flatMap(
+      Effect.timeoutOption(Effect.promise(giveUpLayers), STOP_GRACE),
+      (closed) =>
+        Effect.sync(() => {
+          if (Option.isNone(closed)) {
+            logger.warn('[m4trix] stopped before all layers were closed: that takes too long');
+          }
+        }),
+    );
     let stopping: Promise<void> | undefined;
     const stop: RunningNetwork['stop'] = async ({ drain = 0 } = {}) => {
       const millis = millisOf(drain, 'app.stop: drain');
@@ -401,7 +418,7 @@ export function startNetwork<TDeps extends LayerDef>(
       else if (Number.isFinite(millis)) {
         runFork(Effect.forkIn(Effect.delay(timeUp, Duration.millis(millis)), scope));
       }
-      stopping ??= runPromise(handover ?? cancelRuns);
+      stopping ??= runPromise(Effect.ensuring(handover ?? cancelRuns, closeLayers));
       return stopping;
     };
 

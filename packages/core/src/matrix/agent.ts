@@ -473,6 +473,7 @@ export class Agent<
           runId,
           contextId,
           emits: this.#declaredEmits,
+          dependencyLayers: this.#definition.dependencyLayers,
           hasAgent,
           run: rawRun,
           start: rawStart,

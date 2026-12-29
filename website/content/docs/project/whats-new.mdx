@@ -12,6 +12,7 @@ The release after 0.18 is a large one. This page names what you can do now, and 
 - **[`ask`](../api-reference/agent.md#ask)** sends an event and waits for the reply to it: `await ask(Lookup.make({ id }), Found)`. The reply can come from another agent, or from a person.
 - **Events are typed where you make them.** `make` takes a value, `fromJson` takes what came from outside, and an error [names every wrong field](../api-reference/errors.md).
 - **Every agent has a name.** Errors, traces and metrics use it.
+- **[Layers](../api-reference/agent.md#dependency-layers)** need no `config`, can be an instance of a class, and are [closed](../api-reference/agent.md#close-a-layer) when the app stops.
 - **Tools need no schema** when they take nothing or [bring their own](../guides/tool-sources.md#a-tool-from-a-json-schema).
 
 ## Agents that are ready to use

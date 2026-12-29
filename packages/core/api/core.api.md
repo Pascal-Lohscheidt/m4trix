@@ -1018,7 +1018,7 @@ export type DependencyLayerDef<N extends string, DepType, ConfigSchema extends S
     readonly _name: N;
     readonly config: ConfigSchema;
     readonly decodeConfig: (u: unknown) => Effect.Effect<S.Schema.Type<ConfigSchema>, S.SchemaError>;
-    make(value: DependencyLayerMakeInput<DepType, ConfigSchema>): DependencyLayerInstance<N, DepType, ConfigSchema>;
+    make(value: DependencyLayerMakeInput<DepType, ConfigSchema>, options?: DependencyLayerMakeOptions<DepType, ConfigSchema>): DependencyLayerInstance<N, DepType, ConfigSchema>;
 };
 
 // @public

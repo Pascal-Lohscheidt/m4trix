@@ -15,6 +15,7 @@ import {
   type LayersFromDeps,
   type LayersIn,
   layersIn,
+  ONE_PER_NAME,
 } from './dependency-layer.js';
 import { LONGEST_TIMER, toMillis } from './duration.js';
 import { linkOf, madeFrom } from './invocation-link.js';
@@ -152,6 +153,8 @@ export type ToolRunControls = {
   readonly contextId?: string;
   /** Names of the events the agent declares: tools added with `with()` may emit no others. */
   readonly emits?: ReadonlyArray<string>;
+  /** The layers the agent declares: tools added with `with()` may need no others. */
+  readonly dependencyLayers?: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
   /** Whether the network has an agent that a tool brings; without it, every one is taken. */
   readonly hasAgent?: (agent: AnyAgent) => boolean;
   /** Begin runs in the invocation's. */
@@ -639,7 +642,7 @@ export class AgentToolCollection<
     more: ReadonlyArray<AnyToolDefinition | ToolSource>,
     options: { readonly messages?: ReadonlyArray<ModelMessage> } = {},
   ): Promise<AgentToolCollection<TTools | AnyToolDefinition, TAgentDeps, TAgentEmit>> {
-    const { principal, emits, hasAgent } = this.#runControls;
+    const { principal, emits, hasAgent, dependencyLayers: declared = [] } = this.#runControls;
     const layers = this.#layers as Readonly<Record<string, unknown>>;
     const ctx: ToolSourceContext = {
       messages: options.messages ?? [],
@@ -665,6 +668,14 @@ export class AgentToolCollection<
       if (layer) {
         throw refuse(
           `Tool "${name}" needs the layer "${layer.name}": declare it on the agent with .dependsOn()`,
+        );
+      }
+      const other = dependencyLayers.find((needed) =>
+        declared.some((own) => own._name === needed._name && own !== needed),
+      );
+      if (other) {
+        throw refuse(
+          `Tool "${name}" needs a layer "${other.name}" that is not the one of the agent. ${ONE_PER_NAME}`,
         );
       }
       const agent = hasAgent && agents.find((one) => !hasAgent(one));

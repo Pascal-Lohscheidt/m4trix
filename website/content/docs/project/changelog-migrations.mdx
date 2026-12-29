@@ -186,6 +186,8 @@ A layer without settings needs no `config`:
 
 Layers with a real `config` stay as they are. But `make` now refuses an instance of a class that it would have to copy, as it would lose its methods: put it into a field.
 
+Two layers with the same name now have to be the same one. When an agent has another `Db` than the network or than one of its tools, setup throws. Define the layer in one file, and import it from there.
+
 ### Skills
 
 `Skill` and `Done` are gone. What a model calls is a [tool](../getting-started/how-to.md#how-to-add-tools-to-an-agent). What streams chunks is a generator function:

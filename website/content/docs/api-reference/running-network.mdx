@@ -250,6 +250,7 @@ Starts no more runs, waits for those that are going on, leaves the rest to anoth
 - **Runs that wait for their turn** are cancelled at once, also with a `drain`. An event that [steers](#when-the-conversation-is-busy) a run on another server waits on there.
 - **[Detached runs](agent.md#detached-runs)** are runs like all others. When one ends while the app stops, another process tells an agent of it. Without a store that others share, only a run that still goes on in its conversation is told. Otherwise nobody is, and a warning in the log says so.
 - **It ends** 10 seconds after `drain` at the latest when runs move, also when an agent ignores its `signal` or the store does not answer.
+- **[Layers with a `close`](agent.md#close-a-layer)** are closed after that, within 5 seconds.
 - **A second call** returns the same promise. With a shorter `drain` it ends the first one sooner.
 
 The whole way to stop a server is in [Deploy without losing a turn](../guides/deployment.md#deploy-without-losing-a-turn).

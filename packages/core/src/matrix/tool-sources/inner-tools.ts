@@ -1,5 +1,6 @@
 import { Result } from 'effect';
 import { outerRunOf } from '../agent-network/place.js';
+import { mergeDependencyLayers } from '../dependency-layer.js';
 import { wireCodecOf } from '../json-codec.js';
 import { sharedMap } from '../shared-map.js';
 import { isTagged } from '../tagged.js';
@@ -170,7 +171,10 @@ export function toolOverTools(options: {
   });
   return {
     ...definition,
-    dependencyLayers: byName(tools.flatMap((tool) => tool.dependencyLayers)),
+    dependencyLayers: mergeDependencyLayers(
+      tools.flatMap((tool) => tool.dependencyLayers),
+      `The tools behind "${told.name}"`,
+    ),
     emitEvents: byName(tools.flatMap((tool) => tool.emitEvents)),
     replyEvents: tools.flatMap((tool) => tool.replyEvents ?? []),
     agents: [...new Set(tools.flatMap((tool) => tool.agents ?? []))],

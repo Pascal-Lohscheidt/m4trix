@@ -70,6 +70,19 @@ describe('AgentNetwork dependency layers', () => {
     ).toThrow('Dependency mismatch for agent');
   });
 
+  test('refuses an agent whose layer only has the same name', () => {
+    const OtherDb = DependencyLayer.of({ name: 'Db' }).define<{ query: () => string }>();
+    const agent = Agent.of('agent')
+      .dependsOn(OtherDb)
+      .logic(async () => {});
+
+    expect(() =>
+      AgentNetwork.dependsOn(dbLayer).setup(({ mainChannel, registerAgent }) => {
+        registerAgent(agent).subscribe(mainChannel);
+      }),
+    ).toThrow('its layer "Db" is not the one that the network has by that name');
+  });
+
   test('throws when run is missing required layer injection', async () => {
     const network = AgentNetwork.dependsOn(openAiLayer).setup(({ mainChannel, registerAgent }) => {
       const agent = Agent.of('agent')

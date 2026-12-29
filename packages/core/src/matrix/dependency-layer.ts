@@ -1,6 +1,7 @@
 import { Brand, Effect, Schema as S } from 'effect';
 import type { ItemArgs, ItemsIn } from './item-args.js';
 import { decodeGiven } from './json-codec.js';
+import { sharedMap } from './shared-map.js';
 
 /** Regex: PascalCase (e.g. MyLayerFoo) */
 const PASCAL_CASE_REGEX = /^[A-Z][a-zA-Z0-9]*$/;
@@ -57,6 +58,16 @@ type DependencyLayerMakeInput<DepType, ConfigSchema extends S.Constraint> = [
   ? DepType
   : Omit<DepType, 'config'> & ConfigField<ConfigSchema, unknown>;
 
+export type DependencyLayerMakeOptions<DepType, ConfigSchema extends S.Constraint = S.Never> = {
+  /**
+   * Closes the layer: `(pool) => pool.end()`. `app.stop()` calls it when nothing goes on any more,
+   * for the last of `layers` first. When several started apps have the same layer, the last one to
+   * stop does. Leave it out for what the rest of your process still needs. An endpoint without an
+   * app (`network.expose`) closes nothing.
+   */
+  readonly close?: (layer: DependencyLayerValue<DepType, ConfigSchema>) => unknown;
+};
+
 /**
  * Definition of a single dependency layer with a branded name and config schema (`S.Never` for a
  * layer without config).
@@ -69,6 +80,7 @@ export type DependencyLayerDef<N extends string, DepType, ConfigSchema extends S
   readonly decodeConfig: (u: unknown) => Effect.Effect<S.Schema.Type<ConfigSchema>, S.SchemaError>;
   make(
     value: DependencyLayerMakeInput<DepType, ConfigSchema>,
+    options?: DependencyLayerMakeOptions<DepType, ConfigSchema>,
   ): DependencyLayerInstance<N, DepType, ConfigSchema>;
 };
 
@@ -135,6 +147,8 @@ export const DependencyLayer = {
    * const app = await network.start({ layers: { Db: Db.make(new Database(url)) } });
    * ```
    *
+   * `Db.make(pool, { close: (pool) => pool.end() })` is closed by `app.stop()`.
+   *
    * With `config`, a schema, the layer also has settings, checked when it is made. It is then a copy
    * of the object `make()` was given, with the decoded `config` in it.
    */
@@ -146,21 +160,28 @@ export const DependencyLayer = {
     const config = def.config ?? (S.Never as S.Constraint as ConfigSchema);
     const decodeConfig = (u: unknown): Effect.Effect<S.Schema.Type<ConfigSchema>, S.SchemaError> =>
       Effect.suspend(() => Effect.fromResult(decodeGiven(config, u)));
+    const instanceOf = (value: object & { config?: unknown }): object => {
+      if (!def.config) return value;
+      assertCopyable(def.name, value);
+      const instance = { ...value, config: Effect.runSync(decodeConfig(value.config)) };
+      Object.defineProperty(instance, DependencyLayerInstanceTypeId, {
+        value: { name: def.name },
+        enumerable: false,
+      });
+      return instance;
+    };
     const dep = {
       _tag: 'DependencyLayerDef' as const,
       name,
       _name: def.name,
       config,
       decodeConfig,
-      make(value: object & { config?: unknown }) {
-        if (!def.config) return value;
-        assertCopyable(def.name, value);
-        const instance = { ...value, config: Effect.runSync(decodeConfig(value.config)) };
-        Object.defineProperty(instance, DependencyLayerInstanceTypeId, {
-          value: { name: def.name },
-          enumerable: false,
-        });
-
+      make(
+        value: object & { config?: unknown },
+        { close }: { close?: (layer: object) => unknown } = {},
+      ) {
+        const instance = instanceOf(value);
+        if (close) closeWith(instance, () => close(instance));
         return instance;
       },
     };
@@ -205,20 +226,27 @@ export function assertUniqueLayerNames<D extends DependencyLayerDef<string, unkn
   }
 }
 
-/** Merge layer lists, keeping the first definition when names repeat (e.g. shared tool deps). */
-export function mergeDependencyLayers<D extends DependencyLayerDef<string, unknown, S.Constraint>>(
+/** What to do about two layers of one name. */
+export const ONE_PER_NAME =
+  'Define a layer once and import it wherever it is needed, or give each a name of its own.';
+
+/**
+ * The layers that `whose` names, each once. Throws when two of them have the same name but are not
+ * the same: only one of them could be in `layers`, and the other half of the agents would get it.
+ */
+export function mergeDependencyLayers<D extends AnyLayer>(
   layers: ReadonlyArray<D>,
+  whose: string,
 ): ReadonlyArray<D> {
-  const seen = new Set<string>();
-  const merged: D[] = [];
-  for (const dep of layers) {
-    const key = dep._name;
-    if (!seen.has(key)) {
-      seen.add(key);
-      merged.push(dep);
+  const merged = new Map<string, D>();
+  for (const layer of layers) {
+    const known = merged.get(layer._name) ?? layer;
+    if (known !== layer) {
+      throw new Error(`${whose} need two different layers named "${layer._name}". ${ONE_PER_NAME}`);
     }
+    merged.set(layer._name, layer);
   }
-  return merged;
+  return [...merged.values()];
 }
 
 export function isDependencyLayerInstance(
@@ -233,16 +261,24 @@ export function assertDependencyMatch(options: {
   agentLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
   networkLayers: ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
 }): void {
-  const networkNames = new Set(options.networkLayers.map((layer) => layer._name));
+  const ofNetwork = new Map(options.networkLayers.map((layer) => [layer._name, layer]));
   const missing = options.agentLayers
     .map((layer) => layer._name)
-    .filter((name) => !networkNames.has(name));
+    .filter((name) => !ofNetwork.has(name));
 
   if (missing.length > 0) {
     throw new Error(
       `Dependency mismatch for agent ${options.agentId}: missing network layer(s): ` +
         `${missing.join(', ')}. Declare them with AgentNetwork.dependsOn(…), or in \`dependsOn\` ` +
         'of the agent that LoopAgent.network(agent) gets.',
+    );
+  }
+
+  const other = options.agentLayers.find((layer) => ofNetwork.get(layer._name) !== layer);
+  if (other) {
+    throw new Error(
+      `Dependency mismatch for agent ${options.agentId}: its layer "${other._name}" is not the ` +
+        `one that the network has by that name. ${ONE_PER_NAME}`,
     );
   }
 }
@@ -284,4 +320,57 @@ export function assertLayersProvided(
   if (invalid.length > 0) {
     throw new Error(`Invalid injected layer instance(s): ${invalid.join(', ')}`);
   }
+
+  const closed = networkLayers.find(({ _name }) => closingOf(injected[_name])?.isClosed);
+  if (closed) {
+    throw new Error(
+      `The layer "${closed._name}" is closed: the app that had it was stopped. Make a new one for ` +
+        'each app, or leave out `close` and close it yourself.',
+    );
+  }
+}
+
+/** What `make` was told to do in the end, and how many started apps have the layer. */
+type Closing = { close: () => unknown; apps: number; isClosed: boolean };
+const closings = sharedMap<object, Closing>('layer-closings/1');
+const closingOf = (layer: unknown): Closing | undefined => closings.get(layer as object);
+
+function closeWith(layer: object, close: () => unknown): void {
+  const known = closingOf(layer);
+  // The very object was made into a layer before, and apps may have it.
+  if (known && !known.isClosed) known.close = close;
+  else closings.set(layer, { close, apps: 0, isClosed: false });
+}
+
+/**
+ * Notes that a started app has these layers. The function it returns gives them up: it closes those
+ * that no other app has, one after the other, the last one first. `onFailure` is told of each that
+ * could not be closed.
+ */
+export function holdLayers(
+  networkLayers: ReadonlyArray<AnyLayer>,
+  injected: Record<string, unknown> | undefined,
+  onFailure: (layer: string, error: unknown) => void,
+): () => Promise<void> {
+  const names = new Set(networkLayers.map((layer) => layer._name));
+  // One object can be two layers.
+  const held = new Map<Closing, string>();
+  for (const [name, layer] of Object.entries(injected ?? {})) {
+    const closing = names.has(name) ? closingOf(layer) : undefined;
+    if (closing) held.set(closing, name);
+  }
+  for (const closing of held.keys()) closing.apps += 1;
+  return async () => {
+    for (const closing of held.keys()) closing.apps -= 1;
+    const unused = [...held].reverse().filter(([{ apps }]) => apps === 0);
+    // At once for all: no app may start with one that waits for its turn.
+    for (const [closing] of unused) closing.isClosed = true;
+    for (const [{ close }, name] of unused) {
+      try {
+        await close();
+      } catch (error) {
+        onFailure(name, error);
+      }
+    }
+  };
 }

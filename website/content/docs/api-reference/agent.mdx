@@ -270,12 +270,24 @@ A layer is something your agents and tools need from outside, such as a client o
 - **`DependencyLayer.of({ name }).define<Type>()`**. The name is in PascalCase. It is the key in `layers`.
 - **`Db.make(value)`** makes what you pass as `layers`. Agents get the very object you gave it.
 - **The network has to name it too,** with `AgentNetwork.dependsOn(Db)`. Setup throws for an agent that needs a layer the network does not have, and `start` rejects when you do not pass it.
+- **One name is one layer.** Define it in one place, and import it in your agents and tools. Setup throws for two different layers with the same name.
 
 A layer can have settings with a schema. They are checked by `make`:
 
 <Snippet file="guides/reference/agent.ts" region="layer-config" title="search.ts" />
 
 With `config`, the layer is a copy of the object you give to `make`. An instance of a class would lose its methods that way, so `make` throws for one.
+
+### Close a layer
+
+Tell `make` how to close what you give it, and [`app.stop()`](running-network.md#stop) does it:
+
+<Snippet file="guides/reference/agent.ts" region="layer-close" title="server.ts" />
+
+- **It comes last,** when no agent and no tool works any more. So the [store](../guides/postgres-store.md) can use the same pool. The last of `layers` is closed first.
+- **It has 5 seconds.** An error goes to the [`logger`](../guides/observability.md#logger), and the other layers are closed all the same.
+- **A closed layer is closed.** `start` rejects when you pass it again: make a new one for each app. If several apps have it at the same time, the last one closes it.
+- **Leave `close` out** for what the rest of your process still needs, and with `network.expose()`, which has no end.
 
 ## EventAggregator
 

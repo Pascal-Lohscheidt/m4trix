@@ -139,6 +139,34 @@ describe('AgentBuilder', () => {
     );
   });
 
+  test('an agent and its tools share a layer, whoever names it first', () => {
+    const Db = DependencyLayer.of({ name: 'Db' }).define<{ find: () => string }>();
+    const Mail = DependencyLayer.of({ name: 'Mail' }).define<{ send: () => void }>();
+    const find = Tool.of({ name: 'find', description: 'Finds' })
+      .dependsOn(Db)
+      .define(() => 'x');
+    const toolsFirst = Agent.of('a').tools(find).dependsOn(Db, Mail);
+    const layersFirst = Agent.of('a').dependsOn(Db, Mail).tools(find);
+
+    expect(toolsFirst.getDependencyLayers()).toEqual([Db, Mail]);
+    expect(layersFirst.getDependencyLayers()).toEqual([Db, Mail]);
+    expect(() => toolsFirst.dependsOn(Mail)).toThrow('Duplicate layer name: Mail');
+  });
+
+  test('refuses a tool with another layer of the same name, whoever comes first', () => {
+    const Db = DependencyLayer.of({ name: 'Db' }).define<{ find: () => string }>();
+    const OtherDb = DependencyLayer.of({ name: 'Db' }).define<{ query: () => string }>();
+    const find = Tool.of({ name: 'find', description: 'Finds' })
+      .dependsOn(OtherDb)
+      .define(() => 'x');
+    const refused =
+      'Agent "a" and its tools need two different layers named "Db". Define a layer once and ' +
+      'import it wherever it is needed, or give each a name of its own.';
+
+    expect(() => Agent.of('a').dependsOn(Db).tools(find)).toThrow(refused);
+    expect(() => Agent.of('a').tools(find).dependsOn(Db)).toThrow(refused);
+  });
+
   test('produce retains listened event names and dependency layers', () => {
     const taskRequested = AgentNetworkEvent.of('task-requested', S.Struct({ title: S.String }));
     const dbLayer = DependencyLayer.of({
