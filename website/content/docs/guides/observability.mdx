@@ -73,9 +73,22 @@ Three to watch: the share of runs with `status: failed`, by `reason`; `m4trix.ma
 
 <Snippet file="guides/observability/network.ts" region="tracer" title="network.ts" />
 
-Each run is a trace. A run that an agent began is no trace of its own, but [a part of that one](sub-agents.md#in-a-trace), under the agent. Runs with the same `contextId` are one session. Agents, tools and events are recorded without further code. The two adapters above write files, which is right for your own machine; for production there are [adapters for AWS](../tracing/overview.md), or you [write your own](../tracing/custom-stores.md).
+Each run is a trace. A run that an agent began is no trace of its own, but [a part of that one](sub-agents.md#in-a-trace), under the agent. Runs with the same `contextId` are one session. Agents, tools and events are recorded without further code. The two adapters above write files, which is right for your own machine.
 
 **Traces contain what your agents saw**: payloads, prompts, answers. Treat the store like the data itself.
+
+### Traces in production
+
+Send them to a collector for OpenTelemetry, which many monitoring services have:
+
+<Snippet file="guides/observability/network.ts" region="otlp" title="network.ts" />
+
+Pass `traces` as the `structureStoreAdapter`, and call `await traces.drainExports()` before the process ends. [Go to production](production.md#the-route) has the whole file.
+
+- **The collector gets** the runs, agents, tools and model calls with their times, tokens, costs and errors, and the id of the chat. It does not get prompts and answers.
+- **The files are still written,** and nothing deletes them. Put them where a new container begins without them, such as `/tmp`, or delete old ones with a job.
+
+To keep the prompts and answers as well, and to look at them with the viewer, take the [adapters for AWS](../tracing/overview.md), or [write your own](../tracing/custom-stores.md).
 
 ### Your own spans
 
@@ -92,6 +105,22 @@ The [loop agent](loop-agent.md) does this for you.
 `networkTracer` takes any object with the hooks of `NetworkTracer`: a run began or ended, an agent or a tool began or ended, an event was published, usage was reported. Write one to send runs to another system. The hooks and what they get are in the [types](../api-reference/types-advanced.md#networktracer).
 
 For a quick look without a tracer, `consoleTracing: true` prints spans to the terminal.
+
+## Runs that were taken over
+
+When a server dies, [another one carries on](crash-recovery.md) with its runs. The same happens in a [deploy](deployment.md#what-happens-to-a-run-that-moves). That is no failure, so it is not in the log and not in the metrics. You find it here:
+
+- **In the history** of the conversation there is an `m4trix:run.recovered`. This counts them, by hour:
+
+```sql
+SELECT date_trunc('hour', to_timestamp((event->'meta'->>'ts')::numeric / 1000)) AS hour, count(*)
+FROM m4trix.m4trix_events WHERE name = 'm4trix:run.recovered'
+GROUP BY hour ORDER BY hour DESC;
+```
+
+- **In a [tracer of your own](#another-tracer),** `onRunStart` gets `resumed: true` at the server that goes on with the run.
+
+Many of them at a time without a deploy mean that a server has crashed.
 
 ## Follow one event
 

@@ -97,7 +97,7 @@ Not every run begins on the page that shows the chat. The user has a second tab 
 
 <Snippet file="guides/loop-agent/client.ts" region="follow" title="chat.ts" />
 
-**Take `follow: true`** when the agent has tasks in the background, when several people write in one chat, or when your server begins runs. **Leave it off** when one user writes and waits for the answer: then it only costs a connection. When this user has written on the phone in between, the answer on the laptop may refer to something that the laptop does not show yet.
+**Take `follow: true`** when the agent has tasks in the background, when [several people write in one chat](auth-multitenant.md#several-people-in-one-chat), or when your server begins runs. **Leave it off** when one user writes and waits for the answer: then it only costs a connection. When this user has written on the phone in between, the answer on the laptop may refer to something that the laptop does not show yet.
 
 - **Serve such pages with HTTP/2.** With HTTP/1.1 a browser has six connections to a host, for all tabs together: [Connections](deployment.md#connections).
 - **A hidden page** gives its connection back when nothing goes on in the chat. It shows what it has missed as soon as the user comes back to it. While a task is at work in the background, it keeps the connection.
@@ -126,6 +126,8 @@ Whoever may write in a chat may decide in it. If only some may, let `auth` ask w
 <Snippet file="guides/loop-agent/decide.ts" region="some" title="app/api/chat/route.ts" />
 
 `event()` is `undefined` for a request that sends nothing: one that loads the chat, goes on with an answer, or stops it. `auth` is asked about these too, so let them through. Do not read the body yourself: most of these requests have none.
+
+Here the chats are those of a team, and nothing that is stored says who of them decided: [Several people in one chat](auth-multitenant.md#several-people-in-one-chat).
 
 To ask in an agent you write yourself, see [Approvals](approvals.md#with-agents-of-your-own).
 
@@ -174,7 +176,7 @@ A turn waits for its sub-agents. When a task takes minutes, let it go on without
 
 - **It has limits of its own.** What it uses does not count for the turn. Without a `maxDuration` it may take 10 minutes.
 - **One task can lead to the next** with nobody there: the model reads what came of the first one, and begins another. `maxSteps` puts an end to that, as it counts all calls of the model since the user wrote last. After that many, the model begins nothing more, and only tells what came of the tasks that were still at work.
-- **It goes on in the process that has begun it.** What comes of it reaches the chat all the same, wherever its next turn is. When you stop the app, its tasks end. With a [store that servers share](crash-recovery.md#set-it-up), the agent says so on another server. Otherwise it says nothing about them, and the page shows them as `'running'`.
+- **It is at work in the process that has begun it.** What comes of it reaches the chat all the same, wherever its next turn is. When you stop the app, or when it crashes, [another server goes on with the task](deployment.md#what-happens-to-a-run-that-moves). For that the servers need a [store that they share](crash-recovery.md#set-it-up). Without one the task is gone.
 - **Without anybody to tell, the turn waits** as if there were no `background`: in a sub-agent, in [code](tool-sources.md#code-that-calls-tools), and in an agent you write yourself. That one can [begin the work itself](sub-agents.md#work-that-outlives-the-run).
 - **When you delete the chat** with [`app.deleteConversation`](../api-reference/stores.md#delete-a-conversation), its tasks end too.
 

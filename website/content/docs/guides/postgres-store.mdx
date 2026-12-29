@@ -13,7 +13,13 @@ Core brings no database driver. You pass a function that runs one SQL statement 
 import { AgentNetwork, createPostgresStore } from '@m4trix/core';
 import { Pool } from 'pg';
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  // Give up what gets no answer, for example after a failover.
+  connectionTimeoutMillis: 3_000,
+  statement_timeout: 5_000,
+  query_timeout: 6_000,
+});
 pool.on('error', console.error); // pg reports lost idle connections here; without a listener they end the process
 
 const store = createPostgresStore({ query: (text, params) => pool.query(text, params) });
@@ -30,7 +36,12 @@ const network = AgentNetwork.setup(setup, { store, name: 'support' });
 import { AgentNetwork, createPostgresStore } from '@m4trix/core';
 import postgres from 'postgres';
 
-const sql = postgres(process.env.DATABASE_URL!);
+const sql = postgres(process.env.DATABASE_URL!, {
+  // In seconds: give up what gets no answer, and look for the database again soon.
+  connect_timeout: 3,
+  query_timeout: 5,
+  backoff: 1,
+});
 
 const store = createPostgresStore({
   query: async (text, params) => ({ rows: await sql.unsafe(text, params) }),
@@ -53,17 +64,18 @@ const network = AgentNetwork.setup(setup, { store, name: 'support' });
 
 ## Timeouts
 
-Without a timeout, a driver may wait forever: for a free connection, or for a statement that is blocked. The network stops waiting after [`storeTimeout`](../api-reference/stores.md#when-the-store-is-slow), 10 seconds, but the statement goes on in Postgres. So set shorter timeouts in the driver. With `pg`:
+Set the timeouts of the examples above. Without them, a driver may wait forever: for a free connection, for a statement that is blocked, or for a server that is gone. The network stops waiting after [`storeTimeout`](../api-reference/stores.md#when-the-store-is-slow), 10 seconds, but the statement keeps its connection. After a failover, all connections of a pool may wait like this, and then no request works any more.
 
-```ts
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  connectionTimeoutMillis: 3_000, // to wait for a connection
-  statement_timeout: 5_000, // then Postgres cancels the statement
-});
-```
+| | `pg`, in milliseconds | postgres.js, in seconds |
+|---|---|---|
+| To wait for a connection | `connectionTimeoutMillis` | `connect_timeout` |
+| Then Postgres cancels the statement | `statement_timeout` | `query_timeout`, from version 4.1 on |
+| Then the driver gives it up, also when Postgres does not answer | `query_timeout` | the same |
+| Between two tries to connect | nothing to set | `backoff`. By default this grows up to 20 seconds, and in that time no statement gets through, also when the database is back |
 
-Together they should be shorter than `storeTimeout`. Then the network gets the error of the driver, which says what is wrong, and Postgres does not work on statements that nobody waits for.
+The first and the last timeout together should be shorter than `storeTimeout`. Then the network gets the error of the driver, which says what is wrong.
+
+**While the database cannot be reached,** the store tries each statement again, for up to 8 seconds. What that means for your users is in [When the database is down](production.md#when-the-database-is-down).
 
 ## Tables and migrations
 
@@ -118,11 +130,7 @@ Delete one conversation, e.g. when a user clears a chat:
 await app.deleteConversation({ contextId, principal: user });
 ```
 
-What goes on in it is stopped before. [The reference](../api-reference/stores.md#delete-a-conversation) says what goes with it, and how to do the same in a script. To delete everything of one user, delete the rows of the tenant; what belongs to them goes along:
-
-```sql
-DELETE FROM m4trix.m4trix_contexts WHERE namespace = 'principal:<id>';
-```
+What goes on in it is stopped before. [The reference](../api-reference/stores.md#delete-a-conversation) says what goes with it, and how to do the same in a script.
 
 Nothing is deleted by itself. Call `purge` regularly, e.g. once a day from a scheduled job:
 
@@ -131,6 +139,24 @@ const deleted = await store.purge({ olderThan: '90 days' });
 ```
 
 It deletes the conversations that had no event for that long and resolves with their number. `olderThan` takes seconds, minutes, hours, days or weeks, or a number of milliseconds. It never deletes a conversation in which a run is open. That goes for the run of an instance that crashed too, until another one has carried it to its end. It can run next to everything else.
+
+### Delete all data of a user
+
+Delete each conversation of the tenant. That also stops what goes on in it:
+
+```ts
+const { rows } = await pool.query(
+  'SELECT context_id FROM m4trix.m4trix_contexts WHERE namespace = $1',
+  [`principal:${user.id}`],
+);
+for (const { context_id } of rows) {
+  await app.deleteConversation({ contextId: context_id, principal: user });
+}
+```
+
+`DELETE FROM m4trix.m4trix_contexts WHERE namespace = 'principal:<id>'` deletes the same rows, but it stops nothing: an answer that is being written goes on, and costs money, until it stores something. Some rows of such a run stay in `m4trix_trees` until the next `purge`.
+
+**Other places have data of the user too:** your [traces](observability.md#traces), your logs, your own list of chats, and the files that you keep elsewhere.
 
 ## Runs
 

@@ -70,6 +70,13 @@ Two runs with the same `contextId` are one conversation. To start in the middle 
 
 This is also how to replay something that went wrong in production: read the events there with `app.history({ contextId, principal }).context()`, save them as JSON, and append them here one by one. Use `principalNamespace(principal.id)` as `namespace` for the conversation of a user.
 
+## Test a crash and a deploy
+
+- **Two servers in one test:** two networks on one store, with the same `name`: [Test several processes](../api-reference/stores.md#test-several-processes). Stop one with `app.stop()`, and the other one goes on with its runs, as in a deploy.
+- **A crash** needs two real processes and one database: [Try it](crash-recovery.md#try-it).
+- **An agent that gets its event again** after a crash: `invoke` takes [`attempt`](../api-reference/agent.md#invoke).
+- **A question that is answered much later,** and by another version of your app: [How long a question stays](approvals.md#how-long-a-question-stays).
+
 ## An agent with a model
 
 `scriptedModel` from `@m4trix/core/testing` answers with the turns you give it and keeps the requests it got. See [Test without a model](models.md#test-without-a-model). It works for a [loop agent](loop-agent.md) as well: pass it as the `model`.

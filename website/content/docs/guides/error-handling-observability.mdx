@@ -131,8 +131,27 @@ What is more specific wins:
 <Snippet file="guides/errors/limits.ts" region="limits" title="network.ts" />
 
 - **The call that goes over a budget has been made,** and is paid for. If it brought the answer the run ends with, the answer counts. Otherwise the run fails: no agent begins in it any more, and a loop agent runs none of the tools that the model asked for. In an agent of your own, emit the answer right after `reportUsage`, before you wait for anything else.
-- **`usage`** is in the payload of the event that ends the run: totals, and `byModel`. Use it for billing or for a display. It includes the runs begun in this one, so leave those out when you add up several: they have a `meta.parentRunId`. After a [crash](crash-recovery.md#what-happens-after-a-crash) it lacks what the agents had used that were at work then.
+- **`usage`** is in the payload of the event that ends the run: totals, and `byModel`. For what a user has cost, [add them up](#what-a-user-has-cost). It includes the runs begun in this one, so leave those out when you add up several: they have a `meta.parentRunId`. After a [crash](crash-recovery.md#what-happens-after-a-crash) it lacks what the agents had used that were at work then.
 - **A tool loop between two agents** takes two steps of depth per call, so `maxDepth: 100` is 50 calls. The loop agent has its own `maxSteps`.
+
+### What a user has cost
+
+[Metrics](observability.md#metrics) do not say which user a run was for. The [Postgres store](postgres-store.md) does. This is what each user has cost in the last 24 hours, in dollars:
+
+```sql
+SELECT c.namespace, sum((e.event->'payload'->'usage'->>'costUsd')::numeric) AS dollars
+FROM m4trix.m4trix_events e JOIN m4trix.m4trix_contexts c ON c.id = e.context
+WHERE e.name LIKE 'm4trix:run.%'
+  AND e.event->'meta'->>'parentRunId' IS NULL
+  AND to_timestamp((e.event->'meta'->>'ts')::numeric / 1000) > now() - interval '1 day'
+GROUP BY c.namespace ORDER BY dollars DESC;
+```
+
+`namespace` is `principal:<id>`. Leave out the last condition to add up all that is stored. For tokens, take `totalTokens` in place of `costUsd`, which needs [prices](models.md#what-a-call-costs).
+
+**Your provider's bill is higher.** These are missing: a call that was stopped in the middle, as providers report its tokens at the end, what was at work in a crash, and conversations that were deleted.
+
+To end the spending of a user for the day, ask this before each call of the model, as the [route for production](production.md#the-route) does.
 
 ## Cancellation
 

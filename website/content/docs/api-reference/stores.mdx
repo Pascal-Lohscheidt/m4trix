@@ -64,6 +64,7 @@ The network waits 10 seconds for each answer of the store. To change that, set `
 |-------------------|--------------|
 | Reading: `history`, `app.history`, a [fold](../concepts/context.md) | It rejects with a `StoreTimeoutError`. Its `call` says which method of the store did not answer |
 | Storing an event | This try has failed. After three of them the run fails with `store-error`, so half a minute after the event |
+| Reaching the database: it refuses connections, or the connection is lost | The [Postgres store](../guides/postgres-store.md#timeouts) tries each statement again, for up to 8 seconds. With the three tries for an event, an outage of up to about 20 seconds ends no answer: it only takes longer. After that a run fails with `store-error`, and a request with a new message gets a 500 |
 | Storing the end of a run | Streams and `outcome()` do not wait for it longer than 5 seconds. If it cannot be stored, the [`logger`](../guides/observability.md#logger) gets an `error` |
 | Storing the last events before [`app.stop()`](running-network.md#stop) | The app stops without the answer. The `logger` gets a `warn`: the store may lack the last events of some runs |
 | Reading for a client that [comes back](io-adapters.md#resuming-a-stream-last-event-id) | Its stream closes without an event. `EventSource`, `followRun` and the [chat of a page](chat.md) try again by themselves |
@@ -135,6 +136,7 @@ type AgentNetworkStoreKey = { readonly namespace: string; readonly contextId: st
 **`append`** resolves once the event is safe, and rejects when it is not. The network then tries again.
 
 - **Once per `eventId`.** When the conversation has an event with this `meta.eventId`, resolve and store nothing. A write can arrive although it looked as if it failed.
+- **Try again yourself while your database is away.** When a try fails at once, the three tries of the network are over in less than a second, and a restart of a database takes longer. So let your driver or your own code try for some seconds, but for less than `storeTimeout`. The same goes for all other methods.
 - **Give back what you got:** the same JSON, with `channels`. Do not turn date strings into dates. `channels` decides what a client gets that [reconnects](io-adapters.md#resuming-a-stream-last-event-id).
 - **The event is frozen.** To add a field, copy it.
 - **In one run** the network waits for each append before the next one, but no longer than [`storeTimeout`](#when-the-store-is-slow). After that the same event, or the next one, may come while you are still at work on the first. Different runs of a conversation append at the same time.

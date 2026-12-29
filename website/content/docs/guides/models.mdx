@@ -111,7 +111,17 @@ Some providers take more for tokens they write to their cache (`cacheWriteTokens
 
 <Snippet file="guides/models/agent-test.mts" region="test" title="assistant.test.ts" twoslash={false} />
 
-A turn is a text, or an object with `text`, `reasoning`, `toolCalls`, an `error` to fail with, or a promise to `waitFor`, for example to stop a run while the model is speaking.
+A turn is a text, or an object with these fields:
+
+| Field | |
+|-------|---|
+| `text`, `reasoning`, `toolCalls` | What the model says, thinks and calls |
+| `usage` | What the call has used, such as `{ inputTokens: 1000, outputTokens: 50, costUsd: 0.01 }`, to test your limits |
+| `finishReason` | Why it stopped, such as `'length'` |
+| `error` | It fails with this |
+| `waitFor` | A promise it waits for, for example to stop a run while the model is speaking |
+
+To give a [typed answer](loop-agent.md#typed-answers) of a loop agent, call the tool `m4trix_answer`: `{ toolCalls: [{ toolName: 'm4trix_answer', input: { … } }] }`.
 
 For a demo, give it a function instead. It gets each request and returns the turn: `scriptedModel(({ messages }) => …)`.
 

@@ -21,7 +21,13 @@ export class Chat extends DurableObject<Env> {
 
 /** Called in the object, as a connection only works where it was opened. */
 function start(env: Env) {
-  const sql = postgres(env.DATABASE_URL, { max: 5 });
+  const sql = postgres(env.DATABASE_URL, {
+    max: 5,
+    // In seconds: give up what gets no answer, and look for the database again soon.
+    connect_timeout: 3,
+    query_timeout: 5,
+    backoff: 1,
+  });
   const store = createPostgresStore({
     query: async (text, params) => ({ rows: await sql.unsafe(text, params) }),
   });

@@ -6,16 +6,7 @@ sidebarTitle: "Deployment"
 
 A network is a part of your server, so it goes wherever your [Next.js](nextjs.md) or [Express](express.md) app goes. This page is about what is different from other requests: a response may take minutes, and while a run goes on, it is in the memory of one process.
 
-## Checklist
-
-| Set | Why |
-|-----|-----|
-| A [`store`](postgres-store.md), and with it a `name` | The default keeps conversations in memory: a restart deletes them, and every process has its own |
-| [`auth`](auth-multitenant.md) with a principal | Without one, whoever knows the id of a conversation can read it |
-| `maxDuration` | A run fails after 10 minutes unless you say otherwise |
-| [`maxTokens`](error-handling-observability.md#run-limits-usage-and-budgets) | It is off by default. `maxCostUsd` too, which needs [prices](models.md#what-a-call-costs) from you |
-| [`once`](crash-recovery.md) around payments, mails and the like | After a crash, an agent may run again |
-| [`logger` and `onMetric`](observability.md) | Warnings go to the console by default, metrics nowhere |
+For a chat, begin with [Go to production](production.md). It has a route that you can copy, and the list of what to look at before you go live.
 
 ## Behind a proxy or load balancer
 

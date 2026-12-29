@@ -10,25 +10,44 @@ description: "Serve an agent network from Express: stream answers, stop runs, an
 For a chat with a model and tools, take [`chatEndpoint`](loop-agent.md#stream-it-to-a-browser). It answers a `Request`, and [`@hono/node-server`](https://github.com/honojs/node-server) makes one of what Express has:
 
 ```bash
-npm install @m4trix/core effect@4 express @hono/node-server
+npm install @m4trix/core effect@4 express @hono/node-server pg
 ```
 
 ```ts title="server.ts"
 import { getRequestListener } from '@hono/node-server';
-import { chatEndpoint, LoopAgent } from '@m4trix/core';
+import { chatEndpoint, createPostgresStore, LoopAgent } from '@m4trix/core';
 import express from 'express';
+import { pool } from './db'; // your pool of pg
+import { userOf } from './session'; // your sign-in
 import { support } from './support'; // your loop agent
 
-const chat = chatEndpoint(() => LoopAgent.network(support).start());
+const store = createPostgresStore({ query: (text, params) => pool.query(text, params) });
+await store.setup(); // creates the tables, or upgrades them
+const app = await LoopAgent.network(support, { store, name: 'support' }).start();
+
+const chat = chatEndpoint(app, {
+  auth: async ({ request }) => {
+    const user = await userOf(request);
+    return user ? { allowed: true, principal: { id: user.id } } : { allowed: false };
+  },
+});
 
 const server = express();
 server.all('/api/chat', getRequestListener(chat.fetch)); // before express.json()
-server.listen(3000);
+const http = server.listen(3000);
+
+process.on('SIGTERM', async () => {
+  http.close(); // takes no new connections
+  await app.stop({ drain: '20 seconds' }); // what takes longer goes on in the new version
+  process.exit(0);
+});
 ```
 
-This server is open to everybody who can reach it, and so is the next one. Before you put it online, add [`auth`](auth-multitenant.md).
+- **`pool`** needs a listener for errors, and timeouts: [Set up with `pg`](postgres-store.md#set-up-with-pg).
+- **To try it on your own machine,** leave out `store`, `name` and `auth`. The chats are then in memory, and everybody who can reach the server can read them.
+- **Before others use it,** add the limits, logs and traces of [Go to production](production.md).
 
-The rest of this page is about networks of your own. They need `npm install @m4trix/core effect@4 express`.
+The rest of this page is about networks of your own. They need `npm install @m4trix/core effect@4 express`. The server below is open to everybody who can reach it, until you add [`auth`](#conversations-and-users).
 
 ## The network
 

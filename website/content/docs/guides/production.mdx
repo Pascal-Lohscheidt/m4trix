@@ -1,0 +1,80 @@
+---
+title: "Go to Production"
+description: "One route file with sign-in, a database, limits, logs, traces and a clean stop. Then what to set at your host, what to watch, and what happens when the database is down."
+sidebarTitle: "Go to production"
+---
+
+This page makes the chat of the [Next.js guide](nextjs.md) ready for real users. Copy the route, set up your host, and go through the list. Each step links to the page that says more.
+
+## The route
+
+```bash
+npm install @m4trix/core @m4trix/tracing effect@4 ai @ai-sdk/anthropic postgres
+```
+
+It takes the place of `app/api/chat/route.ts` and `lib/support.ts`. The [component and the page](nextjs.md#3-the-component) stay as they are.
+
+<Snippet file="guides/production/route.ts" title="app/api/chat/route.ts" />
+
+Change these parts:
+
+- **`userOf`** is your sign-in: [Auth](auth-multitenant.md).
+- **`tools`** are the ones of your agent. A tool that pays, sends or deletes needs [`.needsApproval()`](loop-agent.md#ask-before-a-tool-runs) or [`once`](loop-agent.md#when-the-server-dies), or both.
+- **`PRICE`** is what your model costs. Without it, `maxCostUsd` and the limit for a day do nothing: [What a call costs](models.md#what-a-call-costs).
+- **`maxTokens` and `maxCostUsd`** end the answer to one message that goes over them: [Limits](error-handling-observability.md#run-limits-usage-and-budgets).
+- **`spentToday`** is for the limit of a user: after $5 in 24 hours, the agent answers without asking the model. Answers that are being written at that moment go on, so a user can go a little over it. The query, and what it leaves out: [What a user has cost](error-handling-observability.md#what-a-user-has-cost).
+- **`OTLP_TRACES_URL`** is the address of a collector for OpenTelemetry. It gets times, tokens, costs and errors, but no prompts and no answers: [Traces in production](observability.md#traces-in-production).
+
+How many messages a user may send in a minute is up to [`auth`](../project/security.md#limits-per-user).
+
+With Express, take the same options and [its own way to stop](express.md#a-chat).
+
+## At your host
+
+| Set | Why |
+|-----|-----|
+| `NEXT_MANUAL_SIG_HANDLE=true` for `next start` | Without it, Next.js ends the process before [`app.stop()`](deployment.md#deploy-without-losing-a-turn) is done |
+| 35 seconds from `SIGTERM` to the kill, such as `terminationGracePeriodSeconds: 35` | 20 seconds are for `drain`, 10 for the runs that move to another server, the rest for the traces |
+| HTTP/2 between browser and proxy | With HTTP/1.1, a browser has [six connections](deployment.md#connections) for all its tabs |
+| No buffering in the proxy, and a time limit above `maxDuration` | Otherwise answers do not stream, or [break off](deployment.md#behind-a-proxy-or-load-balancer). `maxDuration` is 10 minutes by default |
+| `max_connections` of Postgres above `max` × servers | During a deploy, both versions run: count them twice |
+| A job once a day that calls [`store.purge({ olderThan: '90 days' })`](postgres-store.md#delete-conversations) | Nothing is deleted by itself |
+
+On a serverless platform the route also needs [`waitUntil`](deployment.md#hosts-for-a-chat), and there is no `SIGTERM`.
+
+## Before you go live
+
+The route has the first four. The others are for you to check.
+
+- **`auth` returns a `principal`.** Otherwise anyone can spend your tokens, and [whoever knows the id of a chat can read it](../project/security.md#who-may-do-what).
+- **A `store` and a `name`.** The default store is in memory: a restart empties it, and each server has its own.
+- **Limits:** `maxTokens` and `maxCostUsd` have no default.
+- **A logger and a tracer.** By default, warnings go to the console and measurements nowhere.
+- **`maxDuration` fits.** An answer that takes longer than 10 minutes fails unless you say otherwise.
+- **Tools that cannot be undone ask first,** and the page shows [all of the input](approvals.md#show-all-of-the-input).
+- **Payments and mails are in [`once`](crash-recovery.md#use-once).** After a crash a tool may run again.
+- **Clients get only what they may see.** Look at [what goes out](../project/security.md#what-goes-out), such as the results of your tools.
+- **You have tried a crash and a deploy** with two servers: [Test a crash and a deploy](testing.md#test-a-crash-and-a-deploy).
+
+## What to watch
+
+- **Each line of the log with `level: "error"`.** [What is logged](observability.md#failures-that-are-logged), and what is not.
+- **The share of failed runs, and how long runs take.** `onMetric` gives you both: [Metrics](observability.md#metrics).
+- **Runs that another server had to take over.** Many of them mean that servers crash: [Runs that were taken over](observability.md#runs-that-were-taken-over).
+- **What each user costs:** [the query](error-handling-observability.md#what-a-user-has-cost).
+
+## When the database is down
+
+A restart or a failover of Postgres takes some seconds. Meanwhile the store tries each statement again. Afterwards you need not restart anything.
+
+| Down for | What happens |
+|----------|--------------|
+| Up to about 20 seconds | Answers and new messages take longer. Nothing is lost |
+| Longer | Answers that have something to store fail with [`store-error`](error-handling-observability.md#what-the-client-sees). A new message gets a 500. The page sends it again for a while, then [gives the text back](../api-reference/chat.md#createchat) |
+
+- **This needs the three timeouts of the route,** `connect_timeout`, `query_timeout` and `backoff`: [Timeouts](postgres-store.md#timeouts).
+- **A step in `once` may be taken twice.** When its result cannot be stored, nobody knows later that it was done. [Pass on a key](crash-recovery.md#pass-on-a-key).
+- **An answer may come after all.** When not even its failure could be stored, another server goes on with it later. The page shows it after a reload.
+- **Questions that wait for a decision** stay open.
+
+The log then has `the store did not take the sign of life of this process`, after about 10 seconds. More in [When the store is slow](../api-reference/stores.md#when-the-store-is-slow).

@@ -70,6 +70,7 @@ The same in m4trix:
 | `config.writer` | A [transient event](../api-reference/agent-network-event.md#transient-events) |
 | Runtime context: `new StateGraph(State, Context)` | [Layers](how-to.md#how-to-inject-shared-services-with-dependency-layers) for services, a [principal](../guides/auth-multitenant.md) for the user |
 | `recursionLimit` (25 steps) | `maxDepth` (100), and [other limits](../guides/error-handling-observability.md#run-limits-usage-and-budgets) for events, runs, tokens and cost |
+| `RunControl.requestDrain()` | [`app.stop({ drain })`](../guides/deployment.md#deploy-without-losing-a-turn): what is not done in that time goes on in another server |
 | `getState`, `getStateHistory` | [`app.fold` and `app.history`](../api-reference/running-network.md#history-and-fold) |
 | Double texting (in the Agent Server) | [`whenBusy`](../api-reference/running-network.md#when-the-conversation-is-busy) |
 | Join and rejoin a stream (in the Agent Server) | [Built into the routes](../guides/streaming.md#when-the-connection-drops) |
@@ -86,9 +87,9 @@ If you use `createAgent` of LangChain, you need neither events nor agents of you
 | `toolRetryMiddleware` | [`.retry()`](../guides/patterns.md#retries) on the tool |
 | `modelCallLimitMiddleware` | `maxSteps` |
 | `providerToolSearchMiddleware` | [`toolSearch`](../guides/tool-sources.md#many-tools-search) |
-| `createSubAgentMiddleware` | [`subAgentTool`](../guides/loop-agent.md#sub-agents) |
+| `createSubAgentMiddleware` of `deepagents` | [`subAgentTool`](../guides/loop-agent.md#sub-agents) |
 | Middleware of your own | [`beforeModel`, `afterModel`, `beforeTool`, `afterTool`](../guides/loop-agent.md#guardrails-and-logs) |
-| `MCPAdapter` | [`mcpTools`](../guides/tool-sources.md#tools-of-an-mcp-server) |
+| `MCPAdapter` of `@langchain/mcp-adapters` | [`mcpTools`](../guides/tool-sources.md#tools-of-an-mcp-server) |
 | `useStream` | [`createChat`](../guides/loop-agent.md#stream-it-to-a-browser) |
 
 ## What works differently
@@ -103,7 +104,8 @@ If you use `createAgent` of LangChain, you need neither events nor agents of you
 
 - **To go back in time.** No conversation can go on from an earlier point, or branch there. `app.history` shows what has happened.
 - **A memory across conversations,** such as the `Store` of LangGraph. Take your own database, and give it to your agents as a [layer](how-to.md#how-to-inject-shared-services-with-dependency-layers).
-- **Retries and a cache for a whole node.** Tools and models are [tried again](../guides/patterns.md#retries), the logic of an agent is not.
+- **`retryPolicy`, `cachePolicy`, `timeout` and `errorHandler` for a node.** Tools and models are [tried again](../guides/patterns.md#retries), the logic of an agent is not. A [tool](../api-reference/tools.md#methods) and a [run](../guides/error-handling-observability.md#timeouts) can have a time limit. An agent handles errors in its own code, with `try` and `catch`.
+- **A way to take over your threads.** A chat begins empty, unless you write its messages into the store [as events](../guides/testing.md#a-conversation-that-goes-on).
 - **A hosted server, a visual editor, and Python.**
 
 ## Use both
@@ -111,5 +113,7 @@ If you use `createAgent` of LangChain, you need neither events nor agents of you
 You can keep a graph and call it in an agent. The events, the routes and the store of m4trix are then around it:
 
 <Snippet file="getting-started/from-langgraph.mts" region="both" title="assistant.ts" />
+
+Models and tools of LangChain work there as before, as the logic of an agent is your own code. The loop agent takes neither. Give it a [model of the AI SDK](../guides/models.md), and call your old tools in a [`Tool.fromJsonSchema`](../guides/tool-sources.md#a-tool-from-a-json-schema).
 
 Pass on the `signal`, and a stop button stops the graph too. [`@m4trix/tracing`](../tracing/overview.md) records both.

@@ -64,9 +64,16 @@ function Message({ message, decide }: MessageProps) {
       <p key={index}>
         {part.toolName}: {part.state}
         {part.state === 'awaiting-approval' && (
-          <button type="button" onClick={() => decide(part.toolCallId, true)}>
-            Allow {JSON.stringify(part.input)}
-          </button>
+          <>
+            {' '}
+            {JSON.stringify(part.input)}
+            <button type="button" onClick={() => decide(part.toolCallId, true)}>
+              Allow
+            </button>
+            <button type="button" onClick={() => decide(part.toolCallId, false)}>
+              Refuse
+            </button>
+          </>
         )}
       </p>
     );

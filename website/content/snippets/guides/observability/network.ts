@@ -73,6 +73,19 @@ export const traced = AgentNetwork.setup(setup, {
 });
 // #endregion tracer
 
+// #region otlp
+import { OtlpHttpExporter, withOtlpExport } from '@m4trix/tracing/otel';
+
+export const traces = withOtlpExport(
+  new FsStructureStoreAdapter({ path }),
+  new OtlpHttpExporter({
+    url: 'https://collector.example.com/v1/traces',
+    headers: { authorization: `Bearer ${process.env.OTLP_TOKEN}` },
+    serviceName: 'support',
+  }),
+);
+// #endregion otlp
+
 /** Your model, e.g. `aiSdkModel(…)`. */
 declare const model: ChatModel;
 

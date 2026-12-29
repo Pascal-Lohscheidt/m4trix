@@ -19,6 +19,7 @@
       "@m4trix/core/chat": ["../../../packages/core/src/chat/index.ts"],
       "@m4trix/core/testing": ["../../../packages/core/src/testing/index.ts"],
       "@m4trix/tracing": ["../../../packages/tracing/src/index.ts"],
+      "@m4trix/tracing/otel": ["../../../packages/tracing/src/otel.ts"],
       "@modelcontextprotocol/client": [
         "../../../packages/core/node_modules/@modelcontextprotocol/client"
       ],

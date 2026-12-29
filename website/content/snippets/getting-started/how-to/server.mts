@@ -34,6 +34,9 @@ export async function digest(): Promise<Response> {
   return Response.json(answer);
 }
 
-// On shutdown: no new runs, and up to 30 seconds for those going on.
-process.once('SIGTERM', () => app.stop({ drain: '30 seconds' }));
+// On shutdown: no new runs, and up to 20 seconds for those going on.
+process.on('SIGTERM', async () => {
+  await app.stop({ drain: '20 seconds' });
+  process.exit(0);
+});
 // #endregion server
