@@ -197,6 +197,34 @@ describe.each([
   });
 });
 
+describe("a handle's publish", () => {
+  test('answers an ask, with the whole meta of what it asked with', async () => {
+    const { run, meta } = await asking();
+    const target = 'channel';
+    expect(await handle.publish(Approved.make({ item: 'x', yes: true }), { target, meta })).toBe(
+      true,
+    );
+    await vi.waitFor(() => expect(answers).toEqual([{ item: 'x', yes: true }]));
+    const [answer, ...others] = await stored(run, 'approved');
+    expect(others).toEqual([]);
+    expect(answer?.meta).toMatchObject({
+      correlationId: meta.correlationId,
+      causationId: meta.eventId,
+    });
+    expect(answer?.meta.eventId).not.toBe(meta.eventId);
+    expect(answer?.meta.ts).toBeGreaterThanOrEqual(meta.ts as number);
+  });
+
+  test('keeps the id of an event that answers none', async () => {
+    const { run, meta } = await asking();
+    const own = { runId: meta.runId, contextId: meta.contextId, eventId: 'own-id' };
+    expect(await handle.publish(Listed.make({ items: [1] }), { meta: own })).toBe(true);
+    await vi.waitFor(async () => {
+      expect((await stored(run, 'listed')).map((event) => event.meta.eventId)).toEqual(['own-id']);
+    });
+  });
+});
+
 describe("a proxy's publishInbound", () => {
   const inbound = (event: unknown): Promise<boolean> => proxy.publishInbound(event as Envelope);
   const payload = { item: 'x' };

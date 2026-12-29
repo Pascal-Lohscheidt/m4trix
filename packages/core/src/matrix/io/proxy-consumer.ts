@@ -5,6 +5,7 @@ import {
   type AgentNetworkEventDef,
   type EventMeta,
   EventMetaSchema,
+  isQuestion,
 } from '../agent-network/agent-network-event.js';
 import { channelHasProxy, type ProxyDef, type ProxyDirection } from '../agent-network/channel.js';
 import {
@@ -526,6 +527,15 @@ function resolvePublishTarget(
 }
 
 /**
+ * What an event from outside says of itself whose sender gave it all of the `meta` of the event that
+ * it answers. With the id of that, it would be taken for the question.
+ */
+const answerTo = ({ eventId, ts: _askedAt, ...meta }: Partial<EventMeta>): Partial<EventMeta> => ({
+  ...meta,
+  causationId: eventId,
+});
+
+/**
  * Publishes `event` with `meta` for `principal` (anonymously without one): a `principalId` in
  * `meta` is dropped, never trusted. It goes into the run `meta.runId` where that one is going on,
  * else to `plane`, where it begins one, with `settings`. When it `isFromOutside`, its payload is
@@ -547,7 +557,8 @@ async function publishAsPrincipal(input: {
   const accept = isFromOutside ? acceptWire : acceptPublish;
   if (principal !== undefined) assertPrincipal(principal, 'proxy.publish');
   if (isReservedEventName(event.name)) throw new ReservedEventNameError(event.name);
-  const { principalId: _untrusted, runId, contextId, ...meta } = input.meta;
+  const { principalId: _untrusted, runId, contextId, ...given } = input.meta;
+  const meta = isQuestion(given) ? answerTo(given) : given;
   if (runId === undefined && !plane) {
     throw new Error(
       'proxy.publish: say which run the event goes into, publish(event, { meta: { runId } }). ' +
