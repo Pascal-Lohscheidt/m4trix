@@ -167,6 +167,9 @@ export type SseProxyConsumerOptions<
    * for the errors of agents, of the store and of the stream, whose messages may say anything, and
    * the message itself for timeouts and limits. The `kind` and `name` always come as they are.
    *
+   * It is also asked about each error that a tool of a chat threw (`tool-error`): what it returns is
+   * the `output` of the call on the page, a general sentence without it. The model gets the message.
+   *
    * The store, `outcome()`, `run.events()`, logs and traces have the message in full.
    */
   errorMessage?: (failure: ClientFailure) => string;

@@ -9,7 +9,7 @@ import {
   type ToolExecuteOptions,
   type ToolExecutionContext,
 } from '../tool.js';
-import { ToolApprovalError, ToolDefinitionError } from '../tool-errors.js';
+import { asAnswer, errorOf, ToolApprovalError, ToolDefinitionError } from '../tool-errors.js';
 import type { ToolSource, ToolSourceContext } from '../tool-source.js';
 import { isRecord } from './json-schema-tool.js';
 
@@ -89,9 +89,10 @@ export const cannotAsk = (toolName: string): string =>
 
 const runInnerTool: RunInnerTool = async (tool, input, options) => {
   const result = await tool.executeForModel(input, options).catch((error: unknown) => {
-    throw error instanceof ToolApprovalError ? new Error(cannotAsk(error.toolName)) : error;
+    const isAsking = error instanceof ToolApprovalError;
+    throw isAsking ? asAnswer(new Error(cannotAsk(error.toolName))) : error;
   });
-  if (!result.ok) throw new Error(result.error.message);
+  if (!result.ok) throw errorOf(result.error);
   // An output may be a Date or a class, and hold a secret as `Redacted`.
   const json = wireCodecOf(tool.schema.output).encode(result.output);
   return Result.isSuccess(json) ? json.success : result.output;
@@ -101,7 +102,7 @@ const callerOf =
   (tools: ReadonlyMap<string, BoundTool>, run: RunInnerTool): CallInnerTool =>
   async (name, input, options) => {
     const tool = tools.get(name);
-    if (!tool) throw new Error(`There is no tool ${JSON.stringify(name)}`);
+    if (!tool) throw asAnswer(new Error(`There is no tool ${JSON.stringify(name)}`));
     return JSON.parse(JSON.stringify(await run(tool, input, options)) ?? 'null');
   };
 

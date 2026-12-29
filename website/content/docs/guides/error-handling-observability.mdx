@@ -42,7 +42,9 @@ An error then becomes an event, `m4trix:agent.error`, and the run goes on. Think
 
 The full message stays on the server: in your traces, in the store, and in the `outcome()` of a run. When none of your code gets the error, because a request or a `publish` began the run or the run goes on without the agent, it is [logged](observability.md#failures-that-are-logged) with its stack.
 
-To tell the client more, say so with `errorMessage`. It gets the `kind`, `name`, `message` and `agentId` of every failure and returns the message for the client:
+**The same goes for an error that a tool of a [chat](loop-agent.md) threw,** and for a result that does not fit the schema of its tool. The model gets the message, and the run goes on. The page gets the general sentence as the `output` of the call. What m4trix tells the model about a call, such as that its input is wrong, and what a tool or an MCP server answers, the page gets as it is.
+
+To tell the client more, say so with `errorMessage`. It gets the `kind`, `name`, `message` and `agentId` of every failure and returns the message for the client. For an error of a tool, the `kind` is `tool-error`, and `toolName` says which tool:
 
 <Snippet file="guides/errors/agent.ts" region="error-message" title="chat.ts" />
 

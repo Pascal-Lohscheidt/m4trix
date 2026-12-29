@@ -658,7 +658,12 @@ export type ChatFilePart = {
 export type ChatMessage = ChatUserMessage | ChatAssistantMessage;
 
 // @public
-export function chatMessages(input: ConversationState): ReadonlyArray<ChatMessage>;
+export function chatMessages(input: ConversationState, input2?: ChatMessagesOptions): ReadonlyArray<ChatMessage>;
+
+// @public
+export type ChatMessagesOptions = {
+    readonly errorMessage?: (failure: ClientFailure) => string;
+};
 
 // @public
 export type ChatModel = {
@@ -824,10 +829,11 @@ export type ChildStartedPayload = {
 
 // @public
 export type ClientFailure = {
-    readonly kind: RunErrorKind;
+    readonly kind: RunErrorKind | 'tool-error';
     readonly name: string;
     readonly message: string;
     readonly agentId?: string;
+    readonly toolName?: string;
 };
 
 // @public (undocumented)
@@ -3128,6 +3134,7 @@ export const TaskFinished: AgentNetworkEventDef<"chat.task-finished", S.Struct<{
     readonly toolName: S.String;
     readonly output: S.Unknown;
     readonly isError: S.optional<S.Boolean>;
+    readonly errorName: S.optional<S.String>;
 }>>;
 
 // @public
@@ -3259,6 +3266,7 @@ export const ToolFinished: AgentNetworkEventDef<"chat.tool-finished", S.Struct<{
     readonly toolName: S.String;
     readonly output: S.Unknown;
     readonly isError: S.optional<S.Boolean>;
+    readonly errorName: S.optional<S.String>;
     readonly refused: S.optional<S.Boolean>;
     readonly background: S.optional<S.Literal<true>>;
 }>>;
@@ -3286,6 +3294,7 @@ export type ToolModelError = {
     readonly kind: ToolModelErrorKind;
     readonly message: string;
     readonly issues?: ReadonlyArray<ValidationIssue>;
+    readonly errorName?: string;
 };
 
 // @public

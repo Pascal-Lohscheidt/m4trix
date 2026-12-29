@@ -13,7 +13,7 @@ import { AssistantMessage, TaskFinished } from '../chat/events.js';
 import type { BackgroundTool } from './background.js';
 import { contextOf, type LoopEvent, type LoopRun } from './loop-run.js';
 import type { LoopConfig } from './options.js';
-import { lostOutcome } from './tool-results.js';
+import { type CallOutcome, lostOutcome } from './tool-results.js';
 import { finishedCall } from './tool-runs.js';
 
 /**
@@ -201,7 +201,7 @@ async function outcomeOf(
 ): Promise<Outcome> {
   const { toolCallId } = ended;
   const { schema } = tool;
-  const finished = (result: { readonly output: unknown; readonly isError?: boolean }) =>
+  const finished = (result: CallOutcome) =>
     TaskFinished.make({ toolCallId, toolName: schema.name, ...result });
   // When the store fails, so does this run, and the next one tells what came of the task.
   const { input, result } = await tool.resultOf(ended, () => readRunBeside(run.history, ended));

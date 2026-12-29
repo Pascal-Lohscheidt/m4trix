@@ -115,14 +115,21 @@ export type ToolModelErrorKind = 'invalid_input' | 'execution_error' | 'timeout'
 
 /**
  * A tool failure shaped for the model: a message it can act on, never a stack trace. What the tool
- * threw is in it with its message, and a chat shows that to the user: throw errors that they may
- * read.
+ * threw is in it with its message, so say in that what the model can do. A model may repeat what it
+ * reads, so leave out what no user may know, such as a password.
  */
 export type ToolModelError = {
   readonly kind: ToolModelErrorKind;
   readonly message: string;
   /** Only for `invalid_input`: what to fix in the arguments. */
   readonly issues?: ReadonlyArray<ValidationIssue>;
+  /**
+   * The name of the error that the tool threw; `ToolOutputError` for a result that does not fit its
+   * schema. Not there when `message` was written for the model, and may be read by everyone in the
+   * chat. In an agent of your own, pass it on in the `ToolFinished`: then clients do not get the
+   * message, unless `errorMessage` of their endpoint lets it through.
+   */
+  readonly errorName?: string;
 };
 
 /** Result of `executeForModel`: feed it back to the model as the tool result. */
@@ -130,16 +137,41 @@ export type ToolModelResult<TOutput> =
   | { readonly ok: true; readonly output: TOutput }
   | { readonly ok: false; readonly error: ToolModelError };
 
+const answers = new WeakSet<Error>();
+
+/**
+ * @internal For an error that a tool throws to tell the model something, in words that everyone in the
+ * chat may read: m4trix wrote them, or the server that the tool is of. It gets no `errorName`.
+ */
+export function asAnswer(error: Error): Error {
+  answers.add(error);
+  return error;
+}
+
+/** @internal What the model gets of an error that a tool threw. */
+export function executionError(cause: unknown): ToolModelError {
+  const message = describeCause(cause) || 'The tool failed and did not say why';
+  const isError = cause instanceof Error;
+  if (isError && answers.has(cause)) return { kind: 'execution_error', message };
+  return { kind: 'execution_error', message, errorName: (isError && cause.name) || 'Error' };
+}
+
+/** @internal The error to throw for a call that failed, where another tool has made it. */
+export function errorOf({
+  message,
+  errorName,
+}: Pick<ToolModelError, 'message' | 'errorName'>): Error {
+  const error = new Error(message);
+  return errorName === undefined ? asAnswer(error) : error;
+}
+
 /** Maps a typed tool error to its model-facing form; `undefined` for anything else. */
 export function toToolModelError(error: unknown): ToolModelError | undefined {
   if (error instanceof ToolInputError) {
     return { kind: 'invalid_input', message: error.message, issues: error.issues };
   }
-  if (error instanceof ToolExecutionError) {
-    // The model knows which tool it called.
-    const message = describeCause(error.cause) || 'The tool failed and did not say why';
-    return { kind: 'execution_error', message };
-  }
+  // The model knows which tool it called.
+  if (error instanceof ToolExecutionError) return executionError(error.cause);
   if (error instanceof ToolTimeoutError) {
     return { kind: 'timeout', message: error.message };
   }
@@ -150,6 +182,7 @@ export function toToolModelError(error: unknown): ToolModelError | undefined {
       message:
         `Tool "${error.toolName}" returned an invalid result. This is a bug in the tool, not in ` +
         'your input; retrying with different arguments will not help.',
+      errorName: error.name,
     };
   }
   return undefined;

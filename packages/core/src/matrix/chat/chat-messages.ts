@@ -1,15 +1,29 @@
+import { type ClientFailure, tellResult } from '../io/client-errors.js';
 import type { ChatEventLike } from './apply-chat-event.js';
 import type { ChatMessage } from './chat-message.js';
 import type { ConversationEntry, ConversationState } from './conversation.js';
 import { ChatEventName, RunEndName } from './event-names.js';
 import { foldChatEvents } from './fold-chat-events.js';
 
+/** What `chatMessages` takes besides the conversation. */
+export type ChatMessagesOptions = {
+  /**
+   * What the page reads in place of an error that a tool threw, as in `registerSSEStream`. A general
+   * sentence without it. For a screen that only you see: `({ message }) => message`.
+   */
+  readonly errorMessage?: (failure: ClientFailure) => string;
+};
+
 /**
  * The conversation as a page shows it: one entry per user message, one for what the agent said and
  * did after it. JSON, so your server can send it. In the browser, `applyChatEvent` goes on from it.
  */
-export function chatMessages({ segments }: ConversationState): ReadonlyArray<ChatMessage> {
-  return foldChatEvents(segments.flatMap(({ id, data }) => eventsOf(id, data)));
+export function chatMessages(
+  { segments }: ConversationState,
+  { errorMessage }: ChatMessagesOptions = {},
+): ReadonlyArray<ChatMessage> {
+  const events = segments.flatMap(({ id, data }) => eventsOf(id, data));
+  return foldChatEvents(events.map((event) => tellResult(event, errorMessage)));
 }
 
 /** The events an entry was folded from: so there is one place that says how a chat looks. */

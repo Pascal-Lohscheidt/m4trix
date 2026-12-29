@@ -343,9 +343,10 @@ test('errorMessage is told the kind, the name, the message and the agent', () =>
     ((failure: ClientFailure) => string) | undefined
   >();
   expectTypeOf<ClientFailure>().toEqualTypeOf<{
-    readonly kind: RunErrorKind;
+    readonly kind: RunErrorKind | 'tool-error';
     readonly name: string;
     readonly message: string;
     readonly agentId?: string;
+    readonly toolName?: string;
   }>();
 });

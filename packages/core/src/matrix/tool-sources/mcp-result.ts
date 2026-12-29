@@ -1,5 +1,6 @@
 import { isRecord } from './json-schema-tool.js';
 import { cutJson, cutText, jsonText, oneLine } from '../text.js';
+import { asAnswer } from '../tool-errors.js';
 
 const shown = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() !== '' ? oneLine(value) : undefined;
@@ -38,7 +39,7 @@ export function outputOf(result: unknown): unknown {
   const structured = structuredContent === null ? undefined : structuredContent;
   if (isError === true) {
     const said = text || (structured === undefined ? '' : cutText(jsonText(structured)));
-    throw new Error(said || 'The server says the call failed, and not why.');
+    throw asAnswer(new Error(said || 'The server says the call failed, and not why.'));
   }
   return structured === undefined ? text || '(no output)' : cutJson(structured);
 }

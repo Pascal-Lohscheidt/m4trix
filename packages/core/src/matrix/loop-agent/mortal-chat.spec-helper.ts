@@ -32,6 +32,7 @@ import {
 } from '../chat/events.js';
 import type { ModelRequest } from '../model/chat-model.js';
 import { LoopAgent } from './loop-agent.js';
+import { IN_FULL } from './open-chat.spec-helper.js';
 import { type StrictModel, strictModel } from './strict-model.spec-helper.js';
 
 /**
@@ -252,7 +253,7 @@ export async function mortalChat(processOf: (n: number) => Mortal) {
       return until(async () => {
         await alive();
         if (broken.length > 0) throw broken[0];
-        const loaded = JSON.stringify(sorted(chatMessages(await conversation())));
+        const loaded = JSON.stringify(sorted(chatMessages(await conversation(), IN_FULL)));
         const followed = JSON.stringify(sorted(withoutSubAgents(live)));
         isThere(loaded === followed, `the page shows ${followed}, and loaded again ${loaded}`);
         return live;

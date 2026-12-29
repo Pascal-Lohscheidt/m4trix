@@ -72,15 +72,28 @@ export const cutOff = (): LoopToolResult =>
       'tool again with less in one answer.',
   );
 
+/**
+ * What came of a call, as it is stored. `errorName` is there when `output` is the text of an error in
+ * the app, and not one that was written for the model: see `ToolFinished`.
+ */
+export type CallOutcome = LoopToolResult & { readonly errorName?: string };
+
 /** What a tool returned, as the JSON that goes into the store and to the model: without secrets. */
-export function resultOf(schema: ToolSchema, result: ToolModelResult<unknown>): LoopToolResult {
-  if (!result.ok) return failure(result.error.message);
+export function resultOf(schema: ToolSchema, result: ToolModelResult<unknown>): CallOutcome {
+  if (!result.ok) {
+    const { message, errorName } = result.error;
+    return { ...failure(message), ...(errorName !== undefined && { errorName }) };
+  }
   const json = sentFormOf(schema.output, result.output);
   if (Result.isSuccess(json)) return { output: json.success ?? null };
-  return failure(
-    `Tool "${schema.name}" returned a result that is not JSON: ${describeCause(json.failure)}. ` +
-      'This is a bug in the tool: other input will not help.',
-  );
+  const why = describeCause(json.failure);
+  return {
+    ...failure(
+      `Tool "${schema.name}" returned a result that is not JSON: ${why}. ` +
+        'This is a bug in the tool: other input will not help.',
+    ),
+    errorName: 'ToolOutputError',
+  };
 }
 
 /** A result as a hook changed it. */

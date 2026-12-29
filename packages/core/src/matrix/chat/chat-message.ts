@@ -102,7 +102,8 @@ export type ChatToolPart = {
   /**
    * - `running`: no result yet.
    * - `done`: `output` is the result, unless the call has only begun a task: see `background`.
-   * - `failed`: `output` says why, as the model is told.
+   * - `failed`: `output` says why, as the model is told. For an error that the tool threw it is a
+   *   general sentence, unless `errorMessage` of the endpoint says something else.
    * - `awaiting-approval`: show `input` and `reason`, answer with an `ApprovalDecided`.
    * - `approved`: allowed, but it only runs once all others of its step are decided.
    * - `refused`: not run. The user said no, or wrote something else.

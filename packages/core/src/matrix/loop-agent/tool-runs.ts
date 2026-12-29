@@ -5,11 +5,11 @@ import type { ConversationStep } from '../chat/conversation.js';
 import { inputOf } from '../chat/typed-parts.js';
 import { decodeWire } from '../json-codec.js';
 import type { BoundTool, ToolSchema } from '../tool.js';
-import { describeCause, type ToolModelResult } from '../tool-errors.js';
+import { describeCause, errorOf, type ToolModelResult } from '../tool-errors.js';
 import { cannotAsk, innerCallsOf, type RunInnerTool } from '../tool-sources/inner-tools.js';
 import { beginnerOf } from './background.js';
-import type { LoopAgentContext, LoopConfig, LoopToolCall, LoopToolResult } from './options.js';
-import { changedResult, nobodyToAsk, refused, resultOf } from './tool-results.js';
+import type { LoopAgentContext, LoopConfig, LoopToolCall } from './options.js';
+import { type CallOutcome, changedResult, nobodyToAsk, refused, resultOf } from './tool-results.js';
 
 /** A call of a tool, by the model or by code that the model wrote. */
 export type ToolRun = {
@@ -23,7 +23,7 @@ export type Approval = ConversationStep['approvals'][number];
 /** What to do about a call. */
 export type Plan =
   | { readonly kind: 'run'; readonly run: ToolRun }
-  | { readonly kind: 'reply'; readonly toolName: string; readonly result: LoopToolResult }
+  | { readonly kind: 'reply'; readonly toolName: string; readonly result: CallOutcome }
   | { readonly kind: 'ask'; readonly approval: Approval };
 
 type ToolDecision = {
@@ -80,7 +80,7 @@ export const isAsApproved = (schema: ToolSchema, input: unknown): boolean =>
   isValid(schema, input) && isSameJson(shownInput(schema, input), input);
 
 /** What a call came to. With `background` it has only begun a task: the result of that comes later. */
-type CallResult = LoopToolResult & { readonly background?: true };
+type CallResult = CallOutcome & { readonly background?: true };
 
 /**
  * Runs a call that may run. Gives the result as the model gets it. `codeSignal` is for a call from
@@ -113,7 +113,7 @@ export async function runTool(
         throw error;
       },
     );
-    if (result.isError) throw new Error(describeCause(result.output));
+    if (result.isError) throw errorOf({ ...result, message: describeCause(result.output) });
     return result.output;
   };
   const running = innerCallsOf(tool)?.runWith(runFromCode) ?? tool;
@@ -131,13 +131,16 @@ export async function finishedCall(
   ctx: LoopAgentContext<never>,
   call: HookedCall,
   result: ToolModelResult<unknown>,
-): Promise<LoopToolResult> {
+): Promise<CallOutcome> {
   const { tool } = call;
-  const stored = resultOf(tool.schema, result);
+  const { errorName, ...stored } = resultOf(tool.schema, result);
   const outputOf = ({ schema }: { readonly schema: ToolSchema }) =>
     result.ok && schema.name === tool.schema.name ? (result.output as never) : undefined;
   const changed = await config.afterTool?.({ ...hookCall(call), outputOf }, stored, ctx);
-  return changed ? changedResult(changed) : stored;
+  const told = changed ? changedResult(changed) : stored;
+  // The text of an error is still one after a hook that only passes it on.
+  const isError = errorName !== undefined && told.output === stored.output;
+  return isError ? { ...told, errorName } : told;
 }
 
 /** Runs a call from code, which cannot wait for a person. */
@@ -146,7 +149,7 @@ async function runUnasked(
   ctx: LoopAgentContext<never>,
   asked: ToolRun,
   signal: AbortSignal,
-): Promise<LoopToolResult> {
+): Promise<CallOutcome> {
   const plan = await planRun(config, ctx, asked);
   if (plan.kind === 'ask') return { output: cannotAsk(plan.approval.toolName), isError: true };
   return plan.kind === 'reply' ? plan.result : runTool(config, ctx, plan.run, signal);

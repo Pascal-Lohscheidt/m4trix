@@ -581,7 +581,7 @@ describe('Tool executeForModel', () => {
     // The model knows which tool it called; the error for your code says it.
     expect(result).toEqual({
       ok: false,
-      error: { kind: 'execution_error', message: 'greeter crashed' },
+      error: { kind: 'execution_error', message: 'greeter crashed', errorName: 'Error' },
     });
     expect(JSON.stringify(result)).not.toMatch(/\n\s+at /);
     await expect(bound.execute({ name: 'crash' })).rejects.toThrow(
@@ -596,7 +596,11 @@ describe('Tool executeForModel', () => {
 
     expect(await silent.bind({ layers: {} }).executeForModel({})).toEqual({
       ok: false,
-      error: { kind: 'execution_error', message: 'The tool failed and did not say why' },
+      error: {
+        kind: 'execution_error',
+        message: 'The tool failed and did not say why',
+        errorName: 'Error',
+      },
     });
   });
 
@@ -610,6 +614,7 @@ describe('Tool executeForModel', () => {
         message:
           'Tool "greet" returned an invalid result. This is a bug in the tool, not in your ' +
           'input; retrying with different arguments will not help.',
+        errorName: 'ToolOutputError',
       },
     });
   });

@@ -12,6 +12,7 @@ import {
 import type { ChatMessage, ChatToolPart } from '../chat/chat-message.js';
 import { chatMessages } from '../chat/chat-messages.js';
 import { Conversation } from '../chat/conversation.js';
+import { IN_FULL } from './open-chat.spec-helper.js';
 
 const chat = { contextId: 'chat' };
 
@@ -28,7 +29,7 @@ export async function wholeChat(network: AgentNetwork) {
   // What the store has from an app before this one. Nobody adds to it yet.
   const stored = await app.history(chat).context();
   const events = [...stored.events] as StoredChatEvent[];
-  let live = chatMessages(await app.fold(Conversation, chat));
+  let live = chatMessages(await app.fold(Conversation, chat), IN_FULL);
   const following = (async () => {
     for await (const event of app.events(chat, { children: true })) {
       events.push(event);
@@ -60,7 +61,7 @@ export async function wholeChat(network: AgentNetwork) {
     /** The same, once it is what the page shows that is loaded now. */
     async page(): Promise<ReadonlyArray<ChatMessage>> {
       await soon(async () => {
-        const loaded = chatMessages(await app.fold(Conversation, chat));
+        const loaded = chatMessages(await app.fold(Conversation, chat), IN_FULL);
         expect(loaded).toEqual(withoutSubAgents(live));
       });
       return live;

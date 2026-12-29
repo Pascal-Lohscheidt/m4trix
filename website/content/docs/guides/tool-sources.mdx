@@ -37,7 +37,7 @@ All tools work alike: they get the agent's [layers](../getting-started/how-to.md
 - **A call runs again when your server dies** in the middle of it. For tools that create or send something, say no with `rerun`, as above. The [loop agent](loop-agent.md#when-the-server-dies) then tells the model that nobody knows whether the call took effect.
 - **Some tools are left out:** those with a schema that is not an object or is huge, and those that only run as tasks.
 
-The model gets the structured content of a result if there is any, otherwise its text. It cannot get images and other files this way; a note says what was left out. Output of more than 100,000 characters is cut. An error of the server goes to the model, which can then try something else.
+The model gets the structured content of a result if there is any, otherwise its text. It cannot get images and other files this way; a note says what was left out. Output of more than 100,000 characters is cut. An error of the server goes to the model, which can then try something else. What the server answers, the page gets too, but not why it could not be reached.
 
 ### A server is not your code
 

@@ -146,6 +146,13 @@ export const ToolStarted = AgentNetworkEvent.of(
 );
 
 /**
+ * The name of the error, when `output` is its text: one that the tool threw, or that its result does
+ * not fit its schema (`ToolOutputError`). That was not written for the user, so a client gets a
+ * general sentence in its place, unless `errorMessage` of its endpoint says something else.
+ */
+const errorName = S.optional(S.String);
+
+/**
  * The result of a tool call, as the model gets it. With `isError`, `output` says what went wrong.
  * The first result of a call counts.
  */
@@ -156,6 +163,7 @@ export const ToolFinished = AgentNetworkEvent.of(
     toolName: S.String,
     output: S.Unknown,
     isError: S.optional(S.Boolean),
+    errorName,
     /** It needed an approval, and the user wrote something else before anybody was asked. */
     refused: S.optional(S.Boolean),
     /**
@@ -178,6 +186,7 @@ export const TaskFinished = AgentNetworkEvent.of(
     toolName: S.String,
     output: S.Unknown,
     isError: S.optional(S.Boolean),
+    errorName,
   }),
 );
 

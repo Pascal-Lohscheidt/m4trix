@@ -20,6 +20,7 @@ import {
   type ToolApprovalContext,
   type ToolDefinition,
 } from '../tool.js';
+import { asAnswer, executionError } from '../tool-errors.js';
 import { type FinishedTask, inBackground } from './background.js';
 import { DEFAULT_MAX_STEPS, makeLoopAgent } from './loop-agent.js';
 import { textOf } from './model-step.js';
@@ -185,7 +186,7 @@ export function subAgentTool<
     } else if (text.trim() !== '') {
       return reason ? endedEarly(reason, [text]) : text;
     }
-    throw new Error(endedEarly(reason, [...own.steps, text]));
+    throw asAnswer(new Error(endedEarly(reason, [...own.steps, text])));
   };
 
   const tool = Tool.of({
@@ -212,7 +213,7 @@ export function subAgentTool<
       if (!(error instanceof RunEndedError)) throw error;
       const { status, payload } = error.outcome;
       const why = failureOf({ status, ...payload }, await said());
-      throw Object.assign(new Error(why), { cause: error });
+      throw asAnswer(Object.assign(new Error(why), { cause: error }));
     } finally {
       tasks.delete(runId);
     }
@@ -241,19 +242,20 @@ export function subAgentTool<
       // Another process has gone on with it, so this one has not heard it all.
       const isPart = isDone && !told && !heard?.answer;
       const own = heard && !isPart ? heard : taskIn(await events());
-      const failed = (message: string): FinishedTask => ({
+      const failed = (error: unknown): FinishedTask => ({
         input: own.input,
-        result: { ok: false, error: { kind: 'execution_error', message } },
+        result: { ok: false, error: executionError(error) },
       });
+      const without = (why: string): FinishedTask => failed(asAnswer(new Error(why)));
       const answer = told ?? own.answer;
       // Its process was gone right after the answer, and before the end of the run.
       const wasDone = ended.error?.kind === 'abandoned' && answer !== undefined;
-      if (!isDone && !wasDone) return failed(failureOf(ended, own));
-      if (!answer) return failed(LOST_ANSWER);
+      if (!isDone && !wasDone) return without(failureOf(ended, own));
+      if (!answer) return without(LOST_ANSWER);
       try {
         return { input: own.input, result: { ok: true, output: answerOf(answer, own) } };
       } catch (error) {
-        return failed((error as Error).message);
+        return failed(error);
       }
     },
     forget: ({ runId }) => void tasks.delete(runId),

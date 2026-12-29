@@ -21,6 +21,7 @@ import {
   refusal,
 } from '../io/adapters/fetch-endpoint.js';
 import { beginsNothing, beginsWith } from '../io/auth-context.js';
+import { safeErrorMessage, tellClient } from '../io/client-errors.js';
 import { readStartEvent } from '../io/expose.js';
 import {
   ExposeAuthError,
@@ -30,6 +31,7 @@ import {
 import { registerSSEStream, type SseProxyConsumerOptions } from '../io/proxy-consumer.js';
 import { acceptsStream, idIssues, lastEventIdOf, pickMaxBodyBytes } from '../io/request-payload.js';
 import type { AuthContext, SentEvent } from '../io/types.js';
+import { resolveLogger } from '../logger.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import {
   asWaiting,
@@ -215,8 +217,12 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
         requestToRunId: (request) => allowed.get(request)?.runId ?? crypto.randomUUID(),
       },
     );
+    const errorMessage = safeErrorMessage(stream.errorMessage, resolveLogger(api.logger));
     return {
       running,
+      /** Events as the page gets them, which has no stream here that would see to it. */
+      told: (events: ReadonlyArray<Envelope>) =>
+        events.map((event) => tellClient(event, { errorMessage })),
       streamRun: endpoint.handler(),
       streamChat: endpoint.conversationHandler(),
     };
@@ -280,7 +286,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     return { ETag: `"${shows.join('')}-${id}"`, 'Cache-Control': 'no-store' };
   };
 
-  const GET = route(async ({ chat }, { running, streamChat }, request) => {
+  const GET = route(async ({ chat }, { running, streamChat, told }, request) => {
     if (acceptsStream({ request })) return streamChat(request);
     const history = running.history(chat);
     // Before the store is asked: one that begins meanwhile is found in both then, not in none.
@@ -302,7 +308,10 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     const elsewhere = await goingOnElsewhere(running, chat, events, here);
     const lastEventId = positionIn(events, waiting, [...here, ...elsewhere]);
     const body: StoredChat = {
-      messages: foldChatEvents([...events, ...shown.map((start) => asWaiting(running, start))]),
+      messages: foldChatEvents([
+        ...told(events),
+        ...shown.map((start) => asWaiting(running, start)),
+      ]),
       after: (newest && sseEventId(newest.meta)) ?? beginningId(chat.contextId),
       ...(lastEventId !== undefined && { lastEventId }),
     };

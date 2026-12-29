@@ -36,7 +36,7 @@ All are optional.
 | `idempotencyKey` | the header `Idempotency-Key` | What makes two requests the same one, see [Send a request again](#send-a-request-again) |
 | `idleTimeout`, `maxDuration`, `maxDepth`, `maxEvents`, `maxRuns`, `maxTokens`, `maxCostUsd` | those of the app or the network | [Limits](../guides/error-handling-observability.md#run-limits-usage-and-budgets) for the runs of this endpoint |
 | `maxBodyBytes` | `10_000_000` | How many bytes the body of a request may have, 10 MB by default. A larger one gets a [413](#request-validation). `Infinity` for no limit |
-| `errorMessage` | a general sentence for errors of agents, of the store and of the stream | What the client reads as `error.message`: `({ kind, name, message, agentId }) => string`. See [What the client sees](../guides/error-handling-observability.md#what-the-client-sees) |
+| `errorMessage` | a general sentence for errors of agents, of tools, of the store and of the stream | What the client reads as `error.message`, and in place of an error that a tool threw: `({ kind, name, message, agentId, toolName }) => string`. See [What the client sees](../guides/error-handling-observability.md#what-the-client-sees) |
 | `layers` | | Only for `network.expose` |
 | `networkTracer`, `tracingLayer` | those of the network | [Traces](../guides/observability.md#traces), for `network.expose`. With an app, set them on the network |
 
@@ -308,7 +308,7 @@ The `kind` of the error in `m4trix:run.failed` says why the run failed:
 
 - **`usage`** is in the payloads of the first three once an agent has [reported](../guides/error-handling-observability.md#run-limits-usage-and-budgets) some. It includes the child runs, so to add up several runs, leave out those with a `meta.parentRunId`.
 - **They go to every channel,** and so to the client. With [`events`](#registerssestream-options) you choose: of these eight, only `m4trix:run.queued` and how the run ended are then sent in any case.
-- **The message of an error of an agent, the store or the stream** does not reach the client, but a general one does. `errorMessage` can change that. See [What the client sees](../guides/error-handling-observability.md#what-the-client-sees).
+- **The message of an error of an agent, a tool, the store or the stream** does not reach the client, but a general one does. `errorMessage` can change that. See [What the client sees](../guides/error-handling-observability.md#what-the-client-sees).
 - **They are stored** like other events, `m4trix:run.queued`, `run-unavailable` and `stream-error` excepted. Of a run that is stopped while it waits, and of one that is `deleted`, nothing is stored, not even its end.
 
 In code, use the names and guards:

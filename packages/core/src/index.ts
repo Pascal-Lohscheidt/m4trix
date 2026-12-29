@@ -69,6 +69,7 @@ export {
   type ChatEventLike,
   type ChatFilePart,
   type ChatMessage,
+  type ChatMessagesOptions,
   type ChatModel,
   type ChatReasoningPart,
   type ChatTextPart,

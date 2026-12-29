@@ -114,9 +114,10 @@ export type LoopAgentHooks<TLayers = Readonly<Record<string, unknown>>> = {
    * Gets the result of a tool before it is stored, or before code gets it that called the tool.
    * Return a changed one to replace it.
    *
-   * Everyone who may read the chat gets the results, and the messages of the errors your tools
-   * throw. Take out here what is not for them. A trace has what the tool returned. What a tool of a
-   * sub-agent returned only goes through the hooks of that one.
+   * Everyone who may read the chat gets the results. Take out here what is not for them. A trace has
+   * what the tool returned. The message of an error that a tool threw is for the model: a page gets a
+   * general sentence, unless you return another text here, or `errorMessage` of the endpoint does.
+   * What a tool of a sub-agent returned only goes through the hooks of that one.
    */
   readonly afterTool?: (
     call: LoopFinishedToolCall,

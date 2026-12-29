@@ -74,6 +74,7 @@ const StepEntry = S.Struct({
       toolName: S.String,
       output: S.Unknown,
       isError: S.optional(S.Boolean),
+      errorName: S.optional(S.String),
       refused: S.optional(S.Boolean),
       background: S.optional(S.Literal(true)),
     }),
@@ -112,6 +113,7 @@ const TaskEntry = S.Struct({
   toolName: S.String,
   output: S.Unknown,
   isError: S.optional(S.Boolean),
+  errorName: S.optional(S.String),
 });
 
 const Entry = S.Union([UserEntry, StepEntry, AnswerEntry, TaskEntry]);

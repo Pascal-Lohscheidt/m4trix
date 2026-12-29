@@ -200,7 +200,7 @@ export type {
   ChatToolPart,
   ChatUserMessage,
 } from './chat/chat-message.js';
-export { chatMessages } from './chat/chat-messages.js';
+export { type ChatMessagesOptions, chatMessages } from './chat/chat-messages.js';
 export {
   Conversation,
   type ConversationEntry,

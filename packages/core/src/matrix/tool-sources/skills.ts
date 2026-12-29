@@ -1,5 +1,5 @@
 import { type AnyToolDefinition, Tool } from '../tool.js';
-import { ToolDefinitionError } from '../tool-errors.js';
+import { asAnswer, ToolDefinitionError } from '../tool-errors.js';
 import type { ToolSource } from '../tool-source.js';
 import { abortable } from './abortable.js';
 import { cutText, oneLine } from '../text.js';
@@ -161,11 +161,11 @@ const readSkillFile = (files: SkillFiles, names: ReadonlyArray<string>): AnyTool
       const path = String(input.path);
       const shown = JSON.stringify(oneLine(path));
       const segments = segmentsOf(path);
-      if (!segments) throw new Error(`${shown} is not a path inside the skill`);
+      if (!segments) throw asAnswer(new Error(`${shown} is not a path inside the skill`));
       const text = await abortable(signal, () =>
         files.read(String(input.skill), segments.join('/')),
       );
-      if (text.includes('\0')) throw new Error(`${shown} is not a text file`);
+      if (text.includes('\0')) throw asAnswer(new Error(`${shown} is not a text file`));
       return cutText(text);
     },
   });
@@ -255,7 +255,8 @@ export function skillsFromDirectory(options: SkillsDirectoryOptions): SkillFiles
     read: async (skill, path) => {
       const segments = segmentsOf(`${skill}/${path}`);
       if (!segments || !(await isRealFile(segments))) {
-        throw new Error(`The skill ${JSON.stringify(skill)} has no file ${JSON.stringify(path)}`);
+        const what = `The skill ${JSON.stringify(skill)} has no file ${JSON.stringify(path)}`;
+        throw asAnswer(new Error(what));
       }
       return readFile(`${dir}/${segments.join('/')}`, 'utf8');
     },

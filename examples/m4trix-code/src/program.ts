@@ -107,7 +107,9 @@ export async function runProgram({ args, model, input, output }: ProgramOptions)
 
   async function openConversation(): Promise<void> {
     const { contextId } = session;
-    screen.open(chatMessages(await app.fold(Conversation, { contextId })));
+    // Nobody else sees this screen, so it says what the tools say.
+    const errorMessage = ({ message }: { message: string }) => message;
+    screen.open(chatMessages(await app.fold(Conversation, { contextId }), { errorMessage }));
   }
 
   try {

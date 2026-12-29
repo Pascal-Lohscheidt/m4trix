@@ -220,7 +220,8 @@ Four functions around the model and the tools. All are optional and may be async
 - **`afterModel` also gets half an answer,** when the user [stops the turn](#when-the-user-stops-a-turn) in the middle of one. `signal` is aborted then. When it throws, the half is not kept.
 - **`beforeTool` is not asked again** about a call that a person has approved.
 - **`beforeTool` and `afterTool` see every tool that runs,** by its own name, also behind `toolSearch` and `codeTool`. The tools of a [sub-agent](#sub-agents) only go through the functions of that one. Give it the same functions when a rule is for both. For a task [in the background](#sub-agents-in-the-background), `afterTool` is asked when it is over.
-- **Whoever may read the chat may read tool results,** and the messages of errors that your tools throw. Take out in `afterTool` what is not for them. The [trace](observability.md#traces) has what the tool returned.
+- **Whoever may read the chat may read tool results.** Take out in `afterTool` what is not for them. The [trace](observability.md#traces) has what the tool returned.
+- **The message of an error that a tool throws** goes to the model, and not to the page: that gets `Something went wrong on the server`. To say more, return your own text from `afterTool`, or let some errors through with [`errorMessage`](error-handling-observability.md#what-the-client-sees), an option of `chatEndpoint`. The model may repeat what it has read, so do not put secrets into errors.
 
 Every function gets a context with `principal`, `layers`, `conversation`, `runId`, `contextId` and `signal`.
 
@@ -330,7 +331,7 @@ Another server takes the turn after 30 seconds, or after your [`lease`](../api-r
 
 ## An agent of your own
 
-The events work without `LoopAgent`. Emit them from an agent you write yourself, read the chat with the fold `Conversation`, and `modelMessages(conversation)` makes a request of it that every provider accepts, whatever cut the last turn off. `chatMessages(conversation)` is what a page shows.
+The events work without `LoopAgent`. Emit them from an agent you write yourself, read the chat with the fold `Conversation`, and `modelMessages(conversation)` makes a request of it that every provider accepts, whatever cut the last turn off. `chatMessages(conversation)` is what a page shows. When a tool fails, give `ToolFinished` the `errorName` that you get from [`executeForModel`](../api-reference/tools.md#errors), as well as the message: then the page does not get that message.
 
 | Event | When |
 | --- | --- |
