@@ -468,7 +468,8 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     // Something was over before its turn, or its end is about to come. Asking once is enough.
     if (doubts && doubts !== before) isStale = true;
     for (const runId of known) {
-      goesOn(runId, running.includes(runId) || '');
+      // Of one that waits, the event is known already when it is said a second time on the same line.
+      goesOn(runId, running.includes(runId) || going.get(runId) || '');
       over.delete(runId);
     }
   };

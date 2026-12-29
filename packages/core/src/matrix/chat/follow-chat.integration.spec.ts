@@ -333,6 +333,52 @@ describe('a page that follows the chat', () => {
     expect(await page.untilStatus('ready')).not.toHaveProperty('error');
   });
 
+  test.each([
+    true,
+    false,
+  ])('is ready when a run has taken what waited, with follow: %s', async (follow) => {
+    const { openPage, line } = await onCue();
+    const inChat = (name: string, payload: unknown, meta = {}) =>
+      event(name, payload, { contextId: '42', eventId: undefined, ...meta });
+    const runs = (running: string[]) =>
+      transient(inChat('m4trix:chat.runs', { running, waiting: ['run-2'] }, { runId: '' }));
+    const message = (text: string, id: string, runId: string) => {
+      const parts = [{ type: 'text', text }];
+      return { id, role: 'user', runId, parts };
+    };
+    const messages = [message('Hi', 'm1', 'run-1'), message('Next', 'm2', 'run-2')];
+    const next = { name: 'chat.user-message', payload: { text: 'Next' } };
+    const queued = { runId: 'run-2', causationId: 'm2' };
+    // The process of the first run is gone, and the server does not have it yet.
+    let answer = openAnswer();
+    line.server = async ({ headers }) => {
+      if (!headers.has('last-event-id')) {
+        const at = '42/run-1/m1';
+        const all = [messages[0], { ...messages[1], isWaiting: true }];
+        return Response.json({ messages: all, after: at, lastEventId: at });
+      }
+      answer = openAnswer();
+      answer.send(
+        runs([]),
+        transient(inChat('m4trix:run.queued', { position: 1, event: next }, queued)),
+      );
+      return answer.response;
+    };
+    const page = openPage({ follow });
+    // It looks once more, as the server does not know of a run that the chat has.
+    await vi.waitFor(() => expect(line.asked.length).toBe(4));
+    await page.shows('user: Hi', 'user: Next (waits)');
+
+    // Now it goes on with that, and says so. The other one waits as before.
+    answer.send(durable(inChat('m4trix:run.recovered', { attempt: 2 }, { eventId: 'r' })));
+    answer.send(runs(['run-1']));
+    answer.send(durable(inChat(next.name, next.payload, { eventId: 'm2' })));
+    await page.shows('user: Hi', 'user: Next');
+    expect(page.snapshot().status).toBe('running');
+    answer.send(durable(inChat(completed.name, completed.payload, { eventId: 'e' })));
+    await page.is('ready');
+  });
+
   test('has the report of a task as soon as the agent has it', async () => {
     const { opened, open: finish } = gate();
     const research = subAgentTool('research', {
