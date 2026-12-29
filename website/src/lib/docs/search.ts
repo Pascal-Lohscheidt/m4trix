@@ -5,16 +5,21 @@ import { docsHref, findTab } from './navigation';
 import type { SearchRecord } from './search-core';
 import { getAllPages, inlineToText } from './source';
 
-const MAX_SECTION_TEXT = 1200;
+/** One line of prose without its Markdown: list markers, quotes, and the borders of a table. */
+function proseToText(line: string): string {
+  if (/^\s*\|[\s:|-]+\|\s*$/.test(line)) return '';
+  const text = line.replace(/^>\s?/, '').replace(/^\s*[-*+]\s+/, '');
+  const cells = /^\s*\|/.test(text) ? text.replace(/(?<!\\)\|/g, ' ').replace(/\\\|/g, '|') : text;
+  return inlineToText(cells);
+}
 
+/** Searchable text of a section. Code stays as it is: people copy names from an excerpt. */
 function toText(markdown: string): string {
-  return markdown
-    .replace(/^\s*(```|~~~).*$/gm, '')
-    .replace(/^>\s?/gm, '')
-    .replace(/^\s*[-*+]\s+/gm, '')
-    .replace(/\|/g, ' ')
-    .split('\n')
-    .map(inlineToText)
+  return scanMdx(markdown)
+    .flatMap(({ kind, text }) => {
+      if (kind === 'code') return [text];
+      return kind === 'prose' ? [proseToText(text)] : [];
+    })
     .join(' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -32,8 +37,7 @@ export async function buildSearchRecords(): Promise<SearchRecord[]> {
     let buffer: string[] = [];
 
     const flush = async () => {
-      const markdown = await mdxToMarkdown(buffer.join('\n'), page.slug);
-      const text = toText(markdown).slice(0, MAX_SECTION_TEXT);
+      const text = toText(await mdxToMarkdown(buffer.join('\n'), page.slug));
       // The intro record is always kept so every page is findable by title.
       if (text || heading || anchor === undefined) {
         records.push({

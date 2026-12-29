@@ -52,15 +52,20 @@ function splitFrontmatter(source: string): { data: Record<string, string>; body:
   return { data, body: source.slice(match[0].length) };
 }
 
-/** Plain text of inline Markdown, matching what rehype-slug sees in the rendered heading. */
+/**
+ * Plain text of inline Markdown, matching what rehype-slug sees in the rendered heading. Code
+ * spans are set aside first: `MAX_PER_MINUTE` has no emphasis in it.
+ */
 export function inlineToText(markdown: string): string {
+  const code: string[] = [];
   return markdown
+    .replace(/`([^`]*)`/g, (_, span: string) => `\uE001${code.push(span) - 1}\uE001`)
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/<[^>]+>/g, '')
-    .replace(/`([^`]*)`/g, '$1')
     .replace(/(\*\*|__|\*|_|~~)(.+?)\1/g, '$2')
     .replace(/\\([\\`*_{}[\]()#+\-.!])/g, '$1')
+    .replace(/\uE001(\d+)\uE001/g, (_, i: string) => code[Number(i)])
     .trim();
 }
 
