@@ -138,6 +138,41 @@ describe('a run that is carried on in a third process', () => {
     await soon(events.done);
     expect(events.texts()).toEqual(['say:hi', recovered, 'said:hi', completed]);
   });
+
+  it('is told from the message on that steered it, also when it was here in between', async () => {
+    const shared = shareStore();
+    const [ofFirst, ofSecond] = [1, 2].map(() => breakableConnection(shared.store));
+    const first = await startTalk(ofFirst);
+    const second = await startTalk(ofSecond);
+    const untilAtWork = ({ heard }: typeof first) =>
+      soon(vi.waitFor(() => expect(heard).toContain('wait'), { timeout: 2 * MINUTE }));
+
+    await first.app.start(say('hi'), { contextId });
+    const steering = second.app.start(say('wait'), { contextId, whenBusy: 'steer' });
+    // The first one gets it with its next sign of life.
+    await pass(5 * SECOND);
+    first.release('hi');
+    const handle = await soon(steering);
+    const events = read(handle.events());
+    await untilAtWork(first);
+    ofFirst.cut();
+    await untilAtWork(second);
+    ofSecond.cut();
+    const third = await startTalk(shared);
+    await untilAtWork(third);
+    ofSecond.mend();
+    await pass(5 * SECOND);
+    third.release('wait');
+
+    expect(await soon(handle.outcome())).toMatchObject({ status: 'completed' });
+    await soon(events.done);
+    const told = ['say:wait', recovered, recovered, 'said:wait', completed];
+    expect(events.texts()).toEqual(told);
+    expect((await shared.inner.readContext(key)).events.map(textOf)).toEqual([
+      ...['say:hi', 'said:hi'],
+      ...told,
+    ]);
+  });
 });
 
 describe('a message for a conversation whose run is carried on in a third process', () => {

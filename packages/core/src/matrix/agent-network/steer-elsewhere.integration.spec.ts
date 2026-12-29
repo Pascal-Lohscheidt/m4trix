@@ -4,9 +4,12 @@ import { scriptedModel } from '../../testing/scripted-model.js';
 import { Agent } from '../agent.js';
 import { AssistantMessage, AssistantStep, UserMessage } from '../chat/events.js';
 import { ContextFold } from '../context/context-fold.js';
+import { registerSSEStream } from '../io/proxy-consumer.js';
 import { LoopAgent } from '../loop-agent/loop-agent.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
+import type { Envelope } from './envelope.js';
 import { letTimePass } from './fake-clock.spec-helper.js';
+import { createDoor } from './processes.spec-helper.js';
 import type { RunData } from './run-data.js';
 import { RunEndedError, RunIdInUseError } from './run-errors.js';
 import type { StartRunOptions } from './run-options.js';
@@ -867,6 +870,45 @@ describe('a message that steers elsewhere, and what else there is', () => {
     await expectNothingLeft(one, other);
     expect(other.heard).toEqual(['3', '2']);
     expect((await logOf(shared)).filter((it) => it.includes('say 2'))).toEqual(['1 say 2']);
+  });
+
+  it('is told once when it is cancelled while a run in its own process gets it', async () => {
+    const hasIt = createDoor();
+    const hasSaid = createDoor();
+    /** The store has the message in the run, and says so only to who takes it back. */
+    const slow = changeRuns(({ open }) => ({
+      open: async (run) => {
+        const { takenBy, withdrawn } = run.data as RunData;
+        const answer = await open(run);
+        if (takenBy) {
+          hasIt.open();
+          await hasSaid.opened;
+        }
+        if (withdrawn) setTimeout(hasSaid.open, 1);
+        return answer;
+      },
+    }));
+    const { one, other } = await twoProcesses({}, slow);
+    const events: Envelope[] = [];
+    const body = JSON.stringify({ text: '2' });
+    const headers = { 'content-type': 'application/json' };
+    const request = new Request('http://test/', { method: 'POST', body, headers });
+    const api = other.app.expose(registerSSEStream({ triggerEvents: [Say], whenBusy: 'steer' }));
+    const reading = api.createStream({ contextId, runId: 'mine', request }, async (stream) => {
+      for await (const event of stream) events.push(event);
+    });
+    await until(() => expect(waitingIn(one)).toEqual(['2']));
+    await other.app.start(say('3'), { contextId, whenBusy: 'parallel' });
+    const cancelling = other.app.cancel('mine');
+    other.release('3');
+    await soon(hasIt.opened);
+    expect(await soon(cancelling)).toBe(false);
+    await until(() => expect(other.heard).toEqual(['3', '2']));
+    other.release('2');
+    await soon(reading);
+    expect(names(events)).toEqual(['m4trix:run.queued', 'say', 'said', 'm4trix:run.completed']);
+    one.releaseAll();
+    await expectNothingLeft(one, other);
   });
 
   it('waits where it was sent when that process cannot read it', async () => {

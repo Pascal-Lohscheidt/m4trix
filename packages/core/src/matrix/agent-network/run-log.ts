@@ -286,6 +286,8 @@ function createRecorder(
     const { plane } = recorded;
     const meta = { ...recorded.meta, ...elsewhere.meta };
     recorded = { plane, meta };
+    // It may come here and go again.
+    since ??= elsewhere.takenId;
     const stopped = plane && Effect.runFork(Effect.map(runStreams(plane).finished, log.end));
     const leave = onElsewhere?.(meta);
     const leaveIt = (): void => {
@@ -394,18 +396,18 @@ export function recordRun(
         ...(parent && { parentRunId: parent.runId }),
       },
     };
-    const goOn = (): void => {
-      isOn = true;
-      recorder.goOnIn(taking, startId);
-    };
-    const leave = listenTo(taker, (envelope) => {
-      if (envelope.meta.eventId === startId) goOn();
+    /** Not when the ledger was faster to say who has the event: it goes on with that run already. */
+    const goOn = (): boolean => {
+      if (!isOn && !run.elsewhere()) {
+        isOn = true;
+        recorder.goOnIn(taking, startId);
+      }
       return isOn;
-    });
+    };
+    const leave = listenTo(taker, ({ meta }) => (meta.eventId === startId ? goOn() : isOn));
     return (isStored) => {
-      if (!isStored) return leave();
-      goOn();
-      awaitItsEnd(taker);
+      if (isStored && goOn()) awaitItsEnd(taker);
+      else leave();
     };
   });
   return {
