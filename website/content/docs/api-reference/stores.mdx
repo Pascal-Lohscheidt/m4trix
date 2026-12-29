@@ -126,6 +126,7 @@ interface AgentNetworkStore {
   ): Promise<{ readonly event: StoredEvent; readonly after: string } | undefined>;
   readEnds?(keys: readonly AgentNetworkStoreKey[]): Promise<ReadonlyArray<string | undefined>>;
   deleteContext?(key: AgentNetworkStoreKey): Promise<void>;
+  check?(): Promise<void>;
   readonly runs?: RunLedger;
 }
 type AgentNetworkStoreKey = { readonly namespace: string; readonly contextId: string };
@@ -153,6 +154,7 @@ type AgentNetworkStoreKey = { readonly namespace: string; readonly contextId: st
 
 - `readLatest`, when your database finds the newest event of a name quickly. Otherwise the network reads a page with `limit: 1`.
 - `deleteContext`, to delete a conversation, and with it all whose `contextId` begins with `childContextPrefix(contextId)`: those of its child runs.
+- `check`, which rejects when the store cannot work the way it is, for example without its tables. `network.start()` asks it first and rejects with the same error. Resolve when your database cannot be reached: it may be back when a run needs it.
 - `runs`, when several processes use the store, [see below](#a-record-of-runs). Only stores with `runs` get a `guard`.
 - `readEnds`, for a store with `runs`. It says where each of these conversations ends, as `after` does on a page. A process asks this once a second for all chats that are open in it, up to 1,000 at a time. So answer with one query. Without it, the network reads each of these chats once a second.
 

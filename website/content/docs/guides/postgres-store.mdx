@@ -1,11 +1,11 @@
 ---
 title: "Postgres Store"
-description: "Keep the history of your conversations in Postgres, with your own driver: set it up, migrate, delete, and test it."
+description: "Keep the history of your conversations in Postgres, with your own driver and your own migrations: set it up, migrate, delete, and test it."
 ---
 
 By default a network keeps its history in memory: it is gone after a restart, and every instance has its own. `createPostgresStore` keeps it in Postgres (13 or later) instead. Conversations survive restarts and deploys, and every instance reads the same history. Instances also know of each other's [runs](#runs): a conversation has one run at a time, wherever that goes on.
 
-Core brings no database driver. You pass a function that runs one SQL statement with your own driver, and you open and close its connections.
+Core brings no database driver. You pass a function that runs one SQL statement with your own driver, and you open and close its connections. It creates no tables either: these come with [your migrations](#tables-and-migrations).
 
 ## Set up with `pg`
 
@@ -23,10 +23,11 @@ const pool = new Pool({
 pool.on('error', console.error); // pg reports lost idle connections here; without a listener they end the process
 
 const store = createPostgresStore({ query: (text, params) => pool.query(text, params) });
-await store.setup(); // creates the tables, once
 
 const network = AgentNetwork.setup(setup, { store, name: 'support' });
 ```
+
+**The tables have to be there** before the network starts: [put them into a migration](#tables-and-migrations).
 
 **The `name` is required.** Give every instance of this network the same one, and every other network in the database another one. Do not change it later: see [Runs](#runs).
 
@@ -46,12 +47,33 @@ const sql = postgres(process.env.DATABASE_URL!, {
 const store = createPostgresStore({
   query: async (text, params) => ({ rows: await sql.unsafe(text, params) }),
 });
-await store.setup();
 
 const network = AgentNetwork.setup(setup, { store, name: 'support' });
 ```
 
 `sql.unsafe` is the name postgres.js gives to a statement passed as text. The store never puts values into the text: they always go through `params`.
+
+## Set up with Drizzle or Prisma
+
+Drizzle has the client of your driver as `$client`:
+
+```ts
+const store = createPostgresStore({ query: (text, params) => db.$client.query(text, params) }); // drizzle-orm/node-postgres
+```
+
+With `drizzle-orm/postgres-js` it is `query: async (text, params) => ({ rows: await db.$client.unsafe(text, params) })`.
+
+The client of Prisma works too, in version 6 and 7:
+
+```ts
+const store = createPostgresStore({
+  query: async (text, params) => ({ rows: await prisma.$queryRawUnsafe<unknown[]>(text, ...params) }),
+});
+```
+
+`Unsafe` is only the name: the values go through `params`.
+
+The [timeouts](#timeouts) are those of your driver. Prisma 7 takes them with its adapter, `new PrismaPg({ connectionString, connectionTimeoutMillis: 3_000, … })`. Prisma 6 has them in the address of the database, in seconds: `?connect_timeout=3&pool_timeout=3&socket_timeout=6`.
 
 ## Any other driver
 
@@ -79,29 +101,63 @@ The time to connect and `query_timeout` together should be shorter than `storeTi
 
 ## Tables and migrations
 
-`store.setup()` creates the tables, and upgrades them after an update of `@m4trix/core`. It does nothing on tables that are up to date, and several processes may call it at the same time, so calling it at every start is fine. An old process that starts during a deploy leaves newer tables alone.
-
-If your project runs its own migrations, make one with `postgresStoreSchema()`, which returns the same SQL:
-
-```ts
-// scripts/m4trix-schema.ts
-import { postgresStoreSchema } from '@m4trix/core';
-
-process.stdout.write(postgresStoreSchema());
-```
+The store never creates or changes a table by itself. Put its tables into a migration of your project, next to your own. `postgresStoreSchema()` returns the SQL. This writes it into a file:
 
 ```bash
-npx tsx scripts/m4trix-schema.ts > migrations/0007_m4trix.sql
+node --input-type=module -e "import { postgresStoreSchema } from '@m4trix/core'; process.stdout.write(postgresStoreSchema())" > migrations/0007_m4trix.sql
 ```
 
-Every statement in it checks what is there already. When the release notes mention new tables or columns, generate it again as a new migration.
+Then run your migrations as always, before the new version of your app starts.
 
-Once the tables exist, the application only needs to read and write rows:
+- **A forgotten migration stops the deploy.** `network.start()` looks for the tables. It rejects when they are missing or too old, and the error says what to do. With [`network.expose`](../api-reference/agent-network.md) there is no start: the first run fails, and the log says the same.
+- **After an update of `@m4trix/core`** that needs other tables, `start()` rejects too, and the release notes say so. Make another migration with the same command. The SQL checks what is there already and adds only what is missing.
+- **Servers of the old version go on** with the new tables, so you can migrate while they run.
+
+### With Drizzle
+
+```bash
+npx drizzle-kit generate --custom --name=m4trix # makes an empty file
+node --input-type=module -e "import { postgresStoreSchema } from '@m4trix/core'; process.stdout.write(postgresStoreSchema())" >> drizzle/0007_m4trix.sql
+npx drizzle-kit migrate
+```
+
+### With Prisma
+
+In version 6 and 7:
+
+```bash
+npx prisma migrate dev --create-only --name m4trix # makes an empty file
+node --input-type=module -e "import { postgresStoreSchema } from '@m4trix/core'; process.stdout.write(postgresStoreSchema())" > prisma/migrations/20270112093000_m4trix/migration.sql
+npx prisma migrate dev
+```
+
+You need no models for these tables.
+
+<Warning>
+With Drizzle or Prisma, leave the tables in the schema `m4trix`. In `public`, both take them for tables that you have removed from your own schema: `drizzle-kit push` and the next migration of Prisma delete them, with all conversations.
+</Warning>
+
+### What the app may do
+
+With migrations of your own, the app only reads and writes rows. Its user in the database needs no more than this:
 
 ```sql
 GRANT USAGE ON SCHEMA m4trix TO app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA m4trix TO app;
 ```
+
+`ALL TABLES` means those that exist at that moment. So grant again in each later migration.
+
+### Let the app create the tables
+
+For an app without migrations, such as a prototype or a test, there is `store.migrate()`. Nothing calls it but you:
+
+```ts
+await store.migrate();
+const app = await network.start();
+```
+
+It runs the same SQL, all of it or nothing. On tables that are up to date it does nothing, so you can call it at every start, and several processes may do so at the same time. An old process that starts during a deploy leaves newer tables alone. The user of the app then needs the right to create tables.
 
 ### Another schema
 
@@ -184,7 +240,7 @@ import { createPostgresStore } from '@m4trix/core';
 
 const db = new PGlite();
 const store = createPostgresStore({ query: (text, params) => db.query(text, params) });
-await store.setup();
+await store.migrate(); // or run your own: await db.exec(migration)
 ```
 
 To check a driver of your own, run the store contract with it:

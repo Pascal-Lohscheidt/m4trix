@@ -98,7 +98,7 @@ const kinds: ReadonlyArray<readonly [string, () => Promise<Shared>]> = [
               schema,
               query: async (text, params) => ({ rows: await sql.unsafe(text, params as never[]) }),
             });
-            await store.setup();
+            await store.migrate();
             const connect = `
               const sql = postgres(${JSON.stringify(url)}, { max: 5, onnotice: () => {} });
               const store = createPostgresStore({

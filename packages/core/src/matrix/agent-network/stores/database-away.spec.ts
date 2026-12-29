@@ -5,6 +5,9 @@ import { createPostgresStore } from './postgres-store.js';
 const errorWith = (message: string, more: object) => Object.assign(new Error(message), more);
 const withCode = (code: string, message = code) => errorWith(message, { code });
 
+const throughPrisma = (originalCode: string) =>
+  errorWith('', { code: 'P2010', meta: { driverAdapterError: { cause: { originalCode } } } });
+
 describe('isAway', () => {
   test.each([
     ['the system', withCode('ECONNREFUSED')],
@@ -15,6 +18,9 @@ describe('isAway', () => {
     ['pg', new Error('Connection terminated unexpectedly')],
     ['pg that gets no answer', new Error('Query read timeout')],
     ['the pool of pg', new Error('timeout exceeded when trying to connect')],
+    ['Prisma', withCode('P1001')],
+    ['Postgres, through Prisma 6', errorWith('', { code: 'P2010', meta: { code: '57P01' } })],
+    ['Postgres, through Prisma 7', throughPrisma('57P01')],
     ['Postgres that shuts down', withCode('57P01', 'terminating connection')],
     ['Postgres that starts', withCode('57P03', 'the database system is starting up')],
     ['Postgres without a free connection', withCode('53300')],
@@ -31,6 +37,12 @@ describe('isAway', () => {
     ['a statement that took too long', withCode('57014')],
     ['a pool that the app has closed (pg)', new Error('Cannot use a pool after calling end')],
     ['a pool that the app has closed (postgres.js)', withCode('CONNECTION_ENDED')],
+    [
+      'a wrong statement, through Prisma 6',
+      errorWith('', { code: 'P2010', meta: { code: '42601' } }),
+    ],
+    ['a wrong statement, through Prisma 7', throughPrisma('42601')],
+    ['another error of Prisma', errorWith('', { code: 'P2002', meta: null })],
     ['no error', undefined],
     ['a text', 'ECONNREFUSED'],
     ['an error that is its own cause', selfMade],
@@ -59,10 +71,10 @@ describe('while the database is away', () => {
   test('a statement is tried again until it is back', async () => {
     const query = backAfter(7_000);
     const store = createPostgresStore({ query });
-    const setup = store.setup();
+    const migrating = store.migrate();
     const reading = store.readRun({ contextId: 'chat', namespace: 'user' }, 'run');
     await vi.advanceTimersByTimeAsync(8_000);
-    await setup;
+    await migrating;
     expect(await reading).toEqual([]);
     // Not over and over.
     expect(query.mock.calls.length).toBeLessThan(40);

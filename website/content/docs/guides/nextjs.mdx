@@ -56,7 +56,7 @@ Say who the user is, and keep the chats. This is the route with both:
 <Snippet file="guides/nextjs/app/api/chat/with-users.ts" title="app/api/chat/route.ts" />
 
 - **Without `auth`, whoever knows the id of a chat can read it,** write in it and decide in it. With `auth`, every user has chats of their own. See [Auth and tenants](auth-multitenant.md).
-- **Without a `store`, the chats are in memory.** They are gone after a restart, 30 minutes after their last message, and in `next dev` when you edit the agent. See [Postgres store](postgres-store.md).
+- **Without a `store`, the chats are in memory.** They are gone after a restart, 30 minutes after their last message, and in `next dev` when you edit the agent. The tables of the [Postgres store](postgres-store.md#tables-and-migrations) come with a migration.
 - **A list of the chats of a user,** for a sidebar, is yours to keep: m4trix has the chats, but no list of them. Make a table with the id, the user and a title, and add a row when the first message is sent, for example in a server action.
 - **On Vercel and other serverless hosts,** set `waitUntil` too. Otherwise an answer may stop when its page is closed: see [Hosts for a chat](deployment.md#hosts-for-a-chat).
 - **On your own server,** take the route of [Go to production](production.md). It also has limits, logs and traces, and a deploy loses no answer.

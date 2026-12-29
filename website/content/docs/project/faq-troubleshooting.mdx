@@ -27,6 +27,14 @@ The same: [Effect](https://effect.website/) is a peer dependency of `@m4trix/cor
 
 The code of this error is `ERR_REQUIRE_ESM`. Effect 4 has ES modules only. A CommonJS project can `require` them from Node.js 20.19 and 22.12 on. Update Node, or make your project an ES module with `"type": "module"` in `package.json`.
 
+### Must use import to load ES Module
+
+Jest says this. It needs a flag: [With Jest](../guides/testing.md#with-jest).
+
+### The tables of the Postgres store … are missing or out of date
+
+Run the migration with its tables, or make a new one after an update: [Tables and migrations](../guides/postgres-store.md#tables-and-migrations).
+
 ### Cannot find module 'effect' or its corresponding type declarations
 
 `tsconfig.json` has `"moduleResolution": "node"`, which does not find the types of Effect. With `skipLibCheck` there may be no error at all: schemas and payloads are then `any`, and mistakes go unnoticed. Set it to `"bundler"` when a bundler or a framework builds your code, and to `"nodenext"` when Node runs it. TypeScript has to be 5.7 or newer.

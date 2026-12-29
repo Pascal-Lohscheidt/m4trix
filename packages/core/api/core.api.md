@@ -220,6 +220,7 @@ export type AgentNetworkSetupOptions = {
 // @public
 export interface AgentNetworkStore {
     append(key: AgentNetworkStoreKey, event: StoredEvent, guard?: RunGuard): Promise<void>;
+    check?(): Promise<void>;
     deleteContext?(key: AgentNetworkStoreKey): Promise<void>;
     readContext(key: AgentNetworkStoreKey, options?: ReadContextOptions): Promise<EventPage>;
     readEnds?(keys: readonly AgentNetworkStoreKey[]): Promise<ReadonlyArray<string | undefined>>;
@@ -2109,8 +2110,10 @@ export type PostgresQuery = (text: string, params: Array<string | null>) => Prom
 
 // @public
 export interface PostgresStore extends AgentNetworkStore {
+    check: NonNullable<AgentNetworkStore['check']>;
     // (undocumented)
     deleteContext: NonNullable<AgentNetworkStore['deleteContext']>;
+    migrate(): Promise<void>;
     purge(options: {
         readonly olderThan: Duration.Input;
     }): Promise<number>;
@@ -2120,7 +2123,6 @@ export interface PostgresStore extends AgentNetworkStore {
     readLatest: NonNullable<AgentNetworkStore['readLatest']>;
     // (undocumented)
     readonly runs: RunLedger;
-    setup(): Promise<void>;
 }
 
 // @public (undocumented)

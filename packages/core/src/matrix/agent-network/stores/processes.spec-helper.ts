@@ -43,7 +43,7 @@ export const storesOfProcesses: ReadonlyArray<readonly [string, () => Promise<Sh
                   rows: await sql.unsafe(text, params as never[]),
                 }),
               });
-              await store.setup();
+              await store.migrate();
               const connect = `
               import postgres from 'postgres';
               import { createPostgresStore } from './matrix/agent-network/stores/postgres-store.js';

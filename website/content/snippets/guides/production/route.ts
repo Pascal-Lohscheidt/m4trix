@@ -99,8 +99,7 @@ const network = LoopAgent.network(support, {
 });
 
 async function start() {
-  await store.setup(); // creates the tables, or upgrades them
-  const app = await network.start();
+  const app = await network.start(); // rejects without the tables of the store
   process.on('SIGTERM', async () => {
     await app.stop({ drain: '20 seconds' }); // what takes longer goes on in another server
     await traces.drainExports();

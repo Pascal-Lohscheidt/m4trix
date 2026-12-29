@@ -10,6 +10,8 @@ const AWAY: ReadonlySet<unknown> = new Set([
   ...['ENOTFOUND', 'EAI_AGAIN'],
   // postgres.js
   ...['CONNECTION_CLOSED', 'CONNECT_TIMEOUT', 'QUERY_TIMEOUT'],
+  // Prisma
+  ...['P1001', 'P1002', 'P1017', 'P2024'],
   // Postgres: the connection failed.
   ...['08000', '08001', '08003', '08004', '08006'],
   // It shuts down, has crashed, or is starting.
@@ -23,18 +25,34 @@ const AWAY: ReadonlySet<unknown> = new Set([
 const AWAY_MESSAGE =
   /^(Connection terminated|timeout exceeded when trying to connect|Query read timeout|Client has encountered a connection error)/;
 
+/** An error of a driver. One of Prisma has that of the database in its `meta`. */
+type DriverError = {
+  readonly code?: unknown;
+  readonly meta?: {
+    /** Up to Prisma 6. */
+    readonly code?: unknown;
+    /** From Prisma 7 on. */
+    readonly driverAdapterError?: { readonly cause?: { readonly originalCode?: unknown } };
+  } | null;
+};
+
+/** What `error` is, in codes. */
+export function codesOf(error: unknown): readonly unknown[] {
+  const { code, meta } = (error ?? {}) as DriverError;
+  return [code, meta?.code, meta?.driverAdapterError?.cause?.originalCode];
+}
+
 /** Whether `error` says so, or what caused it. */
 export function isAway(error: unknown, depth = 0): boolean {
   if (typeof error !== 'object' || error === null || depth > 5) return false;
-  const { code, message, cause, errors } = error as {
-    readonly code?: unknown;
+  const { message, cause, errors } = error as {
     readonly message?: unknown;
     readonly cause?: unknown;
     /** Of an `AggregateError`: one for each address of the host. */
     readonly errors?: unknown;
   };
   return (
-    AWAY.has(code) ||
+    codesOf(error).some((code) => AWAY.has(code)) ||
     (typeof message === 'string' && AWAY_MESSAGE.test(message)) ||
     isAway(cause, depth + 1) ||
     (Array.isArray(errors) && errors.some((one) => isAway(one, depth + 1)))

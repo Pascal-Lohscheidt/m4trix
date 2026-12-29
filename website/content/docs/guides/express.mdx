@@ -22,7 +22,6 @@ import { userOf } from './session'; // your sign-in
 import { support } from './support'; // your loop agent
 
 const store = createPostgresStore({ query: (text, params) => pool.query(text, params) });
-await store.setup(); // creates the tables, or upgrades them
 const app = await LoopAgent.network(support, { store, name: 'support' }).start();
 
 const chat = chatEndpoint(app, {
@@ -43,6 +42,7 @@ process.on('SIGTERM', async () => {
 });
 ```
 
+- **The tables of the store** come with [a migration](postgres-store.md#tables-and-migrations). Without them, `start()` rejects.
 - **`pool`** needs a listener for errors, and timeouts: [Set up with `pg`](postgres-store.md#set-up-with-pg).
 - **To try it on your own machine,** leave out `store`, `name` and `auth`. The chats are then in memory, and everybody who can reach the server can read them.
 - **Before others use it,** add the limits, logs and traces of [Go to production](production.md).

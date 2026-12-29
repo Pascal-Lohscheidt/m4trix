@@ -49,6 +49,8 @@ import type { RunHandle, RunTimeouts, RunUntilOptions, StartRunOptions } from '.
 import { type ClaimedRun, pickTimeouts, principalMeta } from './run-starter.js';
 import { startOnce } from './start-once.js';
 
+import type { AgentNetworkStore } from './stores/agent-network-store.js';
+import { StoreTimeoutError } from './stores/bounded-store.js';
 type LayerDef = DependencyLayerDef<string, unknown, S.Constraint>;
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
@@ -274,6 +276,18 @@ const STOP_GRACE = Duration.seconds(5);
  * Starts `network`: its agents listen on one event plane until `app.stop()`. Checks the
  * options at once, throwing for bad ones.
  */
+/**
+ * Rejects when the store cannot work the way it is, such as one without its tables. One that does
+ * not answer now may do so once a run needs it.
+ */
+async function assertStoreWorks(store: AgentNetworkStore): Promise<void> {
+  try {
+    await store.check?.();
+  } catch (error) {
+    if (!(error instanceof StoreTimeoutError)) throw error;
+  }
+}
+
 export function startNetwork<TDeps extends LayerDef>(
   network: AgentNetwork<TDeps>,
   options: NetworkStartOptions<TDeps> | undefined,
@@ -293,11 +307,12 @@ export function startNetwork<TDeps extends LayerDef>(
     const scope = yield* Scope.make();
     const tracingLayer = network.getTracingLayer();
     const context = Context.merge(
+    const store = network.getBoundedStore();
+    yield* Effect.promise(() => assertStoreWorks(store));
       yield* Effect.context<never>(),
       tracingLayer ? yield* Layer.buildWithScope(tracingLayer, scope) : Context.empty(),
     );
     const ownership = anyNetwork.getRunPlaces().createOwnership();
-    const store = network.getBoundedStore();
     const plane = yield* createEventPlane({
       network: anyNetwork,
       capacity: options?.mailboxCapacity,

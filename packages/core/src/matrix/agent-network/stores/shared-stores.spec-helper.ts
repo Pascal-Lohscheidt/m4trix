@@ -25,7 +25,7 @@ export const sharedStores: ReadonlyArray<readonly [string, () => SharedStore]> =
     () => {
       const db = new PGlite();
       const store = createPostgresStore({ query: (text, params) => db.query(text, params) });
-      return { store, setUp: () => store.setup(), close: () => db.close() };
+      return { store, setUp: () => store.migrate(), close: () => db.close() };
     },
   ],
   ...(url
@@ -43,7 +43,7 @@ export const sharedStores: ReadonlyArray<readonly [string, () => SharedStore]> =
               await sql.unsafe(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
               await sql.end();
             };
-            return { store, setUp: () => store.setup(), close };
+            return { store, setUp: () => store.migrate(), close };
           },
         ] as const,
       ]

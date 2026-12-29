@@ -8,10 +8,11 @@ import type {
   ReadContextOptions,
   StoredEvent,
 } from './agent-network-store.js';
-import { askPatiently } from './database-away.js';
+import { askPatiently, codesOf, isAway } from './database-away.js';
 import {
   DEFAULT_POSTGRES_SCHEMA,
-  postgresSetupStatement,
+  POSTGRES_SCHEMA_VERSION,
+  postgresMigrateStatement,
   postgresTables,
 } from './postgres-schema.js';
 import {
@@ -54,14 +55,22 @@ export interface PostgresStore extends AgentNetworkStore {
   readLatest: NonNullable<AgentNetworkStore['readLatest']>;
   readEnds: NonNullable<AgentNetworkStore['readEnds']>;
   deleteContext: NonNullable<AgentNetworkStore['deleteContext']>;
+  /**
+   * Rejects when the tables are missing, older than this version of the package needs, or not to be
+   * read by this user of the database. Only reads. `network.start()` asks it by itself. While the
+   * database cannot be reached it resolves: that says nothing about the tables.
+   */
+  check: NonNullable<AgentNetworkStore['check']>;
   readonly runs: RunLedger;
   /**
-   * Creates the store's tables, or upgrades them after an update of this package. Call it before
-   * the network starts: it does nothing on tables that are up to date, and any number of
-   * processes may call it at once. A project with its own migrations uses `postgresStoreSchema`
-   * instead.
+   * Creates the tables from within your app, or upgrades them after an update of this package. Only
+   * for apps without migrations of their own: the others put `postgresStoreSchema()` into one, and
+   * nothing changes the tables while the app runs. Nobody calls it but you.
+   *
+   * Call it before the network starts. It does nothing on tables that are up to date, and any number
+   * of processes may call it at once.
    */
-  setup(): Promise<void>;
+  migrate(): Promise<void>;
   /**
    * Deletes the conversations without an event for `olderThan`, such as `'30 days'` or a number of
    * milliseconds, with everything that belongs to them, and resolves with how many it deleted.
@@ -95,16 +104,15 @@ const toJson = (value: unknown): string => JSON.stringify(value) ?? 'null';
 /** What Postgres calls a table that is not there, and a column (an SQLSTATE). */
 const NOT_THERE: readonly unknown[] = ['42P01', '42703'];
 
-/** The error of the driver; for tables that are missing or too old one that says what to do. */
-const explained = (error: unknown): unknown =>
-  NOT_THERE.includes((error as { code?: unknown } | undefined)?.code)
-    ? Object.assign(
-        new Error(
-          'The tables of the Postgres store are missing or out of date. Call `await store.setup()` before the network starts, or run a migration made with `postgresStoreSchema()`.',
-        ),
-        { cause: error },
-      )
-    : error;
+const outOfDate = (schema: string, cause?: unknown): Error => {
+  const given = schema === DEFAULT_POSTGRES_SCHEMA ? '' : `'${schema}'`;
+  const error = new Error(
+    `The tables of the Postgres store in the schema "${schema}" are missing or out of date. Run a ` +
+      `migration with the SQL of \`postgresStoreSchema(${given})\`, or let your app create them: ` +
+      'call `await store.migrate()` before the network starts.',
+  );
+  return cause === undefined ? error : Object.assign(error, { cause });
+};
 
 /** A row as the statements below give it: every column text, JSON where it is structured. */
 type Row = { readonly r: string };
@@ -133,11 +141,12 @@ const recordOf = (row: RecordRow): RunRecord => {
  *
  * const pool = new Pool({ connectionString: process.env.DATABASE_URL });
  * const store = createPostgresStore({ query: (text, params) => pool.query(text, params) });
- * await store.setup();
  *
  * const network = AgentNetwork.setup(setup, { name: 'support', store });
  * ```
  *
+ * - Its tables come with your own migrations: `postgresStoreSchema()` is the SQL. The store creates
+ *   and changes no tables, unless you call `store.migrate()`.
  * - Every statement stands on its own; nothing expects two of them on one connection. Any pool
  *   works, also one that is shared with the rest of the application or that sits behind a
  *   transaction-mode pooler.
@@ -164,6 +173,10 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
    * - Rows others may change are never locked or updated in a join with a CTE that writes. When
    *   such a row has changed meanwhile, Postgres 18.1 reads the CTE once more, and fails.
    */
+
+  /** The error of the driver; for tables that are missing or too old one that says what to do. */
+  const explained = (error: unknown): unknown =>
+    codesOf(error).some((code) => NOT_THERE.includes(code)) ? outOfDate(schema, error) : error;
 
   const rows = async <R>(text: string, ...params: ReadonlyArray<string | number | undefined>) => {
     const values = params.map((param) => (param === undefined ? null : String(param)));
@@ -241,6 +254,8 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     event
       ? [event.meta.runId, event.name, event.meta.eventId, JSON.stringify(event)]
       : [undefined, undefined, undefined, undefined];
+
+  const VERSION = `SELECT coalesce(max(version), 0)::text AS r FROM ${t.schema}`;
 
   /* ─── Events ─── */
 
@@ -927,8 +942,21 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
       await rows(DELETE_CONTEXTS, namespace, undefined, ...children);
     },
 
-    setup: async () => {
-      await askPatiently(() => query(postgresSetupStatement(schema), []));
+    check: async () => {
+      let version: unknown;
+      try {
+        const [found] = (await query(VERSION, [])).rows as readonly Row[];
+        version = found && JSON.parse(found.r);
+      } catch (error) {
+        // It is asked before anybody waits for an answer: whoever needs one tries again for longer.
+        if (isAway(error)) return;
+        throw explained(error);
+      }
+      if (typeof version !== 'number' || version < POSTGRES_SCHEMA_VERSION) throw outOfDate(schema);
+    },
+
+    migrate: async () => {
+      await askPatiently(() => query(postgresMigrateStatement(schema), []));
     },
 
     purge: async ({ olderThan }) => {

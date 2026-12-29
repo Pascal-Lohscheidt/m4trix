@@ -5,9 +5,10 @@ export const DEFAULT_POSTGRES_SCHEMA = 'm4trix';
 
 /**
  * The version of the tables below. A change of the tables adds statements that also upgrade the
- * tables of every earlier version (`ALTER TABLE … ADD COLUMN IF NOT EXISTS`) and raises it.
+ * tables of every earlier version (`ALTER TABLE … ADD COLUMN IF NOT EXISTS`) and raises it. It may
+ * only add: tables are migrated before a deploy, and the servers of the old version still use them.
  */
-const SCHEMA_VERSION = 1;
+export const POSTGRES_SCHEMA_VERSION = 1;
 
 const TABLES = [
   'schema',
@@ -137,20 +138,30 @@ function statements(t: PostgresTables): string[] {
   PRIMARY KEY (run, id)
 )`,
 
-    `INSERT INTO ${t.schema} (version) VALUES (${SCHEMA_VERSION}) ON CONFLICT DO NOTHING`,
+    `INSERT INTO ${t.schema} (version) VALUES (${POSTGRES_SCHEMA_VERSION}) ON CONFLICT DO NOTHING`,
   ];
 }
 
 /**
- * The SQL that creates the tables of `createPostgresStore({ schema })`, for a project that runs
- * its own migrations; `store.setup()` runs the same statements. Also upgrades the tables of an
- * earlier version and does nothing on tables that are up to date, so a new migration with its
- * output is all an upgrade needs. The schema itself is created too, unless it is `public`.
+ * The SQL that creates the tables of `createPostgresStore({ schema })`. Put it into a migration of
+ * your project:
+ *
+ * ```ts
+ * process.stdout.write(postgresStoreSchema()); // > migrations/0007_m4trix.sql
+ * ```
+ *
+ * It also upgrades the tables of an earlier version, and does nothing on tables that are up to date.
+ * So when a new version of this package needs other tables, make a new migration with its output.
+ * The schema itself is created too, unless it is `public`. `store.migrate()` runs the same
+ * statements from within your app.
  */
 export function postgresStoreSchema(schema: string = DEFAULT_POSTGRES_SCHEMA): string {
   const all = statements(postgresTables(schema));
   if (schema !== 'public') all.unshift(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
-  return `${all.join(';\n\n')};\n`;
+  // The empty file of `drizzle-kit generate --custom` is a comment without an end of line. What is
+  // appended to it has to begin with something that may be part of that.
+  const title = `-- Tables of the Postgres store of @m4trix/core, version ${POSTGRES_SCHEMA_VERSION}`;
+  return `${title}\n${all.join(';\n\n')};\n`;
 }
 
 /**
@@ -159,13 +170,13 @@ export function postgresStoreSchema(schema: string = DEFAULT_POSTGRES_SCHEMA): s
  * version or of a later one (an older process may start during a deploy). It then needs no right to
  * create anything.
  */
-export function postgresSetupStatement(schema: string): string {
+export function postgresMigrateStatement(schema: string): string {
   const t = postgresTables(schema);
   return `DO $m4trix$
 BEGIN
-PERFORM pg_advisory_xact_lock(hashtextextended('m4trix setup ${schema}', 0));
+PERFORM pg_advisory_xact_lock(hashtextextended('m4trix migrate ${schema}', 0));
 IF to_regclass('${t.schema}') IS NOT NULL THEN
-  IF (SELECT max(version) FROM ${t.schema}) >= ${SCHEMA_VERSION} THEN RETURN; END IF;
+  IF (SELECT max(version) FROM ${t.schema}) >= ${POSTGRES_SCHEMA_VERSION} THEN RETURN; END IF;
 END IF;
 IF to_regnamespace('"${schema}"') IS NULL THEN CREATE SCHEMA "${schema}"; END IF;
 ${statements(t).join(';\n\n')};

@@ -85,7 +85,7 @@ export function boundStore(store: AgentNetworkStore, timeout: Duration.Input): A
     }),
   });
 
-  const { readLatest, readEnds, deleteContext, runs } = store;
+  const { readLatest, readEnds, deleteContext, check, runs } = store;
   return {
     append: bounded('append', (...args) => store.append(...args)),
     readRun: bounded('readRun', (...args) => store.readRun(...args)),
@@ -93,6 +93,7 @@ export function boundStore(store: AgentNetworkStore, timeout: Duration.Input): A
     ...(readLatest && { readLatest: bounded('readLatest', readLatest.bind(store)) }),
     ...(readEnds && { readEnds: bounded('readEnds', readEnds.bind(store)) }),
     ...(deleteContext && { deleteContext: bounded('deleteContext', deleteContext.bind(store)) }),
+    ...(check && { check: bounded('check', check.bind(store)) }),
     ...(runs && { runs: boundLedger(runs) }),
   };
 }

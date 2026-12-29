@@ -175,6 +175,13 @@ export interface AgentNetworkStore {
    */
   deleteContext?(key: AgentNetworkStoreKey): Promise<void>;
   /**
+   * Optional: rejects when the store cannot work the way it is and only somebody can change that,
+   * e.g. because its tables are missing. `network.start()` asks this first and rejects with the same
+   * error, so a deploy fails instead of the first run. Resolve while the database cannot be reached:
+   * it may be back when a run needs it.
+   */
+  check?(): Promise<void>;
+  /**
    * Optional: the record of runs, by which several processes on one store behave like one (see
    * `RunLedger`). With it the first and the last event of a run come with `runs.open` and
    * `runs.close`, those in between with `append`: who wraps a store to see or change every write has

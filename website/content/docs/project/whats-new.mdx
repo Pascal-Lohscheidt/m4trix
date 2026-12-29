@@ -38,7 +38,7 @@ The release after 0.18 is a large one. This page names what you can do now, and 
 ## On your servers
 
 - **[Go to production](../guides/production.md)** has one route to copy, with sign-in, limits, logs and traces, and says what to watch.
-- **[Postgres](../guides/postgres-store.md)** keeps the conversations, with the driver that you use already. A restart or a failover of the database [ends no answers](../guides/production.md#when-the-database-is-down).
+- **[Postgres](../guides/postgres-store.md)** keeps the conversations, with the driver and the [migrations](../guides/postgres-store.md#tables-and-migrations) that you use already. A restart or a failover of the database [ends no answers](../guides/production.md#when-the-database-is-down).
 - **[Several servers](../guides/deployment.md#several-processes)** share one store and act as one: a message, an answer, a stop button and a page that comes back may reach any of them. Still only one run goes on in a conversation.
 - **[Crash recovery](../guides/crash-recovery.md):** when a server dies in the middle of a run, another one carries the run on. `once` keeps a payment from happening twice.
 - **[Start once](../api-reference/running-network.md#start-once):** a webhook or a request that comes twice starts one run.

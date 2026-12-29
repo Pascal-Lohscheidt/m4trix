@@ -8,12 +8,7 @@ const store = createPostgresStore({
 });
 const network = LoopAgent.network(support, { store, name: 'support' });
 
-async function start() {
-  await store.setup(); // creates the tables when they are missing
-  return network.start();
-}
-
-export const { GET, POST, DELETE } = chatEndpoint(start, {
+export const { GET, POST, DELETE } = chatEndpoint(() => network.start(), {
   auth: async ({ request }) => {
     const user = await userOf(request);
     return user ? { allowed: true, principal: { id: user.id } } : { allowed: false };

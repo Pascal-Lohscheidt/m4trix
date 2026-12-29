@@ -90,7 +90,7 @@ describe('a run with three events asks its store four times', () => {
       await sql.end();
     });
 
-    test('with five statements, and one more in a new conversation', async () => {
+    test('with five statements, one more in a new conversation, and one for the start', async () => {
       let statements = 0;
       const store = createPostgresStore({
         schema,
@@ -99,17 +99,17 @@ describe('a run with three events asks its store four times', () => {
           return { rows: await sql.unsafe(text, params as never[]) };
         },
       });
-      await store.setup();
+      await store.migrate();
       const contextId = unique('chat');
-      for (const expected of [6, 5]) {
+      for (const expected of [7, 6]) {
         statements = 0;
-        expect(await callsOfOneRun(store, contextId)).toEqual(withRuns);
+        expect(await callsOfOneRun(store, contextId)).toEqual(['check', ...withRuns]);
         expect(statements).toBe(expected);
       }
       // An agent for each event: that the first two are done is a statement each.
       statements = 0;
-      expect(await callsOfThreeAgents(store)).toHaveLength(6);
-      expect(statements).toBe(8);
+      expect(await callsOfThreeAgents(store)).toHaveLength(7);
+      expect(statements).toBe(9);
     });
   });
 });

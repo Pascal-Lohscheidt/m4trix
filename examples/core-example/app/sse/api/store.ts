@@ -14,6 +14,7 @@ export async function openStore(): Promise<AgentNetworkStore> {
   const store = createPostgresStore({
     query: async (text, params) => ({ rows: await sql.unsafe(text, params) }),
   });
-  await store.setup(); // creates the tables if they are not there
+  // This example has no migrations. An app with some puts `postgresStoreSchema()` into one instead.
+  await store.migrate();
   return store;
 }

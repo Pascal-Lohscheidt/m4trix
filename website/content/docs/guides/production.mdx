@@ -12,7 +12,9 @@ This page makes the chat of the [Next.js guide](nextjs.md) ready for real users.
 npm install @m4trix/core @m4trix/tracing effect@4 ai @ai-sdk/anthropic postgres
 ```
 
-It takes the place of `app/api/chat/route.ts` and `lib/support.ts`. The [component and the page](nextjs.md#3-the-component) stay as they are.
+The tables of the store come first: put them into [a migration](postgres-store.md#tables-and-migrations). Without them, the route answers with an error, and the log says why.
+
+The route takes the place of `app/api/chat/route.ts` and `lib/support.ts`. The [component and the page](nextjs.md#3-the-component) stay as they are.
 
 <Snippet file="guides/production/route.ts" title="app/api/chat/route.ts" />
 

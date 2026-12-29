@@ -32,8 +32,8 @@ export type CreateStore = () => AgentNetworkStore | Promise<AgentNetworkStore>;
  * ```
  *
  * Every case uses its own namespaces and context ids, so the store may be shared between cases.
- * The cases of optional members (`readLatest`, `readEnds`, `deleteContext`, `runs`) pass trivially
- * for stores without them. With `runs` the suite also covers the whole `RunLedger`, run ends and claims
+ * The cases of optional members (`readLatest`, `readEnds`, `deleteContext`, `check`, `runs`)
+ * pass trivially for stores without them. With `runs` the suite also covers the whole `RunLedger`, run ends and claims
  * included; the cases of a ledger that is `durable` wait for short leases to run out.
  */
 export function runStoreContract(test: StoreContractTestApi, createStore: CreateStore): void {
@@ -791,6 +791,11 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         await appendAll(store, key, [makeEvent(key, 'run-1', 'a')]);
         expect(await store.readLatest(key, ['checkpoint'])).toEqual(undefined);
       });
+    });
+
+    it('check has nothing to say about a store that works', async () => {
+      const store = await createStore();
+      expect(await store.check?.()).toEqual(undefined);
     });
 
     describe('readEnds', () => {

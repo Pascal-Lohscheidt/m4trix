@@ -51,25 +51,25 @@ describe('createPostgresStore on PGlite', () => {
   const freshStore = async (use: PostgresQuery = query) => {
     const schema = `own_${schemas++}`;
     const store = createPostgresStore({ query: use, schema });
-    await store.setup();
+    await store.migrate();
     return { store, schema, table: (name: string) => `${schema}.m4trix_${name}` };
   };
 
   beforeAll(async () => {
     db = new PGlite();
-    await createPostgresStore({ query }).setup();
+    await createPostgresStore({ query }).migrate();
   }, 60_000);
   afterAll(() => db.close());
 
   runStoreContract({ describe, it, expect }, () => createPostgresStore({ query }));
 
-  describe('setup', () => {
+  describe('migrate', () => {
     it('may run any number of times, also at once, and keeps what is there', async () => {
       const { store, table } = await freshStore();
       const key = freshKey();
       await store.append(key, makeEvent(key, 'run-1', 'a'));
 
-      await Promise.all([store.setup(), store.setup(), store.setup()]);
+      await Promise.all([store.migrate(), store.migrate(), store.migrate()]);
 
       expect(names((await store.readContext(key)).events)).toEqual(['a']);
       expect(await count(table('schema'))).toBe(1);
@@ -89,14 +89,14 @@ describe('createPostgresStore on PGlite', () => {
       await db.exec(
         `DROP INDEX ${schema}.m4trix_events_name; UPDATE ${table('schema')} SET version = 0`,
       );
-      await store.setup();
+      await store.migrate();
       expect(await hasIndex()).toBe(true);
 
       // An old process starting during a deploy must not touch what the new one has set up.
       await db.exec(
         `DROP INDEX ${schema}.m4trix_events_name; INSERT INTO ${table('schema')} VALUES (99)`,
       );
-      await store.setup();
+      await store.migrate();
       expect(await hasIndex()).toBe(false);
     });
 
@@ -137,7 +137,7 @@ describe('createPostgresStore on PGlite', () => {
       return [columns.rows, indexes.rows];
     };
 
-    it('is a migration that gives the same tables as setup, and may run again', async () => {
+    it('is a migration that gives the same tables as `migrate`, and may run again', async () => {
       const { schema } = await freshStore();
       const migration = postgresStoreSchema('migrated');
       await db.exec(migration);
@@ -146,9 +146,30 @@ describe('createPostgresStore on PGlite', () => {
       expect(await shape('migrated')).toEqual(await shape(schema));
       expect(await count('migrated.m4trix_schema')).toBe(1);
       const store = createPostgresStore({ query, schema: 'migrated' });
-      await store.setup();
+      await store.check();
       const { status } = await store.runs.open(input());
       expect(status).toBe('opened');
+    });
+
+    it('upgrades older tables as `migrate` does', async () => {
+      const { store, schema, table } = await freshStore();
+      const upToDate = await shape(schema);
+      await db.exec(
+        `DROP INDEX ${schema}.m4trix_events_name; UPDATE ${table('schema')} SET version = 0`,
+      );
+      await expect(store.check()).rejects.toThrow('out of date');
+
+      await db.exec(postgresStoreSchema(schema));
+
+      expect(await shape(schema)).toEqual(upToDate);
+      await store.check();
+    });
+
+    it('may be appended to a file that ends in the middle of a comment', async () => {
+      await db.exec(
+        `-- Custom SQL migration file, put your code below! --${postgresStoreSchema('custom')}`,
+      );
+      await createPostgresStore({ query, schema: 'custom' }).check();
     });
 
     it('creates the schema, but not public', async () => {
@@ -161,6 +182,96 @@ describe('createPostgresStore on PGlite', () => {
       await store.append(key, makeEvent(key, 'run-1', 'a'));
       expect(await count('public.m4trix_events')).toBe(1);
     });
+  });
+
+  describe('check', () => {
+    const versionsOf = async (table: (name: string) => string) =>
+      (await db.query(`SELECT version FROM ${table('schema')} ORDER BY 1`)).rows;
+
+    it('is content with the tables of this version, and of a later one', async () => {
+      const { store, table } = await freshStore();
+      await expect(store.check()).resolves.toBeUndefined();
+
+      // The new version has migrated, and a server of this one starts again.
+      await db.exec(`INSERT INTO ${table('schema')} VALUES (99)`);
+      await expect(store.check()).resolves.toBeUndefined();
+    });
+
+    it('refuses tables that are missing or older, and changes nothing', async () => {
+      const missing = createPostgresStore({ query, schema: 'absent' });
+      await expect(missing.check()).rejects.toMatchObject({
+        message:
+          'The tables of the Postgres store in the schema "absent" are missing or out of date. ' +
+          "Run a migration with the SQL of `postgresStoreSchema('absent')`, or let your app create " +
+          'them: call `await store.migrate()` before the network starts.',
+        cause: expect.objectContaining({ code: '42P01' }),
+      });
+      const { rows } = await db.query("SELECT to_regnamespace('absent') AS found");
+      expect(rows).toEqual([{ found: null }]);
+
+      const { store, table } = await freshStore();
+      await db.exec(`UPDATE ${table('schema')} SET version = 0`);
+      await expect(store.check()).rejects.toThrow('missing or out of date');
+      expect(await versionsOf(table)).toEqual([{ version: 0 }]);
+      // A migration that was cut off before its last statement.
+      await db.exec(`DELETE FROM ${table('schema')}`);
+      await expect(store.check()).rejects.toThrow('missing or out of date');
+    });
+
+    it('says nothing while the database is away, at once', async () => {
+      const refused = Object.assign(new Error('connect'), { code: 'ECONNREFUSED' });
+      let asked = 0;
+      const store = createPostgresStore({
+        query: async () => {
+          asked += 1;
+          throw refused;
+        },
+      });
+      await expect(store.check()).resolves.toBeUndefined();
+      expect(asked).toBe(1);
+    });
+
+    it.each([
+      ['6', { code: '42P01' }],
+      ['7', { driverAdapterError: { cause: { originalCode: '42P01' } } }],
+    ])('knows missing tables from Prisma %s, too', async (_, meta) => {
+      const failed = Object.assign(new Error('Raw query failed'), { code: 'P2010', meta });
+      const store = createPostgresStore({ query: () => Promise.reject(failed) });
+      await expect(store.check()).rejects.toMatchObject({
+        message: expect.stringContaining('missing or out of date'),
+        cause: failed,
+      });
+    });
+
+    it('passes on any other error', async () => {
+      const denied = Object.assign(new Error('permission denied'), { code: '42501' });
+      const store = createPostgresStore({ query: () => Promise.reject(denied) });
+      await expect(store.check()).rejects.toBe(denied);
+    });
+  });
+
+  it('an app that may only read and write rows needs no more, once the tables are there', async () => {
+    const { schema, store } = await freshStore();
+    await db.exec(`CREATE ROLE app;
+      GRANT USAGE ON SCHEMA ${schema} TO app;
+      GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ${schema} TO app;
+      SET ROLE app`);
+    try {
+      await store.check();
+      const { run } = await store.runs.open(input());
+      await store.runs.note(run, 'step', 1);
+      await store.runs.send(run.key, run.runId, { id: 'm1', body: 'hi' });
+      await store.append(run.key, makeEvent(run.key, run.runId, 'a'), run);
+      await store.runs.close(run);
+      await store.deleteContext(run.key);
+      expect(await store.purge({ olderThan: '1 day' })).toBe(0);
+      // It changes nothing on tables that are up to date, so it needs no right to.
+      await store.migrate();
+      const other = createPostgresStore({ query, schema: 'elsewhere' });
+      await expect(other.migrate()).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await db.exec('RESET ROLE');
+    }
   });
 
   describe('purge', () => {
@@ -399,12 +510,12 @@ describe('createPostgresStore on PGlite', () => {
     await expect(store.append(key, makeEvent(key, 'run-1', 'a'))).rejects.toBe(down);
     await expect(store.readContext(key)).rejects.toBe(down);
     await expect(store.runs.open(input())).rejects.toBe(down);
-    await expect(store.setup()).rejects.toBe(down);
+    await expect(store.migrate()).rejects.toBe(down);
   });
 
   it('says what to do when its tables are not there, or are those of an older version', async () => {
     const isTold = (code: string) => ({
-      message: expect.stringContaining('Call `await store.setup()` before the network starts'),
+      message: expect.stringMatching(/postgresStoreSchema\('\w+'\).+await store\.migrate\(\)/),
       cause: expect.objectContaining({ code }),
     });
     const key = freshKey();
@@ -468,6 +579,8 @@ describe('createPostgresStore on PGlite', () => {
       expectTypeOf(store.runs).toEqualTypeOf<RunLedger>();
       expectTypeOf(store.deleteContext).toBeFunction();
       expectTypeOf(store.readLatest).toBeFunction();
+      expectTypeOf(store.check).returns.toEqualTypeOf<Promise<void>>();
+      expectTypeOf(store.migrate).returns.toEqualTypeOf<Promise<void>>();
       expectTypeOf(store.purge).returns.toEqualTypeOf<Promise<number>>();
       expectTypeOf<PostgresStoreOptions['schema']>().toEqualTypeOf<string | undefined>();
       expectTypeOf(postgresStoreSchema).returns.toEqualTypeOf<string>();
@@ -489,7 +602,7 @@ describe.skipIf(!SERVER)('createPostgresStore on TEST_POSTGRES_URL', () => {
 
   beforeAll(async () => {
     const stores = [1, 2, 3, 4].map(() => createPostgresStore({ query, schema }));
-    await Promise.all(stores.map((store) => store.setup()));
+    await Promise.all(stores.map((store) => store.migrate()));
   }, 60_000);
   afterAll(async () => {
     await sql.unsafe(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
