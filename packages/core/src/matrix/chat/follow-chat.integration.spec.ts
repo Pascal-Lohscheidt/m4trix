@@ -372,7 +372,8 @@ describe('a page that follows the chat', () => {
     // Now it goes on with that, and says so. The other one waits as before.
     answer.send(durable(inChat('m4trix:run.recovered', { attempt: 2 }, { eventId: 'r' })));
     answer.send(runs(['run-1']));
-    answer.send(durable(inChat(next.name, next.payload, { eventId: 'm2' })));
+    const taken = { eventId: 'm2', sentAs: 'run-2' };
+    answer.send(durable(inChat(next.name, next.payload, taken)));
     await page.shows('user: Hi', 'user: Next');
     expect(page.snapshot().status).toBe('running');
     answer.send(durable(inChat(completed.name, completed.payload, { eventId: 'e' })));
@@ -395,7 +396,7 @@ describe('a page that follows the chat', () => {
       // The chat has it in the run that took it,
       const at = '42/run-1/m2';
       const parts = [{ type: 'text', ...text }];
-      const messages = [{ id: 'm2', role: 'user', runId: 'run-1', parts }];
+      const messages = [{ id: 'm2', role: 'user', runId: 'run-1', sentAs: 'run-2', parts }];
       return headers.has('last-event-id')
         ? answer.response
         : Response.json({ messages, after: at, lastEventId: at });

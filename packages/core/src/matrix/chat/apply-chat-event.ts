@@ -30,6 +30,7 @@ export type ChatEventLike = {
     readonly runId?: string;
     readonly contextId?: string;
     readonly parentRunId?: string;
+    readonly sentAs?: string;
   };
 };
 
@@ -85,8 +86,10 @@ export function applyChatEvent(messages: Messages, event: ChatEventLike): Messag
     // Nobody is cut short by one that comes after those that wait.
     return next === messages ? messages : [...messages, ...next.slice(-1)];
   }
-  // One that steers waits for a run of its own, but may be in that of another one then.
-  const steering = isMessage && line.find(({ id }) => id === event.meta?.eventId);
+  // One that steers waits for a run of its own, but may be in that of another one then. On another
+  // server it has another id.
+  const sentAs = event.meta?.sentAs;
+  const steering = isMessage && sentAs && line.find(({ runId }) => runId === sentAs);
   const own = steering ? (steering as ChatUserMessage) : startedBy(event.meta, messages);
   const isAnother = isMessage && own?.runId === undefined && !isShownAs(own, partsOf(event));
   if (!own || isAnother || !line.includes(own)) {
@@ -101,6 +104,10 @@ export function applyChatEvent(messages: Messages, event: ChatEventLike): Messag
 }
 
 const runEnds: ReadonlyArray<string> = Object.values(RunEndName);
+
+/** The run that a message was sent for, whichever has read it. */
+export const sentFor = (message: ChatMessage): string | undefined =>
+  message.role === 'user' ? (message.sentAs ?? message.runId) : undefined;
 
 export const isWaiting = (message: ChatMessage): boolean =>
   message.role === 'user' && message.isWaiting === true;
@@ -139,7 +146,10 @@ function queued(messages: Messages, { payload, meta }: ChatEventLike): Messages 
   const message = startedBy(meta, messages);
   if (event && meta?.causationId) {
     const id = meta.causationId;
-    if (messages.some((other) => other.id === id)) return messages;
+    // The server that says so may not have heard yet that a run on another one has it.
+    const isRead = (other: ChatMessage): boolean =>
+      !isWaiting(other) && sentFor(other) === meta.runId;
+    if (messages.some((other) => other.id === id || isRead(other))) return messages;
     const parts = partsOf(event);
     if (message?.runId !== meta.runId && !isShownAs(message, parts)) {
       return [...messages, { id, role: 'user', ...placeOf(meta), parts, isWaiting: true }];
@@ -329,7 +339,14 @@ function userWrote(messages: Messages, event: ChatEventLike): Messages {
   if (messages.some(({ id }) => id === known)) return messages;
   const parts = partsOf(event);
   const id = known ?? newId(messages);
-  const message: ChatMessage = { id, role: 'user', ...placeOf(meta), parts };
+  const sentAs = meta?.sentAs;
+  const message: ChatMessage = {
+    id,
+    role: 'user',
+    ...placeOf(meta),
+    ...(sentAs && { sentAs }),
+    parts,
+  };
   const last = messages[messages.length - 1];
   // The page showed it before the server had it.
   const isKnown = last?.runId === undefined && meta?.runId !== undefined && isShownAs(last, parts);

@@ -1,4 +1,4 @@
-import { type ChatEventLike, isWaiting } from './apply-chat-event.js';
+import { type ChatEventLike, isWaiting, sentFor } from './apply-chat-event.js';
 import type { ChatError } from './chat-error.js';
 import type { ChatMessage, ChatToolPart } from './chat-message.js';
 import type { patience } from './chat-request.js';
@@ -12,7 +12,7 @@ export type Sending = {
   readonly runId: string;
   /** Without the files that are still being read. */
   event: ChatStartEvent;
-  /** The id of the event, once the server has said it: another run may take it. */
+  /** The id of the event, once the server has said it. */
   eventId?: string;
   /**
    * - `reading`: its files are being read.
@@ -74,7 +74,7 @@ export const awaits = (messages: ReadonlyArray<ChatMessage>, toolCallId: string)
 export function isShown(messages: ReadonlyArray<ChatMessage>, sending: Sending): boolean {
   const toolCallId = decidedBy(sending);
   if (toolCallId !== undefined && !awaits(messages, toolCallId)) return true;
-  return messages.some(({ id, runId }) => id === sending.eventId || runId === sending.runId);
+  return messages.some((message) => sentFor(message) === sending.runId);
 }
 
 /** The same, and it does not wait for its turn there. */

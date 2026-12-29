@@ -642,6 +642,7 @@ export type ChatEventLike = {
         readonly runId?: string;
         readonly contextId?: string;
         readonly parentRunId?: string;
+        readonly sentAs?: string;
     };
 };
 
@@ -701,6 +702,7 @@ export type ChatUserMessage = {
     readonly id: string;
     readonly role: 'user';
     readonly runId?: string;
+    readonly sentAs?: string;
     readonly contextId?: string;
     readonly parts: ReadonlyArray<ChatTextPart | ChatFilePart>;
     readonly isWaiting?: true;
@@ -778,6 +780,7 @@ export const ChildRunEnded: AgentNetworkEventDef<"m4trix:child.ended", S.Struct<
             readonly agent: S.optional<S.String>;
             readonly toolCallId: S.optional<S.String>;
             readonly parentRunId: S.optional<S.String>;
+            readonly sentAs: S.optional<S.String>;
         }>;
         readonly payload: S.optional<S.Unknown>;
     }>>;
@@ -1241,6 +1244,7 @@ export const EventMetaSchema: S.Struct<{
     readonly agent: S.optional<S.String>;
     readonly toolCallId: S.optional<S.String>;
     readonly parentRunId: S.optional<S.String>;
+    readonly sentAs: S.optional<S.String>;
 }>;
 
 // @public

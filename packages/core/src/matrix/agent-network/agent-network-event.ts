@@ -56,6 +56,12 @@ export const EventMetaSchema = S.Struct({
    * run, also of a detached one. The runtime sets it, as it does `agent`.
    */
   parentRunId: S.optional(S.String),
+  /**
+   * The `runId` that the event was sent with, where a run that was at work has taken it
+   * (`whenBusy: 'steer'`): it has begun none with that id. Absent on all others. The runtime sets it,
+   * as it does `agent`.
+   */
+  sentAs: S.optional(S.String),
 });
 
 export type EventMeta = S.Schema.Type<typeof EventMetaSchema>;

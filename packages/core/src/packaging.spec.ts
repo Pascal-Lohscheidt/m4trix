@@ -128,7 +128,8 @@ describe('runtime support (Node 20+, Edge)', () => {
       format: 'esm',
     });
     expect(outputFiles[0]?.text).not.toContain('Last-Event-ID');
-    expect(outputFiles[0]?.contents.length).toBeLessThan(10_600);
+    // 0.1 kB are for a message that waits on several servers: on each its event has another id.
+    expect(outputFiles[0]?.contents.length).toBeLessThan(10_750);
   });
 });
 

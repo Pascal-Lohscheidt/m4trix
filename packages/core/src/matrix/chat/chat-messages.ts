@@ -17,8 +17,11 @@ function eventsOf(id: string, entry: ConversationEntry): ChatEventLike[] {
   const { runId, contextId } = entry;
   const meta = { eventId: id, runId, contextId };
   switch (entry.kind) {
-    case 'user':
-      return [{ name: ChatEventName.userMessage, payload: entry, meta }, ...cutOffOf(entry)];
+    case 'user': {
+      const { sentAs } = entry;
+      const sent = { name: ChatEventName.userMessage, payload: entry, meta: { ...meta, sentAs } };
+      return [sent, ...cutOffOf(entry)];
+    }
     case 'task':
       return [{ name: ChatEventName.taskFinished, payload: entry, meta }];
     case 'answer':

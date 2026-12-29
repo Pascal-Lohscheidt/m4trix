@@ -341,6 +341,26 @@ describe('the stream of a chat', () => {
     expect([logger.error.mock.calls, logger.warn.mock.calls]).toEqual([[], []]);
   });
 
+  test('has a message once that a run took from another server, where it had an id of its own', async () => {
+    const store = createInMemoryNetworkStore({ durable: true });
+    const { script, answer } = answersOnCue();
+    const server = () => serve(script, { store, name: 'support', whenBusy: 'steer' });
+    const [one, other, third] = [await server(), await server(), await server()];
+    await one.send(userMessage('First'), 'r1');
+    // The page has sent it a second time, as it heard nothing.
+    for (const { send } of [other, third]) await send(userMessage('Second'), 'r2');
+    const texts = async ({ load }: typeof one) =>
+      (await load()).messages.map(({ parts }) => (parts[0] as { text: string }).text);
+    for (const it of [other, third]) expect(await texts(it)).toEqual(['First', 'Second']);
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    answer('First');
+    const taken = expect.objectContaining({ runId: 'r1', sentAs: 'r2' });
+    await vi.waitFor(async () => expect((await one.load()).messages).toContainEqual(taken));
+    // One of them has yet to find out that the copy of the other one was taken.
+    for (const it of [other, third]) expect(await texts(it)).toEqual(await texts(one));
+    answer('Second');
+  });
+
   describe('of a run that its server has left behind', () => {
     /** The run `r1` goes on by what the store has, but nobody works on it. */
     const withLost = async () => {

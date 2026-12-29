@@ -38,6 +38,8 @@ const UserEntry = S.Struct({
   contextId: S.String,
   text: S.String,
   files: S.optional(S.Array(ChatFile)),
+  /** The run that it was sent as, where one at work has taken it. */
+  sentAs: S.optional(S.String),
   /** Another agent has asked it (`ask`), and waits for the answer to this one alone. */
   asked: S.optional(S.Literal(true)),
   /** The app has written it for the model, in place of a turn that this has declined to answer. */
@@ -350,6 +352,7 @@ const defineConversation = <const Name extends string>(
         runId: meta.runId,
         contextId: meta.contextId,
         ...payload,
+        ...(meta.sentAs === undefined ? {} : { sentAs: meta.sentAs }),
         ...(isQuestion(meta) ? { asked: true as const } : {}),
       },
     }))

@@ -10,6 +10,8 @@ export type ChatUserMessage = {
   readonly role: 'user';
   /** The run that it started, or that has read it in the middle of a turn. */
   readonly runId?: string;
+  /** The run that it was sent for, where another one has read it: that run has not begun. */
+  readonly sentAs?: string;
   /** The id of the chat. */
   readonly contextId?: string;
   readonly parts: ReadonlyArray<ChatTextPart | ChatFilePart>;

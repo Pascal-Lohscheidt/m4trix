@@ -69,7 +69,7 @@ const lineUp = ({ meta }: StoredChatEvent, position?: number) =>
 /** The event as the run that goes on has it, which has taken it (`whenBusy: 'steer'`). */
 const takenBy = (runId: string, event: StoredChatEvent): StoredChatEvent => ({
   ...event,
-  meta: { ...event.meta, runId },
+  meta: { ...event.meta, runId, sentAs: event.meta.runId },
 });
 
 describe('a message whose run waits', () => {
@@ -201,6 +201,7 @@ describe('a message whose run waits', () => {
         id: 'r2-message',
         role: 'user',
         runId: 'r1',
+        sentAs: 'r2',
         contextId: 'chat',
         parts: [{ type: 'text', text: 'Two' }],
       });
@@ -308,6 +309,23 @@ describe('a message whose run waits', () => {
       expect(applied(withIt(two), begun)).toBe(begun);
       const taken = applied([takenBy('r1', three)], begun);
       expect(applied(withIt(three), taken)).toBe(taken);
+    });
+
+    test('is one message, whichever server tells of it: on each its event has an id of its own', () => {
+      const elsewhere = { ...two, meta: { ...two.meta, eventId: 'r2-elsewhere' } };
+      const waiting = applied([...withIt(two), ...withIt(elsewhere)], working);
+      expect(inShort(waiting)).toEqual(['One', '> It', '?Two']);
+      // The run before it takes the one that waits on the other server.
+      const taken = applied([takenBy('r1', elsewhere)], waiting);
+      expect(inShort(taken)).toEqual(['One', '> It', 'Two']);
+      expect(taken[2]).toMatchObject({ id: 'r2-elsewhere', runId: 'r1', sentAs: 'r2' });
+      expect(applied(withIt(two), taken)).toBe(taken);
+      // Or it begins a run of its own there.
+      const begun = applied([...inRun('r1', answer('m1', 'It is.')), elsewhere], waiting);
+      expect(inShort(begun)).toEqual(['One', '> It is.', 'Two']);
+      expect(begun[2]).toMatchObject({ id: 'r2-elsewhere', runId: 'r2' });
+      expect(begun[2]).not.toHaveProperty('sentAs');
+      expect(applied(withIt(two), begun)).toBe(begun);
     });
 
     test('is the one that the page has shown before the server had it', () => {

@@ -1,7 +1,7 @@
 import { isChildContext } from '../agent-network/child-context.js';
 import { isSameJson } from '../agent-network/same-json.js';
 import type { AcceptedRun } from '../io/types.js';
-import { applyChatEvent, type ChatEventLike, isWaiting } from './apply-chat-event.js';
+import { applyChatEvent, type ChatEventLike, isWaiting, sentFor } from './apply-chat-event.js';
 import { ChatError } from './chat-error.js';
 import { readFiles } from './chat-files.js';
 import type { ChatMessage } from './chat-message.js';
@@ -215,11 +215,8 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
   let sendings: ReadonlyArray<Sending> = [];
   /** How the chat stood when it was loaded last: to ask whether it still does. */
   let loaded: Loaded | undefined;
-  /**
-   * The runs that go on (`true`) or wait, as far as the page is told. Those that wait have the id of
-   * their event here, if it is known: another run may take it.
-   */
-  const going = new Map<string, true | string>();
+  /** The runs that go on, as far as the page is told: `false` for one that waits. */
+  const going = new Map<string, boolean>();
   /** The runs that have ended for this page: it does not follow one again by itself. */
   const over = new Set<string>();
   /** That no server had a run any more. With it, how far the page has got in that. */
@@ -423,9 +420,6 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
   /** Lets go of the sendings that `messages` have, or that have nothing to decide any more. */
   const settleKnown = (): void => {
     for (const sending of sendings) {
-      // Another run may take it: from then on it is known only by the id of its event.
-      sending.eventId =
-        messages.find(({ runId }) => runId === sending.runId)?.id ?? sending.eventId;
       if (!isShown(messages, sending)) continue;
       // Whatever the answer to it would say.
       if (isPosted(sending)) sending.line.abort();
@@ -441,7 +435,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
   /** Applies an event, and keeps account of the runs. */
   const take = (event: FollowedEvent & ChatEventLike): void => {
     const { name, meta } = event;
-    const { runId, eventId } = meta;
+    const { runId } = meta;
     const isLost = isCutOff(event);
     // The user knows.
     if (isLost && !going.has(runId)) return;
@@ -450,21 +444,14 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     messages = applyChatEvent(messages, isLost ? { name: RunEndName.completed } : event);
     settleKnown();
     if (meta.parentRunId !== undefined || isChildContext(meta.contextId)) return;
-    for (const [waiting, itsEvent] of going) {
-      if (itsEvent === eventId && waiting !== runId) isTaken(waiting);
-    }
+    if (meta.sentAs) isTaken(meta.sentAs);
     if (isRunEnd(event)) end(event);
     else if (name === RUN_QUEUED) {
       // The chat may have it already, when the server that says so has not heard of that yet: in a run
       // that has just taken it, or in this one, on another server that the page has sent it to.
-      const hasIt = messages.some(
-        (it) =>
-          it.role === 'user' &&
-          (it.id === meta.causationId || it.runId === runId) &&
-          !isWaiting(it),
-      );
-      if (hasIt) isTaken(runId);
-      else goesOn(runId, meta.causationId as string);
+      const hasIt = messages.some((it) => sentFor(it) === runId && !isWaiting(it));
+      if (hasIt || over.has(runId)) isTaken(runId);
+      else goesOn(runId, false);
     } else if (!over.has(runId)) goesOn(runId, true);
   };
 
@@ -474,26 +461,26 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     over.add(waiting);
   };
 
-  const goesOn = (runId: string, how: true | string): void => {
+  const goesOn = (runId: string, hasBegun: boolean): void => {
     // Whatever became of the run before. What the user did in vain stays until this one is over.
     if (!going.has(runId) && error?.kind === 'failed') error = undefined;
-    going.set(runId, how);
+    going.set(runId, hasBegun);
   };
 
   const end = (event: FollowedEvent & RunEndEvent): void => {
     const { runId } = event.meta;
-    const how = going.get(runId);
+    const hasBegun = going.get(runId);
     going.delete(runId);
     ring();
     const reason = event.name === RunEndName.cancelled ? event.payload.reason : undefined;
     // It waited in a server that is gone: who has sent it sends it again.
-    if (how !== true && reason === 'shutdown') return;
+    if (!hasBegun && reason === 'shutdown') return;
     over.add(runId);
     // The server where another one waits may have been replaced meanwhile, and nobody says so.
     for (const it of sendings) if (hasArrived(it)) checkOn(it, NEXT);
     const sending = sendings.find((it) => it.runId === runId && hasArrived(it));
     // What it was to decide is on the page already.
-    if (how !== undefined && how !== true && !sending) isStale = true;
+    if (hasBegun === false && !sending) isStale = true;
     // Somebody who stopped it knows. After an interruption the chat goes on.
     const isKnown = reason === 'requested' || reason === 'interrupted';
     const failure = isKnown ? undefined : failureOf(event);
@@ -517,8 +504,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     if (doubts && doubts !== before) isStale = true;
     else if (doubts) checkIn(unknown.some((runId) => stops.has(runId)) ? SOON : UNHEARD);
     for (const runId of known) {
-      // Of one that waits, the event is known already when it is said a second time on the same line.
-      goesOn(runId, running.includes(runId) || going.get(runId) || '');
+      goesOn(runId, running.includes(runId) || !!going.get(runId));
       over.delete(runId);
     }
   };
@@ -531,9 +517,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     clearTimeout(check);
     if (!session) return;
     check = setTimeout(() => {
-      const isAnyWaiting =
-        sendings.some(hasArrived) || [...going.values()].some((it) => it !== true);
-      if (doubts || isAnyWaiting) refresh();
+      if (doubts || sendings.some(hasArrived) || [...going.values()].includes(false)) refresh();
     }, millis);
   };
 
@@ -642,7 +626,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
       messages = chat && asLoaded(chat.messages) !== asLoaded(before) ? chat.messages : before;
       going.clear();
       for (const message of messages) {
-        if (isWaiting(message) && message.runId) going.set(message.runId, message.id);
+        if (isWaiting(message) && message.runId) going.set(message.runId, false);
       }
       const { after, lastEventId } = loaded as Loaded;
       const runId = lastEventId === undefined ? undefined : partsOf(lastEventId)[1];
@@ -693,7 +677,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
           // It has no place in the chat yet: the page keeps it until then.
           const meta = { runId, contextId, causationId: eventId };
           messages = applyChatEvent(others, { name: RUN_QUEUED, payload: { event }, meta });
-          goesOn(runId, eventId);
+          goesOn(runId, false);
         } else if (first === runId || !decidedBy(sending)) {
           messages = applyChatEvent(others, { ...event, meta: { runId, contextId, eventId } });
           settle(sending);
@@ -1095,7 +1079,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
           sending.timer = setTimeout(() => sending.line.abort(), ANSWER_LIMIT);
         }
       }
-      for (const [runId, it] of going) if (it === true) known.push(runId);
+      for (const [runId, hasBegun] of going) if (hasBegun) known.push(runId);
       if (known.length > 0) all.push(stopAll(known));
       ring();
       update();

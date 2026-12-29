@@ -49,8 +49,8 @@ export type EventPayloads = {
     envelope: Envelope,
     emitter: { readonly agentId: string; readonly emitDefs: ReadonlyMap<string, EventDef> },
   ) => void;
-  /** See `acceptPublish`. */
-  readonly accept: (envelope: Envelope) => AcceptedPublish;
+  /** See `acceptPublish`. `sentAs` is for its meta, where the event was sent for another run. */
+  readonly accept: (envelope: Envelope, sentAs?: string) => AcceptedPublish;
   /** See `acceptWire`. */
   readonly acceptWire: (envelope: Envelope) => AcceptedPublish;
   /**
@@ -139,10 +139,10 @@ export function createEventPayloads(
   };
 
   /** `envelope` as it is published with `payload`, a value of its schema's type. */
-  const acceptAs = (envelope: Envelope, payload: unknown): AcceptedPublish => {
-    // Only the runtime says which agent emitted an event, and for which tool: a claim from outside is
-    // dropped.
-    const { agent: claimed, toolCallId: claimedCall, ...meta } = envelope.meta;
+  const acceptAs = (envelope: Envelope, payload: unknown, sentAs?: string): AcceptedPublish => {
+    // Only the runtime says where an event is from: a claim from outside is dropped.
+    const { agent: _agent, toolCallId: _call, sentAs: _run, ...own } = envelope.meta;
+    const meta = { ...own, ...(sentAs !== undefined && { sentAs }) };
     const accepted = { ...envelope, meta, payload };
     // Transient events are never stored.
     if (!isTransient(envelope.name)) {
@@ -156,12 +156,16 @@ export function createEventPayloads(
   };
 
   /** `acceptAs` with what `read` makes of the payload; an event without a schema as it is. */
-  const acceptWith = (envelope: Envelope, read: typeof acceptValue): AcceptedPublish => {
+  const acceptWith = (
+    envelope: Envelope,
+    read: typeof acceptValue,
+    sentAs?: string,
+  ): AcceptedPublish => {
     const schema = schemaOf(envelope.name);
-    if (!schema) return acceptAs(envelope, envelope.payload);
+    if (!schema) return acceptAs(envelope, envelope.payload, sentAs);
     const payload = read(schema, envelope.payload);
     return Result.isSuccess(payload)
-      ? acceptAs(envelope, payload.success)
+      ? acceptAs(envelope, payload.success, sentAs)
       : Result.fail(new InvalidEventError(envelope.name, payload.failure));
   };
 
@@ -193,9 +197,9 @@ export function createEventPayloads(
       preparedPayloads.set(envelope, stored.success);
     },
 
-    accept: (envelope) => {
+    accept: (envelope, sentAs) => {
       const accepted = acceptedEnvelopes.get(envelope);
-      return accepted ? Result.succeed(accepted) : acceptWith(envelope, acceptValue);
+      return accepted ? Result.succeed(accepted) : acceptWith(envelope, acceptValue, sentAs);
     },
 
     acceptWire: (envelope) => acceptWith(envelope, acceptJson),

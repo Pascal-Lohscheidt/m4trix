@@ -173,7 +173,7 @@ export function createPlaneSteering(own: {
   readonly agents: ReadonlySet<AttachedAgent>;
   readonly registry: RunRegistry;
   readonly places: () => RunPlaces;
-  readonly accept: (envelope: Envelope) => AcceptedPublish;
+  readonly accept: (envelope: Envelope, sentAs: string) => AcceptedPublish;
   readonly stamp: (envelope: Envelope) => Envelope;
   /** Publishes in a run that goes on, as what its own agents emit; `takenBy` does not get it. */
   readonly publish: (
@@ -301,13 +301,14 @@ export function createPlaneSteering(own: {
   /** `event` as one of the run; `undefined` when the plane does not take it. */
   const asEventOf = ({ meta, parent }: RunningRun, event: Envelope): Envelope | undefined => {
     const { parentRunId: _, ...own } = event.meta;
+    const sentAs = own.runId;
     const envelope: Envelope = {
       ...event,
-      meta: { ...own, ...meta, ...(parent && { parentRunId: parent.runId }) },
+      meta: { ...own, ...meta, sentAs, ...(parent && { parentRunId: parent.runId }) },
     };
     // The runtime's own are as it made them.
     if (isReservedEventName(event.name)) return stamp(envelope);
-    const accepted = accept(envelope);
+    const accepted = accept(envelope, sentAs);
     return Result.isSuccess(accepted) ? stamp(accepted.success) : undefined;
   };
 

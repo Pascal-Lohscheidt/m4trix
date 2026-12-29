@@ -70,9 +70,9 @@ async function upTo(run: RunHandle, last: string, count = 1): Promise<Envelope[]
   throw new Error(`the run ended without ${last}`);
 }
 
-const forged = { agent: 'writer' };
+const forged = { agent: 'writer', toolCallId: 'call', sentAs: 'another run' };
 
-describe('meta.agent', () => {
+describe('what the meta of an event says of where it is from', () => {
   test("names the agent an event is from, its tools' and transient ones included", async () => {
     const { network, store } = createNetwork();
     const app = await network.start();
@@ -116,7 +116,11 @@ describe('meta.agent', () => {
       return stored.filter((candidate) => candidate.name === name);
     };
 
-    expect((await storedOf('note')).map(({ meta }) => meta.agent)).toEqual([undefined, undefined]);
+    const notes = await storedOf('note');
+    expect(notes).toHaveLength(2);
+    for (const note of notes) {
+      for (const field of Object.keys(forged)) expect(note.meta).not.toHaveProperty(field);
+    }
     // Agents are told the same.
     await vi.waitFor(async () =>
       expect((await storedOf('seen')).map(({ payload }) => payload)).toEqual([
@@ -149,9 +153,10 @@ describe('meta.agent', () => {
 
     const events = await upTo(run, 'note', 2);
     await app.stop();
-    expect(events.filter((e) => e.name === 'note').map((e) => e.meta)).toEqual([
-      expect.not.objectContaining(forged),
-      expect.not.objectContaining(forged),
-    ]);
+    const notes = events.filter(({ name }) => name === 'note');
+    expect(notes).toHaveLength(2);
+    for (const note of notes) {
+      for (const field of Object.keys(forged)) expect(note.meta).not.toHaveProperty(field);
+    }
   });
 });

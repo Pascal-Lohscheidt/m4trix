@@ -951,6 +951,11 @@ describe('who follows the conversation', () => {
       expect(names(events).filter((name) => name !== queued)).toEqual([
         ...['said', 'say', 'said', 'say', 'said', completed],
       ]);
+      // What an agent makes of it does not.
+      expect(events.filter(({ meta }) => meta.sentAs).map(({ name }) => name)).toEqual([
+        'say',
+        'say',
+      ]);
       const words = events.filter(({ name }) => name === queued);
       // That the third one moves up may be over by the time that another process knows of it.
       expect(words.map(({ meta }) => meta.runId).slice(0, areTalksShared() ? 2 : 3)).toEqual(
@@ -958,7 +963,9 @@ describe('who follows the conversation', () => {
       );
       for (const word of words) {
         const at = events.findIndex(({ meta }) => meta.eventId === word.meta.causationId);
-        expect(events[at]).toMatchObject({ name: 'say', meta: { runId: first.runId } });
+        // It says which run it was sent for.
+        const meta = { runId: first.runId, sentAs: word.meta.runId };
+        expect(events[at]).toMatchObject({ name: 'say', meta });
         expect(events.indexOf(word)).toBeLessThan(at);
       }
     }

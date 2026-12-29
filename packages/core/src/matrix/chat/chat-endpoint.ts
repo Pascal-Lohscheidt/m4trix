@@ -291,8 +291,8 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     }
     const { events } = await history.context({ names });
     // Or on another server that was sent the same: this one finds that out when its turn comes.
-    const begun = new Set(events.flatMap(({ meta }) => [meta.eventId, meta.runId]));
-    const waiting = inLine.filter(({ meta }) => !begun.has(meta.eventId) && !begun.has(meta.runId));
+    const begun = new Set(events.flatMap(({ meta }) => [meta.runId, meta.sentAs]));
+    const waiting = inLine.filter(({ meta }) => !begun.has(meta.runId));
     const shown = waiting.filter(({ name }) => names.includes(name));
     const newest = events[events.length - 1];
     const here = goingOnIn(running.plane, chat.contextId, chat.principal?.id).map(

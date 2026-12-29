@@ -74,6 +74,7 @@ The network knows it by the definition in `.listensTo` or `.emits` of an agent. 
 | `correlationId` | Shared by a request of [`ask`](agent.md#ask) and its answers: the `eventId` of the request |
 | `depth` | Steps from the event that started the run, which has `0`. See [`maxDepth`](../guides/error-handling-observability.md#run-limits-usage-and-budgets) |
 | `parentRunId` | The run in which an agent [began this one](agent.md#run). Missing for all others |
+| `sentAs` | The run that it was sent for, when the run at work took it instead ([steering](running-network.md#steer-a-run)). Missing for all others |
 | `principalId` | Who the run belongs to. Missing when nobody was logged in |
 
 The network sets all of them. `runId` and `contextId` come from [`app.start`](running-network.md#start) or from the endpoint.

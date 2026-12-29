@@ -66,6 +66,7 @@ export type ChatEventLike = {
         readonly runId?: string;
         readonly contextId?: string;
         readonly parentRunId?: string;
+        readonly sentAs?: string;
     };
 };
 
@@ -141,6 +142,7 @@ export type ChatUserMessage = {
     readonly id: string;
     readonly role: 'user';
     readonly runId?: string;
+    readonly sentAs?: string;
     readonly contextId?: string;
     readonly parts: ReadonlyArray<ChatTextPart | ChatFilePart>;
     readonly isWaiting?: true;
