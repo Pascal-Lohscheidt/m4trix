@@ -178,6 +178,9 @@ const UNHEARD = 10_000;
 /** The same when it was stopped, or when the line has just come to another server. */
 const SOON = 1_000;
 
+/** And when a run before it is over: longer than the server that has it takes to begin it. */
+const NEXT = 3_000;
+
 /**
  * A chat with a `chatEndpoint` as a small store, for any framework or none:
  *
@@ -363,6 +366,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     // It may have been sent before, to a server that is gone.
     sending.line = new AbortController();
     sending.stopped = undefined;
+    sending.checkAt = undefined;
     // Then nobody waits for its promise any more.
     if (sending.isAccepted) return;
     sending.timer = setTimeout(() => {
@@ -390,8 +394,13 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
    * one that has it. Who has it says so when it is sent once more. Else it was lost.
    */
   const checkOn = (sending: Sending, millis: number): void => {
+    const checkAt = Date.now() + millis;
+    // It asks sooner already.
+    if (checkAt > (sending.checkAt ?? checkAt)) return;
     clearTimeout(sending.timer);
+    sending.checkAt = checkAt;
     sending.timer = setTimeout(() => {
+      sending.checkAt = undefined;
       if (going.has(sending.runId)) return;
       // What is being written would go with the line.
       if (!reading?.isOfChat || !isInLine(sending)) return refresh();
@@ -480,6 +489,8 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     // It waited in a server that is gone: who has sent it sends it again.
     if (how !== true && reason === 'shutdown') return;
     over.add(runId);
+    // The server where another one waits may have been replaced meanwhile, and nobody says so.
+    for (const it of sendings) if (hasArrived(it)) checkOn(it, NEXT);
     const sending = sendings.find((it) => it.runId === runId && hasArrived(it));
     // What it was to decide is on the page already.
     if (how !== undefined && how !== true && !sending) isStale = true;

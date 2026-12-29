@@ -39,6 +39,8 @@ export type Sending = {
   stopped?: Promise<unknown>;
   /** For when its state lasts too long. */
   timer?: ReturnType<typeof setTimeout>;
+  /** When the page asks what has become of it, in epoch milliseconds. */
+  checkAt?: number;
   readonly resolve: () => void;
   readonly reject: (reason: ChatError) => void;
 };
