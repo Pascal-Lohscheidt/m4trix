@@ -14,7 +14,7 @@ Agents get `history`. Outside a run, `app.history({ contextId, principal })` has
 | Method | Returns |
 |--------|---------|
 | `run()` | All events of this run so far, the one that triggered the agent included |
-| `latest(events)` | The newest event of one definition, or of a list of them, as `{ event, cursor }`, or `undefined` |
+| `latest(events)` | The newest event of one definition, or of a list of them, as `{ event, after }`, or `undefined` |
 | `context(options?)` | A page of the conversation, over all its runs, the oldest event first |
 
 `context` takes:
@@ -23,8 +23,8 @@ Agents get `history`. Outside a run, `app.history({ contextId, principal })` has
 |--------|---|
 | `limit` | How many events. The newest ones, or with `after` the oldest ones. Default: all |
 | `events` | Only events of these definitions |
-| `before` | A `cursor`: only what came before that page |
-| `after` | A `head`, or the `cursor` of `latest`: only what came after it. Not together with `before` |
+| `before` | The `before` of a page: only what came before it |
+| `after` | The `after` of a page, or of `latest`: only what came after it. Not together with `before` |
 
 - **Name the events you want,** and they are typed: `event.name` tells them apart, `event.payload` has the fields of the schema. Without definitions a payload is `unknown`.
 - **Events are in their JSON form.** An `S.Date` is a `string` here, and `Answer.is(event)` is `false` for it. `Answer.decode(event)` gives you the event as agents get it, and checks it: do that when old events may have been stored with another schema.
@@ -43,8 +43,8 @@ For a conversation as an agent needs it, a [fold](../concepts/context.md) is les
 | Field of a page | |
 |-------|---|
 | `events` | The events, the oldest first |
-| `cursor` | Pass it as `before` for older events. Missing when there are none |
-| `head` | Where the page ends: pass it as `after` for newer events. Missing on an empty page |
+| `before` | Where the page begins. Pass it as `before` for older events. Missing when there are none |
+| `after` | Where the page ends. Pass it as `after` for newer events. Missing on an empty page |
 | `reset` | `true` when `after` leads nowhere any more, because the conversation was deleted or has expired. The page then starts at the beginning: forget what you had |
 
 To get what comes next without asking again and again, [follow the conversation](running-network.md#follow-a-conversation).
@@ -122,7 +122,7 @@ interface AgentNetworkStore {
   readLatest?(
     key: AgentNetworkStoreKey,
     names: readonly string[],
-  ): Promise<{ readonly event: StoredEvent; readonly cursor: string } | undefined>;
+  ): Promise<{ readonly event: StoredEvent; readonly after: string } | undefined>;
   readEnds?(keys: readonly AgentNetworkStoreKey[]): Promise<ReadonlyArray<string | undefined>>;
   deleteContext?(key: AgentNetworkStoreKey): Promise<void>;
   readonly runs?: RunLedger;
@@ -152,7 +152,7 @@ type AgentNetworkStoreKey = { readonly namespace: string; readonly contextId: st
 - `readLatest`, when your database finds the newest event of a name quickly. Otherwise the network reads a page with `limit: 1`.
 - `deleteContext`, to delete a conversation, and with it all whose `contextId` begins with `childContextPrefix(contextId)`: those of its child runs.
 - `runs`, when several processes use the store, [see below](#a-record-of-runs). Only stores with `runs` get a `guard`.
-- `readEnds`, for a store with `runs`. It says where each of these conversations ends, as `head` does on a page. A process asks this once a second for all chats that are open in it, up to 1,000 at a time. So answer with one query. Without it, the network reads each of these chats once a second.
+- `readEnds`, for a store with `runs`. It says where each of these conversations ends, as `after` does on a page. A process asks this once a second for all chats that are open in it, up to 1,000 at a time. So answer with one query. Without it, the network reads each of these chats once a second.
 
 The network never opens or closes the connection of a store. That is yours.
 

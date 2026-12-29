@@ -13,7 +13,7 @@ const assistant = Agent.of('assistant')
   .emits([Answer])
   .logic(async ({ history, emit }) => {
     const run = await history.run(); // the events of this run so far
-    const last = await history.latest(Answer); // the newest answer: { event, cursor }
+    const last = await history.latest(Answer); // the newest answer: { event, after }
     const { events } = await history.context({
       events: [Question, Answer],
       limit: 20,
@@ -29,13 +29,13 @@ export { assistant };
 const history = app.history({ contextId });
 const newest = await history.context({ limit: 50 });
 
-// The 50 before those. Without a `cursor` there are none.
-const older = newest.cursor && (await history.context({ limit: 50, before: newest.cursor }));
+// The 50 before those. Without a `before` there are none.
+const older = newest.before && (await history.context({ limit: 50, before: newest.before }));
 
-// Later: only what came in since. A page without events has no `head`: keep the one you had.
-let head = newest.head;
-const news = await history.context({ after: head });
-head = news.head ?? head;
+// Later: only what came in since. A page without events has no `after`: keep the one you had.
+let after = newest.after;
+const news = await history.context({ after });
+after = news.after ?? after;
 // #endregion pages
 console.log(older, news);
 

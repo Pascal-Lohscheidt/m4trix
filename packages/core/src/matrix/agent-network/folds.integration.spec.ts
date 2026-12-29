@@ -1087,7 +1087,7 @@ describe('folds in a network', () => {
 
       const run = await store.readRun(key, 'run-1');
       const checkpoint = run.find(isFoldCheckpointEvent);
-      const through = (await store.readContext(key, { names: ['user-prompt'] })).head;
+      const through = (await store.readContext(key, { names: ['user-prompt'] })).after;
       expect(checkpoint).toMatchObject({
         name: 'm4trix:fold.checkpoint:log@1',
         payload: { fold: 'log', version: 1, through, state: ['summary'] },

@@ -321,7 +321,7 @@ describe('createPostgresStore on PGlite', () => {
       const { store, table } = await freshStore();
       const key = freshKey();
       for (const name of ['a', 'b', 'c']) await store.append(key, makeEvent(key, 'run-1', name));
-      const { head } = await store.readContext(key);
+      const { after: head } = await store.readContext(key);
 
       await db.exec(
         `DELETE FROM ${table('events')} WHERE seq = 3; UPDATE ${table('contexts')} SET seq = 2`,
@@ -440,7 +440,7 @@ describe('createPostgresStore on PGlite', () => {
     await store.runs.heartbeat({ owner: run.owner, leaseMs: 60_000, acknowledge: messages });
     await store.runs.close(child);
     const page = await store.readContext(run.key, { limit: 1, names: ['a', 'start'] });
-    await store.readContext(run.key, { after: page.head });
+    await store.readContext(run.key, { after: page.after });
     await store.readRun(run.key, run.runId);
     await store.runs.releaseRun?.(run);
     await store.runs.release(run.owner);
@@ -520,7 +520,7 @@ describe.skipIf(!SERVER)('createPostgresStore on TEST_POSTGRES_URL', () => {
     const follow = async (): Promise<void> => {
       for (let after: string | undefined; ; ) {
         const wasDone = isDone;
-        const { events, head, reset } = await store.readContext(key, { after });
+        const { events, after: head, reset } = await store.readContext(key, { after });
         expect(reset).toBeUndefined();
         seen.push(...events.map(({ meta }) => String(meta.eventId)));
         after = head ?? after;

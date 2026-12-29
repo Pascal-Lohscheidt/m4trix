@@ -25,7 +25,7 @@ export type ConversationScope = ActingPrincipal & { readonly contextId: string }
 /** Options of `app.events()`. */
 export type FollowOptions = RunEventsOptions & {
   /**
-   * The event to go on after: its `meta`, its SSE id, or the `head` of a page of
+   * The event to go on after: its `meta`, its SSE id, or the `after` of a page of
    * `app.history(scope).context()`. It is one that this conversation has stored: a transient one is no
    * place to go on from. `{ contextId }` alone is the place before the first event, for a conversation
    * that had none yet. Without `after`: from now on, which is when `app.events` is called.

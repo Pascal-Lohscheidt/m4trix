@@ -385,8 +385,8 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     const newest = events[events.length - 1];
     return {
       events: events.map(({ event }) => event),
-      ...(hasOlder && oldest && { cursor: `${oldest.generation}:${Number(oldest.seq) - 1}` }),
-      ...(newest && { head: `${newest.generation}:${newest.seq}` }),
+      ...(hasOlder && oldest && { before: `${oldest.generation}:${Number(oldest.seq) - 1}` }),
+      ...(newest && { after: `${newest.generation}:${newest.seq}` }),
       ...(newerThan !== undefined && !isCurrent && { reset: true }),
     };
   };
@@ -916,9 +916,9 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     readContext,
 
     readLatest: async (key, names) => {
-      const { events, head } = await readContext(key, { names, limit: 1 });
+      const { events, after } = await readContext(key, { names, limit: 1 });
       const [event] = events;
-      return event && head !== undefined ? { event, cursor: head } : undefined;
+      return event && after !== undefined ? { event, after } : undefined;
     },
 
     readEnds: async (keys) => {

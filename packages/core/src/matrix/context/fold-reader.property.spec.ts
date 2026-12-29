@@ -71,12 +71,12 @@ function storeOf(variant: Variant) {
         ...(options.after !== undefined && { after: plain(options.after) }),
         ...(options.before !== undefined && { before: plain(options.before) }),
       });
-      const head = tag(page.head);
-      const cursor = tag(page.cursor);
+      const head = tag(page.after);
+      const cursor = tag(page.before);
       return clone({
         ...page,
-        ...(head !== undefined && { head }),
-        ...(cursor !== undefined && { cursor }),
+        ...(head !== undefined && { after: head }),
+        ...(cursor !== undefined && { before: cursor }),
       });
     },
     readLatest: async (storeKey, names) => {
@@ -84,7 +84,7 @@ function storeOf(variant: Variant) {
         storeKey,
         names,
       );
-      return latest && clone({ event: latest.event, cursor: tag(latest.cursor) as string });
+      return latest && clone({ event: latest.event, after: tag(latest.after) as string });
     },
     deleteContext: (storeKey) =>
       (inner.deleteContext as NonNullable<AgentNetworkStore['deleteContext']>)(storeKey),
@@ -100,8 +100,8 @@ function storeOf(variant: Variant) {
 async function reference(inner: AgentNetworkStore, plain: (cursor: string) => string) {
   const page = await inner.readContext(key);
   const events = page.events;
-  if (page.head === undefined) return [];
-  const generation = Number(page.head.split(':')[0]);
+  if (page.after === undefined) return [];
+  const generation = Number(page.after.split(':')[0]);
   const fold = (state: readonly string[], from: number) => {
     const lines = [...state];
     for (const event of events.slice(from)) {

@@ -308,7 +308,7 @@ describe('who follows a conversation whose store is odd', () => {
     await reading.stop();
   });
 
-  test('ends with an error when a page has events and no head', async () => {
+  test('ends with an error when a page has events and no `after`', async () => {
     const store = createInMemoryNetworkStore();
     const { app } = await start(
       { talk: ({ say }) => void say(1) },
@@ -316,19 +316,19 @@ describe('who follows a conversation whose store is odd', () => {
         ...store,
         readContext: async (...args) => ({
           ...(await store.readContext(...args)),
-          head: undefined,
+          after: undefined,
         }),
       },
     );
     await (await app.start(Do.make({ what: 'talk' }), scope)).outcome();
-    await expect(reader(app).next()).rejects.toThrow('without a head');
+    await expect(reader(app).next()).rejects.toThrow('no `after`');
   });
 
   test('ends with an error when a page has something else than events', async () => {
     const store = createInMemoryNetworkStore();
     const { app } = await start(
       { talk: ({ say }) => void say(1) },
-      { ...store, readContext: async () => ({ events: [{} as StoredEvent], head: '1' }) },
+      { ...store, readContext: async () => ({ events: [{} as StoredEvent], after: '1' }) },
     );
     const reading = reader(app, { after: scope });
     await expect(reading.next()).rejects.toThrow(TypeError);

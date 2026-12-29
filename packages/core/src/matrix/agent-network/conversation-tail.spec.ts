@@ -293,7 +293,7 @@ describe('the tails of many conversations', () => {
       });
     /** Somebody who has read the conversation to its end, and reads on when there is more. */
     const follow = async (where: Conversation) => {
-      let at = (await inner.readContext(storeKeyOf(where), { limit: 1 })).head;
+      let at = (await inner.readContext(storeKeyOf(where), { limit: 1 })).after;
       const read: string[] = [];
       const looks: boolean[] = [];
       const tail = tails.open(where, {

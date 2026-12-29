@@ -91,26 +91,26 @@ describe('createEventHistory', () => {
       const first = await history.context({ names: ['prompt', 'answer'], limit: 1 });
       const older = await history.context({
         names: ['prompt', 'answer'],
-        before: first.cursor,
+        before: first.before,
       });
       const prompts = await history.context({ names: ['prompt'] });
-      const newer = await history.context({ names: ['answer'], after: prompts.head });
+      const newer = await history.context({ names: ['answer'], after: prompts.after });
 
       expect(names(first.events)).toEqual(['answer']);
       expect(names(older.events)).toEqual(['prompt', 'answer', 'prompt']);
       expect(names(newer.events)).toEqual(['answer']);
-      expect(typeof first.head).toBe('string');
+      expect(typeof first.after).toBe('string');
     });
 
-    it('reads incrementally: the head of one read is the after of the next', async () => {
+    it('reads incrementally: the `after` of one read goes into the next', async () => {
       const { store } = await recordingStore([event('prompt'), event('chunk')]);
       const history = createEventHistory(store, scope);
 
       const first = await history.context({ names: ['prompt', 'answer'] });
       await store.append(aliceKey, event('chunk'));
       await store.append(aliceKey, event('answer'));
-      const second = await history.context({ names: ['prompt', 'answer'], after: first.head });
-      const third = await history.context({ names: ['prompt', 'answer'], after: second.head });
+      const second = await history.context({ names: ['prompt', 'answer'], after: first.after });
+      const third = await history.context({ names: ['prompt', 'answer'], after: second.after });
 
       expect(names(first.events)).toEqual(['prompt']);
       expect(names(second.events)).toEqual(['answer']);
@@ -152,7 +152,7 @@ describe('createEventHistory', () => {
 
       expect(latest?.event.payload).toEqual({ n: 2 });
       expect(calls).toEqual(['readLatest ["checkpoint"]']);
-      expect(names((await history.context({ after: latest?.cursor })).events)).toEqual(['answer']);
+      expect(names((await history.context({ after: latest?.after })).events)).toEqual(['answer']);
     });
 
     it('falls back to the newest match of readContext without readLatest', async () => {
@@ -171,7 +171,7 @@ describe('createEventHistory', () => {
 
       const latest = await history.latest(['checkpoint', 'reset']);
       await store.append(aliceKey, event('prompt', {}, 'run-2'));
-      const after = await history.context({ after: latest?.cursor });
+      const after = await history.context({ after: latest?.after });
 
       expect(latest?.event.payload).toEqual({ n: 3 });
       expect(calls[0]).toEqual('readContext {"names":["checkpoint","reset"],"limit":1}');
@@ -198,7 +198,7 @@ describe('createEventHistory', () => {
       }
     });
 
-    it('fails when the fallback page has no head (the store breaks the contract)', async () => {
+    it('fails when the fallback page has no `after` (the store breaks the contract)', async () => {
       const store: AgentNetworkStore = {
         append: async () => {},
         readRun: async () => [],
@@ -209,7 +209,7 @@ describe('createEventHistory', () => {
         createEventHistory(store, scope).latest(['checkpoint']),
       );
 
-      expect(error.message).toMatch(/history\.latest: .*head/);
+      expect(error.message).toMatch(/history\.latest: .*no `after`/);
     });
 
     it('an empty names list is undefined, without reading the store', async () => {
@@ -330,7 +330,7 @@ describe('createEventHistory', () => {
         if (newest?.event.name === 'order') {
           expectTypeOf(newest.event.payload.at).toEqualTypeOf<string>();
         }
-        expectTypeOf(newest?.cursor).toEqualTypeOf<string | undefined>();
+        expectTypeOf(newest?.after).toEqualTypeOf<string | undefined>();
         return [latest, newest, await history.latest(Checkpoint)] as const;
       });
 
@@ -452,7 +452,7 @@ describe('createEventHistory', () => {
       expectTypeOf(await history.context()).toEqualTypeOf<EventPage>();
       expectTypeOf(await history.context({ names, limit: 1 })).toEqualTypeOf<EventPage>();
       expectTypeOf(await history.latest(names)).toEqualTypeOf<
-        { readonly event: StoredEvent; readonly cursor: string } | undefined
+        { readonly event: StoredEvent; readonly after: string } | undefined
       >();
     };
     expect(read).toBeTypeOf('function');
@@ -460,7 +460,7 @@ describe('createEventHistory', () => {
     const standIn: EventHistory = {
       run: async () => [],
       context: async () => ({ events: [event('prompt')] }),
-      latest: async () => ({ event: event('prompt'), cursor: '1' }),
+      latest: async () => ({ event: event('prompt'), after: '1' }),
     };
     expect(standIn).toBeTypeOf('object');
   });

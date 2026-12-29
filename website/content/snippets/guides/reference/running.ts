@@ -105,7 +105,7 @@ const shown = await app.history({ contextId, principal }).context({ limit: 50 })
 for await (const { payload } of app.events(
   { contextId, principal },
   // `{ contextId }`, when there was none yet: the place before the first event.
-  { after: shown.head ?? { contextId }, events: [Question, Answer] },
+  { after: shown.after ?? { contextId }, events: [Question, Answer] },
 )) {
   console.log(payload.text);
 }

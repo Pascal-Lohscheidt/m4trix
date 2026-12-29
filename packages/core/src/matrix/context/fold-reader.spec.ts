@@ -114,7 +114,7 @@ const checkpoint = (
   payload: { fold, version, through: through ?? null, state },
 });
 /** A cursor after the context's newest event, as a read now would hand out. */
-const cursorNow = async (history: EventHistory) => (await history.context({ limit: 1 })).head;
+const cursorNow = async (history: EventHistory) => (await history.context({ limit: 1 })).after;
 
 /** An in-memory store with spies on every read, and helpers bound to `key`. */
 const setup = (store: AgentNetworkStore = createInMemoryNetworkStore()) => {
@@ -213,7 +213,7 @@ describe('createFoldReader with a cache: context scope', () => {
     const read = cachedReader(history());
 
     expect(await read(Conversation)).toEqual(['user: hi', 'model: hello']);
-    const { head } = await history().context({ limit: 1 });
+    const { after: head } = await history().context({ limit: 1 });
     readContext.mockClear();
     await append(event(Unrelated, {}), prompt('more'));
 
@@ -529,7 +529,7 @@ describe('createFoldReader with a cache: context scope', () => {
         context: async () => {
           await new Promise((resolve) => setTimeout(resolve, 0));
           reads++;
-          return { events: [checkpoint([`s${reads}`], `t${reads}`)], head: `h${reads}` };
+          return { events: [checkpoint([`s${reads}`], `t${reads}`)], after: `h${reads}` };
         },
       };
 

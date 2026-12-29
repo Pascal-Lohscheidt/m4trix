@@ -83,12 +83,12 @@ export type EventHistory = {
   run(): Promise<readonly StoredEvent[]>;
   /**
    * A page of the context's durable events across its runs, oldest first: the newest `limit`
-   * (all of them without one), before the `before` cursor when given. Pass the page's `cursor` as
+   * (all of them without one), before the `before` cursor when given. Pass the page's `before` as
    * `before` to read the page of older events; it is absent once the first event is reached.
    *
-   * With `after` (a page's `head` or a `latest` cursor) it reads forward instead: the events
-   * appended after that cursor, the oldest `limit` of them. Keep each page's `head` and read
-   * `after` it next time to see only new events. `events` keeps only those of these definitions,
+   * With `after` (that of a page or of `latest`) it reads forward instead: the events
+   * appended after that cursor, the oldest `limit` of them. Keep each page's `after` and pass
+   * it next time to see only new events. `events` keeps only those of these definitions,
    * `names` only those with one of these names; cursors still page the whole context, so filtered
    * reads chain without gaps. `after` and `before` together are an error, and so are `events` and
    * `names`. A page read `after` a cursor of a history that is gone (the context was deleted or
@@ -103,7 +103,7 @@ export type EventHistory = {
   context(options?: ReadContextOptions): Promise<EventPage>;
   /**
    * The context's newest durable event of a definition, or of one of several (or with one of
-   * `names`), and a cursor at it: pass it as `after` to read only the events that followed.
+   * `names`), and a cursor at it: pass its `after` to read only the events that followed.
    * `undefined` when there is none.
    *
    * ```ts
@@ -112,10 +112,10 @@ export type EventHistory = {
    */
   latest<E extends EventDef>(
     events: E | ReadonlyArray<E>,
-  ): Promise<{ readonly event: StoredEventOf<E>; readonly cursor: string } | undefined>;
+  ): Promise<{ readonly event: StoredEventOf<E>; readonly after: string } | undefined>;
   latest(
     names: readonly string[],
-  ): Promise<{ readonly event: StoredEvent; readonly cursor: string } | undefined>;
+  ): Promise<{ readonly event: StoredEvent; readonly after: string } | undefined>;
 };
 
 /** The store key of a history scope (or an event's meta): its principal's namespace and context. */
@@ -168,11 +168,11 @@ function assertReadContextOptions(options: ReadContextOptions | undefined): void
   }
   const before = options?.before;
   if (before !== undefined && typeof before !== 'string') {
-    throw new Error('history.context: before must be a cursor string from an earlier page');
+    throw new Error('history.context: before must be a cursor string (the `before` of a page)');
   }
   const after = options?.after;
   if (after !== undefined && typeof after !== 'string') {
-    throw new Error('history.context: after must be a cursor string (a head or a latest cursor)');
+    throw new Error('history.context: after must be a cursor string (the `after` of a page or of latest)');
   }
   if (after !== undefined && before !== undefined) {
     throw new Error('history.context: pass after or before, not both');
@@ -216,13 +216,13 @@ export function createEventHistory(
       if (names.length === 0) return undefined;
       await beforeRead?.();
       if (store.readLatest) return store.readLatest(key, names);
-      const { events: newest, head } = await store.readContext(key, { names, limit: 1 });
+      const { events: newest, after } = await store.readContext(key, { names, limit: 1 });
       const [event] = newest;
       if (event === undefined) return undefined;
-      if (head === undefined) {
-        throw new Error('history.latest: the store returned a non-empty page without a head');
+      if (after === undefined) {
+        throw new Error('history.latest: the store returned a page with events and no `after`');
       }
-      return { event, cursor: head };
+      return { event, after };
     },
   };
   readers.set(history, ({ contextId, runId }) => store.readRun({ ...key, contextId }, runId));

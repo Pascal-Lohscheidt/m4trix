@@ -218,7 +218,7 @@ For a stop button there is a [ready handler](io-adapters.md#cancelhandler).
 
 | Option | |
 |--------|---|
-| `after` | Where to begin: after this event. It is the `meta` of a stored event, its [SSE id](io-adapters.md#wire-format), or the `head` of a [page of the history](stores.md#pages). `{ contextId }` alone is the place before the first event. Without `after`: from now on |
+| `after` | Where to begin: after this event. It is the `meta` of a stored event, its [SSE id](io-adapters.md#wire-format), or the `after` of a [page of the history](stores.md#pages). `{ contextId }` alone is the place before the first event. Without `after`: from now on |
 | `events` | Only the events of these definitions, typed |
 | `children` | `true`: also the events of the [runs that agents begin](agent.md#run) in it, as for [`run.events`](#events), and of [detached ones](agent.md#detached-runs) |
 

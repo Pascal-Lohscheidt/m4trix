@@ -67,9 +67,9 @@ async function readPage(
     () => store.readContext(storeKeyOf(conversation), options),
     signal,
   );
-  if (page.events.length > 0 && page.head === undefined) {
+  if (page.events.length > 0 && page.after === undefined) {
     // Going on from there would begin again with the first event.
-    throw new Error('The store returned a non-empty page without a head');
+    throw new Error('The store returned a page with events and no `after`');
   }
   return page;
 }
@@ -108,14 +108,14 @@ async function lookBack(
     const page = await readPage(log, { limit: PAGE, ...(before !== undefined && { before }) });
     if (page.events.length > 0) {
       next = page.events;
-      cursor = page.head;
+      cursor = page.after;
     }
     for (let index = page.events.length - 1; index >= 0; index--) {
       const event = page.events[index] as StoredEvent;
       if (!wanted(event)) continue;
       return { after: positionOf(event), next: page.events.slice(index + 1), cursor };
     }
-    before = page.cursor;
+    before = page.before;
     if (before === undefined || (isFirst && !(await isThere()))) {
       return { after: undefined, next, cursor };
     }
@@ -151,11 +151,11 @@ export async function findNow(log: LiveLog): Promise<LogPosition> {
   const isNew = ({ meta: { eventId } }: StoredEvent): boolean =>
     told.has(eventId) || [...writers].some((writing) => writing() === eventId);
   try {
-    const { events, head } = await readPage(log, { limit: 1 });
+    const { events, after } = await readPage(log, { limit: 1 });
     const [newest] = events;
     // Mostly nothing has happened meanwhile, nor is about to.
     if (told.size === 0 && [...writers].every((writing) => writing() === undefined)) {
-      return newest ? { after: positionOf(newest), next: [], cursor: head } : BEGINNING;
+      return newest ? { after: positionOf(newest), next: [], cursor: after } : BEGINNING;
     }
     // Read again, so all that was told is in it. What others write may be in between.
     let next: readonly StoredEvent[] = [];
@@ -163,12 +163,12 @@ export async function findNow(log: LiveLog): Promise<LogPosition> {
     let before: string | undefined;
     for (;;) {
       const page = await readPage(log, { limit: PAGE, ...(before !== undefined && { before }) });
-      cursor ??= page.head;
+      cursor ??= page.after;
       const first = page.events.findIndex(isNew);
       const last = page.events[first < 0 ? page.events.length - 1 : first - 1];
       if (first >= 0) next = [...page.events.slice(first), ...next];
       if (last) return { after: positionOf(last), next, cursor };
-      before = page.cursor;
+      before = page.before;
       if (before === undefined) return { after: undefined, next, cursor };
     }
   } finally {
@@ -304,13 +304,13 @@ export async function readAfter(log: ConversationLog, place: LogPlace): Promise<
   }
   const page = await readPage(log, { after: place, limit: PAGE });
   if (page.reset) throw new PositionNotFoundError(log.conversation.contextId);
-  const { events, head: to = place } = page;
+  const { events, after: to = place } = page;
   return { events, isAll: events.length < PAGE, asOf, at, to };
 }
 
 /** Where the conversation ends now. */
 export const readEnd = async (log: ConversationLog): Promise<LogPlace> =>
-  (await readPage(log, { limit: 1 })).head;
+  (await readPage(log, { limit: 1 })).after;
 
 /** What reads a log on, with each call what comes after the call before. */
 export type LogReader = {

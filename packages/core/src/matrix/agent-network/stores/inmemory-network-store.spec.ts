@@ -478,13 +478,13 @@ describe('createInMemoryNetworkStore', () => {
         return true;
       },
     });
-    const { head, cursor } = await store.readContext(key('c'), { limit: 10, names });
+    const { after: head, before: cursor } = await store.readContext(key('c'), { limit: 10, names });
     // One more says that there are more.
     expect(asked).toBe(11);
     const older = await store.readContext(key('c'), { limit: 10, names, before: cursor });
     expect(older.events.at(-1)?.meta.eventId).toBe('e989');
     expect(asked).toBe(22);
-    const newer = await store.readContext(key('c'), { limit: 5, names, after: older.head });
+    const newer = await store.readContext(key('c'), { limit: 5, names, after: older.after });
     expect(newer.events[0]?.meta.eventId).toBe('e990');
     expect((await store.readContext(key('c'), { limit: 10, names, after: head })).events).toEqual(
       [],
@@ -509,7 +509,7 @@ describe('createInMemoryNetworkStore', () => {
     it('after a cursor of a deleted context, the new history is read from its start', async () => {
       const store = createInMemoryNetworkStore();
       await store.append(key('ctx'), event('ctx', 'old'));
-      const { head, cursor } = await store.readContext(key('ctx'));
+      const { after: head, before: cursor } = await store.readContext(key('ctx'));
       await store.deleteContext?.(key('ctx'));
       await store.append(key('ctx'), event('ctx', 'new-1', 'run-2'));
       await store.append(key('ctx'), event('ctx', 'new-2', 'run-2'));
@@ -523,14 +523,14 @@ describe('createInMemoryNetworkStore', () => {
       expect(cursor).toBeUndefined();
       // Nothing of the new history is older than a page of the deleted one.
       expect(await store.readContext(key('ctx'), { before: head })).toEqual({ events: [] });
-      expect(newest.head).not.toEqual(head);
+      expect(newest.after).not.toEqual(head);
     });
 
     it('a cursor of an expired context is stale, with or without a new history', async () => {
       const { clock, advance } = manualClock();
       const store = createInMemoryNetworkStore({ ttl: '10 minutes', clock });
       await store.append(key('ctx'), event('ctx', 'old'));
-      const { head } = await store.readContext(key('ctx'));
+      const { after: head } = await store.readContext(key('ctx'));
 
       advance(10 * MINUTE);
       expect(await store.readContext(key('ctx'), { after: head })).toEqual({
@@ -547,7 +547,7 @@ describe('createInMemoryNetworkStore', () => {
     it('a cursor of an evicted context is stale', async () => {
       const store = createInMemoryNetworkStore({ maxContexts: 1 });
       await store.append(key('a'), event('a', 'old'));
-      const { head } = await store.readContext(key('a'));
+      const { after: head } = await store.readContext(key('a'));
 
       await store.append(key('b'), event('b', 'other'));
       expect(await store.readContext(key('a'), { after: head })).toEqual({
@@ -560,7 +560,7 @@ describe('createInMemoryNetworkStore', () => {
       const store = createInMemoryNetworkStore();
       await store.append(key('a'), event('a', 'a-1'));
       await store.append(key('b'), event('b', 'b-1'));
-      const { head } = await store.readContext(key('a'));
+      const { after: head } = await store.readContext(key('a'));
 
       const page = await store.readContext(key('b'), { after: head });
       expect(page.events.map((e) => e.name)).toEqual(['b-1']);
@@ -678,8 +678,8 @@ describe('createInMemoryNetworkStore', () => {
       }>();
       expectTypeOf<EventPage>().toEqualTypeOf<{
         readonly events: readonly StoredEvent[];
-        readonly cursor?: string;
-        readonly head?: string;
+        readonly before?: string;
+        readonly after?: string;
         readonly reset?: true;
       }>();
       expectTypeOf<ReadContextOptions>().toEqualTypeOf<{
@@ -692,7 +692,7 @@ describe('createInMemoryNetworkStore', () => {
         | ((
             key: AgentNetworkStoreKey,
             names: readonly string[],
-          ) => Promise<{ readonly event: StoredEvent; readonly cursor: string } | undefined>)
+          ) => Promise<{ readonly event: StoredEvent; readonly after: string } | undefined>)
         | undefined
       >();
     });
@@ -740,7 +740,7 @@ function sequencedStore(): AgentNetworkStore {
       const last = newer[newer.length - 1];
       return {
         events: newer.map(({ event }) => event),
-        ...(last !== undefined && { head: String(last.seq) }),
+        ...(last !== undefined && { after: String(last.seq) }),
       };
     },
   };

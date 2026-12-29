@@ -229,8 +229,8 @@ export const createInMemoryNetworkStore = (
     const newest = positions[positions.length - 1];
     return {
       events: positions.map((position) => log.events[position] as StoredEvent),
-      ...(more && { cursor: `${log.generation}:${oldest}` }),
-      ...(newest !== undefined && { head: `${log.generation}:${newest + 1}` }),
+      ...(more && { before: `${log.generation}:${oldest}` }),
+      ...(newest !== undefined && { after: `${log.generation}:${newest + 1}` }),
     };
   };
 
@@ -346,7 +346,7 @@ export const createInMemoryNetworkStore = (
       const [position] = find(log, log.events.length - 1, -1, { names, limit: 1 });
       if (position === undefined) return undefined;
       const event = log.events[position] as StoredEvent;
-      return { event, cursor: `${log.generation}:${position + 1}` };
+      return { event, after: `${log.generation}:${position + 1}` };
     },
 
     readEnds: async (keys) => {

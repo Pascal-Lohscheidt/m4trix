@@ -139,7 +139,7 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
 
         const page = await store.readContext(key);
         expect(names(page.events)).toEqual(['a', 'b', 'c']);
-        expect(page.cursor).toEqual(undefined);
+        expect(page.before).toEqual(undefined);
       });
 
       it('reads of an unknown context are empty', async () => {
@@ -149,7 +149,7 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         expect(await store.readRun(key, 'run-1')).toEqual([]);
         const page = await store.readContext(key, { limit: 10 });
         expect(page.events).toEqual([]);
-        expect(page.cursor).toEqual(undefined);
+        expect(page.before).toEqual(undefined);
       });
 
       it('returns snapshots: changing a returned array does not change the store', async () => {
@@ -225,7 +225,7 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
     });
 
     describe('paging', () => {
-      it('limit returns the newest events, oldest first, with a cursor to older ones', async () => {
+      it('limit returns the newest events, oldest first, with a `before` to older ones', async () => {
         const store = await createStore();
         const key = freshKey();
         await appendAll(
@@ -236,10 +236,10 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
 
         const page = await store.readContext(key, { limit: 2 });
         expect(names(page.events)).toEqual(['e4', 'e5']);
-        expect(typeof page.cursor).toEqual('string');
+        expect(typeof page.before).toEqual('string');
       });
 
-      it('walks back to the first event with before, then stops handing out a cursor', async () => {
+      it('walks back to the first event with before, then stops handing one out', async () => {
         const store = await createStore();
         const key = freshKey();
         await appendAll(
@@ -249,16 +249,16 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         );
 
         const first = await store.readContext(key, { limit: 2 });
-        const second = await store.readContext(key, { limit: 2, before: first.cursor });
-        const third = await store.readContext(key, { limit: 2, before: second.cursor });
+        const second = await store.readContext(key, { limit: 2, before: first.before });
+        const third = await store.readContext(key, { limit: 2, before: second.before });
 
         expect(names(first.events)).toEqual(['e4', 'e5']);
         expect(names(second.events)).toEqual(['e2', 'e3']);
         expect(names(third.events)).toEqual(['e1']);
-        expect(third.cursor).toEqual(undefined);
+        expect(third.before).toEqual(undefined);
       });
 
-      it('a page that ends exactly at the first event has no cursor', async () => {
+      it('a page that ends exactly at the first event has no `before`', async () => {
         const store = await createStore();
         const key = freshKey();
         await appendAll(
@@ -268,10 +268,10 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         );
 
         const first = await store.readContext(key, { limit: 2 });
-        const second = await store.readContext(key, { limit: 2, before: first.cursor });
+        const second = await store.readContext(key, { limit: 2, before: first.before });
 
         expect(names(second.events)).toEqual(['e1', 'e2']);
-        expect(second.cursor).toEqual(undefined);
+        expect(second.before).toEqual(undefined);
       });
 
       it('before without limit returns everything older than the cursor', async () => {
@@ -284,20 +284,20 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         );
 
         const newest = await store.readContext(key, { limit: 1 });
-        const rest = await store.readContext(key, { before: newest.cursor });
+        const rest = await store.readContext(key, { before: newest.before });
 
         expect(names(rest.events)).toEqual(['e1', 'e2', 'e3']);
-        expect(rest.cursor).toEqual(undefined);
+        expect(rest.before).toEqual(undefined);
       });
 
-      it('a limit beyond the context size returns everything without a cursor', async () => {
+      it('a limit beyond the context size returns everything without a `before`', async () => {
         const store = await createStore();
         const key = freshKey();
         await appendAll(store, key, [makeEvent(key, 'run-1', 'a'), makeEvent(key, 'run-1', 'b')]);
 
         const page = await store.readContext(key, { limit: 50 });
         expect(names(page.events)).toEqual(['a', 'b']);
-        expect(page.cursor).toEqual(undefined);
+        expect(page.before).toEqual(undefined);
       });
 
       it('a cursor stays valid while newer events are appended', async () => {
@@ -311,7 +311,7 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
 
         const first = await store.readContext(key, { limit: 2 });
         await appendAll(store, key, [makeEvent(key, 'run-2', 'e5'), makeEvent(key, 'run-2', 'e6')]);
-        const older = await store.readContext(key, { limit: 2, before: first.cursor });
+        const older = await store.readContext(key, { limit: 2, before: first.before });
 
         expect(names(first.events)).toEqual(['e3', 'e4']);
         expect(names(older.events)).toEqual(['e1', 'e2']);
@@ -326,7 +326,7 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
           makeEvent(key, 'run-1', name, { text: 'x'.repeat(64 * 1024) });
         const rest = Array.from({ length: 31 }, (_, index) => `e${index + 1}`);
         await store.append(key, large('e0'));
-        const { head } = await store.readContext(key);
+        const { after: head } = await store.readContext(key);
         await appendAll(store, key, rest.map(large));
 
         const newest = await store.readContext(key, { limit: 25 });
@@ -338,11 +338,11 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
       });
     });
 
-    describe('head', () => {
-      it('every non-empty page has a head; empty pages have none', async () => {
+    describe('the `after` of a page', () => {
+      it('every page with events has one; empty pages have none', async () => {
         const store = await createStore();
         const key = freshKey();
-        expect((await store.readContext(key)).head).toEqual(undefined);
+        expect((await store.readContext(key)).after).toEqual(undefined);
         await appendAll(
           store,
           key,
@@ -351,14 +351,14 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
 
         const all = await store.readContext(key);
         const newest = await store.readContext(key, { limit: 2 });
-        const older = await store.readContext(key, { limit: 2, before: newest.cursor });
+        const older = await store.readContext(key, { limit: 2, before: newest.before });
         const filtered = await store.readContext(key, { names: ['b'] });
         const none = await store.readContext(key, { names: ['unknown'] });
 
         for (const page of [all, newest, older, filtered]) {
-          expect(typeof page.head).toEqual('string');
+          expect(typeof page.after).toEqual('string');
         }
-        expect(none.head).toEqual(undefined);
+        expect(none.after).toEqual(undefined);
       });
     });
 
@@ -376,7 +376,7 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
 
         const page = await store.readContext(key, { names: ['prompt', 'answer'] });
         expect(names(page.events)).toEqual(['prompt', 'answer', 'prompt']);
-        expect(page.cursor).toEqual(undefined);
+        expect(page.before).toEqual(undefined);
       });
 
       it('names nothing in the context: an empty page', async () => {
@@ -386,8 +386,8 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
 
         const page = await store.readContext(key, { names: ['unknown'], limit: 1 });
         expect(page.events).toEqual([]);
-        expect(page.cursor).toEqual(undefined);
-        expect(page.head).toEqual(undefined);
+        expect(page.before).toEqual(undefined);
+        expect(page.after).toEqual(undefined);
       });
 
       it('limit pages back through the matching events without skipping or repeating', async () => {
@@ -406,19 +406,19 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         const second = await store.readContext(key, {
           names: only,
           limit: 2,
-          before: first.cursor,
+          before: first.before,
         });
         const third = await store.readContext(key, {
           names: only,
           limit: 2,
-          before: second.cursor,
+          before: second.before,
         });
 
         expect(names(first.events)).toEqual(['m4', 'm5']);
         expect(names(second.events)).toEqual(['m2', 'm3']);
         expect(names(third.events)).toEqual(['m1']);
         // Older events remain (x0), but none with one of the names.
-        expect(third.cursor).toEqual(undefined);
+        expect(third.before).toEqual(undefined);
       });
 
       it('a filtered page that ends at the oldest match has no cursor', async () => {
@@ -432,7 +432,7 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
 
         const page = await store.readContext(key, { names: ['m1', 'm2'], limit: 2 });
         expect(names(page.events)).toEqual(['m1', 'm2']);
-        expect(page.cursor).toEqual(undefined);
+        expect(page.before).toEqual(undefined);
       });
 
       it('a filtered cursor stays valid while newer events are appended', async () => {
@@ -447,7 +447,7 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
 
         const first = await store.readContext(key, { names: only, limit: 1 });
         await appendAll(store, key, [makeEvent(key, 'run-2', 'x2'), makeEvent(key, 'run-2', 'm4')]);
-        const older = await store.readContext(key, { names: only, before: first.cursor });
+        const older = await store.readContext(key, { names: only, before: first.before });
 
         expect(names(first.events)).toEqual(['m3']);
         expect(names(older.events)).toEqual(['m1', 'm2']);
@@ -455,11 +455,11 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
     });
 
     describe('after', () => {
-      it('returns the events after the head, oldest first, without a cursor', async () => {
+      it('returns the events after it, oldest first, without a `before`', async () => {
         const store = await createStore();
         const key = freshKey();
         await appendAll(store, key, [makeEvent(key, 'run-1', 'a'), makeEvent(key, 'run-1', 'b')]);
-        const { head } = await store.readContext(key);
+        const { after: head } = await store.readContext(key);
         await appendAll(store, key, [
           makeEvent(key, 'run-2', 'c'),
           makeEvent(key, 'run-1', 'd'),
@@ -468,25 +468,25 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
 
         const page = await store.readContext(key, { after: head });
         expect(names(page.events)).toEqual(['c', 'd', 'e']);
-        expect(page.cursor).toEqual(undefined);
-        expect(page.head).toEqual((await store.readContext(key, { limit: 1 })).head);
+        expect(page.before).toEqual(undefined);
+        expect(page.after).toEqual((await store.readContext(key, { limit: 1 })).after);
         // The cursor belongs to the context's current history.
         expect(page.reset).toEqual(undefined);
       });
 
-      it('after the newest event: an empty page without head or cursor', async () => {
+      it('after the newest event: an empty page without `after` or `before`', async () => {
         const store = await createStore();
         const key = freshKey();
         await appendAll(store, key, [makeEvent(key, 'run-1', 'a'), makeEvent(key, 'run-1', 'b')]);
-        const { head } = await store.readContext(key, { limit: 1 });
+        const { after: head } = await store.readContext(key, { limit: 1 });
 
         const page = await store.readContext(key, { after: head, limit: 5 });
         expect(page.events).toEqual([]);
-        expect(page.cursor).toEqual(undefined);
-        expect(page.head).toEqual(undefined);
+        expect(page.before).toEqual(undefined);
+        expect(page.after).toEqual(undefined);
       });
 
-      it('limit returns the oldest events after the cursor; heads chain forward', async () => {
+      it('limit returns the oldest events after the cursor; pages chain forward', async () => {
         const store = await createStore();
         const key = freshKey();
         await appendAll(
@@ -494,21 +494,21 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
           key,
           ['e1', 'e2', 'e3', 'e4', 'e5', 'e6'].map((name) => makeEvent(key, 'run-1', name)),
         );
-        const start = (await store.readContext(key, { names: ['e1'] })).head;
+        const start = (await store.readContext(key, { names: ['e1'] })).after;
 
         const first = await store.readContext(key, { after: start, limit: 2 });
-        const second = await store.readContext(key, { after: first.head, limit: 2 });
-        const third = await store.readContext(key, { after: second.head, limit: 2 });
-        const fourth = await store.readContext(key, { after: third.head, limit: 2 });
+        const second = await store.readContext(key, { after: first.after, limit: 2 });
+        const third = await store.readContext(key, { after: second.after, limit: 2 });
+        const fourth = await store.readContext(key, { after: third.after, limit: 2 });
 
         expect(names(first.events)).toEqual(['e2', 'e3']);
-        expect(first.cursor).toEqual(undefined);
+        expect(first.before).toEqual(undefined);
         expect(names(second.events)).toEqual(['e4', 'e5']);
         expect(names(third.events)).toEqual(['e6']);
         expect(fourth.events).toEqual([]);
       });
 
-      it('the head of an older page reads the events newer than that page', async () => {
+      it('that of an older page reads the events newer than that page', async () => {
         const store = await createStore();
         const key = freshKey();
         await appendAll(
@@ -518,18 +518,18 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         );
 
         const newest = await store.readContext(key, { limit: 2 });
-        const older = await store.readContext(key, { limit: 2, before: newest.cursor });
-        const newer = await store.readContext(key, { after: older.head });
+        const older = await store.readContext(key, { limit: 2, before: newest.before });
+        const newer = await store.readContext(key, { after: older.after });
 
         expect(names(older.events)).toEqual(['e2', 'e3']);
         expect(names(newer.events)).toEqual(['e4', 'e5']);
       });
 
-      it('a head stays valid while newer events are appended', async () => {
+      it('it stays valid while newer events are appended', async () => {
         const store = await createStore();
         const key = freshKey();
         await appendAll(store, key, [makeEvent(key, 'run-1', 'a')]);
-        const { head } = await store.readContext(key);
+        const { after: head } = await store.readContext(key);
 
         await appendAll(store, key, [makeEvent(key, 'run-2', 'b')]);
         const once = await store.readContext(key, { after: head });
@@ -554,13 +554,13 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
             for (let i = 0; i < 5; i++) {
               await store.append(key, makeEvent(key, `run-${writer}`, `w${writer}#${i}`));
               const page = await store.readContext(key);
-              snapshots.push({ ids: ids(page.events), head: page.head });
+              snapshots.push({ ids: ids(page.events), head: page.after });
             }
           }),
         );
 
-        // Each page read is a prefix of the final log, and reading after its head returns exactly
-        // the rest: no event became visible at a position before a head handed out earlier.
+        // Each page read is a prefix of the final log, and reading after it returns exactly
+        // the rest: no event became visible at a position before a cursor handed out earlier.
         const all = ids((await store.readContext(key)).events);
         expect(all.length).toEqual(20);
         for (const { ids: seen, head } of snapshots) {
@@ -583,24 +583,24 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         // Thrown or rejected: either way the read fails.
         let failure: unknown;
         try {
-          await store.readContext(key, { after: page.head, before: page.cursor });
+          await store.readContext(key, { after: page.after, before: page.before });
         } catch (error) {
           failure = error;
         }
         expect(failure instanceof Error).toEqual(true);
       });
 
-      it('filtered heads chain forward over events with other names, never skipping or repeating', async () => {
+      it('filtered pages chain forward over events with other names, never skipping or repeating', async () => {
         const store = await createStore();
         const key = freshKey();
         const only = ['prompt', 'answer'];
         const seen: string[] = [];
         let cursor: string | undefined;
-        // Read incrementally (as a cache does): keep the last head, read after it.
+        // Read incrementally (as a cache does): keep the last `after`, read on from it.
         const readNew = async (): Promise<void> => {
           const page = await store.readContext(key, { names: only, after: cursor });
           seen.push(...page.events.map((event) => event.meta.eventId as string));
-          cursor = page.head ?? cursor;
+          cursor = page.after ?? cursor;
         };
         const appended: StoredEvent[] = [];
         const append = async (runId: string, name: string): Promise<void> => {
@@ -639,11 +639,11 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
           ['m1', 'x1', 'm2', 'x2', 'm3', 'x3'].map((name) => makeEvent(key, 'run-1', name)),
         );
         const only = ['m1', 'm2', 'm3'];
-        const start = (await store.readContext(key, { names: ['m1'] })).head;
+        const start = (await store.readContext(key, { names: ['m1'] })).after;
 
         const first = await store.readContext(key, { names: only, after: start, limit: 1 });
-        const second = await store.readContext(key, { names: only, after: first.head, limit: 1 });
-        const third = await store.readContext(key, { names: only, after: second.head, limit: 1 });
+        const second = await store.readContext(key, { names: only, after: first.after, limit: 1 });
+        const third = await store.readContext(key, { names: only, after: second.after, limit: 1 });
 
         expect(names(first.events)).toEqual(['m2']);
         expect(names(second.events)).toEqual(['m3']);
@@ -732,14 +732,14 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         const either = await store.readLatest(key, ['checkpoint', 'reset']);
 
         expect(latest?.event.payload).toEqual({ n: 3 });
-        expect(names((await store.readContext(key, { after: latest?.cursor })).events)).toEqual([
+        expect(names((await store.readContext(key, { after: latest?.after })).events)).toEqual([
           'c',
           'reset',
           'd',
         ]);
         expect(either?.event.payload).toEqual({ n: 4 });
         expect(
-          names((await store.readContext(key, { names: ['d'], after: either?.cursor })).events),
+          names((await store.readContext(key, { names: ['d'], after: either?.after })).events),
         ).toEqual(['d']);
         const page = await store.readContext(key, { names: ['checkpoint'], limit: 1 });
         expect(page.events).toEqual([latest?.event]);
@@ -757,7 +757,7 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
 
         await appendAll(store, key, [makeEvent(key, 'run-2', 'b')]);
 
-        expect(names((await store.readContext(key, { after: latest?.cursor })).events)).toEqual([
+        expect(names((await store.readContext(key, { after: latest?.after })).events)).toEqual([
           'a',
           'b',
         ]);
@@ -796,7 +796,7 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
     describe('readEnds', () => {
       /** Where the conversation ends, as a page of it says. */
       const endOf = async (store: AgentNetworkStore, key: AgentNetworkStoreKey) =>
-        (await store.readContext(key, { limit: 1 })).head;
+        (await store.readContext(key, { limit: 1 })).after;
 
       it('says where each conversation ends, in the order in which they were asked for', async () => {
         const store = await createStore();
@@ -972,7 +972,7 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         if (!store.deleteContext) return;
         const key = freshKey();
         await appendAll(store, key, [makeEvent(key, 'run-1', 'a'), makeEvent(key, 'run-1', 'b')]);
-        const { head } = await store.readContext(key);
+        const { after: head } = await store.readContext(key);
 
         await store.deleteContext(key);
         await appendAll(store, key, [
@@ -984,13 +984,13 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         const page = await store.readContext(key, { after: head });
         expect(page.reset).toEqual(true);
         expect(names(page.events)).toEqual(['c', 'a', 'd']);
-        expect(page.head).toEqual((await store.readContext(key, { limit: 1 })).head);
+        expect(page.after).toEqual((await store.readContext(key, { limit: 1 })).after);
         // Filtered and limited reads start over the same way.
         const filtered = await store.readContext(key, { after: head, names: ['a', 'd'], limit: 1 });
         expect(filtered.reset).toEqual(true);
         expect(names(filtered.events)).toEqual(['a']);
-        // Its own heads are current: reading on from them is not a reset.
-        const next = await store.readContext(key, { after: page.head });
+        // Its own cursors are current: reading on from them is not a reset.
+        const next = await store.readContext(key, { after: page.after });
         expect(next).toEqual({ events: [] });
       });
 
@@ -1004,7 +1004,7 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         await store.deleteContext(key);
         await appendAll(store, key, [makeEvent(key, 'run-2', 'c')]);
 
-        const page = await store.readContext(key, { after: latest?.cursor });
+        const page = await store.readContext(key, { after: latest?.after });
         expect(page.reset).toEqual(true);
         expect(names(page.events)).toEqual(['c']);
       });
@@ -1016,12 +1016,12 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         const key = freshKey();
         const empty = freshKey();
         await appendAll(store, key, [makeEvent(key, 'run-1', 'a'), makeEvent(key, 'run-1', 'b')]);
-        const { head } = await store.readContext(key);
+        const { after: head } = await store.readContext(key);
 
         for (const after of ['pg:1234', 'not a cursor', '\u2603']) {
           expect(await store.readContext(key, { after })).toEqual({
             events: (await store.readContext(key)).events,
-            head,
+            after: head,
             reset: true,
           });
           const filtered = await store.readContext(key, { after, names: ['b'] });
@@ -1035,7 +1035,7 @@ export function runStoreContract(test: StoreContractTestApi, createStore: Create
         if (!store.deleteContext) return;
         const key = freshKey();
         await appendAll(store, key, [makeEvent(key, 'run-1', 'a')]);
-        const { head } = await store.readContext(key);
+        const { after: head } = await store.readContext(key);
 
         await store.deleteContext(key);
 

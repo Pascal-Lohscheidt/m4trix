@@ -178,8 +178,8 @@ export async function openFileNetworkStore(file: string): Promise<FileNetworkSto
     const newest = positions[positions.length - 1];
     return {
       events: positions.map((position) => parse(log[position] as Entry)),
-      ...(more && { cursor: cursorAt(oldest) }),
-      ...(newest !== undefined && { head: cursorAt(newest + 1) }),
+      ...(more && { before: cursorAt(oldest) }),
+      ...(newest !== undefined && { after: cursorAt(newest + 1) }),
     };
   };
 

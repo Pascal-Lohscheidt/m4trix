@@ -221,10 +221,10 @@ async function foldContext(
     }
     const events: EnvelopeLike[] = page.events.filter((event) => event.name !== checkpointName);
     return {
-      // An empty page has no head: keep the cursor.
+      // An empty page has no `after`: keep the cursor.
       entry: {
         state: foldStoredEvents(fold, checkpoint ? checkpoint.state : state, events, onSkip),
-        cursor: page.head ?? cursor,
+        cursor: page.after ?? cursor,
       },
       start,
       events: events.length + (checkpoint ? 1 : 0),

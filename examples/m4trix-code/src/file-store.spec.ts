@@ -72,7 +72,7 @@ describe('file store', () => {
     await first.append(key, event('run-1', 'a'));
     await first.append(other, event('run-1', 'x'));
     await first.append(key, event('run-1', 'b'));
-    const { head } = await first.readContext(key);
+    const { after } = await first.readContext(key);
     await first.append(key, event('run-2', 'c'));
 
     // As after a restart: nothing shared with the first instance but the file.
@@ -82,10 +82,10 @@ describe('file store', () => {
     expect(names((await second.readContext(other)).events)).toEqual(['x']);
     // A cursor handed out before the restart (e.g. a checkpoint's `through`) is a position in
     // the reopened history, not a reset.
-    expect(head).toBe('jsonl:2');
-    expect(await second.readContext(key, { after: head })).toEqual({
+    expect(after).toBe('jsonl:2');
+    expect(await second.readContext(key, { after })).toEqual({
       events: [event('run-2', 'c')],
-      head: 'jsonl:3',
+      after: 'jsonl:3',
     });
   });
 
@@ -184,7 +184,7 @@ describe('file store', () => {
     for (const after of ['jsonl:9', '1', '0:1', 'jsonl:-1', 'jsonl:1x']) {
       expect(await store.readContext(key, { after })).toEqual({
         events: [event('run-1', 'a')],
-        head: 'jsonl:1',
+        after: 'jsonl:1',
         reset: true,
       });
     }

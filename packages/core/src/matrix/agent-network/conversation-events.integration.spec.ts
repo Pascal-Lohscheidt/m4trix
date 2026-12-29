@@ -224,9 +224,9 @@ describe.each(WHERE)('app.events, runs %s: after an event', (_, isThere) => {
     await following.stop();
   });
 
-  test('given the head of a page of the history', async () => {
+  test('given the `after` of a page of the history', async () => {
     const { app, stored } = await twoRuns();
-    const { head } = await app.history(scope).context({ limit: 3 });
+    const { after: head } = await app.history(scope).context({ limit: 3 });
     const following = read(app.events(scope, { after: head }));
     await (await app.start(Ask.make({ text: 'three' }), scope)).outcome();
     await vi.waitFor(() => expect(following.names()).toContain(completed));
@@ -234,7 +234,7 @@ describe.each(WHERE)('app.events, runs %s: after an event', (_, isThere) => {
     await following.stop();
 
     // That of an older page, and a cursor at an event.
-    const { cursor } = (await app.history(scope).latest(Ask)) ?? {};
+    const { after: cursor } = (await app.history(scope).latest(Ask)) ?? {};
     const second = read(app.events(scope, { after: cursor }));
     const { events } = await app.history(scope).context();
     const from = idsOf(events).indexOf(idsOf(following.seen)[0]) + 1;
@@ -314,7 +314,7 @@ describe.each(WHERE)('app.events, runs %s: after an event', (_, isThere) => {
   test('rejects when the conversation does not have it', async () => {
     const { app, store, stored } = await twoRuns();
     const [first] = stored as [StoredEvent];
-    const { head = '' } = await app.history(scope).context();
+    const { after: head = '' } = await app.history(scope).context();
     const notThere: ReadonlyArray<NonNullable<FollowOptions['after']>> = [
       { ...first.meta, eventId: 'other' },
       { ...first.meta, runId: 'other' },

@@ -45,16 +45,16 @@ export type ReadContextOptions = {
    * database can end before that (DynamoDB: after 1 MB), read on until there are `limit` events.
    */
   readonly limit?: number;
-  /** A `cursor` from an earlier page: only events appended before that page are returned. */
+  /** The `before` of an earlier page: only events appended before that page are returned. */
   readonly before?: string;
   /**
-   * A `head` (or a `readLatest` cursor): only events appended after the event it points at are
+   * The `after` of a page or of `readLatest`: only events appended after the event it points at are
    * returned, oldest first, so `limit` pages forward. Cannot be combined with `before`.
    */
   readonly after?: string;
   /**
    * Only events with one of these names. Cursors stay positions in the whole context, so a
-   * filtered page's `cursor` and `head` page on consistently, also when events with other names
+   * filtered page's `before` and `after` page on consistently, also when events with other names
    * are appended in between. `history` never passes an empty list.
    */
   readonly names?: readonly string[];
@@ -67,15 +67,15 @@ export type ReadContextOptions = {
 export type EventPage<TEvent = StoredEvent> = {
   readonly events: readonly TEvent[];
   /**
-   * Pass it as `before` to read the page of older events. Absent once no older events (with one
+   * A cursor at the page's oldest event: pass it as `before` to read the page of older events. Absent once no older events (with one
    * of `names`, when given) remain, and on pages read with `after`.
    */
-  readonly cursor?: string;
+  readonly before?: string;
   /**
    * A cursor at the page's newest event: pass it as `after` to read only the events appended
    * after this page. Present whenever the page is non-empty.
    */
-  readonly head?: string;
+  readonly after?: string;
   /**
    * Set on a page read with an `after` cursor that does not belong to the context's current
    * history: the context was deleted, expired or evicted since the cursor was handed out (and
@@ -148,17 +148,17 @@ export interface AgentNetworkStore {
   readContext(key: AgentNetworkStoreKey, options?: ReadContextOptions): Promise<EventPage>;
   /**
    * Optional, for stores that can look it up cheaply (e.g. an index on the event name): the
-   * context's newest event with one of `names`, and a cursor at it to pass as `after`; `undefined`
+   * context's newest event with one of `names`, and a cursor at it (`after`, for the option of that name); `undefined`
    * when there is none. Without it, `history.latest` reads `readContext({ names, limit: 1 })`.
    */
   readLatest?(
     key: AgentNetworkStoreKey,
     names: readonly string[],
-  ): Promise<{ readonly event: StoredEvent; readonly cursor: string } | undefined>;
+  ): Promise<{ readonly event: StoredEvent; readonly after: string } | undefined>;
   /**
    * Optional, for a store that several processes share: where each of these conversations ends, in
    * the order in which they are asked for. That is a cursor at its newest event, in the same words as
-   * the `head` of a page that ends there; `undefined` for a conversation without events.
+   * the `after` of a page that ends there; `undefined` for a conversation without events.
    *
    * Answer with one query to your database. A process that has open chats asks this once a second,
    * for all of them (up to 1,000 at a time), and reads only those that have something new. Without

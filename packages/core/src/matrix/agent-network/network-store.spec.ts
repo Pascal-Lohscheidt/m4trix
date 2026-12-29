@@ -249,7 +249,7 @@ describe('network store', () => {
       const pages = await readHistoryInRun(
         async (history) => {
           const newest = await history.context({ limit: 3 });
-          const older = await history.context({ limit: 3, before: newest.cursor });
+          const older = await history.context({ limit: 3, before: newest.before });
           const all = await history.context();
           return { newest, older, all };
         },
@@ -257,9 +257,9 @@ describe('network store', () => {
       );
 
       expect(pages.newest.events.map((e) => e.name)).toEqual(['e4', 'e5', 'request']);
-      expect(pages.newest.cursor).toEqual(expect.any(String));
+      expect(pages.newest.before).toEqual(expect.any(String));
       expect(pages.older.events.map((e) => e.name)).toEqual(['e1', 'e2', 'e3']);
-      expect(pages.older.cursor).toBeUndefined();
+      expect(pages.older.before).toBeUndefined();
       expect(pages.all.events.map((e) => e.name)).toEqual([
         'e1',
         'e2',

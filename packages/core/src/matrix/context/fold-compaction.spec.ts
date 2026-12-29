@@ -103,7 +103,7 @@ describe('CompactingFoldReader#compact', () => {
     const { history, append, published, reader } = setup();
     await append(prompt('one'), reply('first'));
     const read = reader();
-    const through = (await history.context({ limit: 1 })).head;
+    const through = (await history.context({ limit: 1 })).after;
     const next = vi.fn(async (state: unknown) => ({ state: [`summary of ${String(state)}`] }));
 
     const result = await read.compact?.(makeLog(), next);
