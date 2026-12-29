@@ -12,8 +12,11 @@ import { serveStore } from './stores/remote-store.spec-helper.js';
 
 const LEASE = 2_000;
 
-/** A process of a shop: its `clerk` asks before it sells, its `speaker` repeats what it is told. */
-const shop = (port: number, todo: string) => `
+/**
+ * A process of a shop: its `clerk` asks before it sells, its `speaker` repeats what it is told. With
+ * `recovery` it carries on the runs of those that are gone.
+ */
+const shop = (port: number, todo: string, { recovery = false } = {}) => `
   import { Schema as S } from 'effect';
   import { Agent, AgentNetwork, AgentNetworkEvent } from './index.js';
   import { connectStore } from './matrix/agent-network/stores/remote-store.spec-helper.js';
@@ -35,7 +38,7 @@ const shop = (port: number, todo: string) => `
       registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
     }
   }, { store, name: 'shop', lease: ${LEASE} });
-  const app = await network.start();
+  const app = await network.start({ recovery: ${recovery} });
   const chat = { contextId: 'chat' };
   const told = ({ name, payload: { text } }) => [name.replace('m4trix:', ''), text].join(' ').trim();
   const note = (text) => console.log('> ' + text);
@@ -75,7 +78,8 @@ describe('a run of another process', () => {
     if (!store.runs) throw new Error('the in-memory store has a ledger');
     const { port, close } = await serveStore({ ...store, runs: store.runs });
     closing.push(close);
-    const start = (todo: string) => startScript(shop(port, todo));
+    const start = (todo: string, how?: { readonly recovery: boolean }) =>
+      startScript(shop(port, todo, how));
     const seller = await start(sells);
     const log = async (): Promise<string[]> => {
       const { events } = await store.readContext({ namespace: 'anonymous', contextId: 'chat' });
@@ -129,7 +133,7 @@ describe('a run of another process', () => {
     expect(await log()).toEqual(['order book', 'may-i book', 'run.cancelled']);
   }, 30_000);
 
-  it('ends for who follows it when its process is killed, and a message that waited has its turn', async () => {
+  it('ends for who follows it when its process is killed and none carries it on: what waited has its turn', async () => {
     const { seller, start, log } = await open();
     const other = await start(
       follows(`
@@ -152,6 +156,35 @@ describe('a run of another process', () => {
     expect(readBy(other.output)).toEqual(whole);
     expect(notesOf(other.output)).toEqual(['> waits', '> completed']);
     expect(other.output()).toContain('[m4trix] ended run run-1 as failed (abandoned)');
+  }, 30_000);
+
+  it('goes on for who follows it when its process is killed, and another one carries it on', async () => {
+    const { seller, start, log } = await open();
+    const other = await start(
+      follows(`
+        if (name === 'may-i') {
+          globalThis.request = meta;
+          note('waits');
+        }
+        if (name === 'm4trix:run.recovered') {
+          note(await app.reply(request, Answer.make({ text: 'yes' })));
+        }
+        if (name === 'm4trix:run.completed') break;
+      `),
+    );
+    await expect.poll(other.output, { timeout: 15_000 }).toContain('waits');
+    seller.child.kill('SIGKILL');
+    expect(await seller.exited).toBe(null);
+    await start('await never;', { recovery: true });
+    expect(await other.exited).toBe(0);
+
+    const whole = [
+      ...['order book', 'may-i book', 'run.recovered'],
+      ...['answer yes', 'sold yes', 'run.completed'],
+    ];
+    expect(await log()).toEqual(whole);
+    expect(readBy(other.output)).toEqual(whole);
+    expect(notesOf(other.output)).toEqual(['> waits', '> true']);
   }, 30_000);
 
   it('goes on with what a process has sent it that is killed then', async () => {

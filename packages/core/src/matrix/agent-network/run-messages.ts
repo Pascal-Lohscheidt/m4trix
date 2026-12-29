@@ -183,7 +183,7 @@ export function createRunReceiver(own: {
       // Who sent it may be told so before this process is: the run is not over without it then.
       release = run.hold();
       const { isTaken } = await noteReply(running, id, { isTaken: true });
-      if (!isTaken) run.returnAnswer(event);
+      if (!isTaken) run.returnAnswer(id);
       return isTaken;
     };
     try {
@@ -206,6 +206,8 @@ export function createRunReceiver(own: {
       }
       const issues =
         error instanceof InvalidEventError ? error.issues : [{ path: '', message: String(error) }];
+      // A process before this one may have promised it to an ask.
+      run.returnAnswer(id);
       await noteReply(running, id, { isTaken: false, issues });
     } finally {
       release();

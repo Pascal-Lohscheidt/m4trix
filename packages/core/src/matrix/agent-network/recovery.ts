@@ -56,7 +56,12 @@ import {
 } from './run-lifecycle.js';
 import type { ClaimedRun, PrincipalOf, RunStarter } from './run-starter.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
-import { isFencedError, type RunLedger, type RunRecord } from './stores/run-ledger.js';
+import {
+  isFencedError,
+  type RunLedger,
+  type RunMessage,
+  type RunRecord,
+} from './stores/run-ledger.js';
 import { createSuspects } from './suspects.js';
 import { createTreeAttempts, type Tree } from './tree-attempts.js';
 
@@ -135,7 +140,10 @@ const checked =
     );
   };
 
-type Notes = Awaited<ReturnType<RunLedger['notes']>>;
+type Known = {
+  readonly notes: Awaited<ReturnType<RunLedger['notes']>>;
+  readonly sent: readonly RunMessage[];
+};
 
 /** A run that was begun in one of `Found`, and is not carried on with it. */
 type StoredRun = { readonly record: RunRecord; readonly log: readonly StoredEvent[] };
@@ -185,10 +193,10 @@ export function createRecovery(own: {
   /* ─── Reading ─── */
 
   /**
-   * `notesOfFirst`: what is noted of the first run. `isRead` is called when the store has said all: who
-   * the principals are, the app has to say.
+   * `known`: what is noted of the first run, and what others have sent to them all that nobody is done
+   * with. `isRead` is called when the store has said all: who the principals are, the app has to say.
    */
-  const read = async (tree: Tree, notesOfFirst: Notes, isRead: () => void): Promise<Found[]> => {
+  const read = async (tree: Tree, known: Known, isRead: () => void): Promise<Found[]> => {
     const ids = new Set(tree.map(({ runId }) => runId));
     const principals = new Map<string, Promise<Principal | undefined>>();
     const principalOf = (id: string): Promise<Principal | undefined> => {
@@ -203,9 +211,12 @@ export function createRecovery(own: {
         const { principalId } = data;
         const [log, notes] = await Promise.all([
           store.readRun(key, runId),
-          record === tree[0] ? notesOfFirst : ledger.notes(record),
+          record === tree[0] ? known.notes : ledger.notes(record),
         ]);
-        const work = readEarlierWork({ epoch, log, notes });
+        const work = readEarlierWork({
+          ...{ epoch, log, notes },
+          sent: known.sent.filter(({ run }) => run.runId === runId),
+        });
         const [{ ended, begun }, detached] = await Promise.all([
           readEnded(log, principalId, ids),
           readDetached(work, principalId),
@@ -659,7 +670,11 @@ export function createRecovery(own: {
   const goOn = async (tree: Tree, isRead: () => void, isItsTurn = false): Promise<void> => {
     const first = tree[0] as RunRecord;
     // Nobody is to work on those again.
-    const open = await abandoned.endCancelled(leftOf(tree), ownership, internals.foundBy);
+    const { open, sent } = await abandoned.endCancelled(
+      leftOf(tree),
+      ownership,
+      internals.foundBy,
+    );
     left.set(first, open);
     if (open.length === 0) return;
     const notes = await ledger.notes(first);
@@ -684,7 +699,7 @@ export function createRecovery(own: {
     if (unread >= SUSPECT && !isItsTurn) return waitForTurn(unread);
     const reading = readNote(first);
     await ledger.note(first, reading.id, reading.value);
-    const found = await read(open, notes, isRead);
+    const found = await read(open, { notes, sent }, isRead);
     if (isStopped) return;
     const now: Progress = {
       stored: sumOf(found.map(({ stored }) => stored)),

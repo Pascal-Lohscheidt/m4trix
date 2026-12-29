@@ -13,11 +13,12 @@ import { contextId, key, shareStore, startTalk, useTalks } from './talks.spec-he
  * Two processes with one store, in which agents ask one question after the other, and give some of
  * them up. Several people answer each of them, in either process, at once or late, also twice. Some
  * runs are cancelled. The store is slow, fails before or after it has done what it was asked, and a
- * process sleeps for longer than its lease. Whatever happens:
+ * process sleeps for longer than its lease: the other one ends its runs then, or carries them on.
+ * Whatever happens:
  *
  * - a question has one answer at most, and its agent gets the one that the log has;
  * - who is told `false` has not given it, nor will have, and who is told `true` has: unless the run was
- *   cancelled or lost in that moment, and the question has no answer then;
+ *   cancelled or given up in that moment, and the question has no answer then;
  * - a question that is still open can be answered from either process;
  * - every run has one end, with nothing after it, and no process has a timer left.
  */
@@ -30,7 +31,10 @@ const Answer = AgentNetworkEvent.of('answer', S.Struct({ by: S.String }));
 const sleep = (millis: number) => new Promise<void>((resolve) => setTimeout(resolve, millis));
 
 /** What came of all of it, in all schedules. */
-const seen = { answered: 0, refused: 0, unknown: 0, givenUp: 0, cancelled: 0, lost: 0 };
+const seen = {
+  ...{ answered: 0, refused: 0, unknown: 0, givenUp: 0 },
+  ...{ cancelled: 0, lost: 0, recovered: 0 },
+};
 
 useTalks();
 
@@ -38,7 +42,11 @@ useTalks();
 async function startProcess(
   shared: ReturnType<typeof shareStore>,
   random: Random,
-  { failures, onQuestion }: { failures: number; onQuestion: (meta: EventMeta) => void },
+  {
+    failures,
+    recovery,
+    onQuestion,
+  }: { failures: number; recovery: boolean; onQuestion: (meta: EventMeta) => void },
 ) {
   let failing = failures;
   let awake: Promise<void> | undefined;
@@ -72,7 +80,12 @@ async function startProcess(
     });
   const { app, network } = await startTalk(
     { store },
-    { agents: [quizmaster], hasSpeaker: false, setup: { lease: LEASE } },
+    {
+      agents: [quizmaster],
+      hasSpeaker: false,
+      setup: { lease: LEASE },
+      start: { recovery: recovery && {} },
+    },
   );
   const listenOn = async (): Promise<void> => {
     try {
@@ -147,7 +160,7 @@ describe('questions of two processes with one store', () => {
         busy.push(person());
       }
     };
-    const options = { failures, onQuestion };
+    const options = { failures, onQuestion, recovery: seed % 2 === 0 };
     const here = await startProcess(shared, random, options);
     const there = await startProcess(shared, random, options);
     const both = [here, there] as const;
@@ -186,9 +199,16 @@ describe('questions of two processes with one store', () => {
         .filter(({ meta }) => !answered.has(meta.eventId))
         .map(({ meta }) => meta);
     };
-    const isOver = () =>
-      both.every(({ network }) => [...network.getRunRegistry().all()].length < 1);
-    while (!isOver()) {
+    /** One that is carried on may have to wait for its turn, and no process knows it then. */
+    const isOver = async (): Promise<boolean> => {
+      const log = await logged();
+      const ended = new Set(log.filter(isRunEndEnvelope).map(({ meta }) => meta.runId));
+      return (
+        log.every(({ meta }) => ended.has(meta.runId)) &&
+        both.every(({ network }) => [...network.getRunRegistry().all()].length < 1)
+      );
+    };
+    while (!(await isOver())) {
       for (const question of await openOnes()) {
         const isTaken = await letTimePass(answer(random.oneOf(both), question), 5);
         expect(isTaken).toEqual(expect.any(Boolean));
@@ -225,11 +245,12 @@ describe('questions of two processes with one store', () => {
       expect(stored && byOf(stored), `the answer to ${question}`).toBe(by);
     }
 
-    const ends = log.filter(isRunEndEnvelope).map(({ name }) => name);
+    const times = (event: string) => log.filter(({ name }) => name === event).length;
     seen.answered += answers.length;
     seen.refused += told.filter(({ isTaken }) => isTaken === false).length;
     seen.unknown += told.filter(({ isTaken }) => isTaken instanceof Error).length;
-    seen.cancelled += ends.filter((name) => name === 'm4trix:run.cancelled').length;
-    seen.lost += ends.filter((name) => name === 'm4trix:run.failed').length;
+    seen.cancelled += times('m4trix:run.cancelled');
+    seen.lost += times('m4trix:run.failed');
+    seen.recovered += times('m4trix:run.recovered');
   });
 });

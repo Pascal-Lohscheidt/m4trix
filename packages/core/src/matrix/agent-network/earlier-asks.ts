@@ -2,7 +2,7 @@ import { Deferred, Effect, Exit, Result, Schedule } from 'effect';
 import type { NetworkLogger } from '../logger.js';
 import type { Ask, RunAsks } from './asks.js';
 import { isAsk } from './earlier-invocation.js';
-import type { EarlierWork } from './earlier-work.js';
+import { type EarlierWork, isFromOutside } from './earlier-work.js';
 import type { Envelope } from './envelope.js';
 import type { EventPayloads } from './event-payloads.js';
 import { AskFailedError } from './replies.js';
@@ -23,6 +23,8 @@ export function recallAsks(asks: RunAsks, work: EarlierWork): void {
     ...work.notes.handled.flatMap(({ gaveUp = [] }) => gaveUp),
     ...[...work.notes.told.values()].flat().flatMap(({ timedOut = [] }) => timedOut),
   ]);
+  // Nearly always the answer. If not, only who asks can say so.
+  const saidTo = new Set(work.log.filter(isFromOutside).map(({ meta }) => meta.correlationId));
   for (const event of work.log) {
     if (!isAsk(event)) continue;
     const { eventId: id, agent = '', causationId = '' } = event.meta;
@@ -44,7 +46,9 @@ export function recallAsks(asks: RunAsks, work: EarlierWork): void {
       trigger: causationId,
       within: byId.get(causationId)?.meta.correlationId,
       failure,
-      state: failed || givenUp.has(id) ? 'given-up' : isOver ? 'answered' : 'open',
+      state:
+        failed || givenUp.has(id) ? 'given-up' : isOver || saidTo.has(id) ? 'answered' : 'open',
+      promisedTo: work.promised.get(id),
       isAnswer: ({ meta }) => {
         const isIt = meta.correlationId === id && meta.eventId !== id;
         if (isIt) ask.state = 'answered';

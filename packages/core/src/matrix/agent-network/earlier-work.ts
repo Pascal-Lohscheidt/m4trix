@@ -1,13 +1,15 @@
 import { mergeUsage, type RunUsage } from '../usage.js';
 import { isReport } from './child-ended.js';
+import type { AgentErrorPayload } from './run-lifecycle.js';
 import {
   isReservedEventName,
-  type RunRecoveredPayload,
   RunLifecycleEvent,
+  type RunRecoveredPayload,
 } from './run-lifecycle.js';
-import type { AgentErrorPayload } from './run-lifecycle.js';
+import { type EventRequest, type ReplyNote, replyNoteOf, requestOf } from './run-messages.js';
 import { type EarlierNotes, invocationKey, readNotes } from './run-notes.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
+import type { RunMessage } from './stores/run-ledger.js';
 import type { EarlierTold } from './told.js';
 
 /**
@@ -22,6 +24,11 @@ export type EarlierWork = {
   readonly notes: EarlierNotes;
   /** Whether the agent is done with the event, by returning or by failing, or has taken it before. */
   readonly isHandled: (agentId: string, eventId: string) => boolean;
+  /**
+   * The answers from outside that were said to be taken, and are still to be stored: the id of each
+   * by the `ask` that has it.
+   */
+  readonly promised: ReadonlyMap<string, string>;
   /** Which attempt it is for an agent that is given the event now. */
   readonly attemptAt: (eventId: string) => number;
   /** What the logic of the agent was told when it handled the event. */
@@ -37,7 +44,7 @@ export type EarlierWork = {
 };
 
 /** Whether it came from outside of the run: neither an agent nor the runtime said it there. */
-const isFromOutside = (event: StoredEvent): boolean =>
+export const isFromOutside = (event: StoredEvent): boolean =>
   isReport(event) || (event.meta.agent === undefined && !isReservedEventName(event.name));
 
 export function readEarlierWork(run: {
@@ -45,8 +52,10 @@ export function readEarlierWork(run: {
   readonly epoch: number;
   readonly log: readonly StoredEvent[];
   readonly notes: ReadonlyArray<{ readonly id: string; readonly value: unknown }>;
+  /** What others have sent to it, and none of its processes is done with. */
+  readonly sent?: ReadonlyArray<Pick<RunMessage, 'id' | 'body'>>;
 }): EarlierWork {
-  const { epoch, log } = run;
+  const { epoch, log, sent = [] } = run;
   const notes = readNotes(run.notes);
   const handled = new Set<string>();
   const agentIds = new Set<string>();
@@ -72,10 +81,18 @@ export function readEarlierWork(run: {
       handled.add(invocationKey((payload as AgentErrorPayload).agentId, meta.causationId));
     }
   }
+  const promised = new Map<string, string>();
+  for (const { id, body } of sent) {
+    const note = run.notes.find((note) => note.id === replyNoteOf(id));
+    const { correlationId } = (requestOf(body) as Partial<EventRequest> | undefined)?.meta ?? {};
+    if ((note?.value as ReplyNote | undefined)?.isTaken !== true || storedIn.has(id)) continue;
+    if (correlationId !== undefined) promised.set(correlationId, id);
+  }
   return {
     attempt: epoch,
     log,
     notes,
+    promised,
     isHandled: (agentId, eventId) => handled.has(invocationKey(agentId, eventId)),
     attemptAt: (eventId) => epoch - (storedIn.get(eventId) ?? epoch) + 1,
     toldTo: (agentId, eventId) => told.get(invocationKey(agentId, eventId)),

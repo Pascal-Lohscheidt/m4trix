@@ -5,6 +5,7 @@ import type { Ownership } from './ownership.js';
 import {
   isOfRun,
   type OwedReport,
+  outcomeOf,
   type RunData,
   type RunResult,
   reportIn,
@@ -109,12 +110,15 @@ export type AbandonedRuns = {
     foundBy: FoundBy | undefined,
     why?: string,
   ) => Promise<void>;
-  /** The same for those that were to be cancelled, and no others. Resolves with the others. */
+  /**
+   * The same for those that were to be cancelled, and no others. Resolves with the others, and with
+   * what was sent to all of them.
+   */
   readonly endCancelled: (
     records: readonly RunRecord[],
     ownership: Ownership,
     foundBy: FoundBy | undefined,
-  ) => Promise<readonly RunRecord[]>;
+  ) => Promise<{ readonly open: readonly RunRecord[]; readonly sent: readonly RunMessage[] }>;
   /** From now on such runs are carried on. What it returns takes that back. */
   readonly carryOnWith: (takeOver: TakeOver) => () => void;
 };
@@ -135,12 +139,9 @@ export function createAbandonedRuns(options: {
     [...ownerships].find((ownership) => ownership.isStray(record) || ownership.isOver(record));
 
   /** Those of a tree that were to be cancelled when their process was gone, and how each ends. */
-  const cancelsOf = async (
-    records: readonly RunRecord[],
-    ownership: Ownership,
-  ): Promise<Cancels> => {
+  const cancelsOf = (records: readonly RunRecord[], sent: readonly RunMessage[]): Cancels => {
     const requests = new Map<string, CancelRequest & { readonly id: string }>();
-    for (const { run, id, body } of await ownership.sentTo(records)) {
+    for (const { run, id, body } of sent) {
       const request = requestOf(body);
       if (request?.kind !== 'cancel' || request.runId !== run.runId) continue;
       if (requests.has(run.runId)) continue;
@@ -166,6 +167,13 @@ export function createAbandonedRuns(options: {
     why?: string,
   ): Promise<void> => {
     const ids = new Set(records.map(({ runId }) => runId));
+    /** What is to be told of runs whose process had ended them, and was gone before the ledger knew. */
+    const owedOf = new Map(
+      records.flatMap(({ data }) => {
+        const owed = reportIn(data);
+        return owed ? [[owed.run.runId, owed.result] as const] : [];
+      }),
+    );
     let cancels: Cancels | undefined;
     /** How a run ended, and what the ledger is told of that. */
     const endOf = async (record: RunRecord) => {
@@ -173,9 +181,12 @@ export function createAbandonedRuns(options: {
       cancels ??= await findCancels();
       const { runId, key, data } = record;
       const cancel = cancels.get(runId);
-      const outcome: RunOutcome = cancel
-        ? { status: 'cancelled', payload: { reason: cancel.reason } }
-        : abandonedOutcome(why);
+      const known = owedOf.get(runId);
+      const outcome: RunOutcome = known
+        ? outcomeOf(known)
+        : cancel
+          ? { status: 'cancelled', payload: { reason: cancel.reason } }
+          : abandonedOutcome(why);
       const { principalId } = data as RunData;
       const event = endOfRun(
         { ...record, contextId: key.contextId, principalId },
@@ -200,7 +211,8 @@ export function createAbandonedRuns(options: {
       const { runId, key } = record;
       const data = record.data as RunData;
       // What became of a run that it began itself, this process has said already.
-      const isToldOf = record.epoch > 1 && data.origin !== undefined && foundBy !== undefined;
+      const isTold = record.epoch === 1 || owedOf.has(runId);
+      const isToldOf = !isTold && data.origin !== undefined && foundBy !== undefined;
       const { parentRunId } = record;
       const isInAnother = parentRunId !== undefined && ids.has(parentRunId);
       let ended: Awaited<ReturnType<typeof endOf>> | undefined;
@@ -211,7 +223,7 @@ export function createAbandonedRuns(options: {
         // Both reject for one that has ended since it was found: a store may take its time to answer.
         if (isToldOf) await reports.owe(ownership, { ...record, data }, result);
         await closeFor(foundBy, ownership, record, end);
-        if (!isInAnother && outcome.status !== 'cancelled') {
+        if (!isInAnother && !owedOf.has(runId) && outcome.status !== 'cancelled') {
           logger.warn(
             `[m4trix] ended run ${runId} as failed (abandoned): ` +
               `${why ?? 'the process that had it is gone, or was silent for longer than its lease'}.`,
@@ -227,13 +239,20 @@ export function createAbandonedRuns(options: {
   };
 
   const endAll: AbandonedRuns['endAll'] = (records, ownership, foundBy, why) =>
-    endThose(records, () => cancelsOf(records, ownership), ownership, foundBy, why);
+    endThose(
+      records,
+      async () => cancelsOf(records, await ownership.sentTo(records)),
+      ownership,
+      foundBy,
+      why,
+    );
 
   const endCancelled: AbandonedRuns['endCancelled'] = async (records, ownership, foundBy) => {
-    const cancels = await cancelsOf(records, ownership);
+    const sent = await ownership.sentTo(records);
+    const cancels = cancelsOf(records, sent);
     const isCancelled = ({ runId }: RunRecord): boolean => cancels.has(runId);
     await endThose(records.filter(isCancelled), async () => cancels, ownership, foundBy);
-    return records.filter((record) => !isCancelled(record));
+    return { open: records.filter((record) => !isCancelled(record)), sent };
   };
 
   const endNow = async (

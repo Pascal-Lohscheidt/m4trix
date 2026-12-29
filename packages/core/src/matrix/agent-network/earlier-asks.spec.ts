@@ -4,6 +4,7 @@ import { askBehind, countAskers, openAskBehind, type RunAsks } from './asks.js';
 import { answersIn, recallAsks } from './earlier-asks.js';
 import { readEarlierWork } from './earlier-work.js';
 import type { AskFailedError } from './replies.js';
+import { cancelRequest, eventRequest, replyNoteOf } from './run-messages.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
 
 const ids = { runId: 'r', contextId: 'c' };
@@ -19,9 +20,10 @@ const question = event('question', 'q', { agent: 'asker', causationId: 'go', cor
 const recall = (
   log: readonly StoredEvent[],
   notes: ReadonlyArray<ReturnType<typeof note>> = [],
+  sent: Parameters<typeof readEarlierWork>[0]['sent'] = undefined,
 ) => {
   const asks: RunAsks = new Map();
-  recallAsks(asks, readEarlierWork({ epoch: 2, log, notes }));
+  recallAsks(asks, readEarlierWork({ epoch: 2, log, notes, ...(sent && { sent }) }));
   return asks;
 };
 
@@ -50,6 +52,32 @@ describe('the asks of a process that is gone', () => {
     expect(ask?.state).toBe('open');
     expect(ask?.isAnswer?.(event('reply', 'a', { correlationId: 'q' }))).toBe(true);
     expect(ask?.state).toBe('answered');
+  });
+
+  it('are answered by what came from outside, until who asks says otherwise', () => {
+    const reply = event('reply', 'a', { correlationId: 'q' });
+    expect(recall([go, question, reply]).get('q')?.state).toBe('answered');
+    // An agent may have begun something for them.
+    const step = event('step', 's', { agent: 'other', correlationId: 'q' });
+    expect(recall([go, question, step]).get('q')?.state).toBe('open');
+  });
+
+  it('wait for the answer that a process had promised them, and for no other one', () => {
+    const reply = { name: 'reply', payload: {}, meta: { correlationId: 'q' } };
+    const sent = [
+      { id: 'a', body: eventRequest(reply, true) },
+      { id: 'b', body: eventRequest(reply, true) },
+      { id: 'c', body: eventRequest({ ...reply, meta: {} }, true) },
+      { id: 'd', body: cancelRequest('other', 'requested') },
+    ];
+    const noted = (id: string, isTaken: boolean) => ({ id: replyNoteOf(id), value: { isTaken } });
+    const notes = [noted('a', false), noted('b', true), noted('c', true)];
+    expect(recall([go, question], notes, sent).get('q')?.promisedTo).toBe('b');
+    expect(recall([go, question], [noted('a', false)], sent).get('q')?.promisedTo).toBe(undefined);
+    // It is there by now, or nobody will send it any more.
+    const stored = event('reply', 'b', { correlationId: 'q' });
+    expect(recall([go, question, stored], notes, sent).get('q')?.promisedTo).toBe(undefined);
+    expect(recall([go, question], notes).get('q')?.promisedTo).toBe(undefined);
   });
 
   it('are over when their asker is done, or had given them up', () => {

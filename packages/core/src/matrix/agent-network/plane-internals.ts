@@ -432,7 +432,7 @@ export type TrackedRun = {
    */
   readonly behind: () => Promise<void> | undefined;
   /** Takes that back, for an event that is not published after all. */
-  readonly returnAnswer: (event: Envelope) => void;
+  readonly returnAnswer: (eventId: string) => void;
   /** Something is left to do in the run until what it returns is called, once. */
   readonly hold: () => () => void;
   /**

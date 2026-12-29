@@ -281,9 +281,12 @@ describe('a detached run whose process is gone', () => {
     const other = await open(shared.store);
     const next = await soon(other.app.start(build('b'), { contextId: 'yard' }));
     await vi.advanceTimersByTimeAsync(10_000);
+    // It has ended as its own process had said.
     expect(await shared.runs.get({ ...key, contextId: 'yard' }, runId)).toMatchObject({
-      result: { payload: { error: { kind: 'abandoned' } } },
+      open: false,
+      result: { status: 'completed' },
     });
+    expect(other.warned.mock.calls.flat().join()).not.toContain(`ended run ${runId}`);
     const later = (await logOf(shared.store)).slice(told.length);
     expect(later.filter((event) => event.startsWith('child.ended'))).toEqual([]);
     expect(other.warned.mock.calls.flat().join()).not.toContain('no agent was told');

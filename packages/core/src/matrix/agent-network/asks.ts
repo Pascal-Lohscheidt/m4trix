@@ -29,8 +29,8 @@ export type Ask = {
   state: 'open' | 'answered' | 'given-up';
   /** Whether an event answers it, which it has then; unset until its request is on its way. */
   isAnswer?: (candidate: Envelope) => boolean;
-  /** The event it was promised (see `takeAnswer`). */
-  promised?: Envelope | undefined;
+  /** The id of the event that it was promised (see `takeAnswer`): no other one from outside answers it. */
+  promisedTo?: string | undefined;
   /** Its asker does not wait any more. */
   isOver?: boolean;
   /** Its asker is looked after, as that may be waiting for itself (see `watchForAskedBack`). */
@@ -101,12 +101,14 @@ export function countAskers(asks: RunAsks, isEmitted: (eventName: string) => boo
  * wanted for it, so publish this one.
  */
 export function takeAnswer(asks: RunAsks, event: Envelope): boolean {
+  const { eventId } = event.meta;
   let hasFailed = false;
   for (const ask of asks.values()) {
-    if (ask.state !== 'open') continue;
+    const { state, promisedTo = eventId } = ask;
+    if (state !== 'open' || promisedTo !== eventId) continue;
     try {
       if (!ask.isAnswer?.(event)) continue;
-      ask.promised = event;
+      ask.promisedTo = eventId;
       return true;
     } catch {
       // Its own `where`. Who asked is told of it by the transport, once that has the event.
@@ -116,11 +118,11 @@ export function takeAnswer(asks: RunAsks, event: Envelope): boolean {
   return hasFailed;
 }
 
-/** Takes that back: `event` is not published after all, so the ask waits for another one. */
-export function returnAnswer(asks: RunAsks, event: Envelope): void {
+/** Takes that back: the event is not published after all, so the ask waits for another one. */
+export function returnAnswer(asks: RunAsks, eventId: string): void {
   for (const ask of asks.values()) {
-    if (ask.promised !== event) continue;
-    ask.promised = undefined;
+    if (ask.promisedTo !== eventId) continue;
+    ask.promisedTo = undefined;
     ask.state = ask.isOver ? 'given-up' : 'open';
   }
 }
@@ -175,6 +177,7 @@ export function askInRun({
     // An agent may have failed on it before this.
     failure: earlier?.ask?.failure ?? Deferred.makeUnsafe(),
     state: 'open',
+    promisedTo: earlier?.ask?.promisedTo,
   };
   asks.set(correlationId, ask);
   /**
@@ -193,8 +196,13 @@ export function askInRun({
     if (matches && ask.state === 'open') ask.state = 'answered';
     return matches;
   };
+  /** The run may have its answer by now: nobody else gives one until that is known. */
+  let mayHaveAnswer = earlier?.ask?.state === 'answered';
+  const takeAnswers = (): void => {
+    if (!mayHaveAnswer) ask.isAnswer = isReply;
+  };
   // Whoever has the request may answer it already.
-  if (earlier) ask.isAnswer = isReply;
+  if (earlier) takeAnswers();
   /** The answer, when `next` gives the first one to come from now on. */
   const answerOr = (next: Effect.Effect<Envelope>): Effect.Effect<Envelope, AskTimeoutError> => {
     const wait = awaitReplyWithin(next, request.name, timeout);
@@ -203,7 +211,10 @@ export function askInRun({
     // counts towards no `timeout`: who had an answer the first time has to get it again.
     return Effect.flatMap(earlier.answers, (answers) => {
       const first = answers.find(isReply);
-      return first ? Effect.succeed(first) : wait;
+      if (first) return Effect.succeed(first);
+      mayHaveAnswer = false;
+      takeAnswers();
+      return wait;
     });
   };
   return Effect.suspend(() => {
@@ -214,7 +225,7 @@ export function askInRun({
     enqueue((publish) =>
       Scope.provide(transport.expectReply(request, isReply), waiting).pipe(
         Effect.tap(() => {
-          ask.isAnswer = isReply;
+          takeAnswers();
           return publish;
         }),
         Effect.flatMap((reply) => Deferred.succeed(published, reply)),

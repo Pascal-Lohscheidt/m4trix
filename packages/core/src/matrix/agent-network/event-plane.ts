@@ -1681,7 +1681,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             : undefined;
         },
         takeAnswer: (event) => takeAnswer(run.asks, event),
-        returnAnswer: (event) => returnAnswer(run.asks, event),
+        returnAnswer: (eventId) => returnAnswer(run.asks, eventId),
         hold: () => {
           beginWork(run);
           return () => endWork(run);
