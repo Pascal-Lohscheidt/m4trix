@@ -299,14 +299,31 @@ Calls the logic of an agent once, without a network, usually in a [test](../guid
 
 <Snippet file="guides/reference/agent.ts" region="invoke" title="answerer.test.ts" />
 
-All options are optional: `triggerEvent`, `emit`, `ask`, `run`, `start`, `inbox`, `attempt`, `layers`, `history`, `principal`, `signal`, `tracing`, `complete`, `fail`, `reportUsage`, and `foldReader`, which the network uses for its cache.
+Which options an agent needs depends on what its logic uses. These it cannot do without:
 
-- **It rejects** with what the logic throws, with the error of `fail(error)`, and with the `EmitValidationError` of a wrong emit.
-- **`ask`** is a function `(request, reply, options) => Promise`. What it returns is what the agent gets, unchecked: the payload, or for a list an event. Without it, `ask` in the agent rejects.
-- **`run` and `start`** are functions `(event, options) => Promise` likewise. `run` returns the payload or the event, `start` a handle.
-- **`once`** runs its function each time. **`attempt`** is 1 unless you pass another number.
-- **`inbox`** is a list of events that wait. The agent takes them from it.
-- **`folds`** are made of the `history` you pass. `compact` rejects.
+| When the logic uses | Pass | Without it |
+|--------|---|---|
+| `triggerEvent` | `triggerEvent`: an event of `makeBound` | Reading it throws. An agent that never reads it needs none |
+| `layers`, or a tool that needs layers | `layers`: `{ Db: Db.make(fakeDb) }` | `layers.Db` is `undefined` |
+| `ask` | `ask`: a function `(request, reply, options) => Promise`. What it returns is what the agent gets, unchecked: the payload, or for a list an event | `ask` rejects |
+| `run` | `run`: a function `(event, options) => Promise`, with the payload or the event as for `ask` | `run` rejects |
+| `start` | `start`: a function `(event, options) => Promise`, with a handle | `start` rejects |
+
+The others you pass when the test is about them:
+
+| Option | Without it |
+|--------|---|
+| `emit`: a function that gets each event | The events go nowhere. They are checked all the same |
+| `history`: what the agent reads there. Its `folds` are made of it | The history is empty. `compact` of a fold rejects with and without one |
+| `inbox`: a list of events that wait. The agent takes them from it | Nothing waits |
+| `principal`: who the run acts for | Nobody |
+| `attempt`: a number | `1` |
+| `signal`: aborts the invocation | It is never aborted |
+| `complete`, `reportUsage`: functions that get those calls | The calls do nothing |
+| `fail`: a function that gets the error | `invoke` rejects with it |
+| `tracing`: gets the spans | There are none |
+
+`once` runs its function each time. `invoke` rejects with what the logic throws, and with the [`EmitValidationError`](errors.md#emitvalidationerror) of a wrong emit.
 
 ## Reading an agent
 

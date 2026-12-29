@@ -155,14 +155,17 @@ export class AgentBuilder<
     return this.#state.emits;
   }
 
+  /** The layers of `.dependsOn(…)` and those that its tools need. */
   getDependencyLayers(): ReadonlyArray<TDeps> {
     return this.#state.dependencyLayers;
   }
 
+  /** The tools of `.tools(…)`. */
   getTools(): ReadonlyArray<TTools> {
     return this.#state.tools;
   }
 
+  /** What `.logic(…)` was given; `undefined` before that. */
   getLogic():
     | AgentLogic<TParams, TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds>
     | undefined {

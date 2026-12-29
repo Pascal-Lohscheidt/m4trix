@@ -33,7 +33,6 @@ export class Agent<TParams = unknown, TTriggerEvent = never, TEmitEvent = never,
     getAfterCrash(): AfterCrash;
     getAgents(): ReadonlyArray<AnyAgent>;
     getConcurrency(): number;
-    // (undocumented)
     getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
     getEmits(): ReadonlyArray<EventDef$1>;
     getFolds(): ReadonlyArray<AnyContextFold>;
@@ -41,7 +40,6 @@ export class Agent<TParams = unknown, TTriggerEvent = never, TEmitEvent = never,
     getListensTo(): ReadonlyArray<EventDef$1>;
     getParallel(): number;
     getReplyEvents(): readonly string[];
-    // (undocumented)
     getTools(): ReadonlyArray<TTools>;
     getTransientEvents(): readonly string[];
     invoke(options?: AgentInvokeOptions<TTriggerEvent, TEmitEvent, TDeps>): Promise<void>;
@@ -70,14 +68,11 @@ export class AgentBuilder<TParams, TListensTo extends EventDef$2, TEmits extends
     dependsOn<const L extends LayerArgs>(...layers: L): AgentBuilder<TParams, TListensTo, TEmits, TDeps | LayersIn<L>, TTools, TFolds>;
     emits<E extends EventDef$2>(events: Array<E>, options?: EmitsOptions): AgentBuilder<TParams, TListensTo, TEmits | E, TDeps, TTools, TFolds>;
     folds<const Folds extends ReadonlyArray<AnyContextFold>>(folds: Folds & UniqueFolds<Folds, TFolds['name']>): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds | Folds[number]>;
-    // (undocumented)
     getDependencyLayers(): ReadonlyArray<TDeps>;
     getEmits(): ReadonlyArray<TEmits>;
     getFolds(): ReadonlyArray<TFolds>;
     getListensTo(): ReadonlyArray<TListensTo>;
-    // (undocumented)
     getLogic(): AgentLogic<TParams, TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds> | undefined;
-    // (undocumented)
     getTools(): ReadonlyArray<TTools>;
     invoke(this: WithoutParams<TParams, this>, options?: AgentInvokeOptions<TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps>): Promise<void>;
     listensTo<E extends EventDef$2>(events: Array<E>): AgentBuilder<TParams, TListensTo | E, TEmits, TDeps, TTools, TFolds>;
@@ -134,7 +129,7 @@ export type AgentInbox<TEvent> = {
     has(only?: ReadonlyArray<Takeable<NameOf<TEvent>>>): boolean;
 };
 
-// @public (undocumented)
+// @public
 export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> {
     static dependsOn<const L extends LayerArgs>(...layers: L): AgentNetworkBuilder<LayersIn<L>>;
     expose(consumer: SseProxyConsumer<TDeps>): SseProxyHandle;
@@ -151,7 +146,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     validate(): NetworkValidationResult;
 }
 
-// @public (undocumented)
+// @public
 export class AgentNetworkBuilder<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> {
     dependsOn<const L extends LayerArgs>(...layers: L): AgentNetworkBuilder<TDeps | LayersIn<L>>;
     setup(callback: (ctx: AgentNetworkSetupContext) => void, options?: AgentNetworkSetupOptions): AgentNetwork<TDeps>;
@@ -262,7 +257,7 @@ export type AgentRunControls = {
     reportUsage: (usage: UsageReport) => void;
 };
 
-// @public (undocumented)
+// @public
 export class AgentToolCollection<TTools extends AnyToolDefinition = never, TAgentDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TAgentEmit = never> {
     get<T extends AnyToolDefinition>(definition: T & ToolOfAgent<T, TTools>): CallableTool<S.Schema.Type<T['schema']['input']>, S.Schema.Type<T['schema']['output']>>;
     toAiSdk<TSchema>(helpers: AiSdkHelpers<TSchema>): Record<string, AiSdkTool<TSchema>>;

@@ -366,10 +366,12 @@ export class Agent<
     return [...new Set(all.filter((event) => event.transient).map((event) => event.name))];
   }
 
+  /** The layers of `.dependsOn(…)` and those that its tools need. */
   getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>> {
     return this.#definition.dependencyLayers;
   }
 
+  /** The tools of `.tools(…)`. */
   getTools(): ReadonlyArray<TTools> {
     return this.#definition.tools;
   }

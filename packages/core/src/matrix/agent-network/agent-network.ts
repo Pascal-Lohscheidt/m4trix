@@ -321,6 +321,7 @@ type AgentRegistration = {
 
 /* ─── AgentNetworkBuilder ─── */
 
+/** What `AgentNetwork.dependsOn(…)` returns: the layers are named, `.setup(…)` adds the agents. */
 export class AgentNetworkBuilder<
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
 > {
@@ -374,6 +375,10 @@ export class AgentNetworkBuilder<
 
 /* ─── AgentNetwork ─── */
 
+/**
+ * Agents, and the channels over which their events go: `AgentNetwork.setup(…)`. It runs nothing by
+ * itself. `start()` makes an app of it, and `expose(…)` a route without one.
+ */
 export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never> {
   private _mainChannel: ConfiguredChannel | undefined;
   private channels: Map<ChannelName, ConfiguredChannel> = new Map();

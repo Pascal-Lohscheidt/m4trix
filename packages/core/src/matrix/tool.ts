@@ -568,6 +568,7 @@ type ToolOfAgent<T, TTools> = [T] extends [TTools]
   ? unknown
   : 'The agent does not have this tool: add it with .tools()';
 
+/** The tools of an agent, ready to use: `ctx.tools`. */
 export class AgentToolCollection<
   TTools extends AnyToolDefinition = never,
   TAgentDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
