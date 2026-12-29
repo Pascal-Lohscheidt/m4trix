@@ -76,6 +76,7 @@ const StepEntry = S.Struct({
       isError: S.optional(S.Boolean),
       errorName: S.optional(S.String),
       refused: S.optional(S.Boolean),
+      interrupted: S.optional(S.Boolean),
       background: S.optional(S.Literal(true)),
     }),
   ),

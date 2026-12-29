@@ -68,7 +68,7 @@ export const callsIn = (messages: ReadonlyArray<ChatMessage>): ChatToolPart[] =>
 /** Whether there is a call with this id that awaits its approval, or is in another `state`. */
 export const hasCall = (
   messages: ReadonlyArray<ChatMessage>,
-  toolCallId: string,
+  toolCallId: string | undefined,
   state: ChatToolPart['state'] = 'awaiting-approval',
 ): boolean =>
   callsIn(messages).some((call) => call.toolCallId === toolCallId && call.state === state);

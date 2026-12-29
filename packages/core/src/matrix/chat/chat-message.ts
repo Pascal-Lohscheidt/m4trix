@@ -107,7 +107,8 @@ export type ChatToolPart = {
    * - `awaiting-approval`: show `input` and `reason`, answer with an `ApprovalDecided`.
    * - `approved`: allowed, but it only runs once all others of its step are decided.
    * - `refused`: not run. The user said no, or wrote something else.
-   * - `interrupted`: the turn ended without a result. The call may have taken effect.
+   * - `interrupted`: the turn ended without a result, or the server died in the middle of a call that
+   *   must not run again. It may have taken effect.
    */
   readonly state:
     | 'running'

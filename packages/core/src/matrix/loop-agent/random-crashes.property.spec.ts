@@ -40,11 +40,9 @@ import {
 } from './mortal-chat.spec-helper.js';
 import { type StrictModel, strictModel } from './strict-model.spec-helper.js';
 import { subAgentTool } from './sub-agent-tool.js';
-import { nobodyKnows } from './tool-results.js';
 
 useFakeProcesses();
 
-const UNKNOWN = nobodyKnows().output;
 const after = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A short name for what the model is asked. */
@@ -339,7 +337,9 @@ async function check(played: Played, seed: number) {
     calls.map(({ state }) => state),
     at,
   ).not.toContain('running');
-  const unknown = calls.filter(({ output }) => String(output).includes(String(UNKNOWN)));
+  const unknown = segments
+    .flatMap(({ data }) => (data.kind === 'step' ? data.results : []))
+    .filter(({ interrupted }) => interrupted);
   for (const { toolName } of unknown) {
     expect(['pay', 'ask', 'hidden', 'call_tool'], at).toContain(toolName);
   }

@@ -574,6 +574,29 @@ describe('applyChatEvent', () => {
     expect(applyChatEvent(asked, told)).toBe(asked);
   });
 
+  test('shows a call as interrupted when nobody knows whether it took effect, and the turn goes on', () => {
+    const told = {
+      output: 'The server stopped while this call was at work.',
+      isError: true,
+      interrupted: true,
+    };
+    const turn = historyOf(
+      inRun('r1', user('Refund it'), step('m1', says('', call('a')))),
+      inRun('r1', ToolFinished.make({ toolCallId: 'a', toolName: 'refund', ...told })),
+    );
+    const messages = follow(turn);
+
+    // The text of the result is for the model.
+    expect(callsIn(messages).a).toMatchObject({ state: 'interrupted' });
+    expect(callsIn(messages).a).not.toHaveProperty('output');
+    expect(messages[1]).toMatchObject({ status: 'running' });
+    const whole = follow([
+      ...turn,
+      ...historyOf(inRun('r1', { name: 'm4trix:run.completed', payload: {} })),
+    ]);
+    expect(callsIn(whole).a).toMatchObject({ state: 'interrupted' });
+  });
+
   test('changes nothing for a whole turn it has shown, also when the model once said nothing', () => {
     const typed = AssistantMessage.make({
       messageId: 'm3',

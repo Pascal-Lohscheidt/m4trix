@@ -135,8 +135,8 @@ describe('a person decides when the process that asked is gone', () => {
     const next = await startScript(shop(port, `['I will look.']`, decides(true)));
     expect(await next.exited).toBe(0);
     expect(next.output()).toContain('m4trix:run.completed');
-    expect(next.output()).toContain('"state":"failed","approved":true');
-    expect(next.output()).toContain('nobody knows whether it took effect');
+    // Without the text that tells the model.
+    expect(next.output()).toMatch(/"state":"interrupted","approved":true}$/m);
     expect(refundsIn(dying.output, next.output)).toHaveLength(1);
   }, 30_000);
 

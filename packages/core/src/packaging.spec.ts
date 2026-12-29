@@ -107,11 +107,12 @@ describe('runtime support (Node 20+, Edge)', () => {
     // can be stopped one by one. 1 kB is for what a server that is gone did not begin, and for all
     // that may come in place of an answer: a login page, or the 500 of a proxy. 0.2 kB are for a
     // decision when somebody else was first, and 0.25 kB for a run that another server goes on with.
-    // As much is for a message that waits on another server than the one that the page listens to.
+    // As much is for a message that waits on another server than the one that the page listens to,
+    // and 50 bytes for a call that nobody knows the result of.
     // Think twice before you raise it.
     const code = outputFiles[0]?.contents ?? new Uint8Array();
-    expect(code.length).toBeLessThan(28_750);
-    expect(gzipSync(code).length).toBeLessThan(11_400);
+    expect(code.length).toBeLessThan(28_800);
+    expect(gzipSync(code).length).toBeLessThan(11_450);
   });
 
   test('./chat costs a page that only applies events no more than that function', async () => {
@@ -128,8 +129,9 @@ describe('runtime support (Node 20+, Edge)', () => {
       format: 'esm',
     });
     expect(outputFiles[0]?.text).not.toContain('Last-Event-ID');
-    // 0.1 kB are for a message that waits on several servers: on each its event has another id.
-    expect(outputFiles[0]?.contents.length).toBeLessThan(10_750);
+    // 0.1 kB are for a message that waits on several servers: on each its event has another id. 50
+    // bytes are for a call that nobody knows the result of.
+    expect(outputFiles[0]?.contents.length).toBeLessThan(10_800);
   });
 });
 

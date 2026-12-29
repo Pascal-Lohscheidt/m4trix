@@ -36,7 +36,8 @@ import { nobodyKnows } from './tool-results.js';
 
 useFakeProcesses();
 
-const UNKNOWN = nobodyKnows().output;
+/** What the page says of a call that nobody knows the result of. */
+const UNKNOWN = 'interrupted';
 const hi = UserMessage.make({ text: 'Hi' });
 const amount = S.Struct({ amount: S.Number });
 const payTool = Tool.of({ name: 'pay', description: 'Pays' }).input(amount).output(S.String);
@@ -289,9 +290,7 @@ describe('a tool that may run again', () => {
     await killedInTheMiddle(
       (n, paid) => ({ tools: n === 0 ? [payTool.define(pays(paid))] : [] }),
       async (chat) => {
-        expect(await chat.of(ToolFinished)).toMatchObject([
-          { toolName: 'pay', output: UNKNOWN, isError: true },
-        ]);
+        expect(await chat.of(ToolFinished)).toMatchObject([{ toolName: 'pay', ...nobodyKnows() }]);
       },
     );
   });

@@ -3268,6 +3268,7 @@ export const ToolFinished: AgentNetworkEventDef<"chat.tool-finished", S.Struct<{
     readonly isError: S.optional<S.Boolean>;
     readonly errorName: S.optional<S.String>;
     readonly refused: S.optional<S.Boolean>;
+    readonly interrupted: S.optional<S.Boolean>;
     readonly background: S.optional<S.Literal<true>>;
 }>>;
 

@@ -296,7 +296,7 @@ A turn does not end with its server. Another one takes it over and goes on after
 | pays, sends or orders, and the service takes no key | `.rerun(false)` | does not run again. The model is told that nobody knows whether it took effect |
 | [asks first](#ask-before-a-tool-runs) | Nothing. `false` is the default here | does not run again. With `once` in it, you can set `.rerun(true)` |
 
-**Next to a tool with `.rerun(false)`, give the model one that can look,** such as a list of the last transfers. The model is told to find out what happened before it calls the tool again. Without such a tool it can only tell the user.
+**Next to a tool with `.rerun(false)`, give the model one that can look,** such as a list of the last transfers. The model is told to find out what happened before it calls the tool again. Without such a tool it can only tell the user. On the page such a call has the `state: 'interrupted'`, not `'failed'`: it may have taken effect.
 
 **When you stop the server with [`app.stop()`](deployment.md#deploy-without-losing-a-turn),** this is only about calls that take longer than 5 seconds from then on. The others end first, and their results count.
 
@@ -326,7 +326,7 @@ Another server takes the turn after 30 seconds, or after your [`lease`](../api-r
 - **An answer that breaks off** at the limit of output tokens has `stopped: 'length'`. Tools it wanted to call are not run, because their input may not be whole, and the model is told.
 - **When the model fails for good,** the run fails with its error, and the stream ends with [`m4trix:run.failed`](../api-reference/io-adapters.md#run-lifecycle). The turn then has the `status: 'failed'`, also when the page is loaded again; one that was stopped has `'cancelled'`. The user can write again, and the chat goes on. A turn whose server died stays `'running'` until [another one takes it](#when-the-server-dies), and for good when there is none that shares the store.
 - **A turn that goes over its [budget](error-handling-observability.md#run-limits-usage-and-budgets)** still gives the answer that did it. When it was a step with tools instead, they do not run, the step is not kept, and the run fails.
-- **A call that was interrupted** may have done something. The model is told so, and to check before it calls the tool again.
+- **A call that was interrupted** may have done something. It has the `state: 'interrupted'` on the page. The model is told so, and to check before it calls the tool again.
 - **Usage and traces:** each model call is reported with `reportUsage`, and has a span in the [trace](observability.md#traces) next to those of the tools.
 
 ## An agent of your own

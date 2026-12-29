@@ -411,5 +411,6 @@ export const expectWhole = async (chat: MortalChat, { refused }: ReturnType<type
   expect(refused()).toEqual([]);
   expect(twiceIn(await chat.events())).toEqual([]);
 };
+/** What came of each call, as the page shows it. */
 export const outputsOn = async (chat: MortalChat) =>
-  callsOn(await chat.page()).map(({ output }) => output);
+  callsOn(await chat.page()).map(({ state, output }) => (state === 'interrupted' ? state : output));

@@ -416,8 +416,8 @@ describe.each(kinds)('a turn whose server is killed, with a store %s', (_, open)
     // Whoever has a page open does not hear of any of this.
     expect(chat.errors()).toEqual([]);
     expect(chat.page()).toMatchObject([{ role: 'user' }, { role: 'assistant', status: 'done' }]);
-    const state = refund === UNKNOWN ? 'failed' : 'done';
-    expect(refundOf(chat)).toMatchObject({ state, approved: true, output: refund });
+    const shown = refund === UNKNOWN ? { state: 'interrupted' } : { state: 'done', output: refund };
+    expect(refundOf(chat)).toMatchObject({ ...shown, approved: true });
     const lines = chat.lines();
     const all = lines.join('\n');
     expect(lines.filter(isRefund), all).toEqual(['refunded 5']);

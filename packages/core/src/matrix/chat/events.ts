@@ -167,6 +167,11 @@ export const ToolFinished = AgentNetworkEvent.of(
     /** It needed an approval, and the user wrote something else before anybody was asked. */
     refused: S.optional(S.Boolean),
     /**
+     * The server died in the middle of it, and the tool must not run again: nobody knows whether it
+     * took effect. `output` says so to the model. A page shows the call as `interrupted`.
+     */
+    interrupted: S.optional(S.Boolean),
+    /**
      * The call has only begun a task, and the turn goes on without its result: a `TaskFinished`
      * brings that. `output` says so to the model.
      */
