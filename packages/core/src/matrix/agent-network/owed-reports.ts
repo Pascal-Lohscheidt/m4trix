@@ -66,6 +66,8 @@ type Entry = {
   readonly report: OwedReport;
   /** What the ledger has of it, once it has taken that. */
   record: RunRecord | undefined;
+  /** The last try to have the ledger take it. */
+  owing: Promise<void> | undefined;
   /** It was told before the ledger knew of it. */
   isTold: boolean;
   /** The ledger will never know of it. */
@@ -75,7 +77,7 @@ type Entry = {
 };
 
 const newEntry = (ownership: Ownership, report: OwedReport, record?: RunRecord): Entry => ({
-  ...{ ownership, report, record },
+  ...{ ownership, report, record, owing: undefined },
   ...{ isTold: false, isAlone: false, isLeft: false },
 });
 
@@ -97,6 +99,40 @@ export function createOwedReports(): OwedReports {
     owed.set(runId, entry);
     return entry;
   };
+  const owe = async (
+    entry: Entry,
+    ownership: Ownership,
+    { key, runId, epoch, owner, data: { version, start } }: Parameters<OwedReports['owe']>[1],
+  ): Promise<void> => {
+    // Who closes the run may have to do that twice, as an answer got lost: it may be closed by now,
+    // and takes no child any more.
+    if (entry.record) return;
+    const { report } = entry;
+    const marker: NewRun = {
+      key,
+      runId: owedIdOf(runId),
+      slot: 'none',
+      parent: { key, runId, epoch, owner },
+      data: {
+        version,
+        start: { eventId: `ended:${start.eventId}`, name: RunLifecycleEvent.childEnded },
+        report,
+      },
+    };
+    try {
+      const { run } = await ownership.open(marker, lost(runId));
+      entry.record = run;
+      if (!run.open) owed.delete(runId);
+      else if (entry.isTold) await close(runId, ownership, run);
+    } catch (error) {
+      // Another process has the run, and tells its end, unless it is gone and this one has that.
+      if (isFencedError(error) && owed.get(runId) === entry) {
+        owed.delete(runId);
+        ownership.forget(marker);
+      }
+      throw error;
+    }
+  };
   return {
     expect: (ownership, run, result) => void expect(ownership, run, result),
     tellAlone: (runId) => {
@@ -109,38 +145,13 @@ export function createOwedReports(): OwedReports {
       // What the ledger has of it is a record of its own, which may be lost, or not.
       if (!owed.get(runId)?.record) owed.delete(runId);
     },
-    owe: async (ownership, run, result) => {
-      const { key, runId, epoch, owner, data } = run;
+    owe: (ownership, run, result) => {
       const entry = expect(ownership, run, result);
-      // Who closes the run may have to do that twice, as an answer got lost: it may be closed by now,
-      // and takes no child any more.
-      if (entry.record) return;
-      const { report } = entry;
-      const { version, start } = data;
-      const marker: NewRun = {
-        key,
-        runId: owedIdOf(runId),
-        slot: 'none',
-        parent: { key, runId, epoch, owner },
-        data: {
-          version,
-          start: { eventId: `ended:${start.eventId}`, name: RunLifecycleEvent.childEnded },
-          report,
-        },
-      };
-      try {
-        const { run } = await ownership.open(marker, lost(runId));
-        entry.record = run;
-        if (!run.open) owed.delete(runId);
-        else if (entry.isTold) await close(runId, ownership, run);
-      } catch (error) {
-        // Another process has the run, and tells its end, unless it is gone and this one has that.
-        if (isFencedError(error) && owed.get(runId) === entry) {
-          owed.delete(runId);
-          ownership.forget(marker);
-        }
-        throw error;
-      }
+      // One after the other: the first one to be done closes the run, and the next would be too late.
+      const before = entry.owing ?? Promise.resolve();
+      const next = (): Promise<void> => owe(entry, ownership, run);
+      entry.owing = before.then(next, next);
+      return entry.owing;
     },
     takeOver: (ownership, record, report) => {
       const { runId } = report.run;

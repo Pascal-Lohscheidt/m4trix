@@ -175,6 +175,23 @@ describe('the end of a detached run that is still to be told', () => {
     expect(await inner.get(key, owedIdOf(runId))).toMatchObject({ open: false });
   });
 
+  it('is still to be told when the run is closed twice at once, and one of them is too late', async () => {
+    const { ownership, reports, build, marker, late } = await create();
+    late.open = 1;
+    const close = async (): Promise<void> => {
+      await reports.owe(ownership, build, result);
+      await ownership.close(build);
+    };
+    const both = Promise.allSettled([close(), close()]);
+    await vi.advanceTimersByTimeAsync(10);
+    late.arrive();
+    expect((await both)[0]).toEqual({ status: 'fulfilled', value: undefined });
+    expect(reports.has(runId)).toBe(true);
+    expect(ownership.isStray((await marker()) as RunRecord)).toBe(false);
+    await reports.told(runId);
+    expect(await marker()).toMatchObject({ open: false });
+  });
+
   it('is left to the process that has the run by now', async () => {
     const { ownership, reports, build, marker, lost, takeOver } = await create();
     lost.open = 1;
