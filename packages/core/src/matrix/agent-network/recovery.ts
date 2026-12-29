@@ -184,8 +184,8 @@ export function createRecovery(own: {
   /* ─── Reading ─── */
 
   /**
-   * `notesOfFirst`: what is noted of the first run. `isRead` is called when the store has said all: who the principals
-   * are, the app has to say.
+   * `notesOfFirst`: what is noted of the first run. `isRead` is called when the store has said all: who
+   * the principals are, the app has to say.
    */
   const read = async (tree: Tree, notesOfFirst: Notes, isRead: () => void): Promise<Found[]> => {
     const ids = new Set(tree.map(({ runId }) => runId));
