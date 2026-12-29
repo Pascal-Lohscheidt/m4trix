@@ -3,6 +3,7 @@
  * process goes on with its result.
  */
 import { Schema as S } from 'effect';
+import type * as Duration from 'effect/Duration';
 import { describe, expect, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
@@ -10,6 +11,7 @@ import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import { timeOf, untilAborted } from '../agent-network/handover.spec-helper.js';
 import { createDoor, soon, useFakeProcesses } from '../agent-network/processes.spec-helper.js';
 import { deployment, SECOND } from '../agent-network/recovery.spec-helper.js';
+import { connectionTo } from '../agent-network/stores/connection.spec-helper.js';
 import { onEachWrite } from '../agent-network/stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { toolCallsOf } from '../chat/conversation.js';
@@ -55,7 +57,10 @@ type Kind = keyof typeof kinds;
 const seconds = (count: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, count * SECOND));
 
-type Options = { readonly kind?: Kind } & Pick<LoopAgentOptions, 'afterTool'>;
+type Options = { readonly kind?: Kind; readonly lease?: Duration.Input } & Pick<
+  LoopAgentOptions,
+  'afterTool'
+>;
 
 /**
  * A chat whose model calls a tool once for each of `works`, which is what the calls do in the process
@@ -63,7 +68,7 @@ type Options = { readonly kind?: Kind } & Pick<LoopAgentOptions, 'afterTool'>;
  */
 async function chatWith(
   works: readonly Work[],
-  { kind = 'usual', ...options }: Options = {},
+  { kind = 'usual', lease = '30 seconds', ...options }: Options = {},
   servers = deployment(),
 ) {
   const calls = works.map((_, nr) => ({ toolName: 'work', input: { nr } }));
@@ -76,24 +81,27 @@ async function chatWith(
       async () =>
         `done by ${by}`,
   ) =>
-    servers.start((setup) => {
-      const work = kinds[kind].define(async (context) => {
-        begun.push(`${context.input.nr} by ${by}`);
-        return workOf(context.input.nr)(context);
-      });
-      const agent = LoopAgent.of('support', { ...options, model: answers.make(), tools: [work] });
-      // Nobody answers the notes that it is asked about.
-      const reader = Agent.of('reader')
-        .listensTo([Note])
-        .emits([Read])
-        .logic(() => {});
-      return AgentNetwork.setup(({ mainChannel, registerAgent, endsOn }) => {
-        registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
-        registerAgent(reader).subscribe(mainChannel).publishTo(mainChannel);
-        endsOn(AssistantMessage);
-        endsOn(ApprovalRequested);
-      }, setup);
-    });
+    servers.start(
+      (setup) => {
+        const work = kinds[kind].define(async (context) => {
+          begun.push(`${context.input.nr} by ${by}`);
+          return workOf(context.input.nr)(context);
+        });
+        const agent = LoopAgent.of('support', { ...options, model: answers.make(), tools: [work] });
+        // Nobody answers the notes that it is asked about.
+        const reader = Agent.of('reader')
+          .listensTo([Note])
+          .emits([Read])
+          .logic(() => {});
+        return AgentNetwork.setup(({ mainChannel, registerAgent, endsOn }) => {
+          registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
+          registerAgent(reader).subscribe(mainChannel).publishTo(mainChannel);
+          endsOn(AssistantMessage);
+          endsOn(ApprovalRequested);
+        }, setup);
+      },
+      { lease },
+    );
   const isOver = (runId: string) => async () =>
     expect(await servers.record(runId, 'chat')).toMatchObject({ open: false });
   /** What the conversation has of an event. */
@@ -195,6 +203,53 @@ describe.each(Object.keys(kinds) as Kind[])('a call of a tool, %s, that is at wo
     expect(endless.took).toBeLessThan(6 * SECOND);
     expect(endless.begun).toEqual(['0 by old', ...again]);
     expect(endless.outputs).toEqual([output]);
+  });
+});
+
+describe('the steps that a tool takes after the stop', () => {
+  /** One each second. */
+  const fourSteps =
+    (paid: (n: number) => void): Work =>
+    async ({ once }) => {
+      for (let n = 1; n <= 4; n++) {
+        await seconds(1);
+        await once(`pay ${n}`, async () => paid(n));
+      }
+      return 'done by old';
+    };
+
+  test('are taken as long as the process says that it is there, however short its lease', async () => {
+    const paid: number[] = [];
+    const played = await deployed([fourSteps((n) => paid.push(n))], { lease: SECOND });
+    expect(paid).toEqual([1, 2, 3, 4]);
+    expect(played.begun).toEqual(['0 by old']);
+    expect(played.outputs).toEqual(['done by old']);
+  });
+
+  test('are not, once the store has not heard of the process for longer than that', async () => {
+    let isCut = false;
+    const store = createInMemoryNetworkStore({ durable: true });
+    const cut = connectionTo(store, (name, goOn) =>
+      isCut && name === 'runs.heartbeat' ? new Promise(() => {}) : goOn(),
+    );
+    const paid: number[] = [];
+    const options = { lease: 2 * SECOND };
+    const { begun, start, old, outputs } = await chatWith(
+      [fourSteps((n) => paid.push(n))],
+      options,
+      deployment(cut),
+    );
+    await soon(until(() => expect(begun).toHaveLength(1)));
+    isCut = true;
+    expect(await timeOf(() => old.app.stop())).toBeLessThan(6 * SECOND);
+    const last = paid.at(-1) as number;
+    // Another process may have it from then on.
+    expect(last).toBeLessThan(4);
+    isCut = false;
+    await start('new', () => fourSteps((n) => paid.push(n)));
+    expect(await outputs()).toEqual(['done by old']);
+    expect(paid).toEqual([1, 2, 3, 4]);
+    expect(begun).toEqual(['0 by old', '0 by new']);
   });
 });
 

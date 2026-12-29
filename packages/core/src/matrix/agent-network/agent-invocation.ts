@@ -577,7 +577,10 @@ export function handleEntry(
             }).pipe(
               Effect.tapError((error) =>
                 Effect.sync(() => {
-                  if (error instanceof AskTimeoutError) told?.timedOut(correlationId);
+                  if (!(error instanceof AskTimeoutError)) return;
+                  told?.timedOut(correlationId);
+                  // At once: whoever handles the event next would wait for that long again.
+                  told?.keep();
                 }),
               ),
             );
