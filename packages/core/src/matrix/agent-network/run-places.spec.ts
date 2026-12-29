@@ -16,7 +16,7 @@ import type { StoredEvent } from './stores/agent-network-store.js';
 import { boundStore, StoreTimeoutError } from './stores/bounded-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import { createProcessRunLedger } from './stores/process-run-ledger.js';
-import { RunFencedError, type RunLedger } from './stores/run-ledger.js';
+import { RunFencedError, type RunLedger, type RunRecord } from './stores/run-ledger.js';
 
 /** What a test says of a run. */
 type RunOptions = Partial<PlaceRequest> & {
@@ -352,6 +352,52 @@ describe('a run id that is taken', () => {
     await c.close();
     expect(await places.inspect()).toEqual(nothingLeft);
   });
+});
+
+test('a run that waits lets go of itself alone when this process carries the same one on', async () => {
+  vi.useFakeTimers({ toFake: [...FAKED] });
+  try {
+    const shared = sharedLedger();
+    const gone = createPlaces(undefined, shared);
+    await gone.run('a').take();
+    const record = await shared.get({ namespace: 'anonymous', contextId }, 'a');
+    vi.clearAllTimers();
+    const beats: string[] = [];
+    const { run } = createPlaces(
+      (ledger) => ({
+        heartbeat: async (input) => {
+          beats.push(input.owner);
+          return ledger.heartbeat(input);
+        },
+      }),
+      shared,
+    );
+    const waiting = run('a');
+    run('a', { held: { ...(record as RunRecord), epoch: 2 } });
+    waiting.place.lose();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(beats).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a run that was refused is not interrupted before it could say so', async () => {
+  const { places, run } = createPlaces();
+  const a = run('a');
+  await a.take();
+  await a.close();
+  const b = run('b');
+  await b.take();
+  const again = run('a', { isIdGiven: true });
+  await expect(again.take()).rejects.toEqual(inUse);
+  const c = run('c', { policy: 'interrupt' });
+  const taking = c.take();
+  expect([b.cancelled, again.cancelled]).toEqual([['interrupted'], []]);
+  await b.close();
+  expect(await taking).toBe(true);
+  await c.close();
+  expect(await places.inspect()).toEqual(nothingLeft);
 });
 
 test('one whose conversation was made for it waits all the same when others are there', async () => {

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
-import { deployment, SECOND, untilOver, wait } from './recovery.spec-helper.js';
+import { deployment, SECOND, untilOver, wait, waitUntil } from './recovery.spec-helper.js';
 
 /** Another process carries on the runs of one that is gone (`network.start({ recovery })`). */
 
@@ -140,6 +140,30 @@ describe('a run whose process is killed', () => {
     expect((await servers.log()).at(-1)).toBe('run.completed');
     // The conversation is free.
     await soon((await first.app.start(Go.make({}), { contextId })).outcome());
+  });
+
+  it('goes on in the same process, too, when it had failed there for lack of a store', async () => {
+    const servers = deployment();
+    let answer = (): void => {};
+    const did: string[] = [];
+    const work: Work = (step) => {
+      did.push(step);
+      return did.length > 1 ? undefined : new Promise((resolve) => (answer = resolve));
+    };
+    const { app, kill, resume } = await servers.start(chain('a', work));
+    const other = await servers.start(chain('b', until('writer').work));
+    const run = await app.start(Go.make({}), { contextId, runId: 'r' });
+    await waitUntil(() => expect(did).toEqual(['writer']));
+    kill();
+    answer();
+    expect(await soon(run.outcome())).toMatchObject({ error: { name: 'NetworkStoreError' } });
+    await vi.advanceTimersByTimeAsync(40 * SECOND);
+    other.kill();
+    resume();
+
+    await untilOver(servers, 'r');
+    expect(did).toEqual(['writer', 'writer', 'editor', 'clerk']);
+    expect((await servers.log()).slice(-3)).toEqual(['draft', 'done', 'run.completed']);
   });
 
   it('is only ended when its log says that it is complete', async () => {

@@ -777,4 +777,27 @@ describe('a run of this process that nobody here knows of', () => {
     ownership.forget(newRun('a'));
     expect(ownership.isStray(record as never)).toBe(true);
   });
+
+  it('is one that it has claimed without knowing, while it still tries to open it', async () => {
+    let isAway = true;
+    const { ownership, open, takeOver } = create({
+      wrap: ({ open }) => ({
+        open: async (run) => {
+          const answer = await open(run);
+          if (isAway) throw new Error('the answer got lost');
+          return answer;
+        },
+      }),
+    });
+    await expect(open('a')).rejects.toThrow('lost');
+    await takeOver(1);
+    await vi.advanceTimersByTimeAsync(10);
+    isAway = false;
+    // As when that answer gets lost, too.
+    const claimed = await ownership.claim(10);
+    expect(claimed).toMatchObject([{ runId: 'a', epoch: 3 }]);
+    expect(await ownership.strays()).toEqual(claimed);
+    ownership.hold(claimed[0] as RunRecord, () => {});
+    expect(await ownership.strays()).toEqual([]);
+  });
 });

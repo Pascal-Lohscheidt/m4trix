@@ -349,6 +349,30 @@ describe('a process whose store takes its time to answer', () => {
       result: { status: 'completed' },
     });
   });
+
+  it('has a run go on that waits, and that the store begins although it was asked long ago', async () => {
+    const shared = sharedStore();
+    const canEnd = createDoor();
+    const other = await startProcess(shared, () => canEnd.opened);
+    const first = await other.app.start(Go.make({}), { contextId });
+    const isBegun = createDoor();
+    let asked = 0;
+    const store = connectionTo(shared.store, async (call, goOn) => {
+      if (call === 'runs.open' && asked++ === 0) await isBegun.opened;
+      return goOn();
+    });
+    const { app, error } = await startProcess({ ...shared, store }, quick, { storeTimeout: 300 });
+    const run = await soon(app.start(Go.make({}), { contextId }));
+    await vi.advanceTimersByTimeAsync(20 * SECOND);
+    canEnd.open();
+    expect(await first.outcome()).toMatchObject({ status: 'completed' });
+    isBegun.open();
+
+    expect(await soon(run.outcome())).toMatchObject({ status: 'completed' });
+    const ends = ['m4trix:run.completed', 'go', 'step', 'm4trix:run.completed'];
+    expect((await shared.stored()).slice(-4)).toEqual(ends);
+    expect(error).not.toHaveBeenCalled();
+  });
 });
 
 describe('an end that the store did not take', () => {

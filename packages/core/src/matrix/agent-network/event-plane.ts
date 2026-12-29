@@ -1033,7 +1033,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       if (run.begunAs?.isOfLost?.()) return becomeNobodys({ runId, contextId }, run);
       const cause =
         error instanceof NetworkStoreError ? error : new NetworkStoreError(event, error);
-      const failed = Effect.suspend(() => endRun({ runId, contextId }, storeErrorOutcome(cause)));
+      const failed = Effect.suspend(() => failFor({ runId, contextId }, run, cause));
       const { parent } = run;
       // It is the run it was to begin in that this process does not have any more.
       return parent && isRefused(cause)
@@ -1320,7 +1320,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             onFailure: (error) => {
               if (isUnwanted(error)) return Effect.succeed(false);
               if (isRefused(error)) return Effect.as(leaveRun(envelope.meta, run), false);
-              return Effect.map(endRun(envelope.meta, storeErrorOutcome(error)), (hasFailed) => {
+              return Effect.map(failFor(envelope.meta, run, error), (hasFailed) => {
                 if (!hasFailed) logUnstored(envelope, error);
                 return false;
               });
@@ -1601,6 +1601,16 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     function endRun(meta: RunMeta, outcome: RunOutcome): Effect.Effect<boolean> {
       return Effect.suspend(() => endAndWait(meta, runs.record(meta.runId), outcome));
     }
+
+    /**
+     * Fails `run` because of the store, which may take long to say so: by then this process may have
+     * lost the run, and may carry it on again. That is another one here, and goes on.
+     */
+    const failFor = (
+      meta: RunMeta,
+      run: RunRecord,
+      error: NetworkStoreError,
+    ): Effect.Effect<boolean> => endAndWait(meta, run, storeErrorOutcome(error));
 
     /** What it does when one of its runs finds one whose process is gone. */
     const foundBy: FoundBy = {

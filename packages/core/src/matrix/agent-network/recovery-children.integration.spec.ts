@@ -12,14 +12,16 @@ import {
   deployment,
   type ProcessOptions,
   SECOND,
+  startWith,
   storeCall,
   untilOver,
   wait,
+  waitUntil,
 } from './recovery.spec-helper.js';
 import type { RunData } from './run-data.js';
 import { connectionTo } from './stores/connection.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
-import type { RunRecord } from './stores/run-ledger.js';
+import type { RunGuard, RunRecord } from './stores/run-ledger.js';
 
 /** The runs that agents began in a run are carried on with it, as they are a part of it. */
 
@@ -325,6 +327,57 @@ describe('a run that was begun in one that is carried on', () => {
     expect((await servers.log(job)).at(-1)).toBe(`run.${status}`);
     await untilOver(servers, 'r');
     expect(b.did).toEqual([`hear ${job}`]);
+  });
+
+  it.each([
+    ['to begin it', 'runs.open', 'dig'],
+    ['to store what it said', 'append', 'dug'],
+  ])('goes on in a process that has it back, and fails only then %s', async (_, call, event) => {
+    const servers = deployment();
+    let isAway = false;
+    let isBack = false;
+    let failNow = (): void => {};
+    const answered = new Promise<void>((resolve) => {
+      failNow = resolve;
+    });
+    const store = connectionTo(servers.store, async (name, goOn, args) => {
+      if (isAway) throw new Error('the store is down');
+      const { event: about } = storeCall(name, args);
+      const isOfBefore = name !== 'append' || (args[2] as RunGuard).epoch === 1;
+      if (name !== call || about !== event || !isOfBefore) return goOn();
+      if (!isBack) {
+        // The store has begun it, and the process does not hear that.
+        if (name === 'runs.open') await goOn();
+        isAway = true;
+        await answered;
+      }
+      if (name === 'append') throw new Error('the store is down');
+      // Somebody else has it by now.
+      return goOn();
+    });
+    let finish: (() => void) | undefined;
+    const work = (step: string): Promise<void> | void => {
+      if (!isBack || step !== 'dig a') return;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    };
+    const first = await startWith(store, team('a', work), { storeTimeout: '1 hour' });
+    await first.app.start(Go.make({}), { contextId, runId: 'r' });
+    const b = until('dig a');
+    const second = await servers.start(team('b', b.work));
+    await waitUntil(() => expect(b.did).toContain('dig a'));
+
+    second.kill();
+    [isAway, isBack] = [false, true];
+    await waitUntil(() => expect(finish).toBeDefined());
+    failNow();
+    await wait(5 * SECOND);
+    finish?.();
+    await untilOver(servers, 'r');
+    expect(await servers.log('a')).toEqual([
+      ...['dig', 'run.recovered', 'run.recovered', 'dug', 'run.completed'],
+    ]);
   });
 
   it('that waited in line for its conversation is begun again by the agent that wanted it', async () => {

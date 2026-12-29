@@ -56,6 +56,7 @@ import {
 } from './run-lifecycle.js';
 import type { ClaimedRun, PrincipalOf, RunStarter } from './run-starter.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
+import { lateAnswerTo } from './stores/bounded-store.js';
 import {
   isFencedError,
   type RunLedger,
@@ -604,7 +605,11 @@ export function createRecovery(own: {
     }
     hasFailed = true;
   };
-  let hasLostAnswer = false;
+  /** It may have been given runs that it does not know of: an answer got lost, or came too late. */
+  let mayHaveMore = false;
+  const lookForMore = (): void => {
+    mayHaveMore = true;
+  };
 
   /** Whether something of this run is still here, from before another process had it. */
   const isStillHere = ({ runId }: RunRecord): boolean =>
@@ -736,12 +741,23 @@ export function createRecovery(own: {
     logger,
   });
 
+  /** Those that nobody has, and those that this process was given and never told of. */
+  const claimAll = async (): Promise<readonly RunRecord[]> => {
+    const isToLook = mayHaveMore;
+    mayHaveMore = false;
+    try {
+      const strays = isToLook ? await ownership.strays() : [];
+      return [...strays, ...(await ownership.claim(AT_ONCE))];
+    } catch (error) {
+      lookForMore();
+      lateAnswerTo(error)?.then(lookForMore, lookForMore);
+      throw error;
+    }
+  };
+
   const look = async (): Promise<boolean> => {
     try {
-      const claimed = [...(hasLostAnswer ? await ownership.strays() : [])];
-      hasLostAnswer = true;
-      claimed.push(...(await ownership.claim(AT_ONCE)));
-      hasLostAnswer = false;
+      const claimed = await claimAll();
       // Held at once: from now on this process says that it is there.
       for (const record of claimed) ownership.hold(record, () => {});
       const trees = treesOf(claimed);
@@ -780,7 +796,11 @@ export function createRecovery(own: {
   let stopTaking = (): void => {};
   return {
     begin: () => {
-      stopTaking = abandoned.carryOnWith(takeOver);
+      stopTaking = abandoned.carryOnWith(() => {
+        // One that is in the way of another run may be such a one.
+        lookForMore();
+        return takeOver();
+      });
       void lookAgain();
     },
     stop: () => {

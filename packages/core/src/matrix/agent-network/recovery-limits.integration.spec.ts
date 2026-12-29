@@ -471,6 +471,47 @@ describe('looking for such runs', () => {
     expect((await servers.events())[2]).toMatchObject({ payload: { attempt: 2 } });
   });
 
+  /**
+   * A process whose first claim only gets to the store right before the one that would find the run:
+   * `answer` is what the process hears of that.
+   */
+  const claimTooLate = async (answer: 'nothing' | 'an error') => {
+    const servers = deployment();
+    await goneRun(servers);
+    let claimLate: (() => Promise<void>) | undefined;
+    let isLate = false;
+    const store = connectionTo(servers.store, async (name, goOn) => {
+      if (name !== 'runs.claim') return goOn();
+      if (!claimLate) {
+        return new Promise((resolve, reject) => {
+          claimLate = async () => resolve(await goOn());
+          if (answer === 'an error') reject(new Error('the connection broke'));
+        });
+      }
+      if (!isLate && (await servers.record('r'))?.abandoned) {
+        isLate = true;
+        await claimLate();
+      }
+      return goOn();
+    });
+    const next = await startWith(store, [writer, editor()]);
+    await waitUntil(() => expect(isLate).toBe(true));
+    return { servers, next };
+  };
+
+  it('also finds what it got when the store did that after it was given up', async () => {
+    const { servers } = await claimTooLate('nothing');
+    await untilOver(servers, 'r');
+    expect((await servers.events())[2]).toMatchObject({ payload: { attempt: 2 } });
+  });
+
+  it('also finds what it got without a word of it, once that is in the way of a new run', async () => {
+    const { servers, next } = await claimTooLate('an error');
+    const run = await soon(next.app.start(Go.make({}), { contextId, runId: 'next' }));
+    await soon(run.outcome());
+    expect(await servers.record('r')).toMatchObject({ open: false, crashes: 1 });
+  });
+
   it('reads a run again when the store does not give all of it at once', async () => {
     const servers = deployment();
     await goneRun(servers);

@@ -385,7 +385,12 @@ export function createOwnership(options: OwnershipOptions): Ownership {
   const strays = async (): Promise<readonly RunRecord[]> =>
     id === undefined ? [] : (await ledger.owned(id)).filter(isStray);
   const has = (record: RunRecord): boolean => record.owner === id;
-  const isStray = (record: RunRecord): boolean => has(record) && !find(record) && !isFormer(record);
+  const isStray = (record: RunRecord): boolean => {
+    if (!has(record) || isFormer(record)) return false;
+    const entry = find(record);
+    // One that it is about to open begins with the first epoch: it has claimed any other one.
+    return !entry || (entry.ref === undefined && record.epoch > 1);
+  };
 
   return {
     open: async (run, onLost, onMessage) => {

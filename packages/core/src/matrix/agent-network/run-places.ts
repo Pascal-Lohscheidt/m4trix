@@ -681,7 +681,9 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       entry.interruptedBy = by;
       entry.wake();
     }
-    for (const { run } of those.filter((it) => !isPending(it))) {
+    for (const { run, place } of those.filter((it) => !isPending(it))) {
+      // It has just been refused, which it is about to say.
+      if (place?.hasBegun() === false) continue;
       Effect.runFork(run.cancel('interrupted'));
     }
   };
@@ -886,7 +888,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     const { runId } = meta;
     const key = storeKeyOf({ contextId: meta.contextId, principalId });
     const slot = slotOf(request);
-    const self = { key, runId, data };
+    /** As this process opens it. Who claims it, this process as well, has it in a later epoch. */
+    const self = { key, runId, data, epoch: 1 };
     let ref: OwnedRun | undefined = held;
     /** The ledger was asked, and has not answered: the run may be open all the same. */
     let isUnanswered = false;
@@ -922,7 +925,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       if (ref || !record) return ref;
       if (isOwn(record)) {
         if (!ownership.has(record)) throw new RunFencedError(runId);
-        return { ...self, epoch: 1 };
+        return self;
       }
       if (saysWhoTook(place, record)) leaveToTaker(record);
       return undefined;
@@ -987,6 +990,12 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       }
       ref = run;
       if (isUnanswered) return;
+      if (place.isPending() && lines.get(idOf(key))?.entries[0]?.place === place) {
+        // It waits, and asks again: the ledger says the same once more.
+        isUnanswered = true;
+        goOnWith(key);
+        return;
+      }
       // It is over here, and everybody was told that it never began.
       isOpen = true;
       void settle();
