@@ -355,7 +355,7 @@ export function startNetwork<TDeps extends LayerDef>(
         });
       // The report of a detached run may still get to a run that goes on.
       const waiting = going.filter(({ place }) => place?.isWaiting() && !place.isReport);
-      yield* Effect.forEach(waiting, ({ run }) => run.cancel('shutdown'), {
+      yield* Effect.forEach(waiting, ({ run }) => run.refuse, {
         concurrency: 'unbounded',
         discard: true,
       });

@@ -55,6 +55,7 @@ import { logFailure } from './failure-log.js';
 import {
   goesOnElsewhere,
   handedOver,
+  isLeftByStop,
   leaveRun as leaveToOthers,
   reasonToLeave,
 } from './handover.js';
@@ -932,7 +933,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       const isOfReport = run.place?.isReport === true;
       if (closedToNewRuns && !run.parent && !isOfReport && !mayStillBegin(run.begunAs)) {
         // The network stops: this run will not begin any more.
-        Effect.runFork(startEnding(meta, run, cancelled('shutdown')));
+        Effect.runFork(refuse(meta, run));
         return;
       }
       const envelope = stampEnvelope(
@@ -973,8 +974,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       const askStore = async (): Promise<PlaceAnswer> => {
         stopWaiting(run);
         run.writing = envelope.meta.eventId;
-        // Not again for one that is over by now: others may have had their turn since.
-        const isWanted = (): boolean => !run.outcome;
+        // Not again for one that is over by now: others may have had their turn since. Who hands it
+        // over has to know whether there is a run.
+        const isWanted = (): boolean => !run.outcome || (run.isHandedOver && !run.isLost);
         const answer = await Effect.runPromise(
           transientEvents.has(envelope.name)
             ? persist(envelope.name, () => place.open(), isWanted)
@@ -991,8 +993,12 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           throw new NetworkStoppedError();
         }
         if (!goingOn) await run.begunAs?.assertWanted?.();
-        const answer = goingOn ? { status: 'busy' as const, run: goingOn } : await askStore();
+        // It may be over since it was its turn: then the store does not hear of it.
+        const inTheWay = goingOn ?? (run.outcome ? envelope.meta : undefined);
+        const answer = inTheWay ? { status: 'busy' as const, run: inTheWay } : await askStore();
         if (answer.status === 'busy') {
+          // It had asked before it was refused, and there is no turn for it any more.
+          if (run.isRefused) Effect.runFork(refuse(envelope.meta, run));
           run.waiting ??= Deferred.makeUnsafe();
           // A run may have begun there meanwhile.
           if (run.steerer) offerIn(network.getRunRegistry(), envelope.meta);
@@ -1523,7 +1529,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             startEnding(meta, run, requested, { ifQuiet }),
           );
         }
-        if (run.start && run.place?.mayBeTaken()) {
+        // The store may be about to say that a run has begun: who hands it over waits for that.
+        const mayHaveBegun = run.isHandedOver && run.place?.hasBegun() === undefined;
+        if (run.start && run.place?.mayBeTaken() && !mayHaveBegun) {
           return Effect.andThen(
             endShared(meta, run, run.start, run.place, requested),
             startEnding(meta, run, requested, { ifQuiet }),
@@ -1600,8 +1608,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               Effect.suspend(() => {
                 if (run.place?.hasBegun() !== false) return Effect.void;
                 run.neverBegan = true;
-                // Who has begun it does that again, in the other process.
-                if (run.parent || begunAs?.isOfLost?.()) {
+                // Who has begun it does that again, in the other process. Or that has its event too.
+                if (run.parent || begunAs?.isOfLost?.() || run.place?.isShared()) {
                   return Effect.sync(() => run.place?.lose());
                 }
                 run.isHandedOver = false;
@@ -1645,7 +1653,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     ): Effect.Effect<unknown> => {
       const itself = { runId, contextId, startId: start.id };
       const reason = requested.status === 'cancelled' ? requested.payload.reason : undefined;
-      run.isLeftInLine = reason === 'shutdown' && place.isSent();
+      run.isLeftInLine = reason === 'shutdown' && place.isShared();
       const isOnlyHere = reason === undefined || reason === 'shutdown';
       return run.isLeftInLine || (isOnlyHere && (place.isCopy || place.isReport))
         ? becomeEarlier(runId, run, start, itself)
@@ -1654,6 +1662,15 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             (faster) => (faster ? becomeEarlier(runId, run, start, faster) : Effect.void),
           );
     };
+
+    /** See `TrackedRun.refuse`. */
+    const refuse = (meta: RunMeta, run: RunRecord): Effect.Effect<unknown> =>
+      Effect.suspend(() => {
+        run.isRefused = true;
+        return run.place?.hasBegun() === false
+          ? startEnding(meta, run, cancelled('shutdown'))
+          : Effect.void;
+      });
 
     /** Ends the run, and waits until its run-end event is published. `false`: it does not end by this. */
     const endAndWait = (...args: Parameters<typeof startEnding>): Effect.Effect<boolean> =>
@@ -1772,6 +1789,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           Effect.flatMap(startEnding(meta, run, cancelled(reason)), (ending) =>
             ending ? Effect.as(awaitConcluded, true) : Effect.succeed(false),
           ),
+        refuse: Effect.asVoid(refuse(meta, run)),
         endAtStart: (why) => {
           run.endsAtStart.push(why);
         },
@@ -2163,6 +2181,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           parent: run.parent,
           together: claim.together?.flatMap((other) => runs.find(other)?.place ?? []),
           isOver: () => run.outcome !== undefined,
+          isLeft: () => handsOverRuns && isLeftByStop(run),
           ended: () => Effect.runPromise(Deferred.await(run.ended)),
           onWaiting: (position) => tellWaiting(meta, run, start, position),
           steerer: run.steerer,

@@ -429,6 +429,12 @@ export type TrackedRun = {
    */
   readonly cancel: (reason: RunCancelledPayload['reason']) => Effect.Effect<boolean>;
   /**
+   * For a run that waits while the app stops: cancels it, as it does not begin any more. One whose
+   * turn has just come, and that has asked the store for its place, goes on if the store gives it
+   * that: nobody else would know that its event is stored, and that nothing comes of it.
+   */
+  readonly refuse: Effect.Effect<void>;
+  /**
    * For a run that has no place yet: cancels it as soon as it has one, if `why` gives a reason then
    * (its agents wait for that). The event it starts with is stored by that time, but no agent gets
    * it. So what somebody has sent stays in the conversation, which `cancel` takes back.

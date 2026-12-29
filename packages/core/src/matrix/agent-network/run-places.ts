@@ -108,6 +108,11 @@ export type PlaceRequest = {
   readonly together?: readonly RunPlace[];
   /** Whether it has ended, begun or not. */
   readonly isOver: () => boolean;
+  /**
+   * Whether it is over here because the app stops, and others go on with it if the ledger has it. That
+   * may be so when nobody here believes it: the ledger answers late, or never.
+   */
+  readonly isLeft?: () => boolean;
   /** Resolves once it has. */
   readonly ended: () => Promise<unknown>;
   /** Told when it has to wait, and then whenever its position (from 1) changes. */
@@ -1052,6 +1057,13 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       return ownership.settle(ref ?? self, () => closeWith(ledger.durable ? endedWith : undefined));
     };
 
+    /** The ledger has it although it is over here: somebody has to end it, or to go on with it. */
+    const settleLate = (): void => {
+      if (!request.isLeft?.()) void settle();
+      // As one of this process it is given to others with all that this one has.
+      else if (ref) ownership.hold(ref, () => {});
+    };
+
     /** Another run has the event: the answer to that call of `takeFrom` was lost. */
     const leaveToTaker = (record: RunRecord): void => {
       ownership.forget(self);
@@ -1075,7 +1087,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       }
       // It is over here, and everybody was told that it never began.
       isOpen = true;
-      void settle();
+      settleLate();
     };
 
     /**
@@ -1110,7 +1122,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       if (ref) return;
       isUnanswered = true;
       unknowns++;
-      if (place.request.isOver()) void settle();
+      if (place.request.isOver()) settleLate();
     };
 
     const place: Place = {
@@ -1241,8 +1253,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
             place.decide();
           }
           if (isOpen && isLost) {
-            // It is over here, and nobody else would end it.
-            void settle();
+            // It is over here.
+            settleLate();
             throw new RunFencedError(runId);
           }
           return answer;

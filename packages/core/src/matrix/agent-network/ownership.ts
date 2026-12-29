@@ -78,7 +78,7 @@ export type Ownership = {
    * carry it on. Called again, it only changes who is told of its loss, and gets its messages. When
    * this process still goes on with it from before others had it, that is told first.
    */
-  readonly hold: (record: RunRecord, onLost: () => void, onMessage?: OnMessage) => void;
+  readonly hold: (run: OwnedRun, onLost: () => void, onMessage?: OnMessage) => void;
   /**
    * Whether an open run is of this process and nobody here knows of it: it was told of a run that it
    * asked for too late, or never.
@@ -476,12 +476,12 @@ export function createOwnership(options: OwnershipOptions): Ownership {
       mayHaveMore = claimed.length > 0;
       return claimed;
     },
-    hold: (record, onLost, onMessage) => {
-      const entry = entryOf(record);
-      entry.ref = record;
+    hold: (run, onLost, onMessage) => {
+      const entry = entryOf(run);
+      entry.ref = run;
       entry.onLost = onLost;
       entry.onMessage = onMessage;
-      beatFor(record, entry);
+      beatFor(run, entry);
     },
     sentTo: async (runs) => {
       if (runs.length === 0) return [];

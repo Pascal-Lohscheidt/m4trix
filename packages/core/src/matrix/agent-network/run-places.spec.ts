@@ -116,6 +116,7 @@ function createPlaces(
       awaitEnd: Effect.never,
       awaitConcluded: Effect.never,
       awaitSettled: Effect.void,
+      refuse: Effect.void,
       cancel: (reason) =>
         Effect.sync(() => {
           if (isOver || cancelled.length > 0) return false;

@@ -159,6 +159,11 @@ export type RunRecord = {
    */
   neverBegan: boolean;
   /**
+   * The app stops, and the run waits: it does not begin any more. One that asks the store for its
+   * place right then ends only when that says that it has to wait on (see `TrackedRun.refuse`).
+   */
+  isRefused: boolean;
+  /**
    * The app stops while it waits, and another process has its event as well: there it waits on, and
    * begins or goes into a run.
    */
@@ -333,6 +338,7 @@ const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
   queuedAs: undefined,
   endsAtStart: [],
   neverBegan: false,
+  isRefused: false,
   isLeftInLine: false,
   earlier: undefined,
   resumed: undefined,

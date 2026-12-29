@@ -73,12 +73,15 @@ export const handOverRuns = (app: {
     return next;
   };
 
+  /** Not what an agent that goes on waits for: that may still begin within the time to drain. */
   const refuseWaiting = Effect.suspend(() =>
     each(
       registry
         .on(plane)
-        .filter((it) => it.place?.isWaiting() && !it.place.isReport && !isBegunAgain(it)),
-      ({ run }) => run.cancel('shutdown'),
+        .filter(
+          (it) => it.place?.isWaiting() && !it.isChild && !it.place.isReport && !isBegunAgain(it),
+        ),
+      ({ run }) => run.refuse,
     ),
   );
   const awaitRuns = Effect.andThen(

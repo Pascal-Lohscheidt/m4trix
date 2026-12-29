@@ -29,6 +29,15 @@ export const reasonToLeave = ({ isHandedOver, runId }: RunRecord): Error | undef
 export const goesOnElsewhere = ({ isLost, isHandedOver }: RunRecord): boolean =>
   isLost || isHandedOver;
 
+/**
+ * Whether the run is over here only because the app stops: when the store has it after all, it goes on
+ * elsewhere, also one that was refused as it waited.
+ */
+export const isLeftByStop = ({ isHandedOver, isLeftInLine, outcome }: RunRecord): boolean =>
+  isHandedOver ||
+  isLeftInLine ||
+  (outcome?.status === 'cancelled' && outcome.payload.reason === 'shutdown');
+
 /** Whether what is noted of the run is still of use: it goes on, here or elsewhere. */
 export const isNotable = ({ outcome, isHandedOver, isLost }: RunRecord): boolean =>
   outcome === undefined || (isHandedOver && !isLost);

@@ -28,6 +28,7 @@ function runOn(plane = newPlane(), runId = 'r', principalId?: string): RunningRu
     awaitConcluded: Effect.never,
     awaitSettled: Effect.void,
     cancel: () => Effect.succeed(false),
+    refuse: Effect.void,
     listen: () => () => {},
     writing: () => undefined,
     takeAnswer: () => false,
