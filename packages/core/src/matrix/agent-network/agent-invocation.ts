@@ -8,7 +8,7 @@ import type { Principal } from '../principal.js';
 import { inSpan } from '../spans.js';
 import type { NetworkTraceStatus, TracedToolCall } from '../tracing/network-tracer.js';
 import { addUsage, type ReportDetails, type RunUsage, type UsageReport } from '../usage.js';
-import { EmitValidationError } from '../validation.js';
+import { EmitValidationError, handled } from '../validation.js';
 import type { EventMeta } from './agent-network-event.js';
 import { askInRun } from './asks.js';
 import type { AttachedAgent } from './attached-agent.js';
@@ -23,6 +23,7 @@ import type { Envelope } from './envelope.js';
 import { payloadForSpan } from './event-payloads.js';
 import type { EventPlane } from './event-plane.js';
 import { isAbortOf, logFailure } from './failure-log.js';
+import { isNotable, reasonToLeave, returnedInTime, untilNoted } from './handover.js';
 import { type HistoryScope, readRunBeside, storeKeyOf } from './history.js';
 import { finishedInTime, finishOf, takesLastWords } from './last-words.js';
 import {
@@ -50,6 +51,7 @@ import {
 } from './run-lifecycle.js';
 import { foldReadReporter } from './run-metrics.js';
 import type { RunRecord } from './run-records.js';
+import type { ClaimedRun } from './run-starter.js';
 import { createNames } from './step-names.js';
 import { LONG_WAIT } from './stuck-wait.js';
 import { isSureOf } from './sure-of-run.js';
@@ -90,6 +92,8 @@ export function handleEntry(
   run.storing.set(agentId, unstored);
   // Set once one of its emits was dropped instead of stored: no later read can include it.
   let lostEmit = false;
+  /** The same for whatever else it did, when its run was handed over: it is not done then. */
+  let isCutShort = false;
   // Emits that reach the outbox after the run ended are dropped on purpose, but for last words.
   const publishForRun = (
     targets: readonly ConfiguredChannel[],
@@ -98,7 +102,9 @@ export function handleEntry(
     { isRequest = false } = {},
   ): Effect.Effect<void> =>
     Effect.suspend(() => {
-      const canBeLast = !isRequest && !internals.isTransient(fullEnvelope.name);
+      // The next process has the answer to a question, if one comes.
+      const isForNobody = isRequest && !run.isHandedOver;
+      const canBeLast = !isForNobody && !internals.isTransient(fullEnvelope.name);
       if (runEnded() && !(canBeLast && run.lastWords)) return Effect.void;
       const onStored = (): void => settle(true);
       return Effect.asVoid(internals.publishFromRun(targets, fullEnvelope, onStored, canBeLast));
@@ -171,6 +177,9 @@ export function handleEntry(
   const logLateFailure = (error: unknown): void => {
     if (!run.outcome || isFailureTold) return;
     isFailureTold = true;
+    // In the next process the agent handles its event again, and fails there if it has to.
+    isCutShort = true;
+    if (run.isHandedOver) return;
     logFailure(internals.logger, meta, agentFailureOutcome(agentId, error), {
       andRun: run.outcome.status,
     });
@@ -296,7 +305,10 @@ export function handleEntry(
     gaveUp: [...asked].filter((id) => run.asks.get(id)?.state !== 'answered'),
   });
   /** What waits until the store has the runs that it has begun: before that nobody else finds them. */
-  const opening: Array<Effect.Effect<void>> = [];
+  const opening: ClaimedRun['run'][] = [];
+  /** Whether something of what it did has come to nothing, so that the next process has to do it. */
+  const isUndone = (): boolean =>
+    run.isHandedOver && (lostEmit || isCutShort || opening.some(({ neverBegan }) => neverBegan()));
   let usage: RunUsage | undefined;
   const nameOf = createNames();
   const callIdOf = (toolName: string, input: unknown): string =>
@@ -314,16 +326,21 @@ export function handleEntry(
       },
       keep: async (id, note) => {
         // What an agent does after its run was cancelled, to leave all in order, is of no use later.
-        if (!isNoted || run.outcome) return note;
+        if (!isNoted || !isNotable(run)) return note;
         const kept = await Effect.runPromise(internals.notes.once(run, handling, id, note));
         // The store has failed, or another process has the run by now.
-        return run.outcome && !run.lastWords ? tooLate() : kept;
+        return run.outcome && !run.lastWords && !run.isHandedOver ? tooLate() : kept;
       },
     });
     return {
       within: (call) => {
         const once = steps.within(call);
-        return (key, fn) => (run.outcome && !takesLastWords(run) ? tooLate() : once(key, fn));
+        return (key, fn) => {
+          if (run.outcome && !takesLastWords(run)) return tooLate();
+          const step = untilNoted(run, once(key, fn));
+          // The next process goes on from there, and only that one.
+          return handled(step.then((result) => (run.isHandedOver ? tooLate() : result)));
+        };
       },
     };
   };
@@ -557,7 +574,10 @@ export function handleEntry(
           told,
           keyOf: internals.notes.areKept(run) ? detachedKeys : () => undefined,
           onBegun: ({ run }) => {
-            if (isNoted) opening.push(run.awaitStored);
+            if (isNoted) opening.push(run);
+          },
+          onTooLate: () => {
+            isCutShort = true;
           },
         }),
         layers,
@@ -580,9 +600,14 @@ export function handleEntry(
         },
         complete: () =>
           enqueue(
-            plane
-              .endRun(meta, { status: 'completed', payload: { reason: 'agent', agentId } })
-              .pipe(Effect.asVoid),
+            Effect.suspend(() => {
+              isCutShort ||= runEnded();
+              const outcome = {
+                status: 'completed',
+                payload: { reason: 'agent', agentId },
+              } as const;
+              return Effect.asVoid(plane.endRun(meta, outcome));
+            }),
           ),
         fail: (error: unknown) => {
           if (isAbortOf(signal, error)) return;
@@ -597,7 +622,8 @@ export function handleEntry(
     const begin = Effect.tryPromise({
       try: (interrupted) => {
         const { signal } = controller;
-        interrupted.addEventListener('abort', () => controller.abort(), { once: true });
+        const stop = (): void => controller.abort(reasonToLeave(run));
+        interrupted.addEventListener('abort', stop, { once: true });
         if (place) signal.addEventListener('abort', place.stop, { once: true });
         const scope = createCallScope(signal);
         openCalls = createOpenCalls(run, signal);
@@ -653,12 +679,15 @@ export function handleEntry(
         );
         // Behind what it emitted: once that is stored, and not when it has ended the run.
         if (isNoted) {
-          const note = Effect.sync(() => internals.notes.handledSoon(run, handling, result()));
+          const note = Effect.sync(() => {
+            if (!isUndone()) internals.notes.handledSoon(run, handling, result());
+          });
+          const opened = Effect.forEach(opening, ({ awaitStored }) => awaitStored);
           enqueue(
             Effect.sync(() => {
               if (opening.length === 0) Effect.runSync(note);
               // One may wait in line for its conversation, and holds up nothing else here.
-              else Effect.runFork(Effect.andThen(Effect.all(opening, { discard: true }), note));
+              else untilNoted(run, Effect.runPromise(Effect.andThen(opened, note)));
             }),
           );
         }
@@ -684,7 +713,7 @@ export function handleEntry(
             scope,
             ending.outcome.status === 'completed'
               ? undefined
-              : new AgentAbortedError(ending.outcome.status),
+              : (reasonToLeave(run) ?? new AgentAbortedError(ending.outcome.status)),
             { status: outcomeTraceStatus(ending.outcome) },
           ),
         );
@@ -692,7 +721,8 @@ export function handleEntry(
           if (!isAbortOf(controller.signal, error)) logLateFailure(error);
         });
         if (openCalls) yield* openCalls.told;
-        if (finished) yield* finishedInTime(run, finished);
+        if (run.isHandedOver) yield* returnedInTime(run, invocation);
+        else if (finished) yield* finishedInTime(run, finished);
         return;
     }
   });

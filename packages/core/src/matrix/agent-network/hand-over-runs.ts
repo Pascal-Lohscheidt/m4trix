@@ -1,0 +1,149 @@
+import { Clock, Effect, Exit, Fiber, Option } from 'effect';
+import * as Duration from 'effect/Duration';
+import * as Scope from 'effect/Scope';
+import type { NetworkLogger } from '../logger.js';
+import type { EventPlane } from './event-plane.js';
+import type { Ownership } from './ownership.js';
+import { internalsOf, runStreams } from './plane-internals.js';
+import type { Recovery } from './recovery.js';
+import type { RunningRun, RunRegistry } from './run-registry.js';
+import type { RunStarter } from './run-starter.js';
+
+/**
+ * By when each step is over, from the moment on at which the time to drain is up: whoever stops a
+ * server has to know how long that takes at most. By the first one the runs are left, and their
+ * traces are sent: five seconds are for an agent that does not heed its `signal` (see `leaveRun`).
+ */
+const LEFT_AFTER = Duration.millis(7_500);
+/** Everything. The store may be slow to answer that this process has none of them any more. */
+const OVER_AFTER = Duration.seconds(10);
+
+/** What the store has at most to answer, and streams to send what they still have to. */
+const GRACE = Duration.seconds(5);
+/** How soon a run is found that begins while others are left. */
+const LOOK_AGAIN = Duration.millis(50);
+/** What the store has at most to take the report of a detached run that has just ended. */
+const REPORT_GRACE = Duration.seconds(1);
+
+/**
+ * Stops an app whose runs others carry on (see `Recovery`), and leaves them those that go on after
+ * the time to drain. Nothing is cancelled but what waits for its turn: that never began.
+ *
+ * The order matters. Another process begins with a run as soon as the ledger says that it is free:
+ * so before that no agent is at work here any more, all that was emitted is stored, and the traces
+ * are sent. The streams end last: whoever comes back finds the run where it is by then.
+ */
+export const handOverRuns = (app: {
+  readonly registry: RunRegistry;
+  readonly plane: EventPlane;
+  readonly starter: RunStarter;
+  readonly ownership: Ownership;
+  readonly recovery: Recovery;
+  readonly logger: Pick<Required<NetworkLogger>, 'warn'>;
+  /** What its agents live in. */
+  readonly scope: Scope.Closeable;
+  /** Succeeds once the time to drain is up. */
+  readonly drained: Effect.Effect<void>;
+}): Effect.Effect<void> => {
+  const { registry, plane, starter, ownership, recovery, logger, scope, drained } = app;
+  const { handOver } = internalsOf(plane);
+
+  /** Whether the agent begins it again that has begun it, wherever its own run goes on. */
+  const isBegunAgain = ({ detachedFrom }: RunningRun): boolean =>
+    detachedFrom !== undefined &&
+    registry.on(plane).some(({ meta, run }) => meta.runId === detachedFrom.runId && !run.outcome());
+
+  /**
+   * Does `effect` for each run, also for those that begin meanwhile, such as the report of a detached
+   * run that has ended. Those begun in others go with these.
+   */
+  const forAll = (effect: (run: RunningRun) => Effect.Effect<unknown>): Effect.Effect<void> => {
+    const seen = new Set<string>();
+    const next: Effect.Effect<void> = Effect.suspend(() => {
+      const runs = registry
+        .on(plane)
+        .filter(({ meta, isChild }) => !isChild && !seen.has(meta.runId));
+      for (const { meta } of runs) seen.add(meta.runId);
+      if (runs.length > 0) return Effect.andThen(each(runs, effect), next);
+      // What goes on without a run may be about to begin one.
+      return Effect.flatMap(Effect.timeoutOption(starter.awaitIdle, LOOK_AGAIN), (idle) =>
+        Option.isSome(idle) ? Effect.void : next,
+      );
+    });
+    return next;
+  };
+
+  const refuseWaiting = Effect.suspend(() =>
+    each(
+      registry
+        .on(plane)
+        .filter((it) => it.place?.isWaiting() && !it.place.isReport && !isBegunAgain(it)),
+      ({ run }) => run.cancel('shutdown'),
+    ),
+  );
+  const awaitRuns = Effect.andThen(
+    Effect.promise(recovery.settled),
+    forAll(({ run }) => run.awaitConcluded),
+  );
+
+  /** Those left, with the runs begun in them. */
+  const left = new Set<RunningRun>();
+  const leave = ({ meta, run, place }: RunningRun): Effect.Effect<void> => {
+    // Only this process knows of a report that the store does not have.
+    const isOnItsWay = place?.isReport && place.isPending() && !place.isWaiting();
+    return Effect.andThen(
+      isOnItsWay ? Effect.timeoutOption(run.awaitStored, REPORT_GRACE) : Effect.void,
+      Effect.suspend(() => {
+        for (const running of registry.on(plane)) left.add(running);
+        // On its own: whoever waits for the run is told, also when that takes too long.
+        return Effect.flatMap(Effect.forkDetach(handOver(meta)), Fiber.join);
+      }),
+    );
+  };
+
+  return Effect.gen(function* () {
+    yield* refuseWaiting;
+    yield* Effect.raceFirst(awaitRuns, drained);
+
+    const startedAt = yield* Clock.currentTimeMillis;
+    const until = (time: Duration.Duration, effect: Effect.Effect<unknown>) =>
+      Effect.flatMap(Clock.currentTimeMillis, (now) =>
+        Effect.timeoutOption(effect, Duration.millis(startedAt + Duration.toMillis(time) - now)),
+      );
+    recovery.leave();
+    yield* until(LEFT_AFTER, forAll(leave));
+    warnOfUnanswered(
+      [...left].filter(({ run }) => !run.neverBegan()),
+      logger,
+    );
+    // On its own: what is to be released there is released, however long that takes.
+    const closing = yield* Effect.forkDetach(Scope.close(scope, Exit.void));
+    yield* until(LEFT_AFTER, Fiber.await(closing));
+    yield* until(OVER_AFTER, Effect.timeoutOption(Effect.promise(ownership.stop), GRACE));
+    recovery.end();
+    runStreams(plane).finish();
+    yield* until(OVER_AFTER, Effect.timeoutOption(runStreams(plane).awaitNone, GRACE));
+    yield* plane.shutdown;
+  });
+};
+
+const each = <A>(
+  items: readonly A[],
+  effect: (item: A) => Effect.Effect<unknown>,
+): Effect.Effect<void> =>
+  Effect.forEach(items, effect, { concurrency: 'unbounded', discard: true });
+
+/** Says which of `runs`, those left on a plane that stops, the store may not know all of. */
+export function warnOfUnanswered(
+  runs: readonly RunningRun[],
+  logger: Pick<Required<NetworkLogger>, 'warn'>,
+): void {
+  const unanswered = runs
+    .filter(({ run }) => run.writing() !== undefined)
+    .map(({ meta }) => meta.runId);
+  if (unanswered.length === 0) return;
+  logger.warn(
+    '[m4trix] stopped before the store had answered: it may lack the last events of some runs',
+    { runIds: unanswered },
+  );
+}

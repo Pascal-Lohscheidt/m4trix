@@ -232,8 +232,12 @@ export type PlaneInternals = {
    */
   readonly releaseRuns: () => void;
   /** See `closeToNewRuns`. */
-  readonly closeToNewRuns: () => void;
+  readonly closeToNewRuns: (options?: ClosingOptions) => void;
   readonly isClosedToNewRuns: () => boolean;
+  /** Whether a run that is `begun` so may begin although the plane is closed to new ones. */
+  readonly mayStillBegin: (begun: BegunRun | undefined) => boolean;
+  /** Leaves a run, and those begun in it, to another process (see `handover.ts`). */
+  readonly handOver: (run: RunMeta) => Effect.Effect<void>;
   /** The streams that send the plane's events right now (see `runStreams`). */
   readonly runStreams: RunStreams;
   /** `EventPlane.history`, each read of which waits for `beforeRead` first. */
@@ -249,6 +253,15 @@ export type PlaneInternals = {
   readonly expectEvents: (awaited: AwaitedEvents) => void;
   /** Reports an event a fold read left out, once (see `createSkipReporter`). */
   readonly reportSkip: (skip: FoldSkip) => void;
+};
+
+/** @internal How a plane takes no new runs any more. */
+export type ClosingOptions = {
+  /**
+   * Its runs are handed over in the end. So the agents at work may still begin detached runs until
+   * then: those go on as well.
+   */
+  readonly handsOver?: boolean;
 };
 
 /** @internal Is told about an event of a run, and the channels it was published to. */
@@ -374,6 +387,8 @@ export type TrackedRun = {
    * run with its event: it is over here, with nothing said of its end, and goes on there.
    */
   readonly elsewhere: () => RunElsewhere | undefined;
+  /** True once this process has left it to another one, as its app stops (see `handover.ts`). */
+  readonly isHandedOver: () => boolean;
   /** True once it turned out, while it waited, that an earlier start with its key has begun a run. */
   readonly isDuplicate: () => boolean;
   /**
@@ -591,7 +606,8 @@ export const publishOutside = (
  * @internal From now on `plane` refuses every event that would start a run on it; those going on
  * go on.
  */
-export const closeToNewRuns = (plane: EventPlane): void => internalsOf(plane).closeToNewRuns();
+export const closeToNewRuns = (plane: EventPlane, options?: ClosingOptions): void =>
+  internalsOf(plane).closeToNewRuns(options);
 
 /** @internal Throws `NetworkStoppedError` once `plane` was closed to new runs. */
 export const assertOpen = (plane: EventPlane): void => {

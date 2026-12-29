@@ -40,6 +40,7 @@ import {
   ConversationBusyError,
   DuplicateRunError,
   type EarlierRun,
+  NetworkStoppedError,
   NoListenerError,
   RunIdInUseError,
 } from './run-errors.js';
@@ -208,6 +209,10 @@ export function pickTimeouts(options: RunTimeouts | undefined, where: string): R
   }
   return picked;
 }
+
+/** Why another process has the run. */
+const lossOf = (run: TrackedRun, runId: string): Error =>
+  run.isHandedOver() ? new NetworkStoppedError(runId) : new RunLostError();
 
 /** The meta of an event of `principal` (none for an anonymous one). */
 export const principalMeta = (principal: Principal | undefined): { principalId?: string } =>
@@ -396,8 +401,9 @@ export const createRunStarter = (own: {
       for (const [signal] of stops) signal.throwIfAborted();
       const parent = begun?.parent?.meta;
       // While the network stops, the runs that go on may still begin others, and be told of the end
-      // of detached ones.
-      if (!parent && !isReport(event)) assertOpen(plane);
+      // of detached ones. One of another process goes on already.
+      const isNew = !parent && !isReport(event) && !resumed;
+      if (isNew && !internalsOf(plane).mayStillBegin(begun)) assertOpen(plane);
       // Those that ended long ago are only known to the ledger, which is asked for a place.
       const known = internalsOf(plane).runInfo(runId);
       const isKnown = known?.startId !== undefined || known?.outcome !== undefined;
@@ -539,7 +545,7 @@ export const createRunStarter = (own: {
         }
         yield* Effect.promise(() =>
           isLost
-            ? tracer.onRunEnd(meta, new RunLostError(), {
+            ? tracer.onRunEnd(meta, lossOf(run, runId), {
                 status: 'cancelled',
                 goesOnElsewhere: true,
               })
@@ -713,6 +719,11 @@ export const createRunStarter = (own: {
           return;
         }
         const answer = await readAnswer();
+        // By now it is for another process.
+        if (isClosed) {
+          reports.leave(meta.runId);
+          return;
+        }
         report(origin, { meta, event: start.name, principal, outcome, answer, mayBeUnknown: true });
       };
       // Without the ledger knowing of it, another process tells it by now.
@@ -763,9 +774,11 @@ export const createRunStarter = (own: {
           };
           const { run, carryOut, delivered } = claim(checked, settings.begun);
           fork(carryOut);
+          // Another process has the event then, or the next one has it.
+          const isElsewhere = (): boolean =>
+            run.isHandedOver() ? !run.neverBegan() : run.elsewhere() !== undefined;
           return Effect.matchEffect(run.accepted, {
-            onSuccess: () =>
-              Effect.map(Effect.orDie(delivered), (it) => it || run.elsewhere() !== undefined),
+            onSuccess: () => Effect.map(Effect.orDie(delivered), (it) => it || isElsewhere()),
             onFailure: (refusal) => refuse(event, refusal),
           });
         } catch (error) {

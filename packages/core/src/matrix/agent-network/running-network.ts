@@ -28,6 +28,7 @@ import {
 } from './conversation-events.js';
 import { deleteConversation } from './delete-conversation.js';
 import type { Envelope } from './envelope.js';
+import { handOverRuns, warnOfUnanswered } from './hand-over-runs.js';
 import { createEventPlane, type EventPlane, startAgents } from './event-plane.js';
 import { assertContextId } from './given-ids.js';
 import { type EventHistory, storeKeyOf } from './history.js';
@@ -69,7 +70,8 @@ export type NetworkStartOptions<TDeps extends LayerDef = never> = ([TDeps] exten
    * than its `lease` (see `AgentNetwork.setup`). On by default, in every app whose store other
    * processes share. An agent that had not finished handles its event again: see
    * `AgentBuilder.afterCrash` and `ctx.once` for what must not happen twice. `false`: this app takes
-   * none over. A run that is in its way it ends as failed, with the kind `abandoned`.
+   * none over, and leaves none to others when it stops (see `RunningNetwork.stop`). A run that is in
+   * its way it ends as failed, with the kind `abandoned`.
    *
    * ```ts
    * const app = await network.start({
@@ -238,9 +240,19 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
   fold<F extends AnyContextFold>(fold: F, scope: ConversationScope): Promise<FoldReadStateOf<F>>;
   /**
    * Stops the network: it starts no new runs, cancels those that wait for their turn, gives those
-   * going on up to `drain` to end (default: no time), cancels the rest (`m4trix:run.cancelled`,
-   * reason `shutdown`) and releases everything, so a script can exit. Resolves when that is done.
-   * Calling it again returns the same promise; a shorter `drain` then cuts the first one short.
+   * going on up to `drain` to end (default: no time), and releases everything, so a script can exit.
+   *
+   * What becomes of the runs that go on after that depends on who else could carry them on:
+   *
+   * - **Other processes share the store,** and this app takes part in `recovery`: they are handed
+   *   over. The `signal`s of their agents abort, what these have emitted is stored, and the next
+   *   process goes on with them at once. `app.run` and `outcome()` reject here with a
+   *   `NetworkStoppedError` whose `goesOnElsewhere` is `true`. This takes 10 seconds at most, also
+   *   when an agent does not heed its `signal`, or when the store does not answer.
+   * - **Else** they are cancelled (`m4trix:run.cancelled`, reason `shutdown`).
+   *
+   * Resolves when all is done. Calling it again returns the same promise; a shorter `drain` then cuts
+   * the first one short.
    */
   stop(options?: { drain?: Duration.Input }): Promise<void>;
   /** The low-level event plane, for Effect code and custom proxies. */
@@ -322,7 +334,14 @@ export function startNetwork<TDeps extends LayerDef>(
 
     /** Resolved once the time to drain is up. */
     const drained = Deferred.makeUnsafe<void>();
-    const shutdown = Effect.gen(function* () {
+    const handover =
+      recovery &&
+      handOverRuns({
+        ...{ registry: network.getRunRegistry(), plane, starter, ownership, recovery, logger },
+        scope,
+        drained: Deferred.await(drained),
+      });
+    const cancelRuns = Effect.gen(function* () {
       // The runs begun in others end with those.
       const going = network
         .getRunRegistry()
@@ -347,17 +366,7 @@ export function startNetwork<TDeps extends LayerDef>(
         concurrency: 'unbounded',
         discard: true,
       }).pipe(Effect.timeoutOption(STOP_GRACE));
-      const unanswered = network
-        .getRunRegistry()
-        .on(plane)
-        .filter(({ run }) => run.writing() !== undefined)
-        .map(({ meta }) => meta.runId);
-      if (unanswered.length > 0) {
-        logger.warn(
-          '[m4trix] stopped before the store had answered: it may lack the last events of some runs',
-          { runIds: unanswered },
-        );
-      }
+      warnOfUnanswered(network.getRunRegistry().on(plane), logger);
       yield* Scope.close(scope, Exit.void);
       yield* plane.shutdown;
       yield* Effect.promise(ownership.stop).pipe(Effect.timeoutOption(STOP_GRACE));
@@ -365,14 +374,14 @@ export function startNetwork<TDeps extends LayerDef>(
     let stopping: Promise<void> | undefined;
     const stop: RunningNetwork['stop'] = async ({ drain = 0 } = {}) => {
       const millis = millisOf(drain, 'app.stop: drain');
-      closeToNewRuns(plane);
+      closeToNewRuns(plane, { handsOver: recovery !== undefined });
       recovery?.stop();
       const timeUp = Deferred.succeed(drained, undefined);
       if (millis === 0) runFork(timeUp);
       else if (Number.isFinite(millis)) {
         runFork(Effect.forkIn(Effect.delay(timeUp, Duration.millis(millis)), scope));
       }
-      stopping ??= runPromise(shutdown);
+      stopping ??= runPromise(handover ?? cancelRuns);
       return stopping;
     };
 

@@ -17,6 +17,7 @@ function runOn(plane = newPlane(), runId = 'r', principalId?: string): RunningRu
     outcome: () => undefined,
     elsewhere: () => undefined,
     isDuplicate: () => false,
+    isHandedOver: () => false,
     accepted: Effect.never,
     awaitStored: Effect.never,
     neverBegan: () => false,

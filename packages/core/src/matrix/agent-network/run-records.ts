@@ -44,6 +44,13 @@ export type RunRecord = {
   isCut: boolean;
   /** Another process has it: it is over here, but how it ends is not known (see `RunElsewhere`). */
   isLost: boolean;
+  /**
+   * The app stops, and leaves the run to another process (see `handover.ts`): nothing begins in it
+   * any more. It becomes `isLost` when all that has begun is over.
+   */
+  isHandedOver: boolean;
+  /** What the process that carries it on has to know, and is not noted yet (see `untilNoted`). */
+  readonly noting: Set<Promise<unknown>>;
   /** What its agents still have to say, from when it was cancelled until all of that is published. */
   lastWords: LastWords | undefined;
   /**
@@ -284,6 +291,8 @@ const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
   isClosed: false,
   isCut: false,
   isLost: false,
+  isHandedOver: false,
+  noting: new Set(),
   lastWords: undefined,
   invocations: new Set(),
   leftBehind: new Set(),

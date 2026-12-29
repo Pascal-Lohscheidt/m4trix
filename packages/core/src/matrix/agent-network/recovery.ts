@@ -172,7 +172,18 @@ type StoredEnd = { readonly result: RunResult };
 
 export type Recovery = {
   readonly begin: () => void;
+  /**
+   * It takes over no more runs. Those that it has by now it still carries on, until `leave`, but for
+   * those that may be what other processes have crashed of. Others that nobody works on are not ended
+   * in the meantime: they are for another process.
+   */
   readonly stop: () => void;
+  /** Resolves when those have begun for which that needs nothing more than an answer. */
+  readonly settled: () => Promise<unknown>;
+  /** From now on none begins here. */
+  readonly leave: () => void;
+  /** The app is gone. */
+  readonly end: () => void;
 };
 
 /** Looks for runs that nobody works on, for as long as the app goes on, and carries them on in it. */
@@ -194,6 +205,11 @@ export function createRecovery(own: {
   const readStored = createHandleReader(plane);
   const channelNames = (): string[] => [...network.getChannels().keys()];
   let isStopped = false;
+  let isLeaving = false;
+  let stopSuspects!: () => void;
+  const suspectsStopped = new Promise<void>((resolve) => {
+    stopSuspects = resolve;
+  });
 
   /* ─── Reading ─── */
 
@@ -613,7 +629,7 @@ export function createRecovery(own: {
 
   let hasFailed = false;
   const onStoreAway = (error: unknown): void => {
-    if (!hasFailed && !isStopped) {
+    if (!hasFailed && !isLeaving) {
       logger.error(
         '[m4trix] could not carry on the runs of a process that is gone, trying again:',
         error,
@@ -691,11 +707,7 @@ export function createRecovery(own: {
   const goOn = async (tree: Tree, isRead: () => void, isItsTurn = false): Promise<void> => {
     const first = tree[0] as RunRecord;
     // Nobody is to work on those again.
-    const { open, sent } = await abandoned.endCancelled(
-      leftOf(tree),
-      ownership,
-      internals.foundBy,
-    );
+    const { open, sent } = await abandoned.endCancelled(leftOf(tree), ownership, internals.foundBy);
     left.set(first, open);
     if (open.length === 0) return;
     const notes = await ledger.notes(first);
@@ -714,14 +726,15 @@ export function createRecovery(own: {
         { runId },
       );
       isRead();
-      return suspects.inTurn(open, lasted, () => goOn(open, isRead, true));
+      const itsTurn = suspects.inTurn(open, lasted, () => goOn(open, isRead, true));
+      return Promise.race([itsTurn, suspectsStopped]);
     };
     if (unread >= Math.max(maxAttempts, DEFAULT_ATTEMPTS)) return giveUp(unread);
     if (unread >= SUSPECT && !isItsTurn) return waitForTurn(unread);
     const reading = readNote(first);
     await ledger.note(first, reading.id, reading.value);
     const found = await read(open, { notes, sent }, isRead);
-    if (isStopped) return;
+    if (isLeaving) return;
     const now: Progress = {
       stored: sumOf(found.map(({ stored }) => stored)),
       ended: sumOf(found.map(({ ended, begunInEnded }) => ended.size + begunInEnded)),
@@ -730,23 +743,34 @@ export function createRecovery(own: {
     if (inVain >= maxAttempts) return giveUp(inVain);
     if (inVain >= Math.min(SUSPECT, maxAttempts - 1 || 1) && !isItsTurn) return waitForTurn(inVain);
     if (found.some(({ data, principal }) => data.principalId !== undefined && !principal)) {
-      return abandoned.endAll(open, ownership, internals.foundBy, 'its principal is not known any more');
+      return abandoned.endAll(
+        open,
+        ownership,
+        internals.foundBy,
+        'its principal is not known any more',
+      );
     }
     const carried = carriedNote(first, now);
     await ledger.note(first, carried.id, carried.value);
-    if (isStopped) return;
+    if (isLeaving) return;
     begunWith.set(first, now.stored);
     carryOn(found);
   };
 
+  /** Those that are about to go on, or to end. */
+  const coming = new Set<Promise<void>>();
   const attempts = createTreeAttempts({
     carryOn: async (open, isRead) => {
       if (open.some(isStillHere)) return false;
+      const going = goOn(open, isRead);
+      coming.add(going);
       try {
-        await goOn(open, isRead);
+        await going;
       } catch (error) {
         if (!isFencedError(error)) throw error;
         for (const record of open) ownership.forget(record);
+      } finally {
+        coming.delete(going);
       }
       return true;
     },
@@ -763,7 +787,7 @@ export function createRecovery(own: {
     mayHaveMore = false;
     try {
       const strays = isToLook ? await ownership.strays() : [];
-      return [...strays, ...(await ownership.claim(AT_ONCE))];
+      return [...strays, ...(isStopped ? [] : await ownership.claim(AT_ONCE))];
     } catch (error) {
       lookForMore();
       lateAnswerTo(error)?.then(lookForMore, lookForMore);
@@ -812,7 +836,8 @@ export function createRecovery(own: {
   let stopTaking = (): void => {};
   return {
     begin: () => {
-      stopTaking = abandoned.carryOnWith(() => {
+      stopTaking = abandoned.carryOnWith(async () => {
+        if (isStopped) return false;
         // One that is in the way of another run may be such a one.
         lookForMore();
         return takeOver();
@@ -821,11 +846,19 @@ export function createRecovery(own: {
     },
     stop: () => {
       isStopped = true;
-      attempts.stop();
-      suspects.stop();
       clearTimeout(timer);
-      stopTaking();
+      suspects.stop();
+      stopSuspects();
     },
+    settled: async () => {
+      await looking;
+      await Promise.allSettled(coming);
+    },
+    leave: () => {
+      isLeaving = true;
+      attempts.stop();
+    },
+    end: () => stopTaking(),
   };
 }
 

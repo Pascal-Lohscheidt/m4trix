@@ -4,6 +4,7 @@ import type { NetworkLogger } from '../logger.js';
 import type { OnceNote } from '../once.js';
 import { type RunUsage, snapshotUsage } from '../usage.js';
 import type { Envelope, RunMeta } from './envelope.js';
+import { isNotable, untilNoted } from './handover.js';
 import { NetworkStoreError, serializeError } from './run-lifecycle.js';
 import type { RunRecord } from './run-records.js';
 import { isFencedError, type RunLedger } from './stores/run-ledger.js';
@@ -201,7 +202,7 @@ export function createRunNotes(options: {
     Effect.suspend(() => {
       const ref = run.place?.ref();
       // It is over meanwhile.
-      if (!ledger || !ref || run.outcome) return Effect.succeed(value);
+      if (!ledger || !ref || !isNotable(run)) return Effect.succeed(value);
       return Effect.tryPromise({
         try: () => ledger.note(ref, id, value),
         catch: (error) => error,
@@ -209,7 +210,7 @@ export function createRunNotes(options: {
         Effect.retry({
           schedule: Schedule.exponential(firstWait),
           times: attempts - 1,
-          while: (error) => !run.outcome && !isFencedError(error),
+          while: (error) => isNotable(run) && !isFencedError(error),
         }),
       );
     });
@@ -277,7 +278,7 @@ export function createRunNotes(options: {
     handled,
     handledSoon: (run, handling, result) => {
       const note = (): void => {
-        Effect.runFork(handled(run, handling, result));
+        untilNoted(run, Effect.runPromise(handled(run, handling, result)));
       };
       // By then it is known what else goes on in the run.
       queueMicrotask(() => {

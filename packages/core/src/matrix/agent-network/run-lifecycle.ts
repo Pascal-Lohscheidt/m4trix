@@ -281,11 +281,11 @@ export type RunCancelledPayload = {
    * `client-abort`: the request's signal aborted, or the one passed to `app.start`.
    * `stream-closed`: the consumer stopped reading. `requested`: someone asked to stop the run
    * (`app.cancel()`, the exposed handle's `cancel()`, an adapter's `cancelHandler()`).
-   * `shutdown`: the app was stopped (`app.stop()`) while the run was going on. `parent-ended`: the
-   * run it was begun in ended first, or the call of `ctx.run` it answers was over. `interrupted`:
-   * another run was started in its conversation, with `whenBusy: 'interrupt'`. `deleted`: its
-   * conversation was deleted while it went on. The store has nothing of that run any more, its end
-   * included.
+   * `shutdown`: the app was stopped (`app.stop()`) while the run was going on, and no other process
+   * could carry it on. `parent-ended`: the run it was begun in ended first, or the call of `ctx.run`
+   * it answers was over. `interrupted`: another run was started in its conversation, with
+   * `whenBusy: 'interrupt'`. `deleted`: its conversation was deleted while it went on. The store has
+   * nothing of that run any more, its end included.
    */
   reason:
     | 'client-abort'

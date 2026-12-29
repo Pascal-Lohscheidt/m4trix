@@ -8,6 +8,7 @@ import { endedPayload } from './child-ended.js';
 import type { Beginner, BegunRun, Link } from './child-runs.js';
 import type { Step } from './earlier-steps.js';
 import type { Envelope, RunMeta } from './envelope.js';
+import { goesOnElsewhere } from './handover.js';
 import { storeKeyOf } from './history.js';
 import type { BeginRun, PlaneInternals } from './plane-internals.js';
 import { ConversationDeletedError } from './run-errors.js';
@@ -73,7 +74,7 @@ export function detachedLinkOf(
       tasks: to,
       introduced: Deferred.await(introduced),
       isSaid: () => isSaid,
-      isOfLost: () => parent.isLost,
+      isOfLost: () => goesOnElsewhere(parent),
       trace: { detachedFrom: { ...within, agentId, ...(tool && { tool }) } },
       origin,
     },
@@ -85,8 +86,8 @@ export function detachedLinkOf(
     // As it does for an invocation, its end waits for that, if not for ever.
     hold: () => void parent.invocations.add(introduced),
     introduced: () => {
-      // The store takes nothing for a run that another process has.
-      isSaid = !parent.isCut;
+      // The store takes nothing for a run that another process has, or is to have.
+      isSaid = !parent.isCut && !parent.isHandedOver;
       parent.invocations.delete(introduced);
       Deferred.doneUnsafe(introduced, Exit.void);
     },

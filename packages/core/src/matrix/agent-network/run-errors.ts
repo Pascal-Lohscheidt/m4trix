@@ -6,15 +6,26 @@ import type {
   RunOutcome,
 } from './run-lifecycle.js';
 
-/** The network was stopped (`app.stop()`): it starts no new runs. */
+/**
+ * The network was stopped (`app.stop()`). It starts no new runs. A run that was going on may go on
+ * in another process: then `goesOnElsewhere` is `true`, and it must not be started again.
+ */
 export class NetworkStoppedError extends Error {
   readonly _tag = 'NetworkStoppedError' as const;
   /** What `FetchEndpoint` and `ExpressEndpoint` answer a request with that would start a run. */
   readonly status = 503 as const;
+  /** Whether it is about a run that another process carries on. `false`: nothing was started. */
+  readonly goesOnElsewhere: boolean;
 
-  constructor() {
-    super('The network was stopped and starts no new runs');
+  /** `runId`: that of a run which goes on elsewhere. */
+  constructor(runId?: string) {
+    super(
+      runId === undefined
+        ? 'The network was stopped and starts no new runs'
+        : `The network was stopped, and run ${runId} was handed over: it goes on in another process`,
+    );
     this.name = 'NetworkStoppedError';
+    this.goesOnElsewhere = runId !== undefined;
   }
 
   /** The response body: `{ error: 'network_stopped' }`. */

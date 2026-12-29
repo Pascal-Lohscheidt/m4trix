@@ -58,7 +58,9 @@ export const lastWordsPublished = (
   Effect.suspend(() => {
     const { lastWords } = run;
     // When nothing of the agents is on its way, nothing else that is slow holds up the end.
-    if (!lastWords || (!lastWords.wereSaid && run.unstored.size === 0)) return Effect.void;
+    // Of a run that is handed over it also counts what its agents are done with.
+    const isQuiet = !lastWords?.wereSaid && run.unstored.size === 0 && !run.isHandedOver;
+    if (!lastWords || isQuiet) return Effect.void;
     const published = Deferred.makeUnsafe<void>();
     // It is in the queue behind them. Whoever drops the queue settles it, too.
     const done = (): void => {

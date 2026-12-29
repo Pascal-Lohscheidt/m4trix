@@ -147,7 +147,12 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     return id;
   };
   const entries = new Map<string, Entry>();
+  /** It takes no more runs. */
   let isStopped = false;
+  /** It has none any more. */
+  let hasLetGo = false;
+  /** Whether it may have claimed some that are not among `entries` yet, or never will be. */
+  let mayHaveMore = false;
 
   /** `undefined` also for a run that this process has lost, and claimed again since. */
   const find = (run: RunId): Entry | undefined => {
@@ -316,7 +321,7 @@ export function createOwnership(options: OwnershipOptions): Ownership {
   const beatFor = (run: RunId, entry: Entry): void => {
     // Somebody else may be through with the run by now, such as a late answer to `open`.
     const isGone = entries.get(idOf(run)) !== entry;
-    if (!ledger.durable || isStopped || isGone || entry.timer !== undefined) return;
+    if (!ledger.durable || hasLetGo || isGone || entry.timer !== undefined) return;
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
       beatFor(run, entry);
@@ -464,8 +469,13 @@ export function createOwnership(options: OwnershipOptions): Ownership {
       return new Promise((resolve) => void entry.onGone.push(resolve));
     },
 
-    claim: async (limit) =>
-      isStopped ? [] : ledger.claim({ owner: owner(), leaseMs, group: group(), limit }),
+    claim: async (limit) => {
+      if (isStopped) return [];
+      mayHaveMore = true;
+      const claimed = await ledger.claim({ owner: owner(), leaseMs, group: group(), limit });
+      mayHaveMore = claimed.length > 0;
+      return claimed;
+    },
     hold: (record, onLost, onMessage) => {
       const entry = entryOf(record);
       entry.ref = record;
@@ -484,11 +494,13 @@ export function createOwnership(options: OwnershipOptions): Ownership {
 
     stop: async () => {
       isStopped = true;
-      for (const { timer } of entries.values()) clearTimeout(timer);
       await Promise.all(
         [...entries].filter(([, { end }]) => end).map(([runId, entry]) => endNow(runId, entry)),
       );
-      if (entries.size === 0) return;
+      // It says that it is there until it lets go.
+      hasLetGo = true;
+      for (const { timer } of entries.values()) clearTimeout(timer);
+      if (entries.size === 0 && !mayHaveMore) return;
       try {
         await ledger.release(owner());
       } catch (error) {

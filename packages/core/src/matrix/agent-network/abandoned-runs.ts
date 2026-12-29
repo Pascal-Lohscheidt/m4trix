@@ -87,7 +87,7 @@ export function tellEnded(
 
 /**
  * Carries on runs that nobody works on, as many as it finds. Resolves with `false` when there were
- * none, or the store has failed.
+ * none, when the store has failed, or when it takes no more.
  */
 export type TakeOver = () => Promise<boolean>;
 
@@ -281,8 +281,11 @@ export function createAbandonedRuns(options: {
   ): Promise<boolean> => {
     const owner = ownerOf(record);
     if (owner?.isOver(record)) return owner.settleNow(record);
-    const [takeOver] = takers;
-    if (takeOver) return takeOver();
+    if (takers.size > 0) {
+      // One that is about to stop takes none, and another one may.
+      for (const takeOver of [...takers]) if (await takeOver()) return true;
+      return false;
+    }
     const records = owner ? await owner.strays() : await ownership.claim(AT_ONCE);
     await endAll(records, owner ?? ownership, foundBy);
     return records.length > 0;

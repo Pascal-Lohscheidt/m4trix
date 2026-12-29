@@ -1,0 +1,103 @@
+import { Deferred, Effect } from 'effect';
+import type * as Duration from 'effect/Duration';
+import { lastWordsPublished } from './last-words.js';
+import { NetworkStoppedError } from './run-errors.js';
+import type { RunRecord } from './run-records.js';
+import type { RunElsewhere } from './runs-elsewhere.js';
+
+/**
+ * Handing over: an app that is stopped leaves the runs that go on to another process, which carries
+ * them on at once. For that one it is like a crash (see `recovery.ts`), but this process chooses the
+ * moment, and brings to an end what it has begun:
+ *
+ * 1. Every run of a tree `isHandedOver`. Its agents' signals abort, and from now on nothing they emit
+ *    is taken, and no step of `ctx.once` begins.
+ * 2. What they emitted before is stored, with the notes of what they are done with. A step that has
+ *    begun comes to its end and is noted.
+ * 3. Then the run `isLost`: over here, without a word of it. The ledger still has it as one of this
+ *    process, until that gives up all of them (`Ownership.stop`).
+ *
+ * What is not noted by then the other process does again.
+ */
+
+/** The signals of its agents abort with this. `undefined` for a run that does not go on elsewhere. */
+export const reasonToLeave = ({ isHandedOver, runId }: RunRecord): Error | undefined =>
+  isHandedOver ? new NetworkStoppedError(runId) : undefined;
+
+/** Whether nothing here can say how the run ends, although it is over here. */
+export const goesOnElsewhere = ({ isLost, isHandedOver }: RunRecord): boolean =>
+  isLost || isHandedOver;
+
+/** Whether what is noted of the run is still of use: it goes on, here or elsewhere. */
+export const isNotable = ({ outcome, isHandedOver, isLost }: RunRecord): boolean =>
+  outcome === undefined || (isHandedOver && !isLost);
+
+/** `work`, for which the run waits when it is handed over. */
+export function untilNoted<A>(run: RunRecord, work: Promise<A>): Promise<A> {
+  const done = (): void => {
+    run.noting.delete(settled);
+  };
+  const settled: Promise<unknown> = work.then(done, done);
+  run.noting.add(settled);
+  return work;
+}
+
+/** Succeeds once all is noted, also what comes to that meanwhile. */
+const allNoted = (run: RunRecord): Effect.Effect<void> =>
+  Effect.promise(async () => {
+    // What the last thing in the queue has begun counts as well.
+    do await Promise.all([...run.noting]);
+    while (run.noting.size > 0);
+  });
+
+/**
+ * Brings to an end what goes on in the run, or gives up on that after `timeout`: its invocations
+ * (`returned`), and what they have emitted and noted. From then on the run `isLost`.
+ */
+export const leaveRun = (
+  run: RunRecord,
+  {
+    returned,
+    enqueue,
+    timeout,
+  }: {
+    readonly returned: Effect.Effect<unknown>;
+    readonly enqueue: (effect: Effect.Effect<void>) => boolean;
+    readonly timeout: Duration.Input;
+  },
+): Effect.Effect<void> =>
+  returned.pipe(
+    Effect.andThen(lastWordsPublished(run, enqueue, timeout)),
+    Effect.andThen(allNoted(run)),
+    Effect.andThen(Effect.promise(() => run.writes)),
+    Effect.timeoutOption(timeout),
+    Effect.andThen(
+      Effect.sync(() => {
+        run.isCut = true;
+        run.isLost = true;
+        run.noting.clear();
+      }),
+    ),
+  );
+
+/** Succeeds once the logic of an agent is over in a run that is handed over, or was left without. */
+export const returnedInTime = (
+  run: RunRecord,
+  invocation: Promise<unknown> | undefined,
+): Effect.Effect<void> => {
+  const nothing = (): void => {};
+  return Effect.raceFirst(
+    Effect.promise(async () => invocation?.then(nothing, nothing)),
+    Deferred.await(run.concluded),
+  );
+};
+
+/**
+ * `elsewhere`, a run that this process hands over, for who still follows it here: they are sent to the
+ * other one. It can still be stopped from here, and what it waits for be sent to it.
+ */
+export const handedOver = (elsewhere: RunElsewhere): RunElsewhere => ({
+  ...elsewhere,
+  outcome: () => Promise.reject(new NetworkStoppedError(elsewhere.meta.runId)),
+  follow: () => ({ resume: () => {}, pause: () => {}, finish: async () => {}, stop: () => {} }),
+});

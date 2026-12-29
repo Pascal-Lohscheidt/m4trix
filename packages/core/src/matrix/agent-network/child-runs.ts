@@ -130,6 +130,8 @@ export type Beginner = {
   readonly told: Pick<Told, 'keep' | 'refused' | 'refusalOf'> | undefined;
   /** Told of every run that it begins. */
   readonly onBegun: (run: ClaimedRun) => void;
+  /** Told of one that does not begin, as the run in which it was to begin is over. */
+  readonly onTooLate: () => void;
 };
 
 /** `ctx.run` and `ctx.start` of an invocation, before they are checked and typed. */
@@ -429,7 +431,10 @@ function beginRun<A>(
   return Effect.suspend(() => {
     const begun = Deferred.makeUnsafe<A, unknown>();
     const begin = Effect.suspend(() => {
-      if (parent.run.outcome) return Deferred.fail(begun, abortedBy(parent));
+      if (parent.run.outcome) {
+        beginner.onTooLate();
+        return Deferred.fail(begun, abortedBy(parent));
+      }
       const line = [...andThoseAbove(parent)];
       const full = line.filter(({ run }) => run.begunRuns >= run.limits.maxRuns);
       for (const { meta, run } of full) {

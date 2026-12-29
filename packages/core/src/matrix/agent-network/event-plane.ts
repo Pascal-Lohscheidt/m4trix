@@ -45,13 +45,19 @@ import {
   taskChannelOf,
 } from './channel.js';
 import { isReport } from './child-ended.js';
-import { endChildren } from './child-runs.js';
+import { type BegunRun, endChildren } from './child-runs.js';
 import { isIntroduced, warnOfUntold } from './detached-runs.js';
 import { traceEnded } from './ended-traces.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import { createEventPayloads, payloadForSpan } from './event-payloads.js';
 import { createInMemoryTransport, type EventTransport } from './event-transport.js';
 import { logFailure } from './failure-log.js';
+import {
+  goesOnElsewhere,
+  handedOver,
+  leaveRun as leaveToOthers,
+  reasonToLeave,
+} from './handover.js';
 import { createEventHistory, type EventHistory, type HistoryScope, storeKeyOf } from './history.js';
 import {
   closeLastWords,
@@ -326,6 +332,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     let shutDown = false;
     /** See `closeToNewRuns`. */
     let closedToNewRuns = false;
+    /** The runs that go on are left to others in the end. */
+    let handsOverRuns = false;
+    /** A detached run that is begun until then is left to them as well. */
+    const mayStillBegin = (begun: BegunRun | undefined): boolean =>
+      handsOverRuns && begun?.origin !== undefined;
     /** See `beginRunsWith`. */
     let starter: RunBeginner | undefined;
 
@@ -801,6 +812,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       Effect.suspend(() => {
         if (run.isLost) return Effect.void;
         run.isCut = true;
+        // It is on its way to another process anyway.
+        if (run.isHandedOver) return Effect.void;
         return Effect.flatMap(isDeleted(run), (isGone) =>
           isGone
             ? Effect.asVoid(endRun(meta, cancelled('deleted')))
@@ -917,7 +930,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     ): void => {
       run.waiting ??= Deferred.makeUnsafe();
       const isOfReport = run.place?.isReport === true;
-      if (closedToNewRuns && !run.parent && !isOfReport) {
+      if (closedToNewRuns && !run.parent && !isOfReport && !mayStillBegin(run.begunAs)) {
         // The network stops: this run will not begin any more.
         Effect.runFork(startEnding(meta, run, cancelled('shutdown')));
         return;
@@ -972,8 +985,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       };
       const ask = async (): Promise<PlaceAnswer> => {
         const goingOn = place.busyWith();
-        // It goes to a run that has its time to drain, or to none: no other one begins.
-        if (!goingOn && closedToNewRuns && place.isReport) throw new NetworkStoppedError();
+        // It goes to a run that has its time to drain, or to none: no other one begins, unless the
+        // next process goes on with that.
+        if (!goingOn && closedToNewRuns && place.isReport && !handsOverRuns) {
+          throw new NetworkStoppedError();
+        }
         if (!goingOn) await run.begunAs?.assertWanted?.();
         const answer = goingOn ? { status: 'busy' as const, run: goingOn } : await askStore();
         if (answer.status === 'busy') {
@@ -1231,6 +1247,10 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         // The end of a run that was deleted is still to be told.
         if (run.isLost || (run.isCut && !isRunEndEnvelope(envelope))) return Effect.succeed(false);
         const isRuntimes = isReservedEventName(envelope.name) && !isReport(envelope);
+        // The next process says what there is to say of it.
+        if (run.isHandedOver && isRuntimes && isRunLifecycleEnvelope(envelope)) {
+          return Effect.succeed(false);
+        }
         const { waitForRoom, onTaken, onStored, toAgents = !isRuntimes } = options;
         const { start } = run;
         const isStart = start !== undefined && start.id === envelope.meta.eventId;
@@ -1246,6 +1266,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         }
         const exceeded = admit(run, envelope, now);
         if (exceeded) {
+          // In the next process it is over the limit as well.
+          if (run.isHandedOver) return Effect.succeed(false);
           if (lastWords) warnOfExcess(lastWords, envelope, exceeded);
           return failOnLimit(envelope.meta, exceeded).pipe(Effect.as(false));
         }
@@ -1302,6 +1324,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
                   hasBegun ? start.trace : Effect.void,
                   Effect.flatMap(hasBegun ? reasonToEnd(run) : Effect.undefined, (why) => {
                     if (why) return endAtStart(targets, envelope, trace, why);
+                    if (!hasBegun && run.isHandedOver) run.neverBegan = true;
                     Deferred.doneUnsafe(start.isStored, Exit.void);
                     // Another run has the event, and has delivered it.
                     if (!hasBegun && run.steerer?.isTaken()) return Effect.succeed(true);
@@ -1336,7 +1359,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               if (isUnwanted(error)) return Effect.succeed(false);
               if (isRefused(error)) return Effect.as(leaveRun(envelope.meta, run), false);
               return Effect.map(failFor(envelope.meta, run, error), (hasFailed) => {
-                if (!hasFailed) logUnstored(envelope, error);
+                // Its agent handles its event again when the run was handed over.
+                if (!hasFailed && !run.isHandedOver) logUnstored(envelope, error);
                 return false;
               });
             },
@@ -1511,10 +1535,15 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         run.outcome = outcome;
         // Nobody would keep them.
         if (!run.isCut) openLastWords(run);
+        // Those that are on their way are stored, and there are no others.
+        if (run.isHandedOver) closeLastWords(run);
+        for (const note of run.isHandedOver ? run.putOff.splice(0) : []) note();
         run.queuedAs = undefined;
         if (run.start) {
           Deferred.doneUnsafe(run.start.accepted, Exit.void);
-          Deferred.doneUnsafe(run.start.isStored, Exit.void);
+          // Whoever has begun a run that is handed over has to know whether the store has it.
+          const isToBeSeen = run.isHandedOver && run.place?.hasBegun() !== true;
+          if (!isToBeSeen) Deferred.doneUnsafe(run.start.isStored, Exit.void);
         }
         let isRecorded = false;
         const record = (): void => {
@@ -1525,19 +1554,19 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         // Queued events will not run; publishers waiting for room go free.
         closeMailboxes(run);
         const { begunAs } = run;
-        const invocationsSettled = Effect.forEach([...run.invocations], (d) => Deferred.await(d), {
+        const invocationsOver = Effect.forEach([...run.invocations], (d) => Deferred.await(d), {
           concurrency: 'unbounded',
           discard: true,
-        }).pipe(
-          Effect.andThen(begunAs?.introduced ?? Effect.void),
-          Effect.timeoutOption(SETTLE_TIMEOUT),
-        );
+        }).pipe(Effect.andThen(begunAs?.introduced ?? Effect.void));
+        const invocationsSettled = Effect.timeoutOption(invocationsOver, SETTLE_TIMEOUT);
         const conclude = (): void => {
           record();
+          if (run.start) Deferred.doneUnsafe(run.start.isStored, Exit.void);
           begunAs?.onConcluded?.();
           Deferred.doneUnsafe(run.concluded, Exit.void);
         };
-        const endAfter = (childrenSettled: Effect.Effect<void>): Effect.Effect<void> =>
+        const enqueue = (effect: Effect.Effect<void>): boolean => internals.enqueue(run, effect);
+        const endHere = (childrenSettled: Effect.Effect<void>): Effect.Effect<unknown> =>
           invocationsSettled.pipe(
             Effect.andThen(Effect.sync(() => closeLastWords(run))),
             Effect.andThen(childrenSettled),
@@ -1545,13 +1574,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             Effect.andThen(
               Effect.forkChild(Effect.sync(conclude).pipe(Effect.delay(RUN_END_WRITE_TIMEOUT))),
             ),
-            Effect.andThen(
-              lastWordsPublished(
-                run,
-                (effect) => internals.enqueue(run, effect),
-                RUN_END_WRITE_TIMEOUT,
-              ),
-            ),
+            Effect.andThen(lastWordsPublished(run, enqueue, RUN_END_WRITE_TIMEOUT)),
             // Of any other run it is only known once it is over whether it ever began.
             Effect.andThen(
               Effect.sync(() => {
@@ -1564,6 +1587,32 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
                 onStored: conclude,
               }),
             ),
+          );
+        /** Leaves it to another process, unless it never began. */
+        const endElsewhere = (childrenSettled: Effect.Effect<void>): Effect.Effect<unknown> =>
+          leaveToOthers(run, {
+            returned: invocationsOver,
+            enqueue,
+            timeout: SETTLE_TIMEOUT,
+          }).pipe(
+            Effect.andThen(childrenSettled),
+            Effect.andThen(
+              Effect.suspend(() => {
+                if (run.place?.hasBegun() !== false) return Effect.void;
+                run.neverBegan = true;
+                // Who has begun it does that again, in the other process.
+                if (run.parent || begunAs?.isOfLost?.()) {
+                  return Effect.sync(() => run.place?.lose());
+                }
+                run.isHandedOver = false;
+                run.isLost = false;
+                run.isCut = false;
+                return endHere(Effect.void);
+              }),
+            ),
+          );
+        const endAfter = (childrenSettled: Effect.Effect<void>): Effect.Effect<void> =>
+          (run.isHandedOver ? endElsewhere : endHere)(childrenSettled).pipe(
             Effect.ensuring(Effect.sync(conclude)),
             Effect.ensuring(Effect.sync(() => begunAs?.onDelivered?.())),
             Effect.ensuring(retireRun(meta.runId, run)),
@@ -1572,7 +1621,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         const endChild = (child: RunMeta) =>
           startEnding(child, runs.record(child.runId), cancelled('parent-ended'));
         return Effect.flatMap(endChildren(run, endChild), (childrenSettled) => {
-          for (const controller of run.leftBehind) controller.abort();
+          for (const controller of run.leftBehind) controller.abort(reasonToLeave(run));
           run.leftBehind.clear();
           // Resolving `ended` interrupts the run's invocations, which aborts their signals.
           return Effect.andThen(
@@ -1627,6 +1676,30 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       error: NetworkStoreError,
     ): Effect.Effect<boolean> => endAndWait(meta, run, storeErrorOutcome(error));
 
+    /**
+     * Leaves the tree of runs under `meta` to another process. Succeeds once it is over here: that it
+     * has ended, for one that did so already.
+     */
+    const handOver = ({ runId, contextId }: RunMeta): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const root = runs.find(runId);
+        if (!root) return Effect.void;
+        // Its event may be on its way into another run: then there is none any more.
+        if (root.steerer?.isMoving()) {
+          return Effect.andThen(root.steerer.settled, handOver({ runId, contextId }));
+        }
+        // All of them at once: nothing that ends in one of them is told in another.
+        for (const run of runs.active()) {
+          if (!run.outcome && rootOf({ meta: { runId, contextId }, run }).run === root) {
+            run.isHandedOver = true;
+          }
+        }
+        return Effect.andThen(
+          startEnding({ runId, contextId }, root, cancelled('shutdown')),
+          Deferred.await(root.concluded),
+        );
+      });
+
     /** What it does when one of its runs finds one whose process is gone. */
     const foundBy: FoundBy = {
       stayFor: (work) => starter?.stayFor(work),
@@ -1673,14 +1746,16 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       return {
         outcome: () => run.outcome,
         elsewhere: () => {
-          if (!run.isLost && !run.earlier) return undefined;
+          if (!goesOnElsewhere(run) && !run.earlier) return undefined;
           const { runId, contextId } = run.earlier ?? meta;
-          return elsewhereOf({
+          const elsewhere = elsewhereOf({
             ...{ runId, contextId },
             ...metaOfPrincipal(run.owner?.principalId),
             takenId: run.earlier?.isTaker ? run.earlier.startId : undefined,
           });
+          return run.isHandedOver ? handedOver(elsewhere) : elsewhere;
         },
+        isHandedOver: () => run.isHandedOver,
         isDuplicate: () => run.earlier !== undefined && run.earlier.startId !== run.start?.id,
         accepted: run.start ? Deferred.await(run.start.accepted) : Effect.void,
         awaitStored: run.start ? Deferred.await(run.start.isStored) : Effect.void,
@@ -1742,15 +1817,18 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       Effect.gen(function* () {
         const run = yield* runs.whenSeen(runId);
         const outcome = yield* Deferred.await(run.ended);
+        // It is known then whether it ever began.
+        if (run.isHandedOver) yield* Deferred.await(run.concluded);
         if (!run.isLost) return outcome;
         const meta = { runId, contextId: run.contextId as string };
         const elsewhere = elsewhereOf({ ...meta, ...metaOfPrincipal(run.owner?.principalId) });
-        return yield* Effect.promise(elsewhere.outcome);
+        const { outcome: ended } = run.isHandedOver ? handedOver(elsewhere) : elsewhere;
+        return yield* Effect.promise(ended);
       });
 
     /** How the run ended, as far as it did that here. */
     const outcomeHere = (run: RunRecord | undefined): RunOutcome | undefined =>
-      run?.isLost ? undefined : run?.outcome;
+      run && goesOnElsewhere(run) ? undefined : run?.outcome;
 
     const getRunOutcome = (runId: string): RunOutcome | undefined => outcomeHere(runs.find(runId));
 
@@ -2115,10 +2193,13 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       isKept: (envelope) => !unkept.has(envelope),
       releaseRuns,
       historyAfter: (scope, beforeRead) => createEventHistory(store, scope, beforeRead),
-      closeToNewRuns: () => {
+      closeToNewRuns: ({ handsOver = false } = {}) => {
         closedToNewRuns = true;
+        handsOverRuns = handsOver;
       },
       isClosedToNewRuns: () => closedToNewRuns,
+      mayStillBegin,
+      handOver,
       runStreams: createRunStreams(),
       foldCache,
       payloads,

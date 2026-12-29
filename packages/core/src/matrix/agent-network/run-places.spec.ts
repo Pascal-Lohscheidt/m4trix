@@ -106,6 +106,7 @@ function createPlaces(
         isOver ? { status: 'cancelled', payload: { reason: 'requested' } } : undefined,
       elsewhere: () => undefined,
       isDuplicate: () => false,
+      isHandedOver: () => false,
       accepted: Effect.void,
       awaitStored: Effect.void,
       neverBegan: () => false,

@@ -2071,7 +2071,8 @@ export type NetworkStartOptions<TDeps extends LayerDef$1 = never> = ([TDeps] ext
 
 // @public
 export class NetworkStoppedError extends Error {
-    constructor();
+    constructor(runId?: string);
+    readonly goesOnElsewhere: boolean;
     readonly status: 503;
     // (undocumented)
     readonly _tag: "NetworkStoppedError";
