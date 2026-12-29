@@ -45,6 +45,7 @@ data: {"name":"m4trix:run.completed","meta":{…},"payload":{"reason":"terminal-
 
 - **Every frame has the name of its event,** and `data` is the whole event with `name`, `meta` and `payload`.
 - **`m4trix:run.queued` comes first** when another run goes on in the conversation. This one [waits for its turn](../concepts/networks.md#one-run-at-a-time), and the stream goes on when that has come. A client that does not know this event can ignore it.
+- **`m4trix:run.recovered`** comes when the server has died and another one [carries the run on](crash-recovery.md). The agent writes its answer again from the start, so drop the pieces that you have.
 - **The last event says how the run ended:** `m4trix:run.completed`, `m4trix:run.failed` or `m4trix:run.cancelled`. Then the response closes. See [Run lifecycle](../api-reference/io-adapters.md#run-lifecycle).
 - **Lines that begin with a colon** mean nothing. `: open` comes first, and `: ping` every 8 seconds, so that nobody closes a silent connection.
 - **Payloads are JSON.** A `Date` arrives as an ISO string. Decode the event with its definition when you need the value: `Answer.decode(event)`. See [Wire format](../api-reference/io-adapters.md#wire-format).
@@ -55,6 +56,7 @@ data: {"name":"m4trix:run.completed","meta":{…},"payload":{"reason":"terminal-
 
 <Snippet file="guides/streaming/client.ts" region="follow" title="ask.ts" />
 
+- **`show`** puts the text in the place of what was there before.
 - **A lost connection** is taken up again, waiting a little longer after each try. You get what was missing, but for the transient events.
 - **It throws a `ChatError`** when the server refuses the request (`refused`, with the `status`), or when it cannot be reached (`disconnected`).
 - **An error of the run is not an error of the request:** the response is a 200, and the last event is `m4trix:run.failed`. Show the user something then.

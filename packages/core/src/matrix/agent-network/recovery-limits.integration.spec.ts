@@ -224,6 +224,22 @@ describe('a run that began in another version of the app', () => {
     ]);
   });
 
+  it('gives an agent that is new all of the run, also when the old one with another name was done', async () => {
+    const servers = deployment();
+    const paid: string[] = [];
+    const cashier = (agentId: string) =>
+      Agent.of(agentId)
+        .listensTo([Go])
+        .logic(async ({ once }) => {
+          await once('charge', () => void paid.push(agentId));
+        });
+    await goneRun(servers, [writer, editor(forever), cashier('cashier'), cashier('bank')]);
+    expect(paid).toEqual(['cashier', 'bank']);
+    await servers.start([writer, editor(), cashier('till'), cashier('bank')]);
+    await untilOver(servers, 'r');
+    expect(paid).toEqual(['cashier', 'bank', 'till']);
+  });
+
   it('says nothing of that when the older version did not say which agents it had', async () => {
     const store = connectionTo(
       createInMemoryNetworkStore({ durable: true }),

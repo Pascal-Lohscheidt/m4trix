@@ -35,6 +35,7 @@ This is what an agent's logic gets when it runs again:
 | `ask(…)` | The answer that is stored. Without one, it waits for it. When the `timeout` was over the first time, it rejects at once |
 | `run(…)`, `start(…)` | The run that it had begun: its result, or it goes on as well. When the conversation was busy the first time, it rejects again |
 | `inbox.take()`, `inbox.has()` | The same as the first time, then what came since |
+| `history`, [folds](../concepts/context.md) | More than the first time: all that was stored until the crash, also what the agent itself had emitted |
 | `once(key, fn)` | The stored result |
 | A tool that it calls | The same as here: its events and its `once` are found again |
 | `attempt` | 2, or more. It is 1 without a crash |
@@ -114,6 +115,7 @@ It ends with `m4trix:run.failed` and the kind [`abandoned`](../api-reference/err
 Old and new servers run side by side for a while, and a new one may get a run that an old one began:
 
 - **Change schemas so that stored events still fit:** [Stored events are decoded](../concepts/context.md#stored-events-are-decoded). Otherwise the run fails, and the message names the event and the field.
+- **Keep the `agentId`** of an agent while runs are open. With another one it is a new agent: it gets all events of an open run from the start and takes each `once` again, also when the old one was done with them. So the customer may pay twice. The same goes for an agent that you add.
 - **An agent that you have removed** gets nothing any more. The run goes on without it, and a warning is logged. If it was the one that ends the run, the run is [idle for too long](error-handling-observability.md#timeouts) and fails.
 - **Stop the old servers with [`app.stop({ drain })`](deployment.md#restarts-and-deploys).** Then their runs can end, and nobody has to take them over.
 

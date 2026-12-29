@@ -132,6 +132,28 @@ describe('an agent whose process dies while it is at work', () => {
     expect(got).toEqual([1, 2, 3]);
   });
 
+  it('reads more in the history than the first time, also what it had emitted itself', async () => {
+    const servers = deployment();
+    const read: string[][] = [];
+    const looker = (pause: () => Promise<void> | undefined) =>
+      Agent.of('looker')
+        .listensTo([Go])
+        .emits([Draft])
+        .logic(async ({ history, emit }) => {
+          const { events } = await history.context({ events: [Go, Draft] });
+          read.push(events.map(({ name }) => name));
+          emit(Draft.make({ n: 1 }));
+          await pause();
+        });
+    await crashOnce(
+      servers,
+      [[looker(never)]],
+      async () => (await servers.log()).includes('draft'),
+      [[looker(async () => {})]],
+    );
+    expect(read).toEqual([['go'], ['go', 'draft']]);
+  });
+
   it('begins from the start when nothing was stored of it', async () => {
     const servers = deployment();
     const got: number[] = [];

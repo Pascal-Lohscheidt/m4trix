@@ -1,5 +1,6 @@
 declare const showQuestion: (text: string) => void;
 declare const showToken: (text: string) => void;
+declare const dropTokens: () => void;
 declare const showAnswer: (text: string) => void;
 declare const showError: (message: string) => void;
 
@@ -11,6 +12,7 @@ export function follow(chat: string, lastEventId?: string) {
 
   source.addEventListener('question', (e) => showQuestion(JSON.parse(e.data).payload.text));
   source.addEventListener('token', (e) => showToken(JSON.parse(e.data).payload.text));
+  source.addEventListener('m4trix:run.recovered', () => dropTokens()); // they come again
   source.addEventListener('answer', (e) => showAnswer(JSON.parse(e.data).payload.text));
   source.addEventListener('m4trix:run.failed', (e) => {
     showError(JSON.parse(e.data).payload.error.message);
