@@ -12,7 +12,9 @@ export {
 export { createFsTraceViewerApi } from './fs-setup';
 export {
   createTraceMcpHttpHandler,
-  isAllowedMcpRequest,
+  isAllowedRequest,
+  /** @deprecated Its name before it stood in front of the whole viewer. Use `isAllowedRequest`. */
+  isAllowedRequest as isAllowedMcpRequest,
   MCP_HTTP_PATH,
   type TraceMcpHttpHandlerOptions,
 } from './mcp/http';

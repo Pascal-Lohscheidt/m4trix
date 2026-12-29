@@ -13,7 +13,7 @@ export type TraceMcpHttpHandlerOptions = {
   traceViewerApi: TraceViewerApi;
   index?: PayloadIndexOptions;
   version?: string;
-  /** Extra hostnames accepted in the Host header, e.g. when bound to a non-loopback interface. */
+  /** Extra hostnames accepted in the Host and Origin headers (see `isAllowedRequest`). */
   allowedHostnames?: string[];
   /** Allow MCP `label_record` calls to set `pii` to `freeOfPII` / `redacted`. Default false. */
   allowPiiApproval?: boolean;
@@ -31,19 +31,22 @@ function hostnameOf(value: string): string | null {
 
 /**
  * Guards against DNS rebinding and cross-site requests from browser pages: the Host must be
- * loopback (or explicitly allowed) and an Origin, when sent, must be loopback too.
+ * loopback (or explicitly allowed), and so must the Origin, when one is sent.
  */
-export function isAllowedMcpRequest(
-  req: IncomingMessage,
+export function isAllowedRequest(
+  req: Pick<IncomingMessage, 'headers'>,
   allowedHostnames: string[] = [],
 ): boolean {
-  const allowed = new Set([...LOOPBACK_HOSTNAMES, ...allowedHostnames]);
+  const allowed = new Set([
+    ...LOOPBACK_HOSTNAMES,
+    ...allowedHostnames.map((name) => name.toLowerCase()),
+  ]);
   const host = req.headers.host ? hostnameOf(req.headers.host) : null;
   if (!host || !allowed.has(host)) return false;
   const origin = req.headers.origin;
   if (origin === undefined) return true;
   const originHost = hostnameOf(origin);
-  return originHost !== null && LOOPBACK_HOSTNAMES.has(originHost);
+  return originHost !== null && allowed.has(originHost);
 }
 
 function sendJsonRpcError(res: ServerResponse, status: number, message: string): void {
@@ -64,7 +67,7 @@ export function createTraceMcpHttpHandler(
   });
 
   return async (req, res) => {
-    if (!isAllowedMcpRequest(req, options.allowedHostnames)) {
+    if (!isAllowedRequest(req, options.allowedHostnames)) {
       sendJsonRpcError(res, 403, 'Forbidden: MCP endpoint only accepts local requests.');
       return;
     }

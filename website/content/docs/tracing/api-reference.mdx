@@ -378,9 +378,9 @@ When using `S3PayloadStoreAdapter` from `@m4trix/tracing/aws`, new objects writt
 
 - `createFsTraceViewerApi(traceRootPath)`
 - `createAwsStackTraceViewerApi(options?)`
-- `startTraceViewerServer({ traceViewerApi, port, host?, mcp?, allowPiiApproval? })`
+- `startTraceViewerServer({ traceViewerApi, port, host?, allowedHostnames?, mcp?, allowPiiApproval? })`
 - `appRouter`, `AppRouter`, `TraceViewerContext`
-- `createTraceMcpServer`, `createTraceMcpHttpHandler`, `startTraceMcpStdioServer`, `isAllowedMcpRequest`, `MCP_HTTP_PATH`, `TraceTools`, `TraceToolsOptions`
+- `createTraceMcpServer`, `createTraceMcpHttpHandler`, `startTraceMcpStdioServer`, `isAllowedRequest`, `MCP_HTTP_PATH`, `TraceTools`, `TraceToolsOptions`
 - `parseCliArgs(argv)`, `cliHelpText(program)`, `CliParseError`
 - `DEFAULT_PORT`, `DEFAULT_FS_RELATIVE_PATH`
 

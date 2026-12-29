@@ -1,11 +1,11 @@
-import http, { type IncomingMessage } from 'node:http';
+import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { startTraceViewerServer } from '../server/start-server';
-import { isAllowedMcpRequest } from './http';
+import { isAllowedRequest } from './http';
 import { createFixtureTraceApi, PASSING_TRACE_ID } from './test-fixtures';
 
 let server: http.Server;
@@ -95,23 +95,26 @@ describe('startTraceViewerServer with mcp disabled', () => {
   });
 });
 
-describe('isAllowedMcpRequest', () => {
-  const request = (headers: Record<string, string>) => ({ headers }) as unknown as IncomingMessage;
+describe('isAllowedRequest', () => {
+  const request = (headers: Record<string, string>) => ({ headers });
 
   it('accepts loopback hosts with or without a loopback origin', () => {
-    expect(isAllowedMcpRequest(request({ host: '127.0.0.1:4319' }))).toBe(true);
+    expect(isAllowedRequest(request({ host: '127.0.0.1:4319' }))).toBe(true);
     expect(
-      isAllowedMcpRequest(request({ host: 'localhost:4319', origin: 'http://localhost:3000' })),
+      isAllowedRequest(request({ host: 'localhost:4319', origin: 'http://localhost:3000' })),
     ).toBe(true);
-    expect(isAllowedMcpRequest(request({ host: '[::1]:4319' }))).toBe(true);
+    expect(isAllowedRequest(request({ host: '[::1]:4319' }))).toBe(true);
   });
 
   it('rejects foreign hosts, foreign origins and missing hosts unless allowed', () => {
-    expect(isAllowedMcpRequest(request({ host: 'attacker.test' }))).toBe(false);
-    expect(
-      isAllowedMcpRequest(request({ host: '127.0.0.1', origin: 'https://attacker.test' })),
-    ).toBe(false);
-    expect(isAllowedMcpRequest(request({}))).toBe(false);
-    expect(isAllowedMcpRequest(request({ host: 'devbox:4319' }), ['devbox'])).toBe(true);
+    expect(isAllowedRequest(request({ host: 'attacker.test' }))).toBe(false);
+    expect(isAllowedRequest(request({ host: '127.0.0.1', origin: 'https://attacker.test' }))).toBe(
+      false,
+    );
+    expect(isAllowedRequest(request({}))).toBe(false);
+    expect(isAllowedRequest(request({ host: 'devbox:4319' }), ['devbox'])).toBe(true);
+    const fromDevbox = request({ host: 'devbox:4319', origin: 'http://devbox:4319' });
+    expect(isAllowedRequest(fromDevbox, ['DevBox'])).toBe(true);
+    expect(isAllowedRequest(fromDevbox)).toBe(false);
   });
 });

@@ -24,6 +24,11 @@ pnpm --filter @m4trix/trace-viewer exec m4trix-trace-viewer --adapter fs --path 
 
 Then open **http://127.0.0.1:4319** in a browser.
 
+The viewer has no login. It listens on this computer only and answers only requests for `localhost`,
+`127.0.0.1` or `[::1]`, so a web page cannot read your traces through your browser. To open it under
+another name, start it in code: `startTraceViewerServer({ …, host: '0.0.0.0', allowedHostnames: ['devbox.local'] })`.
+Then everybody who reaches it can read all traces.
+
 ## MCP server for coding agents
 
 The running viewer also serves an [MCP](https://modelcontextprotocol.io) endpoint at
@@ -40,8 +45,8 @@ Other clients take the same URL, e.g. `.mcp.json` / Cursor:
 `{ "mcpServers": { "m4trix-traces": { "type": "http", "url": "http://127.0.0.1:4319/mcp" } } }`.
 Clients without HTTP support can bridge with `npx -y mcp-remote http://127.0.0.1:4319/mcp`.
 
-The endpoint only accepts requests whose `Host` (and `Origin`, if sent) is loopback, so web pages
-cannot reach it through your browser. Disable it with `--no-mcp`. To run the MCP without the
+Like the page, the endpoint only answers requests for a name of this computer. Disable it with
+`--no-mcp`. To run the MCP without the
 viewer, `m4trix-trace-viewer mcp --path <dir>` serves it over stdio instead.
 
 | Tool | Purpose |

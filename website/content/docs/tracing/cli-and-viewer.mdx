@@ -56,6 +56,10 @@ If the binary is not on your shell path, run it through your package manager:
 pnpm exec m4trix-trace-viewer --adapter fs --path ./tmp/traces --port 4319
 ```
 
+### Who Can Read Your Traces
+
+The viewer has no login. It listens on this computer only, and answers only requests for `localhost`, `127.0.0.1` or `[::1]`. So a web page that is open in your browser cannot read your traces, also not with a domain of its own that points to your computer.
+
 ## Workbench Layout & Fine-Tuning Curation UI
 
 The browser UI is organized as a full-height workbench anchored by a thin left icon **navigation rail**:
@@ -194,7 +198,20 @@ const traceViewerApi = createAwsStackTraceViewerApi({
 startTraceViewerServer({ traceViewerApi, port: 4319 });
 ```
 
-`startTraceViewerServer` listens on `127.0.0.1` by default and mounts the MCP endpoint at `/mcp` unless `mcp: false` is passed. Pass `host` when you need to bind another interface.
+`startTraceViewerServer` listens on `127.0.0.1` by default and mounts the MCP endpoint at `/mcp` unless `mcp: false` is passed.
+
+To let others in your network open it, pass `host` and the names they use:
+
+```ts
+startTraceViewerServer({
+  traceViewerApi,
+  port: 4319,
+  host: '0.0.0.0',
+  allowedHostnames: ['devbox.local', '192.168.1.20'],
+});
+```
+
+Requests for any other name get a 403. There is no login: whoever reaches it can read and label all traces.
 
 ## Querying Traces
 

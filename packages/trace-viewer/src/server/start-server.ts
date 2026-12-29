@@ -4,7 +4,7 @@ import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TraceViewerApi } from '@m4trix/tracing';
 import { createHTTPHandler } from '@trpc/server/adapters/standalone';
-import { createTraceMcpHttpHandler, MCP_HTTP_PATH } from '../mcp/http';
+import { createTraceMcpHttpHandler, isAllowedRequest, MCP_HTTP_PATH } from '../mcp/http';
 import { appRouter } from './router';
 
 /**
@@ -42,10 +42,22 @@ function contentType(path: string): string {
   }
 }
 
-function serveClientAsset(req: http.IncomingMessage, res: http.ServerResponse): void {
+/** The path of an address, decoded; `undefined` when it cannot be. */
+function pathnameOf(url: string): string | undefined {
+  try {
+    return decodeURIComponent(new URL(url, 'http://trace-viewer.local').pathname);
+  } catch {
+    return undefined;
+  }
+}
+
+function sendText(res: http.ServerResponse, status: number, text: string): void {
+  res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end(text);
+}
+
+function serveClientAsset(pathname: string, res: http.ServerResponse): void {
   const clientRoot = resolve(clientDistPath());
-  const url = new URL(req.url ?? '/', 'http://trace-viewer.local');
-  const pathname = decodeURIComponent(url.pathname);
   const requestedPath = pathname === '/' ? '/index.html' : pathname;
   const candidate = resolve(clientRoot, `.${requestedPath}`);
   const relativePath = relative(clientRoot, candidate);
@@ -55,8 +67,7 @@ function serveClientAsset(req: http.IncomingMessage, res: http.ServerResponse): 
     relativePath === '' ||
     relativePath.split(sep).includes('..')
   ) {
-    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Forbidden');
+    sendText(res, 403, 'Forbidden');
     return;
   }
 
@@ -68,8 +79,7 @@ function serveClientAsset(req: http.IncomingMessage, res: http.ServerResponse): 
         : join(clientRoot, 'index.html');
 
   if (!filePath) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not found');
+    sendText(res, 404, 'Not found');
     return;
   }
 
@@ -78,15 +88,22 @@ function serveClientAsset(req: http.IncomingMessage, res: http.ServerResponse): 
     res.writeHead(200, { 'Content-Type': contentType(filePath) });
     res.end(body);
   } catch {
-    res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('client bundle missing; run pnpm --filter @m4trix/trace-viewer build');
+    sendText(res, 500, 'client bundle missing; run pnpm --filter @m4trix/trace-viewer build');
   }
 }
 
 export type StartServerOptions = {
   traceViewerApi: TraceViewerApi;
   port: number;
+  /** The interface to listen on. Default `127.0.0.1`: nobody else in the network gets to it. */
   host?: string;
+  /**
+   * Names under which the viewer is opened besides those of this computer (`localhost`,
+   * `127.0.0.1`, `::1`) and `host`, e.g. `['devbox.local']` with a `host` of `0.0.0.0`. Requests
+   * for any other name are refused: it could be that of a web page that wants to read your traces.
+   * The viewer has no login, so whoever reaches it can read them all.
+   */
+  allowedHostnames?: string[];
   /** Serve the trace MCP (Streamable HTTP) at `/mcp`. Default true. */
   mcp?: boolean;
   /** Version reported by the MCP server. */
@@ -103,8 +120,13 @@ function isMcpPath(url: string): boolean {
   );
 }
 
+/**
+ * Starts the viewer: the page, its API at `/trpc` and the MCP endpoint. It answers only requests for
+ * a name of this computer, or one of `allowedHostnames`, and none from the page of another site.
+ */
 export function startTraceViewerServer(options: StartServerOptions): http.Server {
   const { traceViewerApi, port, host = '127.0.0.1', mcp = true } = options;
+  const allowedHostnames = [host, ...(options.allowedHostnames ?? [])];
 
   const trpcHandler = createHTTPHandler({
     router: appRouter,
@@ -115,25 +137,31 @@ export function startTraceViewerServer(options: StartServerOptions): http.Server
     ? createTraceMcpHttpHandler({
         traceViewerApi,
         version: options.version,
-        allowedHostnames: [host],
+        allowedHostnames,
         allowPiiApproval: options.allowPiiApproval,
       })
     : null;
 
-  const server = http.createServer((req, res) => {
+  const answer = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
+    if (!isAllowedRequest(req, allowedHostnames)) {
+      return sendText(res, 403, 'Forbidden: not a name of this computer. See "allowedHostnames".');
+    }
     const url = req.url ?? '/';
+    const pathname = pathnameOf(url);
+    if (pathname === undefined) return sendText(res, 400, 'Bad request');
+    if (url.startsWith('/trpc')) return trpcHandler(req, res);
+    if (mcpHandler && isMcpPath(url)) return mcpHandler(req, res);
+    serveClientAsset(pathname, res);
+  };
 
-    if (url.startsWith('/trpc')) {
-      void trpcHandler(req, res);
-      return;
-    }
-
-    if (mcpHandler && isMcpPath(url)) {
-      void mcpHandler(req, res);
-      return;
-    }
-
-    serveClientAsset(req, res);
+  const server = http.createServer((req, res) => {
+    // What goes wrong with one request must not end the viewer.
+    answer(req, res).catch((error: unknown) => {
+      // eslint-disable-next-line no-console
+      console.error('Trace viewer: a request failed:', error);
+      if (res.headersSent) res.destroy();
+      else sendText(res, 500, 'Internal server error');
+    });
   });
 
   server.listen(port, host, () => {
