@@ -117,7 +117,8 @@ export function readNotes(
   return { handled, begun, once, told };
 }
 
-const partsOf = (id: string): readonly string[] => {
+/** What an id is made of; nothing for one that no version of this file has made. */
+export const partsOf = (id: string): readonly string[] => {
   try {
     const parts: unknown = JSON.parse(id);
     return Array.isArray(parts) ? parts : [];

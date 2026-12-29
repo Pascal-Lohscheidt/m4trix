@@ -77,13 +77,15 @@ describe('a run that crashes one process after the other', () => {
     const servers = deployment();
     const work = vi.fn(forever);
     const start = { recovery: { ...(maxAttempts && { maxAttempts }) } };
+    // It crashes them before anything of it is stored.
+    const crashing = Agent.of('writer').listensTo([Go]).logic(work);
     for (let n = 1; n <= crashes; n++) {
-      const next = await servers.start([writer, editor(work)], { start });
+      const next = await servers.start([crashing], { start });
       if (n === 1) await next.app.start(Go.make({}), { contextId, runId: 'r' });
       await soon(vi.waitFor(() => expect(work).toHaveBeenCalledTimes(n), { timeout: 60_000 }));
       next.kill();
     }
-    const last = await servers.start([writer, editor(work)], { start });
+    const last = await servers.start([crashing], { start });
     await untilOver(servers, 'r');
     expect(work).toHaveBeenCalledTimes(crashes);
     const event = (await servers.events()).at(-1);

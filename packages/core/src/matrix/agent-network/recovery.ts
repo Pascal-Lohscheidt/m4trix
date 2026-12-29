@@ -18,6 +18,14 @@ import {
   linkChild,
   PARENT_ENDED,
 } from './child-runs.js';
+import {
+  carriedNote,
+  lastedNote,
+  type Progress,
+  pastOf,
+  readNote,
+  storedIn,
+} from './crashes-in-vain.js';
 import type { EarlierChild } from './earlier-invocation.js';
 import { type EarlierWork, readEarlierWork } from './earlier-work.js';
 import type { Envelope, RunMeta } from './envelope.js';
@@ -48,6 +56,7 @@ import {
 import type { ClaimedRun, PrincipalOf, RunStarter } from './run-starter.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
 import { isFencedError, type RunLedger, type RunRecord } from './stores/run-ledger.js';
+import { createSuspects } from './suspects.js';
 import { createTreeAttempts, type Tree } from './tree-attempts.js';
 
 /**
@@ -67,8 +76,12 @@ export type RecoveryOptions = {
   /** How often it looks for such runs. Default: five times in a `lease`, at least every 2 seconds. */
   readonly poll?: Duration.Input;
   /**
-   * How many processes may crash with a run in their hands. Then it fails with the kind
-   * `abandoned`: it may be what they crash of. Default 3.
+   * How many processes in a row may crash with a run while its agents get nothing done: no event of
+   * theirs is stored, and no step of `ctx.once`. Then it fails with the kind `abandoned`, as it may be
+   * what they crash of. Default 3.
+   *
+   * After two of these crashes, a run goes on only once the others do, and one such run after the
+   * other: so it does not take them with it.
    */
   readonly maxAttempts?: number;
 };
@@ -80,6 +93,8 @@ type Settings = {
 };
 
 const DEFAULT_ATTEMPTS = 3;
+/** After so many crashes in vain a tree of runs may be the reason (see `createSuspects`). */
+const SUSPECT = 2;
 /** How long `recovery.principal` may take. */
 const PRINCIPAL_MS = 10_000;
 
@@ -119,6 +134,8 @@ const checked =
     );
   };
 
+type Notes = Awaited<ReturnType<RunLedger['notes']>>;
+
 /** A run that was begun in one of `Found`, and is not carried on with it. */
 type StoredRun = { readonly record: RunRecord; readonly log: readonly StoredEvent[] };
 
@@ -135,6 +152,8 @@ type Found = {
   readonly detached: ReadonlyMap<string, StoredRun>;
   /** How many runs were begun in those that are over. */
   readonly begunInEnded: number;
+  /** See `Progress`. */
+  readonly stored: number;
 };
 
 export type Recovery = {
@@ -164,8 +183,11 @@ export function createRecovery(own: {
 
   /* ─── Reading ─── */
 
-  /** `isRead` is called when the store has said all: who the principals are, the app has to say. */
-  const read = async (tree: Tree, isRead: () => void): Promise<Found[]> => {
+  /**
+   * `notesOfFirst`: what is noted of the first run. `isRead` is called when the store has said all: who the principals
+   * are, the app has to say.
+   */
+  const read = async (tree: Tree, notesOfFirst: Notes, isRead: () => void): Promise<Found[]> => {
     const ids = new Set(tree.map(({ runId }) => runId));
     const principals = new Map<string, Promise<Principal | undefined>>();
     const principalOf = (id: string): Promise<Principal | undefined> => {
@@ -178,7 +200,10 @@ export function createRecovery(own: {
         const { key, runId, epoch } = record;
         const data = record.data as RunData;
         const { principalId } = data;
-        const [log, notes] = await Promise.all([store.readRun(key, runId), ledger.notes(record)]);
+        const [log, notes] = await Promise.all([
+          store.readRun(key, runId),
+          record === tree[0] ? notesOfFirst : ledger.notes(record),
+        ]);
         const work = readEarlierWork({ epoch, log, notes });
         const [{ ended, begun }, detached] = await Promise.all([
           readEnded(log, principalId, ids),
@@ -192,6 +217,7 @@ export function createRecovery(own: {
           ended,
           detached,
           begunInEnded: begun,
+          stored: storedIn(log, notes, data.start.eventId),
         };
       }),
     );
@@ -571,12 +597,6 @@ export function createRecovery(own: {
         void ownership.settle(record, () => ownership.close(record));
       } else runs.push(record);
     }
-    const crashes = Math.max(0, ...runs.map((record) => record.crashes));
-    if (crashes >= maxAttempts) {
-      const why = `${crashes} processes in a row have crashed, or were silent for too long, while they had it`;
-      await abandoned.endAll(runs, ownership, starter, why);
-      return [];
-    }
     // Their end was stored, or is about to be told, before the process was gone.
     const open: RunRecord[] = [];
     for (const record of runs) {
@@ -589,20 +609,85 @@ export function createRecovery(own: {
     return open;
   };
 
+  const suspects = createSuspects({
+    isStuck: async (tree) => {
+      if (!network.getRunRegistry().has((tree[0] as RunRecord).runId)) return false;
+      try {
+        return (await storedNow(tree)) === begunWith.get(tree);
+      } catch (error) {
+        // One of its runs is over.
+        return !isFencedError(error);
+      }
+    },
+    onLasted: async ([first]) => {
+      const { id, value } = lastedNote(first as RunRecord);
+      await ledger.note(first as RunRecord, id, value).catch(() => {});
+    },
+    everyMs: beatOf(network.getLeaseMillis()),
+  });
+  /** What the store had of the trees when they were begun here (see `Progress`). */
+  const begunWith = new WeakMap<Tree, number>();
+  const storedNow = async (tree: Tree): Promise<number> => {
+    const stored = tree.map(async (record) => {
+      const { start } = record.data as RunData;
+      const log = store.readRun(record.key, record.runId);
+      return storedIn(await log, await ledger.notes(record), start.eventId);
+    });
+    return sumOf(await Promise.all(stored));
+  };
+
+  /**
+   * Has a tree go on, or ends it. One that may be what other processes have crashed of waits for its
+   * turn first.
+   */
+  const goOn = async (open: Tree, isRead: () => void, isItsTurn = false): Promise<void> => {
+    const first = open[0] as RunRecord;
+    const notes = await ledger.notes(first);
+    const { unread, lasted } = pastOf(first, notes);
+    const giveUp = (crashes: number): Promise<void> => {
+      const why =
+        `${crashes} processes in a row have crashed, or were silent for too long, while they had it, ` +
+        'and it got no further';
+      return abandoned.endAll(open, ownership, starter, why);
+    };
+    const waitForTurn = (crashes: number): Promise<void> => {
+      const { runId } = first;
+      logger.warn(
+        `[m4trix] run ${runId} may be the reason for the crash of ${crashes} processes in a row, as it ` +
+          'got no further in any of them. It goes on after the others, one such run at a time',
+        { runId },
+      );
+      isRead();
+      return suspects.inTurn(open, lasted, () => goOn(open, isRead, true));
+    };
+    if (unread >= Math.max(maxAttempts, DEFAULT_ATTEMPTS)) return giveUp(unread);
+    if (unread >= SUSPECT && !isItsTurn) return waitForTurn(unread);
+    const reading = readNote(first);
+    await ledger.note(first, reading.id, reading.value);
+    const tree = await read(open, notes, isRead);
+    if (isStopped) return;
+    const now: Progress = {
+      stored: sumOf(tree.map(({ stored }) => stored)),
+      ended: sumOf(tree.map(({ ended, begunInEnded }) => ended.size + begunInEnded)),
+    };
+    const { inVain } = pastOf(first, notes, now);
+    if (inVain >= maxAttempts) return giveUp(inVain);
+    if (inVain >= Math.min(SUSPECT, maxAttempts - 1 || 1) && !isItsTurn) return waitForTurn(inVain);
+    if (tree.some(({ data, principal }) => data.principalId !== undefined && !principal)) {
+      return abandoned.endAll(open, ownership, starter, 'its principal is not known any more');
+    }
+    const carried = carriedNote(first, now);
+    await ledger.note(first, carried.id, carried.value);
+    if (isStopped) return;
+    begunWith.set(open, now.stored);
+    carryOn(tree);
+  };
+
   const attempts = createTreeAttempts({
     carryOn: async (open, isRead) => {
       if (open.some(isStillHere)) return false;
       try {
-        const tree = await read(open, isRead);
-        if (isStopped) return true;
-        const gone = tree.find(
-          ({ data, principal }) => data.principalId !== undefined && !principal,
-        );
-        if (gone) {
-          await abandoned.endAll(open, ownership, starter, 'its principal is not known any more');
-          return true;
-        }
-        carryOn(tree);
+        await goOn(open, isRead);
       } catch (error) {
         if (!isFencedError(error)) throw error;
         for (const record of open) ownership.forget(record);
@@ -624,12 +709,16 @@ export function createRecovery(own: {
       hasLostAnswer = false;
       // Held at once: from now on this process says that it is there.
       for (const record of claimed) ownership.hold(record, () => {});
+      const trees = treesOf(claimed);
+      if (trees.length > 0) suspects.mayBegin(false);
       await Promise.all(
-        treesOf(claimed).map(async (records) => {
+        trees.map(async (records) => {
           const open = await take(records);
           if (open.length > 0) await attempts.begin(open);
         }),
       );
+      // Else there may be more, and they come first.
+      if (trees.length < AT_ONCE) suspects.mayBegin(true);
       hasFailed = false;
       return claimed.length > 0;
     } catch (error) {
@@ -662,11 +751,14 @@ export function createRecovery(own: {
     stop: () => {
       isStopped = true;
       attempts.stop();
+      suspects.stop();
       clearTimeout(timer);
       stopTaking();
     },
   };
 }
+
+const sumOf = (numbers: readonly number[]): number => numbers.reduce((sum, n) => sum + n, 0);
 
 type Totals = { readonly usage: RunUsage | undefined; readonly begunRuns: number };
 
