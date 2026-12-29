@@ -175,8 +175,8 @@ const PAUSE = 30_000;
 /** After how long it asks about a message that the server has, and of which it hears nothing. */
 const UNHEARD = 10_000;
 
-/** The same for one that was stopped. */
-const STOP_UNHEARD = 1_000;
+/** The same when it was stopped, or when the line has just come to another server. */
+const SOON = 1_000;
 
 /**
  * A chat with a `chatEndpoint` as a small store, for any framework or none:
@@ -372,26 +372,41 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     }, TURN_LIMIT);
   };
 
+  /** It may be sent once more, as if it never had been. */
+  const isNew = (sending: Sending): void => {
+    sending.lost = undefined;
+    sending.patient = undefined;
+    isReady(sending);
+  };
+
   /** What no server took may be sent once more. */
-  const sendAgain = (): void => {
-    for (const sending of sendings.filter(isKept)) {
-      sending.lost = undefined;
-      sending.patient = undefined;
-      isReady(sending);
-    }
+  const sendAgain = (): void => sendings.filter(isKept).forEach(isNew);
+
+  /** Something goes on that may be before it, and nobody has stopped it. */
+  const isInLine = ({ runId }: Sending): boolean => isBusy() && !stops.has(runId);
+
+  /**
+   * Asks about it unless the page hears of it by then: its line may be with another server than the
+   * one that has it. Who has it says so when it is sent once more. Else it was lost.
+   */
+  const checkOn = (sending: Sending, millis: number): void => {
+    clearTimeout(sending.timer);
+    sending.timer = setTimeout(() => {
+      if (going.has(sending.runId)) return;
+      // What is being written would go with the line.
+      if (!reading?.isOfChat || !isInLine(sending)) return refresh();
+      isNew(sending);
+      post();
+    }, millis);
   };
 
   /** The server has it. */
   const arrive = (sending: Sending, lastEventId?: string): void => {
     // The line of the chat may have said more already.
     if (sending.state === 'settled') return;
-    clearTimeout(sending.timer);
     sending.state = 'arrived';
     if (lastEventId) sending.eventId = partsOf(lastEventId)[2];
-    // The page may never hear of it: its line may be with another server than the one that has it.
-    sending.timer = setTimeout(() => {
-      if (!going.has(sending.runId)) refresh();
-    }, UNHEARD);
+    checkOn(sending, UNHEARD);
     sendings = [...sendings];
     ring();
   };
@@ -479,15 +494,17 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
   /** The page has come to the server (again), and hears which runs that knows of. */
   const compare = ({ running, waiting }: ChatRuns): void => {
     const known = [...running, ...waiting];
-    const arrived = sendings.filter(hasArrived);
     const before = doubts;
-    const unknown = [...going.keys(), ...arrived.map(({ runId }) => runId)].filter(
-      (runId) => !known.includes(runId),
-    );
+    const unknown = [...going.keys()].filter((runId) => !known.includes(runId));
+    for (const sending of sendings) {
+      if (!hasArrived(sending) || known.includes(sending.runId)) continue;
+      if (isInLine(sending)) checkOn(sending, SOON);
+      else unknown.push(sending.runId);
+    }
     doubts = unknown.join();
     // Something was over before its turn, or its end is about to come. Or it waits on another server.
     if (doubts && doubts !== before) isStale = true;
-    else if (doubts) checkIn(unknown.some((runId) => stops.has(runId)) ? STOP_UNHEARD : UNHEARD);
+    else if (doubts) checkIn(unknown.some((runId) => stops.has(runId)) ? SOON : UNHEARD);
     for (const runId of known) {
       // Of one that waits, the event is known already when it is said a second time on the same line.
       goesOn(runId, running.includes(runId) || going.get(runId) || '');
@@ -496,14 +513,16 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
   };
 
   /**
-   * Asks how the chat stands if something waits then. On another server than that of the line it may
-   * end before its turn, and nobody tells the page.
+   * Asks how the chat stands if there is something then whose end nobody tells the page: it waits on
+   * another server than that of the line, or that one knows nothing of it.
    */
   const checkIn = (millis: number): void => {
     clearTimeout(check);
     if (!session) return;
     check = setTimeout(() => {
-      if (sendings.some(hasArrived) || [...going.values()].some((it) => it !== true)) refresh();
+      const isAnyWaiting =
+        sendings.some(hasArrived) || [...going.values()].some((it) => it !== true);
+      if (doubts || isAnyWaiting) refresh();
     }, millis);
   };
 
@@ -1012,7 +1031,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
         throw failure;
       });
       for (const runId of left) stops.set(runId, stopped);
-      stopped.then(() => checkIn(STOP_UNHEARD)).catch(() => {});
+      stopped.then(() => checkIn(SOON)).catch(() => {});
     }
     return Promise.all(runIds.map((runId) => stops.get(runId)));
   };
