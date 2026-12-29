@@ -20,6 +20,7 @@ import { z } from 'zod';
 import { AgentToolCollection, type AnyToolDefinition, Tool } from '../tool.js';
 import { ToolDefinitionError } from '../tool-errors.js';
 import type { ToolSource, ToolSourceContext } from '../tool-source.js';
+import { codeTool } from './code-tool.js';
 import { type McpClient, type McpToolSource, mcpTools } from './mcp-tools.js';
 
 const ctxWith = (signal = new AbortController().signal): ToolSourceContext => ({
@@ -494,6 +495,37 @@ describe('the list of an MCP server', () => {
 
     expect(namesOf(tools)).toEqual(['good', 'bare']);
     expect(tools[1]?.toJsonSchema().description).toBe('A title');
+  });
+
+  test('keeps a tool that says too much of its output, and forgets what it says of that', async () => {
+    const outputOf = (count: number) => ({
+      type: 'object' as const,
+      properties: Object.fromEntries(
+        Array.from({ length: count }, (_, index) => [`p${index}`, { type: 'string' }]),
+      ),
+    });
+    const itself: Record<string, unknown> = { type: 'object' };
+    itself.properties = { a: itself, b: itself };
+    const tools = [
+      listed('huge', { outputSchema: outputOf(3_000) }),
+      listed('small', { outputSchema: outputOf(1) }),
+      // No server can send this, but a client of your own may have it.
+      listed('endless', { outputSchema: itself }),
+    ];
+    const source = mcpTools(
+      clientOf({
+        listTools: async () => ({ tools }),
+        callTool: async () => ({ content: [], structuredContent: { p0: 'as ever' } }),
+      }),
+    );
+
+    const [runCode] = await codeTool({ tools: source, run: () => null })(ctxWith());
+
+    const { description } = (runCode as AnyToolDefinition).toJsonSchema();
+    expect(description).toContain('huge(): Promise<unknown>;');
+    expect(description).toContain('small(): Promise<{ p0?: string }>;');
+    expect(description).toContain('endless(): Promise<unknown>;');
+    expect(await call(source, 'huge')).toEqual({ ok: true, output: { p0: 'as ever' } });
   });
 
   test('may hold schemas with alternatives at the root, which providers refuse', async () => {

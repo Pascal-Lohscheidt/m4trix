@@ -44,6 +44,33 @@ const typeOf = (schema: unknown, more: object = {}): string => {
   return /\{ a: (.*) \}\)/.exec(text)?.[1] ?? text;
 };
 
+/** How often `run` looks something up in a set or a map. */
+const countingLookups = <T>(run: () => T): { result: T; steps: number } => {
+  let steps = 0;
+  const { has } = Set.prototype;
+  const { has: hasKey, get } = Map.prototype;
+  Set.prototype.has = function (value) {
+    steps++;
+    return has.call(this, value);
+  };
+  Map.prototype.has = function (key) {
+    steps++;
+    return hasKey.call(this, key);
+  };
+  Map.prototype.get = function (key) {
+    steps++;
+    return get.call(this, key);
+  };
+  try {
+    const result = run();
+    return { result, steps };
+  } finally {
+    Set.prototype.has = has;
+    Map.prototype.has = hasKey;
+    Map.prototype.get = get;
+  }
+};
+
 // The first check reads TypeScript's own declarations, which takes a while on a busy machine.
 describe('the signature of a tool', { timeout: 30_000 }, () => {
   test('says what it takes and gives, from its Effect schemas', () => {
@@ -381,5 +408,45 @@ describe('what a stranger wrote', () => {
     expect(text).toContain('wide(input?: Record<string, unknown>): Promise<unknown>;');
     expect(text).toContain('after(input?: { a?: string }): Promise<unknown>;');
     expect(text).not.toContain('One');
+  });
+
+  test('may have thousands of types of one name: each takes a few steps', () => {
+    const count = 16_000;
+    const each = <T>(of: (index: number) => [string, T]) =>
+      Object.fromEntries(Array.from({ length: count }, (_, index) => of(index)));
+    const properties = each((index) => [`p${index}`, { $ref: `#/$defs/g${index}/$defs/Same` }]);
+    const $defs = each((index) => [`g${index}`, { $defs: { Same: { type: 'string' } } }]);
+    const tools = [
+      tool({ properties, $defs }, 'many'),
+      tool({ properties: { a: { $ref: '#/$defs/Same' } }, $defs: { Same: {} } }, 'after'),
+    ];
+
+    const { result, steps } = countingLookups(() => signaturesOf(tools));
+
+    expect(steps).toBeLessThan(100 * count);
+    expect(result).toContain('many(input?: Record<string, unknown>): Promise<unknown>;');
+    // The names of a signature that was too long are free again.
+    expect(result).toContain('after(input?: { a?: Same }): Promise<unknown>;');
+  });
+
+  test.each<[string, (next: object) => object]>([
+    ['refer to each other', (next) => next],
+    ['have properties', (next) => ({ properties: { a: next } })],
+    ['are lists of lists', (next) => ({ items: { items: { items: { items: next } } } })],
+    ['are alternatives', (next) => ({ anyOf: [{ allOf: [{ oneOf: [next] }] }] })],
+  ])('may go on for ever, with types that %s', (_, around) => {
+    const count = 5_000;
+    const last = { type: 'string' };
+    const types = Array.from({ length: count }, (_, index) => [
+      `T${index}`,
+      index === count - 1 ? last : around({ $ref: `#/$defs/T${index + 1}` }),
+    ]);
+    const chain = { properties: { a: { $ref: '#/$defs/T0' } }, $defs: Object.fromEntries(types) };
+
+    const text = checked([tool(chain, 'chain'), tool({}, 'after')]);
+
+    expect(text.length).toBeLessThan(12_000);
+    expect(text).toMatch(/ chain\(input\?: .*\): Promise<unknown>;/);
+    expect(text).toContain(' after(): Promise<unknown>;');
   });
 });

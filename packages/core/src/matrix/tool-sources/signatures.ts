@@ -10,6 +10,8 @@ type JsonRecord = Record<string, unknown>;
 
 /** Types nested deeper than this are `unknown`. */
 const MAX_DEPTH = 8;
+/** So are types that others lead to over more steps than this: they would fill the stack. */
+const MAX_LEVEL = 200;
 /** A tool with a longer signature gets one without types. */
 const MAX_SIGNATURE_CHARS = 10_000;
 const MAX_LITERAL_CHARS = 200;
@@ -56,8 +58,16 @@ const literalsOf = (values: ReadonlyArray<unknown>): string => {
 
 /** The types that have a name, over all tools. */
 class NamedTypes {
-  readonly #taken = new Set(['Promise', 'Record', 'Array']);
+  /** The names there are, each with the last number that was put after it to make another one. */
+  readonly #taken = new Map(['Promise', 'Record', 'Array'].map((name) => [name, 1]));
+  /** What `#taken` had before each change since the last attempt began. */
+  #before: Array<readonly [name: string, count: number | undefined]> = [];
   readonly declarations: Array<string> = [];
+
+  #take(name: string, count: number): void {
+    this.#before.push([name, this.#taken.get(name)]);
+    this.#taken.set(name, count);
+  }
 
   /** A free name after the last part of a reference. */
   nameFor(ref: string, root: string): string {
@@ -66,20 +76,26 @@ class NamedTypes {
     const joined = words.map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join('');
     const base = (/^[A-Z]/.test(joined) ? joined : `Type${joined}`).slice(0, 60);
     let name = base;
-    for (let count = 2; this.#taken.has(name); count++) name = `${base}${count}`;
-    this.#taken.add(name);
+    let count = this.#taken.get(base);
+    if (count !== undefined) {
+      while (this.#taken.has(name)) name = `${base}${++count}`;
+      this.#take(base, count);
+    }
+    this.#take(name, 1);
     return name;
   }
 
   /** What `render` gives; nothing it has named stays when it gives `undefined`. */
   attempt(render: () => string | undefined): string | undefined {
-    const taken = [...this.#taken];
+    this.#before = [];
     const { length } = this.declarations;
     const result = render();
     if (result === undefined) {
       this.declarations.length = length;
-      this.#taken.clear();
-      for (const name of taken) this.#taken.add(name);
+      for (const [name, count] of this.#before.reverse()) {
+        if (count === undefined) this.#taken.delete(name);
+        else this.#taken.set(name, count);
+      }
     }
     return result;
   }
@@ -87,6 +103,8 @@ class NamedTypes {
 
 type Place = {
   readonly depth: number;
+  /** How many types lead here, those that are referred to included. */
+  readonly level: number;
   readonly indent: string;
   /** References with no object or array around since: a type may not refer to itself there. */
   readonly open: ReadonlyArray<string>;
@@ -102,9 +120,10 @@ class TypeWriter {
     readonly types: NamedTypes,
   ) {}
 
-  typeOf(schema: unknown, place: Place): string {
+  typeOf(schema: unknown, from: Place): string {
     if (!isRecord(schema)) return schema === false ? 'never' : 'unknown';
-    if (place.depth > MAX_DEPTH) return 'unknown';
+    const place = { ...from, level: from.level + 1 };
+    if (place.depth > MAX_DEPTH || place.level > MAX_LEVEL) return 'unknown';
     if (typeof schema.$ref === 'string') return this.#referred(schema.$ref, place);
 
     const own = this.#own(schema, place);
@@ -134,7 +153,8 @@ class TypeWriter {
       name = this.types.nameFor(ref, this.documentName);
       this.#named.set(ref, name);
       const target = resolveRef(this.document, ref);
-      const type = this.typeOf(target, { depth: 0, indent: '', open: [...place.open, ref] });
+      const open = [...place.open, ref];
+      const type = this.typeOf(target, { depth: 0, level: place.level, indent: '', open });
       this.types.declarations.push(`type ${name} = ${type};`);
     }
     return name;
@@ -154,7 +174,7 @@ class TypeWriter {
         ? ['array']
         : [];
     const names = schema.type === undefined ? implied : [schema.type].flat();
-    const inside = { depth: place.depth + 1, indent: place.indent, open: [] };
+    const inside = { ...place, depth: place.depth + 1, open: [] };
     const types = names.map((name) => {
       if (name === 'object') return this.#object(schema, inside);
       if (name === 'array') return this.#array(schema, inside);
@@ -226,7 +246,7 @@ function signatureOf(tool: AnyToolDefinition, types: NamedTypes): string {
   const comment = commentOf(description, MAX_TOOL_COMMENT_CHARS);
   const withTypes = types.attempt(() => {
     const before = types.declarations.length;
-    const place: Place = { depth: 0, indent: '  ', open: [] };
+    const place: Place = { depth: 0, level: 0, indent: '  ', open: [] };
     const input = new TypeWriter(document, 'Input', types).typeOf(document, place);
     const output = outputOf(tool);
     const result = new TypeWriter(output.document, 'Output', types).typeOf(output.schema, place);

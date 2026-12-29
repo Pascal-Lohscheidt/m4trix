@@ -17,7 +17,7 @@ const MAX_LIST_SECONDS = 30;
 const PAUSE_SECONDS = 60;
 /** How long a call may take while the server keeps reporting progress. */
 const MAX_CALL_MINUTES = 10;
-/** The longest a tool's name, description and schema may be together, as JSON. */
+/** The longest a tool's name, description and schema may be together, as JSON. So its output schema. */
 const MAX_TOOL_CHARS = 50_000;
 const MAX_NAME_CHARS = 64;
 const PREFIX_PATTERN = /^[a-zA-Z0-9_-]{1,32}$/;
@@ -191,7 +191,7 @@ async function readListInTime(client: McpClient): Promise<ReadonlyMap<string, Li
 
 const outputSchemas = new WeakMap<AnyToolDefinition, Record<string, unknown>>();
 
-/** The JSON Schema a server gives for the output of one of its tools, if it does. */
+/** The JSON Schema a server gives for the output of one of its tools, if it does and it is not huge. */
 export const mcpOutputSchemaOf = (tool: AnyToolDefinition): Record<string, unknown> | undefined =>
   outputSchemas.get(tool);
 
@@ -209,6 +209,16 @@ function toldAbout(tool: ListedTool, name: string): ToolJsonSchema | undefined {
       parameters: withPlainRoot(wellFormed(inputSchema)),
     });
     return json.length <= MAX_TOOL_CHARS ? (JSON.parse(json) as ToolJsonSchema) : undefined;
+  } catch {
+    return undefined; // it holds a value that is not JSON
+  }
+}
+
+/** What a listed tool says of its output; `undefined` when that is no schema, or a huge one. */
+function outputSchemaOf({ outputSchema }: ListedTool): Record<string, unknown> | undefined {
+  if (!isRecord(outputSchema)) return undefined;
+  try {
+    return jsonText(outputSchema).length <= MAX_TOOL_CHARS ? outputSchema : undefined;
   } catch {
     return undefined; // it holds a value that is not JSON
   }
@@ -243,7 +253,9 @@ function saysUnknown(error: unknown): boolean {
  *   When it had listed its tools before, those stay.
  * - Names that a provider would refuse are changed (`repo.read` becomes `repo_read`), and called
  *   by their own name. What it would refuse in a schema is taken out. Left out are tools whose
- *   schema is not an object or is huge, and those that only run as tasks.
+ *   schema is not an object or is huge (more than 50,000 characters, the description included), and
+ *   those that only run as tasks. A tool with a huge `outputSchema` stays; a {@link codeTool} then
+ *   does not say what it returns.
  *
  * About calls:
  *
@@ -321,7 +333,8 @@ export function mcpTools(client: McpClient, options: McpToolsOptions = {}): McpT
         toJsonSchema,
       }),
     } as unknown as AnyToolDefinition;
-    if (isRecord(tool.outputSchema)) outputSchemas.set(defined, tool.outputSchema);
+    const outputSchema = outputSchemaOf(tool);
+    if (outputSchema) outputSchemas.set(defined, outputSchema);
     return defined;
   };
 
