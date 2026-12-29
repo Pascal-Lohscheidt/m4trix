@@ -1310,7 +1310,7 @@ export type ExposeConversationNotFoundErrorBody = {
 
 // @public
 export class ExposeCrossOriginError extends Error {
-    constructor();
+    constructor(message?: string);
     // (undocumented)
     readonly status: 403;
     // (undocumented)

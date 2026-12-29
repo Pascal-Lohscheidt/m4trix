@@ -144,15 +144,21 @@ export const acceptsStream = (req: ExposeRequest): boolean =>
   acceptedBy(req).includes('text/event-stream');
 
 /**
- * @internal Throws `ExposeCrossOriginError` for a request of a page on another origin that its
- * browser did not ask the server about first (the preflight of CORS), though it may have the cookies
- * of a user: a GET, and a POST that is not declared as JSON. All others are up to what the server
- * answers a preflight. The browser says where the page is; who does not say it is no browser.
+ * @internal Throws `ExposeCrossOriginError` for a request that others can have the browser of a user
+ * send, with their cookies: one of a page on another origin that the browser did not ask the server
+ * about first (the preflight of CORS), so a GET, and a POST that is not declared as JSON. And an
+ * address that the user opens, as a link to it may be from anywhere, also from a mail (`none`). All
+ * others are up to what the server answers a preflight. The browser says where a request is from; who
+ * does not say it is no browser.
  */
 export function assertAskedFor(req: ExposeRequest): void {
   const site = headerOf(req, 'sec-fetch-site');
-  if (site !== 'cross-site' && site !== 'same-site') return;
   const method = methodOf(req);
+  const isOpened = headerOf(req, 'sec-fetch-mode') === 'navigate';
+  if (isOpened && method === 'GET') throw new ExposeCrossOriginError(OPENED);
+  const isFromElsewhere = site === 'cross-site' || site === 'same-site';
+  // Another app can open an address with a form too, and that is from no site.
+  if (!isFromElsewhere && !(isOpened && site === 'none')) return;
   const type = headerOf(req, 'content-type');
   const isAskedFor =
     !['GET', 'HEAD', 'OPTIONS'].includes(method) &&
@@ -160,6 +166,10 @@ export function assertAskedFor(req: ExposeRequest): void {
     (type === undefined ? method !== 'POST' : isJsonContentType(type));
   if (!isAskedFor) throw new ExposeCrossOriginError();
 }
+
+const OPENED =
+  'Opening this address begins no run, as a link to it can come from anybody. Use EventSource, or ' +
+  'send a POST with content-type: application/json';
 
 /** How large a request may be that has no `maxBodyBytes`. */
 const DEFAULT_MAX_BODY_BYTES = 10_000_000;

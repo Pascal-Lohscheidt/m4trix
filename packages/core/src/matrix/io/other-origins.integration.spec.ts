@@ -192,6 +192,81 @@ describe.each(servers)('$server', ({ begin, stop }) => {
     });
   });
 
+  describe('an address that somebody opens', () => {
+    const navigation = (site: string) => ({ ...from(site), 'sec-fetch-mode': 'navigate' });
+    const sites = ['none', 'cross-site', 'same-site', 'same-origin'];
+    const opened = {
+      error: 'cross_origin',
+      message:
+        'Opening this address begins no run, as a link to it can come from anybody. Use ' +
+        'EventSource, or send a POST with content-type: application/json',
+    };
+
+    test('begins no run, wherever the link to it was: in a mail, in a chat app, on a page', async () => {
+      const { api, asked } = await exposed();
+      for (const site of sites) {
+        const answer = await begin(api, {
+          method: 'GET',
+          query: inQuery,
+          headers: navigation(site),
+        });
+        expect([answer.status, JSON.parse(answer.body)]).toEqual([403, opened]);
+      }
+      expect(asked).toEqual([]);
+
+      for (const mode of ['cors', 'same-origin', 'no-cors']) {
+        const headers = { ...from('same-origin'), 'sec-fetch-mode': mode };
+        expect((await begin(api, { method: 'GET', query: inQuery, headers })).status).toBe(200);
+      }
+      expect(asked).toEqual(['Hi', 'Hi', 'Hi']);
+    });
+
+    test('nor does it through onRequest, and it stops none', async () => {
+      const onRequest = vi.fn(({ emitStartEvent }) => emitStartEvent({ event: Ask.make({}) }));
+      const { api, app, asked } = await exposed({ onRequest });
+      const headers = navigation('none');
+      expect((await begin(api, { method: 'GET', headers })).status).toBe(403);
+      expect(onRequest).not.toHaveBeenCalled();
+
+      const run = await app.start(Ask.make({ text: 'wait' }));
+      await vi.waitFor(() => expect(asked).toEqual(['wait']));
+      const query = `?runId=${run.runId}`;
+      expect((await stop(api, { method: 'GET', query, headers })).status).toBe(403);
+      expect((await stop(api, { method: 'DELETE', query })).status).toBe(200);
+    });
+
+    test('shows a run that has begun: that begins none', async () => {
+      const { api, asked } = await exposed();
+      const { body } = await begin(api, { method: 'GET', query: inQuery });
+      const [, id = ''] = /^id: (.+)$/m.exec(body) ?? [];
+      const query = `?lastEventId=${encodeURIComponent(id)}`;
+      const again = await begin(api, { method: 'GET', query, headers: navigation('none') });
+      expect(again.status).toBe(200);
+      expect(asked).toHaveLength(1);
+    });
+
+    test('by a form begins one only from a page of the same origin', async () => {
+      const onRequest = vi.fn(({ emitStartEvent }) => emitStartEvent({ event: Ask.make({}) }));
+      const { api, asked } = await exposed({ onRequest });
+      for (const type of [FORM, 'multipart/form-data; boundary=x', 'text/plain', undefined]) {
+        const form = { method: 'POST', type, body: 'text=Hi' };
+        for (const site of ['none', 'cross-site', 'same-site']) {
+          const answer = await begin(api, { ...form, headers: navigation(site) });
+          expect([answer.status, JSON.parse(answer.body)]).toEqual([403, refusal]);
+        }
+      }
+      expect(asked).toEqual([]);
+      const own = {
+        method: 'POST',
+        type: FORM,
+        body: 'text=Hi',
+        headers: navigation('same-origin'),
+      };
+      expect((await begin(api, own)).status).toBe(200);
+      expect(asked).toHaveLength(1);
+    });
+  });
+
   test.each([
     'application/json',
     'Application/JSON; charset=utf-8',

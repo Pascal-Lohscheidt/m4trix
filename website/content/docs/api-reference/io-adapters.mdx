@@ -118,7 +118,7 @@ The payload is the [JSON form](#wire-format) of the event. Fields the schema doe
 | 204 | none | [`onRequest`](#onrequest) began no run |
 | 400 | `{ "error": "invalid_request", "issues": [{ "path": "text", "message": "Missing key" }] }` | The payload does not match, or is not JSON. Or an id or an `Idempotency-Key` is empty, is longer than 255 characters or has a NUL character in it, or the `contextId` is that of a [child run](#child-runs) |
 | 401, or what `auth` says | the `message`, as text | `auth` refused |
-| 403 | `{ "error": "cross_origin", "message": … }` | It came from a [page on another origin](#pages-on-another-origin), and is no `POST` with JSON |
+| 403 | `{ "error": "cross_origin", "message": … }` | It came from a [page on another origin](#pages-on-another-origin), and is no `POST` with JSON. Or a user opened the address, as with a link |
 | 404 | `{ "error": "run_not_found" }` | Nothing to [resume](#resuming-a-stream-last-event-id) or to [stop](#cancelhandler) |
 | 406 | `{ "error": "not_acceptable", "message": … }` | It wants no stream, and there is no [app](#start-without-a-stream) |
 | 409 | `{ "error": "run_id_in_use" }` | A run with this `runId` goes on or has ended |
@@ -191,16 +191,17 @@ It has priority over the header. For `undefined` the header counts. The same for
 
 ## Pages on another origin
 
-**No other site can start or stop a run for your users.** A browser sends some requests to every site without asking first, and the user's cookies with them. A page anywhere could send a form to your server, and the run would be that of the user who is logged in. So these get a 403, and nothing runs:
+**No other site can start or stop a run for your users, and no link can.** A browser sends some requests to every site without asking first, and the user's cookies with them. A page anywhere could send a form to your server, and the run would be that of the user who is logged in. So these get a 403, and nothing runs:
 
-| From a page on another origin | |
+| Refused | For example |
 |---|---|
-| Every `GET` to `handler()` | `EventSource`, a link, an image |
-| A `POST` that is not declared as JSON | A form, `sendBeacon`, a `fetch` with a text, or with no body |
+| Every `GET` to `handler()` from a page on another origin | `EventSource`, an image |
+| A `POST` from such a page that is not declared as JSON | A form, `sendBeacon`, a `fetch` with a text, or with no body |
+| The address of `handler()`, when a user opens it | A link, on any page, in a mail or in a chat app |
 
-A `GET` that [follows a conversation](#conversationhandler) is not refused, as it begins nothing. The page cannot read the answer until you let its origin in.
+A `GET` that [goes on with a run](#resuming-a-stream-last-event-id) or [follows a conversation](#conversationhandler) is not refused, as it begins nothing. A page on another origin cannot read the answer until you let its origin in.
 
-The browser says where the page is, in the header `Sec-Fetch-Site`. A subdomain or another port is another origin too. Requests of your own pages, and of clients that are no browsers, do not change. Browsers have sent the header since 2023, over `https` and to `localhost`: **use `https`.**
+The browser says where the page is, in the header `Sec-Fetch-Site`, and that a user opens an address, in `Sec-Fetch-Mode`. A subdomain or another port is another origin too. Requests of your own pages, and of clients that are no browsers, do not change. Browsers have sent these headers since 2023, over `https` and to `localhost`: **use `https`.**
 
 All other requests, a `POST` with JSON, a `DELETE` or one with `Last-Event-ID`, a browser only sends after it has asked your server, with an `OPTIONS` request (CORS). m4trix does not say yes to that, so no other origin gets in.
 
@@ -342,7 +343,7 @@ For an id in the path, say where it is: `cancelHandler({ requestToRunId: (reques
 | 200 `{ "cancelled": true }` | This request stopped it |
 | 404 `{ "error": "run_not_found" }` | No such run goes on, none [waits](running-network.md#when-the-conversation-is-busy) in this process, or it belongs to somebody else |
 | 400 | No run id, or two different ones |
-| 403 `{ "error": "cross_origin", … }` | It came from a [page on another origin](#pages-on-another-origin), as a `GET`, or as a `POST` without JSON. A `DELETE` works, once you have let the origin in |
+| 403 `{ "error": "cross_origin", … }` | It came from a [page on another origin](#pages-on-another-origin) or from a link, as a `GET`, or as a `POST` without JSON. A `DELETE` works, once you have let the origin in |
 | 413 `{ "error": "payload_too_large", … }` | It has more bytes than `maxBodyBytes` |
 | what `auth` says | `auth` refused |
 

@@ -22,7 +22,7 @@ For a network of your own, it is an option of `registerSSEStream`. **It gets an 
 - **In `registerSSEStream`,** `auth` gets the `request` with `FetchEndpoint`, or `req` and `res` with `ExpressEndpoint`, and the `contextId` and `runId` that your `requestTo…` functions made of it.
 - **To let only some send an event,** ask which one it is: [What is sent](../api-reference/io-adapters.md#what-is-sent).
 - **An open stream is not checked again,** also when the user has logged out meanwhile. The stream of a whole chat can be open for days: [Ask `auth` again](../api-reference/io-adapters.md#ask-auth-again).
-- **A cookie also comes with requests that other sites make.** m4trix refuses those that could start a run: [Pages on another origin](../api-reference/io-adapters.md#pages-on-another-origin).
+- **A cookie also comes with requests that other sites make,** and when a user opens a link. m4trix refuses those that could start a run: [Pages on another origin](../api-reference/io-adapters.md#pages-on-another-origin).
 
 ## What the principal decides
 

@@ -365,7 +365,7 @@ The compiler does not find these. Go through the list once.
 
 ### Requests and streams
 
-- **A page on another origin** gets a 403 for each `GET`, so for `EventSource` too, and for a `POST` that is not declared as JSON. Another port is another origin, also on `localhost`. Send JSON with a `POST`, as [`followRun`](../guides/streaming.md#read-it-with-followrun) does, and let that origin in, or use a proxy while you develop: [Pages on another origin](../api-reference/io-adapters.md#pages-on-another-origin).
+- **A page on another origin** gets a 403 for each `GET`, so for `EventSource` too, and for a `POST` that is not declared as JSON. Another port is another origin, also on `localhost`. A link to a route that starts runs, or its address typed into the browser, gets a 403 as well, whichever page it is on. Send JSON with a `POST`, as [`followRun`](../guides/streaming.md#read-it-with-followrun) does, and let that origin in, or use a proxy while you develop: [Pages on another origin](../api-reference/io-adapters.md#pages-on-another-origin).
 - **A `POST` without `content-type: application/json`** gets a 400 that says so, also when no field of the event is required.
 - **A request with `Accept: application/json`** and no other type gets no stream any more, but a [202](../api-reference/io-adapters.md#start-without-a-stream), and from `network.expose` a 406. Clients that read the stream send `Accept: text/event-stream`, or leave the header out.
 - **A request may have 10 MB.** A larger one gets a 413. For more, set [`maxBodyBytes`](../api-reference/io-adapters.md#registerssestream-options) in `registerSSEStream`.

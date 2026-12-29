@@ -99,26 +99,28 @@ export class ExposeConversationNotFoundError extends Error {
   }
 }
 
-/** JSON body of a 403 response for a request of a page on another origin. */
+/** JSON body of a 403 response for a request of a page on another origin, or for an opened link. */
 export type ExposeCrossOriginErrorBody = {
   readonly error: 'cross_origin';
   readonly message: string;
 };
 
 /**
- * Thrown (by `createStream`) for a request that would begin a run, was sent by a page on another
- * origin, and is of a kind that browsers send without asking the server first: a GET, or a POST that
- * is not declared as JSON. Any site could send it with the cookies of a user. Nothing ran.
- * `FetchEndpoint` and `ExpressEndpoint` answer it with a 403, also as a stop request.
+ * Thrown (by `createStream`) for a request that would begin a run, and that anybody could have the
+ * browser of a user send, with their cookies. Such are those of a page on another origin that the
+ * browser sends without asking the server first: a GET, or a POST that is not declared as JSON. And
+ * the GET of an address that the user opens, such as a link in a mail. Nothing ran. `message` says
+ * what to send instead. `FetchEndpoint` and `ExpressEndpoint` answer it with a 403, also as a stop
+ * request.
  */
 export class ExposeCrossOriginError extends Error {
   readonly _tag = 'ExposeCrossOriginError' as const;
   readonly status = 403 as const;
 
-  constructor() {
-    super(
-      'A page on another origin has to send this as a POST with content-type: application/json',
-    );
+  constructor(
+    message = 'A page on another origin has to send this as a POST with content-type: application/json',
+  ) {
+    super(message);
     this.name = 'ExposeCrossOriginError';
   }
 
