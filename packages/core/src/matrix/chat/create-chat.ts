@@ -31,6 +31,7 @@ import {
   awaits,
   callsIn,
   decidedBy,
+  hasArrived,
   isIn,
   isKept,
   isOpen,
@@ -174,6 +175,9 @@ const PAUSE = 30_000;
 /** After how long it asks about a message that the server has, and of which it hears nothing. */
 const UNHEARD = 10_000;
 
+/** The same for one that was stopped. */
+const STOP_UNHEARD = 1_000;
+
 /**
  * A chat with a `chatEndpoint` as a small store, for any framework or none:
  *
@@ -242,6 +246,8 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
   let isStale = false;
   /** The runs that the server knew nothing of when the page came to it last. */
   let doubts = '';
+  /** For when the page asks about what waits, of which it may never hear (see `checkIn`). */
+  let check: ReturnType<typeof setTimeout> | undefined;
   /** For when a page that follows the chat, and has no line, asks again. */
   let pause: ReturnType<typeof setTimeout> | undefined;
   /** Aborted, and replaced, when something happens that somebody may wait for. */
@@ -459,7 +465,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     // It waited in a server that is gone: who has sent it sends it again.
     if (how !== true && reason === 'shutdown') return;
     over.add(runId);
-    const sending = sendings.find((it) => it.runId === runId && it.state === 'arrived');
+    const sending = sendings.find((it) => it.runId === runId && hasArrived(it));
     // What it was to decide is on the page already.
     if (how !== undefined && how !== true && !sending) isStale = true;
     // Somebody who stopped it knows. After an interruption the chat goes on.
@@ -473,18 +479,32 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
   /** The page has come to the server (again), and hears which runs that knows of. */
   const compare = ({ running, waiting }: ChatRuns): void => {
     const known = [...running, ...waiting];
-    const arrived = sendings.filter(({ state }) => state === 'arrived');
+    const arrived = sendings.filter(hasArrived);
     const before = doubts;
-    doubts = [...going.keys(), ...arrived.map(({ runId }) => runId)]
-      .filter((runId) => !known.includes(runId))
-      .join();
-    // Something was over before its turn, or its end is about to come. Asking once is enough.
+    const unknown = [...going.keys(), ...arrived.map(({ runId }) => runId)].filter(
+      (runId) => !known.includes(runId),
+    );
+    doubts = unknown.join();
+    // Something was over before its turn, or its end is about to come. Or it waits on another server.
     if (doubts && doubts !== before) isStale = true;
+    else if (doubts) checkIn(unknown.some((runId) => stops.has(runId)) ? STOP_UNHEARD : UNHEARD);
     for (const runId of known) {
       // Of one that waits, the event is known already when it is said a second time on the same line.
       goesOn(runId, running.includes(runId) || going.get(runId) || '');
       over.delete(runId);
     }
+  };
+
+  /**
+   * Asks how the chat stands if something waits then. On another server than that of the line it may
+   * end before its turn, and nobody tells the page.
+   */
+  const checkIn = (millis: number): void => {
+    clearTimeout(check);
+    if (!session) return;
+    check = setTimeout(() => {
+      if (sendings.some(hasArrived) || [...going.values()].some((it) => it !== true)) refresh();
+    }, millis);
   };
 
   /** Whether the page may hang up: nothing goes on, and nobody waits for something to begin. */
@@ -574,7 +594,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     for (let isFirst = true; ; isFirst = false) {
       if (!session) return true;
       isStale = false;
-      const arrived = sendings.filter(({ state }) => state === 'arrived');
+      const arrived = sendings.filter(hasArrived);
       // What the server has of this page has to come out, unless the stream of its run tells.
       const isAwaited = isFollowing || (!queued && arrived.length > 0);
       const answered = await ask(isQuiet && isFirst && !isAwaited);
@@ -859,6 +879,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     session.abort();
     session = undefined;
     clearTimeout(pause);
+    clearTimeout(check);
     asking?.line.abort();
     reading?.line.abort();
     reading = undefined;
@@ -991,6 +1012,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
         throw failure;
       });
       for (const runId of left) stops.set(runId, stopped);
+      stopped.then(() => checkIn(STOP_UNHEARD)).catch(() => {});
     }
     return Promise.all(runIds.map((runId) => stops.get(runId)));
   };

@@ -49,6 +49,9 @@ export const isOpen = ({ state }: Sending): boolean =>
 
 export const isPosted = ({ state }: Sending): boolean => state === 'posted';
 
+/** The server has it, and `messages` do not. */
+export const hasArrived = ({ state }: Sending): boolean => state === 'arrived';
+
 export const isKept = ({ state }: Sending): boolean => state === 'kept';
 
 /** The call that is decided; `undefined` for a message. */
