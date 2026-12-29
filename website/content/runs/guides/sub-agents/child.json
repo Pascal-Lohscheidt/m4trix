@@ -57,7 +57,7 @@
         "runId": "child-run-1",
         "contextId": "child-context-1",
         "event": "research",
-        "agent": "assistant"
+        "agentId": "assistant"
       },
       "deliveredTo": [],
       "line": null
@@ -143,7 +143,7 @@
         "runId": "child-run-1",
         "contextId": "child-context-1",
         "event": "research",
-        "agent": "assistant",
+        "agentId": "assistant",
         "status": "completed",
         "usage": {
           "inputTokens": 38000,

@@ -242,7 +242,7 @@ describe("a proxy's publishInbound", () => {
       depth: -1e9,
       ts: 1,
       eventId: 'taken',
-      agent: 'asker',
+      agentId: 'asker',
       principalId: 'eve',
       parentRunId: 'other',
     };

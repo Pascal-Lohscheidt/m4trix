@@ -159,7 +159,7 @@ describe.each(hosts)('what a client is told of a run on %s', (host) => {
     for (const { events } of await read(network, 'child')) {
       expect(payloadOf(events, RunLifecycleEvent.childEnded)).toMatchObject({
         status: 'failed',
-        agent: 'worker',
+        agentId: 'worker',
         error: { name: 'DatabaseError', message: GENERAL, kind: 'agent-error' },
       });
       expect(payloadOf(events, RunLifecycleEvent.failed)).toEqual(

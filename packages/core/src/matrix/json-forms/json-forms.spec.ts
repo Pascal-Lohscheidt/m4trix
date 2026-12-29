@@ -599,7 +599,7 @@ const post = (body: unknown): Request =>
 
 /**
  * `text` with the random ids numbered in order of appearance, and the time and cursors fixed;
- * without `meta.agent`, who emitted the event: 0.18 did not say (see `emitted`).
+ * without `meta.agentId`, who emitted the event: 0.18 did not say (see `emitted`).
  */
 function normalized(text: string): string {
   const uuids = new Map<string, string>();
@@ -610,7 +610,7 @@ function normalized(text: string): string {
       return uuids.get(uuid) as string;
     })
     .replace(/"ts":\d+/g, '"ts":0')
-    .replace(/"agent":"[^"]+",/g, '')
+    .replace(/"agentId":"[^"]+",/g, '')
     .replace(/"(through|cursor)":"[^"]+"/g, '"$1":"cursor"')
     .replace(/^id: .*$/gm, 'id: cursor');
 }
@@ -691,7 +691,7 @@ async function emitted({ schema, transient }: PayloadCase, value: unknown) {
   const frame = normalized(frameOf(text, 'subject') ?? 'none');
   const [event] = await storedNamed(store, 'subject');
   if (!event) return { stored: 'none', frame };
-  expect(event.meta.agent).toBe('writer');
+  expect(event.meta.agentId).toBe('writer');
   const stored = normalizedJson(event) as StoredEvent;
   return { stored, frame, read: await readBack(schema, stored) };
 }

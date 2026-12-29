@@ -77,8 +77,8 @@ describe('readEarlierWork', () => {
       epoch: 2,
       log: [
         event('go'),
-        event('step', { agent: 'writer' }),
-        event('m4trix:child.started', { agent: 'boss' }),
+        event('step', { agentId: 'writer' }),
+        event('m4trix:child.started', { agentId: 'boss' }),
       ],
       notes: [
         note(['handled', 'writer', 'e1'], { usage: usage(3) }),
@@ -123,7 +123,7 @@ describe('readEarlierWork', () => {
 
   const report = event('m4trix:child.ended', {}, { detached: true });
   it.each<[boolean, string, readonly StoredEvent[]]>([
-    [true, 'its report, and what comes of that', [report, event('rang', { agent: 'bell' })]],
+    [true, 'its report, and what comes of that', [report, event('rang', { agentId: 'bell' })]],
     [
       true,
       'two reports, and what the runtime says',
@@ -131,7 +131,7 @@ describe('readEarlierWork', () => {
     ],
     [false, 'a report, and an event from outside', [report, event('go')]],
     [false, 'an event from outside, and a report', [event('go'), report]],
-    [false, 'what an agent began it with, and a report', [event('go', { agent: 'boss' }), report]],
+    [false, 'what an agent began it with, and a report', [event('go', { agentId: 'boss' }), report]],
     [false, 'nothing in it', []],
   ])('says whether a run is only for reports (%s): one with %s', (isForReports, _, log) => {
     expect(readEarlierWork({ epoch: 2, log, notes: [] }).isForReports).toBe(isForReports);

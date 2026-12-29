@@ -20,12 +20,14 @@ export const ANSWER_REMINDER = `Now give your final answer by calling the tool $
 /** The model of a `LoopAgent` with an `output` schema gave no valid answer in three tries. */
 export class LoopAgentOutputError extends Error {
   readonly _tag = 'LoopAgentOutputError' as const;
-  readonly agentName: string;
 
-  constructor(agentName: string, lastProblem: string) {
-    super(`"${agentName}" gave no answer that fits its output schema. ${lastProblem}`);
+  constructor(
+    /** Name of the agent. */
+    readonly agentId: string,
+    lastProblem: string,
+  ) {
+    super(`"${agentId}" gave no answer that fits its output schema. ${lastProblem}`);
     this.name = 'LoopAgentOutputError';
-    this.agentName = agentName;
   }
 }
 

@@ -342,7 +342,7 @@ describe('ctx.start after a crash', () => {
       expect(started?.payload).toMatchObject({
         runId,
         detached: true,
-        agent: 'boss',
+        agentId: 'boss',
         event: 'dig',
       });
       expect(count(log.slice(0, log.indexOf('heard')), 'child.started')).toBe(1);

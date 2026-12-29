@@ -106,7 +106,7 @@ The `meta` of an event says where it came from:
 | `runId`, `contextId` | The run and the conversation |
 | `parentRunId` | The run in which an agent [began this one](sub-agents.md#a-run-of-its-own). Missing for all others |
 | `eventId`, `ts` | A unique id, and the time it was published |
-| `agent` | The name of the agent that emitted it. Missing for an event from outside |
+| `agentId` | The name of the agent that emitted it. Missing for an event from outside |
 | `causationId` | The `eventId` of the event the agent was working on |
 | `depth` | How many steps it is away from the start |
 

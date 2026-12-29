@@ -331,7 +331,7 @@ describe('an agent that a tool brings', () => {
           await start(Errand.make({ text: 'of the manager' }));
           return;
         }
-        told.push((triggerEvent.payload as typeof ChildRunEnded.payload.Type).agent);
+        told.push((triggerEvent.payload as typeof ChildRunEnded.payload.Type).agentId);
         emit(Done.make({ text: 'managed' }));
       })
       .produce();

@@ -30,7 +30,7 @@ const ended = (runId: string, more: Partial<ChildEndedPayload> = {}): ChildEnded
   runId,
   contextId: 'c',
   event: 'chat.task.research',
-  agent: 'support',
+  agentId: 'support',
   detached: true,
   toolCallId: 'a',
   status: 'completed',

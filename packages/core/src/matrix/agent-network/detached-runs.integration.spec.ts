@@ -85,7 +85,7 @@ describe('a detached run', () => {
       runId: build.runId,
       contextId: build.contextId,
       event: 'build',
-      agent: 'clerk',
+      agentId: 'clerk',
       detached: true,
     };
     const started = find(shop, RunLifecycleEvent.childStarted);
@@ -100,7 +100,7 @@ describe('a detached run', () => {
     });
     // The first event of a run of its own, which knows what it is about.
     expect(ended.meta).toMatchObject({ contextId, causationId: started.meta.eventId, depth: 0 });
-    expect(ended.meta.agent).toBeUndefined();
+    expect(ended.meta.agentId).toBeUndefined();
     const third = ended.meta.runId;
     expect([run.runId, build.runId]).not.toContain(third);
     expect(traced.begun).toEqual([run.runId, build.runId, third]);
@@ -124,7 +124,7 @@ describe('a detached run', () => {
     expect(own.map(({ meta }) => meta.parentRunId)).toEqual([undefined, undefined, undefined]);
     // Of what began it, its first event knows as much as that of any run begun in another one.
     expect(own[0]?.meta).toMatchObject({
-      agent: 'clerk',
+      agentId: 'clerk',
       causationId: find(shop, 'order').meta.eventId,
       depth: 1,
     });
@@ -341,7 +341,7 @@ describe('a detached run', () => {
 
     const started = payloadOf(find(shop, RunLifecycleEvent.childStarted));
     const ended = payloadOf(find(shop, RunLifecycleEvent.childEnded));
-    const about = { agent: 'user', toolCallId: 'call-1', detached: true, runId: started.runId };
+    const about = { agentId: 'user', toolCallId: 'call-1', detached: true, runId: started.runId };
     expect(started).toMatchObject(about);
     expect(ended).toMatchObject(about);
     expect(toolCallOfContext(started.contextId)).toBe('call-1');

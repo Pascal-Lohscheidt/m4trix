@@ -107,7 +107,7 @@ export const awaitedResult = (awaited: AwaitedEvents, event: Envelope): unknown 
   Array.isArray(awaited) ? event : event.payload;
 
 /**
- * The agent `agent` failed while it handled the request of an `ask`, or an event the request
+ * The agent `agentId` failed while it handled the request of an `ask`, or an event the request
  * caused: it threw, or emitted something invalid. The run goes on (`m4trix:agent.error` reports the
  * failure), so an agent that catches this can do without the answer. One that does not fails with
  * it.
@@ -119,7 +119,7 @@ export class AskFailedError extends Error {
     /** The request that got no answer. */
     readonly eventName: string,
     /** Name of the agent that failed. */
-    readonly agent: string,
+    readonly agentId: string,
     /** What it threw. */
     readonly cause: unknown,
     /** Name of the event it was handling: the request, or one that this caused. */
@@ -127,7 +127,7 @@ export class AskFailedError extends Error {
   ) {
     const request = trigger === eventName ? '' : ` (for the request ${JSON.stringify(eventName)})`;
     super(
-      `Agent ${JSON.stringify(agent)} failed on ${JSON.stringify(trigger)}${request}: ` +
+      `Agent ${JSON.stringify(agentId)} failed on ${JSON.stringify(trigger)}${request}: ` +
         (cause instanceof Error ? cause.message : String(cause)),
     );
     this.name = 'AskFailedError';

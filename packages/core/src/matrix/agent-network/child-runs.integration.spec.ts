@@ -165,7 +165,7 @@ describe('ctx.run', () => {
     const { result, events, names } = await go(app, { runId: 'top' });
 
     expect(result).toBe('about bees');
-    expect(child).toMatchObject({ parentRunId: 'top', agent: 'lead', depth: 1 });
+    expect(child).toMatchObject({ parentRunId: 'top', agentId: 'lead', depth: 1 });
     expect(child?.causationId).toBe(events[0]?.meta.eventId);
     expect(child?.runId).not.toBe('top');
     expect(child?.contextId).not.toBe(events[0]?.meta.contextId);
@@ -181,7 +181,7 @@ describe('ctx.run', () => {
       runId: child?.runId,
       contextId: child?.contextId,
       event: 'research',
-      agent: 'lead',
+      agentId: 'lead',
     };
     expect(events[1]?.payload).toEqual(started);
     expect(events[2]?.payload).toEqual({
@@ -204,7 +204,7 @@ describe('ctx.run', () => {
           return 'a report';
         }
         expectTypeOf(answer.payload.why).toEqualTypeOf<string>();
-        return `${answer.meta.agent}: ${answer.payload.why}`;
+        return `${answer.meta.agentId}: ${answer.payload.why}`;
       }),
       researcher.logic(async ({ emit }) => emit(Dropped.make({ why: 'boring' }))),
     ]);
@@ -1004,9 +1004,9 @@ describe('ChildRunEnded', () => {
         .listensTo([ChildRunEnded])
         .emits([Finished])
         .logic(async ({ triggerEvent, emit }) => {
-          const { status, event, agent, result } = triggerEvent.payload;
+          const { status, event, agentId, result } = triggerEvent.payload;
           expectTypeOf(status).toEqualTypeOf<'completed' | 'failed' | 'cancelled'>();
-          seen.push(`${agent} ${event} ${status}`);
+          seen.push(`${agentId} ${event} ${status}`);
           expectTypeOf(result?.meta.eventId).toEqualTypeOf<string | undefined>();
           const { payload } = Report.decode(result);
           expect(payload.on).toEqual(on);
@@ -1252,7 +1252,7 @@ describe('ChildRunEnded', () => {
               runId: 'r',
               contextId: 'c',
               event: 'e',
-              agent: 'a',
+              agentId: 'a',
               status: 'completed',
             }),
           );
@@ -1399,7 +1399,7 @@ describe('tools', () => {
     const { result, events } = await go(app, { children: true });
 
     expect(result).toBe('about bees, completed');
-    expect(events.filter(({ name }) => name === 'research').map(({ meta }) => meta.agent)).toEqual([
+    expect(events.filter(({ name }) => name === 'research').map(({ meta }) => meta.agentId)).toEqual([
       'lead',
       'lead',
     ]);

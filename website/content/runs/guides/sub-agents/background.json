@@ -64,7 +64,7 @@
         "runId": "child-run-1",
         "contextId": "child-context-1",
         "event": "build",
-        "agent": "manager"
+        "agentId": "manager"
       },
       "deliveredTo": [],
       "line": null
@@ -131,7 +131,7 @@
         "runId": "child-run-1",
         "contextId": "child-context-1",
         "event": "build",
-        "agent": "manager",
+        "agentId": "manager",
         "status": "completed",
         "result": {
           "name": "built",

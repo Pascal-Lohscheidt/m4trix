@@ -215,7 +215,7 @@ describe('a run that was begun in one that is carried on', () => {
     const [dig] = await servers.events('a');
     expect(started).toMatchObject({
       meta: { runId: 'r', causationId: go?.meta.eventId, depth: 1 },
-      payload: { runId: dig?.meta.runId, contextId: 'a', event: 'dig', agent: 'boss' },
+      payload: { runId: dig?.meta.runId, contextId: 'a', event: 'dig', agentId: 'boss' },
     });
     expect(started?.meta.toolCallId).toBe(by === 'tool' ? 'call-1' : undefined);
     expect(ended).toMatchObject({ meta: { causationId: started?.meta.eventId, depth: 0 } });

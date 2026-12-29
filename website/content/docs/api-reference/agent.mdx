@@ -11,7 +11,7 @@ An agent listens to events, does something, and emits events.
 
 ## Name
 
-The name stands for the agent wherever one is reported: in errors, warnings, metrics, traces, and in `meta.agent` of its events. Clients can see it.
+The name stands for the agent wherever one is reported: in errors, warnings, metrics, traces, and in `meta.agentId` of its events. Clients can see it.
 
 - 1 to 64 letters, digits, `_` or `-`. Anything else throws.
 - Unique in a network. A second agent with the same name throws at setup. For two agents of one builder, name them in [`.produce()`](#produceparams-options).
@@ -161,7 +161,7 @@ After the run has ended, emits are dropped without an error.
 
 It rejects with
 
-- an `AskFailedError` when an agent fails while it handles the request, or an event that came of it: `agent` is its name, `trigger` the event it was handling, and `cause` what it threw. The run goes on, and the runtime publishes [`m4trix:agent.error`](io-adapters.md#run-lifecycle),
+- an `AskFailedError` when an agent fails while it handles the request, or an event that came of it: `agentId` is its name, `trigger` the event it was handling, and `cause` what it threw. The run goes on, and the runtime publishes [`m4trix:agent.error`](io-adapters.md#run-lifecycle),
 - an `AskTimeoutError` after `timeout`. Whoever works on the answer is not stopped,
 - an `AgentAbortedError` when the run ends first,
 - an `EmitValidationError`, as `emit` throws it.
@@ -204,7 +204,7 @@ The child run goes on when the agent is done, until this run ends. This run is n
 | Field | |
 |--------|---|
 | `runId`, `contextId` | The child run, and its conversation |
-| `event`, `agent` | The name of the event it began with, and of the agent that began it |
+| `event`, `agentId` | The name of the event it began with, and of the agent that began it |
 | `status` | `completed`, `failed` or `cancelled` |
 | `result` | The event of `until`, as JSON. `Findings.decode(result)` makes a typed one of it. Missing when none came. Only the agent gets it whole: streams and stored events have its name and its `eventId` |
 | `error` | Why it failed: `name`, `message` and [`kind`](io-adapters.md#run-lifecycle) |

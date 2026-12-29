@@ -32,7 +32,7 @@ export type DetachedOrigin = {
   readonly runId: string;
   readonly contextId: string;
   /** The agent that began it, and the call of its tool, if one of those did. */
-  readonly agent: string;
+  readonly agentId: string;
   readonly tool?: { readonly name: string; readonly toolCallId: string };
   /** The `eventId` of the event there that says so. */
   readonly startedId: string;
@@ -53,13 +53,13 @@ export function detachedLinkOf(
   by: TracedToolCall | undefined,
   publishesTo: readonly ConfiguredChannel[],
 ): Link {
-  const { agent: _agent, ...parentMeta } = emitMeta;
+  const { agentId: _agent, ...parentMeta } = emitMeta;
   const tool = by && { name: by.name, toolCallId: by.toolCallId };
   // Made of what it is about: whoever says it after a crash says the same.
   const startedId = `started:${meta.runId}`;
   const origin: DetachedOrigin = {
     ...within,
-    agent: agentId,
+    agentId,
     ...(tool && { tool }),
     startedId,
     depth: parentMeta.depth - 1,
@@ -119,12 +119,12 @@ export function createDetachedKeys(
 const describe = (
   { runId, contextId }: RunMeta,
   event: string,
-  { agent, tool }: DetachedOrigin,
+  { agentId, tool }: DetachedOrigin,
 ): ChildStartedPayload => ({
   runId,
   contextId,
   event,
-  agent,
+  agentId,
   detached: true,
   ...(tool && { toolCallId: tool.toolCallId }),
 });

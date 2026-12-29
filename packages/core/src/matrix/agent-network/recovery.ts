@@ -445,7 +445,7 @@ export function createRecovery(own: {
   const begunAs = (found: Found): BegunRun | undefined => {
     const { origin, within } = found.data;
     if (!origin && !within) return undefined;
-    const { runId, contextId, agent: agentId, tool } = origin ?? {};
+    const { runId, contextId, agentId, tool } = origin ?? {};
     return {
       ...channelsOf(found),
       introduced: Effect.void,
@@ -489,7 +489,7 @@ export function createRecovery(own: {
           ...(tool && { toolCallId: tool.toolCallId }),
           depth: startOf(child).meta.depth ?? 1,
         },
-        { ...child.meta, event: start.name, agent: agentId },
+        { ...child.meta, event: start.name, agentId },
       ),
     };
   };
@@ -606,7 +606,7 @@ export function createRecovery(own: {
       for (const event of work.log) {
         const { name, meta } = event;
         // What only an `ask` knows is an answer from outside.
-        const isAnswer = meta.agent === undefined && questions.has(meta.correlationId);
+        const isAnswer = meta.agentId === undefined && questions.has(meta.correlationId);
         const isKnown = internals.payloads.isKnown(name) || isReservedEventName(name) || isAnswer;
         if (!isKnown && internals.listenersOf(event).length === 0) events.add(name);
       }
@@ -957,7 +957,7 @@ const detachedIn = (
   startedIn(log).filter(
     ({ meta, payload }) =>
       payload.detached === true &&
-      isHandled(payload.agent, meta.causationId as string) === (by === 'those done'),
+      isHandled(payload.agentId, meta.causationId as string) === (by === 'those done'),
   );
 
 /** How a run ended, when the one it was begun in says so already. */

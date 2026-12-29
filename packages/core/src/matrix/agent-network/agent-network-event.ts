@@ -10,7 +10,7 @@ import { isReservedEventName, RESERVED_EVENT_PREFIX } from './run-lifecycle.js';
 /**
  * Standard meta carried by every event. The event plane fills in `eventId`, `ts` and `depth` when
  * an event is published without them (or with a non-finite `ts` or `depth`), and sets
- * `causationId`, `depth` and `agent` on everything an agent emits. All fields but `runId` and
+ * `causationId`, `depth` and `agentId` on everything an agent emits. All fields but `runId` and
  * `contextId` are optional on decode.
  */
 export const EventMetaSchema = S.Struct({
@@ -45,21 +45,21 @@ export const EventMetaSchema = S.Struct({
    * Name of the agent that emitted the event (itself or one of its tools); absent on events from
    * outside. The runtime sets it: a value on an event published from outside is dropped.
    */
-  agent: S.optional(S.String),
+  agentId: S.optional(S.String),
   /**
    * The call of a tool that emitted the event, or began the run that an `m4trix:child.started` tells
-   * of; absent when the agent did so itself. The runtime sets it, as it does `agent`.
+   * of; absent when the agent did so itself. The runtime sets it, as it does `agentId`.
    */
   toolCallId: S.optional(S.String),
   /**
    * `runId` of the run this one was begun in (`ctx.run`, `ctx.start`); absent on events of any other
-   * run, also of a detached one. The runtime sets it, as it does `agent`.
+   * run, also of a detached one. The runtime sets it, as it does `agentId`.
    */
   parentRunId: S.optional(S.String),
   /**
    * The `runId` that the event was sent with, where a run that was at work has taken it
    * (`whenBusy: 'steer'`): it has begun none with that id. Absent on all others. The runtime sets it,
-   * as it does `agent`.
+   * as it does `agentId`.
    */
   sentAs: S.optional(S.String),
 });

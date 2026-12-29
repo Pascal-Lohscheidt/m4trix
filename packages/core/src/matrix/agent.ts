@@ -237,7 +237,7 @@ export class Agent<
    * Starts building an agent named `name`: chain `.listensTo([...])`, `.emits([...])`,
    * `.logic(...)` and so on, then pass it to `registerAgent`. The name is what identifies the
    * agent everywhere one is reported: errors, wiring messages, metrics, traces, run failures and
-   * the `meta.agent` of its events, the same in every process. It has 1 to 64 letters, digits,
+   * the `meta.agentId` of its events, the same in every process. It has 1 to 64 letters, digits,
    * underscores or dashes (throws otherwise) and is unique in a network: name a second instance of
    * one agent with `.produce(params, { name })`.
    *

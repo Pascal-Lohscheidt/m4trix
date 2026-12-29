@@ -25,11 +25,11 @@ describe('storedIn', () => {
 
   it('counts what agents have done, and what the runtime says of them', () => {
     const log = [
-      event('dig', 'start', { agent: 'boss' }),
+      event('dig', 'start', { agentId: 'boss' }),
       event('also', 'e1'),
       event('m4trix:run.recovered', 'e2'),
       event('m4trix:child.ended', 'e3', {}, { detached: true }),
-      event('dug', 'e4', { agent: 'digger' }),
+      event('dug', 'e4', { agentId: 'digger' }),
       event('m4trix:agent.error', 'e5'),
       event('m4trix:child.started', 'e6'),
       event('m4trix:child.ended', 'e7'),

@@ -169,7 +169,7 @@ export function doneIn(
   { agent, trigger }: { readonly agent: string; readonly trigger: Trigger },
 ): DoneBefore {
   const said = (name: string) =>
-    events.filter((event) => event.name === name && event.meta.agent === agent);
+    events.filter((event) => event.name === name && event.meta.agentId === agent);
   const callOf = ({ payload }: Pick<StoredEvent, 'payload'>) =>
     (payload as { toolCallId: string }).toolCallId;
   const callsOf = (name: string) => new Set(said(name).map(callOf));

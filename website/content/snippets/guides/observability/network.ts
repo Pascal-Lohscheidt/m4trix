@@ -103,6 +103,6 @@ export const assistant = Agent.of('assistant')
 /** Without `listensTo` an agent gets every event of its channels, whichever type it has. */
 export const auditLog = Agent.of('audit-log').logic(({ triggerEvent }) => {
   const { name, meta } = triggerEvent;
-  console.log(name, { run: meta.runId, by: meta.agent ?? 'outside', depth: meta.depth });
+  console.log(name, { run: meta.runId, by: meta.agentId ?? 'outside', depth: meta.depth });
 });
 // #endregion log-agent

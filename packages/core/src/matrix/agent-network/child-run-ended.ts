@@ -80,7 +80,7 @@ export const ChildRunEnded = defineEvent(
     /** Name of the event the run was begun with. */
     event: S.String,
     /** Name of the agent that began it. */
-    agent: S.String,
+    agentId: S.String,
     /** It was a detached run: a run of its own, begun in this conversation, not in this run. */
     detached: S.optional(S.Literal(true)),
     /** Of a detached run: the tool call that began it. */

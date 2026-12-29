@@ -118,7 +118,7 @@ describe('an agent that fails while it handles an ask', () => {
     expect(error).toMatchObject({
       _tag: 'AskFailedError',
       name: 'AskFailedError',
-      agent: 'writer',
+      agentId: 'writer',
       eventName: 'draft',
       trigger: 'draft',
       cause: new Error('no idea for 1'),
@@ -162,7 +162,7 @@ describe('an agent that fails while it handles an ask', () => {
         const drafts = [0, 1, 2, 3, 4].map((n) => ask(Draft.make({ n }), Text));
         const settled = await Promise.allSettled(drafts);
         return settled
-          .map((draft) => (draft.status === 'fulfilled' ? draft.value.n : draft.reason.agent))
+          .map((draft) => (draft.status === 'fulfilled' ? draft.value.n : draft.reason.agentId))
           .join();
       }),
       writer.parallel(5),
@@ -229,7 +229,7 @@ describe('an agent that fails while it handles an ask', () => {
       library,
     ]);
 
-    expect(error).toMatchObject({ agent: 'library', eventName: 'draft', trigger: 'lookup' });
+    expect(error).toMatchObject({ agentId: 'library', eventName: 'draft', trigger: 'lookup' });
     expect(String(error)).toBe(
       'AskFailedError: Agent "library" failed on "lookup" (for the request "draft"): closed',
     );
@@ -255,7 +255,7 @@ describe('an agent that fails while it handles an ask', () => {
       careless,
     ]);
 
-    expect(error).toMatchObject({ agent: 'careless', cause: expect.any(EmitValidationError) });
+    expect(error).toMatchObject({ agentId: 'careless', cause: expect.any(EmitValidationError) });
   });
 
   test('nested asks: the innermost one first', async () => {
@@ -300,8 +300,8 @@ describe('an agent that fails while it handles an ask', () => {
       library,
     ]);
     expect(error).toMatchObject({
-      agent: 'writer',
-      cause: { agent: 'library', cause: new Error('closed') },
+      agentId: 'writer',
+      cause: { agentId: 'library', cause: new Error('closed') },
     });
     expect(passedOn.reported).toEqual([
       'library on lookup: closed',
@@ -347,7 +347,7 @@ describe('an agent that fails while it handles an ask', () => {
     const asking = editor(async ({ ask, signal }) => {
       const answer = await ask(Draft.make({ n: 1 }), Text).then(
         ({ n }) => `text ${n}`,
-        (error: AskFailedError) => error.agent,
+        (error: AskFailedError) => error.agentId,
       );
       // Time for the other one, too.
       await new Promise((resolve) => setTimeout(resolve, 30));

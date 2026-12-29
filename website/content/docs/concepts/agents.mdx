@@ -8,7 +8,7 @@ An agent is a function with a name, a list of events it listens to, and a list o
 
 <Snippet file="concepts/agents.ts" region="basic" title="echo.ts" />
 
-- **The name** identifies the agent in errors, traces and in `meta.agent` of its events. It is unique in a network.
+- **The name** identifies the agent in errors, traces and in `meta.agentId` of its events. It is unique in a network.
 - **`.listensTo()`** says which events run the logic, and gives `triggerEvent` its type.
 - **`.emits()`** is everything the agent may emit. Anything else is a type error, and `emit` throws.
 - **`.logic()`** is the function. What it returns is ignored: an agent answers with events.

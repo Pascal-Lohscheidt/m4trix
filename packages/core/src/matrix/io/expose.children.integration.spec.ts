@@ -427,7 +427,7 @@ describe('the conversation of a run that was begun in another one', () => {
       [{}, { status: 'completed' }, {}, { status: 'completed' }].map((ended) => ({
         runId: expect.any(String),
         event: 'research',
-        agent: 'lead',
+        agentId: 'lead',
         ...ended,
       })),
     );

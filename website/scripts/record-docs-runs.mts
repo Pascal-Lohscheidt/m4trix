@@ -23,7 +23,7 @@
  * recorder wraps `AgentNetworkBuilder.prototype.setup` (which `AgentNetwork.setup` and
  * `AgentNetwork.dependsOn(...).setup` both go through) to add its own `networkTracer` and `logger`
  * setup options, exactly as if the snippet had passed them, then restores it. The tracer sees every
- * event with its `meta.agent`, but not whether it was published with `ask`, so the recorder also
+ * event with its `meta.agentId`, but not whether it was published with `ask`, so the recorder also
  * wraps the `ask` the runtime hands each registered agent's `invoke`, and the `run` and `start`
  * that begin other runs.
  *
@@ -79,7 +79,7 @@ type RawEvent = {
   runId: string;
   name: string;
   channels: string[];
-  /** Agent name (`meta.agent`); `null` for the scenario and the runtime. */
+  /** Agent name (`meta.agentId`); `null` for the scenario and the runtime. */
   by: string | null;
   causationId: string | undefined;
   correlationId: string | undefined;
@@ -140,19 +140,19 @@ function createRecorder(): Recorder {
         runId: meta.runId,
         name,
         channels: [channel],
-        by: meta.agent ?? null,
+        by: meta.agentId ?? null,
         causationId: meta.causationId,
         correlationId: meta.correlationId,
         awaits: false,
         payload,
         deliveries: [],
       };
-      const begun = name === CHILD_STARTED ? (payload as { agent: string; event: string }) : null;
+      const begun = name === CHILD_STARTED ? (payload as { agentId: string; event: string }) : null;
       const call = recorder.calls.find(
         (it) =>
           !it.event &&
           (it.how === 'ask') === !begun &&
-          it.agent === (begun ? begun.agent : meta.agent) &&
+          it.agent === (begun ? begun.agentId : meta.agentId) &&
           it.cause === meta.causationId &&
           it.name === (begun ? begun.event : name),
       );
@@ -195,7 +195,7 @@ function noteCalls(agent: AnyAgent, recorder: Recorder): () => void {
           return await real(event, ...rest);
         } catch (error) {
           if (error instanceof core.AskFailedError) {
-            recorder.failedAsks.push({ call, by: error.agent });
+            recorder.failedAsks.push({ call, by: error.agentId });
           }
           throw error;
         }
@@ -613,13 +613,13 @@ function walkthrough(
       const where = everywhere ? `on every channel (${on})` : `on ${on}`;
       const waiting = event.replyTo ? code(event.replyTo) : undefined;
       if (event.name === CHILD_STARTED) {
-        const { agent, event: start } = event.payload as { agent: string; event: string };
+        const { agentId, event: start } = event.payload as { agentId: string; event: string };
         const how = events.some(
           (later) => later.name === CHILD_ENDED && later.cause === i && later.replyTo,
         )
           ? 'run'
           : 'start';
-        return `${code(agent)} calls ${code(how)} with ${code(start)}, and a run of its own begins: the runtime says so with ${code(event.name)} ${where}.`;
+        return `${code(agentId)} calls ${code(how)} with ${code(start)}, and a run of its own begins: the runtime says so with ${code(event.name)} ${where}.`;
       }
       if (event.name === CHILD_ENDED) {
         const { status, result } = event.payload as { status: string; result?: { name: string } };

@@ -60,7 +60,7 @@ export const storedIn = (
   log.filter((event) => {
     const { name, meta } = event;
     if (meta.eventId === startId || isReport(event)) return false;
-    return meta.agent !== undefined || SAID_OF_THEM.has(name);
+    return meta.agentId !== undefined || SAID_OF_THEM.has(name);
   }).length + notes.filter(({ id }) => !isNoProgress(id)).length;
 
 const SAID_OF_THEM: ReadonlySet<string> = new Set([

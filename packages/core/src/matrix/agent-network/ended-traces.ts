@@ -95,7 +95,7 @@ function startOf(
       detachedFrom: {
         runId: origin.runId,
         contextId: origin.contextId,
-        agentId: origin.agent,
+        agentId: origin.agentId,
         ...(origin.tool && { tool: origin.tool }),
       },
     }),

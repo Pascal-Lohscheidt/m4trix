@@ -1211,9 +1211,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       if (lastWords.isExcessLogged) return;
       lastWords.isExcessLogged = true;
       logger.warn(
-        `[m4trix] dropped "${name}", which agent "${meta.agent}" emitted after the run ` +
+        `[m4trix] dropped "${name}", which agent "${meta.agentId}" emitted after the run ` +
           `${meta.runId} was cancelled, and whatever follows: the run is over its limit of ${limit}`,
-        { event: name, agentId: meta.agent, runId: meta.runId },
+        { event: name, agentId: meta.agentId, runId: meta.runId },
       );
     };
 

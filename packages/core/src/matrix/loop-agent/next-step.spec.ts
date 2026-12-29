@@ -349,7 +349,7 @@ describe('when the process is gone', () => {
   const said = (eventId: string, ...events: Unbound[]) =>
     saidFor('r1', eventId, ...events).map((event) => ({
       ...event,
-      meta: { ...event.meta, agent: 'support' },
+      meta: { ...event.meta, agentId: 'support' },
     }));
   const first = inRun('r1', user());
 

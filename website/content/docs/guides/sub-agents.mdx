@@ -44,7 +44,7 @@ Run it:
 
 **The join** is `ask` and `Promise.allSettled` in the editor.
 
-- **When a part fails, only its `ask` does.** It rejects with an `AskFailedError`: `agent` says who failed, and `cause` is what it threw. The run goes on, with an `m4trix:agent.error` in it.
+- **When a part fails, only its `ask` does.** It rejects with an `AskFailedError`: `agentId` says who failed, and `cause` is what it threw. The run goes on, with an `m4trix:agent.error` in it.
 - **With `Promise.all`** the first failure is thrown in the editor. If the editor does not catch it, it fails itself, and by default the run with it.
 - **A part can stay silent.** When the writer returns without a `section`, the editor waits until the run is over. Set a limit: `ask(Draft.make({ title }), Section, { timeout: '1 minute' })` rejects with an `AskTimeoutError` after that. The writer is not stopped by it.
 

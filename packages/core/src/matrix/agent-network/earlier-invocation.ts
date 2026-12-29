@@ -84,7 +84,7 @@ export function createEarlierInvocation(of: {
   const asks: string[] = [];
   for (const event of log) {
     const { name, meta, payload } = event;
-    if (meta.agent !== agentId || meta.causationId !== eventId || isReservedEventName(name)) {
+    if (meta.agentId !== agentId || meta.causationId !== eventId || isReservedEventName(name)) {
       continue;
     }
     const step = { name, toolCallId: meta.toolCallId, payload };
@@ -105,7 +105,7 @@ export function createEarlierInvocation(of: {
   );
 
   const own = children.filter(
-    ({ started: { meta, payload } }) => meta.causationId === eventId && payload.agent === agentId,
+    ({ started: { meta, payload } }) => meta.causationId === eventId && payload.agentId === agentId,
   );
   const begunBy = (kind: RunKind): Array<EarlierStep<EarlierChild>> =>
     own
@@ -183,7 +183,7 @@ function areSideBySide<T>(
 export const isAsk = (
   event: StoredEvent,
 ): event is StoredEvent & { meta: { eventId: string; correlationId: string } } =>
-  event.meta.agent !== undefined &&
+  event.meta.agentId !== undefined &&
   event.meta.eventId !== undefined &&
   event.meta.correlationId === event.meta.eventId;
 

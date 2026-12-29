@@ -247,7 +247,7 @@ export type PublishTarget = 'main' | 'channel';
  * Meta a proxy publish may set. The principal is not part of it (see `ProxyPrincipalOptions`), nor
  * is the agent: an event from outside is from none.
  */
-export type ProxyEventMeta = Partial<Omit<EventMeta, 'principalId' | 'agent'>>;
+export type ProxyEventMeta = Partial<Omit<EventMeta, 'principalId' | 'agentId'>>;
 
 export type ProxyPrincipalOptions = {
   /**

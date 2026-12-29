@@ -90,7 +90,7 @@ describe('ask', () => {
         return 'accepted';
       }
       expectTypeOf(reply.payload.why).toEqualTypeOf<string>();
-      return `${reply.meta.agent}: ${reply.payload.why}`;
+      return `${reply.meta.agentId}: ${reply.payload.why}`;
     });
 
     expect(result).toBe('shop: sold out');
@@ -285,7 +285,7 @@ describe('ask', () => {
       'apple',
       'third',
     ]);
-    expect(orders.map((order) => order.meta.agent)).toEqual(['buyer', 'buyer', 'buyer']);
+    expect(orders.map((order) => order.meta.agentId)).toEqual(['buyer', 'buyer', 'buyer']);
   });
 
   test('tools ask too, for the events they declare', async () => {
@@ -317,7 +317,7 @@ describe('ask', () => {
     const run = await app.start(Go.make({}));
 
     expect((await next(run, 'done')).payload).toEqual({ result: 'accepted,rejected' });
-    expect((await next(run, 'order')).meta.agent).toBe('buyer');
+    expect((await next(run, 'order')).meta.agentId).toBe('buyer');
     await app.stop();
   });
 });

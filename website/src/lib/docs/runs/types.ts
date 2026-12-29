@@ -39,7 +39,7 @@ export interface DocsRunChannel {
 }
 
 export interface DocsRunAgent {
-  /** The name it was given (`Agent.of(name)`), as in `meta.agent`, traces and metrics. */
+  /** The name it was given (`Agent.of(name)`), as in `meta.agentId`, traces and metrics. */
   name: string;
   /** `null` = catch-all (no `listensTo`): every event on the channels it subscribes to. */
   listensTo: string[] | null;

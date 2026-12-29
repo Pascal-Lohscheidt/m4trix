@@ -50,7 +50,7 @@ Two more you only see in a [tracer](types-advanced.md#networktracer) or a stream
 
 | Error | When | Fields |
 |-------|------|--------|
-| `AskFailedError` | [`ask`](agent.md#ask): an agent failed while it worked on the request | `eventName` of the request, `agent`, `trigger`: the event it was handling, and as `cause` what it threw |
+| `AskFailedError` | [`ask`](agent.md#ask): an agent failed while it worked on the request | `eventName` of the request, `agentId`, `trigger`: the event it was handling, and as `cause` what it threw |
 | `AskTimeoutError` | [`ask`](agent.md#ask) got no answer within its `timeout` | `eventName`, `timeout` |
 | `AgentAbortedError` | The run ended while the agent waited: in `ask`, in `run`, or to [read the conversation](../concepts/context.md) with what it emitted | `runStatus`: how it ended |
 | `AgentParamsError` | [`.produce(params)`](agent.md#produceparams-options) got params that do not fit | `issues` |
@@ -77,7 +77,7 @@ Two more you only see in a [tracer](types-advanced.md#networktracer) or a stream
 | Error | When | Fields |
 |-------|------|--------|
 | `ModelError` | The provider reported a failure inside its stream, an answer broke off, or no model of `withFallback` answered. Errors of your model SDK stay what they are | `isRetryable`, `cause`, `errors` (one per model) |
-| `LoopAgentOutputError` | A [loop agent](../guides/loop-agent.md#typed-answers) with `output` got no answer that fits, in three tries | `agentName` |
+| `LoopAgentOutputError` | A [loop agent](../guides/loop-agent.md#typed-answers) with `output` got no answer that fits, in three tries | `agentId` |
 
 ## At start
 

@@ -82,8 +82,8 @@ describe('a tool that begins runs', () => {
     expect(resultsIn(model.requests[1])).toEqual({ call: 'about cats' });
     const started = run.events.filter(({ name }) => name === RunLifecycleEvent.childStarted);
     expect(started.map(({ payload }) => payload as ChildStartedPayload)).toEqual([
-      expect.objectContaining({ event: 'research', agent: 'support' }),
-      expect.objectContaining({ event: 'research', agent: 'support' }),
+      expect.objectContaining({ event: 'research', agentId: 'support' }),
+      expect.objectContaining({ event: 'research', agentId: 'support' }),
     ]);
   });
 });

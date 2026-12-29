@@ -16,7 +16,7 @@ let count = 0;
 /** What `writer` did while it handled the event `go`. */
 const did = (name: string, meta: object = {}): StoredEvent => ({
   name,
-  meta: { ...ids, eventId: `e${++count}`, agent: 'writer', causationId: 'go', ...meta },
+  meta: { ...ids, eventId: `e${++count}`, agentId: 'writer', causationId: 'go', ...meta },
   payload: {},
 });
 const asked = (name: string, id: string, meta: object = {}): StoredEvent =>
@@ -28,7 +28,7 @@ const child = (
   started: {
     name: RunLifecycleEvent.childStarted,
     meta: { ...ids, causationId: 'go', ...meta },
-    payload: { runId, contextId: runId, event: 'dig', agent: 'writer', ...payload },
+    payload: { runId, contextId: runId, event: 'dig', agentId: 'writer', ...payload },
   } as ChildStartedEnvelope,
   start: { eventId: `start of ${runId}`, payload: {} },
   isAwaited: false,
@@ -76,9 +76,9 @@ describe('what an agent did with an event before', () => {
 
   it('is not what others did, or what the runtime said', () => {
     const invocation = earlier([
-      did('a', { agent: 'editor' }),
+      did('a', { agentId: 'editor' }),
       did('a', { causationId: 'other' }),
-      did('a', { agent: undefined }),
+      did('a', { agentId: undefined }),
       did('m4trix:fold.checkpoint'),
     ]);
     expect(hasEmitted(invocation, step('a'))).toBe(false);
@@ -111,7 +111,7 @@ describe('what an agent did with an event before', () => {
   it('has an ask with nearly the same payload when they came one after the other', () => {
     const request = (id: string, n: number) => ({ ...asked('q', id), payload: { n, m: 1 } });
     const [q1, q2] = [request('q1', 1), request('q2', 2)];
-    const answer = (id: string) => did('r', { agent: 'editor', correlationId: id });
+    const answer = (id: string) => did('r', { agentId: 'editor', correlationId: id });
     const now = step('q', undefined, { n: 3, m: 1 });
     const inTurn = earlier([q1, answer('q1'), q2]);
     expect(inTurn.asked(now)).toMatchObject({ it: { meta: { eventId: 'q1' } }, isOther: true });
@@ -129,7 +129,7 @@ describe('what an agent did with an event before', () => {
       child('detached', { payload: { detached: true } }),
       child('two', {}),
       child('of a tool', { meta: { toolCallId: 'x' } }),
-      child('of another agent', { payload: { agent: 'editor' } }),
+      child('of another agent', { payload: { agentId: 'editor' } }),
       child('of another event', { meta: { causationId: 'other' } }),
       child('awaited', { isAwaited: true }),
     ];
@@ -210,8 +210,8 @@ describe('isAsk', () => {
     expect(isAsk(did('a', { correlationId: 'q1' }))).toBe(false);
     expect(isAsk(did('a'))).toBe(false);
     // One from outside may say anything.
-    expect(isAsk(asked('q', 'q1', { agent: undefined }))).toBe(false);
-    expect(isAsk({ name: 'a', meta: { ...ids, agent: 'x' }, payload: {} })).toBe(false);
+    expect(isAsk(asked('q', 'q1', { agentId: undefined }))).toBe(false);
+    expect(isAsk({ name: 'a', meta: { ...ids, agentId: 'x' }, payload: {} })).toBe(false);
   });
 });
 

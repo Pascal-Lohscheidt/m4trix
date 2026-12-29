@@ -232,7 +232,7 @@ export function handleEntry(
   };
   // Everything the invocation emits is one hop further from the start than its trigger.
   const emitMeta: EventMeta & { readonly depth: number } = {
-    agent: agentId,
+    agentId,
     runId: meta.runId,
     contextId: meta.contextId,
     ...(meta.principalId !== undefined && { principalId: meta.principalId }),

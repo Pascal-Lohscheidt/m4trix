@@ -15,7 +15,7 @@ const note = (agentId: string, eventId: string, value: unknown) => ({
   value,
 });
 const go = event('go', 'go');
-const question = event('question', 'q', { agent: 'asker', causationId: 'go', correlationId: 'q' });
+const question = event('question', 'q', { agentId: 'asker', causationId: 'go', correlationId: 'q' });
 
 const recall = (
   log: readonly StoredEvent[],
@@ -29,7 +29,7 @@ const recall = (
 
 describe('the asks of a process that is gone', () => {
   it('are open while nobody has an answer', () => {
-    const plain = event('step', 's', { agent: 'asker', causationId: 'go' });
+    const plain = event('step', 's', { agentId: 'asker', causationId: 'go' });
     const asks = recall([go, question, plain]);
     expect([...asks.keys()]).toEqual(['q']);
     const ask = asks.get('q');
@@ -58,7 +58,7 @@ describe('the asks of a process that is gone', () => {
     const reply = event('reply', 'a', { correlationId: 'q' });
     expect(recall([go, question, reply]).get('q')?.state).toBe('answered');
     // An agent may have begun something for them.
-    const step = event('step', 's', { agent: 'other', correlationId: 'q' });
+    const step = event('step', 's', { agentId: 'other', correlationId: 'q' });
     expect(recall([go, question, step]).get('q')?.state).toBe('open');
   });
 
@@ -87,7 +87,7 @@ describe('the asks of a process that is gone', () => {
   });
 
   it('know in which ask they were made', () => {
-    const inner = event('deep', 'd', { agent: 'replier', causationId: 'q', correlationId: 'd' });
+    const inner = event('deep', 'd', { agentId: 'replier', causationId: 'q', correlationId: 'd' });
     const asks = recall([go, question, inner], [note('replier', 'q', {})]);
     expect(asks.get('d')?.within).toBe('q');
     expect(askBehind(asks, event('x', 'x', { correlationId: 'd' }))?.id).toBe('q');

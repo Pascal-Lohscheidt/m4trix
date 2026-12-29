@@ -41,7 +41,7 @@ function taskOf(
   const ended = event.payload as ChildEndedPayload;
   const { toolCallId, runId: id } = ended;
   const tool = background.get(ended.event);
-  if (ended.agent !== agent || toolCallId === undefined || !tool) return undefined;
+  if (ended.agentId !== agent || toolCallId === undefined || !tool) return undefined;
   return { id, tool, ended: { ...ended, toolCallId } };
 }
 

@@ -51,7 +51,7 @@ export type EarlierWork = {
 
 /** Whether it came from outside of the run: neither an agent nor the runtime said it there. */
 export const isFromOutside = (event: StoredEvent): boolean =>
-  isReport(event) || (event.meta.agent === undefined && !isReservedEventName(event.name));
+  isReport(event) || (event.meta.agentId === undefined && !isReservedEventName(event.name));
 
 export function readEarlierWork(run: {
   /** That of its record. */
@@ -88,7 +88,7 @@ export function readEarlierWork(run: {
   for (const { name, meta, payload } of log) {
     if (name === RunLifecycleEvent.recovered) attempt = (payload as RunRecoveredPayload).attempt;
     if (meta.eventId !== undefined) storedIn.set(meta.eventId, attempt);
-    if (meta.agent !== undefined) agentIds.add(meta.agent);
+    if (meta.agentId !== undefined) agentIds.add(meta.agentId);
     if (!isReservedEventName(name)) durableEvents++;
     // Told, so noted as well, unless the store did not take that.
     if (name === RunLifecycleEvent.agentError && meta.causationId !== undefined) {

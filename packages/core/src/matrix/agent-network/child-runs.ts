@@ -349,7 +349,7 @@ function check(
   /** The ids it is to have, when it was made before. */
   ids?: RunMeta,
 ): CheckedRun {
-  const { agent, depth, causationId } = emitMeta;
+  const { agentId, depth, causationId } = emitMeta;
   const isDetached = options?.detached === true;
   if (isDetached) assertDetachable(internals, caller);
   return attached.starter.check({
@@ -365,7 +365,7 @@ function check(
     made: { runId: options?.runId === undefined, contextId: options?.contextId === undefined },
     to: internals.tasksOf(tool?.agents ?? [], event.name),
     begunBy: {
-      meta: { agent, depth, ...(causationId !== undefined && { causationId }) },
+      meta: { agentId, depth, ...(causationId !== undefined && { causationId }) },
       prepare: (envelope) => internals.payloads.prepareEmit(envelope, attached),
       within,
       isDetached,
@@ -496,14 +496,14 @@ function childLinkOf(
   claimed: () => ClaimedRun,
 ): Link {
   const { agentId } = attached;
-  const { agent: _agent, ...parentMeta } = emitMeta;
+  const { agentId: _agent, ...parentMeta } = emitMeta;
   return linkChild(
     {
       internals,
       parent,
       started: childStarted(
         { ...parentMeta, ...(by && { toolCallId: by.toolCallId }) },
-        { ...meta, event: event.name, agent: agentId },
+        { ...meta, event: event.name, agentId },
       ),
       isAwaited,
       by,
@@ -571,7 +571,7 @@ export function linkChild(
   { internals, parent, started, isAwaited, by, publishesTo, tasks, scope }: ChildFacts,
   claimed: () => ClaimedRun,
 ): Link {
-  const { runId, contextId, agent: agentId } = started.payload;
+  const { runId, contextId, agentId } = started.payload;
   const meta: RunMeta = { runId, contextId };
   const introduced = Deferred.makeUnsafe<void>();
   const delivered = Deferred.makeUnsafe<void>();

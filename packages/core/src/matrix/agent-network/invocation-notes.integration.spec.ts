@@ -435,10 +435,10 @@ describe('an event of a tool call', () => {
 
   test('cannot say so from outside', async () => {
     const { app, stored } = await startWith([relay('a', Go).produce({})]);
-    const meta = { runId: 'mine', contextId: 'other', toolCallId: 'mine', agent: 'me' };
+    const meta = { runId: 'mine', contextId: 'other', toolCallId: 'mine', agentId: 'me' };
     await Effect.runPromise(app.plane.publish(ChannelName('main'), Go.makeBound(meta, {})));
     const events = await stored('other');
     expect(events[0]?.meta).not.toHaveProperty('toolCallId');
-    expect(events[0]?.meta).not.toHaveProperty('agent');
+    expect(events[0]?.meta).not.toHaveProperty('agentId');
   });
 });

@@ -122,7 +122,7 @@ const tracer: NetworkTracer = {
       name,
       channels: [channel],
       // Events without an agent are the runtime's own (m4trix:*) or come from outside.
-      by: meta.agent ?? (name.startsWith('m4trix:') ? 'network' : 'you'),
+      by: meta.agentId ?? (name.startsWith('m4trix:') ? 'network' : 'you'),
       depth: meta.depth ?? 0,
       cause: (meta.causationId ? byEventId.get(meta.causationId)?.i : undefined) ?? -1,
       payload,

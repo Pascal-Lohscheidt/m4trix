@@ -70,7 +70,7 @@ describe('a run that goes on when its app stops', () => {
     const store = createInMemoryNetworkStore({ durable: true });
     const servers = deployment(
       onEachWrite(store, async ({ name, meta }, goOn) => {
-        if (name === 'word' && meta.agent === 'editor') {
+        if (name === 'word' && meta.agentId === 'editor') {
           reached.open();
           await slow.opened;
         }

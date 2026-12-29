@@ -47,7 +47,7 @@ test('a loop agent works without a network, in a test that invokes it', async ()
     history: createEventHistory(store, meta),
     emit: (event: { readonly name: string; readonly payload: unknown }) => {
       heard.push(event.name);
-      void store.append(key, { ...event, meta: { ...meta, agent: 'support' } });
+      void store.append(key, { ...event, meta: { ...meta, agentId: 'support' } });
     },
   });
   expect(heard.filter((name) => !name.endsWith('-delta'))).toEqual([

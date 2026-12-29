@@ -329,7 +329,7 @@ export type ChildStartedPayload = {
   /** Name of the event it was begun with. */
   event: string;
   /** Name of the agent that began it, itself or with one of its tools. */
-  agent: string;
+  agentId: string;
   /** It is a run of its own, that goes on when this one is over (see `StartFn`). */
   detached?: true;
   /** Of a detached run: the call that began it, when one of the agent's tools did. */

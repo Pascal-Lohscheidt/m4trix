@@ -653,7 +653,7 @@ describe('run.events', () => {
       ]);
       // Values, as agents get them.
       expect(events[5]?.payload).toEqual({ text: 'ab', at });
-      expect(events[5]?.meta.agent).toBe('worker');
+      expect(events[5]?.meta.agentId).toBe('worker');
     });
   });
 
@@ -738,7 +738,7 @@ describe.each(ASKED)('app.reply of %s', (_where, withApp) => {
         correlationId: request.meta.correlationId,
         causationId: request.meta.eventId,
       });
-      expect(given.meta.agent).toBeUndefined();
+      expect(given.meta.agentId).toBeUndefined();
     });
   });
 

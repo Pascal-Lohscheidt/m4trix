@@ -36,7 +36,7 @@ const reader = Agent.of('reader')
   .listensTo([Note])
   .emits([Seen])
   .logic(async ({ triggerEvent, emit }) => {
-    emit(Seen.make({ agent: triggerEvent.meta.agent ?? 'nobody' }));
+    emit(Seen.make({ agent: triggerEvent.meta.agentId ?? 'nobody' }));
   });
 
 const watcher = Agent.of('watcher')
@@ -70,7 +70,7 @@ async function upTo(run: RunHandle, last: string, count = 1): Promise<Envelope[]
   throw new Error(`the run ended without ${last}`);
 }
 
-const forged = { agent: 'writer', toolCallId: 'call', sentAs: 'another run' };
+const forged = { agentId: 'writer', toolCallId: 'call', sentAs: 'another run' };
 
 describe('what the meta of an event says of where it is from', () => {
   test("names the agent an event is from, its tools' and transient ones included", async () => {
@@ -80,7 +80,7 @@ describe('what the meta of an event says of where it is from', () => {
     const events = await upTo(run, 'seen', 2);
     await app.stop();
 
-    const agents = events.map(({ name, meta }) => `${name}: ${meta.agent}`).sort();
+    const agents = events.map(({ name, meta }) => `${name}: ${meta.agentId}`).sort();
     expect(agents).toEqual([
       'asked: undefined',
       'note: writer',
@@ -91,11 +91,11 @@ describe('what the meta of an event says of where it is from', () => {
     ]);
     // Agents see it, the store keeps it, and the run's end, the runtime's own, has none.
     const stored = await store.readRun({ namespace: 'anonymous', contextId: 'c' }, run.runId);
-    expect(stored.map(({ name, meta }) => `${name}: ${meta.agent}`)).toEqual([
+    expect(stored.map(({ name, meta }) => `${name}: ${meta.agentId}`)).toEqual([
       'asked: undefined',
       ...events
-        .filter((e) => e.meta.agent && e.name !== 'token')
-        .map((e) => `${e.name}: ${e.meta.agent}`),
+        .filter((e) => e.meta.agentId && e.name !== 'token')
+        .map((e) => `${e.name}: ${e.meta.agentId}`),
       'm4trix:run.cancelled: undefined',
     ]);
     expect(stored.find((e) => e.name === 'seen')?.payload).toEqual({ agent: 'writer' });
@@ -130,7 +130,7 @@ describe('what the meta of an event says of where it is from', () => {
     );
     await app.stop();
     // The event of the publisher is left as it was.
-    expect(event.meta.agent).toBe('writer');
+    expect(event.meta.agentId).toBe('writer');
   });
 
   test('is dropped from what comes in through a handle or a custom proxy', async () => {

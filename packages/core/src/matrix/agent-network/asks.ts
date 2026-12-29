@@ -166,12 +166,12 @@ export function askInRun({
 }: AskInRun): Effect.Effect<Envelope, AskTimeoutError | AskFailedError> {
   const names = awaitedNames(awaited, 'ask');
   if (timeout !== undefined) assertDuration(timeout, 'ask: timeout');
-  const { runId, principalId, agent, causationId } = request.meta;
+  const { runId, principalId, agentId, causationId } = request.meta;
   const ask: Ask = {
     id: correlationId,
     eventName: request.name,
     answers: names,
-    agentId: agent,
+    agentId,
     trigger: causationId,
     within,
     // An agent may have failed on it before this.

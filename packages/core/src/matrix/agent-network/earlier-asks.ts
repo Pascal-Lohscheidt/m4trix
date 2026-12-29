@@ -27,22 +27,22 @@ export function recallAsks(asks: RunAsks, work: EarlierWork): void {
   const saidTo = new Set(work.log.filter(isFromOutside).map(({ meta }) => meta.correlationId));
   for (const event of work.log) {
     if (!isAsk(event)) continue;
-    const { eventId: id, agent = '', causationId = '' } = event.meta;
+    const { eventId: id, agentId = '', causationId = '' } = event.meta;
     const failed = failures.get(id);
     const failure = Deferred.makeUnsafe<never, AskFailedError>();
     if (failed) {
-      const { agentId, trigger, error } = failed;
+      const { trigger, error } = failed;
       const cause = Object.assign(new Error(error.message), { name: error.name });
-      const why = new AskFailedError(event.name, agentId, cause, trigger);
+      const why = new AskFailedError(event.name, failed.agentId, cause, trigger);
       Deferred.doneUnsafe(failure, Exit.fail(why));
     }
-    const isOver = work.isHandled(agent, causationId);
+    const isOver = work.isHandled(agentId, causationId);
     const ask: Ask = {
       id,
       eventName: event.name,
       // Only who asks can say: so nobody takes it for one that an agent has to answer.
       answers: UNKNOWN,
-      agentId: agent,
+      agentId,
       trigger: causationId,
       within: byId.get(causationId)?.meta.correlationId,
       failure,

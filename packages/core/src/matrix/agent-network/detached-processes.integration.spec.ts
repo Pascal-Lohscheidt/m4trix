@@ -109,7 +109,7 @@ describe('a detached run whose process is gone', () => {
     const { events } = await shared.store.readContext(key);
     expect(events[4]).toMatchObject({
       payload: {
-        ...{ runId: gone.runId, contextId: 'yard', event: 'build', agent: 'clerk', detached: true },
+        ...{ runId: gone.runId, contextId: 'yard', event: 'build', agentId: 'clerk', detached: true },
         error: { kind: 'abandoned' },
       },
       meta: { causationId: events[1]?.meta.eventId, depth: events[0]?.meta.depth },
