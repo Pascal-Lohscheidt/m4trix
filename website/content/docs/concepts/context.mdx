@@ -135,7 +135,7 @@ It reads the state, and when the view leaves something out, the segments that do
 ## Caching and consistency
 
 - **Per conversation and per user.** The state of a fold is cached for each `contextId` of each `principal`. Of a run-scoped fold it is dropped when the run ends.
-- **Up to 1000 states, each for 30 minutes after it was read.** Change that with the option `foldCache: { maxEntries, ttl }` of `AgentNetwork.setup`. A state that is not cached any more is made again, from the last checkpoint on.
+- **Up to 1000 states, each for 30 minutes after it was read,** whatever their size. Change that with the option `foldCache: { maxEntries, ttl }` of `AgentNetwork.setup`. When users send large files, set a lower `maxEntries`, as a chat has them in its state. A state that is not cached any more is made again, from the last checkpoint on.
 - **Reads wait for your own emits.** If one of them cannot be stored, because the run has ended, the read rejects with an `AgentAbortedError`. Then the agent should stop, as with an aborted `signal`.
 - **Reads at the same time** share the work: no event is folded twice.
 - **In a test** with `agent.invoke({ history })`, nothing is cached, and `compact` rejects.
