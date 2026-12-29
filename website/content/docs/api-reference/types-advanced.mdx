@@ -58,7 +58,7 @@ The `networkTracer` of a network is told what happens. [`@m4trix/tracing`](../gu
 | `flush()` | Write what you still hold. Called when a run is over |
 
 - **`status`** is `ok`, `error` or `cancelled`. A cancelled run has an `error` too, a `RunCancelledError`, so look at `status` first.
-- **A scope** has `runId`, `contextId`, `startRun(type, name, input)` and `flush()`. `startRun` returns a span with a `runId` and `end(output?, error?)`. `type` is `'llm'`, `'tool'`, `'agent'` or `'chain'`. The network itself uses it for tools.
+- **A scope** has `runId`, `contextId`, `startRun(type, name, input)` and `flush()`. `startRun` returns a span with a `runId` and `end(output?, error?, options?)`. `type` is `'llm'`, `'tool'`, `'agent'` or `'chain'`. The network itself uses it for tools. When a call fails because its run was stopped, or moves to another server, `options` is `{ status: 'cancelled' }`: no error of your app.
 - **`tool`**, in `parent` and in `onUsage`, is the call that began a run or reported usage: its `name`, its `toolCallId` and the `span` that `startRun` returned for it. Put what it did under that span.
 - **A hook that throws** is logged and does no harm.
 - **A hook that takes longer than 5 seconds** is logged, too. The run goes on, and nothing waits for a hook until that one has answered. So a tracing service that hangs does not stop your agents.

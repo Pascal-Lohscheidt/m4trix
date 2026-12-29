@@ -6,7 +6,11 @@ import { linkedTo } from '../invocation-link.js';
 import { createOnce, type Once } from '../once.js';
 import type { Principal } from '../principal.js';
 import { inSpan } from '../spans.js';
-import type { NetworkTraceStatus, TracedToolCall } from '../tracing/network-tracer.js';
+import {
+  type NetworkTraceStatus,
+  type TracedToolCall,
+  traceUntil,
+} from '../tracing/network-tracer.js';
 import type { ReportDetails, UsageReport } from '../usage.js';
 import { EmitValidationError, handled } from '../validation.js';
 import type { EventMeta } from './agent-network-event.js';
@@ -628,7 +632,7 @@ export function handleEntry(
         hasAgent: internals.hasAgent,
         principal,
         attempt,
-        tracing: scope,
+        tracing: traceUntil(scope, signal),
         signal,
         reportUsage: (report: UsageReport, source?: ReportDetails) => {
           const toolCallId = source?.tool?.toolCallId;

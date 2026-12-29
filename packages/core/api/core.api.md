@@ -2548,7 +2548,7 @@ export type RunSlot = 'exclusive' | 'shared' | 'none';
 // @public (undocumented)
 export type RunSpan = {
     runId: string;
-    end(output?: unknown, error?: Error): Promise<void>;
+    end(output?: unknown, error?: Error, options?: NetworkTraceEndOptions): Promise<void>;
 };
 
 // @public

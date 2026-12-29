@@ -7,7 +7,11 @@ export type TraceRunType = 'chain' | 'llm' | 'tool' | 'agent';
 
 export type RunSpan = {
   runId: string;
-  end(output?: unknown, error?: Error): Promise<void>;
+  /**
+   * `options` as for `onAgentInvokeEnd`: the runtime says `cancelled` for a call that fails because
+   * its run is over here (somebody stopped it, or another process goes on with it).
+   */
+  end(output?: unknown, error?: Error, options?: NetworkTraceEndOptions): Promise<void>;
 };
 
 export type RunTraceScope = {
@@ -24,10 +28,10 @@ export type RunTraceScope = {
 export type NetworkTraceStatus = 'ok' | 'error' | 'cancelled';
 
 /**
- * Passed to `onRunEnd` / `onAgentInvokeEnd`. The runtime always passes it; tracers written
- * before it existed can ignore it. For `cancelled`, `error` is still set (a `RunCancelledError` /
- * `AgentAbortedError`) so such tracers keep flagging cancelled runs instead of reporting success;
- * tracers that read `status` should check it first.
+ * Passed to `onRunEnd` and `onAgentInvokeEnd`, and to the `end` of a span that was cut off. Tracers
+ * written before it existed can ignore it. For `cancelled`, `error` is still set (such as a
+ * `RunCancelledError` or an `AgentAbortedError`) so such tracers keep flagging cancelled runs instead
+ * of reporting success; tracers that read `status` should check it first.
  */
 export type NetworkTraceEndOptions = {
   status: NetworkTraceStatus;
@@ -236,6 +240,13 @@ const GUARDED = Symbol.for('m4trix/GuardedNetworkTracer');
 const originalScopes = new WeakMap<RunTraceScope, RunTraceScope>();
 /** The span each guarded span wraps. Those the tracer never made are not in here. */
 const originalSpans = new WeakMap<RunSpan, RunSpan>();
+/** The signal of the invocation that a guarded scope is for. */
+const signals = new WeakMap<RunTraceScope, AbortSignal>();
+/** `scope`, for an invocation with `signal`: what fails in it after that aborts was cut off. */
+export function traceUntil(scope: RunTraceScope, signal: AbortSignal): RunTraceScope {
+  signals.set(scope, signal);
+  return scope;
+}
 /**
  * Stand-in scopes handed out when `onAgentInvokeStart` failed or took too long, which the tracer
  * never saw. For one that took too long: the scope it makes in the end.
@@ -317,7 +328,11 @@ export function guardNetworkTracer(
         const span = scope.startRun(type, name, input);
         const guardedSpan: RunSpan = {
           runId: span.runId,
-          end: (output, error) => attempt('span.end', () => span.end(output, error), nothing),
+          end: (output, error, options) => {
+            const isCutOff = error && signals.get(guardedScope)?.aborted;
+            const how = options ?? (isCutOff ? { status: 'cancelled' as const } : undefined);
+            return attempt('span.end', () => span.end(output, error, how), nothing);
+          },
         };
         originalSpans.set(guardedSpan, span);
         return guardedSpan;
