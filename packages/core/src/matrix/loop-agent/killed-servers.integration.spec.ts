@@ -50,8 +50,11 @@ const points = [
 const inBackground = 'a task in the background is at work';
 type Point = (typeof points)[number] | typeof inBackground;
 
-/** A book shop, on a port of its own. `store`: the code that connects it to the store. */
-const shop = (store: string, standsStillAt: Point | undefined) => `
+/**
+ * A book shop, on a port of its own. `store`: the code that connects it to the store. `lease`: how
+ * long one that dies has its turns for itself.
+ */
+const shop = (store: string, standsStillAt: Point | undefined, lease: string) => `
   import { writeSync } from 'node:fs';
   import { createServer } from 'node:http';
   import { Readable } from 'node:stream';
@@ -185,7 +188,7 @@ const shop = (store: string, standsStillAt: Point | undefined) => `
     registerAgent(stock).subscribe(mainChannel).publishTo(mainChannel);
     endsOn(AssistantMessage);
     endsOn(ApprovalRequested);
-  }, { store, name: 'shop', lease: '1 second' });
+  }, { store, name: 'shop', lease: '${lease}' });
   const chat = chatEndpoint(await network.start({ recovery: { maxAttempts: 99 } }));
   createServer(async (req, res) => {
     const body = await new Response(Readable.toWeb(req)).text();
@@ -324,12 +327,12 @@ describe.each(kinds)('a turn whose server is killed, with a store %s', (_, open)
   });
 
   /** A chat with one server after the other: each stands still at the next of `points`, and dies. */
-  const openChat = (points: readonly Point[] = []) => {
+  const openChat = (points: readonly Point[] = [], lease = '1 second') => {
     const contextId = unique('chat');
     const path = `/api/chat?chat=${contextId}`;
     const scripts: Script[] = [];
     const serve = async (standsStillAt?: Point) => {
-      const script = await startScript(shop(shared.connect, standsStillAt));
+      const script = await startScript(shop(shared.connect, standsStillAt, lease));
       scripts.push(script);
       await expect.poll(script.output, patient).toMatch(/^port \d+$/m);
       return { script, port: /^port (\d+)$/m.exec(script.output())?.[1] };
@@ -350,10 +353,10 @@ describe.each(kinds)('a turn whose server is killed, with a store %s', (_, open)
 
     // Another window, which shows whatever goes on in the chat.
     const window = createChat({ url: path, follow: true, fetch: request as typeof fetch });
-    const errors = new Set<string | undefined>();
+    const errors = new Set<string>();
     const look = (): void => {
       const { error } = window.getSnapshot();
-      errors.add(error?.failure?.kind ?? error?.message);
+      if (error) errors.add(error.failure?.kind ?? error.message);
     };
     closing.push(window.subscribe(look));
 
@@ -375,26 +378,18 @@ describe.each(kinds)('a turn whose server is killed, with a store %s', (_, open)
       replace,
       /** Sends it as a page does, and reads up to the end of the run, whichever server has it. */
       send: async (start: unknown): Promise<void> => {
-        let from: Pick<FollowRunOptions, 'start' | 'lastEventId'> | undefined = { start };
-        while (from) {
-          const options: FollowRunOptions = { ...from, fetch: request as typeof fetch };
-          from = undefined;
-          for await (const event of followRun(path, options)) {
-            // For a page nobody has the run until the next server takes it: so it asks again.
-            if (isCutOff(event)) {
-              from = { lastEventId: event.lastEventId as string };
-              break;
-            }
-            seen.push(event);
-            page = applyChatEvent(page, event as never);
-            if (isTakeOver(event)) expect(page.some(isHalf)).toBe(false);
-          }
+        const options: FollowRunOptions = { start, fetch: request as typeof fetch };
+        for await (const event of followRun(path, options)) {
+          expect(isCutOff(event)).toBe(false);
+          seen.push(event);
+          page = applyChatEvent(page, event as never);
+          if (isTakeOver(event)) expect(page.some(isHalf)).toBe(false);
         }
       },
       /** What the page shows, from the events that it was told of. */
       page: () => page,
       window: () => window.getSnapshot(),
-      /** What it said of runs that did not end well: `undefined` most of the time. */
+      /** What it said that went wrong. */
       errors: () => [...errors],
       toldOf: () => seen.filter(isStored).map(({ lastEventId }) => lastEventId),
       /** What another page shows, which is opened now. */
@@ -418,8 +413,8 @@ describe.each(kinds)('a turn whose server is killed, with a store %s', (_, open)
     expect(chat.toldOf()).toEqual(log.map(({ meta }) => sseEventId(meta)));
     expect(await chat.reload()).toEqual(chat.page());
     await expect.poll(chat.window, patient).toEqual({ messages: chat.page(), status: 'ready' });
-    // It says so when the next server takes its time, and shows the turn again when that has it.
-    expect([undefined, 'run-unavailable']).toEqual(expect.arrayContaining(chat.errors()));
+    // Whoever has a page open does not hear of any of this.
+    expect(chat.errors()).toEqual([]);
     expect(chat.page()).toMatchObject([{ role: 'user' }, { role: 'assistant', status: 'done' }]);
     const state = refund === UNKNOWN ? 'failed' : 'done';
     expect(refundOf(chat)).toMatchObject({ state, approved: true, output: refund });
@@ -456,6 +451,12 @@ describe.each(kinds)('a turn whose server is killed, with a store %s', (_, open)
     // Where all was said, there was nothing to go on with.
     if (allSaid.includes(point)) expect(takeOvers).toBe(0);
     else expect(takeOvers).toBeGreaterThan(0);
+  }, 90_000);
+
+  it('goes on after a while in which nobody has it, and no page takes it for lost', async () => {
+    const chat = openChat(['the model is speaking'], '8 seconds');
+    await wholeChat(chat);
+    expect(await expectWhole(chat)).toBe(1);
   }, 90_000);
 
   it('goes on however many die, one after the other', async () => {
