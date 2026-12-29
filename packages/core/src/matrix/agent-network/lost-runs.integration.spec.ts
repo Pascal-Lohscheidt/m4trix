@@ -1,5 +1,6 @@
 import { Effect } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
+import { letTimePass } from './fake-clock.spec-helper.js';
 import {
   Answer,
   contextId,
@@ -8,6 +9,7 @@ import {
   Go,
   key,
   listen,
+  MINUTE,
   open,
   Step,
   sharedStore,
@@ -453,6 +455,34 @@ describe('a run whose conversation is deleted while it goes on', () => {
     expect(await soon(now.outcome())).toMatchObject({ status: 'completed' });
     expect((await shared.stored()).at(-1)).toBe('m4trix:run.completed');
     for (const { error } of [one, other]) expect(error).not.toHaveBeenCalled();
+  });
+
+  it('is not waited for when it has nothing to say', async () => {
+    const shared = sharedStore();
+    const gets = vi.spyOn(shared.runs, 'get');
+    const door = createDoor();
+    let begun = 0;
+    const { app, network, error } = await startProcess(shared, async ({ emit }) => {
+      if (++begun === 1) await door.opened;
+      emit(Step.make({ n: begun }));
+    });
+    const run = await app.start(Go.make({}), { contextId });
+    const waiting = await app.start(Go.make({}), { contextId });
+    // It asks no more often than for a run of another process.
+    gets.mockClear();
+    await letTimePass(new Promise((resolve) => setTimeout(resolve, MINUTE)), 1_000);
+    expect(gets.mock.calls.length).toBeLessThanOrEqual(31);
+    expect(app.plane.getRunOutcome(run.runId)).toBeUndefined();
+
+    await shared.store.deleteContext?.(key);
+    const outcome = { status: 'cancelled', payload: { reason: 'deleted' } };
+    expect(await soon(run.outcome())).toEqual(outcome);
+    expect(await soon(waiting.outcome())).toMatchObject({ status: 'completed' });
+    door.open();
+    await soon(new Promise((resolve) => setTimeout(resolve, 1_000)));
+    expect(await shared.stored()).toEqual(['go', 'step', 'm4trix:run.completed']);
+    expect(await network.getRunPlaces().inspect()).toEqual({ open: 0, inLine: 0 });
+    expect(error).not.toHaveBeenCalled();
   });
 
   it('is the only one that ends when it was begun in another conversation', async () => {

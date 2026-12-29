@@ -468,6 +468,17 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
   const isHere = (runId: string, place: Place): boolean =>
     holdersIn(place).some(({ meta }) => meta.runId === runId);
 
+  /**
+   * Ends the run of this process that is in the way of `place`, when somebody else has deleted its
+   * conversation. It finds out by itself with the next event that it stores, which may be much later.
+   */
+  const endDeleted = async (place: Place): Promise<void> => {
+    const inTheWay = goingOnWith(place);
+    // If the store does not say, it is asked again in a moment.
+    if (!(await inTheWay?.place?.isDeleted().catch(() => false))) return;
+    if (inTheWay) await Effect.runPromise(inTheWay.run.cancel('deleted'));
+  };
+
   /** The line `entry` is in; `undefined` once it has left. */
   const lineWith = (entry: Entry): Line | undefined => {
     const line = lines.get(idOf(entry.place.key));
@@ -881,7 +892,9 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         by.isToldElsewhere = await interruptElsewhere(place.key, other);
       }
       const isToLook = other !== undefined || (isItsTurn && isLeft);
-      const timer = isToLook ? setTimeout(() => entry.wake(), askAgainMs) : undefined;
+      const isHeldUpHere = ledger.durable && isItsTurn && goingOnWith(place) !== undefined;
+      const look = isHeldUpHere ? () => endDeleted(place).then(entry.wake) : entry.wake;
+      const timer = isToLook || isHeldUpHere ? setTimeout(look, askAgainMs) : undefined;
       await changed;
       clearTimeout(timer);
     }

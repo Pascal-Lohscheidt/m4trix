@@ -98,7 +98,7 @@ First it cancels all that goes on in the conversation, with the reason `deleted`
 - **Runs, and messages that [wait](running-network.md#when-the-conversation-is-busy),** end as `cancelled`.
 - **Its sub-agents and other child runs** have conversations that belong to this one, so they go with it. [Detached runs](agent.md#detached-runs) do too, such as [sub-agents in the background](../guides/loop-agent.md#sub-agents-in-the-background). No agent is told that they are over.
 - **A child run that was given a `contextId`** keeps its history. A detached one goes on as well.
-- **A run on [another server](running-network.md#with-several-servers)** ends as soon as it stores something, and nothing of it is kept. A message that waits on another server begins in its turn, in an empty conversation.
+- **A run on [another server](running-network.md#with-several-servers)** ends as soon as it stores something, or a moment after a new message waits for it there. Nothing of it is kept. A message that waits on another server begins in its turn, in an empty conversation.
 - **Every folded state** of the conversation is made anew at its next read.
 - It rejects with the error of the store when that fails. Call it again then.
 
